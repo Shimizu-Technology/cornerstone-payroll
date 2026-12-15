@@ -271,7 +271,7 @@ module Timekeeping
       scope = scope.where.not(id: self_employee_ids) if self_employee_ids.any?
 
       employees = scope.distinct.to_a
-      choices_by_employee = worker_work_choices_by_employee(company, employees.map(&:id))
+      choices_by_employee = worker_work_choices_by_employee(company, employees.map(&:id), assigned_group_ids)
       employees
         .map do |employee|
           row = { "employee_id" => employee.id, "full_name" => employee.full_name }
@@ -282,31 +282,40 @@ module Timekeeping
         .sort_by { |row| [ row["full_name"].to_s.downcase, row["employee_id"] ] }
     end
 
-    # Active assigned sites and work categories per worker, for staff-assisted
-    # manual entries (#1324). Names and IDs only — never pay rates or wages.
-    def worker_work_choices_by_employee(company, employee_ids)
+    # Active and recent historical assigned sites and work categories per worker,
+    # for staff-assisted manual entries (#1324). Enforces the caller's
+    # review-group scope on the bulk assignment query itself so a concurrent
+    # transfer or cross-group history can never leak another group's choices.
+    # Names and IDs only — never pay rates or wages.
+    def worker_work_choices_by_employee(company, employee_ids, assigned_group_ids)
       return {} if employee_ids.empty?
 
-      TimekeepingWorkerAssignment.active
+      cutoff = Time.current - Timekeeping::StaffAssistedEntry::MAX_LOOKBACK
+      scope = TimekeepingWorkerAssignment
         .where(company_id: company.id, employee_id: employee_ids)
-        .includes(assignment_sites: :site, assignment_categories: :work_category)
-        .each_with_object({}) do |assignment, map|
-          sites = assignment.assignment_sites
-            .select { |as| as.site&.active? }
-            .sort_by { |as| [ as.is_primary? ? 0 : 1, as.site.name.downcase, as.site.id ] }
-            .map { |as| { "id" => as.site.id.to_s, "name" => as.site.name, "is_primary" => as.is_primary? } }
-          categories = assignment.assignment_categories
-            .select { |ac| ac.work_category&.active? }
-            .sort_by { |ac| [ ac.work_category.name.downcase, ac.work_category.id ] }
-            .map { |ac| { "id" => ac.work_category.id.to_s, "name" => ac.work_category.name } }
-          next if sites.empty? && categories.empty?
+        .where("superseded_at IS NULL OR superseded_at > ?", cutoff)
+      scope = scope.where(review_group_id: assigned_group_ids) unless client_manager_company_scope?
 
-          map[assignment.employee_id] = {
-            "assignment_version" => assignment.version,
-            "allowed_sites" => sites,
-            "allowed_work_categories" => categories
-          }
-        end
+      assignments_by_employee = scope
+        .order(version: :desc, assigned_at: :desc, id: :desc)
+        .includes(assignment_sites: :site, assignment_categories: :work_category)
+        .to_a
+        .group_by(&:employee_id)
+
+      assignments_by_employee.each_with_object({}) do |(employee_id, rows), map|
+        snapshots = rows
+          .first(Timekeeping::Assignments::HISTORY_LIMIT)
+          .map { |assignment| Timekeeping::Assignments.serialize_choice_snapshot(assignment) }
+        next unless snapshots.any? { |snap| snap["allowed_sites"].any? || snap["allowed_work_categories"].any? }
+
+        active_snapshot = snapshots.find { |snap| snap["effective_to"].nil? }
+        map[employee_id] = {
+          "assignment_version" => active_snapshot&.fetch("assignment_version"),
+          "allowed_sites" => active_snapshot ? active_snapshot["allowed_sites"] : [],
+          "allowed_work_categories" => active_snapshot ? active_snapshot["allowed_work_categories"] : [],
+          "history" => snapshots
+        }
+      end
     end
 
     def assignment_history(company, subject_ids)

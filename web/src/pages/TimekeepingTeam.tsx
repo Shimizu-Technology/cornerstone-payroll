@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
 import { Alert } from '@/components/ui/alert';
@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { controlClassName } from '@/components/ui/field-styles';
 import { Input } from '@/components/ui/input';
+import { resolveWorkChoicesAt, singleChoiceDefaults, type WorkChoiceCatalog } from '@/lib/timekeeping-work-choices';
 import { ApiError } from '@/services/api';
 import {
   formatBoardDay,
@@ -79,13 +80,35 @@ interface StaffAssistedBreakDraft {
 const MAX_RECORD_BREAKS = 10;
 const MAX_RECORD_SHIFT_MS = 24 * 3600 * 1000;
 
-function defaultWorkChoiceFor(choices: WorkerWorkChoices | undefined): { siteId: string; workCategoryId: string } {
-  if (!choices || choices.allowed_sites.length === 0 || choices.allowed_work_categories.length === 0) {
-    return { siteId: '', workCategoryId: '' };
-  }
+function toWorkChoiceCatalog(choices: WorkerWorkChoices | undefined): WorkChoiceCatalog | undefined {
+  if (!choices) return undefined;
   return {
-    siteId: choices.allowed_sites.length === 1 ? choices.allowed_sites[0].id : '',
-    workCategoryId: choices.allowed_work_categories.length === 1 ? choices.allowed_work_categories[0].id : '',
+    assignmentVersion: choices.assignment_version,
+    allowedSites: choices.allowed_sites.map((site) => ({
+      id: site.id,
+      name: site.name,
+      isPrimary: site.is_primary === true,
+    })),
+    allowedWorkCategories: choices.allowed_work_categories.map((cat) => ({
+      id: cat.id,
+      name: cat.name,
+    })),
+    ...(choices.history ? {
+      history: choices.history.map((snap) => ({
+        assignmentVersion: snap.assignment_version,
+        effectiveFrom: snap.effective_from,
+        effectiveTo: snap.effective_to,
+        allowedSites: snap.allowed_sites.map((site) => ({
+          id: site.id,
+          name: site.name,
+          isPrimary: site.is_primary === true,
+        })),
+        allowedWorkCategories: snap.allowed_work_categories.map((cat) => ({
+          id: cat.id,
+          name: cat.name,
+        })),
+      })),
+    } : {}),
   };
 }
 
@@ -163,7 +186,10 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   const [recordBreaks, setRecordBreaks] = useState<StaffAssistedBreakDraft[]>([]);
   const [recordReason, setRecordReason] = useState('');
   const [recordError, setRecordError] = useState('');
+  const [recordChoicesWarning, setRecordChoicesWarning] = useState<string | null>(null);
+  const [recordUnconfirmedRefresh, setRecordUnconfirmedRefresh] = useState(false);
   const [recordSaving, setRecordSaving] = useState(false);
+  const lastRecordContextRef = useRef<string | null>(null);
   const [punchTarget, setPunchTarget] = useState<PunchTarget | null>(null);
   const [punchTime, setPunchTime] = useState('');
   const [punchReason, setPunchReason] = useState('');
@@ -227,30 +253,67 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     ? (activity?.recordable_workers ?? []).find((worker) => worker.employee_id === recordTarget.employeeId)
     : undefined;
   const selectedWorkerChoices = selectedRecordWorker?.work_choices;
-  const hasWorkerChoices = Boolean(
-    selectedWorkerChoices && selectedWorkerChoices.allowed_sites.length > 0 && selectedWorkerChoices.allowed_work_categories.length > 0,
+  const recordShiftStartIso = guamLocalToIso(recordStart);
+  const resolvedRecordChoices = useMemo(
+    () => resolveWorkChoicesAt(toWorkChoiceCatalog(selectedWorkerChoices), recordShiftStartIso),
+    [selectedWorkerChoices, recordShiftStartIso],
   );
+  const hasWorkerChoices = resolvedRecordChoices.status === 'matched';
 
   useEffect(() => {
-    if (!recordTarget || !selectedWorkerChoices) return;
-    if (recordSiteId && !selectedWorkerChoices.allowed_sites.some((site) => site.id === recordSiteId)) {
-      setRecordSiteId(selectedWorkerChoices.allowed_sites.length === 1 ? selectedWorkerChoices.allowed_sites[0].id : '');
+    if (!recordTarget) {
+      lastRecordContextRef.current = null;
+      setRecordChoicesWarning(null);
+      setRecordUnconfirmedRefresh(false);
+      return;
     }
-    if (recordWorkCategoryId && !selectedWorkerChoices.allowed_work_categories.some((cat) => cat.id === recordWorkCategoryId)) {
-      setRecordWorkCategoryId(
-        selectedWorkerChoices.allowed_work_categories.length === 1 ? selectedWorkerChoices.allowed_work_categories[0].id : '',
+    const contextKey = `${recordTarget.employeeId ?? ''}:${recordShiftStartIso ?? ''}`;
+    if (lastRecordContextRef.current !== contextKey) {
+      lastRecordContextRef.current = contextKey;
+      setRecordChoicesWarning(null);
+      setRecordUnconfirmedRefresh(false);
+      if (resolvedRecordChoices.status !== 'matched') {
+        setRecordSiteId('');
+        setRecordWorkCategoryId('');
+        return;
+      }
+      const nextSite = recordSiteId && resolvedRecordChoices.allowedSites.some((site) => site.id === recordSiteId)
+        ? recordSiteId
+        : (recordSiteId === '' && resolvedRecordChoices.allowedSites.length === 1 ? resolvedRecordChoices.allowedSites[0].id : '');
+      const nextCategory = recordWorkCategoryId && resolvedRecordChoices.allowedWorkCategories.some((cat) => cat.id === recordWorkCategoryId)
+        ? recordWorkCategoryId
+        : (recordWorkCategoryId === '' && resolvedRecordChoices.allowedWorkCategories.length === 1 ? resolvedRecordChoices.allowedWorkCategories[0].id : '');
+      if (nextSite !== recordSiteId) setRecordSiteId(nextSite);
+      if (nextCategory !== recordWorkCategoryId) setRecordWorkCategoryId(nextCategory);
+      return;
+    }
+
+    // Background refresh while editing the same worker and shift start: never
+    // silently substitute another site or work category when a selection vanishes.
+    const siteInvalid = recordSiteId !== ''
+      && (resolvedRecordChoices.status !== 'matched' || !resolvedRecordChoices.allowedSites.some((site) => site.id === recordSiteId));
+    const categoryInvalid = recordWorkCategoryId !== ''
+      && (resolvedRecordChoices.status !== 'matched' || !resolvedRecordChoices.allowedWorkCategories.some((cat) => cat.id === recordWorkCategoryId));
+    if (siteInvalid || categoryInvalid) {
+      if (siteInvalid) setRecordSiteId('');
+      if (categoryInvalid) setRecordWorkCategoryId('');
+      setRecordChoicesWarning(
+        'Available work sites or categories changed while you were editing. Select a current option below, or confirm submitting without a work site and category.',
       );
+      setRecordUnconfirmedRefresh(true);
     }
-  }, [recordTarget, selectedWorkerChoices, recordSiteId, recordWorkCategoryId]);
+  }, [recordTarget, recordShiftStartIso, resolvedRecordChoices, recordSiteId, recordWorkCategoryId]);
 
   function openRecord(target: RecordTarget): void {
     returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     actionKeyRef.current = newActionKey();
     const start = target.refusal ? isoToGuamLocal(target.refusal.attempted_at) : '';
+    const startIso = guamLocalToIso(start);
     const worker = target.employeeId !== null
       ? (activity?.recordable_workers ?? []).find((row) => row.employee_id === target.employeeId)
       : undefined;
-    const defaults = defaultWorkChoiceFor(worker?.work_choices);
+    const defaults = singleChoiceDefaults(resolveWorkChoicesAt(toWorkChoiceCatalog(worker?.work_choices), startIso));
+    lastRecordContextRef.current = `${target.employeeId ?? ''}:${startIso ?? ''}`;
     setRecordStart(start);
     setRecordEnd('');
     setRecordSource('missed_punch');
@@ -259,6 +322,8 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     setRecordBreaks([]);
     setRecordReason('');
     setRecordError('');
+    setRecordChoicesWarning(null);
+    setRecordUnconfirmedRefresh(false);
     setRecordTarget(target);
   }
 
@@ -304,8 +369,13 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
       return;
     }
 
-    const allowedSites = selectedWorkerChoices?.allowed_sites ?? [];
-    const allowedCategories = selectedWorkerChoices?.allowed_work_categories ?? [];
+    if (recordUnconfirmedRefresh) {
+      setRecordError('Available work sites or categories changed while you were editing. Select a current option or click Continue without site & category before recording.');
+      return;
+    }
+
+    const allowedSites = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedSites : [];
+    const allowedCategories = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedWorkCategories : [];
     const siteAutoOnly = allowedSites.length === 1 && recordSiteId === allowedSites[0].id && recordWorkCategoryId === '';
     const categoryAutoOnly = allowedCategories.length === 1 && recordWorkCategoryId === allowedCategories[0].id && recordSiteId === '';
     const partialChoice = hasWorkerChoices && ((recordSiteId !== '') !== (recordWorkCategoryId !== '')) && !siteAutoOnly && !categoryAutoOnly;
@@ -350,7 +420,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
       }
     }
 
-    const includeWorkChoice = hasWorkerChoices && recordSiteId !== '' && recordWorkCategoryId !== '';
+    const includeWorkChoice = resolvedRecordChoices.status === 'matched' && recordSiteId !== '' && recordWorkCategoryId !== '';
 
     setRecordSaving(true);
     setRecordError('');
@@ -366,8 +436,8 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
         ...(includeWorkChoice ? {
           site_id: recordSiteId,
           work_category_id: recordWorkCategoryId,
-          ...(selectedWorkerChoices?.assignment_version != null
-            ? { assignment_version: selectedWorkerChoices.assignment_version }
+          ...(resolvedRecordChoices.assignmentVersion != null
+            ? { assignment_version: resolvedRecordChoices.assignmentVersion }
             : {}),
         } : {}),
         ...(formattedBreaks.length > 0 ? { breaks: formattedBreaks } : {}),
@@ -508,10 +578,10 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     ? activity.break_types
     : ['paid_rest', 'unpaid_meal'];
   const minUnpaidMealMinutes = activity.minimum_unpaid_meal_minutes ?? 30;
-  const workerAllowedSites = selectedWorkerChoices?.allowed_sites ?? [];
-  const workerAllowedCategories = selectedWorkerChoices?.allowed_work_categories ?? [];
-  const recordSiteAutoOnly = workerAllowedSites.length === 1 && recordSiteId === workerAllowedSites[0].id && recordWorkCategoryId === '';
-  const recordCategoryAutoOnly = workerAllowedCategories.length === 1 && recordWorkCategoryId === workerAllowedCategories[0].id && recordSiteId === '';
+  const workerAllowedSites = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedSites : [];
+  const workerAllowedCategories = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedWorkCategories : [];
+  const recordSiteAutoOnly = !recordUnconfirmedRefresh && workerAllowedSites.length === 1 && recordSiteId === workerAllowedSites[0].id && recordWorkCategoryId === '';
+  const recordCategoryAutoOnly = !recordUnconfirmedRefresh && workerAllowedCategories.length === 1 && recordWorkCategoryId === workerAllowedCategories[0].id && recordSiteId === '';
   const recordPartialChoice = hasWorkerChoices && ((recordSiteId !== '') !== (recordWorkCategoryId !== '')) && !recordSiteAutoOnly && !recordCategoryAutoOnly;
 
   return (
@@ -775,9 +845,12 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                   onChange={(e) => {
                     const selectedId = e.target.value ? Number(e.target.value) : null;
                     const chosen = selectableWorkers.find((worker) => worker.employee_id === selectedId);
-                    const defaults = defaultWorkChoiceFor(chosen?.work_choices);
+                    const defaults = singleChoiceDefaults(resolveWorkChoicesAt(toWorkChoiceCatalog(chosen?.work_choices), recordShiftStartIso));
+                    lastRecordContextRef.current = `${selectedId ?? ''}:${recordShiftStartIso ?? ''}`;
                     actionKeyRef.current = newActionKey();
                     setRecordError('');
+                    setRecordChoicesWarning(null);
+                    setRecordUnconfirmedRefresh(false);
                     setRecordSiteId(defaults.siteId);
                     setRecordWorkCategoryId(defaults.workCategoryId);
                     setRecordBreaks([]);
@@ -820,6 +893,34 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                 />
               </label>
             </div>
+            {recordChoicesWarning && (
+              <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3" role="alert" data-testid="staff-choices-refresh-warning">
+                <p className="text-xs font-medium text-amber-900">{recordChoicesWarning}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-[44px] sm:min-h-9"
+                  onClick={() => {
+                    setRecordError('');
+                    setRecordSiteId('');
+                    setRecordWorkCategoryId('');
+                    setRecordUnconfirmedRefresh(false);
+                    setRecordChoicesWarning(null);
+                  }}
+                >
+                  Continue without site &amp; category
+                </Button>
+              </div>
+            )}
+            {resolvedRecordChoices.status === 'no_assignment_for_date' && (
+              <p
+                className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-700"
+                data-testid="staff-no-assignment-for-date"
+              >
+                Assignment details for that shift date aren&apos;t available here — you can still submit this shift untagged.
+              </p>
+            )}
             {hasWorkerChoices && (
               <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3" data-testid="staff-record-work-choices">
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -831,14 +932,19 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                       disabled={recordSaving}
                       value={recordSiteId}
                       onChange={(e) => {
+                        const nextSite = e.target.value;
                         setRecordError('');
-                        setRecordSiteId(e.target.value);
+                        setRecordSiteId(nextSite);
+                        if (recordUnconfirmedRefresh && nextSite !== '' && recordWorkCategoryId !== '') {
+                          setRecordUnconfirmedRefresh(false);
+                          setRecordChoicesWarning(null);
+                        }
                       }}
                     >
                       <option value="">No site selected</option>
                       {workerAllowedSites.map((site) => (
                         <option key={site.id} value={site.id}>
-                          {site.name}{site.is_primary ? ' (Primary)' : ''}
+                          {site.name}{site.isPrimary ? ' (Primary)' : ''}
                         </option>
                       ))}
                     </select>
@@ -851,8 +957,13 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                       disabled={recordSaving}
                       value={recordWorkCategoryId}
                       onChange={(e) => {
+                        const nextCategory = e.target.value;
                         setRecordError('');
-                        setRecordWorkCategoryId(e.target.value);
+                        setRecordWorkCategoryId(nextCategory);
+                        if (recordUnconfirmedRefresh && recordSiteId !== '' && nextCategory !== '') {
+                          setRecordUnconfirmedRefresh(false);
+                          setRecordChoicesWarning(null);
+                        }
                       }}
                     >
                       <option value="">No work category selected</option>

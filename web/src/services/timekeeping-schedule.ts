@@ -181,10 +181,19 @@ export interface WorkerWorkCategoryChoice {
   name: string;
 }
 
+export interface WorkerWorkChoiceSnapshot {
+  assignment_version: number;
+  effective_from: string;
+  effective_to: string | null;
+  allowed_sites: WorkerWorkSiteChoice[];
+  allowed_work_categories: WorkerWorkCategoryChoice[];
+}
+
 export interface WorkerWorkChoices {
   assignment_version: number | null;
   allowed_sites: WorkerWorkSiteChoice[];
   allowed_work_categories: WorkerWorkCategoryChoice[];
+  history?: WorkerWorkChoiceSnapshot[];
 }
 
 export interface RecordableWorker {

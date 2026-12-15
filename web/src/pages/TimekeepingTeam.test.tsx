@@ -529,4 +529,242 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
       assignment_version: 2,
     });
   });
+
+  it('resolves historical assignment choices at entered shift start and offers untagged submit when no assignment covers that date', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue({
+      ...activity,
+      recordable_workers: [{
+        employee_id: 55,
+        full_name: 'Ana Cruz',
+        work_choices: {
+          assignment_version: 5,
+          allowed_sites: [{ id: '11', name: 'North Ramp', is_primary: true }],
+          allowed_work_categories: [{ id: '21', name: 'Admin Duties' }],
+          history: [
+            {
+              assignment_version: 5,
+              effective_from: '2026-12-08T00:00:00.000000+10:00',
+              effective_to: null,
+              allowed_sites: [{ id: '11', name: 'North Ramp', is_primary: true }],
+              allowed_work_categories: [{ id: '21', name: 'Admin Duties' }],
+            },
+            {
+              assignment_version: 4,
+              effective_from: '2026-12-01T00:00:00.000000+10:00',
+              effective_to: '2026-12-08T00:00:00.000000+10:00',
+              allowed_sites: [{ id: '10', name: 'Main Hangar', is_primary: true }],
+              allowed_work_categories: [{ id: '20', name: 'Flight Hours' }],
+            },
+          ],
+        },
+      }],
+    });
+    const createEntry = vi.spyOn(timekeepingScheduleApi, 'createStaffAssistedEntry').mockResolvedValue({
+      saved: true,
+      employee_id: 55,
+      shift: { id: '620', clocked_in_at: '2026-12-07T08:00:00+10:00', clocked_out_at: '2026-12-07T16:00:00+10:00', worked_seconds: 28_800 },
+      attendance: null,
+    });
+
+    render(<TimekeepingTeam />);
+    await user.click((await screen.findAllByRole('button', { name: 'Record work' }))[0]);
+    const dialog = await screen.findByRole('dialog');
+
+    await user.selectOptions(within(dialog).getByLabelText('Worker'), '55');
+    // Before typing Started, active v5 is shown.
+    expect((within(dialog).getByLabelText('Work site') as HTMLSelectElement).value).toBe('11');
+
+    // Entering yesterday's Started (Dec 7) resolves historical v4 (Main Hangar / Flight Hours)!
+    await user.type(within(dialog).getByLabelText('Started'), '2026-12-07T08:00');
+    await user.type(within(dialog).getByLabelText('Stopped'), '2026-12-07T16:00');
+    const siteSelect = within(dialog).getByLabelText('Work site') as HTMLSelectElement;
+    const catSelect = within(dialog).getByLabelText('Work category / job') as HTMLSelectElement;
+    expect(Array.from(siteSelect.options).map((o) => o.text)).toEqual(['No site selected', 'Main Hangar (Primary)']);
+    expect(Array.from(catSelect.options).map((o) => o.text)).toEqual(['No work category selected', 'Flight Hours']);
+    await user.selectOptions(siteSelect, '10');
+    await user.selectOptions(catSelect, '20');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Yesterday missed punch');
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+
+    await waitFor(() => expect(createEntry).toHaveBeenCalledTimes(1));
+    expect(createEntry.mock.calls[0][0]).toMatchObject({
+      employee_id: 55,
+      site_id: '10',
+      work_category_id: '20',
+      assignment_version: 4,
+    });
+
+    // Open again and enter a date before v4 (Nov 20) -> clear untagged notice, omits site/category/version.
+    await user.click((await screen.findAllByRole('button', { name: 'Record work' }))[0]);
+    const dialog2 = await screen.findByRole('dialog');
+    await user.selectOptions(within(dialog2).getByLabelText('Worker'), '55');
+    await user.type(within(dialog2).getByLabelText('Started'), '2026-11-20T08:00');
+    await user.type(within(dialog2).getByLabelText('Stopped'), '2026-11-20T12:00');
+    expect(within(dialog2).getByTestId('staff-no-assignment-for-date').textContent).toContain(
+      "Assignment details for that shift date aren't available here — you can still submit this shift untagged.",
+    );
+    expect(within(dialog2).queryByLabelText('Work site')).toBeNull();
+    await user.type(within(dialog2).getByLabelText('Reason'), 'Pre-assignment shift');
+    await user.click(within(dialog2).getByRole('button', { name: 'Record work' }));
+
+    await waitFor(() => expect(createEntry).toHaveBeenCalledTimes(2));
+    expect(createEntry.mock.calls[1][0]).not.toHaveProperty('site_id');
+    expect(createEntry.mock.calls[1][0]).not.toHaveProperty('work_category_id');
+    expect(createEntry.mock.calls[1][0]).not.toHaveProperty('assignment_version');
+  });
+
+  it('never silently substitutes a removed site on 30-second background refresh and blocks submit until confirmed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const initialActivity: TeamActivity = {
+      ...activity,
+      recordable_workers: [{
+        employee_id: 55,
+        full_name: 'Ana Cruz',
+        work_choices: {
+          assignment_version: 4,
+          allowed_sites: [
+            { id: '10', name: 'Main Hangar', is_primary: true },
+            { id: '11', name: 'North Ramp', is_primary: false },
+          ],
+          allowed_work_categories: [{ id: '20', name: 'Flight Hours' }],
+          history: [{
+            assignment_version: 4,
+            effective_from: '2026-12-01T00:00:00.000000+10:00',
+            effective_to: null,
+            allowed_sites: [
+              { id: '10', name: 'Main Hangar', is_primary: true },
+              { id: '11', name: 'North Ramp', is_primary: false },
+            ],
+            allowed_work_categories: [{ id: '20', name: 'Flight Hours' }],
+          }],
+        },
+      }],
+    };
+    const refreshedActivity: TeamActivity = {
+      ...activity,
+      recordable_workers: [{
+        employee_id: 55,
+        full_name: 'Ana Cruz',
+        work_choices: {
+          assignment_version: 5,
+          allowed_sites: [{ id: '11', name: 'North Ramp', is_primary: true }],
+          allowed_work_categories: [{ id: '20', name: 'Flight Hours' }],
+          history: [{
+            assignment_version: 5,
+            effective_from: '2026-12-01T00:00:00.000000+10:00',
+            effective_to: null,
+            allowed_sites: [{ id: '11', name: 'North Ramp', is_primary: true }],
+            allowed_work_categories: [{ id: '20', name: 'Flight Hours' }],
+          }],
+        },
+      }],
+    };
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity')
+      .mockResolvedValueOnce(initialActivity)
+      .mockResolvedValue(refreshedActivity);
+    const createEntry = vi.spyOn(timekeepingScheduleApi, 'createStaffAssistedEntry').mockResolvedValue({
+      saved: true,
+      employee_id: 55,
+      shift: { id: '625', clocked_in_at: '2026-12-07T08:00:00+10:00', clocked_out_at: '2026-12-07T12:00:00+10:00', worked_seconds: 14_400 },
+      attendance: null,
+    });
+
+    render(<TimekeepingTeam />);
+    await user.click((await screen.findAllByRole('button', { name: 'Record work' }))[0]);
+    const dialog = await screen.findByRole('dialog');
+
+    await user.selectOptions(within(dialog).getByLabelText('Worker'), '55');
+    await user.type(within(dialog).getByLabelText('Started'), '2026-12-07T08:00');
+    await user.type(within(dialog).getByLabelText('Stopped'), '2026-12-07T12:00');
+    await user.selectOptions(within(dialog).getByLabelText('Work site'), '10');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Confirmed after refresh');
+
+    // Trigger 30-second background refresh -> Site 10 is removed, leaving only Site 11.
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+
+    // Must NOT silently substitute Site 11! Clears site to '' and shows inline warning.
+    expect((within(dialog).getByLabelText('Work site') as HTMLSelectElement).value).toBe('');
+    expect(within(dialog).getByTestId('staff-choices-refresh-warning')).toBeTruthy();
+
+    // Submission is blocked while unconfirmed.
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+    expect(createEntry).not.toHaveBeenCalled();
+
+    // Explicitly re-selecting Site 11 clears the warning and submits with v5.
+    await user.selectOptions(within(dialog).getByLabelText('Work site'), '11');
+    expect(within(dialog).queryByTestId('staff-choices-refresh-warning')).toBeNull();
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+    await waitFor(() => expect(createEntry).toHaveBeenCalledTimes(1));
+    expect(createEntry.mock.calls[0][0]).toMatchObject({
+      employee_id: 55,
+      site_id: '11',
+      work_category_id: '20',
+      assignment_version: 5,
+    });
+  });
+
+  it('validates overlapping breaks, enforces the 10-break limit, and serializes overnight breaks and on-duty meals without fully_relieved', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue({
+      ...activity,
+      break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'],
+    });
+    const createEntry = vi.spyOn(timekeepingScheduleApi, 'createStaffAssistedEntry').mockResolvedValue({
+      saved: true,
+      employee_id: 55,
+      shift: { id: '630', clocked_in_at: '2026-12-07T22:00:00+10:00', clocked_out_at: '2026-12-08T06:00:00+10:00', worked_seconds: 28_800 },
+      attendance: null,
+    });
+
+    render(<TimekeepingTeam />);
+    await user.click((await screen.findAllByRole('button', { name: 'Record work' }))[0]);
+    const dialog = await screen.findByRole('dialog');
+
+    await user.selectOptions(within(dialog).getByLabelText('Worker'), '55');
+    await user.type(within(dialog).getByLabelText('Started'), '2026-12-07T22:00');
+    await user.type(within(dialog).getByLabelText('Stopped'), '2026-12-08T06:00');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Overnight coverage');
+
+    const addBreak = within(dialog).getByRole('button', { name: /Add break/i }) as HTMLButtonElement;
+    for (let i = 0; i < 10; i += 1) await user.click(addBreak);
+    expect(addBreak.disabled).toBe(true);
+    expect(within(dialog).getByText('You can record up to 10 breaks per shift.')).toBeTruthy();
+
+    for (let n = 10; n >= 3; n -= 1) {
+      await user.click(within(dialog).getByRole('button', { name: `Remove break ${n}` }));
+    }
+    expect(addBreak.disabled).toBe(false);
+
+    await user.selectOptions(within(dialog).getByLabelText('Break 1 type'), 'on_duty_meal');
+    await user.type(within(dialog).getByLabelText('Break 1 start'), '2026-12-07T23:45');
+    await user.type(within(dialog).getByLabelText('Break 1 end'), '2026-12-08T00:15');
+
+    await user.selectOptions(within(dialog).getByLabelText('Break 2 type'), 'paid_rest');
+    await user.type(within(dialog).getByLabelText('Break 2 start'), '2026-12-08T00:05');
+    await user.type(within(dialog).getByLabelText('Break 2 end'), '2026-12-08T00:20');
+
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+    expect(within(dialog).getByText('Breaks cannot overlap each other.')).toBeTruthy();
+    expect(createEntry).not.toHaveBeenCalled();
+
+    const b2Start = within(dialog).getByLabelText('Break 2 start') as HTMLInputElement;
+    const b2End = within(dialog).getByLabelText('Break 2 end') as HTMLInputElement;
+    await user.clear(b2Start);
+    await user.type(b2Start, '2026-12-08T02:00');
+    await user.clear(b2End);
+    await user.type(b2End, '2026-12-08T02:15');
+
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+    await waitFor(() => expect(createEntry).toHaveBeenCalledTimes(1));
+    expect(createEntry.mock.calls[0][0].breaks).toEqual([
+      { break_type: 'on_duty_meal', started_at: '2026-12-07T23:45:00+10:00', ended_at: '2026-12-08T00:15:00+10:00' },
+      { break_type: 'paid_rest', started_at: '2026-12-08T02:00:00+10:00', ended_at: '2026-12-08T02:15:00+10:00' },
+    ]);
+    expect(createEntry.mock.calls[0][0].breaks?.[0]).not.toHaveProperty('fully_relieved');
+  });
 });

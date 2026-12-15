@@ -49,6 +49,7 @@ import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, Ske
 import { WORK_LINES_PATH } from './work-lines';
 import { WORK_SUMMARY_PATH } from './work-summary';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
+import { resolveWorkChoicesAt, singleChoiceDefaults } from '@/lib/timekeeping-work-choices';
 
 interface PendingClockAttempt {
   action: 'clock_in' | 'clock_out' | 'break_start' | 'break_end';
@@ -1949,10 +1950,21 @@ function ManualRecoveryCard({
   const [breaks, setBreaks] = useState<RecoveryBreakDraft[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [choicesRefreshWarning, setChoicesRefreshWarning] = useState<string | null>(null);
+  const [unconfirmedRefresh, setUnconfirmedRefresh] = useState(false);
   const seededWorkChoicesRef = useRef(false);
+  const lastShiftStartRef = useRef<string | null>(null);
 
   const readyWorkChoices = state.status === 'ready' ? state.data.workChoices : undefined;
-  const hasChoices = Boolean(readyWorkChoices?.allowedSites.length && readyWorkChoices.allowedWorkCategories.length);
+  const readyLocalDate = state.status === 'ready' ? state.data.localDate : '';
+  const recoveryShiftStartIso = recoveryKind === 'outage_shift'
+    ? guamLocalToIso(startDate || readyLocalDate, startTime)
+    : null;
+  const resolvedChoices = useMemo(
+    () => resolveWorkChoicesAt(readyWorkChoices, recoveryShiftStartIso),
+    [readyWorkChoices, recoveryShiftStartIso],
+  );
+  const hasChoices = resolvedChoices.status === 'matched';
 
   useEffect(() => {
     if (state.status !== 'ready' || presetChecked) return;
@@ -1968,28 +1980,59 @@ function ManualRecoveryCard({
   useEffect(() => {
     if (!open) {
       seededWorkChoicesRef.current = false;
+      lastShiftStartRef.current = null;
+      setChoicesRefreshWarning(null);
+      setUnconfirmedRefresh(false);
       return;
     }
     if (state.status !== 'ready') return;
-    if (!hasChoices || !readyWorkChoices) {
-      setSelectedSiteId('');
-      setSelectedWorkCategoryId('');
-      seededWorkChoicesRef.current = false;
-      return;
-    }
+
     if (!seededWorkChoicesRef.current) {
       seededWorkChoicesRef.current = true;
-      setSelectedSiteId(readyWorkChoices.allowedSites.length === 1 ? readyWorkChoices.allowedSites[0].id : '');
-      setSelectedWorkCategoryId(readyWorkChoices.allowedWorkCategories.length === 1 ? readyWorkChoices.allowedWorkCategories[0].id : '');
+      lastShiftStartRef.current = recoveryShiftStartIso;
+      const defaults = singleChoiceDefaults(resolvedChoices);
+      setSelectedSiteId(defaults.siteId);
+      setSelectedWorkCategoryId(defaults.workCategoryId);
+      setChoicesRefreshWarning(null);
+      setUnconfirmedRefresh(false);
       return;
     }
-    if (selectedSiteId && !readyWorkChoices.allowedSites.some((site) => site.id === selectedSiteId)) {
-      setSelectedSiteId(readyWorkChoices.allowedSites.length === 1 ? readyWorkChoices.allowedSites[0].id : '');
+
+    if (lastShiftStartRef.current !== recoveryShiftStartIso) {
+      lastShiftStartRef.current = recoveryShiftStartIso;
+      setChoicesRefreshWarning(null);
+      setUnconfirmedRefresh(false);
+      if (resolvedChoices.status !== 'matched') {
+        setSelectedSiteId('');
+        setSelectedWorkCategoryId('');
+        return;
+      }
+      const nextSite = selectedSiteId && resolvedChoices.allowedSites.some((site) => site.id === selectedSiteId)
+        ? selectedSiteId
+        : (selectedSiteId === '' && resolvedChoices.allowedSites.length === 1 ? resolvedChoices.allowedSites[0].id : '');
+      const nextCategory = selectedWorkCategoryId && resolvedChoices.allowedWorkCategories.some((cat) => cat.id === selectedWorkCategoryId)
+        ? selectedWorkCategoryId
+        : (selectedWorkCategoryId === '' && resolvedChoices.allowedWorkCategories.length === 1 ? resolvedChoices.allowedWorkCategories[0].id : '');
+      if (nextSite !== selectedSiteId) setSelectedSiteId(nextSite);
+      if (nextCategory !== selectedWorkCategoryId) setSelectedWorkCategoryId(nextCategory);
+      return;
     }
-    if (selectedWorkCategoryId && !readyWorkChoices.allowedWorkCategories.some((cat) => cat.id === selectedWorkCategoryId)) {
-      setSelectedWorkCategoryId(readyWorkChoices.allowedWorkCategories.length === 1 ? readyWorkChoices.allowedWorkCategories[0].id : '');
+
+    // Background refresh while editing the same shift start: never silently
+    // substitute another option when a selected site or category disappears.
+    const siteInvalid = selectedSiteId !== ''
+      && (resolvedChoices.status !== 'matched' || !resolvedChoices.allowedSites.some((site) => site.id === selectedSiteId));
+    const categoryInvalid = selectedWorkCategoryId !== ''
+      && (resolvedChoices.status !== 'matched' || !resolvedChoices.allowedWorkCategories.some((cat) => cat.id === selectedWorkCategoryId));
+    if (siteInvalid || categoryInvalid) {
+      if (siteInvalid) setSelectedSiteId('');
+      if (categoryInvalid) setSelectedWorkCategoryId('');
+      setChoicesRefreshWarning(
+        'Available work sites or categories changed while you were editing. Select a current option below, or confirm submitting without a work site and category.',
+      );
+      setUnconfirmedRefresh(true);
     }
-  }, [open, state.status, hasChoices, readyWorkChoices, selectedSiteId, selectedWorkCategoryId]);
+  }, [open, state.status, recoveryShiftStartIso, resolvedChoices, selectedSiteId, selectedWorkCategoryId]);
 
   if (state.status !== 'ready') return null;
   const data = state.data;
@@ -2003,14 +2046,14 @@ function ManualRecoveryCard({
   const hasDifferentShift = target !== null && target.shiftId !== activeShiftId;
   const targetChanged = target === null || hasDifferentShift || target.breakId !== activeBreakId;
   const missedClockOut = recoveryKind === 'missed_clock_out';
-  const allowedSites = data.workChoices?.allowedSites ?? [];
-  const allowedCategories = data.workChoices?.allowedWorkCategories ?? [];
+  const allowedSites = resolvedChoices.status === 'matched' ? resolvedChoices.allowedSites : [];
+  const allowedCategories = resolvedChoices.status === 'matched' ? resolvedChoices.allowedWorkCategories : [];
   const offeredBreakTypes: readonly ClockBreakType[] = data.breakTypes && data.breakTypes.length > 0
     ? data.breakTypes
     : ['paid_rest', 'unpaid_meal'];
   const minUnpaidMealMinutes = data.minimumUnpaidMealMinutes ?? 30;
-  const siteAutoOnly = allowedSites.length === 1 && selectedSiteId === allowedSites[0].id && selectedWorkCategoryId === '';
-  const categoryAutoOnly = allowedCategories.length === 1 && selectedWorkCategoryId === allowedCategories[0].id && selectedSiteId === '';
+  const siteAutoOnly = !unconfirmedRefresh && allowedSites.length === 1 && selectedSiteId === allowedSites[0].id && selectedWorkCategoryId === '';
+  const categoryAutoOnly = !unconfirmedRefresh && allowedCategories.length === 1 && selectedWorkCategoryId === allowedCategories[0].id && selectedSiteId === '';
   const partialChoice = !missedClockOut && hasChoices && ((selectedSiteId !== '') !== (selectedWorkCategoryId !== '')) && !siteAutoOnly && !categoryAutoOnly;
 
   const bindCurrentTarget = (): void => {
@@ -2087,6 +2130,10 @@ function ManualRecoveryCard({
         return;
       }
     }
+    if (!missedClockOut && unconfirmedRefresh) {
+      setError('Available work sites or categories changed while you were editing. Select a current option or click Continue without site & category before saving.');
+      return;
+    }
     if (partialChoice) {
       setError('Choose both a work site and a work category, or leave both blank.');
       return;
@@ -2152,7 +2199,7 @@ function ManualRecoveryCard({
       }
     }
 
-    const includeWorkChoice = !missedClockOut && hasChoices && selectedSiteId !== '' && selectedWorkCategoryId !== '';
+    const includeWorkChoice = !missedClockOut && resolvedChoices.status === 'matched' && selectedSiteId !== '' && selectedWorkCategoryId !== '';
 
     setSubmitting(true);
     const result = await recoverTime({
@@ -2165,7 +2212,7 @@ function ManualRecoveryCard({
       ...(includeWorkChoice ? {
         siteId: selectedSiteId,
         workCategoryId: selectedWorkCategoryId,
-        assignmentVersion: data.workChoices?.assignmentVersion ?? null,
+        assignmentVersion: resolvedChoices.assignmentVersion,
       } : {}),
       ...(breakToClose ? {
         activeBreakId: target?.breakId,
@@ -2361,6 +2408,35 @@ function ManualRecoveryCard({
             </label>
           </div>
 
+          {recoveryKind === 'outage_shift' && choicesRefreshWarning && (
+            <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3" role="alert" data-testid="recovery-choices-refresh-warning">
+              <p className="text-xs font-medium text-amber-900">{choicesRefreshWarning}</p>
+              <EmpButton
+                type="button"
+                variant="secondary"
+                className="emp-btn-small min-h-[44px]"
+                onClick={() => {
+                  setError(null);
+                  setSelectedSiteId('');
+                  setSelectedWorkCategoryId('');
+                  setUnconfirmedRefresh(false);
+                  setChoicesRefreshWarning(null);
+                }}
+              >
+                Continue without site &amp; category
+              </EmpButton>
+            </div>
+          )}
+
+          {recoveryKind === 'outage_shift' && resolvedChoices.status === 'no_assignment_for_date' && (
+            <p
+              className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-700"
+              data-testid="recovery-no-assignment-for-date"
+            >
+              Assignment details for that shift date aren&apos;t available here — you can still submit this shift untagged.
+            </p>
+          )}
+
           {recoveryKind === 'outage_shift' && hasChoices && (
             <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3" data-testid="recovery-work-choices">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -2372,8 +2448,13 @@ function ManualRecoveryCard({
                     disabled={submitting}
                     value={selectedSiteId}
                     onChange={(e) => {
+                      const nextSite = e.target.value;
                       setError(null);
-                      setSelectedSiteId(e.target.value);
+                      setSelectedSiteId(nextSite);
+                      if (unconfirmedRefresh && nextSite !== '' && selectedWorkCategoryId !== '') {
+                        setUnconfirmedRefresh(false);
+                        setChoicesRefreshWarning(null);
+                      }
                     }}
                   >
                     <option value="">No site selected</option>
@@ -2393,8 +2474,13 @@ function ManualRecoveryCard({
                     disabled={submitting}
                     value={selectedWorkCategoryId}
                     onChange={(e) => {
+                      const nextCategory = e.target.value;
                       setError(null);
-                      setSelectedWorkCategoryId(e.target.value);
+                      setSelectedWorkCategoryId(nextCategory);
+                      if (unconfirmedRefresh && selectedSiteId !== '' && nextCategory !== '') {
+                        setUnconfirmedRefresh(false);
+                        setChoicesRefreshWarning(null);
+                      }
                     }}
                   >
                     <option value="">No work category selected</option>

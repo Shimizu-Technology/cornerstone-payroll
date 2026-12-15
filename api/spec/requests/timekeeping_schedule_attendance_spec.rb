@@ -1211,12 +1211,102 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
         expect(body["minimum_unpaid_meal_minutes"]).to be_an(Integer)
 
         ana_recordable = body["recordable_workers"].find { |row| row["employee_id"] == ana.id }
-        expect(ana_recordable["work_choices"]).to eq(
+        expect(ana_recordable["work_choices"]).to include(
           "assignment_version" => 1,
           "allowed_sites" => [ { "id" => hangar.id.to_s, "name" => "Main Hangar", "is_primary" => true } ],
           "allowed_work_categories" => [ { "id" => flight.id.to_s, "name" => "Flight Hours" } ]
         )
+        expect(ana_recordable.dig("work_choices", "history")).to match([
+          include(
+            "assignment_version" => 1,
+            "effective_from" => be_a(String),
+            "effective_to" => nil,
+            "allowed_sites" => [ { "id" => hangar.id.to_s, "name" => "Main Hangar", "is_primary" => true } ],
+            "allowed_work_categories" => [ { "id" => flight.id.to_s, "name" => "Flight Hours" } ]
+          )
+        ])
         expect(ana_recordable.to_json).not_to match(/rate|wage|pay_rate|hourly/i)
+      end
+    end
+
+    it "scopes bulk active and historical assignment choices strictly to the reviewer's and supervisor's authorized review groups" do
+      groups = nil
+      hangar = nil
+      ramp = nil
+      flight = nil
+      kitchen = nil
+      ENV[DemoOutbound::ENV_KEY] = "#{ENV[DemoOutbound::ENV_KEY]},sup@p208-demo.example"
+      supervisor = create(:user, role: :time_supervisor, organization: organization, company: demo_company,
+        clerk_id: "user_p320_supervisor", email: "sup@p208-demo.example")
+      CompanyAssignment.create!(user: supervisor, company: demo_company)
+
+      at(4, 12, 0) do
+        groups = set_up_groups!
+        TenantScope.with_company(demo_company.id) do
+          TimekeepingReviewGroupReviewer.create!(
+            company: demo_company, review_group_id: groups[:front], user: supervisor,
+            status: "active", assigned_by_user: org_admin, assigned_at: Time.current
+          )
+          hangar = TimekeepingSite.create!(company: demo_company, name: "Main Hangar", timezone: "Pacific/Guam", status: "active", created_by_user: org_admin)
+          ramp = TimekeepingSite.create!(company: demo_company, name: "North Ramp", timezone: "Pacific/Guam", status: "active", created_by_user: org_admin)
+          flight = TimekeepingWorkCategory.create!(company: demo_company, name: "Flight Hours", status: "active", created_by_user: org_admin)
+          kitchen = TimekeepingWorkCategory.create!(company: demo_company, name: "Back Kitchen", status: "active", created_by_user: org_admin)
+
+          # Ana starts in Front (v1: Main Hangar / Flight Hours).
+          ana_v1 = TimekeepingWorkerAssignment.active.find_by!(company_id: demo_company.id, employee_id: ana.id)
+          TimekeepingWorkerAssignmentSite.create!(company: demo_company, worker_assignment: ana_v1, site: hangar, is_primary: true)
+          TimekeepingWorkerAssignmentCategory.create!(company: demo_company, worker_assignment: ana_v1, work_category: flight)
+
+          # Ben starts in Back (v1: North Ramp / Back Kitchen) — outside the Front review group.
+          ben_v1 = TimekeepingWorkerAssignment.active.find_by!(company_id: demo_company.id, employee_id: ben.id)
+          TimekeepingWorkerAssignmentSite.create!(company: demo_company, worker_assignment: ben_v1, site: ramp, is_primary: true)
+          TimekeepingWorkerAssignmentCategory.create!(company: demo_company, worker_assignment: ben_v1, work_category: kitchen)
+        end
+      end
+
+      # On Dec 6: Ana gets v2 still in Front (North Ramp / Flight Hours); Ben transfers from Back -> Front (v2: Main Hangar / Flight Hours).
+      at(6, 9, 0) do
+        TenantScope.with_company(demo_company.id) do
+          service = Timekeeping::Assignments.new
+          auth = ->(_locked) { org_admin }
+          service.assign_worker!(company: demo_company, employee_id: ana.id,
+            params: { review_group_id: groups[:front], site_ids: [ ramp.id ], primary_site_id: ramp.id, work_category_ids: [ flight.id ] },
+            authorize: auth)
+          service.assign_worker!(company: demo_company, employee_id: ben.id,
+            params: { review_group_id: groups[:front], site_ids: [ hangar.id ], primary_site_id: hangar.id, work_category_ids: [ flight.id ] },
+            authorize: auth)
+        end
+      end
+
+      at(7, 12, 0) do
+        # 1. HTTP admin team activity for Front-scoped reviewer (manager role):
+        get "/api/v1/admin/timekeeping_team/activity", params: { week_start: "2026-12-06" }, headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+
+        # 2. Supervisor audience payload for Front-scoped time_supervisor:
+        supervisor_payload = TenantScope.with_company(demo_company.id) do
+          Timekeeping::TeamActivity.new(audience: :supervisor).activity_payload(
+            company: demo_company,
+            actor: supervisor,
+            week_start: "2026-12-06"
+          )
+        end
+
+        [ response.parsed_body, supervisor_payload ].each do |payload|
+          by_id = payload["recordable_workers"].index_by { |row| row["employee_id"] }
+
+          # Ana stayed in Front for both v1 and v2 -> sees both versions in history.
+          ana_history = by_id.fetch(ana.id).dig("work_choices", "history")
+          expect(ana_history.map { |snap| snap["assignment_version"] }).to eq([ 2, 1 ])
+          expect(ana_history[0]["effective_to"]).to be_nil
+          expect(ana_history[1]["effective_to"]).to eq(ana_history[0]["effective_from"])
+
+          # Ben transferred from Back (v1) to Front (v2) -> sees ONLY Front's v2, NEVER Back's v1 ("Back Kitchen").
+          ben_history = by_id.fetch(ben.id).dig("work_choices", "history")
+          expect(ben_history.map { |snap| snap["assignment_version"] }).to eq([ 2 ])
+          expect(by_id.fetch(ben.id).to_json).not_to include("Back Kitchen")
+          expect(by_id.fetch(ben.id).to_json).not_to match(/rate|wage|pay_rate|hourly/i)
+        end
       end
     end
   end

@@ -175,35 +175,64 @@ module Timekeeping
         )
       end
 
-      def available_choices_payload(company:, clock_subject:)
-        assignment = if clock_subject
-          TimekeepingWorkerAssignment.active
-            .where(company_id: company.id, clock_subject_id: clock_subject.id)
-            .includes(:schedule, :review_group, assignment_sites: :site, assignment_categories: :work_category)
-            .first
-        end
+      CHOICE_HISTORY_LOOKBACK = 45.days
 
-        active_sites = assignment ? assignment.assignment_sites.select { |as| as.site&.active? } : []
-        active_categories = assignment ? assignment.assignment_categories.select { |ac| ac.work_category&.active? } : []
+      # Serializes one worker assignment's active sites and work categories
+      # with its effective window (matching validate_selection! at `at`).
+      # Names and IDs only — never pay rates or wages.
+      def serialize_choice_snapshot(assignment, include_site_metadata: false)
+        active_sites = assignment.assignment_sites.select { |as| as.site&.active? }
+        active_categories = assignment.assignment_categories.select { |ac| ac.work_category&.active? }
 
         {
-          "assignment_version" => assignment&.version,
+          "assignment_version" => assignment.version,
+          "effective_from" => assignment.assigned_at.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601(6),
+          "effective_to" => assignment.superseded_at&.in_time_zone(PayrollBusinessClock::TIME_ZONE)&.iso8601(6),
           "allowed_sites" => active_sites.sort_by { |as| [ as.is_primary? ? 0 : 1, as.site.name.downcase, as.site.id ] }.map do |as|
-            {
+            site = {
               "id" => as.site.id.to_s,
               "name" => as.site.name,
-              "code" => as.site.code,
-              "timezone" => as.site.timezone,
               "is_primary" => as.is_primary?
             }
+            if include_site_metadata
+              site["code"] = as.site.code
+              site["timezone"] = as.site.timezone
+            end
+            site
           end,
           "allowed_work_categories" => active_categories.sort_by { |ac| [ ac.work_category.name.downcase, ac.work_category.id ] }.map do |ac|
-            {
+            category = {
               "id" => ac.work_category.id.to_s,
-              "name" => ac.work_category.name,
-              "code" => ac.work_category.code
+              "name" => ac.work_category.name
             }
+            category["code"] = ac.work_category.code if include_site_metadata
+            category
           end
+        }
+      end
+
+      def available_choices_payload(company:, clock_subject:, now: Time.current)
+        assignments = if clock_subject
+          cutoff = now - CHOICE_HISTORY_LOOKBACK
+          TimekeepingWorkerAssignment
+            .where(company_id: company.id, clock_subject_id: clock_subject.id)
+            .where("superseded_at IS NULL OR superseded_at > ?", cutoff)
+            .order(version: :desc, assigned_at: :desc, id: :desc)
+            .limit(HISTORY_LIMIT)
+            .includes(assignment_sites: :site, assignment_categories: :work_category)
+            .to_a
+        else
+          []
+        end
+
+        snapshots = assignments.map { |row| serialize_choice_snapshot(row, include_site_metadata: true) }
+        active_snapshot = snapshots.find { |row| row["effective_to"].nil? }
+
+        {
+          "assignment_version" => active_snapshot&.fetch("assignment_version"),
+          "allowed_sites" => active_snapshot ? active_snapshot["allowed_sites"] : [],
+          "allowed_work_categories" => active_snapshot ? active_snapshot["allowed_work_categories"] : [],
+          "history" => snapshots
         }
       end
 
