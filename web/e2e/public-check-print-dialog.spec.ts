@@ -266,9 +266,11 @@ test('a payment release hold is explained above the fold on desktop and phone', 
     await page.setViewportSize(viewport);
     const banner = workspace.getByRole('alert', { name: /Printing is paused: payment is on hold for 2 paychecks/ });
     await expect(banner).toBeVisible();
-    await expect(banner).toContainText('Ask an administrator to review those hours');
+    await expect(banner).toContainText('Ask an administrator to review those hours. Printing can resume once the hold is cleared.');
     const bounds = await banner.boundingBox();
-    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(viewport.height);
+    // The sticky footer must not cover the banner.
+    const footer = await workspace.locator('#check-print-hold-footer').locator('..').boundingBox();
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(footer!.y);
     const selectAll = workspace.getByRole('button', { name: 'Select all checks (0 of 2 can print)' });
     await expect(selectAll).toBeDisabled();
     await expect(selectAll).toHaveAccessibleDescription(/committed without a saved time record/);

@@ -93,27 +93,39 @@ function packageBadge(printRun: CheckPrintRun): ReactElement {
   return <Badge variant="success">Generated</Badge>;
 }
 
-// Reasons the check queue gives for one check on its own. Any other reason on
-// a paycheck is a payment release hold (p2.10), shown once for the pay run.
+// Reasons the check queue gives for one check on its own. Any other reason
+// is a payment hold.
 const SINGLE_CHECK_REASONS: ReadonlySet<string> = new Set([
   'Voided checks cannot be printed',
   'Checks with no net pay cannot be printed',
   'Assign a check number before printing',
 ]);
 
-// Plain words for the release holds PayrollSourceFreshness returns; an
-// unknown hold shows the server's own message.
-const RELEASE_HOLD_WORDS: Record<string, string> = {
+// The release holds PayrollSourceFreshness puts on a whole committed pay run,
+// in plain words. Package generation checks them for the whole pay run, so
+// while one is on the queue no check on it can be packaged. Any other hold
+// belongs to one paycheck and shows the server's own message.
+const PERIOD_HOLD_WORDS: Record<string, string> = {
   'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.':
-    'This payroll was committed without a saved time record for its hours. To keep pay correct, these paychecks can\'t be printed yet. Ask an administrator to review those hours before payment is released; then you can print.',
+    'This payroll was committed without a saved time record for its hours. To keep pay correct, these paychecks can\'t be printed yet. Ask an administrator to review those hours. Printing can resume once the hold is cleared.',
   'Time changed after this payroll was committed. Record an approved late-correction plan that pays the change through one later payroll before releasing payment.':
-    'Someone changed time after this payroll was committed. To keep pay correct, these paychecks can\'t be printed yet. Ask an administrator to record an approved late-correction plan, which pays the change on one later payroll; then you can print.',
+    'Someone changed time after this payroll was committed. To keep pay correct, these paychecks can\'t be printed yet. Ask an administrator to record an approved late-correction plan, which pays the change on one later payroll. Printing can resume once the hold is cleared.',
 };
+const PERIOD_HOLD_ROW_NOTE = 'Waiting for this pay run\'s payment hold. See the note at the top.';
 
-const releaseHoldReason = (item: CheckPrintQueueItem): string | null =>
-  item.source_type === 'payroll_item' && !item.eligible && item.disabled_reason && !SINGLE_CHECK_REASONS.has(item.disabled_reason)
-    ? item.disabled_reason
-    : null;
+// A pay-run hold makes every check on the queue unselectable, whatever the
+// filters, so nothing the server would refuse can be chosen.
+function withPeriodHold(data: CheckPrintQueueResponse): CheckPrintQueueResponse {
+  if (!data.items.some((item) => item.disabled_reason && PERIOD_HOLD_WORDS[item.disabled_reason])) return data;
+  return {
+    ...data,
+    items: data.items.map((item) => item.eligible ? { ...item, eligible: false, disabled_reason: PERIOD_HOLD_ROW_NOTE } : item),
+    meta: { ...data.meta, eligible: 0 },
+  };
+}
+
+const heldReason = (item: CheckPrintQueueItem): string | null =>
+  !item.eligible && item.disabled_reason && !SINGLE_CHECK_REASONS.has(item.disabled_reason) ? item.disabled_reason : null;
 
 const PREPARED_OR_LATER: ReadonlyArray<CheckPrintQueueItem['status']> = ['prepared', 'printed', 'delivered', 'paid'];
 // A delivered or paid check is payment evidence; its number is not refilled.
@@ -226,7 +238,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
 
   selectedRef.current = selected;
 
-  const applyQueue = useCallback((data: CheckPrintQueueResponse, options?: ApplyQueueOptions) => {
+  const applyQueue = useCallback((response: CheckPrintQueueResponse, options?: ApplyQueueOptions) => {
+    const data = withPeriodHold(response);
     const previousQueue = queueRef.current;
     queueRef.current = data;
     setQueue(data);
@@ -486,11 +499,16 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const filtersApplied = sourceFilter !== 'all' || statusFilter !== 'all';
   const allSelectableItems = visibleItems.filter((item) => item.eligible);
   const releaseHolds = useMemo(() => {
-    const reasons = (queue?.items || []).map(releaseHoldReason).filter((reason): reason is string => reason !== null);
-    return { count: reasons.length, reasons: [...new Set(reasons)] };
+    const held = (queue?.items || []).filter((item) => heldReason(item) !== null);
+    const reasons = [...new Set(held.map(heldReason).filter((reason): reason is string => reason !== null && reason !== PERIOD_HOLD_ROW_NOTE))];
+    return {
+      paychecks: held.filter((item) => item.source_type === 'payroll_item').length,
+      waiting: held.filter((item) => item.disabled_reason === PERIOD_HOLD_ROW_NOTE).length,
+      reasons,
+    };
   }, [queue]);
-  const releaseHoldWords = releaseHolds.reasons.map((reason) => RELEASE_HOLD_WORDS[reason] ?? reason).join(' ');
-  const visibleHeldCount = visibleItems.filter((item) => releaseHoldReason(item) !== null).length;
+  const releaseHoldWords = releaseHolds.reasons.map((reason) => PERIOD_HOLD_WORDS[reason] ?? reason).join(' ');
+  const visibleHeldCount = visibleItems.filter((item) => heldReason(item) !== null).length;
   // The hold explains a disabled button only when nothing else could be chosen.
   const selectAllHeld = visibleHeldCount > 0 && allSelectableItems.length === 0;
   const unpreparedSelectableItems = allSelectableItems.filter((item) => ['unprinted', 'pending'].includes(item.status));
@@ -502,7 +520,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   });
 
   const selectedItems = useMemo(() => (queue?.items || []).filter((item) => selected.has(item.key)), [queue, selected]);
-  const generateHeld = releaseHolds.count > 0 && selectedItems.length === 0 && !(queue?.items || []).some((item) => item.eligible);
+  const generateHeld = releaseHolds.reasons.length > 0 && selectedItems.length === 0 && !(queue?.items || []).some((item) => item.eligible);
   const generationInputSignature = useMemo(() => JSON.stringify({
     payrollItemIds: selectedItems.filter((item) => item.source_type === 'payroll_item').map((item) => item.source_id),
     nonEmployeeCheckIds: selectedItems.filter((item) => item.source_type === 'non_employee_check').map((item) => item.source_id),
@@ -907,14 +925,15 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
             <div className="min-h-0 flex-1 overflow-y-auto">
               <div className="grid min-w-0 lg:grid-cols-[minmax(0,1fr)_390px]">
                 <section className="min-w-0 border-r border-neutral-200 p-4 sm:p-5 lg:p-6">
-                  {releaseHolds.count > 0 && (
+                  {releaseHolds.reasons.length > 0 && (
                     <div role="alert" aria-labelledby="check-print-hold-title" className="mb-5 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
                       <div className="flex items-start gap-3">
                         <TriangleAlert aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
                         <div className="min-w-0">
-                          <p id="check-print-hold-title" className="text-base font-semibold">Printing is paused: payment is on hold for {releaseHolds.count === 1 ? '1 paycheck' : `${releaseHolds.count} paychecks`}</p>
+                          <p id="check-print-hold-title" className="text-base font-semibold">Printing is paused: payment is on hold for {releaseHolds.paychecks === 1 ? '1 paycheck' : `${releaseHolds.paychecks} paychecks`}</p>
                           <p id="check-print-hold-reason" className="mt-1 text-sm leading-6">{releaseHoldWords}</p>
-                          {releaseHolds.reasons.some((reason) => RELEASE_HOLD_WORDS[reason]) && <p className="mt-2 text-xs leading-5 text-amber-900">Payroll's note: {releaseHolds.reasons.filter((reason) => RELEASE_HOLD_WORDS[reason]).join(' ')}</p>}
+                          {releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{releaseHolds.waiting === 1 ? 'The other check on this pay run waits too' : `The other ${releaseHolds.waiting} checks on this pay run wait too`}: a print package covers the whole pay run, so none can be printed until the hold is cleared.</p>}
+                          {releaseHolds.reasons.some((reason) => PERIOD_HOLD_WORDS[reason]) && <p className="mt-2 text-xs leading-5 text-amber-900">Payroll's note: {releaseHolds.reasons.filter((reason) => PERIOD_HOLD_WORDS[reason]).join(' ')}</p>}
                         </div>
                       </div>
                     </div>
@@ -935,7 +954,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                     </div>
                   </div>
                   <div role="group" aria-label="Choose checks" className="mb-4 flex flex-wrap gap-2">
-                    <Button variant="outline" disabled={worksheetLocked || allSelectableItems.length === 0 || allSelectableSelected} title={selectAllHeld ? releaseHoldWords : undefined} aria-describedby={selectAllHeld ? 'check-print-hold-reason' : undefined} onClick={() => addToSelection(allSelectableItems)}>{filtersApplied ? 'Select all shown' : 'Select all checks'} ({visibleHeldCount > 0 ? `${allSelectableItems.length} of ${allSelectableItems.length + visibleHeldCount} can print` : allSelectableItems.length})</Button>
+                    {/* Disabled buttons take no pointer events, so the hover reason sits on a wrapper. */}
+                    <span className="inline-flex" title={selectAllHeld ? releaseHoldWords : undefined}><Button variant="outline" disabled={worksheetLocked || allSelectableItems.length === 0 || allSelectableSelected} aria-describedby={selectAllHeld ? 'check-print-hold-reason' : undefined} onClick={() => addToSelection(allSelectableItems)}>{filtersApplied ? 'Select all shown' : 'Select all checks'} ({visibleHeldCount > 0 ? `${allSelectableItems.length} of ${allSelectableItems.length + visibleHeldCount} can print` : allSelectableItems.length})</Button></span>
                     {unpreparedSelectableItems.length > 0 && unpreparedSelectableItems.length < allSelectableItems.length && <Button variant="outline" disabled={worksheetLocked} onClick={() => addToSelection(unpreparedSelectableItems)}>Select not prepared ({unpreparedSelectableItems.length})</Button>}
                     <Button variant="ghost" disabled={worksheetLocked || selected.size === 0} onClick={() => setSelected(new Set())}>Clear selection</Button>
                   </div>
@@ -1134,7 +1154,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
             {!run && !generationActive && generateHeld && <p id="check-print-hold-footer" className="mr-auto self-center text-sm font-medium text-amber-900">Payment is on hold, so no checks can print yet. See the note at the top.</p>}
             {!run && !generationActive && !generateHeld && <p className="mr-auto self-center text-sm text-neutral-700">{printerWorking ? <span className="font-medium text-blue-900">Switching printer…</span> : printerName ? <>Printer: <strong>{printerName}</strong></> : <span className="font-medium text-amber-800">Choose a printer first</span>}</p>}
             <Button variant="outline" onClick={requestClose}>Close</Button>
-            {!run && !generationActive && <Button loading={startingGeneration} loadingLabel="Starting generation…" onClick={() => void generate()} disabled={selectedItems.length === 0 || !queue?.meta.printer_profile || Boolean(generateBlockedReason)} title={generateHeld ? releaseHoldWords : undefined} aria-describedby={generateHeld ? 'check-print-hold-footer check-print-hold-reason' : undefined}>{replacementMode ? 'Generate replacement package' : 'Generate and save package'}</Button>}
+            {!run && !generationActive && <span className="flex flex-col sm:inline-flex" title={generateHeld ? releaseHoldWords : undefined}><Button loading={startingGeneration} loadingLabel="Starting generation…" onClick={() => void generate()} disabled={selectedItems.length === 0 || !queue?.meta.printer_profile || Boolean(generateBlockedReason)} aria-describedby={generateHeld ? 'check-print-hold-footer check-print-hold-reason' : undefined}>{replacementMode ? 'Generate replacement package' : 'Generate and save package'}</Button></span>}
             {generationActive && <Button loading loadingLabel="Generating package…">Generating package…</Button>}
             {run && run.confirmation_state !== 'outdated' && <Button variant="outline" onClick={() => void prepareNewPackage(false)} disabled={packageBusy} className="gap-2"><Plus className="h-4 w-4" />Create another package</Button>}
             {run?.confirmation_state === 'outdated' && <Button onClick={() => void prepareNewPackage(true)} disabled={packageBusy}>Generate replacement package</Button>}

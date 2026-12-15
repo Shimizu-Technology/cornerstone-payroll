@@ -194,28 +194,39 @@ describe('UnifiedCheckPrintDialog', () => {
   describe('payment release hold', () => {
     const UNSEALED = 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.';
     const STALE = 'Time changed after this payroll was committed. Record an approved late-correction plan that pays the change through one later payroll before releasing payment.';
-    const heldQueue = (reason: string): CheckPrintQueueResponse => ({
-      items: [
-        { ...queue.items[0], eligible: false, disabled_reason: reason },
-        { ...queue.items[0], key: 'payroll_item:8', source_id: 8, check_number: '4102', payee: 'Bo Sample', amount: 650, eligible: false, disabled_reason: reason },
-        { ...queue.items[0], key: 'payroll_item:9', source_id: 9, check_number: '4103', payee: 'Cy Example', amount: 0, eligible: false, disabled_reason: 'Checks with no net pay cannot be printed' },
-      ],
-      meta: { ...queue.meta, total: 3, eligible: 0, unprinted: 3 },
+    const UNSEALED_WORDS = /committed without a saved time record for its hours.*Ask an administrator to review those hours\. Printing can resume once the hold is cleared\./;
+    const paycheck = (id: number, reason: string | null, overrides: Partial<CheckPrintQueueResponse['items'][number]> = {}) => ({
+      ...queue.items[0], key: `payroll_item:${id}`, source_id: id, check_number: String(4100 + id), payee: `Demo Worker ${id}`,
+      eligible: reason === null, disabled_reason: reason, ...overrides,
     });
+    const vendorCheck = (id: number) => ({
+      ...queue.items[0], key: `non_employee_check:${id}`, source_type: 'non_employee_check' as const, source_id: id, check_number: String(4200 + id),
+      payee: `Demo Vendor ${id}`, kind: 'non_employee' as const, kind_label: 'Non-employee check', eligible: true, disabled_reason: null,
+    });
+    const queueOf = (items: CheckPrintQueueResponse['items']): CheckPrintQueueResponse => ({
+      items, meta: { ...queue.meta, total: items.length, eligible: items.filter((item) => item.eligible).length, unprinted: items.length },
+    });
+    const heldQueue = (reason: string): CheckPrintQueueResponse => queueOf([
+      paycheck(7, reason),
+      paycheck(8, reason),
+      paycheck(9, 'Checks with no net pay cannot be printed', { amount: 0 }),
+    ]);
+    const hoverTitle = (button: HTMLElement): string => (button.parentElement as HTMLElement).title;
 
-    const expectHeldButtons = (plainWords: RegExp) => {
-      const banner = screen.getByRole('alert', { name: /Printing is paused: payment is on hold for 2 paychecks/ });
+    const expectHeldButtons = (plainWords: RegExp, title: string, selectAllName: string) => {
+      const banner = screen.getByRole('alert', { name: title });
       const reason = within(banner).getByText(plainWords);
       expect(reason.id).toBe('check-print-hold-reason');
 
-      const selectAll = screen.getByRole('button', { name: 'Select all checks (0 of 2 can print)' }) as HTMLButtonElement;
+      const selectAll = screen.getByRole('button', { name: selectAllName }) as HTMLButtonElement;
       expect(selectAll.disabled).toBe(true);
-      expect(selectAll.title).toMatch(plainWords);
+      // Disabled buttons take no pointer events, so the hover text is on the wrapper.
+      expect(hoverTitle(selectAll)).toMatch(plainWords);
       expect(selectAll.getAttribute('aria-describedby')).toBe('check-print-hold-reason');
 
       const generate = screen.getByRole('button', { name: 'Generate and save package' }) as HTMLButtonElement;
       expect(generate.disabled).toBe(true);
-      expect(generate.title).toMatch(plainWords);
+      expect(hoverTitle(generate)).toMatch(plainWords);
       expect(generate.getAttribute('aria-describedby')?.split(' ')).toEqual(['check-print-hold-footer', 'check-print-hold-reason']);
       expect(document.getElementById('check-print-hold-footer')?.textContent).toMatch(/Payment is on hold, so no checks can print yet/);
       return banner;
@@ -224,10 +235,11 @@ describe('UnifiedCheckPrintDialog', () => {
     it('explains an unsealed payroll hold in plain words and on both disabled buttons', async () => {
       apiMocks.printQueue.mockResolvedValue(heldQueue(UNSEALED));
       renderDialog();
-      await screen.findByText('Bo Sample');
-      const banner = expectHeldButtons(/committed without a saved time record for its hours.*Ask an administrator to review those hours before payment is released/);
+      await screen.findByText('Demo Worker 8');
+      const banner = expectHeldButtons(UNSEALED_WORDS, 'Printing is paused: payment is on hold for 2 paychecks', 'Select all checks (0 of 2 can print)');
       // The server's exact wording stays visible so nothing factual is lost.
       expect(within(banner).getByText(`Payroll's note: ${UNSEALED}`)).toBeTruthy();
+      expect(within(banner).queryByText(/then you can print/i)).toBeNull();
       // The no-net-pay check keeps its own reason and does not count as held.
       expect(screen.getAllByText('Checks with no net pay cannot be printed').length).toBeGreaterThan(0);
     });
@@ -235,17 +247,85 @@ describe('UnifiedCheckPrintDialog', () => {
     it('explains a time-changed-after-commit hold the same way', async () => {
       apiMocks.printQueue.mockResolvedValue(heldQueue(STALE));
       renderDialog();
-      await screen.findByText('Bo Sample');
-      const banner = expectHeldButtons(/changed time after this payroll was committed.*approved late-correction plan/);
+      await screen.findByText('Demo Worker 8');
+      const banner = expectHeldButtons(/changed time after this payroll was committed.*approved late-correction plan.*Printing can resume once the hold is cleared/,
+        'Printing is paused: payment is on hold for 2 paychecks', 'Select all checks (0 of 2 can print)');
       expect(within(banner).getByText(`Payroll's note: ${STALE}`)).toBeTruthy();
+    });
+
+    it('says 1 paycheck for a single held paycheck', async () => {
+      apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, UNSEALED)]));
+      renderDialog();
+      await screen.findByText('Demo Worker 7');
+      expectHeldButtons(UNSEALED_WORDS, 'Printing is paused: payment is on hold for 1 paycheck', 'Select all checks (0 of 1 can print)');
+    });
+
+    it('holds a non-employee check with the pay run, under every source filter', async () => {
+      const user = userEvent.setup();
+      apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, UNSEALED), vendorCheck(21)]));
+      renderDialog();
+      await screen.findByText('Demo Vendor 21');
+      const banner = expectHeldButtons(UNSEALED_WORDS, 'Printing is paused: payment is on hold for 1 paycheck', 'Select all checks (0 of 2 can print)');
+      expect(within(banner).getByText(/The other check on this pay run waits too: a print package covers the whole pay run/)).toBeTruthy();
+      screen.getAllByRole('checkbox', { name: 'Select check 4221' }).forEach((box) => expect((box as HTMLInputElement).disabled).toBe(true));
+      expect(screen.getAllByText("Waiting for this pay run's payment hold. See the note at the top.").length).toBeGreaterThan(0);
+
+      await user.click(screen.getByRole('button', { name: 'Non-employees' }));
+      expectHeldButtons(UNSEALED_WORDS, 'Printing is paused: payment is on hold for 1 paycheck', 'Select all shown (0 of 1 can print)');
+      await user.click(screen.getByRole('button', { name: 'Employees' }));
+      expectHeldButtons(UNSEALED_WORDS, 'Printing is paused: payment is on hold for 1 paycheck', 'Select all shown (0 of 1 can print)');
+      expect(apiMocks.createPrintGeneration).not.toHaveBeenCalled();
+    });
+
+    it('keeps a one-paycheck hold to that paycheck, so other checks stay selectable under filters', async () => {
+      const user = userEvent.setup();
+      const correction = 'Connect corrected hours and wait for Source confirmation before preparing or issuing payment';
+      apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, correction), paycheck(8, null), vendorCheck(21)]));
+      renderDialog();
+      await screen.findByText('Demo Vendor 21');
+      const banner = screen.getByRole('alert', { name: 'Printing is paused: payment is on hold for 1 paycheck' });
+      expect(within(banner).getByText(correction).id).toBe('check-print-hold-reason');
+      expect(within(banner).queryByText(/waits too/)).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Clear selection' }));
+
+      await user.click(screen.getByRole('button', { name: 'Employees' }));
+      const selectShown = screen.getByRole('button', { name: 'Select all shown (1 of 2 can print)' }) as HTMLButtonElement;
+      expect(selectShown.disabled).toBe(false);
+      expect(selectShown.hasAttribute('aria-describedby')).toBe(false);
+      await user.click(selectShown);
+      const generate = screen.getByRole('button', { name: 'Generate and save package' }) as HTMLButtonElement;
+      expect(generate.disabled).toBe(false);
+      expect(generate.hasAttribute('aria-describedby')).toBe(false);
+      expect(hoverTitle(generate)).toBe('');
+      expect(document.getElementById('check-print-hold-footer')).toBeNull();
+
+      await user.click(screen.getByRole('button', { name: 'Non-employees' }));
+      expect(screen.getByRole('button', { name: 'Select all shown (1)' })).toBeTruthy();
+      expect(screen.getByRole('alert', { name: 'Printing is paused: payment is on hold for 1 paycheck' })).toBeTruthy();
+    });
+
+    it('lists distinct holds together next to ordinary voided and no-pay checks', async () => {
+      apiMocks.printQueue.mockResolvedValue(queueOf([
+        paycheck(7, UNSEALED),
+        paycheck(8, 'Payroll time is no longer authorized to pay this payroll.'),
+        paycheck(9, 'Voided checks cannot be printed', { status: 'voided' }),
+        paycheck(10, 'Checks with no net pay cannot be printed', { amount: 0 }),
+      ]));
+      renderDialog();
+      await screen.findByText('Demo Worker 10');
+      const banner = expectHeldButtons(/committed without a saved time record.*Payroll time is no longer authorized to pay this payroll\./,
+        'Printing is paused: payment is on hold for 2 paychecks', 'Select all checks (0 of 2 can print)');
+      // Only the translated message is repeated as Payroll's note.
+      expect(within(banner).getByText(`Payroll's note: ${UNSEALED}`)).toBeTruthy();
+      expect(within(banner).queryByText(/Voided|no net pay/)).toBeNull();
     });
 
     it('shows an unfamiliar hold in the server words', async () => {
       const other = 'Payroll time is no longer authorized to pay this payroll.';
       apiMocks.printQueue.mockResolvedValue(heldQueue(other));
       renderDialog();
-      await screen.findByText('Bo Sample');
-      const banner = expectHeldButtons(/no longer authorized/);
+      await screen.findByText('Demo Worker 8');
+      const banner = expectHeldButtons(/no longer authorized/, 'Printing is paused: payment is on hold for 2 paychecks', 'Select all checks (0 of 2 can print)');
       expect(within(banner).getByText(other).id).toBe('check-print-hold-reason');
       expect(within(banner).queryByText(/Payroll's note/)).toBeNull();
     });
@@ -258,7 +338,7 @@ describe('UnifiedCheckPrintDialog', () => {
       expect(document.getElementById('check-print-hold-reason')).toBeNull();
       await user.click(screen.getByRole('button', { name: 'Clear selection' }));
       const selectAll = screen.getByRole('button', { name: 'Select all checks (1)' }) as HTMLButtonElement;
-      expect(selectAll.title).toBe('');
+      expect(hoverTitle(selectAll)).toBe('');
       expect(selectAll.hasAttribute('aria-describedby')).toBe(false);
       await user.click(selectAll);
       const generate = screen.getByRole('button', { name: 'Generate and save package' }) as HTMLButtonElement;
