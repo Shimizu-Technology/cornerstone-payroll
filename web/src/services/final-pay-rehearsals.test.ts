@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   dollarsToCents,
   finalPayRehearsalsApi,
+  formatIntegerCents,
   guamDateTimeWithOffset,
+  integerCentsToDecimalInput,
+  parsePositiveSafeIntegerId,
   type FinalPayRehearsal,
   type SeparationPreview,
 } from './final-pay-rehearsals';
@@ -111,6 +114,30 @@ describe('finalPayRehearsalsApi helpers', () => {
     expect(dollarsToCents('')).toBeNull();
     expect(dollarsToCents('90071992547409.92')).toBeNull();
     expect(dollarsToCents('99999999999999999999')).toBeNull();
+  });
+
+  it('formats integer cents exactly without floating-point precision loss', () => {
+    expect(formatIntegerCents(0)).toBe('$0.00');
+    expect(formatIntegerCents(80000)).toBe('$800.00');
+    expect(formatIntegerCents(-2500)).toBe('-$25.00');
+    expect(formatIntegerCents(9007199254740991)).toBe('$90,071,992,547,409.91');
+    expect(formatIntegerCents(9007199254740990)).toBe('$90,071,992,547,409.90');
+
+    expect(integerCentsToDecimalInput(0)).toBe('0.00');
+    expect(integerCentsToDecimalInput(80000)).toBe('800.00');
+    expect(integerCentsToDecimalInput(9007199254740991)).toBe('90071992547409.91');
+    expect(integerCentsToDecimalInput(9007199254740990)).toBe('90071992547409.90');
+  });
+
+  it('validates positive safe-integer IDs strictly without parseInt prefix coercion', () => {
+    expect(parsePositiveSafeIntegerId('100')).toBe(100);
+    expect(parsePositiveSafeIntegerId(' 42 ')).toBe(42);
+    expect(parsePositiveSafeIntegerId('1e2')).toBeNull();
+    expect(parsePositiveSafeIntegerId('12abc')).toBeNull();
+    expect(parsePositiveSafeIntegerId('0')).toBeNull();
+    expect(parsePositiveSafeIntegerId('-5')).toBeNull();
+    expect(parsePositiveSafeIntegerId('9007199254740992')).toBeNull();
+    expect(parsePositiveSafeIntegerId('')).toBeNull();
   });
 
   it('appends Guam +10:00 offset to datetime-local strings and preserves existing offsets', () => {

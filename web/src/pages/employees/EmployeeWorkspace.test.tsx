@@ -166,6 +166,30 @@ describe('EmployeeWorkspace imported setup certification', () => {
     expect(screen.getByTestId('final-pay-rehearsal-slot').textContent).toBe('1:2');
   });
 
+  it('does not mount EmployeeFinalPayRehearsalPanel when employee route IDs do not match', async () => {
+    companyState.activeCompany = { id: 1, client_capabilities: ['manage_client_administration'] };
+    // Mismatched employee.id
+    apiMocks.get.mockResolvedValueOnce({ data: { ...employee, id: 99, company_id: 1 } });
+    const first = render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/overview']}>
+        <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('staff-time-hub');
+    expect(screen.queryByTestId('final-pay-rehearsal-slot')).toBeNull();
+    first.unmount();
+
+    // Mismatched employee.company_id
+    apiMocks.get.mockResolvedValueOnce({ data: { ...employee, id: 2, company_id: 99 } });
+    render(
+      <MemoryRouter initialEntries={['/companies/1/employees/2/overview']}>
+        <Routes><Route path="/companies/:companyId/employees/:id/:tab" element={<EmployeeWorkspace />} /></Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByTestId('staff-time-hub');
+    expect(screen.queryByTestId('final-pay-rehearsal-slot')).toBeNull();
+  });
+
   it('shows direct deposit and its external transfer limitation on the overview', async () => {
     apiMocks.get.mockResolvedValue({ data: { ...employee, payment_delivery_method: 'direct_deposit' } });
     render(

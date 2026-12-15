@@ -431,7 +431,9 @@ export function EmployeeWorkspace(): ReactElement {
               onEditContact={() => setContactEditRequest((request) => request + 1)}
             />
             <EmployeeTimeClockCard employee={employee} enabled={canManageTimekeeping} canEdit={!readOnly && canManageTimekeeping} />
-            <EmployeeFinalPayRehearsalPanel key={`final-pay:${companyId}:${employee.id}`} employee={employee} companyId={companyId} />
+            {employee.company_id === companyId && employee.id === employeeId && (
+              <EmployeeFinalPayRehearsalPanel key={`final-pay:${companyId}:${employee.id}`} employee={employee} companyId={companyId} />
+            )}
             <EmployeeOverview
               companyId={companyId}
               employee={employee}

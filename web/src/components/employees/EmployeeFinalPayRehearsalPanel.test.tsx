@@ -364,6 +364,41 @@ describe('EmployeeFinalPayRehearsalPanel strict dark gate', () => {
     second.unmount();
   });
 
+  it('still fails closed when initial rehearsals list returns 500 and payPeriods returns 403', async () => {
+    apiMocks.list.mockRejectedValueOnce(new ApiError('Server error', 500));
+    apiMocks.listPayPeriods.mockRejectedValueOnce(new ApiError('Authorization required.', 403, undefined, { code: 'forbidden' }));
+
+    const { container } = render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
+    await waitFor(() => expect(apiMocks.listPayPeriods).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(container.firstChild).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('renders only a load-error card with Retry and hides all workflow forms on initial list or detail 500', async () => {
+    // 1) Initial list 500 -> error state, zero workflow controls, Retry recovers
+    apiMocks.list.mockRejectedValueOnce(new ApiError('Temporary outage', 500));
+    const first = render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('Temporary outage'));
+    expect(screen.queryByRole('button', { name: 'Run separation preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create final-pay rehearsal' })).toBeNull();
+    expect(screen.queryByTestId('selected-rehearsal-detail')).toBeNull();
+
+    apiMocks.list.mockResolvedValueOnce([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('button', { name: 'Run separation preview' })).toBeTruthy();
+    first.unmount();
+
+    // 2) Initial list succeeds with items, initial detail 500 -> error state, NO fallback to list row
+    const base = calculatedRehearsal();
+    apiMocks.list.mockResolvedValueOnce([base]);
+    apiMocks.get.mockRejectedValueOnce(new ApiError('Detail read failed', 500));
+    render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('Detail read failed'));
+    expect(screen.queryByRole('button', { name: 'Run separation preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create final-pay rehearsal' })).toBeNull();
+    expect(screen.queryByTestId('selected-rehearsal-detail')).toBeNull();
+  });
+
   it('keeps panel hidden until initial detail completes and fails closed on initial detail 403', async () => {
     const base = calculatedRehearsal();
     const detailDeferred = deferred<FinalPayRehearsal>();
@@ -639,7 +674,14 @@ describe('EmployeeFinalPayRehearsalPanel J5 workflows & edge cases', () => {
     render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
     await screen.findByTestId('selected-rehearsal-detail');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Open wage dispute' }));
+    expect(screen.queryByRole('tablist')).toBeNull();
+    const deliveryToggle = screen.getByRole('button', { name: 'Delivery evidence' });
+    const disputeToggle = screen.getByRole('button', { name: 'Wage dispute' });
+    expect(deliveryToggle.getAttribute('aria-pressed')).toBe('true');
+    expect(disputeToggle.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(disputeToggle);
+    expect(disputeToggle.getAttribute('aria-pressed')).toBe('true');
+
     fireEvent.change(screen.getByLabelText('Total claimed ($)'), { target: { value: '1,000.00' } });
     fireEvent.change(screen.getByLabelText('Conceded amount ($)'), { target: { value: '800.00' } });
     fireEvent.click(screen.getByRole('button', { name: 'Open wage dispute' }));
@@ -652,6 +694,7 @@ describe('EmployeeFinalPayRehearsalPanel J5 workflows & edge cases', () => {
     ));
 
     const disputeSection = await screen.findByTestId('rehearsal-dispute-section');
+    expect(within(disputeSection).getByText('Disputed open balance')).toBeTruthy();
     expect(within(disputeSection).getByText('$200.00')).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText('Notice recorded at (Guam time)'), { target: { value: '2026-12-14T12:00' } });
@@ -718,6 +761,8 @@ describe('EmployeeFinalPayRehearsalPanel J5 workflows & edge cases', () => {
     const resolutionSummary = await screen.findByTestId('rehearsal-resolution-summary');
     expect(within(resolutionSummary).getByText('Resolution: Paid in full')).toBeTruthy();
     expect(within(resolutionSummary).getByText('Reference: Case 55')).toBeTruthy();
+    expect(within(screen.getByTestId('rehearsal-dispute-section')).getByText('Original disputed amount')).toBeTruthy();
+    expect(within(screen.getByTestId('rehearsal-dispute-section')).queryByText('Disputed open balance')).toBeNull();
     const history = screen.getByLabelText('Rehearsal event history');
     expect(within(history).getByText('Dispute resolved')).toBeTruthy();
   });
@@ -765,20 +810,80 @@ describe('EmployeeFinalPayRehearsalPanel J5 workflows & edge cases', () => {
     const { container } = render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
     await screen.findByTestId('selected-rehearsal-detail');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Open wage dispute' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Wage dispute' }));
     fireEvent.change(screen.getByLabelText('Total claimed ($)'), { target: { value: '1000.00' } });
     fireEvent.change(screen.getByLabelText('Conceded amount ($)'), { target: { value: '800.00' } });
     fireEvent.click(screen.getByRole('button', { name: 'Open wage dispute' }));
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('unconditionally'));
+    expect(await screen.findByText(/Conceded wages must be paid unconditionally/)).toBeTruthy();
+
+    // Form-scoped error clears when editing an input in that form
+    fireEvent.change(screen.getByLabelText('Total claimed ($)'), { target: { value: '1100.00' } });
+    expect(screen.queryByText(/Conceded wages must be paid unconditionally/)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Create final-pay rehearsal' }));
-    expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('already rehearsed'));
+    expect(await screen.findByText(/already rehearsed/)).toBeTruthy();
 
     apiMocks.previewSeparation.mockRejectedValueOnce(
       new ApiError('Final pay rehearsal is switched off for this company.', 404, undefined, { code: 'module_switched_off' }),
     );
     fireEvent.click(screen.getByRole('button', { name: 'Run separation preview' }));
     await waitFor(() => expect(container.firstChild).toBeNull());
+  });
+
+  it('rejects malformed manual pay-period IDs like 1e2 and accepts valid decimal IDs like 100', async () => {
+    apiMocks.listPayPeriods.mockResolvedValueOnce({ pay_periods: [] });
+    const created = calculatedRehearsal({ id: 90, pay_period_id: 100 });
+    apiMocks.create.mockResolvedValueOnce({ replayed: false, final_pay_rehearsal: created });
+
+    render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
+    const input = await screen.findByLabelText('Final pay period ID');
+
+    fireEvent.change(input, { target: { value: '1e2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create final-pay rehearsal' }));
+    expect(await screen.findByRole('alert')).toHaveProperty('textContent', expect.stringContaining('positive whole-number pay period ID'));
+    expect(apiMocks.create).not.toHaveBeenCalled();
+
+    // Editing the input clears the form-scoped error
+    fireEvent.change(input, { target: { value: '100' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create final-pay rehearsal' }));
+    await waitFor(() => expect(apiMocks.create).toHaveBeenCalledWith(
+      22,
+      { pay_period_id: 100, separation_kind: 'discharge', notice_given_at: undefined },
+      10,
+    ));
+  });
+
+  it('upserts fresher detail state into the rehearsals list on initial load and on Inspect', async () => {
+    const staleRow1 = calculatedRehearsal({ id: 77, pay_period_id: 404, status: 'calculated' });
+    const staleRow2 = calculatedRehearsal({ id: 78, pay_period_id: 405, status: 'calculated' });
+    const freshRow2 = calculatedRehearsal({
+      id: 78,
+      pay_period_id: 405,
+      status: 'delivered',
+      delivery: { method: 'paper_check', delivered_at: '2026-12-14T05:00:00Z', reference: 'CHK-78', proof_reference: null, on_time: true },
+    });
+    const freshRow1 = calculatedRehearsal({
+      id: 77,
+      pay_period_id: 404,
+      status: 'delivered',
+      delivery: { method: 'paper_check', delivered_at: '2026-12-14T05:00:00Z', reference: 'CHK-77', proof_reference: null, on_time: true },
+    });
+
+    apiMocks.list.mockResolvedValueOnce([staleRow1, staleRow2]);
+    apiMocks.get.mockResolvedValueOnce(freshRow2).mockResolvedValueOnce(freshRow1);
+
+    render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
+    const listRegion = await screen.findByLabelText('Recorded final-pay rehearsals');
+    // Initial detail fetch updated row #78 in the list from Calculated -> Delivered
+    expect(within(listRegion).getAllByText('Delivered')).toHaveLength(1);
+    expect(within(listRegion).getAllByText('Calculated')).toHaveLength(1);
+
+    // Inspecting row #77 updates row #77 in the list from Calculated -> Delivered
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect rehearsal #77' }));
+    await waitFor(() => expect(within(listRegion).getAllByText('Delivered')).toHaveLength(2));
+    expect(within(listRegion).queryByText('Calculated')).toBeNull();
   });
 
   it('resets draft form fields on rehearsal switch, prevents out-of-order detail clobbering, ignores stale employee responses, and prevents double submission', async () => {

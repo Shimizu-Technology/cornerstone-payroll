@@ -263,6 +263,44 @@ export function dollarsToCents(raw: string): number | null {
   return Number(centsBig);
 }
 
+function splitIntegerCents(cents: number): { negative: boolean; whole: string; remainder: string } {
+  const safeCents = Number.isFinite(cents) ? Math.trunc(cents) : 0;
+  const big = BigInt(safeCents);
+  const negative = big < 0n;
+  const abs = negative ? -big : big;
+  const whole = (abs / 100n).toString();
+  const remainder = (abs % 100n).toString().padStart(2, '0');
+  return { negative, whole, remainder };
+}
+
+/**
+ * Format an integer cent amount as exact USD currency without float division.
+ */
+export function formatIntegerCents(cents: number): string {
+  const { negative, whole, remainder } = splitIntegerCents(cents);
+  const groupedWhole = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${negative ? '-' : ''}$${groupedWhole}.${remainder}`;
+}
+
+/**
+ * Format an integer cent amount as an exact decimal form value without float division.
+ */
+export function integerCentsToDecimalInput(cents: number): string {
+  const { negative, whole, remainder } = splitIntegerCents(cents);
+  return `${negative ? '-' : ''}${whole}.${remainder}`;
+}
+
+/**
+ * Parse a strict base-10 positive safe integer ID (rejects "1e2", "12abc", "0", etc.).
+ */
+export function parsePositiveSafeIntegerId(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) return null;
+  return parsed;
+}
+
 /**
  * Convert a datetime-local value (YYYY-MM-DDTHH:MM) into an ISO-8601 timestamp
  * in Guam business time (+10:00), matching Cornerstone's server clock.
