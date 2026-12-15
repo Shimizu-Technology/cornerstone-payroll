@@ -74,24 +74,29 @@ module TimeTracking
         money = financial_preview(context)
         proof = proof_digest(context, money)
         raise ArgumentError, "Source or payroll history changed; review the accounting correction again" unless proof == token["proof_digest"]
-        issuer = IssueCorrectivePaycheckService.new(
-          original_pay_period: context[:original].pay_period, employee: context[:original].employee,
-          corrected_inputs: context[:inputs], pay_date: @import.pay_period.pay_date,
-          reason: reason, actor: @actor, source_accounting_target: context[:target_resolver],
-          defer_receipt_notification: true)
-        period, item = issuer.issue!
-        created_receipt = issuer.created_receipt
-        disposition = TimeTrackingCorrectionDisposition.create!(
-          company_id: @source.company_id, time_tracking_source: @source, time_tracking_import: @import,
-          original_allocation: context[:allocation], corrective_payroll_item: item, created_by: @actor,
-          source_instance_id: @source.expected_source_instance_id, batch_id: @import.external_batch_id,
-          batch_checksum: @import.external_batch_checksum, source_user_id: @identity[0],
-          source_user_uuid: context[:employee]["source_user_uuid"], source_time_entry_id: @identity[1],
-          line_key: @identity[2], source_kind: "correction", line_snapshot: context[:line], proof_digest: proof,
-          reason: reason, **context[:line].slice("total_hours", "regular_hours", "overtime_hours").symbolize_keys)
-        event_id = "cornerstone:accounting-correction:#{SecureRandom.uuid}"
-        TimeTrackingCorrectionReceipt.create!(time_tracking_correction_disposition: disposition,
-          event_id: event_id, payload: receipt_payload(disposition, period, item, event_id))
+        # After the target lock (the original paycheck's row comes first), so
+        # the cutover guard's advisory locks are the last ones taken.
+        disposition = with_cutover_guard(context, proof) do
+          issuer = IssueCorrectivePaycheckService.new(
+            original_pay_period: context[:original].pay_period, employee: context[:original].employee,
+            corrected_inputs: context[:inputs], pay_date: @import.pay_period.pay_date,
+            reason: reason, actor: @actor, source_accounting_target: context[:target_resolver],
+            defer_receipt_notification: true)
+          period, item = issuer.issue!
+          created_receipt = issuer.created_receipt
+          created = TimeTrackingCorrectionDisposition.create!(
+            company_id: @source.company_id, time_tracking_source: @source, time_tracking_import: @import,
+            original_allocation: context[:allocation], corrective_payroll_item: item, created_by: @actor,
+            source_instance_id: @source.expected_source_instance_id, batch_id: @import.external_batch_id,
+            batch_checksum: @import.external_batch_checksum, source_user_id: @identity[0],
+            source_user_uuid: context[:employee]["source_user_uuid"], source_time_entry_id: @identity[1],
+            line_key: @identity[2], source_kind: "correction", line_snapshot: context[:line], proof_digest: proof,
+            reason: reason, **context[:line].slice("total_hours", "regular_hours", "overtime_hours").symbolize_keys)
+          event_id = "cornerstone:accounting-correction:#{SecureRandom.uuid}"
+          TimeTrackingCorrectionReceipt.create!(time_tracking_correction_disposition: created,
+            event_id: event_id, payload: receipt_payload(created, period, item, event_id))
+          created
+        end
       end
       PortalNotifications.enqueue_commit_receipt_after_commit!(created_receipt, actor: @actor) if created_receipt
       ActiveRecord.after_all_transactions_commit { disposition.time_tracking_correction_receipt.dispatch! }
@@ -106,6 +111,29 @@ module TimeTracking
       TimeTrackingCorrectionDisposition.find_by(time_tracking_source: @source,
         source_instance_id: @source.expected_source_instance_id, batch_id: @import.external_batch_id,
         source_user_id: @identity[0], source_time_entry_id: @identity[1], line_key: @identity[2])
+    end
+
+    # Under a native_active period ownership fence the corrective paycheck is
+    # late legacy work on the original paycheck's prior period (p4.02, #893):
+    # one live correction per original paycheck, bound to this exact line and
+    # its reviewed proof. Without that fence the block runs as before.
+    # Organization and Company are already held from ModuleSwitch.with_open_locks.
+    def with_cutover_guard(context, proof, &)
+      Timekeeping::Cutover::LiveLegacyWork.with_company_lock(@source.company) { cutover_guard(context, proof, &) }
+    end
+
+    def cutover_guard(context, proof, &)
+      original = context[:original]
+      Timekeeping::Cutover::LiveLegacyWork.call(company: @source.company, period: original.pay_period,
+        action_type: "correction", obligation_key: "payroll_item:#{original.id}",
+        key_parts: [ "exact_line", @source.id, @source.expected_source_instance_id, @import.external_batch_id, *@identity ],
+        evidence_sha256: proof,
+        outcome: lambda { |row|
+          { "status" => "applied", "correction_id" => row.id, "payroll_item_id" => row.corrective_payroll_item_id,
+            "payload_sha256" => proof }
+        },
+        replay: ->(_outcome) { existing_disposition || raise(ArgumentError, "The recorded correction is missing; review it with payroll support") },
+        &)
     end
 
     def validate_actor!
