@@ -1,0 +1,109 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# #1324: the first native close's money check reconciles a Payroll time
+# paycheck priced by rate bucket from its exact weighted-overtime cents, and
+# rejects cents that are missing or no longer the ones Payroll time applied.
+RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
+  include NativeTimePayFixture
+  include NativeMultiRateFixture
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:organization) { create(:organization) }
+  let(:company) { native_pay_company!(organization: organization) }
+  let(:admin) { create(:user, role: :org_admin, organization: organization, company: company, name: "Rosa Admin") }
+  let(:setup) { native_pay_setup!(company, admin) }
+  let(:site) do
+    TenantScope.with_company(company.id) do
+      TimekeepingSite.create!(company: company, name: "Main Hangar", timezone: guam, status: "active", created_by_user: admin)
+    end
+  end
+  let(:categories) do
+    TenantScope.with_company(company.id) do
+      [ "Flight Hours", "Ground Instruction", "Admin Duties", "Other" ].index_with do |name|
+        TimekeepingWorkCategory.create!(company: company, name: name, status: "active", created_by_user: admin)
+      end
+    end
+  end
+
+  before { ensure_verified_test_tax_years(2026) }
+
+  # The verifier's money reconciliation for one paycheck: [expected gross,
+  # gross difference, blocker codes].
+  def reconcile(item)
+    verifier = described_class.allocate
+    verifier.instance_variable_set(:@blockers, [])
+    verifier.instance_variable_set(:@company, company)
+    verifier.instance_variable_set(:@pay_period, item.pay_period)
+    verifier.send(:verify_native_exact_pay, item)
+    expected, diff = verifier.send(:compute_expected_gross_and_diff, item)
+    [ expected, diff, verifier.instance_variable_get(:@blockers).map { |row| row["code"] } ]
+  end
+
+  def with_buckets!(item)
+    item.update_columns(custom_columns_data: item.custom_columns_data.merge(
+      "wage_rate_hours" => item.wage_rate_hours.map { |entry| yield(entry.dup) }
+    ))
+    item.reload
+  end
+
+  context "with a weighted-overtime week" do
+    before { travel_to Time.find_zone!(guam).local(2026, 12, 10, 9) }
+
+    def weighted_item!
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+      category_shifts!(kai, (0..4).map { |offset| [ d("11-22") + offset, "Flight Hours", "6" ] } +
+        [ [ d("11-28"), "Admin Duties", "11" ] ]) # 30h Flight + 11h Admin, 1h overtime
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+      paid!(period, kai).first
+    end
+
+    it "reconciles $1,022.32 from the exact cents" do
+      item = weighted_item!
+      TenantScope.with_company(company.id) do
+        expect(item.gross_pay.to_d).to eq(BigDecimal("1022.32"))
+        expect(reconcile(item)).to eq([ BigDecimal("1022.32"), 0, [] ])
+      end
+    end
+
+    it "rejects cents that are no longer the ones Payroll time applied" do
+      item = weighted_item!
+      TenantScope.with_company(company.id) do
+        tampered = with_buckets!(item) do |entry|
+          entry["label"] == "Admin Duties" ? entry.merge("overtime_pay" => (entry["overtime_pay"].to_d + 5).to_s("F")) : entry
+        end
+        _expected, diff, codes = reconcile(tampered)
+        expect(codes).to include("native_exact_pay_mismatch")
+        expect(diff).not_to eq(0)
+      end
+    end
+
+    it "rejects a bucket missing its exact cents" do
+      item = weighted_item!
+      TenantScope.with_company(company.id) do
+        stripped = with_buckets!(item) { |entry| entry["label"] == "Admin Duties" ? entry.except("regular_pay", "overtime_pay") : entry }
+        expect(reconcile(stripped).last).to include("native_exact_pay_invalid")
+      end
+    end
+  end
+
+  context "with the January half of a spanning workweek" do
+    before { travel_to Time.find_zone!(guam).local(2027, 1, 5, 9) }
+
+    it "reconciles $111.00 from the exact cents" do
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+      category_shifts!(kai, spanning_lines(dec_admin_last: "3", jan_admin_second: "3"))
+      period!(Date.new(2026, 12, 16), Date.new(2026, 12, 31), Date.new(2026, 12, 31))
+      january = native_pay_period!(company, start_date: Date.new(2027, 1, 1), end_date: Date.new(2027, 1, 15),
+        pay_date: Date.new(2027, 1, 20))
+      apply_native_time!(january, admin)
+      TenantScope.with_company(company.id) do
+        # 2027 withholding isn't verified yet, so only the gross step runs.
+        item = gross_only!(january.payroll_items.find_by!(employee_id: kai.id), kai)
+        item.save!
+        expect(reconcile(item.reload)).to eq([ BigDecimal("111"), 0, [] ])
+      end
+    end
+  end
+end

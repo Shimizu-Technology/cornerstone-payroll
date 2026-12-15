@@ -25,31 +25,42 @@ module Timekeeping
     module_function
 
     # One true/false per wage_rate_hours entry, or raises ArgumentError when
-    # the saved cents can't be trusted.
+    # the saved cents can't be trusted. Trust comes from where the paycheck's
+    # hours came from, never from a bucket's own keys: Payroll time writes
+    # exact cents on every bucket it prices, so a Payroll time paycheck, or a
+    # correction copy of one that had rate buckets, must carry them on every
+    # bucket. A bucket that lost them (one key or both) is held, not priced at
+    # hours x rate.
     def honored(item)
       entries = item.wage_rate_hours
-      return entries.map { false } unless entries.any? { |entry| carries_keys?(entry) }
+      return [] if entries.empty?
 
       if item.hours_source_key == NativePayApply::SOURCE_KEY
-        raise ArgumentError, INCOMPLETE unless entries.all? { |entry| !carries_keys?(entry) || complete?(entry) }
-        raise ArgumentError, RATE_CHANGED unless entries.all? { |entry| !carries_keys?(entry) || priced_at_saved_rate?(entry) }
+        raise ArgumentError, INCOMPLETE unless entries.all? { |entry| complete?(entry) }
+        raise ArgumentError, RATE_CHANGED unless entries.all? { |entry| priced_at_saved_rate?(entry) }
 
-        return entries.map { |entry| complete?(entry) }
+        return entries.map { true }
       end
 
-      origin = native_origin(item)
-      return entries.map { false } unless origin
+      saved = origin_entries(item)
+      return entries.map { false } unless saved
 
-      saved = origin.wage_rate_hours.select { |entry| complete?(entry) }.index_by { |entry| entry["employee_wage_rate_id"].to_s }
       entries.map do |entry|
-        next false unless carries_keys?(entry)
-
         source = saved[entry["employee_wage_rate_id"].to_s]
         raise ArgumentError, CHANGED unless source && complete?(entry) && priced_at_saved_rate?(entry) &&
           fingerprint(entry) == fingerprint(source)
 
         true
       end
+    end
+
+    # The exact-pay buckets of the Payroll time paycheck a correction copy
+    # descends from, by wage rate, or nil when it has none to keep.
+    def origin_entries(item)
+      origin = native_origin(item)
+      return unless origin
+
+      origin.wage_rate_hours.select { |entry| complete?(entry) }.index_by { |entry| entry["employee_wage_rate_id"].to_s }.presence
     end
 
     # The Payroll time paycheck a correction copy descends from, through

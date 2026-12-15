@@ -56,8 +56,17 @@ class PayrollWageRateInput
 
     entries = normalize(payroll_item: payroll_item, entries: payroll_item.wage_rate_hours)
     payroll_item.wage_rate_hours = entries
+    return if keeps_applied_pay_rate?(payroll_item)
+
     primary = entries.find { |entry| entry["is_primary"] } || entries.first
     payroll_item.pay_rate = primary["rate"] if primary
+  end
+
+  # Payroll time set this paycheck's rate when it applied the buckets (the
+  # worker's default rate, which approval compares), so a save keeps it even
+  # when no worked bucket is the primary rate.
+  def self.keeps_applied_pay_rate?(payroll_item)
+    payroll_item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY && payroll_item.wage_rate_hours.any?
   end
 
   def self.source_locked?(item)
@@ -119,28 +128,40 @@ class PayrollWageRateInput
         data.merge(rate.attributes.slice(*RATE_ATTRIBUTES))
       end
     end
-    native_saved ? keep_native_exact_pay(normalized, native_saved) : normalized
+    return normalized unless native_saved
+
+    native = payroll_item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY
+    keep_native_exact_pay(normalized, native_saved,
+      refusal: native ? Timekeeping::NativePayApply::REPLACEMENT_HOLD : Timekeeping::NativeExactPay::CHANGED)
   end
 
-  # A Payroll time paycheck's buckets as applied, by wage rate, or nil.
+  # The trusted exact-pay buckets a save keeps, by wage rate: a Payroll time
+  # paycheck's own, or for a correction copy, those of the Payroll time
+  # paycheck it descends from (never the copy's, which a request can't set).
   def self.native_exact_entries(payroll_item)
-    return unless payroll_item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY
-
-    payroll_item.wage_rate_hours.select { |entry| Timekeeping::NativeExactPay.carries_keys?(entry) }
-      .index_by { |entry| entry["employee_wage_rate_id"].to_s }.presence
+    if payroll_item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY
+      payroll_item.wage_rate_hours.select { |entry| Timekeeping::NativeExactPay.carries_keys?(entry) }
+        .index_by { |entry| entry["employee_wage_rate_id"].to_s }.presence
+    else
+      Timekeeping::NativeExactPay.origin_entries(payroll_item)
+    end
   end
 
-  # Saving a Payroll time paycheck again (unchanged hours, or holiday and PTO
-  # only) keeps each bucket's exact pay and the rate it was computed at, so
-  # the paycheck still pays the weighted overtime; NativeExactPay holds it if
-  # the rate moved. Its worked hours change only by applying Payroll time.
-  def self.keep_native_exact_pay(entries, saved_by_id)
+  # Saving such a paycheck again (unchanged hours, or holiday and PTO only)
+  # keeps each bucket's exact pay and the rate it was computed at, so it still
+  # pays the weighted overtime; NativeExactPay holds it if the rate moved.
+  # Changed worked hours are refused: Payroll time hours change only by
+  # applying Payroll time, and a correction can't reprice weighted overtime.
+  def self.keep_native_exact_pay(entries, saved_by_id, refusal:)
+    worked = ->(row) { row.values_at("regular_hours", "overtime_hours").map { |hours| BigDecimal(hours.to_s).round(2) } }
     entries.map do |entry|
       saved = saved_by_id[entry["employee_wage_rate_id"].to_s]
-      next entry.except(*Timekeeping::NativeExactPay::KEYS, "exact_rate") unless saved
+      unless saved
+        raise ArgumentError, refusal if worked.call(entry).any?(&:nonzero?)
 
-      worked = ->(row) { row.values_at("regular_hours", "overtime_hours").map { |hours| BigDecimal(hours.to_s).round(2) } }
-      raise ArgumentError, Timekeeping::NativePayApply::REPLACEMENT_HOLD unless worked.call(entry) == worked.call(saved)
+        next entry.except(*Timekeeping::NativeExactPay::KEYS, "exact_rate")
+      end
+      raise ArgumentError, refusal unless worked.call(entry) == worked.call(saved)
 
       entry.merge(saved.slice(*Timekeeping::NativeExactPay::KEYS, "exact_rate"))
     end

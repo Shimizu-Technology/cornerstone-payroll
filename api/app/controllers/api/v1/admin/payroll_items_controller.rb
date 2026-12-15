@@ -828,7 +828,7 @@ module Api
           payroll_item.pto_hours = entries.sum { |entry| entry["pto_hours"].to_f }
 
           primary_entry = entries.find { |entry| entry["is_primary"] } || entries.first
-          unless payroll_item.timekeeping_source == "correction_reference"
+          unless payroll_item.timekeeping_source == "correction_reference" || PayrollWageRateInput.keeps_applied_pay_rate?(payroll_item)
             payroll_item.pay_rate = primary_entry ? primary_entry["rate"].to_f : employee.payroll_rate_on(payroll_item.pay_period.end_date)
           end
         end

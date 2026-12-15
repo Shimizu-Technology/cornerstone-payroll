@@ -1438,6 +1438,7 @@ module Timekeeping
             decimal_payroll_field_entries_total(item, "non_taxable_addition")
           ).round(2)
 
+          verify_native_exact_pay(item)
           expected_gross, gross_diff = compute_expected_gross_and_diff(item)
           if gross_diff != ZERO
             add_blocker(
@@ -1601,11 +1602,19 @@ module Timekeeping
         diffs = []
 
         if item.hourly?
+          exact = native_exact_buckets(item)
           wage_pay = if item.wage_rate_hours.present?
-            item.wage_rate_hours.sum(ZERO) do |entry|
+            item.wage_rate_hours.each_with_index.sum(ZERO) do |entry, index|
               rate = parse_stored_decimal(entry["rate"])
-              line_amount(parse_stored_decimal(entry["regular_hours"]) * rate) +
-                line_amount(parse_stored_decimal(entry["overtime_hours"]) * rate * OVERTIME_MULTIPLIER) +
+              # Payroll time's exact cents (29 CFR 778.115 weighted overtime),
+              # where the calculator trusts them; hours x rate otherwise.
+              worked = if exact[index]
+                parse_stored_decimal(entry["regular_pay"]) + parse_stored_decimal(entry["overtime_pay"])
+              else
+                line_amount(parse_stored_decimal(entry["regular_hours"]) * rate) +
+                  line_amount(parse_stored_decimal(entry["overtime_hours"]) * rate * OVERTIME_MULTIPLIER)
+              end
+              worked +
                 line_amount(parse_stored_decimal(entry["holiday_hours"]) * rate) +
                 line_amount(parse_stored_decimal(entry["pto_hours"]) * rate)
             end
@@ -1637,6 +1646,37 @@ module Timekeeping
 
         diff = diffs.find { |d| d != ZERO } || ZERO
         [ expected_gross, diff ]
+      end
+
+      # Which buckets carry trusted Payroll time cents, by the calculator's own
+      # rule; none when it refuses them (verify_native_exact_pay reports that).
+      def native_exact_buckets(item)
+        Timekeeping::NativeExactPay.honored(item)
+      rescue ArgumentError
+        item.wage_rate_hours.map { false }
+      end
+
+      # A Payroll time paycheck's rate buckets, cents included, must be the
+      # ones its application recorded, and the calculator must trust them.
+      def verify_native_exact_pay(item)
+        return if item.wage_rate_hours.empty?
+
+        begin
+          Timekeeping::NativeExactPay.honored(item)
+        rescue ArgumentError => error
+          add_blocker(check: "money_reconciliation", code: "native_exact_pay_invalid", employee_id: item.employee_id,
+            payroll_item_id: item.id, details: { "reason" => error.message })
+          return
+        end
+        return unless item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY
+
+        application = NativeTimePayApplication.where(pay_period_id: item.pay_period_id).order(:id).last
+        line = application&.lines&.find { |row| row["employee_id"] == item.employee_id && row["outcome"].in?(%w[applied unchanged]) }
+        return if line && Timekeeping::NativePayApply.saved_buckets(item.wage_rate_hours) ==
+          Timekeeping::NativePayApply.saved_buckets(line["wage_rate_hours"])
+
+        add_blocker(check: "money_reconciliation", code: "native_exact_pay_mismatch", employee_id: item.employee_id,
+          payroll_item_id: item.id, details: { "application_id" => application&.id })
       end
 
       def compute_non_tax_deductions(item)
