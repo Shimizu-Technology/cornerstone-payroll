@@ -1952,8 +1952,7 @@ function ManualRecoveryCard({
   const [error, setError] = useState<string | null>(null);
   const [choicesRefreshWarning, setChoicesRefreshWarning] = useState<string | null>(null);
   const [unconfirmedRefresh, setUnconfirmedRefresh] = useState(false);
-  const seededWorkChoicesRef = useRef(false);
-  const lastShiftStartRef = useRef<string | null>(null);
+  const lastChoiceContextRef = useRef<{ shiftStartIso: string | null; windowKey: string } | null>(null);
 
   const readyWorkChoices = state.status === 'ready' ? state.data.workChoices : undefined;
   const readyLocalDate = state.status === 'ready' ? state.data.localDate : '';
@@ -1979,17 +1978,16 @@ function ManualRecoveryCard({
 
   useEffect(() => {
     if (!open) {
-      seededWorkChoicesRef.current = false;
-      lastShiftStartRef.current = null;
+      lastChoiceContextRef.current = null;
       setChoicesRefreshWarning(null);
       setUnconfirmedRefresh(false);
       return;
     }
     if (state.status !== 'ready') return;
 
-    if (!seededWorkChoicesRef.current) {
-      seededWorkChoicesRef.current = true;
-      lastShiftStartRef.current = recoveryShiftStartIso;
+    const prev = lastChoiceContextRef.current;
+    if (!prev) {
+      lastChoiceContextRef.current = { shiftStartIso: recoveryShiftStartIso, windowKey: resolvedChoices.windowKey };
       const defaults = singleChoiceDefaults(resolvedChoices);
       setSelectedSiteId(defaults.siteId);
       setSelectedWorkCategoryId(defaults.workCategoryId);
@@ -1998,8 +1996,13 @@ function ManualRecoveryCard({
       return;
     }
 
-    if (lastShiftStartRef.current !== recoveryShiftStartIso) {
-      lastShiftStartRef.current = recoveryShiftStartIso;
+    const shiftStartChanged = prev.shiftStartIso !== recoveryShiftStartIso;
+    const windowChanged = prev.windowKey !== resolvedChoices.windowKey;
+    lastChoiceContextRef.current = { shiftStartIso: recoveryShiftStartIso, windowKey: resolvedChoices.windowKey };
+
+    // Only reset refresh confirmation / re-seed single choices when the user
+    // moved the shift start into a different assignment window.
+    if (shiftStartChanged && windowChanged) {
       setChoicesRefreshWarning(null);
       setUnconfirmedRefresh(false);
       if (resolvedChoices.status !== 'matched') {
@@ -2018,8 +2021,9 @@ function ManualRecoveryCard({
       return;
     }
 
-    // Background refresh while editing the same shift start: never silently
-    // substitute another option when a selected site or category disappears.
+    // Either start time moved within the same assignment window (preserve any
+    // pending refresh warning and never auto-substitute), or a background
+    // refresh changed available choices without moving windows.
     const siteInvalid = selectedSiteId !== ''
       && (resolvedChoices.status !== 'matched' || !resolvedChoices.allowedSites.some((site) => site.id === selectedSiteId));
     const categoryInvalid = selectedWorkCategoryId !== ''

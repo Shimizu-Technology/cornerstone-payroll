@@ -690,6 +690,14 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     expect((within(dialog).getByLabelText('Work site') as HTMLSelectElement).value).toBe('');
     expect(within(dialog).getByTestId('staff-choices-refresh-warning')).toBeTruthy();
 
+    // Adjusting Started by 1 minute within the SAME assignment window must keep
+    // the warning visible, NOT auto-select Site 11, and keep submission blocked!
+    const startInput = within(dialog).getByLabelText('Started') as HTMLInputElement;
+    await user.clear(startInput);
+    await user.type(startInput, '2026-12-07T08:01');
+    expect((within(dialog).getByLabelText('Work site') as HTMLSelectElement).value).toBe('');
+    expect(within(dialog).getByTestId('staff-choices-refresh-warning')).toBeTruthy();
+
     // Submission is blocked while unconfirmed.
     await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
     expect(createEntry).not.toHaveBeenCalled();
@@ -703,6 +711,104 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
       employee_id: 55,
       site_id: '11',
       work_category_id: '20',
+      assignment_version: 5,
+    });
+  });
+
+  it('triggers refresh warning on category-only invalidation and preserves it across same-window start edits', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const initialActivity: TeamActivity = {
+      ...activity,
+      recordable_workers: [{
+        employee_id: 55,
+        full_name: 'Ana Cruz',
+        work_choices: {
+          assignment_version: 5,
+          allowed_sites: [{ id: '10', name: 'Main Hangar', is_primary: true }],
+          allowed_work_categories: [
+            { id: '20', name: 'Flight Hours' },
+            { id: '21', name: 'Admin Duties' },
+          ],
+          history: [{
+            assignment_version: 5,
+            effective_from: '2026-12-01T00:00:00.000000+10:00',
+            effective_to: null,
+            allowed_sites: [{ id: '10', name: 'Main Hangar', is_primary: true }],
+            allowed_work_categories: [
+              { id: '20', name: 'Flight Hours' },
+              { id: '21', name: 'Admin Duties' },
+            ],
+          }],
+        },
+      }],
+    };
+    const refreshedActivity: TeamActivity = {
+      ...activity,
+      recordable_workers: [{
+        employee_id: 55,
+        full_name: 'Ana Cruz',
+        work_choices: {
+          assignment_version: 5,
+          allowed_sites: [{ id: '10', name: 'Main Hangar', is_primary: true }],
+          allowed_work_categories: [{ id: '21', name: 'Admin Duties' }],
+          history: [{
+            assignment_version: 5,
+            effective_from: '2026-12-01T00:00:00.000000+10:00',
+            effective_to: null,
+            allowed_sites: [{ id: '10', name: 'Main Hangar', is_primary: true }],
+            allowed_work_categories: [{ id: '21', name: 'Admin Duties' }],
+          }],
+        },
+      }],
+    };
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity')
+      .mockResolvedValueOnce(initialActivity)
+      .mockResolvedValue(refreshedActivity);
+    const createEntry = vi.spyOn(timekeepingScheduleApi, 'createStaffAssistedEntry').mockResolvedValue({
+      saved: true,
+      employee_id: 55,
+      shift: { id: '626', clocked_in_at: '2026-12-07T08:01:00+10:00', clocked_out_at: '2026-12-07T12:00:00+10:00', worked_seconds: 14_340 },
+      attendance: null,
+    });
+
+    render(<TimekeepingTeam />);
+    await user.click((await screen.findAllByRole('button', { name: 'Record work' }))[0]);
+    const dialog = await screen.findByRole('dialog');
+
+    await user.selectOptions(within(dialog).getByLabelText('Worker'), '55');
+    await user.type(within(dialog).getByLabelText('Started'), '2026-12-07T08:00');
+    await user.type(within(dialog).getByLabelText('Stopped'), '2026-12-07T12:00');
+    expect((within(dialog).getByLabelText('Work site') as HTMLSelectElement).value).toBe('10');
+    await user.selectOptions(within(dialog).getByLabelText('Work category / job'), '20');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Category refresh check');
+
+    // Background refresh removes Category 20 (leaving only 21), keeping Site 10 valid.
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+
+    expect((within(dialog).getByLabelText('Work site') as HTMLSelectElement).value).toBe('10');
+    expect((within(dialog).getByLabelText('Work category / job') as HTMLSelectElement).value).toBe('');
+    expect(within(dialog).getByTestId('staff-choices-refresh-warning')).toBeTruthy();
+
+    // Edit Started by 1 minute within the same window -> warning stays, 21 is NOT auto-selected, submit stays blocked.
+    const startInput = within(dialog).getByLabelText('Started') as HTMLInputElement;
+    await user.clear(startInput);
+    await user.type(startInput, '2026-12-07T08:01');
+    expect((within(dialog).getByLabelText('Work category / job') as HTMLSelectElement).value).toBe('');
+    expect(within(dialog).getByTestId('staff-choices-refresh-warning')).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+    expect(createEntry).not.toHaveBeenCalled();
+
+    // Explicitly re-selecting Category 21 clears warning and submits cleanly.
+    await user.selectOptions(within(dialog).getByLabelText('Work category / job'), '21');
+    expect(within(dialog).queryByTestId('staff-choices-refresh-warning')).toBeNull();
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+    await waitFor(() => expect(createEntry).toHaveBeenCalledTimes(1));
+    expect(createEntry.mock.calls[0][0]).toMatchObject({
+      employee_id: 55,
+      site_id: '10',
+      work_category_id: '21',
       assignment_version: 5,
     });
   });

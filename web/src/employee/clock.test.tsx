@@ -2609,6 +2609,12 @@ describe('employee phone clock UI', () => {
     expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('');
     expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
 
+    // Adjusting clock-in time by 1 minute within the SAME assignment window must
+    // preserve the warning, NOT auto-select Site 102, and keep submission blocked!
+    fireEvent.change(within(card).getByLabelText(/Clock-in time/i), { target: { value: '08:01' } });
+    expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('');
+    expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
+
     // Submitting without confirming is blocked.
     await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
     expect(submitted).toHaveLength(0);
@@ -2620,6 +2626,102 @@ describe('employee phone clock UI', () => {
     await waitFor(() => expect(submitted).toHaveLength(1));
     expect(submitted[0]).not.toHaveProperty('site_id');
     expect(submitted[0]).not.toHaveProperty('work_category_id');
+  });
+
+  it('triggers refresh warning on category-only invalidation and preserves it across same-window time edits', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    let clockReads = 0;
+    const submitted: Array<Record<string, unknown> | null> = [];
+    const savedShift = {
+      id: '1236', status: 'completed', entry_source: 'manual_recovery', timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-06T08:01:00+10:00', clocked_out_at: '2026-12-06T12:00:00+10:00',
+      clock_in_work_date: '2026-12-06', clock_out_work_date: '2026-12-06', workweek_started_on: '2026-12-06',
+      crosses_midnight: false, worked_seconds: 14_340, punches: [], breaks: [], exceptions: [],
+      recoveries: [{
+        id: '1336', recovery_kind: 'outage_shift', recovery_source: 'outage', reason: 'Reconfirmed category',
+        occurred_at: '2026-12-06T12:30:00+10:00', work_date: '2026-12-06', workweek_started_on: '2026-12-06',
+        timezone: 'Pacific/Guam', actor_name: 'Ana Cruz', changes_summary: { summary: 'Saved', before: null, after: {} },
+      }],
+    };
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 26, company_name: 'Harbor Finch Kitchen Demo', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => {
+        clockReads += 1;
+        const categories = clockReads === 1
+          ? [
+            { id: '201', name: 'Flight Hours', code: 'FLT' },
+            { id: '202', name: 'Admin Duties', code: 'ADM' },
+          ]
+          : [{ id: '202', name: 'Admin Duties', code: 'ADM' }];
+        return Response.json({
+          status: 'clocked_out',
+          can_clock: true,
+          timezone: 'Pacific/Guam',
+          server_now: '2026-12-06T12:30:00+10:00',
+          local_date: '2026-12-06',
+          active_shift: null,
+          recent_shifts: [],
+          practice_choices: {
+            catalog: { revision: '1', synced_at: '2026-12-06T08:00:00+10:00', stale: false },
+            clients: [{ id: '1', name: 'Client A', internal: false }],
+            categories: [],
+            tasks: [],
+          },
+          work_choices: {
+            assignment_version: 5,
+            allowed_sites: [{ id: '101', name: 'Main Hangar', code: 'MH', timezone: 'Pacific/Guam', is_primary: true }],
+            allowed_work_categories: categories,
+            history: [{
+              assignment_version: 5,
+              effective_from: '2026-12-01T00:00:00.000000+10:00',
+              effective_to: null,
+              allowed_sites: [{ id: '101', name: 'Main Hangar', code: 'MH', timezone: 'Pacific/Guam', is_primary: true }],
+              allowed_work_categories: categories,
+            }],
+          },
+        });
+      },
+      'POST /employee/clock/recoveries': ({ body }) => {
+        submitted.push(body);
+        return Response.json({
+          action: 'manual_recovery', action_key: body?.action_key, saved: true, status: 'completed',
+          timezone: 'Pacific/Guam', recovery: savedShift.recoveries[0], shift: savedShift,
+        }, { status: 201 });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+    const card = screen.getByRole('region', { name: 'Manual time recovery' });
+
+    expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('101');
+    await userEvent.selectOptions(within(card).getByLabelText('Recovery work category'), '201');
+    fireEvent.change(within(card).getByLabelText(/Clock-out time/i), { target: { value: '12:00' } });
+    await userEvent.type(within(card).getByLabelText(/Reason for recovery/i), 'Reconfirmed category');
+
+    // Background refresh removes Category 201 (leaving only 202), while Site 101 remains valid.
+    await userEvent.click(screen.getByRole('button', { name: /Reload list/i }));
+    await waitFor(() => expect(clockReads).toBe(2));
+
+    expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('101');
+    expect((within(card).getByLabelText('Recovery work category') as HTMLSelectElement).value).toBe('');
+    expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
+
+    // Edit start time by 1 minute inside the same window -> warning stays, 202 is NOT auto-selected, submit blocked.
+    fireEvent.change(within(card).getByLabelText(/Clock-in time/i), { target: { value: '08:01' } });
+    expect((within(card).getByLabelText('Recovery work category') as HTMLSelectElement).value).toBe('');
+    expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
+    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    expect(submitted).toHaveLength(0);
+
+    // Explicitly selecting Category 202 clears warning and submits cleanly.
+    await userEvent.selectOptions(within(card).getByLabelText('Recovery work category'), '202');
+    expect(within(card).queryByTestId('recovery-choices-refresh-warning')).toBeNull();
+    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await waitFor(() => expect(submitted).toHaveLength(1));
+    expect(submitted[0]).toMatchObject({ site_id: '101', work_category_id: '202', assignment_version: 5 });
   });
 
   it('validates overlapping breaks, enforces the 10-break limit, and supports overnight breaks and on-duty meals without fully_relieved', async () => {

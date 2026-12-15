@@ -189,7 +189,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   const [recordChoicesWarning, setRecordChoicesWarning] = useState<string | null>(null);
   const [recordUnconfirmedRefresh, setRecordUnconfirmedRefresh] = useState(false);
   const [recordSaving, setRecordSaving] = useState(false);
-  const lastRecordContextRef = useRef<string | null>(null);
+  const lastRecordContextRef = useRef<{ employeeId: number | null; shiftStartIso: string | null; windowKey: string } | null>(null);
   const [punchTarget, setPunchTarget] = useState<PunchTarget | null>(null);
   const [punchTime, setPunchTime] = useState('');
   const [punchReason, setPunchReason] = useState('');
@@ -267,9 +267,28 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
       setRecordUnconfirmedRefresh(false);
       return;
     }
-    const contextKey = `${recordTarget.employeeId ?? ''}:${recordShiftStartIso ?? ''}`;
-    if (lastRecordContextRef.current !== contextKey) {
-      lastRecordContextRef.current = contextKey;
+    const prev = lastRecordContextRef.current;
+    const employeeChanged = !prev || prev.employeeId !== recordTarget.employeeId;
+    const shiftStartChanged = !prev || prev.shiftStartIso !== recordShiftStartIso;
+    const windowChanged = !prev || prev.windowKey !== resolvedRecordChoices.windowKey;
+    lastRecordContextRef.current = {
+      employeeId: recordTarget.employeeId,
+      shiftStartIso: recordShiftStartIso,
+      windowKey: resolvedRecordChoices.windowKey,
+    };
+
+    if (employeeChanged) {
+      const defaults = singleChoiceDefaults(resolvedRecordChoices);
+      setRecordSiteId(defaults.siteId);
+      setRecordWorkCategoryId(defaults.workCategoryId);
+      setRecordChoicesWarning(null);
+      setRecordUnconfirmedRefresh(false);
+      return;
+    }
+
+    // Only clear refresh confirmation / re-seed single choices when the user
+    // moved the shift start into a different assignment window.
+    if (shiftStartChanged && windowChanged) {
       setRecordChoicesWarning(null);
       setRecordUnconfirmedRefresh(false);
       if (resolvedRecordChoices.status !== 'matched') {
@@ -288,8 +307,9 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
       return;
     }
 
-    // Background refresh while editing the same worker and shift start: never
-    // silently substitute another site or work category when a selection vanishes.
+    // Same worker and either start time stayed within the same assignment
+    // window (preserve any pending refresh warning and never auto-substitute),
+    // or a background refresh changed available choices without moving windows.
     const siteInvalid = recordSiteId !== ''
       && (resolvedRecordChoices.status !== 'matched' || !resolvedRecordChoices.allowedSites.some((site) => site.id === recordSiteId));
     const categoryInvalid = recordWorkCategoryId !== ''
@@ -312,8 +332,13 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     const worker = target.employeeId !== null
       ? (activity?.recordable_workers ?? []).find((row) => row.employee_id === target.employeeId)
       : undefined;
-    const defaults = singleChoiceDefaults(resolveWorkChoicesAt(toWorkChoiceCatalog(worker?.work_choices), startIso));
-    lastRecordContextRef.current = `${target.employeeId ?? ''}:${startIso ?? ''}`;
+    const initialResolved = resolveWorkChoicesAt(toWorkChoiceCatalog(worker?.work_choices), startIso);
+    const defaults = singleChoiceDefaults(initialResolved);
+    lastRecordContextRef.current = {
+      employeeId: target.employeeId,
+      shiftStartIso: startIso,
+      windowKey: initialResolved.windowKey,
+    };
     setRecordStart(start);
     setRecordEnd('');
     setRecordSource('missed_punch');
@@ -845,8 +870,13 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                   onChange={(e) => {
                     const selectedId = e.target.value ? Number(e.target.value) : null;
                     const chosen = selectableWorkers.find((worker) => worker.employee_id === selectedId);
-                    const defaults = singleChoiceDefaults(resolveWorkChoicesAt(toWorkChoiceCatalog(chosen?.work_choices), recordShiftStartIso));
-                    lastRecordContextRef.current = `${selectedId ?? ''}:${recordShiftStartIso ?? ''}`;
+                    const nextResolved = resolveWorkChoicesAt(toWorkChoiceCatalog(chosen?.work_choices), recordShiftStartIso);
+                    const defaults = singleChoiceDefaults(nextResolved);
+                    lastRecordContextRef.current = {
+                      employeeId: selectedId,
+                      shiftStartIso: recordShiftStartIso,
+                      windowKey: nextResolved.windowKey,
+                    };
                     actionKeyRef.current = newActionKey();
                     setRecordError('');
                     setRecordChoicesWarning(null);
