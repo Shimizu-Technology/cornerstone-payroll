@@ -45,6 +45,10 @@ export interface WorkDetailItem {
 
 export interface WorkDetailsWorkspace {
   enabled: boolean;
+  /** False for client companies: work details exist only on the practice company. */
+  practice_company?: boolean;
+  /** True for a live company whose organization has not chosen a practice company yet. */
+  practice_company_unset?: boolean;
   rules: WorkDetailRules;
   window: { from: string; to: string };
   /** False when this reviewer isn't assigned to any review group. */
@@ -66,9 +70,9 @@ export const timekeepingWorkDetailsApi = {
     api.get<WorkDetailsWorkspace>('/admin/timekeeping_work_details', Object.fromEntries(Object.entries(params).filter(([, value]) => value))),
   updateSettings: (body: { required_from: string | null; task_required: boolean; expected_version: number }) =>
     api.put<{ rules: WorkDetailRules }>('/admin/timekeeping_work_details/settings', body),
-  correctShift: (shiftId: string, body: { action_key: string; expected_version: number; reason: string; lines: WorkLineInput[] }) =>
+  correctShift: (shiftId: string, body: { action_key: string; expected_version: number; reason: string; lines: WorkLineInput[]; export_acknowledged?: boolean }) =>
     api.post<WorkLogResult>(`/admin/timekeeping_work_details/shifts/${encodeURIComponent(shiftId)}/lines`, body),
-  correctDayLog: (workLogId: string, body: { action_key: string; expected_version: number; reason: string; lines: WorkLineInput[] }) =>
+  correctDayLog: (workLogId: string, body: { action_key: string; expected_version: number; reason: string; lines: WorkLineInput[]; export_acknowledged?: boolean }) =>
     api.post<WorkLogResult>(`/admin/timekeeping_work_details/day_logs/${encodeURIComponent(workLogId)}/lines`, body),
   approveDayLog: (workLogId: string, body: { expected_version: number }) =>
     api.post<WorkLogResult>(`/admin/timekeeping_work_details/day_logs/${encodeURIComponent(workLogId)}/approve`, body),

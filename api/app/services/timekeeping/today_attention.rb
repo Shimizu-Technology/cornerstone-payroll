@@ -22,13 +22,23 @@ module Timekeeping
   #   are never presented as self-actionable).
   # - Strictly hours, status, dates, counts, and worker names only — never pay
   #   rates, wages, tax details, sensitive identifiers, PDFs, tokens, or emails.
-  # - Dark-gated behind the per-company timekeeping.phone_clock switch.
+  # - Dark-gated behind timekeeping.phone_clock and Timekeeping::RealCompanyRollout
+  #   (demo companies, or real companies opted into timekeeping.cutoff_controls).
   class TodayAttention
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     STAFF_CONTROLLER_PATH = "api/v1/admin/timekeeping_today"
     STAFF_SCOPE = :staff
     SUPERVISOR_SCOPE = :supervisor
     SCOPES = [ STAFF_SCOPE, SUPERVISOR_SCOPE ].freeze
+
+    # Dark gate (#881): an active, operating company, not a practice copy, with
+    # the phone clock switch open. A real company also needs Cutoff notices on
+    # (Timekeeping::RealCompanyRollout); the phone clock alone isn't enough.
+    def self.available?(company)
+      company.is_a?(Company) && company.active? && company.operating? &&
+        !company.practice_copy? && ModuleSwitch.on?(company, SWITCH_KEY) &&
+        Timekeeping::RealCompanyRollout.opted_in?(company)
+    end
 
     PENDING_LOOKBACK_DAYS = 90
     SHIFT_SCAN_LIMIT = 500
@@ -183,7 +193,7 @@ module Timekeeping
     end
 
     def authorize_viewer!(company:, actor:, scope:, action_name: "show")
-      raise ModuleSwitch::Off, SWITCH_KEY unless company && ModuleSwitch.on?(company, SWITCH_KEY)
+      raise ModuleSwitch::Off, SWITCH_KEY unless self.class.available?(company)
 
       if staff?(scope)
         unless !actor&.time_supervisor? && Timekeeping::ShiftReview.can_review_company?(
@@ -667,6 +677,7 @@ module Timekeeping
 
     # 5. Leave requests (p3.05)
     def leave_category(company:, actor:, scope:, assigned_group_ids:, self_employee_ids:, now:)
+      return nil unless Timekeeping::LeaveRequests.available?(company)
       return nil if !staff?(scope) && assigned_group_ids.empty?
 
       requests = TimekeepingLeaveRequest.where(company_id: company.id, status: "pending")

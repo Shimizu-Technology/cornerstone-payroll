@@ -279,11 +279,14 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("leave_request", "status")).to eq("pending")
 
+      # Only the first decision is reason-free to undo: approving again after an undo is not.
       staff_decide(org_admin, first, "approve", { expected_version: 2 })
       expect(response).to have_http_status(:ok)
-      travel 16.minutes
+      expect(response.parsed_body.dig("leave_request", "can_undo_decision")).to be(false)
       staff_decide(org_admin, first, "undo_decision", { expected_version: 3 })
+      expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("undo_unavailable")
+      travel 16.minutes
 
       # Change decision needs a reason and a different decision, from anyone authorized.
       staff_decide(second_admin, first, "change_decision", { expected_version: 3, to_status: "declined" })
@@ -321,6 +324,40 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       events = TenantScope.with_company(company.id) { TimekeepingLeaveRequestEvent.where(leave_request_id: first).order(:version).to_a }
       expect(events.map(&:version)).to eq([ 0, 1, 2, 3, 4, 5 ])
       expect(events.first).to be_readonly
+    end
+
+    it "still allows the reason-free undo on a first decision after the worker cancelled and restored the request" do
+      id = request_leave(worker_a, link_a, { leave_type: "vacation", start_date: "2026-12-21" }).dig("leave_request", "id")
+      post "/api/v1/employee/leave_requests/cancel", params: { id: id, expected_version: 0 }.to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok), response.body
+      post "/api/v1/employee/leave_requests/undo_cancel", params: { id: id, expected_version: 1 }.to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok), response.body
+
+      staff_decide(org_admin, id, "approve", { expected_version: 2 })
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("leave_request", "can_undo_decision")).to be(true)
+      staff_decide(org_admin, id, "undo_decision", { expected_version: 3 })
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "refuses a NUL byte in a note, an Other description or a reviewer reason with a validation error" do
+      body = { leave_type: "vacation", start_date: "2026-12-21" }
+      post "/api/v1/employee/leave_requests", params: body.merge(note: "Back\u0000soon").to_json, headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invalid_note")
+      post "/api/v1/employee/leave_requests", params: { leave_type: "other", other_description: "Jury\u0000duty", start_date: "2026-12-21" }.to_json,
+        headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("other_description_required")
+
+      id = request_leave(worker_a, link_a, body).dig("leave_request", "id")
+      staff_decide(org_admin, id, "decline", { expected_version: 0, reason: "No\u0000way" })
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("reason_required")
+      staff_decide(org_admin, id, "approve", { expected_version: 0, reason: "Fi\u0000ne" })
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("invalid_reason")
+      expect(TenantScope.with_company(company.id) { TimekeepingLeaveRequest.where(id: id).pick(:status) }).to eq("pending")
     end
 
     it "never lets a worker decide their own request, by service or by database" do
@@ -597,13 +634,19 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
       expect(response.parsed_body.dig("scheduled_shift", "starts_at")).to eq("2026-12-14T14:00:00+10:00")
       expect(response.parsed_body.dig("cleared_scheduled_shift", "status")).to eq("cleared")
 
-      # Clear one day only.
+      # Clear one day only, confirming the exact shifts to be cleared that day.
+      get "/api/v1/admin/timekeeping_schedule_board", params: { week_start: "2026-12-13" }, headers: headers_for(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      day_ids = response.parsed_body["workers"].flat_map { |worker| worker["shifts"] }
+        .select { |shift| shift["work_date"] == "2026-12-16" && shift["status"] == "scheduled" && !shift["worked"] }
+        .map { |shift| shift["id"] }.sort
+      expect(day_ids.length).to eq(2)
       post "/api/v1/admin/timekeeping_schedule_board/clear_week",
-        params: { week_start: "2026-12-13", work_date: "2026-12-16", reason: "Store closed", expected_count: 2 }.to_json, headers: headers_for(org_admin)
+        params: { week_start: "2026-12-13", work_date: "2026-12-16", reason: "Store closed", expected_count: 2, expected_clearable_shift_ids: day_ids }.to_json, headers: headers_for(org_admin)
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["cleared_count"]).to eq(2)
       post "/api/v1/admin/timekeeping_schedule_board/clear_week",
-        params: { week_start: "2026-12-13", work_date: "2026-12-26", reason: "Wrong week", expected_count: 0 }.to_json, headers: headers_for(org_admin)
+        params: { week_start: "2026-12-13", work_date: "2026-12-26", reason: "Wrong week", expected_count: 0, expected_clearable_shift_ids: [] }.to_json, headers: headers_for(org_admin)
       expect(response.parsed_body["code"]).to eq("invalid_work_date")
 
       TenantScope.with_company(company.id) do
@@ -669,6 +712,121 @@ RSpec.describe "Timekeeping leave requests and team schedules", type: :request d
   end
 
   describe "dark merge" do
+    # Phone clock is generally available (#1308): a real company opens it through
+    # the go-live gates (wording approval, confirmed workweek, readiness results).
+    # Leave requests stay demo-only on their own.
+    def open_phone_clock_for_real_company!
+      claims = { "sub" => "user_lv_admin", "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true }
+      readiness = ModuleSwitch::CHECKS.fetch(ModuleSwitch::PHONE_CLOCK_KEY).transform_values { "Verified fixture" }
+      TenantScope.with_company(real_company.id) do
+        Timekeeping::PolicySettings.record_wording_approval!(company: real_company, actor: org_admin, note: "Client approved the wording",
+          expected_version: Timekeeping::PolicySettings.for(real_company).version,
+          expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
+        CompanyWorkweek.create!(
+          company: real_company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+          effective_on: Date.new(2026, 1, 1), source: "operator_confirmed", confirmation_status: "confirmed",
+          confirmed_by: org_admin, confirmed_at: Time.current, notes: "Confirmed Sunday Guam workweek"
+        )
+        ModuleSwitch.turn_on!(real_company, ModuleSwitch::PHONE_CLOCK_KEY, actor: org_admin, expected_id: nil, checks: readiness, session_claims: claims)
+      end
+      expect(real_company.demo?).to be(false)
+      expect(ModuleSwitch.on?(real_company, Timekeeping::PhoneClock::SWITCH_KEY)).to be(true)
+    end
+
+    it "stays 404 for a real company whose phone clock is open, and says so in the context payloads and the guide" do
+      open_phone_clock_for_real_company!
+      real_employee = create(:employee, company: real_company, department: nil, first_name: "Ria", last_name: "Real")
+      real_worker = create(:user, role: :portal_employee, organization: organization, company: real_company, clerk_id: "user_lv_real_ga")
+      real_link = EmployeeAccountLink.create!(user: real_worker, company: real_company, employee: real_employee, status: "active")
+      enable_employee_app!(real_company)
+      real_sup = create(:user, role: :time_supervisor, organization: organization, company: real_company,
+        email: "real-ga-sup-#{SecureRandom.hex(4)}@example.com", clerk_id: "user_lv_real_ga_sup")
+      CompanyAssignment.new(user: real_sup, company: real_company, granted_by: org_admin).save!(validate: false)
+
+      expect(Timekeeping::LeaveRequests.available?(real_company)).to be(false)
+      expect(Timekeeping::LeaveRequests.available?(company)).to be(true)
+
+      get "/api/v1/employee/leave_requests", headers: worker_headers(real_worker, real_link)
+      expect(response).to have_http_status(:not_found)
+      post "/api/v1/employee/leave_requests", params: { leave_type: "sick", start_date: "2026-12-18" }.to_json, headers: worker_headers(real_worker, real_link)
+      expect(response).to have_http_status(:not_found)
+      post "/api/v1/employee/leave_requests/cancel", params: { id: 1, expected_version: 0 }.to_json, headers: worker_headers(real_worker, real_link)
+      expect(response).to have_http_status(:not_found)
+
+      get "/api/v1/admin/timekeeping_leave_requests", headers: headers_for(org_admin, target_company: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+      post staff_path(1, "approve"), params: { expected_version: 0 }.to_json, headers: headers_for(org_admin, target_company: real_company)
+      expect(response).to have_http_status(:not_found)
+
+      get "/api/v1/supervisor/timekeeping_leave_requests", headers: headers_for(real_sup, target_company: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+      post supervisor_path(1, "approve"), params: { expected_version: 0 }.to_json, headers: headers_for(real_sup, target_company: real_company)
+      expect(response).to have_http_status(:not_found)
+
+      # The apps get a clean flag, so nothing shows a dead Time off link or Leave requests tab.
+      get "/api/v1/employee/context", headers: worker_headers(real_worker, real_link)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["features"]).not_to include("leave_requests")
+      get "/api/v1/employee/context", headers: worker_headers(worker_a, link_a)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["features"]).to include("phone_clock" => true, "leave_requests" => true)
+
+      get "/api/v1/supervisor/context", headers: headers_for(real_sup, target_company: real_company)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["companies"]).to include(a_hash_including("id" => real_company.id, "leave_requests_available" => false))
+      get "/api/v1/supervisor/context", headers: headers_for(supervisor)
+      expect(response.parsed_body["companies"]).to include(a_hash_including("id" => company.id, "leave_requests_available" => true))
+
+      # The Roles & access guide never describes leave for a real company.
+      real_guide = Timekeeping::RolesAccessGuide.payload(company: real_company, viewer: org_admin).slice(:self_review, :roles).to_json
+      expect(real_guide).not_to match(/leave|time off/i)
+      expect(Timekeeping::RolesAccessGuide.payload(company: company, viewer: org_admin).slice(:self_review, :roles).to_json).to match(/leave requests/i)
+
+      expect(TenantScope.as_system(reason: "spec") { TimekeepingLeaveRequest.count }).to eq(0)
+    end
+
+    it "never surfaces a leave row through the schedule board or My Schedule for a real company with the phone clock open" do
+      open_phone_clock_for_real_company!
+      real_employee = create(:employee, company: real_company, department: nil, first_name: "Ria", last_name: "Real", employment_type: "hourly")
+      real_worker = create(:user, role: :portal_employee, organization: organization, company: real_company, clerk_id: "user_lv_real_row")
+      real_link = EmployeeAccountLink.create!(user: real_worker, company: real_company, employee: real_employee, status: "active")
+      enable_employee_app!(real_company)
+
+      # A leave row that exists anyway (the write paths refuse, so it is built directly).
+      subject_id = TenantScope.with_company(real_company.id) do
+        subject = TimekeepingClockSubject.create!(company: real_company, employee: real_employee, subject_kind: "employee")
+        request = TimekeepingLeaveRequest.create!(
+          company: real_company, clock_subject: subject, employee: real_employee, requested_by_user: real_worker, leave_type: "vacation",
+          start_date: Date.new(2026, 12, 9), end_date: Date.new(2026, 12, 9), starts_at: guam.local(2026, 12, 9), ends_at: guam.local(2026, 12, 10)
+        )
+        TimekeepingLeaveRequestEvent.create!(company: real_company, leave_request: request, version: 0, event_type: "submitted",
+          to_status: "pending", actor_user: real_worker, actor_role: "worker", created_at: Time.current)
+        request.update!(status: "approved", version: 1, decided_at: Time.current, decided_by_user: org_admin)
+        TimekeepingLeaveRequestEvent.create!(company: real_company, leave_request: request, version: 1, event_type: "approved",
+          from_status: "pending", to_status: "approved", actor_user: org_admin, actor_role: "reviewer", created_at: Time.current)
+        expect(TimekeepingLeaveRequest.approved.where(company_id: real_company.id).count).to eq(1)
+        subject.id
+      end
+
+      get "/api/v1/admin/timekeeping_schedule_board", params: { week_start: "2026-12-06" }, headers: headers_for(org_admin, target_company: real_company)
+      expect(response).to have_http_status(:ok), response.body
+      workers = response.parsed_body.fetch("workers")
+      expect(workers.map { |worker| worker["employee_id"] }).to include(real_employee.id)
+      expect(workers.flat_map { |worker| worker["leave"] || [] }).to be_empty
+
+      get "/api/v1/employee/schedule", params: { week_start: "2026-12-06" }, headers: worker_headers(real_worker, real_link)
+      expect(response).to have_http_status(:ok), response.body
+      days = response.parsed_body.dig("my_schedule", "days")
+      expect(days).not_to be_empty
+      expect(days.flat_map { |day| day["approved_leave"] || [] }).to be_empty
+
+      range = { from_date: Date.new(2026, 12, 6), to_date: Date.new(2026, 12, 12) }
+      expect(Timekeeping::LeaveRequests.approved_leave_for(company: real_company, clock_subject_id: subject_id, **range)).to eq([])
+      expect(Timekeeping::LeaveRequests.board_leave_by_employee(company: real_company, **range)).to eq({})
+    end
+
     it "supervisor leave endpoints return 404 when timekeeping.phone_clock is off" do
       real_sup = create(:user, role: :time_supervisor, organization: organization, company: real_company,
         email: "real-sup-#{SecureRandom.hex(4)}@example.com", clerk_id: "user_lv_real_sup_#{SecureRandom.hex(4)}")

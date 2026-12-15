@@ -79,6 +79,15 @@ class UserDailyActivity < ApplicationRecord
     connection.execute(sql)
   end
 
+  # A company transfer moves logins to another organization. A row is keyed
+  # by user, day and area, not organization, so today's row would keep
+  # counting for the old organization; it moves with the login. Earlier days
+  # stay with the old organization as its history. Returns the rows moved.
+  def self.move_current_day!(user_ids:, from_organization_id:, to_organization_id:, on: PayrollBusinessClock.today)
+    where(user_id: user_ids, organization_id: from_organization_id, activity_date: on)
+      .update_all(organization_id: to_organization_id, updated_at: Time.current)
+  end
+
   private
 
   def user_belongs_to_organization

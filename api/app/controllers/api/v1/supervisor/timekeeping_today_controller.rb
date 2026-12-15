@@ -8,6 +8,8 @@ module Api
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from Timekeeping::TodayAttention::Error, with: :render_today_error
 
+        before_action :require_today_available!
+
         def show
           render json: service.payload(
             company: current_company,
@@ -30,8 +32,14 @@ module Api
           @service ||= Timekeeping::TodayAttention.new
         end
 
+        def require_today_available!
+          return if Timekeeping::TodayAttention.available?(current_company)
+
+          render_module_switched_off
+        end
+
         def render_module_switched_off
-          render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
+          render json: { code: "module_switched_off", error: "Today attention isn't available for this company." }, status: :not_found
         end
 
         def render_today_error(error)

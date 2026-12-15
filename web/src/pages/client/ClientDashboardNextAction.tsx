@@ -174,7 +174,8 @@ export function ClientAttentionCard({ items, pendingChanges, companyId }: { item
         <div className="flex flex-wrap items-center gap-2">
           <h2 id="attention-heading" className="font-display text-lg font-bold tracking-tight text-neutral-950">Needs your attention</h2>
           <Badge variant={pendingChanges ? 'warning' : 'outline'}>
-            <span className="tabular-nums">{pendingChanges}</span>{` pending ${pendingChanges === 1 ? 'item' : 'items'}`}
+            {/* One text run: the badge is a flex box, which drops a space that starts its own item. */}
+            <span><span className="tabular-nums">{pendingChanges}</span>{` pending ${pendingChanges === 1 ? 'item' : 'items'}`}</span>
           </Badge>
         </div>
       </CardHeader>

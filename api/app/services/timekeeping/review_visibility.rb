@@ -32,6 +32,7 @@ module Timekeeping
       workday_worked_seconds_at_capture
       workday_worked_breakdown
       weekly_totals_scope
+      material_components
     ].freeze
 
     HISTORICAL_POLICY_SUMMARY_AGGREGATE_KEYS = %w[

@@ -32,7 +32,7 @@ module EmployeeLinks
       return link if link.revoked?
 
       previous_status = link.status
-      pending = link.user if link.invited? && link.user&.awaiting_clerk_binding?
+      pending = link.user if link.invited? && link.user&.portal_employee? && link.user.awaiting_clerk_binding?
       link.update!(status: "revoked", revoked_at: now, revoked_by: actor, revoked_reason: reason,
         invite_token_digest: nil, invite_code_digest: nil)
       EmployeeLinks.side_effect_audit do

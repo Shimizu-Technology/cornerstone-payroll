@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Link, useNavigate, useParams } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -25,6 +26,7 @@ export function PayLateHours({ payPeriodId, canPay }: { payPeriodId: number; can
   const [payDate, setPayDate] = useState(() => new Date().toLocaleDateString('en-CA', { timeZone: 'Pacific/Guam' }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { notify } = useFeedback();
   const [cancellation, setCancellation] = useState<{ runId: number; reason: string } | null>(null);
   const commandId = useRef<string | null>(null);
   const locked = useRef(false);
@@ -45,13 +47,15 @@ export function PayLateHours({ payPeriodId, canPay }: { payPeriodId: number; can
         ? await payPeriodsApi.retryLateHours(payPeriodId, runId)
         : await payPeriodsApi.payLateHours(payPeriodId, { command_id: commandId.current, expected_version: review.period_version ?? 0,
           pay_date: payDate, cases: review.cases.filter(row => selected.includes(row.id)).map(({ id, version }) => ({ id, version })) });
-      if (result.late_hours_run.applied) navigate(adjustmentPath(result.late_hours_run.pay_period_id));
-      else { commandId.current = null; setSelected([]); await load(); }
+      if (result.late_hours_run.applied) {
+        notify({ tone: 'success', message: 'Late hours added to an adjustment run. Review it, then calculate.' });
+        navigate(adjustmentPath(result.late_hours_run.pay_period_id));
+      } else { commandId.current = null; setSelected([]); await load(); }
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : 'Could not create the adjustment';
       // Recover the durable destination even if the create response was lost.
       try { const result = await payPeriodsApi.lateHours(payPeriodId); setReview(result); setError(result.source_error || null); } catch { /* Keep the reviewed selection and original error. */ }
-      setError(message);
+      notify({ tone: 'error', message });
       commandId.current = null;
     } finally { locked.current = false; setBusy(false); }
   }
@@ -62,8 +66,9 @@ export function PayLateHours({ payPeriodId, canPay }: { payPeriodId: number; can
     try {
       await payPeriodsApi.cancelLateHours(payPeriodId, cancellation.runId, cancellation.reason);
       setCancellation(null); setSelected([]); commandId.current = null;
+      notify({ tone: 'success', message: 'Late-hours claim cancelled. The hours are free to pay again.' });
       await load();
-    } catch (caught) { setError(caught instanceof Error ? caught.message : 'Could not confirm cancellation. The hours stay reserved.'); }
+    } catch (caught) { notify({ tone: 'error', message: caught instanceof Error ? caught.message : 'Could not confirm cancellation. The hours stay reserved.' }); }
     finally { locked.current = false; setBusy(false); }
   }
 

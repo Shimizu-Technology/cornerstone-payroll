@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208060000_create_timekeeping_clock_rules_and_category_switches")
+require Rails.root.join("db/migrate/20261214212113_create_timekeeping_clock_rules_and_category_switches")
 
 RSpec.describe CreateTimekeepingClockRulesAndCategorySwitches do
   let(:migration) { described_class.new }

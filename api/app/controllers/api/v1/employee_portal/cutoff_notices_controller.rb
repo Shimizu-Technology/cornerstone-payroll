@@ -13,8 +13,6 @@ module Api
         before_action :require_active_clock_worker!, only: :acknowledge
         before_action :require_cutoff_enabled!
 
-        prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
-
         rescue_from Timekeeping::Cutoff::Error, with: :render_cutoff_error
         rescue_from ModuleSwitch::Off, with: :render_cutoff_off
 
@@ -33,6 +31,13 @@ module Api
         end
 
         private
+
+        # The base controller's no-store runs before every other check, so
+        # this one setter keeps the notice private to the worker's browser on
+        # every response, errors included.
+        def set_employee_portal_no_store
+          response.headers["Cache-Control"] = "private, no-store"
+        end
 
         def company
           @employee_link.company

@@ -3,7 +3,7 @@
 # A company's timekeeping policy (p1.08 B5, defaults-policy-research-memo 3).
 # Companies without a row read the defaults through
 # Timekeeping::PolicySettings.for. The 30-minute meal floor and the meal
-# relief question are fixed by 22 GCA § 3107(c) and are never settings here.
+# relief question still apply when a company chooses a longer minimum.
 class TimekeepingPolicySetting < ApplicationRecord
   LONG_BREAK_PAY_POLICIES = %w[paid_until_reviewed unpaid_until_reviewed].freeze
   # unpaid_until_reviewed waits for the long-break correction follow-up
@@ -16,6 +16,8 @@ class TimekeepingPolicySetting < ApplicationRecord
     "Long breaks stay paid until a manager reviews them."
   MEAL_PAY_REPORTING_MODES = %w[separate combined].freeze
   BOUNDS = {
+    "rest_break_minutes" => 1..60,
+    "minimum_unpaid_meal_minutes" => 30..180,
     "long_meal_threshold_minutes" => 60..180,
     "long_rest_threshold_minutes" => 20..60,
     "stale_shift_hours" => 13..24,
@@ -24,6 +26,8 @@ class TimekeepingPolicySetting < ApplicationRecord
     "late_delivery_review_seconds" => 60..600
   }.freeze
   DEFAULTS = {
+    "rest_break_minutes" => 15,
+    "minimum_unpaid_meal_minutes" => 30,
     "long_break_pay_policy" => "paid_until_reviewed",
     "long_meal_threshold_minutes" => 90,
     "long_rest_threshold_minutes" => 30,
@@ -45,6 +49,10 @@ class TimekeepingPolicySetting < ApplicationRecord
   BOUNDS.each do |field, range|
     validates field, numericality: { only_integer: true, in: range }
   end
+  validates :rest_break_minutes, comparison: { less_than_or_equal_to: :long_rest_threshold_minutes },
+    if: -> { rest_break_minutes && long_rest_threshold_minutes }
+  validates :minimum_unpaid_meal_minutes, comparison: { less_than_or_equal_to: :long_meal_threshold_minutes },
+    if: -> { minimum_unpaid_meal_minutes && long_meal_threshold_minutes }
   validates :kiosk_wording_approval_note, length: { maximum: WORDING_NOTE_MAX }
   validates :version, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
   validate :long_break_pay_policy_enabled, if: -> { new_record? || will_save_change_to_long_break_pay_policy? }

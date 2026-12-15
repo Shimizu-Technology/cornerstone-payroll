@@ -110,8 +110,8 @@ function formProblem(form: FormState): string | null {
  * the window. Requests record availability only; there is no balance here.
  */
 export function LeaveScreen(): ReactElement {
-  const { api, state: session, reportError, isViewOnly } = useReadySession();
-  const enabled = session.info.features.phoneClock === true;
+  const { api, state: session, reportError, readOnly } = useReadySession();
+  const enabled = session.info.features.phoneClock === true && session.info.features.leaveRequests === true;
   const linkId = session.link.id;
   const { state, reload, update } = useEmployeeData<WorkerLeaveState>(
     enabled ? 'leave-requests' : null,
@@ -223,7 +223,7 @@ export function LeaveScreen(): ReactElement {
         <Card title="Loading time off"><SkeletonRows rows={3} label="Loading your time off" /></Card>
       ) : (
         <div className="space-y-4">
-          {!isViewOnly && (
+          {!readOnly && (
             <Card title="Request time off">
               <form className="space-y-3" onSubmit={(event) => { void submit(event); }} noValidate>
                 <label className="block text-sm">
@@ -322,7 +322,7 @@ export function LeaveScreen(): ReactElement {
                           {request.decidedByName ? ` (${request.decidedByName})` : ''}: {request.decisionReason}
                         </p>
                       )}
-                      {!isViewOnly && (request.canCancel || request.canUndoCancel) && (
+                      {!readOnly && (request.canCancel || request.canUndoCancel) && (
                         <div className="flex min-h-11 flex-wrap items-center gap-2">
                           {request.canCancel ? (
                             <EmpButton variant="secondary" disabled={busy} onClick={() => { void act(request, 'cancel'); }}>

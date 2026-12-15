@@ -19,6 +19,8 @@ export interface CatalogEntry {
   requires: string[];
   deprecated?: boolean;
   locked_until_milestone?: number | null;
+  /** Turned on and off on the Turn employee app on or off page, not here. */
+  managed_by_employee_app_switch?: boolean;
 }
 
 export interface OperatingProfileVersion {

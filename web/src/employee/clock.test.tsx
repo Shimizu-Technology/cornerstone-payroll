@@ -251,7 +251,12 @@ describe('employee phone clock UI', () => {
     const clockInButton = await screen.findByRole('button', { name: 'Clock in' });
     await userEvent.click(clockInButton);
 
-    expect(await screen.findByText(/We couldn't confirm whether your punch saved/)).toBeTruthy();
+    const lostBanner = await screen.findByText(/We don't know if your punch saved/);
+    expect(screen.queryByText(/couldn't confirm/)).toBeNull();
+    // UI-07: the banner mounts below the primary action, so Clock in never moves (audit SF-3).
+    expect(clockInButton.compareDocumentPosition(lostBanner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The landing shows the live Guam date and time next to the zone label (audit SF-5).
+    expect(screen.getByTestId('clock-live-time').textContent).toBe('Sat, Dec 5, 9:00 AM ChST');
     const retryButton = screen.getByRole('button', { name: 'Retry clock in' });
     await userEvent.click(retryButton);
 
@@ -315,7 +320,7 @@ describe('employee phone clock UI', () => {
     const home = render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
     expect(await screen.findByText('Saving your punch…')).toBeTruthy();
-    expect(screen.queryByText(/wasn't confirmed before this page reloaded/)).toBeNull();
+    expect(screen.queryByText(/saved before this page reloaded/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry clock in' })).toBeNull();
 
     // The clock has moved on at the server while Home still shows the old state.
@@ -418,7 +423,7 @@ describe('employee phone clock UI', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
 
     expect(await screen.findByText(/Your punch was not saved\./)).toBeTruthy();
-    expect(screen.queryByText(/We couldn't confirm whether your punch saved/)).toBeNull();
+    expect(screen.queryByText(/We don't know if your punch saved/)).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: 'Retry clock in' }));
 
     await waitFor(() => expect(seenKeys).toHaveLength(2));
@@ -562,7 +567,7 @@ describe('employee phone clock UI', () => {
       tasks: [{ id: '95', category_id: '93', name: 'Bank reconciliation' }],
     };
 
-    function clockedOut(choices: unknown = practiceChoices) {
+    function clockedOut(choices: unknown = practiceChoices): Record<string, unknown> {
       return {
         status: 'clocked_out',
         can_clock: true,
@@ -575,7 +580,7 @@ describe('employee phone clock UI', () => {
       };
     }
 
-    const shiftWithPractice = (practice: Record<string, unknown>) => ({
+    const shiftWithPractice = (practice: Record<string, unknown>): Record<string, unknown> & { punches: Array<Record<string, unknown>> } => ({
       id: '720',
       status: 'working',
       timezone: 'Pacific/Guam',
@@ -754,7 +759,7 @@ describe('employee phone clock UI', () => {
     });
 
     describe('Reload list', () => {
-      function reloadRoutes(second: () => Response | Promise<Response>) {
+      function reloadRoutes(second: () => Response | Promise<Response>): ReturnType<typeof vi.fn<typeof fetch>> {
         let reads = 0;
         return respond({
           ...baseRoutes,
@@ -835,6 +840,49 @@ describe('employee phone clock UI', () => {
         vi.stubGlobal('fetch', respond({ ...baseRoutes, 'GET /employee/clock': () => Response.json(clockedOut()) }));
         await user.click(screen.getByRole('button', { name: 'Reload list' }));
         await waitFor(() => expect(screen.queryByTestId('choices-notice')).toBeNull());
+      });
+
+      it('ignores a superseded reload failure after a newer refresh succeeds and re-enables Reload list', async () => {
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        let rejectFirstReload!: (err: Error) => void;
+        let clockReads = 0;
+        vi.stubGlobal('fetch', respond({
+          ...baseRoutes,
+          'GET /employee/clock': () => {
+            clockReads += 1;
+            if (clockReads === 1) return Response.json(clockedOut());
+            if (clockReads === 2) {
+              return new Promise<Response>((_resolve, reject) => { rejectFirstReload = reject; });
+            }
+            return Response.json(clockedOut({
+              ...practiceChoices,
+              clients: [...practiceChoices.clients, { id: '96', name: 'Gamma Co', internal: false }],
+            }));
+          },
+          'POST /employee/clock/in': () => Response.json({
+            code: 'work_choice_retired',
+            name: 'Alpha Co',
+            kind: 'client',
+          }, { status: 409 }),
+        }));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        const reloadButton = screen.getByRole('button', { name: 'Reload list' }) as HTMLButtonElement;
+        await user.click(reloadButton);
+        expect(reloadButton.disabled).toBe(true);
+
+        // A clock-in 409 triggers a newer refreshClock while the first reload is still in flight.
+        await user.click(screen.getByRole('button', { name: 'Clock in' }));
+        const client = screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement;
+        await waitFor(() => expect(within(client).getByRole('option', { name: 'Gamma Co' })).toBeTruthy());
+
+        // The older reload finally rejects — it must not show a stale notice and must re-enable Reload list.
+        rejectFirstReload(new TypeError('Failed to fetch'));
+        await waitFor(() => expect((screen.getByRole('button', { name: 'Reload list' }) as HTMLButtonElement).disabled).toBe(false));
+        expect(screen.queryByTestId('choices-notice')).toBeNull();
       });
     });
 
@@ -966,7 +1014,7 @@ describe('employee phone clock UI', () => {
       await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
       await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
       await user.click(screen.getByRole('button', { name: 'Clock in' }));
-      expect(await screen.findByText(/We couldn't confirm whether your punch saved/)).toBeTruthy();
+      expect(await screen.findByText(/We don't know if your punch saved/)).toBeTruthy();
 
       first.unmount();
       render(<EmployeeApp />);
@@ -1087,14 +1135,14 @@ describe('employee phone clock UI', () => {
 
     const firstRender = render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
-    expect(await screen.findByText(/We couldn't confirm whether your punch saved/)).toBeTruthy();
+    expect(await screen.findByText(/We don't know if your punch saved/)).toBeTruthy();
     expect(sessionStorage.getItem('emp-clock-pending:15')).toContain(seenKeys[0]);
 
     // Simulate a full page refresh: unmount and remount while sessionStorage persists.
     firstRender.unmount();
     render(<EmployeeApp />);
 
-    expect(await screen.findByText(/Your previous clock-in wasn't confirmed before this page reloaded/)).toBeTruthy();
+    expect(await screen.findByText(/We don't know if your previous clock-in saved before this page reloaded/)).toBeTruthy();
     const retryButton = await screen.findByRole('button', { name: 'Retry clock in' });
     await userEvent.click(retryButton);
 
@@ -1294,6 +1342,9 @@ describe('employee phone clock UI', () => {
         timezone: 'Pacific/Guam',
         server_now: '2026-12-05T10:15:00+10:00',
         local_date: '2026-12-05',
+        rest_break_minutes: 20,
+        minimum_unpaid_meal_minutes: 45,
+        break_types: ['paid_rest', 'unpaid_meal'],
         active_shift: serverShift,
         recent_shifts: [serverShift],
       }),
@@ -1338,7 +1389,9 @@ describe('employee phone clock UI', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<EmployeeApp />);
-    const paidRestBtn = await screen.findByRole('button', { name: 'Paid rest' });
+    const paidRestBtn = await screen.findByRole('button', { name: 'Rest break 20 min · Paid' });
+    expect(screen.getByRole('button', { name: 'Lunch break Unpaid if 45+ min off duty · Shorter counts as paid' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /On-duty meal/ })).toBeNull();
     await userEvent.click(paidRestBtn);
 
     expect(await screen.findByText(/Paid rest started at Dec 5, 2026/)).toBeTruthy();
@@ -1936,7 +1989,9 @@ describe('employee phone clock UI', () => {
 
     const app = render(<EmployeeApp />);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: /Document waiver or split-shift exception/ }));
+    const waiverButton = await screen.findByRole('button', { name: /Document waiver or split-shift exception/ });
+    expect(waiverButton.className).toContain('min-h-[44px]'); // phone touch target (audit SF-4)
+    await user.click(waiverButton);
     await user.selectOptions(screen.getByLabelText(/Guam workday/), '2026-12-06');
     await user.click(screen.getByRole('checkbox', { name: /Worker explicitly agrees/ }));
     await user.type(screen.getByLabelText('Reason'), 'Mutual waiver');
@@ -2079,5 +2134,63 @@ describe('employee phone clock UI', () => {
     // Reconciled from authoritative GET /employee/clock: prior shift's waiver is now Ineligible (>6h)
     expect(await screen.findByText('Ineligible (>6h)')).toBeTruthy();
     expect(screen.queryByText('Effective (attested)')).toBeNull();
+  });
+
+  it('does not request /employee/clock/cutoff_notice on Home when cutoff_controls_enabled is false', async () => {
+    signedIn();
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 17, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'clocked_out',
+        can_clock: true,
+        cutoff_controls_enabled: false,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T09:00:00+10:00',
+        local_date: '2026-12-06',
+        active_shift: null,
+        recent_shifts: [],
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    expect((await within(clockCard).findByTestId('clock-status-chip')).textContent).toBe('Clocked out');
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/employee/clock/cutoff_notice'))).toBe(false);
+  });
+
+  it('requests and displays /employee/clock/cutoff_notice on Home when cutoff_controls_enabled is true', async () => {
+    signedIn();
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 18, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'clocked_out',
+        can_clock: true,
+        cutoff_controls_enabled: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T09:00:00+10:00',
+        local_date: '2026-12-06',
+        active_shift: null,
+        recent_shifts: [],
+      }),
+      'GET /employee/clock/cutoff_notice': () => Response.json({
+        cutoff_notice: {
+          notice_id: '143.0.1797490800',
+          stage: '24h',
+          cutoff_at: '2026-12-17T17:00:00+10:00',
+          time_zone: 'Pacific/Guam',
+          period: { start_date: '2026-12-01', end_date: '2026-12-15' },
+          acknowledged: false,
+        },
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    expect(await within(clockCard).findByText(/Time for Dec 1–15 locks Thu, Dec 17/)).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/employee/clock/cutoff_notice'))).toBe(true);
   });
 });

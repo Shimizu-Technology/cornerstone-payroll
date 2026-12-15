@@ -215,10 +215,14 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("cutoff_forbidden")
 
-      { "/api/v1/admin/timekeeping_cutoff/acknowledge" => org_admin, "/api/v1/supervisor/timekeeping_cutoff/acknowledge" => supervisor }.each do |path, user|
+      # The supervisor workspace refuses every View as and Sign in as session before the cutoff controller runs.
+      {
+        "/api/v1/admin/timekeeping_cutoff/acknowledge" => [ org_admin, "cutoff_forbidden" ],
+        "/api/v1/supervisor/timekeeping_cutoff/acknowledge" => [ supervisor, "view_as_forbidden" ]
+      }.each do |path, (user, code)|
         post path, params: { notice_id: notice["notice_id"], stage: notice["stage"] }.to_json, headers: staff_headers(user, act: impersonator)
         expect(response).to have_http_status(:forbidden), "#{path}: #{response.body}"
-        expect(response.parsed_body["code"]).to eq("cutoff_forbidden")
+        expect(response.parsed_body["code"]).to eq(code)
       end
       TenantScope.with_company(company.id) do
         expect(TimekeepingCutoffEvent.count).to eq(0)
@@ -265,9 +269,14 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("cutoff_notice", "acknowledged")).to be(true)
 
+      get "/api/v1/employee/clock", headers: phone_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["cutoff_controls_enabled"]).to be(true)
+
       get "/api/v1/employee/clock/cutoff_notice", headers: phone_headers
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["cutoff_notice"]).to include("notice_id" => notice["notice_id"], "acknowledged" => true)
+      expect(response.headers["Cache-Control"]).to include("private").and include("no-store")
 
       # A moved cutoff is a new notice: the phone asks again, the stale kiosk acknowledgment is refused.
       change!(org_admin, "change", at: guam.local(2026, 12, 17, 20, 0))
@@ -300,7 +309,7 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
       allow(Timekeeping::PhoneClock).to receive(:can_clock?).and_return(true, false)
       post "/api/v1/employee/clock/cutoff_notice/acknowledge", params: ack, headers: phone_headers
       expect(response).to have_http_status(:not_found)
-      expect(response.headers["Cache-Control"]).to include("no-store")
+      expect(response.headers["Cache-Control"]).to include("private").and include("no-store")
 
       allow(Timekeeping::PhoneClock).to receive(:can_clock?).and_call_original
       allow(EmployeeLinks::SessionFence).to receive(:fenced_for_locked_user?).and_return(true)
@@ -335,8 +344,10 @@ RSpec.describe "Timekeeping cutoff notices and controls", type: :request do
 
       get "/api/v1/employee/clock/cutoff_notice", headers: phone_headers
       expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
       get "/api/v1/employee/clock", headers: phone_headers
       expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["cutoff_controls_enabled"]).to be(false)
     end
   end
 end

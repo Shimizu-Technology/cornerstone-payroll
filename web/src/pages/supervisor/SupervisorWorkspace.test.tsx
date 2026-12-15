@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import SupervisorWorkspace from '@/pages/supervisor/SupervisorWorkspace';
 import api from '@/services/api';
 import { supervisorKioskPinHelpApi } from '@/services/timekeeping-kiosk-pins';
+import { timekeepingLocationRulesApi } from '@/services/timekeeping-location-rules';
 import { timekeepingRolesAccessApi } from '@/services/timekeeping-roles-access';
 import { supervisorStatementsApi, type StatementsHelp } from '@/services/timekeeping-statements';
 
@@ -14,16 +15,6 @@ vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: authUser.valu
 vi.mock('@/pages/TimekeepingShiftReview', () => ({
   default: ({ audience }: { audience: string }) => <p>Review page for {audience}</p>,
 }));
-vi.mock('@/pages/TimekeepingWorkforceExports', () => ({
-  default: ({ audience, exportsApi }: { audience: string; exportsApi: unknown }) => (
-    <p>Hours page for {audience}{exportsApi === supervisorApis.exports ? ' via supervisor API' : ''}</p>
-  ),
-}));
-vi.mock('@/pages/TimekeepingActivityHistory', () => ({
-  default: ({ audience, historyApi }: { audience: string; historyApi: unknown }) => (
-    <p>Activity page for {audience}{historyApi === supervisorApis.history ? ' via supervisor API' : ''}</p>
-  ),
-}));
 vi.mock('@/pages/TimekeepingLeave', () => ({
   default: ({ audience, leaveApi }: { audience: string; leaveApi: unknown }) => (
     <p>Leave page for {audience}{leaveApi ? ' with its own API' : ''}</p>
@@ -32,6 +23,16 @@ vi.mock('@/pages/TimekeepingLeave', () => ({
 vi.mock('@/pages/TimekeepingToday', () => ({
   default: ({ audience, todayApi }: { audience: string; todayApi: unknown }) => (
     <p>Today page for {audience}{todayApi === supervisorApis.today ? ' via supervisor API' : ''}</p>
+  ),
+}));
+vi.mock('@/pages/TimekeepingWorkforceExports', () => ({
+  default: ({ audience, exportsApi }: { audience: string; exportsApi: unknown }) => (
+    <p>Hours page for {audience}{exportsApi === supervisorApis.exports ? ' via supervisor API' : ''}</p>
+  ),
+}));
+vi.mock('@/pages/TimekeepingActivityHistory', () => ({
+  default: ({ audience, historyApi }: { audience: string; historyApi: unknown }) => (
+    <p>Activity page for {audience}{historyApi === supervisorApis.history ? ' via supervisor API' : ''}</p>
   ),
 }));
 const supervisorApis = vi.hoisted(() => ({ exports: { tag: 'exports' }, history: { tag: 'history' }, today: { tag: 'today' } }));
@@ -49,6 +50,11 @@ vi.mock('@/services/timekeeping-roles-access', async () => {
       inviteTimeSupervisor: vi.fn(),
     },
   };
+});
+
+vi.mock('@/services/timekeeping-location-rules', async () => {
+  const actual = await vi.importActual<typeof import('@/services/timekeeping-location-rules')>('@/services/timekeeping-location-rules');
+  return { ...actual, timekeepingLocationRulesApi: { ...actual.timekeepingLocationRulesApi, getForSupervisor: vi.fn() } };
 });
 
 vi.mock('@/services/timekeeping-kiosk-pins', async () => {
@@ -85,7 +91,7 @@ describe('SupervisorWorkspace', () => {
   it('opens team review for the first company and links to the same identity’s employee view', async () => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
       user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
-      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }, { id: 15, name: 'Second Kitchen', demo: true }],
+      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true, leave_requests_available: true }, { id: 15, name: 'Second Kitchen', demo: true, leave_requests_available: true }],
       employee_app_url: 'https://harbor.example.test',
     });
     renderAt('/supervisor');
@@ -109,10 +115,30 @@ describe('SupervisorWorkspace', () => {
     expect(api.getActiveCompanyId()).toBeNull();
   });
 
-  it('opens team hours and activity through the supervisor API (#883)', async () => {
+  it('hides Leave requests and Today, and sends their paths back to review, for a real company with only the phone clock on', async () => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
       user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
-      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }],
+      companies: [{ id: 21, name: 'Real Kitchen', demo: false, leave_requests_available: false, today_available: false }],
+      employee_app_url: null,
+    });
+    renderAt('/supervisor/leave');
+    expect(await screen.findByText('Review page for supervisor')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Leave requests' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Today' })).toBeNull();
+    expect(screen.queryByText(/Leave page for/)).toBeNull();
+    expect(screen.getByRole('link', { name: 'Review shifts' })).toBeTruthy();
+
+    cleanup();
+    renderAt('/supervisor/today');
+    expect(await screen.findByText('Review page for supervisor')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Today' })).toBeNull();
+    expect(screen.queryByText(/Today page for/)).toBeNull();
+  });
+
+  it('opens Today, team hours, and activity through the supervisor API (#881, #883)', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
+      user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
+      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true, today_available: true }],
       employee_app_url: null,
     });
     renderAt('/supervisor/hours');
@@ -190,23 +216,40 @@ describe('SupervisorWorkspace', () => {
     await waitFor(() => expect(screen.getAllByRole('link', { name: /My employee view/ })[0].getAttribute('href')).toBe('https://second.example.test'));
   });
 
-  it('shows a failed sign-out and leaves the button ready to retry', async () => {
+  it('signs out through the shared Signing out screen and a fresh /login page', async () => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
       user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
       companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }], employee_app_url: null,
     });
-    signOut.mockRejectedValueOnce(new Error('network'));
+    signOut.mockResolvedValueOnce(undefined);
     renderAt('/supervisor');
     await screen.findByText('Review page for supervisor');
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('Signing out did not finish');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Sign out' }).hasAttribute('disabled')).toBe(false));
-
-    signOut.mockResolvedValueOnce(undefined);
-    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
-    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
-    expect(signOut).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(signOut).toHaveBeenCalledWith({ redirectUrl: '/login', showSigningOut: true }));
   });
+  it('shows the company site location rules read only', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
+      user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
+      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }],
+      employee_app_url: null,
+    });
+    vi.mocked(timekeepingLocationRulesApi.getForSupervisor).mockResolvedValue({
+      company_id: 14,
+      can_manage: false,
+      place_search_provider: null,
+      place_search_available: false,
+      radius_bounds: { min_meters: 25, max_meters: 3000 },
+      policy: { enforcement: 'require', unavailable_action: 'block', description: 'Phone clock-ins at a pinned site must be inside its radius.', updated_at: null, updated_by_name: null },
+      worker_notice: 'Your employer checks your location once.',
+      sites: [{ id: 31, name: 'Harbor Yard', code: null, status: 'active', pin: { latitude: 13.4757, longitude: 144.7489, radius_meters: 150, label: null, set_at: '2026-12-06T07:00:00Z', set_by_name: 'Rosa Admin' } }],
+    });
+    renderAt('/supervisor/location-rules');
+    expect(await screen.findByText('Harbor Yard')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Location rules' })).toBeTruthy();
+    expect(screen.getByText(/the clock-in is not saved; the worker records the time for review/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /pin|Save/ })).toBeNull();
+  });
+
   it('opens time clock PIN help for its groups and flags a locked worker on its other pages (#877)', async () => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
       user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
@@ -225,6 +268,30 @@ describe('SupervisorWorkspace', () => {
     expect(await screen.findByRole('heading', { name: 'Time clock PINs', level: 1 })).toBeTruthy();
     expect(await screen.findByRole('button', { name: 'Give Kai Reyes a new PIN' })).toBeTruthy();
     expect(screen.queryByText('Kai Reyes is locked out of the time clock.')).toBeNull();
+  });
+
+  it('keeps a PIN success across pages of one company and clears it when switching company', async () => {
+    vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
+      user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
+      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }, { id: 15, name: 'Second Kitchen', demo: true }],
+      employee_app_url: null,
+    });
+    vi.mocked(supervisorKioskPinHelpApi.getHelp).mockResolvedValue({
+      scope: 'review_groups', review_groups_assigned: true, module_open: true, can_reset: true, identification_mode: 'worker_code_and_pin', kiosk_pauses: { company_paused: false, paused_device_count: 0, requires_manager: false }, locked_count: 1,
+      workers: [{ employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: '2026-12-07T23:15:00Z' }],
+    });
+    vi.mocked(supervisorKioskPinHelpApi.unlock).mockResolvedValue({ worker: { employee_id: '7', full_name: 'Kai Reyes', worker_code: '1103', locked_until: null } });
+    renderAt('/supervisor/kiosk-pins');
+    fireEvent.click(await screen.findByRole('button', { name: "Unlock Kai Reyes's number" }));
+    const toast = (): string | null | undefined => document.querySelector('[data-feedback-portal] [role="status"]')?.textContent;
+    await waitFor(() => expect(toast()).toContain("Kai Reyes's number is unlocked."));
+
+    fireEvent.click(screen.getByRole('link', { name: 'Activity' }));
+    expect(await screen.findByText('Activity page for supervisor via supervisor API')).toBeTruthy();
+    expect(toast()).toContain("Kai Reyes's number is unlocked.");
+
+    fireEvent.change(screen.getByLabelText('Company'), { target: { value: '15' } });
+    await waitFor(() => expect(toast()).toBeUndefined());
   });
 
   it('flags a pay stub request from the time clock and opens blind pay stub delivery for its groups (#880)', async () => {
@@ -253,7 +320,7 @@ describe('SupervisorWorkspace', () => {
   it('does not duplicate locked-PIN or pay-stub banners on the supervisor Today page', async () => {
     vi.mocked(timekeepingRolesAccessApi.getSupervisorContext).mockResolvedValue({
       user: { id: 1, name: 'Sam Supervisor', email: 'sam@example.test' },
-      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true }],
+      companies: [{ id: 14, name: 'Harbor Finch Kitchen', demo: true, today_available: true }],
       employee_app_url: null,
     });
     vi.mocked(supervisorKioskPinHelpApi.getHelp).mockResolvedValue({

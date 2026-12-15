@@ -3,8 +3,16 @@
 module Api
   module V1
     module Admin
+      # The summary leaves out Tax Practice invoices for everyone (#976). A
+      # statement for a Tax Practice recipient, or one that lists a Tax
+      # Practice invoice, is only for a Tax-cleared actor and is recorded in
+      # tax_audit_logs, never Payroll's audit_logs.
       class InvoiceReceivablesController < BaseController
+        include TaxPracticeInvoiceGuard
+
         before_action :require_admin!
+        before_action :set_statement_recipient, only: :statement
+        around_action :audit_tax_practice_access, only: :statement
 
         def show
           render json: InvoiceReceivablesSummary.new(
@@ -17,13 +25,8 @@ module Api
         end
 
         def statement
-          recipient = InvoiceRecipient.find_by(id: params[:recipient_id], finance_book: current_finance_book)
-          unless recipient
-            render json: { error: "Invoice recipient not found" }, status: :not_found
-            return
-          end
-
-          scope = Invoice.where(finance_book: current_finance_book, invoice_recipient: recipient)
+          recipient = @recipient
+          scope = statement_invoices
             .includes(
               :invoice_recipient,
               :invoice_billing_profile,
@@ -44,6 +47,29 @@ module Api
             invoices: receivables.map { |invoice| InvoicePayloadBuilder.call(invoice) },
             outstanding: receivables.sum { |invoice| invoice.balance_due }.round(2).to_f
           }
+        end
+
+        private
+
+        def set_statement_recipient
+          @recipient = tax_visible(InvoiceRecipient.find_by(id: params[:recipient_id], finance_book: current_finance_book))
+          unless @recipient
+            render json: { error: "Invoice recipient not found" }, status: :not_found
+            return
+          end
+
+          invoices = statement_invoices
+          tax_practice_record!(@recipient.tax_practice_origin? ? @recipient : (invoices.find_by(tax_practice_origin: true) if @statement_tagged))
+        end
+
+        # A Tax Practice invoice on a Payroll customer's statement only for a
+        # Tax-cleared actor; the clearance check runs only when one exists.
+        def statement_invoices
+          @statement_invoices ||= begin
+            scope = Invoice.where(finance_book: current_finance_book, invoice_recipient: @recipient)
+            @statement_tagged = @recipient.tax_practice_origin? || scope.where(tax_practice_origin: true).exists?
+            @statement_tagged && !tax_invoice_cleared? ? scope.payroll_visible : scope
+          end
         end
       end
     end

@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208020000_create_timekeeping_cutoff_tables")
-require Rails.root.join("db/migrate/20261208020100_add_timekeeping_cutoff_controls_module_switch_key")
+require Rails.root.join("db/migrate/20261213232847_create_timekeeping_cutoff_tables")
+require Rails.root.join("db/migrate/20261213232849_add_timekeeping_cutoff_controls_module_switch_key")
 
 # p3.06 (#879): the cutoff tables, their tenant policy, and the module switch key.
 RSpec.describe "Timekeeping cutoff migrations" do
@@ -56,6 +56,85 @@ RSpec.describe "Timekeeping cutoff migrations" do
         expect(indexes).to include("idx_tk_cutoffs_pay_period", "idx_tk_cutoff_events_request", "idx_tk_cutoff_reminders_once")
       end
     end
+
+    it "refuses to roll back while any cutoff table holds rows, and rolls back once they are gone" do
+      ApplicationRecord.transaction(requires_new: true) do
+        ApplicationRecord.with_connection do |connection|
+          company = create(:company)
+          user = create(:user, company: company, organization: company.organization, role: "org_admin")
+          period = TenantScope.with_company(company.id) do
+            create(:pay_period, company: company, start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 15), pay_date: Date.new(2026, 12, 20))
+          end
+          TenantScope.with_company(company.id) do
+            TimekeepingCutoffReminderDelivery.create!(
+              company: company, pay_period: period, recipient_user: user, cutoff_at: Time.utc(2026, 12, 17, 7), days_before: 1,
+              notice_version: 0, pending_shift_count: 1, status: "pending"
+            )
+          end
+
+          migration = described_class.new
+          expect do
+            ApplicationRecord.transaction(requires_new: true) { migrate(migration, :down) }
+          end.to raise_error(ActiveRecord::IrreversibleMigration, /Timekeeping cutoff history must be retained/)
+          expect(tables.all? { |table| connection.table_exists?(table) }).to be(true)
+
+          connection.execute("DELETE FROM timekeeping_cutoff_reminder_deliveries")
+          migrate(migration, :down)
+          expect(tables.none? { |table| connection.table_exists?(table) }).to be(true)
+        end
+        raise ActiveRecord::Rollback
+      end
+    end
+
+    it "keeps every pay period reference in one company, and an event on its own cutoff's period" do
+      ApplicationRecord.transaction(requires_new: true) do
+        company = create(:company)
+        other = create(:company)
+        user = create(:user, company: company, organization: company.organization, role: "org_admin")
+        first, second = TenantScope.with_company(company.id) do
+          [ create(:pay_period, company: company, start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 15), pay_date: Date.new(2026, 12, 20)),
+            create(:pay_period, company: company, start_date: Date.new(2026, 12, 16), end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 5)) ]
+        end
+        foreign_period = TenantScope.with_company(other.id) do
+          create(:pay_period, company: other, start_date: Date.new(2026, 12, 1), end_date: Date.new(2026, 12, 15), pay_date: Date.new(2026, 12, 20))
+        end
+        fail_fk = lambda do |&block|
+          expect { ApplicationRecord.transaction(requires_new: true, &block) }.to raise_error(ActiveRecord::InvalidForeignKey)
+        end
+
+        # A cutoff cannot point at another company's pay period.
+        fail_fk.call { TimekeepingCutoff.new(company: company, pay_period: foreign_period).save!(validate: false) }
+
+        cutoff = TenantScope.with_company(company.id) { TimekeepingCutoff.create!(company: company, pay_period: first, notice_version: 1) }
+        event = lambda do |pay_period|
+          TimekeepingCutoffEvent.new(
+            company: company, timekeeping_cutoff: cutoff, pay_period: pay_period, actor_user: user, action: "change",
+            previous_cutoff_at: Time.utc(2026, 12, 17, 7), cutoff_at: Time.utc(2026, 12, 18, 7), policy_cutoff_at: Time.utc(2026, 12, 17, 7),
+            reason: "Holiday", request_id: SecureRandom.uuid, notice_version: 1
+          )
+        end
+        # An event cannot name a different pay period than its cutoff's, or another company's.
+        TenantScope.with_company(company.id) do
+          fail_fk.call { event.call(second).save!(validate: false) }
+          fail_fk.call { event.call(foreign_period).save!(validate: false) }
+          expect { event.call(first).save! }.to change(TimekeepingCutoffEvent, :count).by(1)
+
+          fail_fk.call do
+            TimekeepingCutoffAcknowledgement.new(
+              company: company, pay_period: foreign_period, notice_version: 0, cutoff_at: Time.utc(2026, 12, 17, 7), stage: "24h",
+              user: user, surface: "staff", acknowledged_at: Time.current
+            ).save!(validate: false)
+          end
+          fail_fk.call do
+            TimekeepingCutoffReminderDelivery.new(
+              company: company, pay_period: foreign_period, recipient_user: user, cutoff_at: Time.utc(2026, 12, 17, 7), days_before: 1,
+              notice_version: 0, pending_shift_count: 1, status: "pending"
+            ).save!(validate: false)
+          end
+        end
+        raise ActiveRecord::Rollback
+      end
+    end
   end
 
   describe AddTimekeepingCutoffControlsModuleSwitchKey do
@@ -76,6 +155,27 @@ RSpec.describe "Timekeeping cutoff migrations" do
           expect(key_definition(connection)).not_to include("NOT VALID")
         end
         raise ActiveRecord::Rollback
+      end
+    end
+
+    it "leaves the allowlist validated, and finishes validation after an interrupted run" do
+      ApplicationRecord.with_connection do |connection|
+        validated = -> { connection.select_value("SELECT convalidated FROM pg_constraint WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check'") }
+        migrate(migration, :down)
+        expect(validated.call).to be(true)
+
+        # The first step alone: the key is allowed, but the constraint is still NOT VALID.
+        keys = migration.send(:current_allowed_keys!) + [ key ]
+        connection.remove_check_constraint(:company_module_switches, name: "company_module_switches_key_check")
+        connection.add_check_constraint(
+          :company_module_switches, "key IN (#{keys.map { |value| connection.quote(value) }.join(', ')})",
+          name: "company_module_switches_key_check", validate: false
+        )
+        expect(validated.call).to be(false)
+
+        migrate(migration, :up)
+        expect(validated.call).to be(true)
+        expect(key_definition(connection).scan(key).size).to eq(1)
       end
     end
 
@@ -140,7 +240,7 @@ RSpec.describe "Timekeeping cutoff migrations" do
     it "fails before any DDL on a missing or unrecognized key constraint" do
       ApplicationRecord.transaction(requires_new: true) do
         ApplicationRecord.with_connection do |connection|
-          name = described_class::CONSTRAINT
+          name = ModuleSwitchKeyConstraint::KEY_CHECK_CONSTRAINT
           connection.remove_check_constraint(:company_module_switches, name: name)
           %i[up down].each do |direction|
             expect do

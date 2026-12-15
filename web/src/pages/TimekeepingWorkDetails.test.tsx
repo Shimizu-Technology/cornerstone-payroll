@@ -53,6 +53,31 @@ function workspace(overrides: Partial<WorkDetailsWorkspace> = {}): WorkDetailsWo
 }
 
 describe('TimekeepingWorkDetails', () => {
+  it("tells a client company plainly work details aren't used there, instead of pointing to practice choices", async () => {
+    vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(workspace({ enabled: false, practice_company: false }));
+    render(<TimekeepingWorkDetails />);
+
+    expect(await screen.findByText(/only used by the organization's practice company/)).toBeTruthy();
+    expect(screen.queryByText(/Refresh them on Client & task choices/)).toBeNull();
+  });
+
+  it('tells a live company with no practice company chosen where to choose one, and never a demo or client company', async () => {
+    vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(
+      workspace({ enabled: false, practice_company: false, practice_company_unset: true }),
+    );
+    render(<TimekeepingWorkDetails />);
+
+    expect(await screen.findByText(/No practice company is chosen for this organization yet/)).toBeTruthy();
+    expect(screen.queryByText(/Refresh them on Client & task choices/)).toBeNull();
+  });
+
+  it('still points the practice company to its client choices when they have not been refreshed', async () => {
+    vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(workspace({ enabled: false, practice_company: true }));
+    render(<TimekeepingWorkDetails />);
+
+    expect(await screen.findByText(/Refresh them on Client & task choices first/)).toBeTruthy();
+  });
+
   it('lists time missing details from the required date, with the service period and source of each', async () => {
     vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(workspace());
     render(<TimekeepingWorkDetails />);
@@ -106,6 +131,43 @@ describe('TimekeepingWorkDetails', () => {
     expect(body.action_key).toMatch(/^wd_/);
     expect(await screen.findByText("Corrected Ana Cruz's time for Mon, Dec 7, 2026.")).toBeTruthy();
     expect(getWorkspace).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks for the export confirmation when the server says the time is in a saved export, then saves with it and the same action key', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace').mockResolvedValue(workspace());
+    const correctShift = vi.spyOn(timekeepingWorkDetailsApi, 'correctShift')
+      .mockRejectedValueOnce(new ApiError('This time is in a saved export.', 422, undefined, {
+        code: 'export_acknowledgement_required', error: 'This time is in a saved export. Confirm that you are correcting exported time, with your reason.',
+        covered_export_count: 1,
+      }))
+      .mockResolvedValue({ work_log: { id: '950', version: 1, review_status: 'not_required', total_minutes: 180 } });
+    render(<TimekeepingWorkDetails />);
+    const row = await screen.findByTestId('work-detail-shift:501');
+    await user.click(within(row).getByRole('button', { name: 'Correct' }));
+    const form = within(row).getByRole('form', { name: 'Correct Ana Cruz on 2026-12-07' });
+    expect(within(form).queryByRole('checkbox')).toBeNull();
+    const line = within(form).getByTestId('correction-line');
+    await user.selectOptions(within(line).getByLabelText('Client'), '2');
+    await user.selectOptions(within(line).getByLabelText('Category'), '10');
+    await user.selectOptions(within(line).getByLabelText('Task'), '20');
+    await user.type(within(form).getByLabelText('Reason for the correction'), 'Worker confirmed Alpha');
+    await user.click(within(form).getByRole('button', { name: 'Save correction' }));
+
+    await waitFor(() => expect(correctShift).toHaveBeenCalledTimes(1));
+    expect(correctShift.mock.calls[0][1]).not.toHaveProperty('export_acknowledged');
+    expect(await within(form).findByText(/Tick the box below, then save again/)).toBeTruthy();
+    const confirm = within(form).getByLabelText(/I understand this time is in a saved export/);
+    await user.click(within(form).getByRole('button', { name: 'Save correction' }));
+    expect(within(form).getByText('Confirm that you are correcting time in a saved export.')).toBeTruthy();
+    expect(correctShift).toHaveBeenCalledTimes(1);
+
+    await user.click(confirm);
+    await user.click(within(form).getByRole('button', { name: 'Save correction' }));
+    await waitFor(() => expect(correctShift).toHaveBeenCalledTimes(2));
+    expect(correctShift.mock.calls[1][1]).toMatchObject({ export_acknowledged: true, reason: 'Worker confirmed Alpha' });
+    expect(correctShift.mock.calls[1][1].action_key).toBe(correctShift.mock.calls[0][1].action_key);
+    expect(await screen.findByText("Corrected Ana Cruz's time for Mon, Dec 7, 2026.")).toBeTruthy();
   });
 
   it('approves a complete day log and saves the required-details rule with its version', async () => {
@@ -333,5 +395,55 @@ describe('TimekeepingWorkDetails', () => {
     const row = await screen.findByTestId('work-detail-day_log:900');
     expect(row.querySelector('li span.mt-1')).toBeNull();
     expect(within(screen.getByTestId('work-detail-shift:501')).getByText('Needs client').closest('span.mt-1')).not.toBeNull();
+  });
+
+  it('resets CorrectionForm to the freshly loaded server lines after a 409 version bump while keeping the conflict notice', async () => {
+    const user = userEvent.setup();
+    const updatedDayItem: WorkDetailItem = {
+      ...dayItem,
+      version: 2,
+      lines: [{
+        ...dayItem.lines[0],
+        client: { id: '1', name: 'Internal – Cornerstone', status: 'active', internal: true },
+        category: { id: '11', name: 'Meetings with Dafne', status: 'active' },
+        task: null,
+        description: 'Updated by reviewer 2',
+      }],
+    };
+    const getWorkspace = vi.spyOn(timekeepingWorkDetailsApi, 'getWorkspace')
+      .mockResolvedValueOnce(workspace())
+      .mockResolvedValueOnce(workspace({ pending_day_logs: [updatedDayItem] }))
+      .mockResolvedValueOnce(workspace({ pending_day_logs: [updatedDayItem] }));
+    const correctDayLog = vi.spyOn(timekeepingWorkDetailsApi, 'correctDayLog')
+      .mockRejectedValueOnce(new ApiError('Conflict', 409, undefined, { code: 'work_log_changed', error: 'Someone changed this work after you opened it.' }));
+
+    render(<TimekeepingWorkDetails />);
+    const row = await screen.findByTestId('work-detail-day_log:900');
+    await user.click(within(row).getByRole('button', { name: 'Correct' }));
+
+    const line = within(row).getByTestId('correction-line');
+    const commentsInput = within(line).getByLabelText('Comments');
+    await user.clear(commentsInput);
+    await user.type(commentsInput, 'Stale reviewer 1 edit');
+    await user.type(within(row).getByLabelText('Reason for the correction'), 'Reviewer 1 reason');
+    await user.click(within(row).getByRole('button', { name: 'Save correction' }));
+
+    await waitFor(() => expect(correctDayLog).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getWorkspace).toHaveBeenCalledTimes(2));
+
+    // Version bumped 1 -> 2: CorrectionForm remounted with freshly loaded server lines and kept the 409 notice visible.
+    expect(await within(row).findByText(/Someone changed this work after you opened it\. We refreshed the list/)).toBeTruthy();
+    const reloadedLine = within(row).getByTestId('correction-line');
+    expect(within(reloadedLine).getByLabelText('Comments')).toHaveProperty('value', 'Updated by reviewer 2');
+    expect(within(reloadedLine).getByLabelText('Client')).toHaveProperty('value', '1');
+    expect(within(reloadedLine).getByLabelText('Category')).toHaveProperty('value', '11');
+    expect(within(row).getByLabelText('Reason for the correction')).toHaveProperty('value', '');
+
+    // Refreshing when item.version has NOT changed keeps local edits untouched.
+    await user.clear(within(reloadedLine).getByLabelText('Comments'));
+    await user.type(within(reloadedLine).getByLabelText('Comments'), 'Draft kept across same-version refresh');
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(getWorkspace).toHaveBeenCalledTimes(3));
+    expect(within(within(row).getByTestId('correction-line')).getByLabelText('Comments')).toHaveProperty('value', 'Draft kept across same-version refresh');
   });
 });

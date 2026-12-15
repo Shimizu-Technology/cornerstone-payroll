@@ -11,6 +11,8 @@ class W2FilingInputsFingerprint
                   non_taxable_pay social_security_taxable_wages social_security_taxable_tips
                   medicare_taxable_wages cash_tips_reported qualified_overtime_compensation
                   tax_rule_snapshot].freeze
+  # Added only when entered, so records without an Address for SSA filing keep their fingerprint.
+  SSA_ADDRESS_FIELDS = %w[ssa_address_line1 ssa_address_line2].freeze
   BOX12_CLASSIFICATION_FIELDS = %w[id employee_id tax_year source_scope payroll_item_id
                                    historical_paycheck_id historical_employee_ytd_balance_id
                                    cash_tips_reported qualified_overtime_compensation
@@ -43,7 +45,8 @@ class W2FilingInputsFingerprint
         W2GuAggregator::SS_WAGE_BASE_BY_YEAR[year] ||
         AnnualTaxConfig::HISTORICAL_SS_WAGE_BASES[year.to_i]&.to_f,
       report: report,
-      filing_settings: company.attributes.slice("filing_contact_name", "phone", "email", "kind_of_employer", "employment_code", "establishment_number"),
+      filing_settings: company.attributes.slice("filing_contact_name", "phone", "email", "kind_of_employer", "employment_code", "establishment_number")
+        .merge(company.attributes.slice(*SSA_ADDRESS_FIELDS).compact),
       locked_history: company.historical_import_batches.joins(:historical_paychecks)
         .where(status: "locked", historical_paychecks: { pay_date: year_range }).distinct.order(:id).map do |batch|
           {
@@ -57,6 +60,7 @@ class W2FilingInputsFingerprint
         # unchanged. It goes in keyed (TaxIdDigest): the fingerprint reaches
         # the browser next to the last four digits.
         employee.attributes.slice("id", "first_name", "middle_name", "last_name", "name_suffix", "address_line1", "address_line2", "city", "state", "zip")
+          .merge(employee.attributes.slice(*SSA_ADDRESS_FIELDS).compact)
           .merge("ssn" => TaxIdDigest.call(employee.ssn_digits))
       end,
       items: PayrollItem.joins(:pay_period).includes(:pay_period).where(company_id: company.id)

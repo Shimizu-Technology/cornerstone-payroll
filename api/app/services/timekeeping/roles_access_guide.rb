@@ -39,10 +39,11 @@ module Timekeeping
         can: [
           "Review team shifts in their review groups: approve, deny, ask for a correction or correct the times",
           "See hours and break details for those shifts",
-          "Download team hours (PDF and CSV, with no pay data) and see team shift activity for those review groups",
-          "Unlock a team member's time clock number, or give them a new time clock PIN",
           "Approve or decline leave requests from workers in their review groups, undo their own decision " \
             "within 15 minutes, or change a decision with a reason",
+          "See the company's site location rules for phone clock-ins, and the location result on each shift they review",
+          "Download team hours (PDF and CSV, with no pay data) and see team shift activity for those review groups",
+          "Unlock a team member's time clock number, or give them a new time clock PIN",
           "Send a current team member a link to their own pay stub, only to the email on that person's record, " \
             "and close their pay stub requests from the kiosk with a reason",
           "Open their own employee view with the same sign-in, if they also work here"
@@ -52,7 +53,9 @@ module Timekeeping
           "Open payroll registers or pay reports, or export pay data",
           "See the company's payroll record activity history, or any download but their own",
           "Approve, calculate, commit or void payroll",
-          "Change company settings, users, plans, module switches or tax filings",
+          "Change company settings, users, plans, module switches, site location rules or tax filings",
+          "Hire, invite, issue kiosk access to, separate or rehire workers, or see a worker's separation preview",
+          "Rehearse or record a worker's final pay, delivery evidence or disputed wages, or see any final pay figure",
           "Open any other company",
           "Change the weekly schedule or clear scheduled shifts",
           "Approve, deny or correct their own shifts, or decide their own leave requests (another authorized reviewer handles those)",
@@ -107,15 +110,42 @@ module Timekeeping
       }
     ].freeze
 
+    # The guide describes leave requests (#878) for a demo, and for a real
+    # company only where they are available (Timekeeping::LeaveRequests), so a
+    # real company with just the phone clock open never sees them.
+    LEAVE_ONLY_ITEM = /\A(?:Ask for time off|Approve or decline leave requests)/
+    LEAVE_CLAUSE = ", or decide their own leave requests"
+    LEAVE_AND_SCHEDULE_ITEM = "Decide leave requests for any worker at companies they configure, and build the weekly schedule " \
+      "where they administer the company"
+
     module_function
 
     def payload(company:, viewer:)
+      leave = company.demo? || Timekeeping::LeaveRequests.available?(company)
       {
         company: { id: company.id, name: company.name },
-        self_review: SELF_REVIEW_RULE,
-        roles: ROLES,
+        self_review: leave ? SELF_REVIEW_RULE : without_leave_rule(SELF_REVIEW_RULE),
+        roles: leave ? ROLES : ROLES.map { |role| without_leave_role(role) },
         viewer: viewer_payload(company: company, viewer: viewer)
       }
+    end
+
+    def without_leave_rule(rule)
+      rule.merge(description: rule.fetch(:description).sub(LEAVE_CLAUSE, ""))
+    end
+
+    def without_leave_role(role)
+      role.merge(
+        can: role.fetch(:can).filter_map { |item| without_leave_item(item) },
+        cannot: role.fetch(:cannot).filter_map { |item| without_leave_item(item) }
+      )
+    end
+
+    def without_leave_item(item)
+      return if item.match?(LEAVE_ONLY_ITEM)
+      return "Build the weekly schedule where they administer the company" if item == LEAVE_AND_SCHEDULE_ITEM
+
+      item.sub(LEAVE_CLAUSE, "")
     end
 
     def viewer_role_key(viewer)

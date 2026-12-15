@@ -1,19 +1,25 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Outlet, useLocation, useOutlet } from 'react-router';
-import { FlaskConical, Menu, X } from 'lucide-react';
+import { ChevronDown, FlaskConical, Menu, Search, X } from 'lucide-react';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Sidebar } from './Sidebar';
 import { CommandPalette } from './CommandPalette';
-import { resolveNavigationScope } from './navigation';
+import { resolveNavigationEntry, resolveNavigationScope } from './navigation';
+import { clientLabels, organizationClients } from '@/lib/client-switch-labels';
 import { FinanceWriteNotice } from '@/components/finance/FinanceWriteNotice';
+import { MajorReleaseBanner } from '@/components/release-notes/MajorReleaseBanner';
 import { canWriteCompany, companyReadOnlyMessage } from '@/lib/company-write-access';
 import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
 import { useActivityHeartbeat } from '@/hooks/useActivityHeartbeat';
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
+import { useAccountingHandoffAvailability } from '@/hooks/useAccountingHandoffAvailability';
+import { RemittanceQueueAvailabilityContext, useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvailability';
+import { canViewReleaseNotes, useReleaseNotesUnread } from '@/hooks/useReleaseNotesUnread';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { ReleaseNotesUnreadProvider } from '@/contexts/ReleaseNotesUnreadContext';
 
 import { supportToken } from '@/support/grant';
 
@@ -25,13 +31,54 @@ function isEditableShortcutTarget(target: EventTarget | null) {
   return target.isContentEditable || tagName === 'input' || tagName === 'textarea' || tagName === 'select';
 }
 
+function MobileNavTrigger({
+  expanded,
+  onOpen,
+  role,
+}: {
+  expanded: boolean;
+  onOpen: () => void;
+  role: string | null | undefined;
+}) {
+  const { hasUnread } = useReleaseNotesUnread();
+  const showUnreadDot = canViewReleaseNotes(role) && hasUnread;
+
+  return (
+    <button
+      type="button"
+      className="relative inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-neutral-300 bg-white p-2 text-neutral-700 shadow-sm transition hover:bg-neutral-50"
+      onClick={onOpen}
+      aria-label={showUnreadDot ? 'Open navigation (unread updates)' : 'Open navigation'}
+      aria-expanded={expanded}
+      aria-haspopup="dialog"
+    >
+      <Menu className="h-5 w-5" />
+      {showUnreadDot && (
+        <span
+          data-testid="mobile-nav-unread-dot"
+          className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-primary-600 ring-2 ring-white"
+          aria-hidden="true"
+        />
+      )}
+    </button>
+  );
+}
+
 export function Layout() {
   useActivityHeartbeat();
-  const { activeCompany, activeCompanyId, activeOrganizationName, activeOrganizationId } = useCompany();
+  const { activeCompany, activeCompanyId, activeOrganizationName, activeOrganizationId, canSwitchCompany, companies } = useCompany();
   const { user, isAdmin, isClientViewer, hasCapability } = useAuth();
   const isClient = user?.role === 'client';
   const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(
     activeCompanyId,
+    !isClient && hasCapability('payroll_operations'),
+  );
+  const accountingHandoffAvailable = useAccountingHandoffAvailability(
+    activeOrganizationId ?? user?.organization_id,
+    !isClient && hasCapability('payroll_operations'),
+  );
+  const remittanceQueueAvailable = useRemittanceQueueAvailability(
+    `${user?.id}:${activeOrganizationId}`,
     !isClient && hasCapability('payroll_operations'),
   );
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
@@ -43,6 +90,19 @@ export function Layout() {
   const financePage = location.pathname.startsWith('/tools/finance') || location.pathname.startsWith('/tools/invoices') || location.pathname.startsWith('/tools/expenses');
   const routeScope = resolveNavigationScope(location.pathname, location.search, { isAdmin });
   const showClientHeader = routeScope !== null ? routeScope === 'client' : !financePage;
+  // The phone header says what the page acts on: the client on client pages, all
+  // clients on firm pages, and just you on your own account pages.
+  const routeLabel = resolveNavigationEntry(location.pathname, location.search)?.label ?? 'Cornerstone Payroll';
+  const staffScopeLabel = financePage
+    ? activeOrganizationName || 'All clients'
+    : routeScope === 'personal'
+      ? 'Just you'
+      : routeScope === 'platform'
+        ? 'Platform'
+        : 'All clients';
+  const organizationCompanies = organizationClients(companies ?? [], activeOrganizationId);
+  const canSwitchFromHeader = canSwitchCompany && organizationCompanies.length > 1;
+  const activeClientLabel = activeCompany ? clientLabels(organizationCompanies).clientLabel(activeCompany) : null;
   const practicePortal = activeCompany?.practice_portal === true;
   const readOnlyWorkspace = !practicePortal && !canWriteCompany(activeCompany);
   const outlet = useOutlet();
@@ -157,6 +217,7 @@ export function Layout() {
   }, [activeCompanyId]);
 
   return (
+    <ReleaseNotesUnreadProvider>
     <div
       data-testid="app-shell"
       className={`flex bg-transparent text-neutral-950 ${supportToken ? 'flex-1 lg:min-h-0' : 'app-shell-viewport'}`}
@@ -168,56 +229,79 @@ export function Layout() {
         onToggleCollapse={toggleCollapse}
         onOpenCommandPalette={(): void => openCommandPalette('all')}
         w2cCorrectionsAvailable={w2cCorrectionsAvailable}
+        accountingHandoffAvailable={accountingHandoffAvailable}
+        remittanceQueueAvailable={remittanceQueueAvailable}
       />
 
       <div className="relative flex min-w-0 flex-1 flex-col overflow-x-clip lg:overflow-hidden">
-        <div data-app-top-bar className={`sticky z-40 flex items-center justify-between border-b border-neutral-200/80 bg-white pb-3 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] lg:hidden ${supportToken ? 'top-(--support-bar-height,0px) pt-3' : 'top-0 pt-[calc(0.75rem+env(safe-area-inset-top))]'}`}>
+        <div data-app-top-bar className={`sticky z-40 flex items-center gap-2 border-b border-neutral-200/80 bg-white pb-3 pl-[calc(1rem+env(safe-area-inset-left))] pr-[calc(1rem+env(safe-area-inset-right))] lg:hidden ${supportToken ? 'top-(--support-bar-height,0px) pt-3' : 'top-0 pt-[calc(0.75rem+env(safe-area-inset-top))]'}`}>
+          <MobileNavTrigger
+            expanded={mobileNavOpen}
+            onOpen={() => setMobileNavOpen(true)}
+            role={user?.role}
+          />
+          {isClient ? (
+            <div className="flex min-w-0 flex-1 items-center justify-center gap-2.5">
+              {showClientBrand && clientLogoUrl && (
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-neutral-200 bg-white p-0.5 shadow-xs">
+                  <img
+                    src={clientLogoUrl}
+                    alt=""
+                    className="h-full w-full object-contain"
+                    onError={() => setFailedLogoUrl(clientLogoUrl)}
+                  />
+                </span>
+              )}
+              <div className="min-w-0 text-center">
+                <p className="truncate text-sm font-semibold tracking-tight text-neutral-900">
+                  {showClientBrand ? clientBrandName : 'Cornerstone Payroll · Client Portal'}
+                </p>
+                {showClientHeader && (
+                  <div className="flex items-center justify-center gap-1.5">
+                    <p className="truncate text-[13px] font-medium text-primary-700">
+                      {showClientBrand ? 'Client portal' : activeCompany?.name || 'Payroll workspace'}
+                    </p>
+                    {activeCompany?.demo && <DemoBadge />}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : showClientHeader ? (
+            <button
+              type="button"
+              data-testid="phone-header-scope"
+              disabled={!canSwitchFromHeader}
+              onClick={() => openCommandPalette('companies')}
+              aria-label={canSwitchFromHeader ? `Working on ${activeClientLabel ?? 'a client'}. Switch client` : undefined}
+              className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl px-2 text-left transition-colors enabled:hover:bg-amber-50 disabled:cursor-default"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="block text-xs font-bold uppercase tracking-wide text-amber-800">Working on</span>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate text-[15px] font-bold text-neutral-950">{activeClientLabel || 'Choose a client'}</span>
+                  {activeCompany?.demo && <DemoBadge />}
+                </span>
+              </span>
+              {canSwitchFromHeader && <ChevronDown className="h-4 w-4 shrink-0 text-neutral-600" aria-hidden="true" />}
+            </button>
+          ) : (
+            <div data-testid="phone-header-scope" className="min-w-0 flex-1 px-2">
+              {/* All clients is its own page name too; say it once. */}
+              {staffScopeLabel !== routeLabel && (
+                <p className="truncate text-xs font-bold uppercase tracking-wide text-primary-700">{staffScopeLabel}</p>
+              )}
+              <p className="truncate text-[15px] font-bold text-neutral-950">{routeLabel}</p>
+            </div>
+          )}
           <button
             type="button"
-            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-xl border border-neutral-300 bg-white p-2 text-neutral-700 shadow-sm transition hover:bg-neutral-50"
-            onClick={() => setMobileNavOpen(true)}
-            aria-label="Open navigation"
-            aria-expanded={mobileNavOpen}
-            aria-haspopup="dialog"
+            onClick={() => openCommandPalette('all')}
+            className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3 text-sm font-semibold text-neutral-800 shadow-sm transition hover:bg-neutral-50"
+            aria-label="Find a page or client"
           >
-            <Menu className="h-5 w-5" />
+            <Search className="h-[18px] w-[18px]" aria-hidden="true" />
+            Find
           </button>
-          <div className="flex min-w-0 items-center justify-center gap-2.5">
-            {showClientBrand && clientLogoUrl && (
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-neutral-200 bg-white p-0.5 shadow-xs">
-                <img
-                  src={clientLogoUrl}
-                  alt=""
-                  className="h-full w-full object-contain"
-                  onError={() => setFailedLogoUrl(clientLogoUrl)}
-                />
-              </span>
-            )}
-            <div className="min-w-0 text-center">
-              <p className="truncate text-sm font-semibold tracking-tight text-neutral-900">
-                {showClientBrand
-                  ? clientBrandName
-                  : (isClient ? 'Cornerstone Payroll · Client Portal' : 'Cornerstone Payroll')}
-              </p>
-              {financePage ? (
-                <div className="flex items-center justify-center gap-1.5">
-                  <p className="truncate text-xs font-medium text-primary-700">
-                    {activeOrganizationName || 'Finance workspace'}
-                  </p>
-                </div>
-              ) : showClientHeader && (
-                <div className="flex items-center justify-center gap-1.5">
-                  <p className="truncate text-xs font-medium text-primary-700">
-                    {showClientBrand
-                      ? 'Client portal'
-                      : activeCompany?.name || 'Payroll workspace'}
-                  </p>
-                  {activeCompany?.demo && <DemoBadge />}
-                </div>
-              )}
-            </div>
-          </div>
-          <div className="h-11 w-11" />
         </div>
 
         <main className="relative min-w-0 flex-1 overflow-x-clip bg-neutral-50 lg:overflow-x-hidden lg:overflow-y-auto pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] lg:pl-0 lg:pr-0">
@@ -247,13 +331,16 @@ export function Layout() {
               <ViewOnlyNotice className="mx-auto max-w-screen-2xl" message="Your access is view-only. Ask a company manager or Cornerstone for changes." />
             </div>
           )}
+          <MajorReleaseBanner />
           <div
             className={`min-h-full transition-opacity duration-200 ease-out ${
               isSwitchingCompany ? 'opacity-55' : 'opacity-100'
             }`}
           >
             <div key={location.pathname === '/app/client-inbox' ? `client-inbox:${activeOrganizationId ?? 'no-organization'}` : financePage ? `finance:${activeOrganizationId ?? 'no-organization'}` : displayedCompanyId ?? 'no-company'} className="min-h-full">
-              {outlet ?? <Outlet />}
+              <RemittanceQueueAvailabilityContext.Provider value={remittanceQueueAvailable}>
+                {outlet ?? <Outlet />}
+              </RemittanceQueueAvailabilityContext.Provider>
             </div>
           </div>
 
@@ -282,6 +369,8 @@ export function Layout() {
         mode={commandPaletteMode}
         onModeChange={setCommandPaletteMode}
         w2cCorrectionsAvailable={w2cCorrectionsAvailable}
+        accountingHandoffAvailable={accountingHandoffAvailable}
+        remittanceQueueAvailable={remittanceQueueAvailable}
       />
 
       <Dialog open={mobileNavOpen} onOpenChange={setMobileNavOpen} placement="left" onAfterClose={() => {
@@ -295,6 +384,8 @@ export function Layout() {
             onNavigate={() => setMobileNavOpen(false)}
             onOpenCommandPalette={() => openCommandPalette('all')}
             w2cCorrectionsAvailable={w2cCorrectionsAvailable}
+            accountingHandoffAvailable={accountingHandoffAvailable}
+            remittanceQueueAvailable={remittanceQueueAvailable}
           />
           <button type="button" className="absolute right-3 top-3 z-40 inline-flex h-11 w-11 items-center justify-center rounded-full border border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-100"
             onClick={() => setMobileNavOpen(false)} aria-label="Close navigation">
@@ -303,5 +394,6 @@ export function Layout() {
         </DialogContent>
       </Dialog>
     </div>
+    </ReleaseNotesUnreadProvider>
   );
 }

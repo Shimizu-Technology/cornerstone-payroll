@@ -8,6 +8,7 @@ module HoursSources
       "custom_time_tracking" => "Connected time tracking",
       "cornerstone_tax_time_tracking" => "Cornerstone Tax time tracking",
       "manual" => "Manual entry",
+      "payroll_time" => "Payroll time",
       "schedule_allocation" => "Schedule allocation",
       "salaried_only" => "Salaried only",
       "timecard_ocr" => "Timecard import"

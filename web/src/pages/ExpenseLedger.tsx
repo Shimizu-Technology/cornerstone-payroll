@@ -248,7 +248,7 @@ export function ExpenseLedger() {
 
   return (
     <div className="min-h-screen bg-[#f8f7f4]">
-      <Header title="Bills & Purchases" description="See what you owe, what you paid, and the original documents in this book." mobileSticky={false}
+      <Header title="Bills & purchases" description="See what you owe, what you paid, and the original documents in this book." mobileSticky={false}
         contextLabel="Financial book" contextValue={activeBook.name}
         actions={<>
           <Button variant="outline" onClick={() => void run(async () => downloadBlob(await expensesApi.export({

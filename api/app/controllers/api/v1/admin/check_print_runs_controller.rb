@@ -58,8 +58,14 @@ module Api
 
         def pdf
           ids = @run.manifest.select { |entry| entry["source_type"] == "payroll_item" }.map { |entry| entry["source_id"] }
-          PayrollItem.where(id: ids, company_id: current_company_id).each do |item|
-            item.ensure_financial_source_payment_ready! unless item.voided?
+          # One native-time verification under the release fence covers the
+          # whole package (p2.10).
+          CheckPrintRun.transaction do
+            PayrollSourceFreshness.fence_release!(@run.pay_period) do
+              PayrollItem.where(id: ids, company_id: current_company_id).each do |item|
+                item.ensure_financial_source_payment_ready! unless item.voided?
+              end
+            end
           end
           if @run.prepared?
             state, issue = CheckPrintRunHistoryVerifier.new(runs: [ @run ]).call.fetch(@run.id)
@@ -78,7 +84,7 @@ module Api
                     filename: @run.filename,
                     type: "application/pdf",
                     disposition: params[:disposition] == "attachment" ? "attachment" : "inline"
-        rescue ArgumentError => e
+        rescue ArgumentError, PayrollSourceFreshness::Error => e
           render json: { error: e.message }, status: :conflict
         rescue CheckPrintRunSelectionVerifier::StaleSelectionError => e
           render json: { error: e.message }, status: :conflict

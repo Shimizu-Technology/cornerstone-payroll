@@ -426,7 +426,7 @@ export function GeneralTransmittals() {
   return (
     <div>
       <Header
-        title="Transmittal Builder"
+        title="Payroll transmittals"
         description="Start with a payroll period or a blank packet, customize every item, and preserve each generated version."
       />
 

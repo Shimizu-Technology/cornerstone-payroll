@@ -274,7 +274,7 @@ export interface NativeHoursWorksheetPreviewResponse {
   preview_only: true;
   payable: false;
   authority_level: 'preview_only';
-  demo_only: true;
+  demo_only: boolean;
   persisted: boolean;
   company_id: number;
   pay_period_id: number;

@@ -55,19 +55,29 @@ module WorkerStatements
     end
 
     # Reserves one use under a row lock before reading storage, and gives it
-    # back if the file can't be read, so concurrent taps can't pass the cap.
+    # back if anything after that fails (the file can't be read, or the audit
+    # row can't be written), so concurrent taps can't pass the cap and a
+    # failed download never costs a use. The reservation runs under
+    # WorkerStatements' company and switch locks (the order a send takes), so
+    # a switch-off or a company leaving the program waits for it, and a
+    # download after that is refused as inactive.
     def download!
       denial = nil
-      reserved = WorkerStatementLink.transaction do
-        link = WorkerStatementLink.lock("FOR UPDATE OF worker_statement_links").includes(:company, :employee).find(@link_id)
-        state = state_for(link)
-        next denial = [ link, state ] unless state == "active"
+      company = Company.find(WorkerStatementLink.where(id: @link_id).pick(:company_id) || raise(ActiveRecord::RecordNotFound))
+      reserved = begin
+        WorkerStatements.with_locked_company(company) do
+          link = WorkerStatementLink.lock("FOR UPDATE OF worker_statement_links").includes(:company, :employee).find(@link_id)
+          state = state_for(link)
+          next denial = [ link, state ] unless state == "active"
 
-        document = current_document(link)
-        next denial = [ link, "statement_unavailable" ] unless document
+          document = current_document(link)
+          next denial = [ link, "statement_unavailable" ] unless document
 
-        link.update!(use_count: link.use_count + 1)
-        [ link, document ]
+          link.update!(use_count: link.use_count + 1)
+          [ link, document ]
+        end
+      rescue ModuleSwitch::Off
+        denial = [ WorkerStatementLink.includes(:company, :employee).find(@link_id), "inactive" ]
       end
       if denial
         deny!(*denial)
@@ -75,15 +85,19 @@ module WorkerStatements
       end
 
       link, document = reserved
-      bytes = stored_bytes(document)
-      unless bytes
-        refund!(link)
-        raise UnavailableError.new("statement_unavailable", "Your pay stub can't be opened right now. Try again in a few minutes.")
-      end
+      begin
+        bytes = stored_bytes(document)
+        unless bytes
+          raise UnavailableError.new("statement_unavailable", "Your pay stub can't be opened right now. Try again in a few minutes.")
+        end
 
-      audit!(link, DOWNLOAD_ACTION, statement_id: link.statement_ref, document_id: document.id,
-        uses_left: link.uses_left, revision: document.revision, sha256: document.sha256)
-      { body: bytes, filename: "pay-stub-#{link.pay_date.iso8601}.pdf" }
+        audit!(link, DOWNLOAD_ACTION, statement_id: link.statement_ref, document_id: document.id,
+          uses_left: link.uses_left, revision: document.revision, sha256: document.sha256)
+        { body: bytes, filename: "pay-stub-#{link.pay_date.iso8601}.pdf" }
+      rescue StandardError
+        refund!(link)
+        raise
+      end
     end
 
     private

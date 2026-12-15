@@ -100,7 +100,7 @@ RSpec.describe "Timekeeping::PolicySettings concurrency", type: :model do
 
   it "answers a clean 409 when a first save races a first wording approval, and writes one row and one audit entry" do
     update = -> { Timekeeping::PolicySettings.update!(company: company, actor: actor, attributes: { "stale_shift_hours" => 16 }, expected_version: 1) }
-    approve = -> { Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor, note: "Confirmed", expected_version: 1) }
+    approve = -> { Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor, note: "Confirmed", expected_version: 1, expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION) }
 
     outcomes = race(update, approve)
 

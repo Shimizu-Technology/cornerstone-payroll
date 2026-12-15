@@ -2,10 +2,15 @@
 
 module EmployeeLinks
   # Where an employee signs up: the company's enabled client subdomain, or the
-  # shared EMPLOYEE_APP_URL. Secrets travel in the URL fragment, which browsers
-  # never send to a server or put in a Referer header.
+  # shared EMPLOYEE_APP_URL. Invite links and printed codes use the subdomain
+  # only once it actually opens the employee app (SubdomainReadiness); until
+  # then there is no link to send. Secrets travel in the URL fragment, which
+  # browsers never send to a server or put in a Referer header.
   module AppUrl
     module_function
+
+    NOT_LIVE = "This company's web address isn't live yet. Invites can go out once Shimizu Technology confirms it's live."
+    NOT_LIVE_FOR_CLIENT = "Your company's web address isn't live yet. Invites can go out once Cornerstone confirms it's live."
 
     # Reads the company's own profile rather than the subdomain registry, which
     # opens a system scope and so can't run inside a staff company scope.
@@ -15,6 +20,29 @@ module EmployeeLinks
       end
 
       TenantSubdomainRegistry.https_url(ENV["EMPLOYEE_APP_URL"].to_s.strip.delete_suffix("/")).presence
+    end
+
+    # Where an invite or printed code points: origin_for, except nil while the
+    # company's address is turned on but doesn't open the employee app yet.
+    def link_origin_for(company)
+      return origin_for(company) unless subdomain_live?(company)
+
+      origin_for(company) if SubdomainReadiness.ready?(company)
+    end
+
+    # Refuses an invite while the company's address is on but not live, and
+    # otherwise returns the origin links should use (nil when none is set up).
+    # Call before any transaction: the first check of an address makes a request.
+    def require_live_address!(company)
+      raise EmployeeLinks::Error, NOT_LIVE if subdomain_live?(company) && !SubdomainReadiness.ready?(company)
+
+      origin_for(company)
+    end
+
+    # NOT_LIVE names Shimizu Technology, which firm staff deal with; client
+    # managers hear from Cornerstone. Other messages pass through unchanged.
+    def client_message_for(message, actor)
+      actor&.client? && message == NOT_LIVE ? NOT_LIVE_FOR_CLIENT : message
     end
 
     # The companies a signed-in login can open its own employee view at: each
@@ -47,6 +75,8 @@ module EmployeeLinks
       end
     end
 
+    # The company's address is turned on, so its origin may sign in and call
+    # the API. It may not open yet: invite links wait for subdomain_ready?.
     def subdomain_live?(company)
       slug = company.subdomain_slug
       slug.present? && TenantSubdomainRegistry::SLUG_PATTERN.match?(slug) &&
@@ -54,8 +84,14 @@ module EmployeeLinks
         company.organization.active? && CompanyFeatures.for(company).subdomain_enabled?
     end
 
-    def entry_url(company, path:)
-      origin = origin_for(company)
+    # Turned on, and the host serves the employee app: links can use it.
+    def subdomain_ready?(company)
+      subdomain_live?(company) && SubdomainReadiness.ready?(company)
+    end
+
+    # origin: an address the caller already checked with link_origin_for.
+    def entry_url(company, path:, origin: nil)
+      origin ||= link_origin_for(company)
       return unless origin
 
       page = { "claim" => "claim", "reactivate" => "reactivate" }.fetch(path, "activate")

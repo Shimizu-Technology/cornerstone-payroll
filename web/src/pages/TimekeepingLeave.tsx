@@ -102,6 +102,9 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
   const [dialogError, setDialogError] = useState('');
   const [saving, setSaving] = useState(false);
   const requestSeqRef = useRef(0);
+  // The filter in effect now, so a reload after an action or an error never uses a stale render's filter.
+  const filterRef = useRef<LeaveStatusFilter>(filter);
+  filterRef.current = filter;
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
   const load = useCallback(async (status: LeaveStatusFilter) => {
@@ -139,7 +142,7 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
 
   async function finish(message: string) {
     setToast({ tone: 'success', text: message });
-    await load(filter);
+    await load(filterRef.current);
   }
 
   async function runDialog() {
@@ -177,8 +180,16 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
       if (conflicts && (code === 'leave_schedule_conflict' || code === 'leave_schedule_conflict_changed' || code === 'leave_conflicts_worked_shift')) {
         setDialogConflicts(conflicts);
       }
-      setDialogError(errorMessage(err, 'That did not save. Refresh and try again.'));
-      if (code === 'leave_request_changed') void load(filter);
+      const message = errorMessage(err, 'That did not save. Refresh and try again.');
+      if (code === 'leave_request_changed' || code === 'leave_request_not_pending') {
+        // The request moved on: drop the dialog and its old version, and show the current list.
+        setDialog(null);
+        setDialogConflicts([]);
+        setToast({ tone: 'error', text: message });
+        void load(filterRef.current);
+      } else {
+        setDialogError(message);
+      }
     } finally {
       setSaving(false);
     }
@@ -196,10 +207,10 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
       await finish(`Approved ${request.employee.full_name}'s ${request.leave_type_label.toLowerCase()} request.`);
     } catch (err) {
       if (errorCode(err) === 'leave_schedule_conflict') {
-        await load(filter);
+        await load(filterRef.current);
         openDialog('approve', { ...request, schedule_conflicts: conflictsFrom(err) ?? [] });
       } else if (errorCode(err) === 'leave_request_changed' || errorCode(err) === 'leave_request_not_pending') {
-        void load(filter);
+        void load(filterRef.current);
         setToast({ tone: 'error', text: errorMessage(err, 'Could not approve the request.') });
       } else {
         setToast({ tone: 'error', text: errorMessage(err, 'Could not approve the request.') });
@@ -217,7 +228,7 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
       await finish(`Undid your decision. ${request.employee.full_name}'s request is waiting again.`);
     } catch (err) {
       setToast({ tone: 'error', text: errorMessage(err, 'Could not undo the decision.') });
-      void load(filter);
+      void load(filterRef.current);
     } finally {
       setBusyId(null);
     }
@@ -229,7 +240,7 @@ export default function TimekeepingLeave({ audience = 'staff', leaveApi = timeke
   if (switchedOff) {
     return (
       <div className="p-6">
-        <Alert tone="warning">Phone clock is switched off for this company. Leave requests are part of the demo Phone clock module.</Alert>
+        <Alert tone="warning">Leave requests are off for this company. They need Phone clock on, and for a live client, cutoff notices too.</Alert>
       </div>
     );
   }

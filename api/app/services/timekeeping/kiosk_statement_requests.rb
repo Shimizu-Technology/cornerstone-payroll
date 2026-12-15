@@ -20,24 +20,27 @@ module Timekeeping
           raise NotFoundError.new("statement_requests_off", "Pay stub requests aren't available at this time clock.")
         end
 
-        WorkerStatements.lock_worker!(employee.id)
-        now = recheck.call(Time.current)
-        if WorkerStatementRequest.open.exists?(company_id: locked_company.id, employee_id: employee.id)
-          next { "status" => "already_requested", "message" => ALREADY_MESSAGE }
-        end
+        # A real company's cutoff switch, FOR SHARE, so a switch-off waits.
+        Timekeeping::RealCompanyRollout.with_opt_in!(locked_company) do
+          WorkerStatements.lock_worker!(employee.id)
+          now = recheck.call(Time.current)
+          if WorkerStatementRequest.open.exists?(company_id: locked_company.id, employee_id: employee.id)
+            next { "status" => "already_requested", "message" => ALREADY_MESSAGE }
+          end
 
-        WorkerStatements.check_limit!(:kiosk_requests,
-          WorkerStatementRequest.where(company_id: locked_company.id, employee_id: employee.id), now)
-        request = WorkerStatementRequest.create!(company: locked_company, employee: employee, source: "kiosk", scope: "latest")
-        audit_kiosk_event!(
-          company: locked_company,
-          device: device,
-          action: ACTION,
-          record_type: "WorkerStatementRequest",
-          record_id: request.id,
-          metadata: { request_id: request.id, kiosk_device_id: device.id, kiosk_session_id: session.id, employee_id: employee.id }
-        )
-        { "status" => "requested", "message" => SENT_MESSAGE }
+          WorkerStatements.check_limit!(:kiosk_requests,
+            WorkerStatementRequest.where(company_id: locked_company.id, employee_id: employee.id), now)
+          request = WorkerStatementRequest.create!(company: locked_company, employee: employee, source: "kiosk", scope: "latest")
+          audit_kiosk_event!(
+            company: locked_company,
+            device: device,
+            action: ACTION,
+            record_type: "WorkerStatementRequest",
+            record_id: request.id,
+            metadata: { request_id: request.id, kiosk_device_id: device.id, kiosk_session_id: session.id, employee_id: employee.id }
+          )
+          { "status" => "requested", "message" => SENT_MESSAGE }
+        end
       end
     end
   end

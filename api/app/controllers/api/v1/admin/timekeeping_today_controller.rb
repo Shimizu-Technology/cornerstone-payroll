@@ -38,13 +38,13 @@ module Api
         end
 
         def require_module_enabled!
-          return if current_company && ModuleSwitch.on?(current_company, Timekeeping::PhoneClock::SWITCH_KEY)
+          return if Timekeeping::TodayAttention.available?(current_company)
 
           render_module_switched_off
         end
 
         def render_module_switched_off
-          render json: { code: "module_switched_off", error: "Phone clock is switched off for this company." }, status: :not_found
+          render json: { code: "module_switched_off", error: "Today attention isn't available for this company." }, status: :not_found
         end
 
         def render_today_error(error)

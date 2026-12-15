@@ -212,7 +212,8 @@ RSpec.describe "Kiosk session extension", type: :request do
           TimekeepingKioskWorkerCredential.find_by!(employee_id: employee.id)
             .update!(status: "disabled", disabled_at: Time.current, disabled_by_user: admin)
         when "an archived site"
-          Timekeeping::Assignments.new.archive_site!(company: company, id: @site, authorize: auth)
+          # archive_site! refuses sites with active kiosks; set archived directly to test defense-in-depth on session extend.
+          TimekeepingSite.find(@site).update!(status: "archived", archived_at: Time.current, archived_by_user: admin)
         when "a removed site assignment"
           Timekeeping::Assignments.new.assign_worker!(company: company, employee_id: employee.id,
             params: { site_ids: [ @other_site ], primary_site_id: @other_site }, authorize: auth)

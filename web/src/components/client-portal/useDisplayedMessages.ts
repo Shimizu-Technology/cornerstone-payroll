@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { refreshPortalCounts } from '@/hooks/usePortalCounts';
 import { ApiError, type ClientPortalThread, type PortalReadDisplay } from '@/services/api';
 
 // DOM visibility, focus and the server-issued fetched range are all required.
@@ -32,6 +33,8 @@ export function useDisplayedMessages(thread: ClientPortalThread | null, enabled:
         if (!visible.size || !ids.length || sent.has(key)) return;
         sent.add(key);
         void markRead(thread.id, { foreground: true, display_token: thread.display_token!, displayed_message_ids: ids })
+          // The live feed doesn't announce your own reads, so the unread badge asks again.
+          .then(refreshPortalCounts)
           .catch((error: unknown) => {
             if (error instanceof ApiError && error.isWriteMaintenance) {
               pausedUntil.current = Date.now() + (error.retryAfterMs ?? 60_000);

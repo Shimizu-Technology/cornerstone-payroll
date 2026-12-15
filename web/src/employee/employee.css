@@ -8,6 +8,7 @@
 @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Source+Sans+3:wght@400;500;600;700&display=swap');
 @import "tailwindcss" source(none);
 @import "../theme.css";
+@import "../ios-date-inputs.css";
 @source "./";
 @source "../EmployeeApp.tsx";
 @source "../components/AppErrorFallback.tsx";
@@ -344,7 +345,7 @@ html:has(.emp-shell) {
 .emp-brand-name-row {
   display: flex;
   align-items: center;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
 }
@@ -367,9 +368,9 @@ html:has(.emp-shell) {
 
 .emp-brand-name {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* Wrap instead of truncating so the company name survives large text sizes (audit SF-5). */
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-family: "Plus Jakarta Sans", "Source Sans 3", system-ui, sans-serif;
   font-size: 1.06rem;
   font-weight: 800;
@@ -548,7 +549,7 @@ html:has(.emp-shell) {
     max-width: 1120px;
     min-height: 68px;
     margin: 0 auto;
-    padding: 0 24px;
+    padding: 6px 24px;
     gap: 24px;
   }
 
@@ -998,6 +999,21 @@ html:has(.emp-shell) {
   font-weight: 700;
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+
+/* A link inside a sentence that still needs a 44px tap target, such as the
+   terms links next to a checkbox. The text keeps its normal line height so the
+   checkbox lines up with the first line; an invisible box gives the height. */
+.emp-link-tap {
+  position: relative;
+}
+
+.emp-link-tap::after {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 44px;
+  transform: translateY(-50%);
 }
 
 /* A link that stands on its own line (not inside a sentence): a full 44px tap target. */
@@ -1742,6 +1758,15 @@ select.emp-input {
   color: #334155;
 }
 
+.emp-disclosure-list {
+  margin: 0;
+  padding-left: 20px;
+  list-style: disc;
+  font-size: 0.92rem;
+  line-height: 1.48;
+  color: #334155;
+}
+
 .emp-proof-box {
   display: flex;
   flex-direction: column;
@@ -1841,6 +1866,57 @@ select.emp-input {
   margin-block-start: 0.75rem;
 }
 
+/* Terms and Privacy Notice pages (/legal/:kind/:version), from Settings → Employee app legal text. */
+.emp-legal-page {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+  overflow-wrap: anywhere;
+}
+
+.emp-legal-meta {
+  margin: 8px 0 24px;
+  font-size: 0.875rem;
+  color: #475569;
+}
+
+.emp-legal-body,
+.emp-legal-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.emp-legal-section {
+  gap: 8px;
+}
+
+.emp-legal-heading {
+  margin: 8px 0 0;
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.emp-legal-subheading {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.emp-legal-text,
+.emp-legal-list {
+  margin: 0;
+  line-height: 1.6;
+  color: #334155;
+}
+
+.emp-legal-list {
+  padding-left: 24px;
+  list-style: disc;
+}
+
 /* Work lines (p2.03): Log my day and session splits. */
 .emp-work-tabs {
   display: flex;
@@ -1934,4 +2010,121 @@ select.emp-input {
 .emp-work-session:first-child {
   border-top: 0;
   padding-top: 0;
+}
+
+/* Work summary (p2.04): a pay period's hours by client, category and task. */
+.emp-summary-total {
+  margin: 0 0 4px;
+}
+
+.emp-summary-breakdown {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin: 0 0 16px;
+}
+
+.emp-summary-breakdown dt {
+  color: #475569;
+  font-size: 0.875rem;
+}
+
+.emp-summary-breakdown dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Two equal buttons on one row at every width (UI-01). */
+.emp-summary-downloads {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.emp-summary-downloads .emp-btn {
+  min-width: 0;
+  gap: 6px;
+  padding: 0 10px;
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+
+/* Reserved for a download problem, so the buttons never move (UI-07). */
+.emp-summary-feedback {
+  min-height: 3.5rem;
+  padding-top: 8px;
+}
+
+.emp-summary-clients {
+  display: flex;
+  flex-direction: column;
+}
+
+.emp-summary-client {
+  padding: 12px 0;
+  border-top: 1px solid #eef2f6;
+}
+
+.emp-summary-client:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.emp-summary-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.emp-summary-row-client {
+  font-weight: 700;
+}
+
+.emp-summary-row-category {
+  color: #334155;
+  font-weight: 600;
+}
+
+.emp-summary-category {
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 2px solid #e2e8f0;
+}
+
+.emp-summary-task {
+  margin-top: 6px;
+  padding-left: 12px;
+}
+
+.emp-summary-hours {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.emp-summary-status {
+  margin: 2px 0 0;
+  color: #64748b;
+  font-size: 0.8125rem;
+}
+
+.emp-summary-tag {
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.emp-summary-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 1.25rem;
+  list-style: disc;
+  color: #475569;
+  font-size: 0.875rem;
 }

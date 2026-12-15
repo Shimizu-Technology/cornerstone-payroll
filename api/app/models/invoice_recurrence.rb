@@ -18,6 +18,9 @@ class InvoiceRecurrence < ApplicationRecord
   validate :source_belongs_to_organization
   validate :source_belongs_to_book
   validate :ends_after_start
+  # Tax Practice invoices never recur (#976); refuse_tax_practice_invoice_automation
+  # refuses the same in PostgreSQL.
+  validate :source_not_tax_practice, if: -> { new_record? || active? }
 
   scope :due, ->(today = PayrollBusinessClock.today) { where(active: true).where("next_on <= ?", today) }
 
@@ -44,6 +47,10 @@ class InvoiceRecurrence < ApplicationRecord
   end
 
   private
+
+  def source_not_tax_practice
+    errors.add(:source_invoice, "is a Tax Practice invoice and can't recur") if source_invoice&.tax_practice_restricted?
+  end
 
   def finance_book_parent
     source_invoice

@@ -15,7 +15,13 @@ module Api
           render json: {
             user: { id: current_user.id, name: current_user.name, email: current_user.email },
             companies: companies.select { |company| enabled_ids.include?(company.id) }.map do |company|
-              { id: company.id, name: company.name, demo: company.demo? }
+              {
+                id: company.id,
+                name: company.name,
+                demo: company.demo?,
+                leave_requests_available: Timekeeping::LeaveRequests.available?(company),
+                today_available: Timekeeping::TodayAttention.available?(company)
+              }
             end,
             employee_app_url: employee_app_url,
             employee_app_urls: EmployeeLinks::AppUrl.employee_views_for_login(current_user)

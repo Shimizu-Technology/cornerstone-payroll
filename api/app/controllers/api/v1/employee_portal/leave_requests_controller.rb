@@ -70,7 +70,7 @@ module Api
 
         def require_leave_access!
           return head :not_found if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
-          return module_switched_off unless ModuleSwitch.on?(@employee_link.company, Timekeeping::LeaveRequests::SWITCH_KEY)
+          return module_switched_off unless Timekeeping::LeaveRequests.available?(@employee_link.company)
           return if Timekeeping::PhoneClock.can_view?(link: @employee_link, user: current_user, impersonated: impersonated_session?)
 
           head :not_found

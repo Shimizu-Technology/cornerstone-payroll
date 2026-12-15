@@ -1101,5 +1101,87 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       expect(response).to have_http_status(:not_found)
       expect(response.parsed_body["code"]).to eq("module_switched_off")
     end
+
+    it "enforces Phase 3 RealCompanyRollout gating: demo allowed, real phone-clock-only dark, real with cutoff_controls allowed, practice copy dark" do
+      claims = { "sub" => org_admin.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true }
+      readiness = ModuleSwitch::CHECKS.fetch(ModuleSwitch::PHONE_CLOCK_KEY).transform_values { "Verified fixture" }
+
+      real_sup = create(:user, role: :time_supervisor, organization: organization, company: real_company,
+        name: "Ria Supervisor", email: "ria.today@demo-clock.example", clerk_id: "user_today_real_sup")
+
+      TenantScope.with_company(real_company.id) do
+        Timekeeping::PolicySettings.record_wording_approval!(
+          company: real_company,
+          actor: org_admin,
+          note: "Client approved the wording",
+          expected_version: Timekeeping::PolicySettings.for(real_company).version,
+          expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION
+        )
+        CompanyWorkweek.create!(
+          company: real_company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+          effective_on: Date.new(2026, 1, 1), source: "operator_confirmed", confirmation_status: "confirmed",
+          confirmed_by: org_admin, confirmed_at: Time.current, notes: "Confirmed Sunday Guam workweek"
+        )
+        ModuleSwitch.turn_on!(real_company, ModuleSwitch::PHONE_CLOCK_KEY, actor: org_admin, expected_id: nil,
+          checks: readiness, session_claims: claims)
+        CompanyAssignment.create!(user: real_sup, company: real_company, granted_by: org_admin)
+      end
+
+      # 1. Demo company is allowed and advertises today_available: true in supervisor context.
+      expect(Timekeeping::TodayAttention.available?(company)).to be(true)
+      get "/api/v1/supervisor/context", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["companies"]).to include(a_hash_including("id" => company.id, "today_available" => true))
+
+      # 2. Real company with phone_clock ONLY stays dark (404) on admin & supervisor endpoints,
+      #    and reports today_available: false in supervisor context.
+      expect(Timekeeping::TodayAttention.available?(real_company)).to be(false)
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin, target: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+      get "/api/v1/admin/timekeeping_today/whos_working", headers: staff_headers(org_admin, target: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+
+      get "/api/v1/supervisor/today", headers: staff_headers(real_sup, target: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+      get "/api/v1/supervisor/whos_working", headers: staff_headers(real_sup, target: real_company)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+
+      get "/api/v1/supervisor/context", headers: staff_headers(real_sup, target: real_company)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["companies"]).to include(a_hash_including("id" => real_company.id, "today_available" => false))
+
+      # 3. Real company opted into cutoff_controls (Phase 3 rollout) opens Today on both endpoints.
+      TenantScope.with_company(real_company.id) do
+        ModuleSwitch.turn_on!(real_company, ModuleSwitch::CUTOFF_CONTROLS_KEY, actor: org_admin, expected_id: nil)
+      end
+      expect(Timekeeping::TodayAttention.available?(real_company)).to be(true)
+
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin, target: real_company)
+      expect(response).to have_http_status(:ok), response.body
+      get "/api/v1/supervisor/today", headers: staff_headers(real_sup, target: real_company)
+      expect(response).to have_http_status(:ok), response.body
+      get "/api/v1/supervisor/context", headers: staff_headers(real_sup, target: real_company)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["companies"]).to include(a_hash_including("id" => real_company.id, "today_available" => true))
+
+      # 4. Practice copy stays dark even if phone_clock were present.
+      practice_copy = create(:company,
+        organization: organization,
+        name: "Practice Copy Co",
+        payroll_environment: "migration_rehearsal",
+        test_workspace_purpose: "sandbox",
+        migration_rehearsal_status: "ready",
+        migration_source_company: real_company)
+      expect(practice_copy.practice_copy?).to be(true)
+      expect(Timekeeping::TodayAttention.available?(practice_copy)).to be(false)
+
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin, target: practice_copy)
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+    end
   end
 end

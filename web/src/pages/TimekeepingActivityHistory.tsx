@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { saveBlob } from '@/lib/save-blob';
 import {
   ACCESS_ERROR_CODES,
@@ -20,6 +21,7 @@ import { formatGuamDateTimeShort } from '@/lib/utils';
 import { useGuamToday } from '@/lib/useGuamToday';
 import {
   timekeepingActivityHistoryApi,
+  clientTimekeepingActivityHistoryApi,
   type ActivityCategory,
   type ActivityEvent,
   type ActivityHistoryFilters,
@@ -29,6 +31,7 @@ import {
 
 const MAX_RANGE_DAYS = 92;
 const SEARCH_DELAY_MS = 350;
+const ACTIVITY_HISTORY_POLL_MS = 30_000;
 
 type LoadState =
   | { status: 'loading' }
@@ -38,7 +41,7 @@ type LoadState =
   | { status: 'error'; message: string };
 
 interface TimekeepingActivityHistoryProps {
-  audience?: 'staff' | 'supervisor';
+  audience?: 'staff' | 'supervisor' | 'client';
   historyApi?: TimekeepingActivityHistoryApi;
 }
 
@@ -56,7 +59,7 @@ export default function TimekeepingActivityHistory(props: TimekeepingActivityHis
 
 function ActivityHistoryPage({
   audience = 'staff',
-  historyApi = timekeepingActivityHistoryApi,
+  historyApi = audience === 'client' ? clientTimekeepingActivityHistoryApi : timekeepingActivityHistoryApi,
 }: TimekeepingActivityHistoryProps): ReactElement {
   const today = useGuamToday();
   const [range, setRange] = useState<DateRange>(() => ({ from: shiftDate(today, -13), to: today }));
@@ -78,6 +81,7 @@ function ActivityHistoryPage({
   // Reserved line beside the download button, so feedback never moves it (UI-07).
   const [exportStatus, setExportStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
   const loadSeq = useRef(0);
+  const hasLoadedMoreRef = useRef(false);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(searchInput.trim()), SEARCH_DELAY_MS);
@@ -99,12 +103,14 @@ function ActivityHistoryPage({
     if (invalidRange) {
       // Drop anything still in flight for dates that are no longer asked for.
       loadSeq.current += 1;
+      hasLoadedMoreRef.current = false;
       setRefreshing(false);
       setLoadingMore(false);
       setNextCursor(null);
       return;
     }
     const seq = ++loadSeq.current;
+    hasLoadedMoreRef.current = false;
     setState((current) => (current.status === 'ready' ? current : { status: 'loading' }));
     setRefreshing(true);
     // A load-more for the previous filters can no longer land, so it can no longer be "loading".
@@ -142,6 +148,7 @@ function ActivityHistoryPage({
     try {
       const page = await historyApi.list(filters, nextCursor);
       if (seq !== loadSeq.current) return;
+      hasLoadedMoreRef.current = true;
       setEvents((current) => [...current, ...page.events]);
       setNextCursor(page.pagination.next_cursor);
     } catch (error) {
@@ -150,6 +157,32 @@ function ActivityHistoryPage({
       if (seq === loadSeq.current) setLoadingMore(false);
     }
   };
+
+  const filtersResetKey = JSON.stringify(filters);
+  useLiveRefresh({
+    intervalMs: ACTIVITY_HISTORY_POLL_MS,
+    enabled: state.status === 'ready' && !invalidRange,
+    paused: refreshing || loadingMore || exporting || searchInput.trim() !== search,
+    resetKey: filtersResetKey,
+    onRefresh: async (signal) => {
+      const seq = loadSeq.current;
+      const page = await historyApi.list(filters);
+      if (signal.aborted || seq !== loadSeq.current) return;
+      if (page.filters) {
+        setOptions(page.filters);
+      }
+      if (hasLoadedMoreRef.current) {
+        setEvents((current) => {
+          const incomingIds = new Set(page.events.map((item) => item.id));
+          const older = current.filter((item) => !incomingIds.has(item.id));
+          return [...page.events, ...older];
+        });
+      } else {
+        setEvents(page.events);
+        setNextCursor(page.pagination.next_cursor);
+      }
+    },
+  });
 
   const exportCsv = async (): Promise<void> => {
     setExporting(true);
@@ -169,14 +202,16 @@ function ActivityHistoryPage({
     <div>
       <h1 className="text-2xl font-semibold">Activity history</h1>
       <p className="text-sm text-neutral-600">
-        Every clock, break, correction, review and exception{audience === 'staff' ? ', kiosk lock and access change' : ''} for {audience === 'staff' ? 'the whole company' : 'your review groups'}, and who made it. Times are Pacific/Guam.
+        Every clock, break, correction, review and exception{audience !== 'supervisor' ? ', kiosk lock and access change' : ''} for {audience !== 'supervisor' ? 'the whole company' : 'your review groups'}, and who made it. Times are Pacific/Guam.
       </p>
     </div>
   );
 
+  const pageClass = (space: 'space-y-4' | 'space-y-6') => (audience !== 'supervisor' ? `${space} p-4 sm:p-6 lg:p-8` : space);
+
   if (state.status === 'switched_off') {
     return (
-      <div className="space-y-4">
+      <div className={pageClass('space-y-4')}>
         {heading}
         <Alert tone="warning">
           {audience === 'supervisor' ? 'Team time is not switched on for this company yet.' : 'The phone clock is switched off for this company.'}
@@ -186,7 +221,7 @@ function ActivityHistoryPage({
   }
   if (state.status === 'denied') {
     return (
-      <div className="space-y-4">
+      <div className={pageClass('space-y-4')}>
         {heading}
         <Alert tone="error">{state.message}</Alert>
       </div>
@@ -194,7 +229,7 @@ function ActivityHistoryPage({
   }
 
   return (
-    <div className="space-y-6">
+    <div className={pageClass('space-y-6')}>
       {heading}
 
       <Card>
@@ -256,7 +291,7 @@ function ActivityHistoryPage({
             {events.length === 0 ? (
               <p className="px-6 py-6 text-sm text-neutral-600">No activity matches these filters.</p>
             ) : (
-              <Table stickyHeader containerClassName="max-h-[40rem]">
+              <Table stickyHeader containerClassName="max-h-[40rem]" className="[&_th]:px-4 [&_td]:px-4 [&_td]:whitespace-normal [&_td:first-child]:whitespace-nowrap">
                 <TableHeader>
                   <TableRow>
                     <TableHead stickyLeft>When</TableHead>
@@ -280,7 +315,7 @@ function ActivityHistoryPage({
                       <TableCell>{event.actor.name}</TableCell>
                       <TableCell>{event.worker?.name ?? '—'}</TableCell>
                       <TableCell>{event.review_group?.name ?? '—'}</TableCell>
-                      <TableCell className="max-w-[28rem] whitespace-normal break-words text-neutral-700">{event.detail ?? ''}</TableCell>
+                      <TableCell className="min-w-[14rem] max-w-[28rem] break-words text-neutral-700">{event.detail ?? ''}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
