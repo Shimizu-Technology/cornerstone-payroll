@@ -692,7 +692,11 @@ module Timekeeping
         # The effective activation only: a real company's pre-GA or out-of-rehearsal row is inert (ModuleSwitch.inert_activation?).
         open_switch_id = ModuleSwitch.open_activation_id(company, Timekeeping::PhoneClock::SWITCH_KEY)
         switch_effective_open = phone_clock_allowed && open_switch_id.present?
-        portal_enabled = EmployeeAccountLink.portal_enabled_for?(company, retire_windows: false)
+        portal_enabled = EmployeeAccountLink.portal_enabled_for?(
+          company,
+          retire_windows: false,
+          on: PayrollBusinessClock.date_for(now)
+        )
         active_sites = TimekeepingSite.active.where(company_id: company.id).order(:id).pluck(:id)
 
         usable_devices = if switch_effective_open
@@ -1299,12 +1303,13 @@ module Timekeeping
 
         open_switch = CompanyModuleSwitch.find(open_switch_id)
 
-        unless EmployeeAccountLink.portal_enabled_for?(company, retire_windows: false)
+        current_rehearsal_time = rehearsal_clock_at || Time.current
+        current_work_date = PayrollBusinessClock.date_for(current_rehearsal_time)
+
+        unless EmployeeAccountLink.portal_enabled_for?(company, retire_windows: false, on: current_work_date)
           return failed_scenario("employee_portal_disabled")
         end
 
-        current_rehearsal_time = rehearsal_clock_at || Time.current
-        current_work_date = PayrollBusinessClock.date_for(current_rehearsal_time)
         if current_work_date < native_effective_on
           return failed_scenario("boundary_date_not_yet_reached")
         end

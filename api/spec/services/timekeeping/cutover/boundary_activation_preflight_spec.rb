@@ -942,6 +942,72 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
       expect(Time.current).to eq(december_clock)
     end
 
+    it "fails honestly with employee_portal_disabled when the boundary-date operating profile disables the employee portal while real-time evaluate stays ready" do
+      configure_live_company_for_full_rehearsal!
+      stub_p316_fence!(live_company, state: "native_active", activation_generation: 3)
+
+      TenantScope.with_company(live_company.id) do
+        december_profile = live_company.client_operating_profiles.find_by!(version: 1)
+        december_profile.update!(ends_on: Date.new(2026, 12, 31))
+        live_company.client_operating_profiles.create!(
+          effective_on: Date.new(2027, 1, 1),
+          version: 2,
+          offering: "payroll_service",
+          hours_source: "manual",
+          employee_portal_enabled: false
+        )
+      end
+
+      preflight = build_preflight(
+        live_company,
+        now: december_clock,
+        rehearsal_clock_at: simulated_boundary_iso
+      )
+
+      # Real-time evaluate on Dec 27 still sees the enabled December profile
+      expect(preflight.evaluate.ready?).to be(true)
+
+      # PhoneClock authorization also evaluates the simulated boundary date honestly
+      TenantScope.with_company(live_company.id) do
+        link = EmployeeAccountLink.find_by!(company_id: live_company.id, employee_id: live_employee.id)
+        expect(
+          Timekeeping::PhoneClock.can_clock?(
+            link: link,
+            user: live_worker,
+            company: live_company,
+            employee: live_employee,
+            check_switch: false,
+            retire_windows: false,
+            now: december_clock
+          )
+        ).to be(true)
+        expect(
+          Timekeeping::PhoneClock.can_clock?(
+            link: link,
+            user: live_worker,
+            company: live_company,
+            employee: live_employee,
+            check_switch: false,
+            retire_windows: false,
+            now: preflight.rehearsal_clock_at
+          )
+        ).to be(false)
+      end
+
+      # Rehearsal at 2027-01-01 catches the disabled January operating profile honestly
+      result = preflight.rehearse_boundary!
+      expect(result.preflight.ready?).to be(true)
+      expect(result.rehearsal_passed?).to be(false)
+      expect(result.accepted?).to be(false)
+      expect(result.evidence_packet["live_activation_ready"]).to be(false)
+      expect(result.evidence_packet["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]).to include(
+        "passed" => false,
+        "status" => "failed",
+        "code" => "employee_portal_disabled"
+      )
+      expect(Timekeeping::Cutover::ActivationEvidencePacket.verify!(result.evidence_packet)).to be(true)
+    end
+
     it "raises InvalidInputError on malformed, naive, non-ISO, out-of-range, or pre-boundary rehearsal_clock_at values" do
       [
         "not-a-timestamp",

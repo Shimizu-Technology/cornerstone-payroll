@@ -132,7 +132,11 @@ module Timekeeping
         return false unless target_company && target_employee
         return false unless link.company_id == target_company.id && link.employee_id == target_employee.id &&
           target_employee.company_id == target_company.id
-        return false unless EmployeeAccountLink.portal_enabled_for?(target_company, retire_windows: retire_windows)
+        return false unless EmployeeAccountLink.portal_enabled_for?(
+          target_company,
+          retire_windows: retire_windows,
+          on: PayrollBusinessClock.date_for(now)
+        )
 
         if require_active_link
           return false unless link.active? && target_employee.active?
@@ -1363,7 +1367,11 @@ module Timekeeping
       fresh_user.association(:organization).target = locked_organization if fresh_user.organization_id == locked_organization.id
       fresh_user.association(:company).target = locked_company if fresh_user.company_id == locked_company.id
 
-      fresh_features = CompanyFeatures.for(locked_company, retire_windows: false)
+      fresh_features = CompanyFeatures.for(
+        locked_company,
+        on: PayrollBusinessClock.date_for(current_time),
+        retire_windows: false
+      )
       allowed = self.class.can_clock?(
         link: fresh_link,
         user: fresh_user,
