@@ -269,8 +269,9 @@ module Timekeeping
           next
         end
         # Time earned on or before the separation date is paid after separation.
-        # A later work date needs an authorized rehire first (p3.11).
-        late_dates = post_separation_dates(employee, revisions_by_employee[row["employee_id"]])
+        # A later work date needs an authorized rehire first (p3.11, demo only
+        # until final pay leaves rehearsal).
+        late_dates = post_separation_dates(company, employee, revisions_by_employee[row["employee_id"]])
         if late_dates.any?
           blockers << blocker(row, "post_separation_time", "#{name} has time after the separation date " \
             "(#{late_dates.map { |date| date.strftime('%b %-d') }.join(', ')}). Deny or correct those days in Time review, " \
@@ -391,7 +392,8 @@ module Timekeeping
         status: :forbidden, details: { "missing_employee_count" => count })
     end
 
-    def post_separation_dates(employee, revisions)
+    def post_separation_dates(company, employee, revisions)
+      return [] unless Timekeeping::FinalPayRehearsal.demo_gate?(company)
       return [] unless employee.status == "terminated" && employee.termination_date
 
       Array(revisions).map { |rev| Date.iso8601(rev["work_date"]) }.select { |date| date > employee.termination_date }.sort
