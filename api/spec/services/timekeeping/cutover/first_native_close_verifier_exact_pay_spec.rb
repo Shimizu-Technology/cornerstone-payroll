@@ -118,6 +118,31 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
       end
     end
 
+    # #1335: holiday hours at a rate Payroll time didn't price, applied again.
+    it "reconciles a leave-only bucket beside the exact buckets" do
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10, "Ground Instruction" => 20 }, weighted: true)
+      category_shifts!(kai, (0..4).map { |offset| [ d("11-22") + offset, "Flight Hours", "6" ] } +
+        [ [ d("11-28"), "Admin Duties", "11" ] ])
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+      apply_native_time!(period, admin)
+      item = TenantScope.with_company(company.id) do
+        item = period.payroll_items.find_by!(employee_id: kai.id)
+        rate = kai.wage_rates_on(nov_end).find { |row| row.label == "Ground Instruction" }
+        leave = { "employee_wage_rate_id" => rate.id, "label" => "Ground Instruction", "rate" => 20, "regular_hours" => 0,
+          "overtime_hours" => 0, "holiday_hours" => 8, "pto_hours" => 0 }
+        item.update_columns(holiday_hours: 8, custom_columns_data: item.custom_columns_data.merge(
+          "wage_rate_hours" => PayrollWageRateInput.normalize(payroll_item: item, entries: item.wage_rate_hours + [ leave ])
+        ))
+        item
+      end
+      apply_native_time!(period, admin)
+      calculate_native_period!(period, admin)
+      TenantScope.with_company(company.id) do
+        expect(item.reload.gross_pay.to_d).to eq(BigDecimal("1182.32"))
+        expect(reconcile(item)).to eq([ BigDecimal("1182.32"), 0, [] ])
+      end
+    end
+
     it "rejects a bucket missing its exact cents" do
       item = weighted_item!
       TenantScope.with_company(company.id) do
@@ -181,6 +206,9 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
         copy = copy_of!(item, ben)
         expect(reconcile(copy).last).to be_empty
         expect(gross_only!(copy, ben).gross_pay.to_d).to eq(160)
+        # The calculated copy reconciles too, not only the uncalculated one.
+        expect(copy.payroll_item_earnings.sum(&:amount).to_d).to eq(160)
+        expect(reconcile(copy)).to eq([ BigDecimal("160"), 0, [] ])
       end
     end
   end

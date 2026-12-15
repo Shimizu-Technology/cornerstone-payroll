@@ -337,9 +337,11 @@ module Timekeeping
       # Approval refuses Payroll time whose application evidence no longer
       # matches the current time or the authorization it recorded, so a repeat
       # must record a fresh application when anything outside the hours (a
-      # break, a roster change, a new authorization) moved.
+      # break, a roster change, a new authorization) moved. So does pay the
+      # paycheck already held but the last application didn't record, such
+      # as holiday or PTO hours saved against a rate since then.
       if !changed && latest&.manifest_digest == current_digest && latest.source_digest == evidence.source_digest &&
-          latest.native_time_pay_authorization_id == authorization.id
+          latest.native_time_pay_authorization_id == authorization.id && recorded_pay?(latest, lines)
         return Result.new(application: latest, replayed: true)
       end
 
@@ -594,12 +596,22 @@ module Timekeeping
 
     # Holiday and PTO hours already on the paycheck move into the buckets at
     # the rate they were saved at, so Payroll time never reprices them. Leave
-    # saved at a rate that is no longer active can't be carried.
+    # saved at a rate that is no longer active can't be carried, and neither
+    # can paycheck totals that disagree with the buckets' own leave: carrying
+    # the buckets would drop the difference.
     def carry_saved_leave!(buckets, item, current, pay_rate, name)
       return unless item&.persisted?
 
       saved = item.wage_rate_hours
       leave = if saved.any?
+        mismatched = %w[holiday_hours pto_hours].any? do |field|
+          item[field].to_d.round(2) != saved.sum { |entry| entry[field].to_d }.round(2)
+        end
+        if mismatched
+          return [ "unsupported_mixed_rate", "#{name}'s saved holiday or PTO hours don't match the hours saved against " \
+            "their pay rates. Payroll time would drop the difference. Enter their holiday or PTO hours against one of " \
+            "their rates, then apply again." ]
+        end
         saved.select { |entry| entry["holiday_hours"].to_d.positive? || entry["pto_hours"].to_d.positive? }
       elsif item.holiday_hours.to_d.positive? || item.pto_hours.to_d.positive?
         primary = current.values.find(&:is_primary) || current.values.first
@@ -847,6 +859,16 @@ module Timekeeping
     end
 
     def saved_buckets(entries) = self.class.saved_buckets(entries)
+
+    # Every paid line's rate and buckets are the ones `application` recorded.
+    def recorded_pay?(application, lines)
+      recorded = application.lines.index_by { |line| line["employee_id"] }
+      lines.select { |line| line["outcome"].in?(%w[applied unchanged]) }.all? do |line|
+        previous = recorded[line["employee_id"]]
+        previous && previous["outcome"].in?(%w[applied unchanged]) && previous["pay_rate"].to_d == line["pay_rate"].to_d &&
+          saved_buckets(previous["wage_rate_hours"]) == saved_buckets(line["wage_rate_hours"])
+      end
+    end
 
     # A worker whose Payroll time hours are no longer in the native time (for
     # example, every shift was corrected away) goes back to zero hours here, so

@@ -48,10 +48,13 @@ module Timekeeping
       return entries.map { false } unless source
 
       if item.hours_source_key == NativePayApply::SOURCE_KEY
-        raise ArgumentError, INCOMPLETE unless entries.all? { |entry| complete?(entry) } && unique_rates?(entries)
-        raise ArgumentError, RATE_CHANGED unless entries.all? { |entry| priced_at_saved_rate?(entry) }
+        # A holiday or PTO bucket with no worked pay saved before it carried
+        # zero cents has nothing to keep; every other bucket must be complete.
+        priced = entries.reject { |entry| unpriced_leave?(entry) }
+        raise ArgumentError, INCOMPLETE unless priced.all? { |entry| complete?(entry) } && unique_rates?(entries)
+        raise ArgumentError, RATE_CHANGED unless priced.all? { |entry| priced_at_saved_rate?(entry) }
 
-        return entries.map { true }
+        return entries.map { |entry| !unpriced_leave?(entry) }
       end
 
       relevant = relevant_entries(entries, source)
@@ -156,6 +159,17 @@ module Timekeeping
     def worked?(entry)
       values = entry.values_at("regular_hours", "overtime_hours") + KEYS.filter_map { |key| entry[key] if entry.key?(key) }
       values.any? { |value| BigDecimal(value.to_s, exception: false)&.nonzero? }
+    end
+
+    # Holiday or PTO hours only: no worked hours and no worked pay.
+    def leave_only?(entry)
+      !worked?(entry) && entry.values_at("holiday_hours", "pto_hours").any? { |value| BigDecimal(value.to_s, exception: false)&.positive? }
+    end
+
+    # A leave-only bucket without exact-pay keys. Any key present, even an
+    # unreadable one, makes it a bucket whose cents must be complete.
+    def unpriced_leave?(entry)
+      leave_only?(entry) && !carries_keys?(entry)
     end
 
     def unique_rates?(entries)

@@ -64,4 +64,34 @@ RSpec.describe Timekeeping::CategorySwitches do
     expect(described_class.day_shares(shift, work_date: Date.new(2026, 12, 2), now: now))
       .to eq([ [ 10, "Admin Duties", 7_200_000 ], [ 20, "Flight Hours", 12_600_000 ] ])
   end
+
+  # #1335: a correction that keeps the 11 PM meal still takes it off Admin
+  # Duties in the shift's segments, as day_shares does: 3h30m Admin and 4h
+  # Flight, not 3h45m each.
+  it "leaves a kept unpaid meal out of its category's segment after a correction" do
+    correction = TimekeepingShiftCorrection.new(revision_number: 1, corrected_clocked_in_at: clock_in,
+      corrected_clocked_out_at: clock_in + 8.hours, corrected_worked_seconds: 27_000)
+    shift = shift_with(correction: correction)
+
+    expect(described_class.segments(shift, now: now).map { |segment| [ segment.category_id, segment.worked_seconds ] })
+      .to eq([ [ 10, 12_600 ], [ 20, 14_400 ] ])
+    expect(described_class.unplaced_unpaid_seconds(shift)).to eq(0)
+  end
+
+  # #1335: a correction that takes 30 minutes off as a total, with no meal
+  # interval and no kept break, can't say which category lost it.
+  it "reports a correction's unpaid time that no break or meal interval places" do
+    correction = TimekeepingShiftCorrection.new(revision_number: 1, corrected_clocked_in_at: clock_in,
+      corrected_clocked_out_at: clock_in + 8.hours, corrected_worked_seconds: 27_000, corrected_unpaid_break_seconds: 1800)
+    shift = shift_with(correction: correction)
+    shift.association(:breaks).target = []
+
+    expect(described_class.unplaced_unpaid_seconds(shift)).to eq(1800)
+    expect(described_class.unplaced_unpaid_seconds(shift_with)).to eq(0)
+
+    # A further 15 minutes beside the kept meal is unplaced too.
+    longer = TimekeepingShiftCorrection.new(revision_number: 1, corrected_clocked_in_at: clock_in,
+      corrected_clocked_out_at: clock_in + 8.hours, corrected_worked_seconds: 26_100, corrected_unpaid_break_seconds: 2700)
+    expect(described_class.unplaced_unpaid_seconds(shift_with(correction: longer))).to eq(900)
+  end
 end
