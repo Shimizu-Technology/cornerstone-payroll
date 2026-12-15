@@ -261,11 +261,16 @@ module ExternalWorkforceHistory
     def walk_revision!(record, revision, pay_period, state)
       existing = ledger_for(record)
       settled = settled?(record, existing)
-      if !settled && superseded?(revision, pay_period)
-        skipped!(record, "superseded_revision",
-          "Payroll already settled a newer AIRE revision of this pay period (schedule version #{highest_settled_version(pay_period)}), " \
-          "so schedule version #{revision.schedule_version} cannot change the effective cutoff.",
-          pay_period: pay_period, existing: existing)
+      # A superseded revision stays out of the walk for good: it maps to no
+      # notice and moves no state, on this run and on every rerun, so neither
+      # it nor an acknowledgment of it can ever land on a native notice.
+      if superseded_before?(existing) || (!settled && superseded?(revision, pay_period))
+        unless settled
+          skipped!(record, "superseded_revision",
+            "Payroll already settled a newer AIRE revision of this pay period (schedule version #{highest_settled_version(pay_period)}), " \
+            "so schedule version #{revision.schedule_version} cannot change the effective cutoff.",
+            pay_period: pay_period, existing: existing)
+        end
         @publications[revision.publication_id] = Publication.new(
           source_id: record.source_id, schedule_version: revision.schedule_version, notice_version: nil, cutoff_at: revision.cutoff_at
         )
@@ -289,6 +294,11 @@ module ExternalWorkforceHistory
         source_id: record.source_id, schedule_version: revision.schedule_version, notice_version: state.notice_version,
         cutoff_at: revision.cutoff_at
       )
+    end
+
+    # True when an earlier run already skipped this record as superseded.
+    def superseded_before?(existing)
+      existing.present? && existing.disposition == "skipped" && existing.reason_code == "superseded_revision"
     end
 
     # True when the ledger already settled (carried, or skipped as a repeat) a
