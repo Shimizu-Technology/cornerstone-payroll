@@ -5144,6 +5144,8 @@ export interface CompanyListItem {
   employee_app_switch_eligible?: boolean;
   /** Whether this company's employee app is switched on and open today. */
   employee_portal_enabled?: boolean;
+  /** Whether this company passes the p3.11 final-pay rehearsal demo gate (excludes real companies, practice copies, and legacy demos). */
+  final_pay_rehearsal_enabled?: boolean;
   test_workspace_purpose?: 'sandbox' | 'migration_rehearsal' | 'training_replay' | 'backup_snapshot' | null;
   test_workspace_purpose_label?: string;
   test_workspace_manifest?: Record<string, unknown>;

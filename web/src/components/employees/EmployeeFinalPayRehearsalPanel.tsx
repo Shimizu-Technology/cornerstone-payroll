@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { AlertTriangle, CalendarClock, CheckCircle2, ClipboardCheck, Scale, ShieldAlert } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -131,11 +131,17 @@ function apiErrorCode(error: unknown): string | null {
   return typeof code === 'string' ? code : null;
 }
 
+/**
+ * Any 403 response (authorization revoked, View As, or Clerk act impersonation)
+ * or 404 module_switched_off fails closed across every request in this panel.
+ * Initial load also fails closed on any 404.
+ */
 function shouldHidePanelOnError(error: unknown, initialLoad: boolean): boolean {
   if (!(error instanceof ApiError)) return false;
+  if (error.status === 403) return true;
   const code = apiErrorCode(error);
   if (code === 'module_switched_off' || code === 'view_as_forbidden') return true;
-  if (initialLoad && (error.status === 403 || error.status === 404)) return true;
+  if (initialLoad && error.status === 404) return true;
   return false;
 }
 
@@ -182,9 +188,16 @@ function summarizeEventPayload(event: FinalPayRehearsalEvent): string[] {
   return notes;
 }
 
+/**
+ * Matches backend Timekeeping::FinalPayRehearsal#require_final_run!:
+ * regular-cycle final pay run, calculated/approved/committed, non-correction,
+ * non-voided, non-parallel, non-test-workspace.
+ */
 function isEligibleFinalRun(period: PayPeriod): boolean {
   return period.run_purpose === 'final'
+    && (period.cycle === undefined || period.cycle === 'regular')
     && ELIGIBLE_FINAL_RUN_STATUSES.has(period.status)
+    && !period.correction_status
     && period.parallel_run !== true
     && !period.test_workspace_role;
 }
@@ -198,7 +211,7 @@ function upsertRehearsal(list: FinalPayRehearsal[], updated: FinalPayRehearsal):
 }
 
 export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): ReactElement | null {
-  const { user, isClient } = useAuth();
+  const { user, isClient, isClerkImpersonating } = useAuth();
   const { activeCompany } = useCompany();
   const hasClientAdminCapability = useSelectedCompanyCapability('manage_client_administration', companyId);
 
@@ -207,7 +220,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
     userRole: user?.role,
     hasClientAdminCapability,
     isClient,
-    isImpersonated: Boolean(supportToken),
+    isImpersonated: Boolean(supportToken) || Boolean(isClerkImpersonating),
   });
 
   const [gateState, setGateState] = useState<GateState>('checking');
@@ -268,6 +281,15 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
   const [resolutionReference, setResolutionReference] = useState<string>('');
   const [resolutionNote, setResolutionNote] = useState<string>('');
 
+  // Concurrency & scope guards (monotonic tokens + abort controllers + sync locks)
+  const scopeSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const mutationInFlightRef = useRef(false);
+  const previewInFlightRef = useRef(false);
+  const selectedRehearsalIdRef = useRef<number | null>(null);
+
   const headingId = useId();
   const disputeUnconditionalId = useId();
   const disputeReleaseId = useId();
@@ -275,7 +297,49 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
   const concededReleaseId = useId();
   const resolutionNoteId = useId();
 
-  const syncSelectedForms = useCallback((rehearsal: FinalPayRehearsal | null) => {
+  const resetDraftForms = useCallback((rehearsal: FinalPayRehearsal | null) => {
+    const nowLocal = guamDateTimeLocalValue();
+    setActionTab('delivery');
+    setDeliveryMethod('paper_check');
+    setDeliveredAt(nowLocal);
+    setDeliveryReference('');
+    setDeliveryProofReference('');
+
+    setClaimedDollars('');
+    setConcededDollars(rehearsal ? centsToDollarInput(rehearsal.calculation.earned_gross_cents) : '');
+    setDisputeUnconditional(true);
+    setDisputeReleaseRequired(false);
+
+    if (rehearsal?.dispute && rehearsal.dispute.worker_notice && !rehearsal.dispute.director_of_labor_notice) {
+      setNoticeRecipient('director_of_labor');
+    } else {
+      setNoticeRecipient('worker');
+    }
+    setNoticeRecordedAt(nowLocal);
+    setNoticeReference('');
+
+    setConcededPayDollars(rehearsal?.dispute ? centsToDollarInput(rehearsal.dispute.conceded_amount_cents) : '');
+    setConcededPayMethod('paper_check');
+    setConcededPayDeliveredAt(nowLocal);
+    setConcededPayReference('');
+    setConcededPayProofReference('');
+    setConcededPayUnconditional(true);
+    setConcededPayReleaseRequired(false);
+
+    setResolutionKind('paid_in_full');
+    setResolutionReference('');
+    setResolutionNote('');
+  }, []);
+
+  const syncSelectedForms = useCallback((rehearsal: FinalPayRehearsal | null, resetAll: boolean) => {
+    const previousId = selectedRehearsalIdRef.current;
+    const nextId = rehearsal?.id ?? null;
+    selectedRehearsalIdRef.current = nextId;
+
+    if (resetAll || previousId !== nextId) {
+      resetDraftForms(rehearsal);
+      return;
+    }
     if (!rehearsal) return;
     setConcededDollars(centsToDollarInput(rehearsal.calculation.earned_gross_cents));
     if (rehearsal.dispute) {
@@ -286,9 +350,43 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
         setNoticeRecipient('director_of_labor');
       }
     }
+  }, [resetDraftForms]);
+
+  const cancelInFlightDetail = useCallback(() => {
+    detailSeqRef.current += 1;
+    detailAbortRef.current?.abort();
+    detailAbortRef.current = null;
+    setDetailLoading(false);
   }, []);
 
+  const failClosedAndClear = useCallback(() => {
+    scopeSeqRef.current += 1;
+    cancelInFlightDetail();
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    mutationInFlightRef.current = false;
+    previewInFlightRef.current = false;
+    selectedRehearsalIdRef.current = null;
+
+    setGateState('hidden');
+    setLoadError(null);
+    setRehearsals([]);
+    setSelectedRehearsal(null);
+    setFinalPayPeriods([]);
+    setPreview(null);
+    setPreviewError(null);
+    setPreviewBusy(false);
+    setCreateBusy(false);
+    setActionBusy(null);
+    setActionError(null);
+    setActionNotice(null);
+    resetDraftForms(null);
+  }, [cancelInFlightDetail, resetDraftForms]);
+
   const loadInitial = useCallback(async (signal?: AbortSignal): Promise<void> => {
+    const scopeSeq = scopeSeqRef.current;
+    const isCurrentScope = (): boolean => scopeSeq === scopeSeqRef.current && !signal?.aborted;
+
     setGateState('checking');
     setLoadError(null);
     try {
@@ -296,9 +394,32 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
         finalPayRehearsalsApi.list(employee.id, companyId, signal),
         payPeriodsApi.list(undefined, companyId).catch(() => ({ pay_periods: [] as PayPeriod[] })),
       ]);
-      if (signal?.aborted) return;
+      if (!isCurrentScope()) return;
 
       const eligibleRuns = (periodsResult.pay_periods ?? []).filter(isEligibleFinalRun);
+      const latest = rows[rows.length - 1] ?? null;
+
+      let initialSelected: FinalPayRehearsal | null = null;
+      let initialDetailError: string | null = null;
+
+      if (latest) {
+        try {
+          const full = await finalPayRehearsalsApi.get(employee.id, latest.id, companyId, signal);
+          if (!isCurrentScope()) return;
+          initialSelected = full;
+        } catch (detailFailure) {
+          if (!isCurrentScope()) return;
+          if (shouldHidePanelOnError(detailFailure, true)) {
+            failClosedAndClear();
+            return;
+          }
+          initialSelected = latest;
+          initialDetailError = errorText(detailFailure, 'Could not load full event history for the latest rehearsal.');
+        }
+      }
+
+      if (!isCurrentScope()) return;
+
       setFinalPayPeriods(eligibleRuns);
       setSelectedPayPeriodChoice((current) => {
         if (current && (current === '__manual__' || eligibleRuns.some((run) => String(run.id) === current))) {
@@ -307,62 +428,68 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
         return eligibleRuns[0] ? String(eligibleRuns[0].id) : '__manual__';
       });
       setRehearsals(rows);
+      setSelectedRehearsal(initialSelected);
+      syncSelectedForms(initialSelected, true);
+      setActionError(initialDetailError);
       setGateState('ready');
-
-      const latest = rows[rows.length - 1];
-      if (latest) {
-        setDetailLoading(true);
-        try {
-          const full = await finalPayRehearsalsApi.get(employee.id, latest.id, companyId, signal);
-          if (!signal?.aborted) {
-            setSelectedRehearsal(full);
-            syncSelectedForms(full);
-          }
-        } catch (detailFailure) {
-          if (!signal?.aborted) {
-            if (shouldHidePanelOnError(detailFailure, false)) {
-              setGateState('hidden');
-            } else {
-              setSelectedRehearsal(latest);
-              syncSelectedForms(latest);
-            }
-          }
-        } finally {
-          if (!signal?.aborted) setDetailLoading(false);
-        }
-      } else {
-        setSelectedRehearsal(null);
-      }
     } catch (failure) {
-      if (signal?.aborted) return;
+      if (!isCurrentScope()) return;
       if (shouldHidePanelOnError(failure, true)) {
-        setGateState('hidden');
+        failClosedAndClear();
         return;
       }
       setGateState('ready');
       setLoadError(errorText(failure, 'Could not load final-pay rehearsals for this employee.'));
     }
-  }, [companyId, employee.id, syncSelectedForms]);
+  }, [companyId, employee.id, failClosedAndClear, syncSelectedForms]);
 
   useEffect(() => {
+    scopeSeqRef.current += 1;
+    cancelInFlightDetail();
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    mutationInFlightRef.current = false;
+    previewInFlightRef.current = false;
+    selectedRehearsalIdRef.current = null;
+
     if (!eligible) {
       setGateState('hidden');
       setRehearsals([]);
       setSelectedRehearsal(null);
+      setFinalPayPeriods([]);
       setPreview(null);
+      setPreviewError(null);
+      setActionError(null);
+      setActionNotice(null);
       return;
     }
+
     const controller = new AbortController();
+    setRehearsals([]);
+    setSelectedRehearsal(null);
+    setFinalPayPeriods([]);
     setPreview(null);
     setPreviewError(null);
+    setPreviewBusy(false);
+    setCreateBusy(false);
+    setActionBusy(null);
     setActionError(null);
     setActionNotice(null);
+    setManualPayPeriodId('');
+    setNoticeGivenAt('');
     setPreviewDate(employee.termination_date ?? guamTodayDate());
+    resetDraftForms(null);
     void loadInitial(controller.signal);
+
     return () => {
+      scopeSeqRef.current += 1;
       controller.abort();
+      detailAbortRef.current?.abort();
+      detailAbortRef.current = null;
+      previewAbortRef.current?.abort();
+      previewAbortRef.current = null;
     };
-  }, [eligible, employee.id, employee.termination_date, loadInitial]);
+  }, [eligible, employee.id, companyId, employee.termination_date, cancelInFlightDetail, loadInitial, resetDraftForms]);
 
   const openBalancePreviewCents = useMemo(() => {
     const claimed = dollarsToCents(claimedDollars);
@@ -373,9 +500,11 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
 
   if (!eligible || gateState !== 'ready') return null;
 
+  const controlsBusy = detailLoading || createBusy || actionBusy !== null;
+
   const handleActionError = (failure: unknown, fallback: string): void => {
     if (shouldHidePanelOnError(failure, false)) {
-      setGateState('hidden');
+      failClosedAndClear();
       return;
     }
     setActionError(errorText(failure, fallback));
@@ -384,54 +513,79 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
   const applyUpdatedRehearsal = (updated: FinalPayRehearsal, noticeMessage: string): void => {
     setRehearsals((current) => upsertRehearsal(current, updated));
     setSelectedRehearsal(updated);
-    syncSelectedForms(updated);
+    syncSelectedForms(updated, false);
     setActionError(null);
     setActionNotice(noticeMessage);
   };
 
   const handleSelectRehearsal = async (rehearsalId: number): Promise<void> => {
+    if (mutationInFlightRef.current) return;
+    const scopeSeq = scopeSeqRef.current;
+    const detailSeq = ++detailSeqRef.current;
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+
     setDetailLoading(true);
     setActionError(null);
     setActionNotice(null);
     try {
-      const full = await finalPayRehearsalsApi.get(employee.id, rehearsalId, companyId);
+      const full = await finalPayRehearsalsApi.get(employee.id, rehearsalId, companyId, controller.signal);
+      if (scopeSeq !== scopeSeqRef.current || detailSeq !== detailSeqRef.current || controller.signal.aborted) return;
       setSelectedRehearsal(full);
-      syncSelectedForms(full);
+      syncSelectedForms(full, true);
     } catch (failure) {
+      if (scopeSeq !== scopeSeqRef.current || detailSeq !== detailSeqRef.current || controller.signal.aborted) return;
       handleActionError(failure, 'Could not load the selected rehearsal.');
     } finally {
-      setDetailLoading(false);
+      if (scopeSeq === scopeSeqRef.current && detailSeq === detailSeqRef.current) {
+        if (detailAbortRef.current === controller) detailAbortRef.current = null;
+        setDetailLoading(false);
+      }
     }
   };
 
   const handlePreviewSubmit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
+    if (previewInFlightRef.current) return;
     setPreviewError(null);
     if (!previewDate.trim()) {
       setPreviewError('Choose an effective separation date first.');
       return;
     }
+
+    const scopeSeq = scopeSeqRef.current;
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    previewInFlightRef.current = true;
     setPreviewBusy(true);
     try {
       const result = await finalPayRehearsalsApi.previewSeparation(
         employee.id,
         { effective_date: previewDate.trim(), separation_kind: previewKind },
         companyId,
+        controller.signal,
       );
+      if (scopeSeq !== scopeSeqRef.current || controller.signal.aborted) return;
       setPreview(result);
     } catch (failure) {
+      if (scopeSeq !== scopeSeqRef.current || controller.signal.aborted) return;
       if (shouldHidePanelOnError(failure, false)) {
-        setGateState('hidden');
+        failClosedAndClear();
         return;
       }
       setPreviewError(errorText(failure, 'Could not run the separation preview.'));
     } finally {
-      setPreviewBusy(false);
+      if (previewAbortRef.current === controller) previewAbortRef.current = null;
+      previewInFlightRef.current = false;
+      if (scopeSeq === scopeSeqRef.current) setPreviewBusy(false);
     }
   };
 
   const handleCreateRehearsal = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
+    if (mutationInFlightRef.current || detailLoading) return;
     setActionError(null);
     setActionNotice(null);
     const rawId = finalPayPeriods.length > 0 && selectedPayPeriodChoice !== '__manual__'
@@ -442,6 +596,10 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
       setActionError('Select a calculated final pay period or enter a valid pay period ID.');
       return;
     }
+
+    const scopeSeq = scopeSeqRef.current;
+    cancelInFlightDetail();
+    mutationInFlightRef.current = true;
     setCreateBusy(true);
     try {
       const response = await finalPayRehearsalsApi.create(
@@ -455,6 +613,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
         },
         companyId,
       );
+      if (scopeSeq !== scopeSeqRef.current) return;
       applyUpdatedRehearsal(
         response.final_pay_rehearsal,
         response.replayed
@@ -464,15 +623,17 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
       setManualPayPeriodId('');
       setNoticeGivenAt('');
     } catch (failure) {
+      if (scopeSeq !== scopeSeqRef.current) return;
       handleActionError(failure, 'Could not create the final-pay rehearsal.');
     } finally {
-      setCreateBusy(false);
+      mutationInFlightRef.current = false;
+      if (scopeSeq === scopeSeqRef.current) setCreateBusy(false);
     }
   };
 
   const handleRecordDelivery = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!selectedRehearsal) return;
+    if (!selectedRehearsal || mutationInFlightRef.current || detailLoading) return;
     setActionError(null);
     setActionNotice(null);
     if (!deliveredAt.trim()) {
@@ -483,6 +644,10 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
       setActionError('Enter a delivery reference (at least 3 characters).');
       return;
     }
+
+    const scopeSeq = scopeSeqRef.current;
+    cancelInFlightDetail();
+    mutationInFlightRef.current = true;
     setActionBusy('delivery');
     try {
       const updated = await finalPayRehearsalsApi.recordDelivery(
@@ -496,6 +661,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
         },
         companyId,
       );
+      if (scopeSeq !== scopeSeqRef.current) return;
       applyUpdatedRehearsal(
         updated,
         updated.delivery?.on_time
@@ -505,15 +671,17 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
       setDeliveryReference('');
       setDeliveryProofReference('');
     } catch (failure) {
+      if (scopeSeq !== scopeSeqRef.current) return;
       handleActionError(failure, 'Could not record delivery evidence.');
     } finally {
-      setActionBusy(null);
+      mutationInFlightRef.current = false;
+      if (scopeSeq === scopeSeqRef.current) setActionBusy(null);
     }
   };
 
   const handleOpenDispute = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!selectedRehearsal) return;
+    if (!selectedRehearsal || mutationInFlightRef.current || detailLoading) return;
     setActionError(null);
     setActionNotice(null);
     const totalClaimedCents = dollarsToCents(claimedDollars);
@@ -526,6 +694,10 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
       setActionError('Enter a valid dollar amount for conceded wages (for example, 800.00).');
       return;
     }
+
+    const scopeSeq = scopeSeqRef.current;
+    cancelInFlightDetail();
+    mutationInFlightRef.current = true;
     setActionBusy('dispute');
     try {
       const updated = await finalPayRehearsalsApi.openDispute(
@@ -539,18 +711,21 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
         },
         companyId,
       );
+      if (scopeSeq !== scopeSeqRef.current) return;
       applyUpdatedRehearsal(updated, 'Wage dispute opened on this rehearsal.');
       setClaimedDollars('');
     } catch (failure) {
+      if (scopeSeq !== scopeSeqRef.current) return;
       handleActionError(failure, 'Could not open the wage dispute.');
     } finally {
-      setActionBusy(null);
+      mutationInFlightRef.current = false;
+      if (scopeSeq === scopeSeqRef.current) setActionBusy(null);
     }
   };
 
   const handleRecordNotice = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!selectedRehearsal) return;
+    if (!selectedRehearsal || mutationInFlightRef.current || detailLoading) return;
     setActionError(null);
     setActionNotice(null);
     if (!noticeRecordedAt.trim()) {
@@ -561,6 +736,10 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
       setActionError('Enter a notice reference (at least 3 characters).');
       return;
     }
+
+    const scopeSeq = scopeSeqRef.current;
+    cancelInFlightDetail();
+    mutationInFlightRef.current = true;
     setActionBusy('notice');
     try {
       const updated = await finalPayRehearsalsApi.recordNotice(
@@ -573,19 +752,22 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
         },
         companyId,
       );
+      if (scopeSeq !== scopeSeqRef.current) return;
       const label = noticeRecipient === 'worker' ? 'Worker notice' : 'Director of Labor (GDOL) notice';
       applyUpdatedRehearsal(updated, `${label} recorded.`);
       setNoticeReference('');
     } catch (failure) {
+      if (scopeSeq !== scopeSeqRef.current) return;
       handleActionError(failure, 'Could not record the dispute notice.');
     } finally {
-      setActionBusy(null);
+      mutationInFlightRef.current = false;
+      if (scopeSeq === scopeSeqRef.current) setActionBusy(null);
     }
   };
 
   const handleRecordConcededPayment = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!selectedRehearsal) return;
+    if (!selectedRehearsal || mutationInFlightRef.current || detailLoading) return;
     setActionError(null);
     setActionNotice(null);
     const amountCents = dollarsToCents(concededPayDollars);
@@ -601,6 +783,10 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
       setActionError('Enter a payment reference (at least 3 characters).');
       return;
     }
+
+    const scopeSeq = scopeSeqRef.current;
+    cancelInFlightDetail();
+    mutationInFlightRef.current = true;
     setActionBusy('conceded_payment');
     try {
       const updated = await finalPayRehearsalsApi.recordConcededPayment(
@@ -617,24 +803,27 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
         },
         companyId,
       );
+      if (scopeSeq !== scopeSeqRef.current) return;
       applyUpdatedRehearsal(
         updated,
         updated.dispute?.conceded_payment?.on_time
           ? 'Unconditional conceded payment recorded on time. Disputed balance remains open until resolved.'
-          : 'Unconditional conceded payment recorded late. Disputed balance remains open until resolved.',
+          : 'Unconditional conceded payment recorded past the statutory deadline. Disputed balance remains open until resolved.',
       );
       setConcededPayReference('');
       setConcededPayProofReference('');
     } catch (failure) {
+      if (scopeSeq !== scopeSeqRef.current) return;
       handleActionError(failure, 'Could not record the conceded payment.');
     } finally {
-      setActionBusy(null);
+      mutationInFlightRef.current = false;
+      if (scopeSeq === scopeSeqRef.current) setActionBusy(null);
     }
   };
 
   const handleResolveDispute = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!selectedRehearsal) return;
+    if (!selectedRehearsal || mutationInFlightRef.current || detailLoading) return;
     setActionError(null);
     setActionNotice(null);
     if (resolutionReference.trim().length < 3) {
@@ -645,6 +834,10 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
       setActionError('Enter a resolution note explaining the outcome (at least 10 characters).');
       return;
     }
+
+    const scopeSeq = scopeSeqRef.current;
+    cancelInFlightDetail();
+    mutationInFlightRef.current = true;
     setActionBusy('resolution');
     try {
       const updated = await finalPayRehearsalsApi.resolveDispute(
@@ -657,18 +850,30 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
         },
         companyId,
       );
+      if (scopeSeq !== scopeSeqRef.current) return;
       applyUpdatedRehearsal(updated, 'Wage dispute resolved and recorded in the rehearsal history.');
       setResolutionReference('');
       setResolutionNote('');
     } catch (failure) {
+      if (scopeSeq !== scopeSeqRef.current) return;
       handleActionError(failure, 'Could not record the dispute resolution.');
     } finally {
-      setActionBusy(null);
+      mutationInFlightRef.current = false;
+      if (scopeSeq === scopeSeqRef.current) setActionBusy(null);
     }
   };
 
   const dispute = selectedRehearsal?.dispute;
   const missingSteps = dispute?.compliance.missing ?? [];
+  const concededPaidLate = Boolean(dispute && dispute.conceded_amount_cents > 0 && dispute.compliance.conceded_paid_on_time === false);
+  const complianceBadge = dispute?.compliance.complete
+    ? { variant: 'success' as const, label: 'Compliance complete' }
+    : missingSteps.length > 0
+      ? { variant: 'warning' as const, label: `${missingSteps.length} step(s) remaining` }
+      : concededPaidLate
+        ? { variant: 'danger' as const, label: 'Missed statutory deadline (conceded payment late)' }
+        : { variant: 'warning' as const, label: 'Compliance incomplete' };
+
   const needsAnyNotice = Boolean(dispute && dispute.open_amount_status === 'open' && (!dispute.worker_notice || !dispute.director_of_labor_notice));
   const needsConcededPayment = Boolean(
     dispute && dispute.open_amount_status === 'open' && dispute.conceded_amount_cents > 0 && !dispute.conceded_payment,
@@ -735,6 +940,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
               type="date"
               value={previewDate}
               onChange={(event) => setPreviewDate(event.target.value)}
+              disabled={previewBusy}
               required
             />
             <Select
@@ -742,6 +948,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
               value={previewKind}
               onChange={(event) => setPreviewKind(event.target.value as SeparationKind)}
               options={SEPARATION_KIND_OPTIONS}
+              disabled={previewBusy}
             />
             <div>
               <Button type="submit" disabled={previewBusy} className="w-full sm:w-auto">
@@ -894,6 +1101,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                   label="Final pay period"
                   value={selectedPayPeriodChoice}
                   onChange={(event) => setSelectedPayPeriodChoice(event.target.value)}
+                  disabled={controlsBusy}
                 >
                   {finalPayPeriods.map((period) => (
                     <option key={period.id} value={String(period.id)}>
@@ -912,6 +1120,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                   onChange={(event) => setManualPayPeriodId(event.target.value)}
                   placeholder="e.g. 42"
                   helperText="Use a calculated, approved, or committed final payroll."
+                  disabled={controlsBusy}
                 />
               )}
 
@@ -924,6 +1133,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                   value={manualPayPeriodId}
                   onChange={(event) => setManualPayPeriodId(event.target.value)}
                   placeholder="e.g. 42"
+                  disabled={controlsBusy}
                 />
               )}
 
@@ -932,6 +1142,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                 value={createKind}
                 onChange={(event) => setCreateKind(event.target.value as SeparationKind)}
                 options={SEPARATION_KIND_OPTIONS}
+                disabled={controlsBusy}
               />
 
               {createKind === 'resignation' && (
@@ -941,11 +1152,12 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                   value={noticeGivenAt}
                   onChange={(event) => setNoticeGivenAt(event.target.value)}
                   helperText="Evidence only; resignation wages are due by next regular payday."
+                  disabled={controlsBusy}
                 />
               )}
             </div>
             <div>
-              <Button type="submit" disabled={createBusy}>
+              <Button type="submit" disabled={controlsBusy}>
                 <ClipboardCheck className="mr-2 h-4 w-4" aria-hidden="true" />
                 {createBusy ? 'Creating rehearsal…' : 'Create final-pay rehearsal'}
               </Button>
@@ -1000,8 +1212,9 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                         type="button"
                         variant={isSelected ? 'secondary' : 'outline'}
                         size="sm"
+                        aria-label={`${isSelected ? 'Inspecting' : 'Inspect'} rehearsal #${rehearsal.id}`}
                         onClick={() => void handleSelectRehearsal(rehearsal.id)}
-                        disabled={detailLoading && isSelected}
+                        disabled={controlsBusy}
                       >
                         {isSelected ? 'Inspecting' : 'Inspect rehearsal'}
                       </Button>
@@ -1080,6 +1293,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                       aria-selected={actionTab === 'delivery'}
                       variant={actionTab === 'delivery' ? 'primary' : 'outline'}
                       size="sm"
+                      disabled={controlsBusy}
                       onClick={() => setActionTab('delivery')}
                     >
                       Record delivery
@@ -1090,6 +1304,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                       aria-selected={actionTab === 'dispute'}
                       variant={actionTab === 'dispute' ? 'primary' : 'outline'}
                       size="sm"
+                      disabled={controlsBusy}
                       onClick={() => setActionTab('dispute')}
                     >
                       Open wage dispute
@@ -1104,12 +1319,14 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           value={deliveryMethod}
                           onChange={(event) => setDeliveryMethod(event.target.value as FinalPayDeliveryMethod)}
                           options={DELIVERY_METHOD_OPTIONS}
+                          disabled={controlsBusy}
                         />
                         <Input
                           label="Delivered at (Guam time)"
                           type="datetime-local"
                           value={deliveredAt}
                           onChange={(event) => setDeliveredAt(event.target.value)}
+                          disabled={controlsBusy}
                           required
                         />
                         <Input
@@ -1117,6 +1334,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           value={deliveryReference}
                           onChange={(event) => setDeliveryReference(event.target.value)}
                           placeholder="e.g. CHK-1042"
+                          disabled={controlsBusy}
                           required
                         />
                         <Input
@@ -1124,9 +1342,10 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           value={deliveryProofReference}
                           onChange={(event) => setDeliveryProofReference(event.target.value)}
                           placeholder="e.g. Signed receipt #14"
+                          disabled={controlsBusy}
                         />
                       </div>
-                      <Button type="submit" disabled={actionBusy !== null}>
+                      <Button type="submit" disabled={controlsBusy}>
                         {actionBusy === 'delivery' ? 'Recording delivery…' : 'Record delivery'}
                       </Button>
                     </form>
@@ -1142,6 +1361,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           value={claimedDollars}
                           onChange={(event) => setClaimedDollars(event.target.value)}
                           placeholder="e.g. 1000.00"
+                          disabled={controlsBusy}
                           required
                         />
                         <Input
@@ -1150,6 +1370,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           value={concededDollars}
                           onChange={(event) => setConcededDollars(event.target.value)}
                           placeholder="e.g. 800.00"
+                          disabled={controlsBusy}
                           required
                         />
                       </div>
@@ -1169,6 +1390,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                             className="mt-1 h-4 w-4 rounded border-neutral-300 text-primary-700 focus:ring-primary-500"
                             checked={disputeUnconditional}
                             onChange={(event) => setDisputeUnconditional(event.target.checked)}
+                            disabled={controlsBusy}
                           />
                           <Label htmlFor={disputeUnconditionalId} className="leading-5 text-neutral-900">
                             Confirm conceded wages are paid unconditionally (22 GCA § 3202)
@@ -1181,13 +1403,14 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                             className="mt-1 h-4 w-4 rounded border-neutral-300 text-primary-700 focus:ring-primary-500"
                             checked={disputeReleaseRequired}
                             onChange={(event) => setDisputeReleaseRequired(event.target.checked)}
+                            disabled={controlsBusy}
                           />
                           <Label htmlFor={disputeReleaseId} className="leading-5 text-neutral-700">
                             Requires a release or waiver (server refuses conditional payments)
                           </Label>
                         </div>
                       </div>
-                      <Button type="submit" disabled={actionBusy !== null}>
+                      <Button type="submit" disabled={controlsBusy}>
                         {actionBusy === 'dispute' ? 'Opening dispute…' : 'Open wage dispute'}
                       </Button>
                     </form>
@@ -1259,10 +1482,13 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                   <div className="space-y-2 rounded-lg border border-neutral-200 bg-white p-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">Statutory dispute checklist</p>
-                      <Badge variant={dispute.compliance.complete ? 'success' : 'warning'}>
-                        {dispute.compliance.complete ? 'Compliance complete' : `${missingSteps.length} step(s) remaining`}
-                      </Badge>
+                      <Badge variant={complianceBadge.variant}>{complianceBadge.label}</Badge>
                     </div>
+                    {concededPaidLate && (
+                      <p className="rounded-lg border border-danger-200 bg-danger-50 px-3 py-2 text-xs text-danger-800">
+                        Conceded wages were delivered after the statutory deadline. The missed deadline stays on the rehearsal record even after both notices and resolution are logged.
+                      </p>
+                    )}
                     <ul className="space-y-1.5 text-sm">
                       <li className="flex flex-wrap items-center justify-between gap-2">
                         <span className="flex items-center gap-1.5 text-neutral-800">
@@ -1326,6 +1552,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           label="Notice recipient"
                           value={noticeRecipient}
                           onChange={(event) => setNoticeRecipient(event.target.value as FinalPayNoticeRecipient)}
+                          disabled={controlsBusy}
                         >
                           <option value="worker" disabled={Boolean(dispute.worker_notice)}>
                             Worker{dispute.worker_notice ? ' (recorded)' : ''}
@@ -1339,6 +1566,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           type="datetime-local"
                           value={noticeRecordedAt}
                           onChange={(event) => setNoticeRecordedAt(event.target.value)}
+                          disabled={controlsBusy}
                           required
                         />
                         <Input
@@ -1346,10 +1574,11 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           value={noticeReference}
                           onChange={(event) => setNoticeReference(event.target.value)}
                           placeholder="e.g. GDOL-Notice-2026-12"
+                          disabled={controlsBusy}
                           required
                         />
                       </div>
-                      <Button type="submit" size="sm" disabled={actionBusy !== null}>
+                      <Button type="submit" size="sm" disabled={controlsBusy}>
                         {actionBusy === 'notice' ? 'Recording notice…' : 'Record notice'}
                       </Button>
                     </form>
@@ -1365,6 +1594,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           inputMode="decimal"
                           value={concededPayDollars}
                           onChange={(event) => setConcededPayDollars(event.target.value)}
+                          disabled={controlsBusy}
                           required
                         />
                         <Select
@@ -1372,12 +1602,14 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           value={concededPayMethod}
                           onChange={(event) => setConcededPayMethod(event.target.value as FinalPayDeliveryMethod)}
                           options={DELIVERY_METHOD_OPTIONS}
+                          disabled={controlsBusy}
                         />
                         <Input
                           label="Conceded payment delivered at (Guam time)"
                           type="datetime-local"
                           value={concededPayDeliveredAt}
                           onChange={(event) => setConcededPayDeliveredAt(event.target.value)}
+                          disabled={controlsBusy}
                           required
                         />
                         <Input
@@ -1385,6 +1617,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           value={concededPayReference}
                           onChange={(event) => setConcededPayReference(event.target.value)}
                           placeholder="e.g. CHK-2001"
+                          disabled={controlsBusy}
                           required
                         />
                         <Input
@@ -1392,6 +1625,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           value={concededPayProofReference}
                           onChange={(event) => setConcededPayProofReference(event.target.value)}
                           placeholder="e.g. Signed receipt"
+                          disabled={controlsBusy}
                         />
                       </div>
                       <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
@@ -1402,6 +1636,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                             className="mt-1 h-4 w-4 rounded border-neutral-300 text-primary-700 focus:ring-primary-500"
                             checked={concededPayUnconditional}
                             onChange={(event) => setConcededPayUnconditional(event.target.checked)}
+                            disabled={controlsBusy}
                           />
                           <Label htmlFor={concededUnconditionalId} className="leading-5 text-neutral-900">
                             Confirm conceded payment is unconditional (no release or waiver)
@@ -1414,13 +1649,14 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                             className="mt-1 h-4 w-4 rounded border-neutral-300 text-primary-700 focus:ring-primary-500"
                             checked={concededPayReleaseRequired}
                             onChange={(event) => setConcededPayReleaseRequired(event.target.checked)}
+                            disabled={controlsBusy}
                           />
                           <Label htmlFor={concededReleaseId} className="leading-5 text-neutral-700">
                             Requires a release or waiver (server refuses conditional payments)
                           </Label>
                         </div>
                       </div>
-                      <Button type="submit" size="sm" disabled={actionBusy !== null}>
+                      <Button type="submit" size="sm" disabled={controlsBusy}>
                         {actionBusy === 'conceded_payment' ? 'Recording payment…' : 'Record conceded payment'}
                       </Button>
                     </form>
@@ -1452,12 +1688,14 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           value={resolutionKind}
                           onChange={(event) => setResolutionKind(event.target.value as FinalPayResolutionKind)}
                           options={RESOLUTION_KIND_OPTIONS}
+                          disabled={controlsBusy}
                         />
                         <Input
                           label="Resolution reference"
                           value={resolutionReference}
                           onChange={(event) => setResolutionReference(event.target.value)}
                           placeholder="e.g. Case 55"
+                          disabled={controlsBusy}
                           required
                         />
                       </div>
@@ -1468,10 +1706,11 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
                           value={resolutionNote}
                           onChange={(event) => setResolutionNote(event.target.value)}
                           placeholder="Explain how the disputed balance was resolved…"
+                          disabled={controlsBusy}
                           required
                         />
                       </div>
-                      <Button type="submit" size="sm" disabled={actionBusy !== null}>
+                      <Button type="submit" size="sm" disabled={controlsBusy}>
                         {actionBusy === 'resolution' ? 'Recording resolution…' : 'Record resolution'}
                       </Button>
                     </form>

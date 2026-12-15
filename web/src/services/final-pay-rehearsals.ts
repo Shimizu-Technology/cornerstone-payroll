@@ -241,6 +241,7 @@ export function canAccessFinalPayRehearsal({
   if (!userRole || DISALLOWED_ROLES.has(userRole)) return false;
   if (!hasClientAdminCapability) return false;
   if (!canWriteCompany(company, 'manage_client_administration')) return false;
+  if (company.final_pay_rehearsal_enabled !== true) return false;
   if (company.demo !== true) return false;
   if (isTestWorkspaceCompany(company) || company.payroll_environment !== 'live' || company.practice_portal === true) return false;
   if (company.phone_clock_on !== true) return false;
@@ -248,15 +249,18 @@ export function canAccessFinalPayRehearsal({
 }
 
 /**
- * Parse a non-negative dollar string (e.g. "1234.56", "$800", "0.5") into
- * exact integer cents without floating-point rounding drift.
+ * Parse a non-negative dollar string (e.g. "1234.56", "$1,234.56", "800", "0.5")
+ * into exact integer cents without floating-point rounding drift.
+ * Rejects malformed thousands grouping like "12,34", "1,,00", or ",100".
  */
 export function dollarsToCents(raw: string): number | null {
-  const cleaned = raw.trim().replace(/^\$/, '').replaceAll(',', '');
-  if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return null;
-  const [whole, fraction = ''] = cleaned.split('.');
-  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
-  return Number.isSafeInteger(cents) ? cents : null;
+  const cleaned = raw.trim().replace(/^\$/, '');
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(cleaned)) return null;
+  const normalized = cleaned.replaceAll(',', '');
+  const [whole, fraction = ''] = normalized.split('.');
+  const centsBig = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
+  if (centsBig > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return Number(centsBig);
 }
 
 /**

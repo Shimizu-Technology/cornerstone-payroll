@@ -85,17 +85,32 @@ const sampleRehearsal: FinalPayRehearsal = {
 };
 
 describe('finalPayRehearsalsApi helpers', () => {
-  it('converts dollar strings cleanly to exact integer cents', () => {
+  it('converts valid ungrouped and thousands-grouped dollar strings cleanly to exact integer cents', () => {
     expect(dollarsToCents('0')).toBe(0);
     expect(dollarsToCents('0.00')).toBe(0);
     expect(dollarsToCents('800')).toBe(80000);
+    expect(dollarsToCents('1234.56')).toBe(123456);
     expect(dollarsToCents('$1,234.56')).toBe(123456);
+    expect(dollarsToCents('$1,234,567.89')).toBe(123456789);
     expect(dollarsToCents('19.99')).toBe(1999);
     expect(dollarsToCents('12.5')).toBe(1250);
+    expect(dollarsToCents('90071992547409.91')).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it('rejects malformed comma groupings, excess precision, negative values, and unsafe integer overflows', () => {
+    expect(dollarsToCents('12,34')).toBeNull();
+    expect(dollarsToCents('1,,00')).toBeNull();
+    expect(dollarsToCents(',100')).toBeNull();
+    expect(dollarsToCents('1,23')).toBeNull();
+    expect(dollarsToCents('1234,567')).toBeNull();
+    expect(dollarsToCents('1,234,')).toBeNull();
+    expect(dollarsToCents('1,234.567')).toBeNull();
     expect(dollarsToCents('-10')).toBeNull();
     expect(dollarsToCents('12.345')).toBeNull();
     expect(dollarsToCents('abc')).toBeNull();
     expect(dollarsToCents('')).toBeNull();
+    expect(dollarsToCents('90071992547409.92')).toBeNull();
+    expect(dollarsToCents('99999999999999999999')).toBeNull();
   });
 
   it('appends Guam +10:00 offset to datetime-local strings and preserves existing offsets', () => {

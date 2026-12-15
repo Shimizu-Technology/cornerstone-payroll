@@ -82,6 +82,8 @@ interface AuthContextType {
   isClient: boolean;
   /** A read-only client login: the API refuses every write (CLIENT_VIEW_ONLY_MESSAGE). */
   isClientViewer: boolean;
+  /** True when Clerk's session carries an impersonation `act` claim. */
+  isClerkImpersonating?: boolean;
   hasCapability: (capability: string) => boolean;
   /**
    * showSigningOut swaps the workspace for the "Signing out" screen until the
@@ -275,6 +277,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
         isAccountant: user?.role === 'accountant',
         isClient: user?.role === 'client',
         isClientViewer: user?.role === 'client' && user.client_access_level === 'viewer',
+        isClerkImpersonating: false,
         hasCapability: (capability) => user?.capabilities.includes(capability) === true,
         signOutStatus: 'idle',
         signOut: async (options) => {
@@ -303,7 +306,7 @@ function DevAuthProvider({ children }: { children: React.ReactNode }) {
 }
 
 function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
-  const { isSignedIn, isLoaded, getToken, signOut: clerkSignOut } = useClerkAuth();
+  const { isSignedIn, isLoaded, actor, getToken, signOut: clerkSignOut } = useClerkAuth();
   const [user, setUser] = useState<User | null>(null);
   const [entitlements, setEntitlements] = useState<AuthEntitlements | null>(null);
   const [entitlementsCompanyId, setEntitlementsCompanyId] = useState<number | null>(null);
@@ -581,6 +584,7 @@ function ClerkAuthProvider({ children }: { children: React.ReactNode }) {
         isAccountant: user?.role === 'accountant',
         isClient: user?.role === 'client',
         isClientViewer: user?.role === 'client' && user.client_access_level === 'viewer',
+        isClerkImpersonating: Boolean(actor),
         hasCapability: (capability) => user?.capabilities.includes(capability) === true,
         signOutStatus,
         signOut,
