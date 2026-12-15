@@ -3,7 +3,7 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261213232847_create_timekeeping_cutoff_tables")
 require Rails.root.join("db/migrate/20261213232849_add_timekeeping_cutoff_controls_module_switch_key")
-require Rails.root.join("db/migrate/20261208080000_create_external_workforce_cutoff_carry")
+require Rails.root.join("db/migrate/20261215070000_create_external_workforce_cutoff_carry")
 
 # p3.06 (#879): the cutoff tables, their tenant policy, and the module switch key.
 RSpec.describe "Timekeeping cutoff migrations" do
@@ -33,7 +33,7 @@ RSpec.describe "Timekeeping cutoff migrations" do
 
           # p3.15 adds columns to timekeeping_cutoff_events and a foreign key
           # onto it, so it comes off first and goes back on last.
-          carry = CreateExternalWorkforceCutoffCarry.new
+          carry = KioskPlainIndexMigration.wrap(CreateExternalWorkforceCutoffCarry.new)
           migration = described_class.new
           migrate(carry, :down)
           migrate(migration, :down)

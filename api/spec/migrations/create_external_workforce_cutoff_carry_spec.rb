@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208080000_create_external_workforce_cutoff_carry")
+require Rails.root.join("db/migrate/20261215070000_create_external_workforce_cutoff_carry")
 
 RSpec.describe CreateExternalWorkforceCutoffCarry do
   include_context "cutoff carry fixture"
@@ -10,7 +10,8 @@ RSpec.describe CreateExternalWorkforceCutoffCarry do
   let(:functions) { %w[protect_external_workforce_cutoff_carry_runs protect_external_workforce_cutoff_carry_records] }
 
   def migrate(direction)
-    migration = described_class.new
+    # The unique index on cutoff events is built concurrently, which a spec's wrapping transaction cannot run.
+    migration = KioskPlainIndexMigration.wrap(described_class.new)
     migration.suppress_messages { migration.public_send(direction) }
   end
 

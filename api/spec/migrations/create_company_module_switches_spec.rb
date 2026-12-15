@@ -65,7 +65,7 @@ require Rails.root.join("db/migrate/20261213232847_create_timekeeping_cutoff_tab
 require Rails.root.join("db/migrate/20261213232849_add_timekeeping_cutoff_controls_module_switch_key")
 require Rails.root.join("db/migrate/20261214180500_create_timekeeping_leave_requests")
 require Rails.root.join("db/migrate/20261214212113_create_timekeeping_clock_rules_and_category_switches")
-require Rails.root.join("db/migrate/20261208080000_create_external_workforce_cutoff_carry")
+require Rails.root.join("db/migrate/20261215070000_create_external_workforce_cutoff_carry")
 require Rails.root.join("db/migrate/20261208100010_create_timekeeping_period_ownership_fences")
 require Rails.root.join("db/migrate/20261215110000_create_timekeeping_handoff_rehearsals")
 
@@ -133,7 +133,7 @@ RSpec.describe CreateCompanyModuleSwitches do
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
         cutoff_tables = CreateTimekeepingCutoffTables.new
         cutoff_key = AddTimekeepingCutoffControlsModuleSwitchKey.new
-        cutoff_carry = CreateExternalWorkforceCutoffCarry.new
+        cutoff_carry = KioskPlainIndexMigration.wrap(CreateExternalWorkforceCutoffCarry.new)
         cutoff_carry.suppress_messages { cutoff_carry.down }
         rehearsal_tables = CreateTimekeepingHandoffRehearsals.new
         rehearsal_tables.suppress_messages { rehearsal_tables.down }

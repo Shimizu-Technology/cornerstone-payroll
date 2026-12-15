@@ -3262,14 +3262,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_110000) do
     t.index ["pay_period_id", "company_id"], name: "idx_ext_cutoff_carry_records_period", where: "(pay_period_id IS NOT NULL)"
     t.index ["snapshot_id", "company_id", "source_system"], name: "idx_ext_cutoff_carry_records_snapshot"
     t.index ["snapshot_record_id", "company_id"], name: "idx_ext_cutoff_carry_records_snapshot_record"
-    t.check_constraint "(disposition::text = 'carried'::text) = (native_type IS NOT NULL AND native_id IS NOT NULL) AND (native_type IS NULL OR (native_type::text = ANY (ARRAY['TimekeepingCutoffEvent'::character varying::text, 'TimekeepingCutoffAcknowledgement'::character varying::text])))", name: "ext_cutoff_carry_records_native_check"
+    t.check_constraint "disposition::text = 'carried'::text AND native_type IS NOT NULL AND native_id IS NOT NULL AND pay_period_id IS NOT NULL AND notice_version IS NOT NULL AND notice_digest IS NOT NULL AND (record_type::text = 'payroll_calendar_period_revision'::text AND native_type::text = 'TimekeepingCutoffEvent'::text OR record_type::text = 'payroll_cutoff_acknowledgement'::text AND native_type::text = 'TimekeepingCutoffAcknowledgement'::text) OR disposition::text <> 'carried'::text AND native_type IS NULL AND native_id IS NULL AND notice_digest IS NULL", name: "ext_cutoff_carry_records_native_check"
     t.check_constraint "attempts >= 1", name: "ext_cutoff_carry_records_attempts_check"
-    t.check_constraint "disposition::text = ANY (ARRAY['carried'::character varying::text, 'unresolved'::character varying::text, 'skipped'::character varying::text])", name: "ext_cutoff_carry_records_disposition_check"
+    t.check_constraint "disposition::text = ANY (ARRAY['carried'::character varying, 'unresolved'::character varying, 'skipped'::character varying]::text[])", name: "ext_cutoff_carry_records_disposition_check"
     t.check_constraint "length(btrim(reason_code::text)) >= 1 AND length(btrim(reason_code::text)) <= 80", name: "ext_cutoff_carry_records_reason_check"
     t.check_constraint "notice_digest IS NULL OR notice_digest::text ~ '^[0-9a-f]{64}$'::text", name: "ext_cutoff_carry_records_digest_check"
     t.check_constraint "notice_version IS NULL OR notice_version >= 0", name: "ext_cutoff_carry_records_notice_version_check"
     t.check_constraint "payload_sha256::text ~ '^[0-9a-f]{64}$'::text", name: "ext_cutoff_carry_records_sha_check"
-    t.check_constraint "record_type::text = ANY (ARRAY['payroll_calendar_period_revision'::character varying::text, 'payroll_cutoff_acknowledgement'::character varying::text])", name: "ext_cutoff_carry_records_type_check"
+    t.check_constraint "record_type::text = ANY (ARRAY['payroll_calendar_period_revision'::character varying, 'payroll_cutoff_acknowledgement'::character varying]::text[])", name: "ext_cutoff_carry_records_type_check"
     t.check_constraint "source_id::text ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'::text", name: "ext_cutoff_carry_records_source_id_check"
     t.check_constraint "source_system::text = 'aire'::text", name: "ext_cutoff_carry_records_source_check"
   end
@@ -9060,12 +9060,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_110000) do
     t.datetime "created_at", null: false
     t.string "external_actor_label", limit: 200
     t.bigint "external_carry_record_id"
-    t.index ["external_carry_record_id"], name: "idx_tk_cutoff_events_carry_record", unique: true, where: "(external_carry_record_id IS NOT NULL)"
     t.index ["actor_user_id"], name: "idx_tk_cutoff_events_actor"
     t.index ["company_id", "request_id"], name: "idx_tk_cutoff_events_request", unique: true
+    t.index ["external_carry_record_id"], name: "idx_tk_cutoff_events_carry_record", unique: true, where: "(external_carry_record_id IS NOT NULL)"
     t.index ["timekeeping_cutoff_id", "created_at"], name: "idx_tk_cutoff_events_cutoff_time"
     t.check_constraint "action::text = ANY (ARRAY['lock_now'::character varying, 'change'::character varying, 'reset'::character varying]::text[])", name: "tk_cutoff_events_action_check"
     t.check_constraint "actor_user_id IS NOT NULL OR external_carry_record_id IS NOT NULL AND length(btrim(COALESCE(external_actor_label, ''::character varying)::text)) >= 1 AND length(btrim(COALESCE(external_actor_label, ''::character varying)::text)) <= 200", name: "tk_cutoff_events_actor_check"
+    t.check_constraint "external_carry_record_id IS NOT NULL OR external_actor_label IS NULL", name: "tk_cutoff_events_actor_label_check"
     t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_cutoff_events_reason_check"
     t.check_constraint "notice_version >= 1", name: "tk_cutoff_events_notice_version_check"
     t.check_constraint "request_id::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text", name: "tk_cutoff_events_request_check"

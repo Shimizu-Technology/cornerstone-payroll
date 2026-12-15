@@ -18,14 +18,78 @@ require_relative "support/external_workforce_cutoff_carry_guards"
 # Both new tables carry company_id, composite tenant foreign keys and the
 # standard company RLS policy. Nothing reads them until a demo company has the
 # phone clock and cutoff controls switches on.
+#
+# Zero downtime on the existing timekeeping_cutoff_events table: the new
+# tables, their guards and policies come up in one brief transaction (they
+# have no rows), the table change adds its columns and its NOT VALID
+# constraints in a second, the unique index is built concurrently outside a
+# transaction, and each constraint is validated in its own transaction (a lock
+# that lets writers continue). Every transaction runs under a 5s lock_timeout.
+# Each step skips work a rerun after an interruption finds already done.
 class CreateExternalWorkforceCutoffCarry < ActiveRecord::Migration[8.1]
+  disable_ddl_transaction!
+
   RUNS = :external_workforce_cutoff_carry_runs
   RECORDS = :external_workforce_cutoff_carry_records
+  EVENTS = :timekeeping_cutoff_events
   SHA256 = "'^[0-9a-f]{64}$'"
+  EVENT_INDEX = :idx_tk_cutoff_events_carry_record
+  EVENT_FK = :fk_tk_cutoff_events_carry_record
+  EVENT_CHECKS = {
+    tk_cutoff_events_actor_check: <<~SQL.squish,
+      actor_user_id IS NOT NULL
+        OR (external_carry_record_id IS NOT NULL AND length(btrim(coalesce(external_actor_label, ''))) BETWEEN 1 AND 200)
+    SQL
+    # The AIRE actor's name only ever travels with the ledger row that carried it.
+    tk_cutoff_events_actor_label_check: "external_carry_record_id IS NOT NULL OR external_actor_label IS NULL"
+  }.freeze
+  LOCK_TIMEOUT = "5s"
 
   def up
-    execute "SET LOCAL lock_timeout = '5s'"
+    locked_step { create_carry_tables unless carry_tables_present? }
+    locked_step { change_cutoff_events }
+    build_event_index
+    locked_step { validate_foreign_key EVENTS, name: EVENT_FK unless constraint_validated?(EVENT_FK) }
+    EVENT_CHECKS.each_key do |name|
+      locked_step { validate_check_constraint EVENTS, name: name unless constraint_validated?(name) }
+    end
+  end
 
+  def down
+    locked_step do
+      execute "SET LOCAL row_security = off"
+      ExternalWorkforceCutoffCarryGuards.refuse_retained_evidence!(connection)
+
+      EVENT_CHECKS.each_key { |name| remove_check_constraint EVENTS, name: name if check_constraint_exists?(name) }
+      remove_foreign_key EVENTS, name: EVENT_FK if foreign_key_exists?(EVENTS, name: EVENT_FK)
+      remove_index EVENTS, name: EVENT_INDEX if index_name_exists?(EVENTS, EVENT_INDEX)
+      remove_column EVENTS, :external_carry_record_id if column_exists?(EVENTS, :external_carry_record_id)
+      remove_column EVENTS, :external_actor_label if column_exists?(EVENTS, :external_actor_label)
+      change_column_null EVENTS, :actor_user_id, false
+
+      # Dropping a table drops its triggers, check constraints, foreign keys and
+      # RLS policies with it. The ledger references the runs, so it goes first.
+      drop_table RECORDS, if_exists: true
+      drop_table RUNS, if_exists: true
+      execute "DROP FUNCTION IF EXISTS protect_external_workforce_cutoff_carry_records()"
+      execute "DROP FUNCTION IF EXISTS protect_external_workforce_cutoff_carry_runs()"
+    end
+  end
+
+  private
+
+  def locked_step
+    transaction do
+      execute "SET LOCAL lock_timeout = '#{LOCK_TIMEOUT}'"
+      yield
+    end
+  end
+
+  def carry_tables_present?
+    table_exists?(RUNS) && table_exists?(RECORDS)
+  end
+
+  def create_carry_tables
     create_table RUNS do |t|
       t.bigint :company_id, null: false
       t.string :source_system, null: false
@@ -92,9 +156,17 @@ class CreateExternalWorkforceCutoffCarry < ActiveRecord::Migration[8.1]
       t.check_constraint "disposition IN ('carried', 'unresolved', 'skipped')", name: :ext_cutoff_carry_records_disposition_check
       t.check_constraint "attempts >= 1", name: :ext_cutoff_carry_records_attempts_check
       t.check_constraint "length(btrim(reason_code)) BETWEEN 1 AND 80", name: :ext_cutoff_carry_records_reason_check
+      # A carried row names exactly the native row its source record became, and
+      # every other row names none. Each branch spells out its NOT NULLs so no
+      # NULL can pass the check unevaluated.
       t.check_constraint <<~SQL.squish, name: :ext_cutoff_carry_records_native_check
-        (disposition = 'carried') = (native_type IS NOT NULL AND native_id IS NOT NULL)
-          AND (native_type IS NULL OR native_type IN ('TimekeepingCutoffEvent', 'TimekeepingCutoffAcknowledgement'))
+        (disposition = 'carried'
+          AND native_type IS NOT NULL AND native_id IS NOT NULL AND pay_period_id IS NOT NULL
+          AND notice_version IS NOT NULL AND notice_digest IS NOT NULL
+          AND ((record_type = 'payroll_calendar_period_revision' AND native_type = 'TimekeepingCutoffEvent')
+            OR (record_type = 'payroll_cutoff_acknowledgement' AND native_type = 'TimekeepingCutoffAcknowledgement')))
+        OR (disposition <> 'carried'
+          AND native_type IS NULL AND native_id IS NULL AND notice_digest IS NULL)
       SQL
       t.check_constraint "notice_digest IS NULL OR notice_digest ~ #{SHA256}", name: :ext_cutoff_carry_records_digest_check
       t.check_constraint "notice_version IS NULL OR notice_version >= 0", name: :ext_cutoff_carry_records_notice_version_check
@@ -116,46 +188,71 @@ class CreateExternalWorkforceCutoffCarry < ActiveRecord::Migration[8.1]
     add_foreign_key RECORDS, :pay_periods, column: %i[pay_period_id company_id], primary_key: %i[id company_id],
       name: :fk_ext_cutoff_carry_records_pay_period, on_delete: :restrict
 
-    # A carried event keeps who set it as AIRE recorded it when that person has
-    # no Payroll user. Native events still need a user.
-    add_column :timekeeping_cutoff_events, :external_actor_label, :string, limit: 200
-    add_column :timekeeping_cutoff_events, :external_carry_record_id, :bigint
-    change_column_null :timekeeping_cutoff_events, :actor_user_id, true
-    add_index :timekeeping_cutoff_events, :external_carry_record_id, unique: true,
-      where: "external_carry_record_id IS NOT NULL", name: :idx_tk_cutoff_events_carry_record
-    add_foreign_key :timekeeping_cutoff_events, RECORDS,
-      column: %i[external_carry_record_id company_id], primary_key: %i[id company_id],
-      name: :fk_tk_cutoff_events_carry_record, on_delete: :restrict
-    add_check_constraint :timekeeping_cutoff_events, <<~SQL.squish, name: :tk_cutoff_events_actor_check
-      actor_user_id IS NOT NULL
-        OR (external_carry_record_id IS NOT NULL AND length(btrim(coalesce(external_actor_label, ''))) BETWEEN 1 AND 200)
-    SQL
-
     execute ExternalWorkforceCutoffCarryGuards.schema_sql
     install_rls_policies
   end
 
-  def down
-    execute "SET LOCAL lock_timeout = '5s'"
-    execute "SET LOCAL row_security = off"
-    ExternalWorkforceCutoffCarryGuards.refuse_retained_evidence!(connection)
-
-    remove_check_constraint :timekeeping_cutoff_events, name: :tk_cutoff_events_actor_check
-    remove_foreign_key :timekeeping_cutoff_events, name: :fk_tk_cutoff_events_carry_record
-    remove_index :timekeeping_cutoff_events, name: :idx_tk_cutoff_events_carry_record
-    remove_column :timekeeping_cutoff_events, :external_carry_record_id
-    remove_column :timekeeping_cutoff_events, :external_actor_label
-    change_column_null :timekeeping_cutoff_events, :actor_user_id, false
-
-    # Dropping a table drops its triggers, check constraints, foreign keys and
-    # RLS policies with it. The ledger references the runs, so it goes first.
-    drop_table RECORDS
-    drop_table RUNS
-    execute "DROP FUNCTION IF EXISTS protect_external_workforce_cutoff_carry_records()"
-    execute "DROP FUNCTION IF EXISTS protect_external_workforce_cutoff_carry_runs()"
+  # A carried event keeps who set it as AIRE recorded it when that person has
+  # no Payroll user. Native events still need a user. The new columns are
+  # nullable with no default, so adding them rewrites nothing, and every
+  # constraint is NOT VALID until its own validation step.
+  def change_cutoff_events
+    add_column EVENTS, :external_actor_label, :string, limit: 200 unless column_exists?(EVENTS, :external_actor_label)
+    add_column EVENTS, :external_carry_record_id, :bigint unless column_exists?(EVENTS, :external_carry_record_id)
+    change_column_null EVENTS, :actor_user_id, true
+    unless foreign_key_exists?(EVENTS, name: EVENT_FK)
+      add_foreign_key EVENTS, RECORDS,
+        column: %i[external_carry_record_id company_id], primary_key: %i[id company_id],
+        name: EVENT_FK, on_delete: :restrict, validate: false
+    end
+    EVENT_CHECKS.each do |name, expression|
+      add_check_constraint EVENTS, expression, name: name, validate: false unless check_constraint_exists?(name)
+    end
   end
 
-  private
+  # timekeeping_cutoff_events already has rows, so the unique index is built
+  # concurrently, outside a transaction. An interrupted build leaves an invalid
+  # index behind; it is rebuilt.
+  def build_event_index
+    with_session_lock_timeout do
+      remove_index EVENTS, name: EVENT_INDEX, algorithm: :concurrently, if_exists: true if invalid_event_index?
+      add_index EVENTS, :external_carry_record_id, unique: true, where: "external_carry_record_id IS NOT NULL",
+        name: EVENT_INDEX, algorithm: :concurrently, if_not_exists: true
+    end
+  end
+
+  # CONCURRENTLY runs outside a transaction, so SET LOCAL would have no effect.
+  def with_session_lock_timeout
+    previous = select_value("SHOW lock_timeout")
+    execute "SET lock_timeout = #{connection.quote(LOCK_TIMEOUT)}"
+    yield
+  ensure
+    execute "SET lock_timeout = #{connection.quote(previous || '0')}"
+  end
+
+  def invalid_event_index?
+    select_value(<<~SQL).present?
+      SELECT 1
+      FROM pg_index i
+      JOIN pg_class c ON c.oid = i.indexrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = current_schema()
+        AND c.relname = #{connection.quote(EVENT_INDEX.to_s)}
+        AND NOT i.indisvalid
+    SQL
+  end
+
+  def check_constraint_exists?(name)
+    connection.select_value(<<~SQL.squish)
+      SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = '#{EVENTS}'::regclass AND conname = #{connection.quote(name.to_s)})
+    SQL
+  end
+
+  def constraint_validated?(name)
+    connection.select_value(<<~SQL.squish) == true
+      SELECT convalidated FROM pg_constraint WHERE conrelid = '#{EVENTS}'::regclass AND conname = #{connection.quote(name.to_s)}
+    SQL
+  end
 
   def install_rls_policies
     execute File.read(Rails.root.join("db/rls_policies.sql"))
