@@ -1102,6 +1102,7 @@ export function useKioskController({
           && !forgotFlow
           && pending?.body.breakCheck !== 'still_on_break'
           && !hasReviewExceptions
+          && !('undo_available' in event.result && event.result.undo_available === false)
           && event.result.action !== 'leaving',
         );
         // Undo is offered only well inside the server's 15 s limit, counted from the tap.

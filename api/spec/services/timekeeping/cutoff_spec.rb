@@ -428,6 +428,8 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       expect(Timekeeping::CutoffPendingApprovals.needs_approval?(approved.new("approved", "pending", 0), nil)).to be(true)
       expect(Timekeeping::CutoffPendingApprovals.needs_approval?(approved.new("approved", "approved", 0), 1)).to be(true)
       expect(Timekeeping::CutoffPendingApprovals.needs_approval?(approved.new("needs_correction", "not_applicable", 0), nil)).to be(true)
+      # A batch undo (p3.09) returns a shift to waiting with a "pending" decision.
+      expect(Timekeeping::CutoffPendingApprovals.needs_approval?(approved.new("pending", "not_applicable", 0), nil)).to be(true)
     end
 
     it "retries a failed send with the same idempotency key and never resends a sent one" do

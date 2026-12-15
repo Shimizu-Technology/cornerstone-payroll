@@ -93,6 +93,7 @@ describe('ChecksPanel status changes', () => {
     await waitFor(() => expect(onChecksChanged).toHaveBeenCalledOnce());
     expect(apiMocks.list).toHaveBeenCalledTimes(2);
   });
+
 });
 
 const statementOnly = {

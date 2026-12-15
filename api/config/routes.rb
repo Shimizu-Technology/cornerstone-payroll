@@ -369,10 +369,15 @@ Rails.application.routes.draw do
       # PIN help for their review groups (#877), and team leave requests (#878).
       namespace :supervisor, format: false do
         get :context, to: "context#show"
+        get :today, to: "timekeeping_today#show"
+        get :whos_working, to: "timekeeping_today#whos_working"
         get :roles_access, to: "roles_access#show"
         get :location_rules, to: "location_rules#show"
         get "timekeeping_reviews", to: "timekeeping_reviews#index"
         get "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
+        get "timekeeping_reviews/batches", to: "timekeeping_reviews#batches"
+        post "timekeeping_reviews/bulk_decisions", to: "timekeeping_reviews#bulk_decisions"
+        post "timekeeping_reviews/batches/:batch_id/undo", to: "timekeeping_reviews#undo_batch"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
         get "timekeeping_leave_requests", to: "timekeeping_leave_requests#index"
@@ -454,7 +459,9 @@ Rails.application.routes.draw do
         delete "timekeeping_location_rules/sites/:id/pin", to: "timekeeping_location_rules#clear_site"
         get  "timekeeping_reviews", to: "timekeeping_reviews#index"
         get  "timekeeping_reviews/shifts/:shift_id", to: "timekeeping_reviews#show_shift"
+        get  "timekeeping_reviews/batches", to: "timekeeping_reviews#batches"
         post "timekeeping_reviews/bulk_decisions", to: "timekeeping_reviews#bulk_decisions"
+        post "timekeeping_reviews/batches/:batch_id/undo", to: "timekeeping_reviews#undo_batch"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
         post "timekeeping_reviews/shifts/:shift_id/exceptions/attest", to: "timekeeping_reviews#attest_exception", format: false
@@ -1221,6 +1228,8 @@ Rails.application.routes.draw do
         post "timekeeping_leave_requests/:id/decline", to: "timekeeping_leave_requests#decline"
         post "timekeeping_leave_requests/:id/undo_decision", to: "timekeeping_leave_requests#undo_decision"
         post "timekeeping_leave_requests/:id/change_decision", to: "timekeeping_leave_requests#change_decision"
+        get  "timekeeping_today", to: "timekeeping_today#show"
+        get  "timekeeping_today/whos_working", to: "timekeeping_today#whos_working"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
         get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"

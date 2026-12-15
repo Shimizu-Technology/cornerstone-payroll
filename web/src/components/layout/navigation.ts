@@ -82,6 +82,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Sun,
   Tablet,
   Timer,
   ToggleRight,
@@ -489,6 +490,19 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     keywords: ['checks', 'payments', 'deposits', 'direct deposit'],
   },
   {
+    id: 'check-settings',
+    label: 'Check printing setup',
+    hint: 'Printer, alignment, test print',
+    formerLabel: 'My printer & checks',
+    description: 'Choose your printer, line up checks with your paper, and print a test page.',
+    group: 'payroll',
+    scope: 'personal',
+    href: () => '/check-settings',
+    visible: (ctx) => ctx.hasCapability('use_printer_profiles'),
+    icon: Printer,
+    keywords: ['printer', 'checks', 'check settings', 'my printer & checks', 'printer profile', 'alignment', 'test print', 'offset', 'layout', 'calibration'],
+  },
+  {
     id: 'reports',
     label: 'Reports',
     description: 'Open the reports center.',
@@ -766,6 +780,20 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
 
   // ── Time & shifts (selected client) ──────────────────────────────────
+  {
+    id: 'timekeeping-today',
+    label: "Today & Who's Working",
+    description: 'Actionable timekeeping attention list and live Who’s Working board.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-today` : '/timekeeping-today',
+    // Demo companies, and real ones with cutoff notices on; the phone clock alone isn't enough (#881).
+    visible: (ctx) =>
+      hasPhase3TimePages(ctx) && usesTimekeeping(ctx) && ctx.activeCompany?.phone_clock_on === true && ctx.canManageClientConfiguration,
+    icon: Sun,
+    keywords: ['timekeeping', 'today', 'attention', 'whos working', "who's working", 'live', 'open clocks'],
+  },
   {
     id: 'timekeeping-review',
     label: 'Review shifts',
@@ -1559,18 +1587,6 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     visible: (ctx) => ctx.user?.role !== 'employee',
     icon: Bell,
     keywords: ['notifications', 'alerts', 'email preferences', 'account'],
-  },
-  {
-    id: 'check-settings',
-    label: 'My printer & checks',
-    formerLabel: 'My Printer & Checks',
-    description: 'Choose your printer profile and line up checks with your own printer.',
-    group: 'account',
-    scope: 'personal',
-    href: () => '/check-settings',
-    visible: (ctx) => ctx.hasCapability('use_printer_profiles'),
-    icon: Printer,
-    keywords: ['printer', 'checks', 'check settings', 'alignment', 'offset', 'layout', 'calibration'],
   },
   {
     id: 'aire-account-connection',
