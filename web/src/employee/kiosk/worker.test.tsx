@@ -289,6 +289,15 @@ describe('immediate tap-time save and audited Undo (Item 5)', () => {
     expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
   });
 
+  it('offers no Undo after an automatic approval ended the undo window', async () => {
+    await boot();
+    api.clockOut.mockResolvedValue(clockOutResult({ undo_available: false }));
+    await signIn(session(working()));
+    await tap('Clock out');
+    expect(heading("You're clocked out")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
   it('shows a clear alert if Undo expires on the server', async () => {
     await boot();
     vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new KioskApiError('expired', 409, 'undo_window_expired'));

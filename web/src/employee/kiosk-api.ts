@@ -225,6 +225,8 @@ export interface KioskClockActionResponse {
   shift: KioskShiftSummary;
   session_expires_at?: string;
   review_exceptions?: KioskReviewException[];
+  /** False once an automatic approval recorded a review decision, which ends the worker's Undo window. */
+  undo_available?: boolean;
   /** Only after a live-session "No, I forgot to clock out" (8.10). */
   next_session?: KioskNextSession;
 }

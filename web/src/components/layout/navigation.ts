@@ -82,6 +82,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Sun,
   Tablet,
   Timer,
   ToggleRight,
@@ -779,6 +780,20 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
 
   // ── Time & shifts (selected client) ──────────────────────────────────
+  {
+    id: 'timekeeping-today',
+    label: "Today & Who's Working",
+    description: 'Actionable timekeeping attention list and live Who’s Working board.',
+    group: 'time',
+    scope: 'client',
+    href: (ctx) =>
+      ctx.activeCompanyId ? `/companies/${ctx.activeCompanyId}/timekeeping-today` : '/timekeeping-today',
+    // Demo companies, and real ones with cutoff notices on; the phone clock alone isn't enough (#881).
+    visible: (ctx) =>
+      hasPhase3TimePages(ctx) && usesTimekeeping(ctx) && ctx.activeCompany?.phone_clock_on === true && ctx.canManageClientConfiguration,
+    icon: Sun,
+    keywords: ['timekeeping', 'today', 'attention', 'whos working', "who's working", 'live', 'open clocks'],
+  },
   {
     id: 'timekeeping-review',
     label: 'Review shifts',
