@@ -4,7 +4,8 @@
 # in for it with the one query NativePayApply.fence_problem makes:
 # where(company_id:), optionally .lock(mode), then .first. Each read is
 # recorded as [company_id, lock], and states are served in order (the last
-# one repeats), so a spec can change the fence between two reads.
+# one repeats), so a spec can change the fence between two reads. A nil state
+# is "no fence row".
 module OwnershipFenceStub
   def stub_ownership_fence!(*states, error: nil)
     reads = []

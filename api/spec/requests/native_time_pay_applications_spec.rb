@@ -112,6 +112,16 @@ RSpec.describe "Admin Payroll time apply (p2.11 / #852)", type: :request do
       expect(response.parsed_body.dig("native_time_pay", "reason")).to eq("ownership_fence_not_native")
     end
 
+    # No fence row: allowed without an active external source, refused with one.
+    stub_ownership_fence!(nil)
+    get "/api/v1/admin/pay_periods/#{period.id}", headers: headers(admin)
+    expect(response.parsed_body.dig("pay_period", "native_time_pay_available")).to be(true)
+    # Stubbed: a demo company can't hold a source row.
+    allow(Timekeeping::NativePayApply).to receive(:external_source_active?).and_return(true)
+    get "/api/v1/admin/pay_periods/#{period.id}", headers: headers(admin)
+    expect(response.parsed_body.dig("pay_period", "native_time_pay_available")).to be(false)
+    allow(Timekeeping::NativePayApply).to receive(:external_source_active?).and_call_original
+
     stub_ownership_fence!("native_active")
     get "/api/v1/admin/pay_periods/#{period.id}", headers: headers(admin)
     expect(response.parsed_body.dig("pay_period", "native_time_pay_available")).to be(true)

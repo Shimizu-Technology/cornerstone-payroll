@@ -280,6 +280,37 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(items(period)).to be_empty
     end
 
+    it "refuses a company with no fence row yet while it still has an active external time source" do
+      period
+      digest = TenantScope.with_company(company.id) { project_native_time!(company, admin, period).dig("manifest", "manifest_digest") }
+      reads = stub_ownership_fence!(nil)
+      # A demo company can't hold a source row (the database refuses it), and
+      # only a demo can pay with Payroll time yet, so the source read is stubbed.
+      source_reads = []
+      allow(described_class).to receive(:external_source_active?) do |target, lock: nil|
+        source_reads << [ target.id, lock ]
+        true
+      end
+      expect(described_class.availability(period)).to include("enabled" => false, "reason" => "ownership_fence_not_native")
+
+      error = apply_error(period, digest: digest)
+      expect([ error.code, error.status ]).to eq([ "ownership_fence_not_native", :conflict ])
+      expect(reads.last).to eq([ company.id, "FOR SHARE" ])
+      expect(source_reads).to eq([ [ company.id, nil ], [ company.id, "FOR SHARE" ] ])
+      expect(items(period)).to be_empty
+      expect(applications(period)).to be_empty
+    end
+
+    it "lets a company with no fence row and no active external time source apply" do
+      period
+      stub_ownership_fence!(nil)
+      expect(TimeTrackingSource.active.where(company_id: company.id)).not_to exist
+      expect(described_class.availability(period)).to include("enabled" => true)
+
+      expect(apply_native_time!(period, admin).replayed).to be(false)
+      expect(items(period).map(&:hours_source_key)).to eq([ "payroll_time" ])
+    end
+
     it "fails closed when the fence lookup errors instead of treating the fence as absent" do
       period
       digest = TenantScope.with_company(company.id) { project_native_time!(company, admin, period).dig("manifest", "manifest_digest") }

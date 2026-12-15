@@ -24,7 +24,8 @@ module Timekeeping
   #
   # Lock order: Organization (FOR SHARE) -> Company (FOR UPDATE) ->
   # module switches (FOR SHARE, sorted; then a real company's cutoff switch)
-  # -> ownership fence (FOR SHARE) -> PayPeriod (FOR UPDATE) ->
+  # -> ownership fence, else active external sources (FOR SHARE) ->
+  # PayPeriod (FOR UPDATE) ->
   # authorization (FOR SHARE) -> the preview's Employee, User and clock
   # subject locks -> PayrollItem (FOR UPDATE).
   class NativePayApply
@@ -87,21 +88,34 @@ module Timekeeping
       company.active? && company.operating? && Timekeeping::RealCompanyRollout.opted_in?(company, activations: activations)
     end
 
-    # The period ownership fence (p3.16) where it is deployed and recorded for
-    # the company: native time pays only while it says native_active. The
-    # fence counts as absent only when its model isn't loaded at all; once it
-    # is, any lookup error propagates, so a broken read refuses instead of
-    # passing. apply! passes lock: "FOR SHARE" so an ownership change waits
-    # for the apply, and the apply sees the state it commits under.
+    # The period ownership fence (p3.16) where it is deployed: native time
+    # pays only while the company's fence says native_active. With no fence
+    # row yet, a company that still has an active external time source (AIRE
+    # before cutover) is refused, and one without (a demo, a native-only
+    # client) may pay. The fence counts as not deployed only when its model
+    # isn't loaded at all; once it is, any lookup error propagates, so a broken
+    # read refuses instead of passing. apply! passes lock: "FOR SHARE" so an
+    # ownership or source change waits for the apply, and the apply sees the
+    # state it commits under.
     def self.fence_problem(company, lock: nil)
       return unless defined?(::TimekeepingPeriodOwnershipFence)
 
       scope = ::TimekeepingPeriodOwnershipFence.where(company_id: company.id)
       scope = scope.lock(lock) if lock
       fence = scope.first
-      return if fence.nil? || fence.state.to_s == FENCE_NATIVE_STATE
+      if fence.nil?
+        return unless external_source_active?(company, lock: lock)
+      elsif fence.state.to_s == FENCE_NATIVE_STATE
+        return
+      end
 
       [ "ownership_fence_not_native", "This company's time ownership isn't on Payroll time, so Payroll time can't be applied." ]
+    end
+
+    def self.external_source_active?(company, lock: nil)
+      sources = TimeTrackingSource.active.where(company_id: company.id)
+      sources = sources.lock(lock) if lock
+      sources.exists?
     end
 
     def self.run_problem(pay_period)
