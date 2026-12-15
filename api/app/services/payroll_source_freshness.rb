@@ -257,6 +257,20 @@ class PayrollSourceFreshness
           row.compensable_worked_seconds, row.shift_correction_id
         ])
       end
+      # A shift's work category, at clock-in and after each switch, decides
+      # the rate that pays its time (NativeHoursWorksheetPreview).
+      TimekeepingWorkChoiceRecord.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+        employee_id, work_date = shift_employee.fetch(row.shift_id)
+        watermarks << row.created_at
+        entries << entry("work_choice", row.id, employee_id, work_date, [ row.shift_id, row.site_id, row.work_category_id ])
+      end
+      TimekeepingWorkCategorySwitch.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
+        employee_id, = shift_employee.fetch(row.shift_id)
+        watermarks << row.created_at
+        entries << entry("category_switch", row.id, employee_id, row.work_date, [
+          row.shift_id, row.sequence_number, row.from_work_category_id, row.to_work_category_id, iso(row.switched_at)
+        ])
+      end
       TimekeepingShiftException.where(company_id: pay_period.company_id, shift_id: shift_ids).order(:id).each do |row|
         employee_id, = shift_employee.fetch(row.shift_id)
         watermarks << row.created_at
@@ -355,8 +369,11 @@ class PayrollSourceFreshness
 
     recorded = NativeTimePayAuthorization.find_by(id: application.native_time_pay_authorization_id)
     company = Company.find(pay_period.company_id)
-    unless company.demo? && recorded&.covers?(pay_period.start_date, pay_period.end_date)
-      reauthorized = company.demo? &&
+    # The same companies Payroll time may apply for (a demo, or an opted-in
+    # real company, Timekeeping::NativePayApply.company_eligible?).
+    eligible = Timekeeping::NativePayApply.company_eligible?(company)
+    unless eligible && recorded&.covers?(pay_period.start_date, pay_period.end_date)
+      reauthorized = eligible &&
         NativeTimePayAuthorization.covering(company.id, pay_period.start_date, pay_period.end_date)
       return [ "payroll_time_not_authorized", APPLIED_TIME_UNAUTHORIZED_MESSAGE, nil ] unless reauthorized
 
@@ -378,19 +395,17 @@ class PayrollSourceFreshness
   # Calculate Payroll prices an hourly paycheck from today's pay setup. The
   # hours were reviewed at the rate the application recorded, so a changed
   # rate or pay basis needs a new review and apply.
-  # A multi-rate paycheck must also still price each rate bucket at the rate
-  # the application recorded for it.
+  # A multi-rate paycheck must also still hold each rate bucket the
+  # application recorded: the same rate, hours and exact pay, so hours moved
+  # between rates (same totals) still need a new review.
   def pay_changed_since_apply?(items, application)
     lines = application.lines.select { |line| line["outcome"].in?(%w[applied unchanged]) }.index_by { |line| line["employee_id"] }
     items.any? do |item|
       line = lines[item.employee_id]
       line.nil? || item.employment_type != "hourly" || item.pay_rate.to_d != line["pay_rate"].to_d ||
-        applied_rates(item.wage_rate_hours) != applied_rates(line["wage_rate_hours"])
+        Timekeeping::NativePayApply.saved_buckets(item.wage_rate_hours) !=
+          Timekeeping::NativePayApply.saved_buckets(line["wage_rate_hours"])
     end
-  end
-
-  def applied_rates(entries)
-    Array(entries).map { |entry| [ entry["employee_wage_rate_id"].to_i, entry["rate"].to_d.round(2) ] }.sort
   end
 
   def verify_for_client_approval!

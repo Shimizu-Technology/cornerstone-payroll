@@ -110,7 +110,8 @@ class HourlyPayrollCalculator < PayrollCalculator
         label = entry[:label]
 
         build_multi_rate_earning("regular", label, entry[:regular_hours], rate, entry[:regular_pay])
-        build_multi_rate_earning("overtime", "#{label} OT", entry[:overtime_hours], rate * 1.5, entry[:overtime_pay])
+        build_multi_rate_earning("overtime", "#{label} OT", entry[:overtime_hours], (entry[:overtime_rate] || rate * 1.5).to_f,
+          entry[:overtime_pay])
         build_multi_rate_earning("holiday", "#{label} Holiday", entry[:holiday_hours], rate, entry[:holiday_pay])
         build_multi_rate_earning("pto", "#{label} PTO", entry[:pto_hours], rate, entry[:pto_pay])
       end
@@ -196,22 +197,36 @@ class HourlyPayrollCalculator < PayrollCalculator
   end
 
   def calculate_multi_rate_gross_pay
+    native = payroll_item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY
     @multi_rate_entries = payroll_item.wage_rate_hours.map do |entry|
       rate = BigDecimal(entry["rate"].to_s)
       regular_hours = BigDecimal(entry["regular_hours"].to_s)
       overtime_hours = BigDecimal(entry["overtime_hours"].to_s)
       holiday_hours = BigDecimal(entry["holiday_hours"].to_s)
       pto_hours = BigDecimal(entry["pto_hours"].to_s)
+      # Payroll time saves each rate's worked pay in exact cents from the
+      # reviewed seconds: straight time at the rate, and overtime at the rate
+      # plus half the workweek's weighted regular rate (29 CFR 778.115). Hours
+      # rounded to hundredths would drift from those cents.
+      exact = native && entry.key?("regular_pay") && entry.key?("overtime_pay")
+      regular_pay = exact ? BigDecimal(entry["regular_pay"].to_s) : wage_earning_amount(regular_hours * rate)
+      overtime_pay = exact ? BigDecimal(entry["overtime_pay"].to_s) : wage_earning_amount(overtime_hours * rate * BigDecimal("1.5"))
+      overtime_rate = if exact && overtime_hours.positive?
+        (overtime_pay / overtime_hours).round(6)
+      else
+        rate * BigDecimal("1.5")
+      end
 
       {
         label: entry["label"],
         rate: rate,
+        overtime_rate: overtime_rate,
         regular_hours: regular_hours.to_f,
         overtime_hours: overtime_hours.to_f,
         holiday_hours: holiday_hours.to_f,
         pto_hours: pto_hours.to_f,
-        regular_pay: wage_earning_amount(regular_hours * rate),
-        overtime_pay: wage_earning_amount(overtime_hours * rate * BigDecimal("1.5")),
+        regular_pay: regular_pay,
+        overtime_pay: overtime_pay,
         holiday_pay: wage_earning_amount(holiday_hours * rate),
         pto_pay: wage_earning_amount(pto_hours * rate)
       }
@@ -241,6 +256,8 @@ class HourlyPayrollCalculator < PayrollCalculator
 
   def build_multi_rate_earning(category, label, hours, rate, amount)
     raw_amount = BigDecimal(hours.to_s) * BigDecimal(rate.to_s)
+    # Exact Payroll time cents can outlast hours that round to zero.
+    raw_amount = BigDecimal(amount.to_s) if raw_amount.zero?
     return if raw_amount.zero?
 
     if raw_amount.positive?

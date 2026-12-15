@@ -189,6 +189,26 @@ module Timekeeping
       end
     end
 
+    # Each category's share of the shift's time on one Guam workday, for
+    # pricing native time by rate (NativeHoursWorksheetPreview): the segments
+    # cut at the day's bounds, less the unpaid breaks inside each piece (none
+    # after a correction, as in #segments). Returns [[category_id,
+    # category_name, weight]] with weights in milliseconds; the caller splits
+    # the day's compensable seconds by them.
+    def day_shares(shift, work_date:, now:)
+      day_start, day_end = Timekeeping::PolicyEvaluator.guam_day_bounds(work_date)
+      correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
+      unpaid = correction ? [] : shift.breaks.select { |brk| brk.completed? && brk.paid == false }
+      segments(shift, now: now).filter_map do |segment|
+        from = [ segment.started_at, day_start ].max
+        to = [ segment.ended_at || now, day_end ].min
+        next unless to > from
+
+        overlap = unpaid.sum { |brk| [ [ to, brk.ended_at ].min - [ from, brk.started_at ].max, 0 ].max }
+        [ segment.category_id, segment.category_name, [ (((to - from) - overlap) * 1000).round, 0 ].max ]
+      end
+    end
+
     # Whole seconds in proportion to the weights; the last segment with any
     # weight takes the remainder, so the sum always equals `total`.
     def allocate(total, weights)

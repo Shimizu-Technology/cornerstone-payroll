@@ -67,7 +67,7 @@ RSpec.describe Timekeeping::NativePayApply do
     shifts = TenantScope.with_company(company.id) do
       subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee.id)
       lines.map do |date, category, hours|
-        seconds = (hours.to_d * 3600).to_i
+        seconds = (hours.to_r * 3600).round
         in_at = clock[date]
         clock[date] = in_at + seconds + 600
         shift = TimekeepingShift.create!(company: company, clock_subject: subject, module_switch: setup[:activation],
@@ -283,10 +283,16 @@ RSpec.describe Timekeeping::NativePayApply do
   # The preview matches a native category with the AIRE import's matcher: a
   # live company's reviewed mapping still applies once cutover turned its
   # AIRE source off.
-  it "pays an Other category as Flight Hours through the company's AIRE category mapping" do
+  it "pays an Other category as Flight Hours through the latest turned-off AIRE source's category mapping" do
     live = create(:company, organization: organization, payroll_environment: "live", auto_create_fit_check: false)
     employee = TenantScope.as_system(reason: "Lane H matcher spec") { create(:employee, :hourly, company: live, department: nil) }
     TenantScope.with_company(live.id) do
+      # With every AIRE source off, the latest one's reviewed mappings apply.
+      older = create(:time_tracking_source, company: live, source_type: "aire_services", active: false,
+        cutoff_enforcement_starts_on: Date.new(2026, 11, 1))
+      TimeTrackingCategoryMapping.create!(company: live, time_tracking_source: older, source_category_key: "other",
+        earning_label: "Ground Instruction", import_enabled: true, reviewed_by: admin,
+        reason: "Superseded Other mapping", evidence: "Earlier AIRE connection, replaced")
       source = create(:time_tracking_source, company: live, source_type: "aire_services", active: false,
         cutoff_enforcement_starts_on: Date.new(2026, 11, 16))
       TimeTrackingCategoryMapping.create!(company: live, time_tracking_source: source, source_category_key: "other",
@@ -304,9 +310,38 @@ RSpec.describe Timekeeping::NativePayApply do
     end
   end
 
+  def period!(start_date, end_date, pay_date)
+    authorize_native_pay!(company, admin, starts_on: Date.new(2026, 11, 16)) unless
+      TenantScope.with_company(company.id) { NativeTimePayAuthorization.where(company_id: company.id).exists? }
+    native_pay_period!(company, start_date: start_date, end_date: end_date, pay_date: pay_date)
+  end
+
+  # Applies and calculates, then returns the worker's paycheck and the preview
+  # pay estimate it was applied from.
+  def paid!(period, employee)
+    pay = preview_row(period, employee).fetch("pay_preview")
+    apply_native_time!(period, admin)
+    calculate_native_period!(period, admin)
+    item = TenantScope.with_company(company.id) { period.payroll_items.find_by!(employee_id: employee.id) }
+    [ item, pay ]
+  end
+
+  def wage_earnings_total(item)
+    TenantScope.with_company(company.id) do
+      item.payroll_item_earnings.reload.select { |row| row.category.in?(%w[regular overtime]) }.sum(0.to_d, &:amount)
+    end
+  end
+
+  # What a weighted-average week owes (29 CFR 778.115): straight time for
+  # every hour at its own rate, plus half the regular rate (straight time /
+  # all hours) for each overtime hour. Hours are [rate, hours] pairs.
+  def weighted_gross(hours, overtime)
+    straight = hours.sum { |rate, value| rate.to_r * value.to_r }
+    total = hours.sum { |_rate, value| value.to_r }
+    (straight + straight / total / 2 * overtime.to_r).to_d(20).round(2)
+  end
+
   # $30 Flight Hours and $10 Admin Duties in one workweek, some days both.
-  # 29 CFR 778.115: regular rate = straight time / all hours; overtime
-  # premium = half that rate per overtime hour.
   context "with mixed dollar rates over 40 hours" do
     let(:week_lines) do
       [
@@ -320,90 +355,214 @@ RSpec.describe Timekeeping::NativePayApply do
     before { travel_to Time.find_zone!(guam).local(2026, 12, 10, 9) }
 
     it "pays the weighted regular-rate overtime premium the preview and the shadow comparator expect" do
-      kai, twin = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
       category_shifts!(kai, week_lines) # 36h Flight Hours + 9h Admin Duties = 45h, 5h overtime
-      authorize_native_pay!(company, admin, starts_on: nov_start)
-      period = native_pay_period!(company, start_date: nov_start, end_date: nov_end, pay_date: Date.new(2026, 12, 4))
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
 
-      pay = preview_row(period, kai).fetch("pay_preview")
-      expect(pay).to include("rate_profile_status" => "verified_mixed_rate_weighted",
+      native, pay = paid!(period, kai)
+      expect(pay).to include("rate_profile_status" => "verified_mixed_rate_weighted", "rate_source" => "work_category",
         "calculation_method" => "weighted_average_29_cfr_778_115", "effective_regular_rate" => 26.0,
         "estimated_overtime_premium_pay" => 65.0, "estimated_gross_pay" => 1235.0)
+      expect([ native.hours_worked.to_d, native.overtime_hours.to_d ]).to eq([ 40.to_d, 5.to_d ])
+      expect(native.gross_pay.to_d).to eq(1235) # 1,170 straight time + 0.5 x $26 x 5
+      expect(wage_earnings_total(native)).to eq(1235)
 
-      # Overtime shared 36:9 across the rates: the legacy-shaped twin holds the same buckets.
-      twin_item = legacy_reference!(period, twin, { "Flight Hours" => [ "32", "4" ], "Admin Duties" => [ "8", "1" ] })
-      apply_native_time!(period, admin)
-      calculate_native_period!(period, admin)
-
-      TenantScope.with_company(company.id) do
-        native = period.payroll_items.find_by!(employee_id: kai.id)
-        expect(native.hours_worked.to_d).to eq(40)
-        expect(native.overtime_hours.to_d).to eq(5)
-        expect(native.gross_pay.to_d).to eq(1235) # 1,170 straight time + 0.5 x $26 x 5
-        expect(money(native)).to eq(money(twin_item.reload))
-        expect(earnings(native)).to eq(earnings(twin_item))
-
-        rows = native.wage_rate_hours.map do |entry|
-          { hours: entry["regular_hours"].to_d + entry["overtime_hours"].to_d, rate: entry["rate"].to_d,
-            ot: entry["overtime_hours"].to_d }
-        end
-        weighted, paid = Timekeeping::AireShadowComparator::Policy.premiums(rows)
-        expect([ weighted, paid ]).to eq([ 65.to_d, 65.to_d ])
+      # Every hour is paid its own rate, and the premium on top is half the
+      # weighted regular rate per overtime hour, whichever rate it fell on.
+      buckets = native.wage_rate_hours
+      premium = native.gross_pay.to_d - (36 * 30 + 9 * 10)
+      rows = buckets.map do |entry|
+        { hours: entry["regular_hours"].to_d + entry["overtime_hours"].to_d, rate: entry["rate"].to_d, ot: entry["overtime_hours"].to_d }
       end
+      weighted, = Timekeeping::AireShadowComparator::Policy.premiums(rows)
+      expect(weighted).to eq(65)
+      expect(premium).to eq(65)
     end
 
     it "holds mixed dollar rates for a worker not verified for the weighted average" do
       kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 })
       category_shifts!(kai, week_lines)
-      authorize_native_pay!(company, admin, starts_on: nov_start)
-      period = native_pay_period!(company, start_date: nov_start, end_date: nov_end, pay_date: Date.new(2026, 12, 4))
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
 
       expect(preview_row(period, kai).dig("pay_preview", "rate_profile_status")).to eq("unsupported_mixed_rate")
       expect { apply_native_time!(period, admin) }.to raise_error(described_class::Error) { |error|
         expect(error.details["blockers"].first["code"]).to eq("unsupported_mixed_rate")
       }
     end
-  end
 
-  # Sun Dec 27 - Sat Jan 2 spans the December 16-31 payroll. The weighted rate
-  # uses every hour of the workweek, Jan 1-2 included.
-  context "with a mixed-rate workweek spanning the period end" do
-    before do
-      travel_to Time.find_zone!(guam).local(2027, 1, 5, 9)
+    # Rounding each rate's hours to hundredths before pricing lost cents here.
+    {
+      "30h at $30 and 11h at $10" => [ { "Flight Hours" => 30, "Admin Duties" => 10 },
+        [ [ "Flight Hours", "30" ], [ "Admin Duties", "11" ] ], "1022.32" ],
+      "21h at $30, 13h at $10 and 7h at $20" => [ { "Flight Hours" => 30, "Admin Duties" => 10, "Ground Instruction" => 20 },
+        [ [ "Flight Hours", "21" ], [ "Admin Duties", "13" ], [ "Ground Instruction", "7" ] ], "910.98" ],
+      "30h01m at $30 and 10h59m at $10" => [ { "Flight Hours" => 30, "Admin Duties" => 10 },
+        [ [ "Flight Hours", Rational(1801, 60) ], [ "Admin Duties", Rational(659, 60) ] ], "1022.65" ]
+    }.each do |label, (rates, totals, expected)|
+      it "pays #{label} over a 41-hour week to the exact cent" do
+        kai, = aire_worker!("Kai", rates, weighted: true)
+        # The first rate's hours over Sun-Thu, each other rate on its own
+        # later day, so the 41st hour is overtime on the last rate.
+        lines = totals.flat_map.with_index do |(category, hours), index|
+          days = index.zero? ? 5 : 1
+          per_day = hours.to_r / days
+          (0...days).map { |offset| [ index.zero? ? d("11-22") + offset : d("11-26") + index, category, per_day ] }
+        end
+        category_shifts!(kai, lines)
+        period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+
+        native, pay = paid!(period, kai)
+        expected_gross = weighted_gross(totals.map { |category, hours| [ rates.fetch(category), hours ] }, 1)
+        expect(expected_gross).to eq(expected.to_d)
+        expect(pay["estimated_gross_pay"].to_d).to eq(expected_gross)
+        expect(native.gross_pay.to_d).to eq(expected_gross)
+        expect(wage_earnings_total(native)).to eq(expected_gross)
+        expect(native.overtime_hours.to_d).to eq(1)
+      end
     end
 
-    it "prices December's overtime at the whole workweek's weighted regular rate" do
-      kai, twin = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+    it "pays a worker who only worked their secondary rate at that rate" do
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 })
+      category_shifts!(kai, [ [ d("11-23"), "Admin Duties", "8" ], [ d("11-24"), "Admin Duties", "6" ] ])
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+
+      native, pay = paid!(period, kai)
+      expect(pay).to include("rate_source" => "work_category", "calculation_method" => "single_rate")
+      expect(native.gross_pay.to_d).to eq(140)
+      expect(native.wage_rate_hours.map { |entry| [ entry["label"], entry["regular_hours"].to_d ] }).to eq([ [ "Admin Duties", 14.to_d ] ])
+    end
+
+    it "fails freshness when hours move between rates after the apply, even with the same totals" do
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+      category_shifts!(kai, [ [ d("11-23"), "Flight Hours", "6" ], [ d("11-24"), "Admin Duties", "4" ] ])
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+      native, = paid!(period, kai)
+
+      TenantScope.with_company(company.id) do
+        freshness = PayrollSourceFreshness.new(period.reload)
+        expect(freshness.applied_time_problem).to be_nil
+        # 6h Flight Hours and 4h Admin Duties become 5h and 5h.
+        moved = native.wage_rate_hours.map { |entry| entry.merge("regular_hours" => 5) }
+        expect(moved.sum { |entry| entry["regular_hours"] }).to eq(native.hours_worked.to_d)
+        native.update_columns(custom_columns_data: native.custom_columns_data.merge("wage_rate_hours" => moved))
+        expect(PayrollSourceFreshness.new(period.reload).applied_time_problem&.first).to eq("payroll_time_stale")
+      end
+    end
+  end
+
+  # Mid-shift category switches split one shift's time between rates.
+  context "with a mid-shift work category switch" do
+    before { travel_to Time.find_zone!(guam).local(2026, 12, 10, 9) }
+
+    # 4h Admin Duties at clock-in, then 4h Flight Hours; closed either
+    # directly or by a reviewer's missed clock-out recovery.
+    def switched_shift!(employee, date, close:)
+      shift = TenantScope.with_company(company.id) do
+        subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee.id)
+        in_at = Time.find_zone!(guam).local(date.year, date.month, date.day, 6).utc
+        shift = TimekeepingShift.create!(company: company, clock_subject: subject, module_switch: setup[:activation],
+          status: "working", entry_source: "manual_recovery", timezone: guam, clocked_in_at: in_at,
+          clock_in_work_date: date, workweek_started_on: date - date.wday.days, paid_break_seconds: 0, unpaid_break_seconds: 0)
+        punch = TimekeepingPunch.create!(company: company, clock_subject: subject, employee: employee, shift: shift,
+          module_switch: setup[:activation], actor_user: admin, punch_type: "clock_in", capture_channel: "manual_recovery",
+          occurred_at: in_at, work_date: date, workweek_started_on: date - date.wday.days, timezone: guam,
+          client_action_key: "lane-h-switch-#{shift.id}-in")
+        selection = Timekeeping::Assignments.validate_selection!(company: company, clock_subject: subject, site_id: site.id,
+          work_category_id: categories.fetch("Admin Duties").id)
+        Timekeeping::Assignments.record_recovered_choice!(selection: selection, shift: shift, punch: punch, activation: setup[:activation])
+        TimekeepingWorkCategorySwitch.create!(company: company, clock_subject: subject, shift: shift, employee: employee,
+          sequence_number: 1, from_work_category_id: categories.fetch("Admin Duties").id, from_work_category_name: "Admin Duties",
+          to_work_category: categories.fetch("Flight Hours"), to_work_category_name: "Flight Hours", switched_at: in_at + 4.hours,
+          work_date: date, timezone: guam, capture_channel: "manual_recovery", actor_user: admin,
+          client_action_key: "lane-h-switch-#{shift.id}", request_fingerprint: SecureRandom.hex(32), reason: "Started flying",
+          created_at: Time.current.floor(6))
+        if close == :direct
+          shift.update!(status: "completed", clocked_out_at: in_at + 8.hours, clock_out_work_date: date, worked_seconds: 8 * 3600)
+        end
+        shift
+      end
+      if close == :missed_clock_out
+        TenantScope.with_company(company.id) do
+          Timekeeping::StaffAssistedEntry.new(audience: :staff).clock_out!(company: company, actor: admin, employee_id: employee.id,
+            shift_id: shift.id, action_key: "lane-h-out-#{shift.id}",
+            clocked_out_at: (shift.clocked_in_at + 8.hours).in_time_zone(guam).iso8601, reason: "Forgot to clock out")
+        end
+      end
+      approve_native_shift!(company: company, shift: shift.reload, admin: admin, group: setup[:group], activation: setup[:activation])
+      shift
+    end
+
+    [ :direct, :missed_clock_out ].each do |close|
+      it "prices each side of the switch at its own rate (#{close.to_s.humanize(capitalize: false)})" do
+        kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
+        switched_shift!(kai, d("11-24"), close: close)
+        period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+
+        native, pay = paid!(period, kai)
+        expect(pay["estimated_gross_pay"]).to eq(160.0) # 4h x $10 + 4h x $30
+        expect(native.gross_pay.to_d).to eq(160)
+        expect(native.wage_rate_hours.to_h { |entry| [ entry["label"], entry["regular_hours"].to_d ] })
+          .to eq("Admin Duties" => 4.to_d, "Flight Hours" => 4.to_d)
+        TenantScope.with_company(company.id) do
+          keys = PayrollSourceFreshness.new(period.reload).evidence.entries.map { |row| row["kind"] }
+          expect(keys).to include("category_switch", "work_choice")
+        end
+      end
+    end
+
+    it "holds the switched shift's mixed rates for a worker not verified for the weighted average" do
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 })
+      switched_shift!(kai, d("11-24"), close: :direct)
+      period = period!(nov_start, nov_end, Date.new(2026, 12, 4))
+
+      expect(preview_row(period, kai).dig("pay_preview", "rate_profile_status")).to eq("unsupported_mixed_rate")
+    end
+  end
+
+  # Sun Dec 27 - Sat Jan 2 spans the December 16-31 and January 1-15
+  # payrolls. The weighted rate uses every hour of the workweek.
+  context "with a mixed-rate workweek spanning two payrolls" do
+    before { travel_to Time.find_zone!(guam).local(2027, 1, 5, 9) }
+
+    it "pays December $1,231 and January $111, $1,342 for the workweek" do
+      kai, = aire_worker!("Kai", { "Flight Hours" => 30, "Admin Duties" => 10 }, weighted: true)
       lines = [
         [ Date.new(2026, 12, 27), "Flight Hours", "8" ], [ Date.new(2026, 12, 28), "Flight Hours", "6" ],
         [ Date.new(2026, 12, 28), "Admin Duties", "3" ], [ Date.new(2026, 12, 29), "Flight Hours", "8" ],
         [ Date.new(2026, 12, 30), "Flight Hours", "6" ], [ Date.new(2026, 12, 30), "Admin Duties", "3" ],
         [ Date.new(2026, 12, 31), "Flight Hours", "8" ], [ Date.new(2026, 12, 31), "Admin Duties", "3" ],
         [ Date.new(2027, 1, 1), "Admin Duties", "2" ], [ Date.new(2027, 1, 2), "Admin Duties", "3" ]
-      ] # Dec 27-31: 36h Flight + 9h Admin (5h overtime in December); Jan 1-2: 5h Admin
+      ] # Dec 27-31: 36h Flight + 9h Admin (5h overtime); Jan 1-2: 5h Admin, all overtime
       category_shifts!(kai, lines)
-      start = Date.new(2026, 12, 16)
-      authorize_native_pay!(company, admin, starts_on: start)
-      period = native_pay_period!(company, start_date: start, end_date: Date.new(2026, 12, 31), pay_date: Date.new(2026, 12, 31))
+      december = period!(Date.new(2026, 12, 16), Date.new(2026, 12, 31), Date.new(2026, 12, 31))
+      january = native_pay_period!(company, start_date: Date.new(2027, 1, 1), end_date: Date.new(2027, 1, 15),
+        pay_date: Date.new(2027, 1, 20))
 
-      pay = preview_row(period, kai).fetch("pay_preview")
-      week = pay["workweek_rate_calculations"].find { |calc| calc["workweek_started_on"] == "2026-12-27" }
-      # (36 x $30 + 14 x $10) / 50h = $24.40; December's 5 overtime hours earn 0.5 x $24.40 x 5 = $61.
+      # (36 x $30 + 14 x $10) / 50h = $24.40 regular rate.
+      dec_item, dec_pay = paid!(december, kai)
+      week = dec_pay["workweek_rate_calculations"].find { |calc| calc["workweek_started_on"] == "2026-12-27" }
       expect(week).to include("effective_regular_rate" => 24.4, "period_overtime_hours" => 5.0, "period_overtime_premium_pay" => 61.0)
+      expect(dec_item.gross_pay.to_d).to eq(1231) # 1,170 straight time + 0.5 x $24.40 x 5
 
-      # Overtime shared by whole-week hours, 36:14: 3.6h Flight Hours, 1.4h Admin Duties.
-      twin_item = legacy_reference!(period, twin, { "Flight Hours" => [ "32.4", "3.6" ], "Admin Duties" => [ "7.6", "1.4" ] })
-      apply_native_time!(period, admin)
-      calculate_native_period!(period, admin)
-
-      TenantScope.with_company(company.id) do
-        native = period.payroll_items.find_by!(employee_id: kai.id)
-        expect([ native.hours_worked.to_d, native.overtime_hours.to_d ]).to eq([ 40.to_d, 5.to_d ])
-        expect(native.gross_pay.to_d).to eq(1231) # 1,170 straight time + $61
-        expect(native.gross_pay.to_d).to eq(pay["estimated_gross_pay"].to_d)
-        expect(money(native)).to eq(money(twin_item.reload))
-        expect(earnings(native)).to eq(earnings(twin_item))
+      # January: 5 Admin hours at $10 straight time + 0.5 x $24.40 x 5 = $111,
+      # though the workweek's Flight Hours were all in December. The run pays
+      # in 2027, whose withholding tables are not verified yet, so a full
+      # calculation is refused; the calculator's gross step prices the
+      # applied buckets on its own.
+      jan_pay = preview_row(january, kai).fetch("pay_preview")
+      apply_native_time!(january, admin)
+      jan_item = TenantScope.with_company(company.id) do
+        item = january.payroll_items.find_by!(employee_id: kai.id)
+        HourlyPayrollCalculator.new(kai.reload, item).send(:calculate_gross_pay)
+        item
       end
+      expect(jan_pay["estimated_gross_pay"]).to eq(111.0)
+      expect([ jan_item.hours_worked.to_d, jan_item.overtime_hours.to_d ]).to eq([ 0.to_d, 5.to_d ])
+      expect(jan_item.gross_pay.to_d).to eq(111)
+      expect(jan_item.wage_rate_hours.map { |entry| [ entry["label"], entry["overtime_hours"].to_d, entry["overtime_pay"].to_d ] })
+        .to eq([ [ "Admin Duties", 5.to_d, 111.to_d ] ])
+      expect(dec_item.gross_pay.to_d + jan_item.gross_pay.to_d).to eq(1342)
+      expect(weighted_gross([ [ 30, 36 ], [ 10, 14 ] ], 10)).to eq(1342)
     end
   end
 end

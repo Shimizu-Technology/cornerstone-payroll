@@ -53,6 +53,12 @@ class TimekeepingWorkChoiceRecord < ApplicationRecord
     if punch && (punch.company_id != company_id || punch.clock_subject_id != clock_subject_id || punch.shift_id != shift_id || punch.punch_type != punch_type || punch.client_action_key != client_action_key)
       errors.add(:punch, "must match the same company, subject, shift, punch type, and action key")
     end
+    # The database's punch foreign keys hold these too; checked here so a
+    # mismatch is a validation error, not a constraint failure.
+    if punch && (punch.capture_channel != capture_channel || punch.actor_user_id != actor_user_id ||
+        punch.employee_account_link_id != employee_account_link_id)
+      errors.add(:punch, "must match the same capture channel, actor, and account link")
+    end
     if worker_assignment && company_id && (worker_assignment.company_id != company_id || worker_assignment.clock_subject_id != clock_subject_id || (assignment_version && worker_assignment.version != assignment_version))
       errors.add(:worker_assignment, "must match the same company, clock subject, and assignment version")
     end

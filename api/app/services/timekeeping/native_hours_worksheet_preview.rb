@@ -233,7 +233,8 @@ module Timekeeping
       @employee_work_profile_cache = nil
       @employee_work_profiles_by_employee_id = nil
       @category_rate_matchers = nil
-      @work_choices_by_shift_id = nil
+      @rate_shifts_by_id = nil
+      @work_category_names = nil
     end
 
     private
@@ -639,6 +640,7 @@ module Timekeeping
       period_range = pay_period.start_date..pay_period.end_date
       business_today = PayrollBusinessClock.date_for(now)
       resolved_by_ww = {}
+      priced_by_category = false
 
       period_workweek_starts.each do |ww_start|
         ww_entries = projected_by_ww[ww_start].sort_by(&:first)
@@ -665,9 +667,10 @@ module Timekeeping
           split = day_split_by_date.fetch(work_date)
           day_rates = if active_rates_on_date.size > 1
             shares = category_rate_shares(company_id: employee.company_id, employee: employee, work_date: work_date,
-              entry: entry, rates: active_rates_on_date)
+              entry: entry, rates: active_rates_on_date, now: now)
             return suppressed_pay_preview(*shares[:problem]) if shares[:problem]
 
+            priced_by_category = true
             shares[:rates]
           elsif active_rates_on_date.one?
             active_rate = active_rates_on_date.first
@@ -753,6 +756,7 @@ module Timekeeping
           "supported" => true,
           "rate_profile_status" => "verified_single_rate",
           "calculation_method" => "single_rate",
+          "rate_source" => priced_by_category ? "work_category" : "wage_rate",
           "suppression_reason" => nil,
           "pay_rate" => period_effective_rate,
           "effective_regular_rate" => period_effective_rate,
@@ -772,6 +776,7 @@ module Timekeeping
         "supported" => true,
         "rate_profile_status" => "verified_mixed_rate_weighted",
         "calculation_method" => "weighted_average_29_cfr_778_115",
+        "rate_source" => priced_by_category ? "work_category" : "wage_rate",
         "suppression_reason" => nil,
         "pay_rate" => nil,
         "effective_regular_rate" => period_effective_rate,
@@ -796,6 +801,7 @@ module Timekeeping
           entries = grouped.fetch(key)
           ww_seconds = entries.sum { |e| e[:worked_seconds] }
           period_seconds = entries.sum { |e| e[:in_period] ? e[:worked_seconds] : 0 }
+          period_overtime_seconds = entries.sum { |e| e[:in_period] ? e[:overtime_seconds] : 0 }
           ww_straight_r = Rational(ww_seconds, 3600) * rate.to_r
           period_straight_r = Rational(period_seconds, 3600) * rate.to_r
 
@@ -809,6 +815,7 @@ module Timekeeping
             "workweek_straight_time_pay" => ww_straight_r.to_d(12).round(2).to_f,
             "period_worked_seconds" => period_seconds,
             "period_worked_hours" => seconds_to_hours(period_seconds),
+            "period_overtime_seconds" => period_overtime_seconds,
             "period_straight_time_pay" => period_straight_r.to_d(12).round(2).to_f,
             "dates" => entries.map { |e| e[:work_date].iso8601 }.sort
           }
@@ -1287,17 +1294,20 @@ module Timekeeping
     end
 
     # The rates a day's shifts pay at, for a worker with more than one active
-    # rate that day. Each shift's work category is matched to a rate the way
-    # the AIRE import matches its categories (TimeTracking::CategoryRateMatcher:
-    # the company's category mapping, then an earning named like the category),
-    # so native time and imported time land on the same rate. A shift with no
+    # rate that day. Each shift's time on the day is split by its work
+    # category: the clock-in choice and any mid-shift switches
+    # (CategorySwitches.day_shares, so midnight, corrections and unpaid breaks
+    # are respected). Each category is matched to a rate the way the AIRE
+    # import matches its categories (TimeTracking::CategoryRateMatcher: the
+    # company's category mapping, then an earning named like the category),
+    # so native time and imported time land on the same rate. Time with no
     # category, or whose category matches no single active rate, holds the
     # estimate rather than guessing. Returns { rates: [[rate, label, id,
     # seconds], ...] } or { problem: [status, reason] }.
-    def category_rate_shares(company_id:, employee:, work_date:, entry:, rates:)
-      shifts = Array(entry[:projection_evidence]&.dig("contributing_shifts"))
+    def category_rate_shares(company_id:, employee:, work_date:, entry:, rates:, now:)
+      refs = Array(entry[:projection_evidence]&.dig("contributing_shifts"))
         .select { |shift| shift["day_worked_seconds"].to_i.positive? }
-      if shifts.empty?
+      if refs.empty?
         primary = rates.find(&:is_primary) || rates.first
         return { rates: [ [ primary.rate.to_d, primary.label, primary.id, 1 ] ] }
       end
@@ -1305,25 +1315,30 @@ module Timekeeping
       matcher = category_rate_matcher(company_id, employee.id)
       return { problem: matcher } if matcher.is_a?(Array)
 
-      choices = work_choices_for(company_id, shifts.map { |shift| shift["shift_id"] })
+      shifts = shifts_for_rates(company_id, refs.map { |ref| ref["shift_id"] })
       label = work_date.strftime("%b %-d")
+      missing = { problem: [ "missing_work_category", "#{employee.full_name} has more than one pay rate and time on " \
+        "#{label} has no work category. Record the shift with its category so Payroll knows which rate pays it." ] }
       by_rate = {}
-      shifts.sort_by { |shift| shift["shift_id"] }.each do |shift|
-        choice = choices[shift["shift_id"]]
-        unless choice
-          return { problem: [ "missing_work_category", "#{employee.full_name} has more than one pay rate and a shift " \
-            "on #{label} has no work category. Record the shift with its category so Payroll knows which rate pays it." ] }
-        end
+      refs.sort_by { |ref| ref["shift_id"] }.each do |ref|
+        shift = shifts[ref["shift_id"]]
+        pieces = shift ? Timekeeping::CategorySwitches.day_shares(shift, work_date: work_date, now: now) : []
+        return missing if pieces.empty? || pieces.any? { |category_id, _name, _weight| category_id.nil? }
 
-        category_name = choice.work_category&.name.presence || choice.work_category_name_snapshot
-        rate, = matcher.call({ "name" => category_name }, rates, employee_id: employee.id)
-        unless rate
-          return { problem: [ "unmapped_work_category", "#{category_name} on #{label} does not match exactly one of " \
-            "#{employee.full_name}'s active pay rates. Map the category to a pay rate, then refresh the preview." ] }
-        end
+        parts = split_seconds(ref["day_worked_seconds"].to_i, pieces.map(&:last))
+        pieces.each_with_index do |(category_id, snapshot_name, _weight), index|
+          next unless parts[index].positive?
 
-        by_rate[rate.id] ||= [ rate.rate.to_d, rate.label, rate.id, 0 ]
-        by_rate[rate.id][3] += shift["day_worked_seconds"].to_i
+          category_name = work_category_names(company_id)[category_id].presence || snapshot_name
+          rate, = matcher.call({ "name" => category_name }, rates, employee_id: employee.id)
+          unless rate
+            return { problem: [ "unmapped_work_category", "#{category_name} on #{label} does not match exactly one of " \
+              "#{employee.full_name}'s active pay rates. Map the category to a pay rate, then refresh the preview." ] }
+          end
+
+          by_rate[rate.id] ||= [ rate.rate.to_d, rate.label, rate.id, 0 ]
+          by_rate[rate.id][3] += parts[index]
+        end
       end
       { rates: by_rate.values.sort_by { |_rate, _label, id, _seconds| id } }
     end
@@ -1345,15 +1360,21 @@ module Timekeeping
       end
     end
 
-    def work_choices_for(company_id, shift_ids)
-      cache = (@work_choices_by_shift_id ||= {})
+    def shifts_for_rates(company_id, shift_ids)
+      cache = (@rate_shifts_by_id ||= {})
       missing = shift_ids.uniq.reject { |id| cache.key?(id) }
       if missing.any?
-        found = TimekeepingWorkChoiceRecord.where(company_id: company_id, shift_id: missing)
-          .includes(:work_category).index_by(&:shift_id)
+        found = TimekeepingShift.where(company_id: company_id, id: missing)
+          .includes(:work_choice_record, :corrections, :breaks, :work_category_switches).index_by(&:id)
         missing.each { |id| cache[id] = found[id] }
       end
       cache.slice(*shift_ids)
+    end
+
+    # Current names, so a renamed category still matches its rate; a switch
+    # or choice keeps its own snapshot name when the category is gone.
+    def work_category_names(company_id)
+      (@work_category_names ||= {})[company_id] ||= TimekeepingWorkCategory.where(company_id: company_id).pluck(:id, :name).to_h
     end
 
     # Splits whole seconds across weights by largest remainder, in order, so
