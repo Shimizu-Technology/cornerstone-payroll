@@ -13,7 +13,8 @@ module Api
             ip_address: request.remote_ip,
             user_agent: request.user_agent,
             request_id: request.request_id,
-            reason: params[:reason]
+            reason: params[:reason],
+            **NextCheckNumberAdvance.confirmation_from(params)
           ).call
 
           skip_default_audit_log!
@@ -24,6 +25,8 @@ module Api
           }
         rescue ActiveRecord::RecordNotFound
           render json: { error: "Pay period not found" }, status: :not_found
+        rescue CheckNumberBatchCorrectionService::NextCheckNumberAdvanceConfirmationRequired => e
+          render json: e.payload, status: :conflict
         rescue CheckNumberBatchCorrectionService::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordNotUnique

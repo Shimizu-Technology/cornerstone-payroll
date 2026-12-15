@@ -2801,6 +2801,8 @@ export interface CheckPrintQueueResponse {
     printed: number;
     voided: number;
     check_stock_type: CheckStockType;
+    /** The client's next automatic check number; saving a number at or past it moves it forward, once confirmed. */
+    next_check_number: number;
     slot_count: number;
     printer_profile: {
       id: number;
@@ -2886,6 +2888,13 @@ export interface CheckSettings {
   active_printer_profile_id: number | null;
   active_printer_profile_name: string | null;
   active_printer_profile_lock_version: number | null;
+}
+
+/** Confirms that saving check numbers may move the next check number from expected to confirmed. */
+export interface NextCheckNumberAdvanceConfirmation {
+  confirm_next_check_number_advance: true;
+  expected_next_check_number: number;
+  confirmed_next_check_number: number;
 }
 
 export type CheckRegisterSourceType = 'payroll_item' | 'non_employee_check';

@@ -182,6 +182,8 @@ export function CheckSettingsPage() {
   const [autoCreateFitCheck, setAutoCreateFitCheck] = useState(false);
   const [nextCheckNumber, setNextCheckNumber] = useState('');
   const [nextCheckNumberSaving, setNextCheckNumberSaving] = useState(false);
+  // Shown in the Check numbers card, next to the number it is about.
+  const [nextCheckNumberFeedback, setNextCheckNumberFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
   const [preparingAlignment, setPreparingAlignment] = useState(false);
   const [checkLayout, setCheckLayout] = useState<CheckLayoutResponse | null>(null);
   const [savedSettingsSnapshot, setSavedSettingsSnapshot] = useState<string | null>(null);
@@ -476,22 +478,36 @@ export function CheckSettingsPage() {
       setError('Changing the client check-number sequence requires permission for the selected client.');
       return;
     }
-    const num = parseInt(nextCheckNumber, 10);
-    if (!num || num < 1) {
-      setError('Next check number must be a positive integer.');
+    const num = /^\d+$/.test(nextCheckNumber.trim()) ? Number(nextCheckNumber.trim()) : 0;
+    if (num < 1) {
+      setNextCheckNumberFeedback({ tone: 'error', message: 'Enter the next check number as a whole number greater than 0.' });
       return;
     }
-    if (!window.confirm(`Set the next check number to ${num}? This is only allowed when no checks have been issued this calendar year.`)) return;
+    const current = settings?.next_check_number;
+    if (current === num) {
+      setNextCheckNumberFeedback({ tone: 'success', message: `The next check number is already ${num}.` });
+      return;
+    }
+    const question = current != null && num < current
+      ? `Set the next check number back down from ${current} to ${num}? Future checks will start at ${num}.`
+      : `Set the next check number to ${num}? Future checks will start at ${num}.`;
+    if (!window.confirm(question)) return;
     setNextCheckNumberSaving(true);
+    setNextCheckNumberFeedback(null);
     setError(null);
     setSuccess(null);
     try {
       const data = await checksApi.updateNextCheckNumber(num);
       setSettings(data.check_settings);
-      setNextCheckNumber(String(data.check_settings.next_check_number));
-      setSuccess('Starting check number updated.');
+      const after = data.check_settings.next_check_number;
+      setNextCheckNumber(String(after));
+      const before = data.next_check_number_before ?? current;
+      setNextCheckNumberFeedback({
+        tone: 'success',
+        message: before != null && before !== after ? `Next check number changed from ${before} to ${after}.` : `Next check number updated to ${after}.`,
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update check number');
+      setNextCheckNumberFeedback({ tone: 'error', message: err instanceof Error && err.message.trim() ? err.message : 'Could not change the next check number. Nothing was changed.' });
     } finally {
       setNextCheckNumberSaving(false);
     }
@@ -1442,8 +1458,8 @@ export function CheckSettingsPage() {
         <Card id="check-numbers" className="scroll-mt-4">
           <div className="p-4 border-b">
             <h2 className="font-semibold text-gray-900">Check numbers</h2>
-            <p className="text-sm text-gray-500 mt-0.5">
-              The next check number is automatically assigned at payroll commit and increments sequentially.
+            <p className="text-sm text-gray-600 mt-0.5">
+              Each new check gets the next check number automatically when payroll is committed, counting up one at a time.
             </p>
           </div>
           <CardContent className="p-4 space-y-4">
@@ -1460,9 +1476,10 @@ export function CheckSettingsPage() {
                   fixedDecimalsOnBlur={0}
                   inputMode="numeric"
                   value={nextCheckNumber === '' ? null : Number(nextCheckNumber)}
-                  onValueChange={(value) =>
-                    setNextCheckNumber(value == null ? '' : String(Math.max(1, Math.round(value))))
-                  }
+                  onValueChange={(value) => {
+                    setNextCheckNumberFeedback(null);
+                    setNextCheckNumber(value == null ? '' : String(Math.max(1, Math.round(value))));
+                  }}
                   className="w-32 font-mono"
                 />
               </div>
@@ -1474,10 +1491,18 @@ export function CheckSettingsPage() {
                 {nextCheckNumberSaving ? 'Updating…' : 'Update Next Number'}
               </Button>
             </div>
-            <div className="text-xs text-gray-500 space-y-1">
-              <p>This is the next blank check number the app will assign, not the last used check number.</p>
-              <p>You can move this forward for the next pay period. It cannot be set to a number that has already been issued.</p>
-              <p>Current next number: <span className="font-mono font-medium">{settings?.next_check_number}</span></p>
+            {nextCheckNumberFeedback && (
+              <p
+                role={nextCheckNumberFeedback.tone === 'error' ? 'alert' : 'status'}
+                className={`rounded-lg border px-3 py-2 text-sm leading-6 ${nextCheckNumberFeedback.tone === 'error' ? 'border-red-300 bg-red-50 text-red-900' : 'border-emerald-300 bg-emerald-50 text-emerald-950'}`}
+              >
+                {nextCheckNumberFeedback.message}
+              </p>
+            )}
+            <div className="text-sm leading-6 text-gray-600 space-y-1">
+              <p>This is the next blank check number the app will use, not the last check number used.</p>
+              <p>You can move it forward, or set it back down if it was moved too far by mistake. It must stay higher than every check number this client has already issued, used, voided, or retired.</p>
+              <p>Current next number: <span className="font-mono font-medium text-gray-900">{settings?.next_check_number}</span></p>
             </div>
           </CardContent>
         </Card></>}

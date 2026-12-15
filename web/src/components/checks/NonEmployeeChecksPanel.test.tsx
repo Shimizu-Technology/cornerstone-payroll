@@ -342,3 +342,44 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     }));
   });
 });
+
+describe('NonEmployeeChecksPanel next check number confirmation', () => {
+  const askFirst = () => Object.assign(new Error('Next check number will change from 8102 to 9001. Confirm to save these check numbers.'), {
+    status: 409,
+    data: { code: 'next_check_number_advance_confirmation_required', current_next_check_number: 8102, proposed_next_check_number: 9001 },
+  });
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    api.list.mockResolvedValue({ non_employee_checks: [check] });
+    api.company.mockResolvedValue({ company: { id: 1, name: 'Synthetic company' } });
+  });
+  afterEach(cleanup);
+
+  it("asks with the server's numbers before moving the next check number, and an edit drops the question", async () => {
+    const user = userEvent.setup();
+    api.updateCheckNumbers.mockRejectedValueOnce(askFirst()).mockRejectedValueOnce(askFirst()).mockResolvedValueOnce({ updated_count: 1 });
+    await renderChecks();
+    const field = screen.getByRole('textbox', { name: 'Check number for Synthetic vendor' });
+    await user.clear(field);
+    await user.type(field, '9000');
+    await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+
+    expect(await screen.findByText('Next check number will change from 8102 to 9001.')).toBeTruthy();
+    expect(screen.queryByText(/No changes were applied/)).toBeNull();
+    fireEvent.change(field, { target: { value: '90000' } });
+    expect(screen.queryByText(/Next check number will change/)).toBeNull();
+
+    fireEvent.change(field, { target: { value: '9000' } });
+    await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+    await user.click(await screen.findByRole('button', { name: 'Confirm and save check numbers' }));
+
+    expect(api.updateCheckNumbers).toHaveBeenCalledTimes(3);
+    expect(api.updateCheckNumbers).toHaveBeenLastCalledWith(8, [
+      { source_type: 'non_employee_check', source_id: 42, check_number: '9000' },
+    ], 'Saved from the non-employee Checks worksheet', {
+      confirm_next_check_number_advance: true, expected_next_check_number: 8102, confirmed_next_check_number: 9001,
+    });
+    await waitFor(() => expect(screen.queryByText(/Next check number will change/)).toBeNull());
+  });
+});

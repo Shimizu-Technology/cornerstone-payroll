@@ -88,6 +88,8 @@ const queue: CheckPrintQueueResponse = {
     printed: 0,
     voided: 0,
     check_stock_type: 'bottom_check',
+    // Above every number these tests type, so saving never moves it unless a test says so.
+    next_check_number: 9000,
     slot_count: 1,
     printer_profile: { id: 8, name: 'Payroll Room Printer', check_stock_type: 'bottom_check', lock_version: 3, updated_at: '2026-09-22T00:00:00Z' },
   },
@@ -1735,6 +1737,129 @@ describe('UnifiedCheckPrintDialog', () => {
       const manager = await screen.findByRole('dialog', { name: 'Choose a printer' });
       expect(within(manager).getByText('Load paper face down', { exact: false }).textContent).toBe('Note: Load paper face down');
       expect(within(manager).getByText(/Printers lined up for bottom-of-page check paper/)).toBeTruthy();
+    });
+  });
+
+  describe('moving the next check number forward', () => {
+    // The brief's case: 1037..1040 were typed as 5001..5004 by mistake.
+    const counterQueue: CheckPrintQueueResponse = {
+      ...queue,
+      items: [{ ...queue.items[0], check_number: '1040' }],
+      meta: { ...queue.meta, next_check_number: 1041 },
+    };
+    const savedQueue: CheckPrintQueueResponse = {
+      ...counterQueue,
+      items: [{ ...counterQueue.items[0], check_number: '5004' }],
+      meta: { ...counterQueue.meta, next_check_number: 5005 },
+    };
+    const confirmation = (current: number, proposed: number) => ({
+      confirm_next_check_number_advance: true, expected_next_check_number: current, confirmed_next_check_number: proposed,
+    });
+    const staleCounter = (current: number, proposed: number) => Object.assign(
+      new Error(`Next check number will change from ${current} to ${proposed}. Confirm to save these check numbers.`),
+      { status: 409, data: { code: 'next_check_number_advance_confirmation_required', current_next_check_number: current, proposed_next_check_number: proposed } },
+    );
+
+    async function typeNumber(user: ReturnType<typeof userEvent.setup>, value: string) {
+      const field = await screen.findByRole('textbox', { name: 'Check number for Ada Trainer' });
+      await user.clear(field);
+      await user.type(field, value);
+      return field;
+    }
+
+    beforeEach(() => {
+      apiMocks.printQueue.mockResolvedValue(counterQueue);
+    });
+
+    it('asks first, in plain words, and Cancel keeps the numbers to review without saving', async () => {
+      const user = userEvent.setup();
+      renderDialog();
+      const field = await typeNumber(user, '5004');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+
+      const heading = screen.getByText('Next check number will change from 1041 to 5005.');
+      expect(document.activeElement).toBe(heading);
+      const prompt = heading.closest('section')!;
+      expect(prompt.textContent).toContain('Future pay periods will start at check 5005 instead of 1041.');
+      expect(prompt.textContent).toContain('Someone with Check printing setup access can also set the next check number back down later');
+      expect(apiMocks.updateCheckNumbers).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Save check numbers' })).toBeNull();
+
+      await user.click(within(prompt).getByRole('button', { name: 'Cancel — review numbers' }));
+      expect(screen.queryByText('Next check number will change from 1041 to 5005.')).toBeNull();
+      expect(apiMocks.updateCheckNumbers).not.toHaveBeenCalled();
+      expect((field as HTMLInputElement).value).toBe('5004');
+      expect((field as HTMLInputElement).disabled).toBe(false);
+      expect(screen.getByRole('button', { name: 'Save check numbers' })).toBeTruthy();
+    });
+
+    it('saves with the exact confirmed change and says the new next number', async () => {
+      const user = userEvent.setup();
+      apiMocks.updateCheckNumbers.mockResolvedValue({ updated_count: 1, check_print_queue: savedQueue });
+      renderDialog();
+      await typeNumber(user, '5004');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await user.click(screen.getByRole('button', { name: 'Confirm and save check numbers' }));
+
+      expect(apiMocks.updateCheckNumbers).toHaveBeenCalledWith(9, [
+        { source_type: 'payroll_item', source_id: 7, check_number: '5004' },
+      ], expect.any(String), confirmation(1041, 5005));
+      const saved = await screen.findByText('Saved check numbers.');
+      expect(saved.closest('[role="status"]')!.textContent).toContain('The next check number is now 5005.');
+      expect(screen.queryByText(/Next check number will change/)).toBeNull();
+    });
+
+    it('compares a leading-zero number by its value', async () => {
+      const user = userEvent.setup();
+      renderDialog();
+      await typeNumber(user, '05001');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      expect(screen.getByText('Next check number will change from 1041 to 5002.')).toBeTruthy();
+    });
+
+    it("asks again with the server's numbers when someone else moved the next check number", async () => {
+      const user = userEvent.setup();
+      apiMocks.updateCheckNumbers
+        .mockRejectedValueOnce(staleCounter(2000, 5005))
+        .mockResolvedValueOnce({ updated_count: 1, check_print_queue: savedQueue });
+      renderDialog();
+      await typeNumber(user, '5004');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await user.click(screen.getByRole('button', { name: 'Confirm and save check numbers' }));
+
+      expect(await screen.findByText('Next check number will change from 2000 to 5005.')).toBeTruthy();
+      expect(screen.queryByText(/Not saved\./)).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Confirm and save check numbers' }));
+      expect(apiMocks.updateCheckNumbers).toHaveBeenLastCalledWith(9, expect.any(Array), expect.any(String), confirmation(2000, 5005));
+      expect(await screen.findByText('Saved check numbers.')).toBeTruthy();
+    });
+
+    it('drops the question when a number is edited, so changed numbers are never confirmed', async () => {
+      const user = userEvent.setup();
+      renderDialog();
+      const field = await typeNumber(user, '5004');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      expect(screen.getByText('Next check number will change from 1041 to 5005.')).toBeTruthy();
+
+      await user.type(field, '0');
+      expect(screen.queryByText(/Next check number will change/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Confirm and save check numbers' })).toBeNull();
+      expect(apiMocks.updateCheckNumbers).not.toHaveBeenCalled();
+    });
+
+    it('saves numbers that stay below the next check number without asking', async () => {
+      const user = userEvent.setup();
+      apiMocks.updateCheckNumbers.mockResolvedValue({ updated_count: 1, check_print_queue: { ...counterQueue, items: [{ ...counterQueue.items[0], check_number: '1039' }] } });
+      renderDialog();
+      await typeNumber(user, '1039');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+
+      expect(screen.queryByText(/Next check number will change/)).toBeNull();
+      expect(apiMocks.updateCheckNumbers).toHaveBeenCalledWith(9, [
+        { source_type: 'payroll_item', source_id: 7, check_number: '1039' },
+      ], expect.any(String));
+      const saved = await screen.findByText('Saved check numbers.');
+      expect(saved.closest('[role="status"]')!.textContent).not.toContain('next check number is now');
     });
   });
 });

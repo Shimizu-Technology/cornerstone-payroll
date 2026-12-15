@@ -138,7 +138,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
       allow(CheckWriteLock).to receive(:lock!).and_return(true)
 
       writes = CheckWriteGuard.watch do
-        CheckNumberCorrectionService.new(payroll_item: item, new_check_number: "7101", actor: admin, reason: "Matched the stock").call
+        CheckNumberCorrectionService.new(payroll_item: item, new_check_number: "6990", actor: admin, reason: "Matched the stock").call
       end
 
       expect(CheckWriteGuard.unlocked(writes)).to include(a_string_starting_with("app/services/check_number_correction_service.rb"))

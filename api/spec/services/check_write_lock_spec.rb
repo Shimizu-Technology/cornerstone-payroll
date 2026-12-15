@@ -201,11 +201,11 @@ RSpec.describe CheckWriteLock, :check_write_guard do
     it "covers both number corrections" do
       item
       expect_protocol_first(lock_sequence do
-        CheckNumberCorrectionService.new(payroll_item: item, new_check_number: "4100", actor: actor).call
+        CheckNumberCorrectionService.new(payroll_item: item, new_check_number: "3990", actor: actor).call
       end, "payroll_items")
       expect_protocol_first(lock_sequence do
         CheckNumberBatchCorrectionService.new(pay_period: pay_period, actor: actor,
-          changes: [ { "source_type" => "payroll_item", "source_id" => item.id, "check_number" => "4101" } ]).call
+          changes: [ { "source_type" => "payroll_item", "source_id" => item.id, "check_number" => "3991" } ]).call
       end, "payroll_items")
     end
 

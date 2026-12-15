@@ -19,6 +19,8 @@ import { Form500EditorModal } from '@/components/form500/Form500EditorModal';
 import { formatGuamDate, formatCurrency } from '@/lib/utils';
 import { InlineCheckNumberField } from './InlineCheckNumberField';
 import { checkNumberValidationError } from './checkNumberDrafts';
+import { NextCheckNumberAdvancePrompt } from './NextCheckNumberAdvancePrompt';
+import { advanceConfirmation, nextCheckNumberAdvanceFromError, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
 
 interface NonEmployeeChecksPanelProps {
   payPeriodId: number;
@@ -145,6 +147,10 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const [startingSlot, setStartingSlot] = useState(1);
   const [checkNumberDrafts, setCheckNumberDrafts] = useState<Record<number, string>>({});
   const [savingCheckNumbers, setSavingCheckNumbers] = useState(false);
+  // The server asked to confirm moving the next check number forward, for
+  // these exact drafts; any edit makes new drafts and drops the question.
+  const [pendingAdvance, setPendingAdvance] = useState<{ advance: NextCheckNumberAdvance; drafts: Record<number, string> } | null>(null);
+  const activeAdvance = pendingAdvance && pendingAdvance.drafts === checkNumberDrafts ? pendingAdvance.advance : null;
   const [checkNumberSaveError, setCheckNumberSaveError, checkNumberSaveErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
 
   const toggleHistory = (id: number) => {
@@ -369,25 +375,28 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     setCheckNumberSaveError(null);
   };
 
-  const saveCheckNumberChanges = async () => {
+  const saveCheckNumberChanges = async (confirmed?: NextCheckNumberAdvance) => {
     if (checkNumberChanges.length === 0 || Object.keys(checkNumberErrors).length > 0) return;
     setSavingCheckNumbers(true);
     setCheckNumberSaveError(null);
     try {
-      await checksApi.updateCheckNumbers(
-        payPeriodId,
-        checkNumberChanges.map((check) => ({
-          source_type: 'non_employee_check',
-          source_id: check.id,
-          check_number: (checkNumberDrafts[check.id] || '').trim() || null,
-        })),
-        'Saved from the non-employee Checks worksheet'
-      );
-      notify({ tone: 'success', message: 'Check numbers saved.' });
+      const changes = checkNumberChanges.map((check) => ({
+        source_type: 'non_employee_check' as const,
+        source_id: check.id,
+        check_number: (checkNumberDrafts[check.id] || '').trim() || null,
+      }));
+      const reason = 'Saved from the non-employee Checks worksheet';
+      // Only a confirmed save carries the counter change it agreed to.
+      if (confirmed) await checksApi.updateCheckNumbers(payPeriodId, changes, reason, advanceConfirmation(confirmed));
+      else await checksApi.updateCheckNumbers(payPeriodId, changes, reason);
+      setPendingAdvance(null);
+      notify({ tone: 'success', message: confirmed ? `Check numbers saved. The next check number is now ${confirmed.proposed}.` : 'Check numbers saved.' });
       onChecksChanged?.();
       await loadChecks();
     } catch (err) {
-      setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
+      const advance = nextCheckNumberAdvanceFromError(err);
+      if (advance) setPendingAdvance({ advance, drafts: checkNumberDrafts });
+      else setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
     } finally {
       setSavingCheckNumbers(false);
     }
@@ -489,12 +498,22 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
             </p>
             <p className="mt-0.5 text-xs text-amber-800">Review the highlighted fields. Nothing changes until you save.</p>
           </div>
-          <div className="flex gap-2">
+          {!activeAdvance && <div className="flex gap-2">
             <Button size="sm" variant="outline" onClick={discardCheckNumberChanges} disabled={savingCheckNumbers}>Discard</Button>
             <Button size="sm" onClick={() => void saveCheckNumberChanges()} disabled={savingCheckNumbers || Object.keys(checkNumberErrors).length > 0}>
               {savingCheckNumbers ? 'Saving…' : 'Save check numbers'}
             </Button>
-          </div>
+          </div>}
+        </div>
+      )}
+      {!listUnavailable && checkNumberChanges.length > 0 && activeAdvance && (
+        <div className="mx-4 mt-3">
+          <NextCheckNumberAdvancePrompt
+            advance={activeAdvance}
+            saving={savingCheckNumbers}
+            onConfirm={() => void saveCheckNumberChanges(activeAdvance)}
+            onCancel={() => setPendingAdvance(null)}
+          />
         </div>
       )}
       {checkNumberSaveError && <ActionFeedback retryKey={checkNumberSaveErrorFeedbackAttempt} tone="error" message={checkNumberSaveError} />}

@@ -2,15 +2,23 @@
 
 class CheckNumberCorrectionService
   class Error < StandardError; end
+  # Saving would move the client's next check number forward unconfirmed.
+  NextCheckNumberAdvanceConfirmationRequired = NextCheckNumberAdvance::ConfirmationRequired
 
   attr_reader :payroll_item, :new_check_number, :actor, :ip_address, :reason
 
-  def initialize(payroll_item:, new_check_number:, actor:, ip_address: nil, reason: nil)
+  def initialize(payroll_item:, new_check_number:, actor:, ip_address: nil, reason: nil,
+                 confirm_next_check_number_advance: false, expected_next_check_number: nil, confirmed_next_check_number: nil)
     @payroll_item = payroll_item
     @new_check_number = normalize_check_number(new_check_number)
     @actor = actor
     @ip_address = ip_address
     @reason = reason.to_s.strip.presence
+    @advance_confirmation = {
+      confirm_next_check_number_advance: confirm_next_check_number_advance,
+      expected_next_check_number: expected_next_check_number,
+      confirmed_next_check_number: confirmed_next_check_number
+    }
   end
 
   def call
@@ -32,9 +40,13 @@ class CheckNumberCorrectionService
 
       validate_state!
       validate_uniqueness!
+      # Only once the number is valid: moving the next check number forward
+      # needs this exact change confirmed, or nothing is written.
+      advance = NextCheckNumberAdvance.new(company: company, numbers: [ new_check_number ], **@advance_confirmation)
+      advance.confirm!
 
       payroll_item.update!(check_number: new_check_number)
-      advance_next_check_number!
+      advance.apply!(actor: actor, pay_period_id: pay_period.id, reason: reason, ip_address: ip_address)
 
       payroll_item.check_events.create!(
         user: actor,
@@ -78,13 +90,6 @@ class CheckNumberCorrectionService
     when :payroll then raise Error, "Check number #{new_check_number} is already used by another payroll check"
     when :standalone then raise Error, "Check number #{new_check_number} is already used by a non-employee check"
     end
-  end
-
-  def advance_next_check_number!
-    next_number = new_check_number.to_i + 1
-    return unless next_number > company.next_check_number
-
-    company.update!(next_check_number: next_number)
   end
 
   def sync_transmittal!(old_check_number)

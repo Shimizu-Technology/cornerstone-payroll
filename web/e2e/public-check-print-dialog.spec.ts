@@ -6,7 +6,7 @@ const queuePattern = '**/admin/pay_periods/703/check_print_queue';
 const queueResponse = {
   items: [{ key: 'payroll_item:901', source_type: 'payroll_item', source_id: 901, check_number: '1001', payee: 'Test Employee', amount: 100, kind: 'employee', kind_label: 'Employee', status: 'unprinted', print_count: 0, printed_at: null, prepared_at: null, eligible: true, disabled_reason: null }],
   meta: {
-    total: 1, eligible: 1, unprinted: 1, prepared: 0, printed: 0, voided: 0, check_stock_type: 'bottom_check', slot_count: 1,
+    total: 1, eligible: 1, unprinted: 1, prepared: 0, printed: 0, voided: 0, check_stock_type: 'bottom_check', next_check_number: 1100, slot_count: 1,
     printer_profile: { id: 8, name: 'Payroll Room Printer', check_stock_type: 'bottom_check', lock_version: 3, updated_at: '2026-09-22T00:00:00Z' },
   },
 };
@@ -429,4 +429,100 @@ test('Check printing setup offers a way back to the pay period and labels printe
     await expect(page.getByText('Note: Load paper face down, logo first')).toBeVisible();
     await expect(page.getByRole('link', { name: 'Back to pay period' })).toHaveCount(0);
   }
+});
+
+test('saving a check number past the next check number asks first, inside Print checks, on desktop and phone', async ({ page }): Promise<void> => {
+  // A check numbered 1040 typed as 5004 by mistake: the counter would jump from 1041 to 5005.
+  const counterQueue = { ...queueResponse, items: [{ ...queueResponse.items[0], check_number: '1040' }], meta: { ...queueResponse.meta, next_check_number: 1041 } };
+  const saves: Array<Record<string, unknown>> = [];
+  await routeWorkspace(page);
+  await page.route(queuePattern, (route) => fulfillJson(route, counterQueue));
+  await page.route('**/admin/pay_periods/703/check_numbers', (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    saves.push(body);
+    return fulfillJson(route, {
+      updated_count: 1,
+      check_print_queue: { ...counterQueue, items: [{ ...counterQueue.items[0], check_number: '5004' }], meta: { ...counterQueue.meta, next_check_number: 5005 } },
+    });
+  });
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    saves.length = 0;
+    await page.setViewportSize(viewport);
+    await mountHarness(page);
+    const dialog = page.getByRole('dialog', { name: 'Print checks' });
+    await dialog.getByRole('textbox', { name: 'Check number for Test Employee' }).first().fill('5004');
+    await dialog.getByRole('button', { name: 'Save check numbers' }).click();
+
+    const headline = dialog.getByText('Next check number will change from 1041 to 5005.');
+    await expect(headline).toBeVisible();
+    await expect(headline).toBeFocused();
+    await expect(dialog.getByText(/Future pay periods will start at check 5005 instead of 1041\./)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    const prompt = dialog.getByRole('region', { name: 'Next check number will change from 1041 to 5005.' });
+    expect(await prompt.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+
+    await dialog.getByRole('button', { name: 'Cancel — review numbers' }).click();
+    await expect(headline).toHaveCount(0);
+    expect(saves).toHaveLength(0);
+    await expect(dialog.getByRole('textbox', { name: 'Check number for Test Employee' }).first()).toHaveValue('5004');
+
+    await dialog.getByRole('button', { name: 'Save check numbers' }).click();
+    await dialog.getByRole('button', { name: 'Confirm and save check numbers' }).click();
+    await expect(dialog.getByRole('status').filter({ hasText: 'The next check number is now 5005.' })).toBeVisible();
+    expect(saves).toEqual([expect.objectContaining({
+      confirm_next_check_number_advance: true, expected_next_check_number: 1041, confirmed_next_check_number: 5005,
+    })]);
+  }
+});
+
+test('Check printing setup sets the next check number back down, on desktop and phone', async ({ page }): Promise<void> => {
+  let nextNumber = 5005;
+  const checkSettings = () => ({
+    check_stock_type: 'bottom_check', check_offset_x: 0.125, check_offset_y: -0.05, bank_name: 'Sample Bank', bank_address: '', check_layout_config: {},
+    check_memo_template: '', auto_create_fit_check: false, require_distinct_check_print_confirmer: false, next_check_number: nextNumber,
+    active_printer_profile_id: 8, active_printer_profile_name: printerProfile.name, active_printer_profile_lock_version: 3,
+  });
+  const requests: number[] = [];
+  await page.route('**/api/v1/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/auth/me')) return route.fulfill({ json: { user: {
+      id: 1, role: 'admin', name: 'Demo Admin', company_id: 1, organization_id: 1, assigned_company_ids: [1],
+      capabilities: ['use_printer_profiles', 'manage_printer_profile_library', 'manage_client_check_settings'],
+    } } });
+    if (path.endsWith('/companies')) return route.fulfill({ json: { companies: [{ id: 1, name: 'Sample Client Co', active: true, client_capabilities: ['manage_client_check_settings'] }], can_switch_company: false, current_company_id: 1 } });
+    if (path.endsWith('/companies/next_check_number') && route.request().method() === 'PATCH') {
+      const requested = Number((route.request().postDataJSON() as { next_check_number: number }).next_check_number);
+      requests.push(requested);
+      const before = nextNumber;
+      nextNumber = requested;
+      return route.fulfill({ json: { check_settings: checkSettings(), next_check_number_before: before, next_check_number_after: requested } });
+    }
+    if (path.endsWith('/check_settings')) return route.fulfill({ json: { check_settings: checkSettings() } });
+    if (path.endsWith('/check_layout')) return route.fulfill({ json: { check_layout: null } });
+    if (path.endsWith('/printer_profiles')) return route.fulfill({ json: { printer_profiles: [printerProfile], selections: [], active_printer_profile_id: 8 } });
+    return route.fulfill({ json: {} });
+  });
+  const questions: string[] = [];
+  page.on('dialog', (dialog) => { questions.push(dialog.message()); void dialog.accept(); });
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    nextNumber = 5005;
+    questions.length = 0;
+    await page.setViewportSize(viewport);
+    await page.goto('/check-settings');
+    const card = page.locator('#check-numbers');
+    await expect(card.getByText(/set it back down if it was moved too far by mistake/)).toBeVisible();
+    const field = card.getByLabel('Next Check Number');
+    await expect(field).toHaveValue('5005');
+    await field.fill('1041');
+    await field.blur();
+    await card.getByRole('button', { name: 'Update Next Number' }).click();
+
+    await expect(card.getByRole('status')).toHaveText('Next check number changed from 5005 to 1041.');
+    expect(questions).toEqual(['Set the next check number back down from 5005 to 1041? Future checks will start at 1041.']);
+    await expect(card.getByText('Current next number:')).toContainText('1041');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+  expect(requests).toEqual([1041, 1041]);
 });

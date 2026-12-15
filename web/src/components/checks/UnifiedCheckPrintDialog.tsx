@@ -17,6 +17,8 @@ import { PdfDocumentView } from '@/components/documents/PdfPreview';
 import { PrinterProfileManagerDialog } from './PrinterProfileManagerDialog';
 import { checkNumberNamedInError, checkNumberValidationError, sequentialCheckNumbers } from './checkNumberDrafts';
 import { CheckPrintingSetupLink } from './CheckPrintingSetupLink';
+import { NextCheckNumberAdvancePrompt } from './NextCheckNumberAdvancePrompt';
+import { advanceConfirmation, nextCheckNumberAdvanceFromError, proposedNextCheckNumber, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
 
 interface UnifiedCheckPrintDialogProps {
   open: boolean;
@@ -193,12 +195,19 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const [numberSaveError, setNumberSaveError] = useState<string | null>(null);
   // Says the save worked, until the next edit.
   const [numbersSaved, setNumbersSaved] = useState(false);
+  // The next check number a confirmed save moved the counter to, for the saved message.
+  const [savedNextCheckNumber, setSavedNextCheckNumber] = useState<number | null>(null);
+  // A save waiting for the person to confirm moving the next check number forward.
+  const [pendingAdvance, setPendingAdvance] = useState<NextCheckNumberAdvance | null>(null);
   const [fillStart, setFillStart] = useState('');
   const [fillError, setFillError] = useState<string | null>(null);
-  // Any edit answers a refused save, so its message goes away.
+  // Any edit answers a refused save, so its message goes away, and drops a
+  // pending confirmation so numbers that changed are never confirmed.
   const setDraftNumbers = useCallback((next: Record<string, string> | ((current: Record<string, string>) => Record<string, string>)) => {
     setNumberSaveError(null);
     setNumbersSaved(false);
+    setSavedNextCheckNumber(null);
+    setPendingAdvance(null);
     setDraftNumbersState(next);
   }, []);
   const previewRequestRef = useRef(0);
@@ -265,6 +274,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       return [item.key, keep ? current[item.key] : saved];
     })));
     if (!options?.preserveDrafts) setNumberSaveError(null);
+    setPendingAdvance(null);
     if (!options?.preserveSelection) {
       setSelected(new Set(data.items.filter((item) => item.eligible && item.status === 'unprinted').map((item) => item.key)));
       return;
@@ -643,29 +653,51 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     void openSavedRun(printRun);
   };
 
-  const saveNumberChanges = async (): Promise<void> => {
+  // confirmed: the counter change the person agreed to. Without it, a save
+  // that would move the next check number forward stops and asks first.
+  const saveNumberChanges = async (confirmed?: NextCheckNumberAdvance): Promise<void> => {
     // One at a time with a printer change: each reloads the list.
     if (!hasUnsavedNumbers || hasNumberErrors || worksheetLocked) return;
     const renumbered = new Map(numberChanges.map((item) => [item.key, (draftNumbers[item.key] || '').trim()]));
+    if (!confirmed) {
+      const current = queue?.meta.next_check_number;
+      const proposed = proposedNextCheckNumber([...renumbered.values()], current);
+      if (current != null && proposed != null) {
+        setNumberSaveError(null);
+        setPendingAdvance({ current, proposed });
+        return;
+      }
+    }
     setSelectionNotice(null);
     setSavingNumbers(true);
     setError(null);
     setNumberSaveError(null);
     setNumbersSaved(false);
+    setSavedNextCheckNumber(null);
     let saved: Awaited<ReturnType<typeof checksApi.updateCheckNumbers>>;
     try {
-      saved = await checksApi.updateCheckNumbers(payPeriodId, numberChanges.map((item) => ({
+      const changes = numberChanges.map((item) => ({
         source_type: item.source_type,
         source_id: item.source_id,
         check_number: (draftNumbers[item.key] || '').trim() || null,
-      })), 'Saved from the unified check-print worksheet');
+      }));
+      const reason = 'Saved from the unified check-print worksheet';
+      saved = confirmed
+        ? await checksApi.updateCheckNumbers(payPeriodId, changes, reason, advanceConfirmation(confirmed))
+        : await checksApi.updateCheckNumbers(payPeriodId, changes, reason);
     } catch (err) {
-      setNumberSaveError(err instanceof Error && err.message.trim() ? err.message : 'Could not save the check numbers.');
+      // The counter moved since this list loaded (or wasn't known): ask again
+      // with the server's current numbers. Nothing was saved.
+      const advance = nextCheckNumberAdvanceFromError(err);
+      if (advance) setPendingAdvance(advance);
+      else setNumberSaveError(err instanceof Error && err.message.trim() ? err.message : 'Could not save the check numbers.');
       setSavingNumbers(false);
       return;
     }
     // Saved from here on; a failed refresh must not read as a failed save.
+    setPendingAdvance(null);
     setNumbersSaved(true);
+    setSavedNextCheckNumber(confirmed?.proposed ?? null);
     previewRequestRef.current += 1;
     setRun(null);
     setGeneration(null);
@@ -1038,15 +1070,25 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                     <div className={`mb-4 rounded-xl border px-4 py-3 ${numberSaveError ? 'border-red-300 bg-red-50' : 'border-amber-300 bg-amber-50'}`}>
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div><p className="text-sm font-semibold text-amber-950">{numberChanges.length} unsaved check-number change{numberChanges.length === 1 ? '' : 's'}</p><p className="mt-0.5 text-xs text-amber-800">{hasNumberErrors ? 'Fix the numbers marked in red, then save.' : 'Save these numbers before you save the package.'}</p></div>
-                        <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={discardNumberChanges} disabled={savingNumbers || worksheetLocked}>Discard</Button><Button loading={savingNumbers} loadingLabel="Saving…" onClick={() => void saveNumberChanges()} disabled={hasNumberErrors || worksheetLocked}>Save check numbers</Button></div>
+                        {!pendingAdvance && <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={discardNumberChanges} disabled={savingNumbers || worksheetLocked}>Discard</Button><Button loading={savingNumbers} loadingLabel="Saving…" onClick={() => void saveNumberChanges()} disabled={hasNumberErrors || worksheetLocked}>Save check numbers</Button></div>}
                       </div>
+                      {pendingAdvance && (
+                        <div className="mt-3">
+                          <NextCheckNumberAdvancePrompt
+                            advance={pendingAdvance}
+                            saving={savingNumbers}
+                            onConfirm={() => void saveNumberChanges(pendingAdvance)}
+                            onCancel={() => setPendingAdvance(null)}
+                          />
+                        </div>
+                      )}
                       {numberSaveError && <p role="alert" className="mt-3 border-t border-red-200 pt-3 text-sm leading-5 text-red-900"><span className="font-semibold">Not saved.</span> {numberSaveError}. {Object.keys(savedNumberFieldErrors).length > 0 ? 'Change the number marked in red, then save again.' : 'Nothing was changed. Fix the numbers, then save again.'}</p>}
                     </div>
                   )}
                   {numbersSaved && !hasUnsavedNumbers && (
                     <p role="status" className="mb-4 flex items-start gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm leading-5 text-emerald-950">
                       <CheckCircle2 aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
-                      <span><span className="font-semibold">Saved check numbers.</span> The checks now use the numbers shown, and a new package will print them.</span>
+                      <span><span className="font-semibold">Saved check numbers.</span> The checks now use the numbers shown, and a new package will print them.{savedNextCheckNumber != null ? ` The next check number is now ${savedNextCheckNumber}.` : ''}</span>
                     </p>
                   )}
 

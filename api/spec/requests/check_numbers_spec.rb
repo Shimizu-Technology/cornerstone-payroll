@@ -22,6 +22,15 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
       .to receive(:current_user).and_return(admin_user)
   end
 
+  # Confirms moving the next check number from what it is now to to.
+  def confirm_advance(to:, from: company.reload.next_check_number)
+    { confirm_next_check_number_advance: true, expected_next_check_number: from, confirmed_next_check_number: to }
+  end
+
+  def worksheet_path
+    "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers"
+  end
+
   def reconcile_item!(item, status)
     item.mark_printed!(user: admin_user)
     item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay,
@@ -53,7 +62,8 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
           { source_type: "payroll_item", source_id: item_a.id, check_number: "3001" },
           { source_type: "payroll_item", source_id: item_b.id, check_number: "3000" },
           { source_type: "non_employee_check", source_id: non_employee_check.id, check_number: "3600" }
-        ]
+        ],
+        **confirm_advance(to: 3601)
       }
     }.to change { CheckEvent.where(event_type: "renumbered").count }.by(2)
       .and change { NonEmployeeCheckEdit.count }.by(1)
@@ -69,6 +79,129 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
       .to include("3000", "3001", "3600")
   end
 
+  describe "moving the next check number forward" do
+    let(:changes_to_5000s) do
+      [
+        { source_type: "payroll_item", source_id: item_a.id, check_number: "5003" },
+        { source_type: "payroll_item", source_id: item_b.id, check_number: "5004" }
+      ]
+    end
+
+    def unchanged_checks
+      [ item_a.reload.check_number, item_b.reload.check_number, company.reload.next_check_number ]
+    end
+
+    it "asks to confirm and writes nothing when a save would move it unconfirmed" do
+      expect {
+        patch worksheet_path, params: { changes: changes_to_5000s }
+      }.not_to change { [ AuditLog.count, CheckEvent.count ] }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to eq(
+        "code" => "next_check_number_advance_confirmation_required",
+        "error" => "Next check number will change from 3002 to 5005. Confirm to save these check numbers.",
+        "current_next_check_number" => 3002,
+        "proposed_next_check_number" => 5005
+      )
+      expect(unchanged_checks).to eq([ "3000", "3001", 3002 ])
+    end
+
+    it "asks when only the confirmation flag is sent, without the number it was confirmed from" do
+      patch worksheet_path, params: { changes: changes_to_5000s, confirm_next_check_number_advance: true }
+
+      expect(response).to have_http_status(:conflict)
+      expect(unchanged_checks).to eq([ "3000", "3001", 3002 ])
+    end
+
+    it "saves the numbers, moves it and audits the move once confirmed from the current number" do
+      expect {
+        patch worksheet_path, params: { reason: "Loaded the new check box", changes: changes_to_5000s, **confirm_advance(to: 5005) }
+      }.to change { AuditLog.where(action: "checks#next_check_number_advanced").count }.by(1)
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["updated_count"]).to eq(2)
+      expect(response.parsed_body.dig("check_print_queue", "meta", "next_check_number")).to eq(5005)
+      expect(unchanged_checks).to eq([ "5003", "5004", 5005 ])
+      log = AuditLog.find_by!(action: "checks#next_check_number_advanced")
+      expect(log).to have_attributes(record_type: "Company", record_id: company.id, user_id: admin_user.id)
+      expect(log.metadata).to include(
+        "pay_period_id" => pay_period.id,
+        "before_values" => { "next_check_number" => 3002 },
+        "after_values" => { "next_check_number" => 5005 },
+        "next_check_number_before" => 3002,
+        "next_check_number_after" => 5005,
+        "direction" => "raised",
+        "confirmed" => true,
+        "reason" => "Loaded the new check box"
+      )
+    end
+
+    it "asks again with the fresh numbers when the next check number moved after the queue loaded" do
+      company.update_columns(next_check_number: 3050)
+
+      expect {
+        patch worksheet_path, params: { changes: changes_to_5000s, **confirm_advance(from: 3002, to: 5005) }
+      }.not_to change { [ AuditLog.count, CheckEvent.count ] }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("current_next_check_number" => 3050, "proposed_next_check_number" => 5005)
+      expect(unchanged_checks).to eq([ "3000", "3001", 3050 ])
+    end
+
+    it "asks again when the confirmed new number is not the one this save would set" do
+      patch worksheet_path, params: { changes: changes_to_5000s, **confirm_advance(to: 5004) }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("current_next_check_number" => 3002, "proposed_next_check_number" => 5005)
+      expect(unchanged_checks).to eq([ "3000", "3001", 3002 ])
+    end
+
+    it "compares a leading-zero number by its value" do
+      patch worksheet_path, params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "05001" } ] }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("current_next_check_number" => 3002, "proposed_next_check_number" => 5002)
+
+      patch worksheet_path, params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "05001" } ],
+                                      **confirm_advance(to: 5002) }
+
+      expect(response).to have_http_status(:ok)
+      expect(item_a.reload.check_number).to eq("05001")
+      expect(company.reload.next_check_number).to eq(5002)
+    end
+
+    it "saves numbers within the used range without asking" do
+      expect {
+        patch worksheet_path, params: {
+          changes: [
+            { source_type: "payroll_item", source_id: item_a.id, check_number: "3001" },
+            { source_type: "payroll_item", source_id: item_b.id, check_number: "2990" }
+          ]
+        }
+      }.not_to change { AuditLog.where(action: "checks#next_check_number_advanced").count }
+
+      expect(response).to have_http_status(:ok)
+      expect(unchanged_checks).to eq([ "3001", "2990", 3002 ])
+    end
+
+    it "reports a duplicate or retired number before asking about the next check number" do
+      patch worksheet_path, params: {
+        changes: [
+          { source_type: "payroll_item", source_id: item_a.id, check_number: "5003" },
+          { source_type: "non_employee_check", source_id: non_employee_check.id, check_number: "05003" }
+        ]
+      }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("Check number 5003 is entered more than once")
+
+      create(:check_event, payroll_item: item_b, user: admin_user, event_type: "voided", check_number: "5004")
+      patch worksheet_path, params: { changes: changes_to_5000s }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq(Company.retired_check_number_message("5004"))
+      expect(unchanged_checks).to eq([ "3000", "3001", 3002 ])
+    end
+  end
+
   it "returns the same list the worksheet loads, keeping the saver's chosen printer" do
     profile = PrinterProfile.create!(organization: company.organization, name: "Front Desk Printer",
       check_stock_type: company.check_stock_type, check_offset_x: 0, check_offset_y: 0)
@@ -76,7 +209,8 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
       check_stock_type: company.check_stock_type, printer_profile: profile)
 
     patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers", params: {
-      reason: "Match the paper stock", changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3100" } ]
+      reason: "Match the paper stock", changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3100" } ],
+      **confirm_advance(to: 3101)
     }
 
     expect(response).to have_http_status(:ok)
@@ -158,7 +292,8 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
     expect {
       patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers", params: {
         reason: "Actual physical check stock used",
-        changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3100" } ]
+        changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3100" } ],
+        **confirm_advance(to: 3101)
       }
     }.to change { CheckEvent.where(event_type: "renumbered").count }.by(1)
 
@@ -197,7 +332,8 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
         changes: [
           { source_type: "payroll_item", source_id: item_a.id, check_number: "4100" },
           { source_type: "payroll_item", source_id: item_b.id, check_number: "4101" }
-        ]
+        ],
+        **confirm_advance(to: 4102)
       }
     }.to change { CheckEvent.where(event_type: "renumbered").count }.by(2)
       .and change { AuditLog.where(action: "checks#check_number_updated").count }.by(2)
@@ -357,7 +493,8 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
         changes: [
           { source_type: "payroll_item", source_id: item_a.id, check_number: "4100" },
           { source_type: "non_employee_check", source_id: non_employee_check.id, check_number: "4101" }
-        ]
+        ],
+        **confirm_advance(to: 4102)
       }
     }.to change { NonEmployeeCheckEdit.count }.by(1)
       .and change { AuditLog.where(action: [ "checks#check_number_updated", "non_employee_checks#updated" ]).count }.by(2)
