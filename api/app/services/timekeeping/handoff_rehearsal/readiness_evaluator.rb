@@ -888,27 +888,34 @@ module Timekeeping
       def check_published_calendars
         cutoff_by_period = TimekeepingCutoff.where(company_id: @company.id).index_by(&:pay_period_id)
         ack_counts = TimekeepingCutoffAcknowledgement.where(company_id: @company.id).group(:pay_period_id).count
-        latest_carry = ExternalWorkforceCutoffCarryRun.where(company_id: @company.id).order(id: :desc).first
-        carry_unresolved = latest_carry ? ExternalWorkforceCutoffCarryRecord.where(company_id: @company.id, run_id: latest_carry.id, outcome: %w[unresolved conflict]).count : 0
+        # Unresolved entries survive later runs that omit their source rows.
+        # Conflicting payloads are counted on the receipt, outside the ledger.
+        runs = ExternalWorkforceCutoffCarryRun.where(company_id: @company.id)
+        unresolved = ExternalWorkforceCutoffCarryRecord.where(company_id: @company.id, disposition: "unresolved")
+          .group(:last_run_id).count
+        latest_id = runs.maximum(:id)
+        runs.where(id: unresolved.keys | [ latest_id ]).order(:id).each do |carry|
+          carry_unresolved = unresolved.fetch(carry.id, 0)
+          carry_unresolved += carry.counts.fetch("conflicts", 0).to_i if carry.id == latest_id
+          next if carry_unresolved.zero?
 
-        if carry_unresolved.positive?
-          checksum = canonical_checksum("cutoff_carry_unresolved", latest_carry.id, carry_unresolved)
+          checksum = canonical_checksum("cutoff_carry_unresolved", carry.id, carry_unresolved)
           add_item(
             check_code: "published_calendar",
-            item_key: "cutoff_carry_conflicts:#{latest_carry.id}",
+            item_key: "cutoff_carry_conflicts:#{carry.id}",
             source_record_type: "ExternalWorkforceCutoffCarryRun",
-            source_record_id: latest_carry.id.to_s,
+            source_record_id: carry.id.to_s,
             status: "blocking",
             blocking: true,
             blocking_code: "published_calendar",
             disposition: "unresolved_cutoff_carry_records",
-            owner_user_id: latest_carry.actor_user_id,
-            owner_label: user_label(latest_carry.actor_user_id),
+            owner_user_id: carry.actor_user_id,
+            owner_label: user_label(carry.actor_user_id),
             deadline_on: @effective_on,
             paying_path: "none",
             paying_path_count: 0,
             evidence_checksum: checksum,
-            details: { "carry_run_id" => latest_carry.id, "unresolved_or_conflict_count" => carry_unresolved }
+            details: { "carry_run_id" => carry.id, "unresolved_or_conflict_count" => carry_unresolved }
           )
         end
 

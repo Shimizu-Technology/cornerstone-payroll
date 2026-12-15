@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208140000_create_timekeeping_handoff_rehearsals")
+require Rails.root.join("db/migrate/20261215110000_create_timekeeping_handoff_rehearsals")
 
 # p3.17 (#890): the clock handoff rehearsal tables reverse cleanly while empty,
 # refuse to roll back once retained evidence exists (even with FORCE RLS and no
@@ -67,6 +67,11 @@ RSpec.describe CreateTimekeepingHandoffRehearsals do
 
         migrate(:up)
         tables.each { |table| expect(connection.table_exists?(table)).to be(true) }
+        tables.each do |table|
+          keys = connection.foreign_keys(table)
+          expect(keys.length).to eq(3)
+          expect(keys).to all(be_validated)
+        end
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         status = RlsDatabase.table_status(connection).index_by { |row| row.fetch("table") }
         tables.each do |table|
@@ -138,6 +143,29 @@ RSpec.describe CreateTimekeepingHandoffRehearsals do
           end
         end
       end.to raise_error(ActiveRecord::StatementInvalid, /tk_hr_clearance_presence_check/)
+    end
+
+    it "rejects cleared receipts and blocking items missing their required evidence" do
+      rehearsal = create_rehearsal!
+      TenantScope.with_company(demo_company.id) do
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            TimekeepingHandoffRehearsal.insert!(rehearsal.attributes.except("id").merge(
+              "request_id" => SecureRandom.uuid, "clearance_digest" => nil
+            ))
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /tk_hr_clearance_presence_check/)
+
+        expect do
+          ApplicationRecord.transaction(requires_new: true) do
+            TimekeepingHandoffRehearsalItem.insert!({
+              company_id: demo_company.id, rehearsal_id: rehearsal.id, check_code: "precreated_draft",
+              item_key: "draft:1", source_record_type: "PayPeriod", source_record_id: "1",
+              status: "blocking", blocking: true, blocking_code: nil, disposition: "pending", created_at: Time.current
+            })
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /tk_hri_blocking_code_check/)
+      end
     end
 
     it "keeps rehearsals and items strictly append-only (no UPDATE, DELETE, or TRUNCATE)" do

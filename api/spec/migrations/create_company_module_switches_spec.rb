@@ -67,7 +67,7 @@ require Rails.root.join("db/migrate/20261214180500_create_timekeeping_leave_requ
 require Rails.root.join("db/migrate/20261214212113_create_timekeeping_clock_rules_and_category_switches")
 require Rails.root.join("db/migrate/20261208080000_create_external_workforce_cutoff_carry")
 require Rails.root.join("db/migrate/20261208100010_create_timekeeping_period_ownership_fences")
-require Rails.root.join("db/migrate/20261208140000_create_timekeeping_handoff_rehearsals")
+require Rails.root.join("db/migrate/20261215110000_create_timekeeping_handoff_rehearsals")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:

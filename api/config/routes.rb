@@ -1208,11 +1208,6 @@ Rails.application.routes.draw do
           to: "external_workforce_history#preview_statement_obligation_conversion"
         post "external_workforce_history/snapshots/:id/convert_statements_obligations",
           to: "external_workforce_history#convert_statements_obligations"
-        get "external_workforce_history/snapshots/:id/records", to: "external_workforce_history#records"
-        get "external_workforce_history/records/:id", to: "external_workforce_history#show_record"
-        get "external_workforce_history/identity_mappings", to: "external_workforce_history#identity_mappings"
-        post "external_workforce_history/identity_mappings/:id/disposition", to: "external_workforce_history#record_disposition"
-        post "external_workforce_history/identity_mappings/:id/login_link", to: "external_workforce_history#record_login_link"
         get "external_workforce_history/statements_obligations", to: "external_workforce_history#statements_obligations"
         get "external_workforce_history/employees/:employee_id/period_evidence",
           to: "external_workforce_history#employee_period_evidence"

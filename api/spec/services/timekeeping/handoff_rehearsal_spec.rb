@@ -334,6 +334,28 @@ RSpec.describe Timekeeping::HandoffRehearsal do
   end
 
   describe "5. published external calendar cannot claim native period & cutoff carry is verified" do
+    it "retains unresolved cutoff blockers across runs and includes conflicts on the latest receipt" do
+      with_tenant do
+        snapshot, records = create_verified_snapshot!(record_specs: [
+          { record_type: "payroll_calendar_period_revision", source_id: "401", payload: { "id" => 401 } }
+        ])
+        record = records.first
+        attrs = { company: company, snapshot: snapshot, source_system: "aire", actor_user: admin,
+                  input_sha256: record.payload_sha256, created_at: Time.current }
+        first = ExternalWorkforceCutoffCarryRun.create!(attrs)
+        ExternalWorkforceCutoffCarryRecord.create!(
+          company: company, snapshot: snapshot, snapshot_record: record, source_system: "aire",
+          record_type: record.record_type, source_id: record.source_id, payload_sha256: record.payload_sha256,
+          first_run: first, last_run: first, attempts: 1, disposition: "unresolved", reason_code: "unmapped_actor"
+        )
+        latest = ExternalWorkforceCutoffCarryRun.create!(attrs.merge(counts: { "conflicts" => 1 }))
+
+        result = described_class::ReadinessEvaluator.evaluate(company: company, native_effective_on: effective_on)
+        expect(result.blocking_codes).to include("published_calendar")
+        expect(result.items.pluck(:item_key)).to include("cutoff_carry_conflicts:#{first.id}", "cutoff_carry_conflicts:#{latest.id}")
+      end
+    end
+
     it "detects already-published external calendar covering native dates, proves fence refuses it, and blocks unresolved cutoff carry conflicts" do
       # Use a non-demo company for the AirePayrollCalendarPeriod FK (since demo companies cannot hold a TimeTrackingSource)
       # to test ReadinessEvaluator's published_calendar check directly against real AirePayrollCalendarPeriod & Publication rows!

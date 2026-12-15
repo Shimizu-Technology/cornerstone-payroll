@@ -215,8 +215,6 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
     )
   end
 
-  # Stubs p3.16's exact contract: TimekeepingPeriodOwnershipFence model,
-  # Timekeeping::PeriodOwnershipFence service, and ::Transitions.
   def stub_p316_fence!(target_company, state: "native_active", activation_generation: 3, fence_effective_on: effective_on, fence_id: 77)
     fence_struct = Data.define(:id, :company_id, :state, :activation_generation, :native_effective_on) do
       def enforcing?
@@ -231,36 +229,10 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
       native_effective_on: fence_effective_on
     )
 
-    model_class = Class.new do
-      class << self
-        attr_accessor :record
-
-        def where(company_id:)
-          record && record.company_id == company_id ? [ record ] : []
-        end
-      end
-    end
-    model_class.record = record
-    stub_const("TimekeepingPeriodOwnershipFence", model_class)
-
-    error_class = Class.new(StandardError) do
-      attr_reader :code, :status
-
-      def initialize(code, message, status: :conflict)
-        @code = code
-        @status = status
-        super(message)
-      end
-    end
-
-    owned_error_class = Class.new(StandardError) do
-      attr_reader :code, :status
-
-      def initialize(message)
-        @code = "period_owned_by_native_timekeeping"
-        @status = :conflict
-        super(message)
-      end
+    # Keep the real date checks in both clock writers and the AIRE receiver.
+    # Supply only the fence row and the simulated rollback transitions.
+    allow(Timekeeping::PeriodOwnershipFence).to receive(:fence_for) do |company, lock: nil|
+      record if Timekeeping::PeriodOwnershipFence.company_id_of(company) == record.company_id
     end
 
     transition_result = Data.define(:fence, :replayed)
@@ -273,7 +245,7 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
       end
 
       def begin_rollback(request_id:, expected_generation:, reason:)
-        fence = ::TimekeepingPeriodOwnershipFence.where(company_id: @company.id).first
+        fence = ::Timekeeping::PeriodOwnershipFence.fence_for(@company)
         if expected_generation != fence.activation_generation
           raise ::Timekeeping::PeriodOwnershipFence::Error.new("stale_fence_generation", "Fence generation changed", status: :conflict)
         end
@@ -294,7 +266,7 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
           raise ::Timekeeping::PeriodOwnershipFence::Error.new("request_id_reused", "Request ID reused for another step", status: :conflict)
         end
 
-        fence = ::TimekeepingPeriodOwnershipFence.where(company_id: @company.id).first
+        fence = ::Timekeeping::PeriodOwnershipFence.fence_for(@company)
         @result_class.new(fence: fence, replayed: false)
       end
     end
@@ -306,26 +278,7 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
       @result_class = transition_result
     end
 
-    fence_module = Module.new do
-      module_function
-
-      def fence_for(company)
-        cid = company.respond_to?(:id) ? company.id : company
-        ::TimekeepingPeriodOwnershipFence.where(company_id: cid).first
-      end
-
-      def require_external_writable!(pay_period:)
-        fence = fence_for(pay_period.company_id)
-        return unless fence&.enforcing?
-        return if pay_period.end_date < fence.native_effective_on
-
-        raise ::Timekeeping::PeriodOwnershipFence::PeriodOwnedByNative.new("Native Payroll timekeeping owns this period.")
-      end
-    end
-    fence_module.const_set(:Error, error_class)
-    fence_module.const_set(:PeriodOwnedByNative, owned_error_class)
-    fence_module.const_set(:Transitions, transitions_class)
-    stub_const("Timekeeping::PeriodOwnershipFence", fence_module)
+    stub_const("Timekeeping::PeriodOwnershipFence::Transitions", transitions_class)
     record
   end
 
@@ -391,8 +344,9 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
     end
 
     it "fails closed when p3.16 fence is absent, in legacy_only/activating_native/rolling_back_to_legacy, unknown state, or missing activation_generation" do
-      expect(defined?(TimekeepingPeriodOwnershipFence)).to be_nil
-      expect(build_preflight(demo_company).evaluate.readiness_checks["period_ownership_fence_ready"]).to include(
+      missing = build_preflight(demo_company)
+      allow(missing).to receive(:ownership_fence_model_available?).and_return(false)
+      expect(missing.evaluate.readiness_checks["period_ownership_fence_ready"]).to include(
         "passed" => false, "code" => "period_ownership_fence_missing", "fence_installed" => false
       )
 
@@ -620,7 +574,7 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
       end
     end
 
-    it "Finding 2 & 3: on a live company with real AIRE source on main (without p3.16), exercises real AirePayrollEvents::Receiver, refuses a Phone clock that was never turned on, and marks p3.16 fence scenarios blocked_pending_p3_16_fence" do
+    it "Finding 2 & 3: on a live company with a real AIRE source and no configured fence, exercises real AirePayrollEvents::Receiver, refuses a Phone clock that was never turned on, and marks p3.16 fence scenarios blocked_pending_p3_16_fence" do
       # Phone clock is generally available, so a live company is eligible for it but stays off until an admin turns it on.
       configure_company!(live_company, target_admin: live_admin, target_employee: live_employee, target_worker: live_worker,
         turn_on_switch: false)

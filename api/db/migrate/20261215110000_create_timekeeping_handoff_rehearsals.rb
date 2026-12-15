@@ -7,6 +7,8 @@ require_relative "support/timekeeping_handoff_rehearsal_guards"
 # policy, with composite tenant foreign keys, demo-only insert enforcement,
 # append-only immutability triggers, and retained-evidence rollback protection.
 class CreateTimekeepingHandoffRehearsals < ActiveRecord::Migration[8.1]
+  disable_ddl_transaction!
+
   REHEARSAL_TABLE = :timekeeping_handoff_rehearsals
   ITEM_TABLE = :timekeeping_handoff_rehearsal_items
   MODES = %w[readiness_check rehearsal_dry_run rehearsal_e2e].freeze
@@ -24,8 +26,35 @@ class CreateTimekeepingHandoffRehearsals < ActiveRecord::Migration[8.1]
   UUID_PATTERN = "'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'"
 
   def up
-    execute "SET LOCAL lock_timeout = '5s'"
+    # All indexes and checks belong to new, empty tables. Release the locks
+    # on referenced tables before validating each foreign key separately.
+    with_lock_timeout do
+      create_rehearsal_tables
+    end
 
+    [ REHEARSAL_TABLE, ITEM_TABLE ].each do |table|
+      connection.foreign_keys(table).each do |key|
+        with_lock_timeout { validate_foreign_key table, name: key.name }
+      end
+    end
+  end
+
+  def down
+    with_lock_timeout do
+      drop_rehearsal_tables
+    end
+  end
+
+  private
+
+  def with_lock_timeout
+    transaction do
+      execute "SET LOCAL lock_timeout = '5s'"
+      yield
+    end
+  end
+
+  def create_rehearsal_tables
     create_table REHEARSAL_TABLE do |t|
       t.bigint :company_id, null: false
       t.bigint :fence_id
@@ -58,10 +87,10 @@ class CreateTimekeepingHandoffRehearsals < ActiveRecord::Migration[8.1]
       t.check_constraint "fence_generation >= 0", name: :tk_hr_generation_check
       t.check_constraint "outcome IN (#{OUTCOMES.map { |s| "'#{s}'" }.join(', ')})", name: :tk_hr_outcome_check
       t.check_constraint "blocking_count >= 0", name: :tk_hr_blocking_count_check
-      t.check_constraint "(outcome = 'blocked') = (blocking_count > 0)", name: :tk_hr_outcome_blocking_check
+      t.check_constraint "outcome IS NOT NULL AND blocking_count IS NOT NULL AND (outcome = 'blocked') = (blocking_count > 0)", name: :tk_hr_outcome_blocking_check
       t.check_constraint "jsonb_typeof(blocking_codes) = 'array'", name: :tk_hr_blocking_codes_json_check
       t.check_constraint "inventory_checksum ~ #{SHA256_PATTERN}", name: :tk_hr_inventory_checksum_check
-      t.check_constraint "(outcome = 'cleared') = (clearance_digest IS NOT NULL)", name: :tk_hr_clearance_presence_check
+      t.check_constraint "outcome IS NOT NULL AND (outcome = 'cleared') = (clearance_digest IS NOT NULL)", name: :tk_hr_clearance_presence_check
       t.check_constraint "clearance_digest IS NULL OR clearance_digest ~ #{SHA256_PATTERN}", name: :tk_hr_clearance_digest_check
       t.check_constraint "jsonb_typeof(check_results) = 'object'", name: :tk_hr_check_results_json_check
       t.check_constraint "jsonb_typeof(summary) = 'object'", name: :tk_hr_summary_json_check
@@ -69,11 +98,11 @@ class CreateTimekeepingHandoffRehearsals < ActiveRecord::Migration[8.1]
       t.check_constraint "request_id ~ #{UUID_PATTERN}", name: :tk_hr_request_id_check
     end
 
-    add_foreign_key REHEARSAL_TABLE, :companies, on_delete: :restrict
+    add_foreign_key REHEARSAL_TABLE, :companies, on_delete: :restrict, validate: false
     add_foreign_key REHEARSAL_TABLE, :timekeeping_period_ownership_fences,
       column: %i[fence_id company_id], primary_key: %i[id company_id],
-      name: :fk_tk_hr_fence, on_delete: :restrict
-    add_foreign_key REHEARSAL_TABLE, :users, column: :actor_user_id, on_delete: :restrict
+      name: :fk_tk_hr_fence, on_delete: :restrict, validate: false
+    add_foreign_key REHEARSAL_TABLE, :users, column: :actor_user_id, on_delete: :restrict, validate: false
 
     create_table ITEM_TABLE do |t|
       t.bigint :company_id, null: false
@@ -105,8 +134,8 @@ class CreateTimekeepingHandoffRehearsals < ActiveRecord::Migration[8.1]
       t.check_constraint "char_length(btrim(source_record_type)) BETWEEN 1 AND 120", name: :tk_hri_source_type_check
       t.check_constraint "char_length(btrim(source_record_id)) BETWEEN 1 AND 160", name: :tk_hri_source_id_check
       t.check_constraint "status IN (#{ITEM_STATUSES.map { |s| "'#{s}'" }.join(', ')})", name: :tk_hri_status_check
-      t.check_constraint "(status = 'blocking') = blocking", name: :tk_hri_blocking_status_check
-      t.check_constraint "blocking = (blocking_code IS NOT NULL)", name: :tk_hri_blocking_code_check
+      t.check_constraint "status IS NOT NULL AND blocking IS NOT NULL AND (status = 'blocking') = blocking", name: :tk_hri_blocking_status_check
+      t.check_constraint "blocking IS NOT NULL AND blocking = (blocking_code IS NOT NULL)", name: :tk_hri_blocking_code_check
       t.check_constraint "char_length(btrim(disposition)) BETWEEN 1 AND 200", name: :tk_hri_disposition_check
       t.check_constraint "paying_path IN (#{PAYING_PATHS.map { |s| "'#{s}'" }.join(', ')})", name: :tk_hri_paying_path_check
       t.check_constraint "paying_path_count >= 0", name: :tk_hri_paying_path_count_check
@@ -114,18 +143,17 @@ class CreateTimekeepingHandoffRehearsals < ActiveRecord::Migration[8.1]
       t.check_constraint "jsonb_typeof(details) = 'object'", name: :tk_hri_details_json_check
     end
 
-    add_foreign_key ITEM_TABLE, :companies, on_delete: :restrict
+    add_foreign_key ITEM_TABLE, :companies, on_delete: :restrict, validate: false
     add_foreign_key ITEM_TABLE, REHEARSAL_TABLE,
       column: %i[rehearsal_id company_id], primary_key: %i[id company_id],
-      name: :fk_tk_hri_rehearsal, on_delete: :restrict
-    add_foreign_key ITEM_TABLE, :users, column: :owner_user_id, on_delete: :restrict
+      name: :fk_tk_hri_rehearsal, on_delete: :restrict, validate: false
+    add_foreign_key ITEM_TABLE, :users, column: :owner_user_id, on_delete: :restrict, validate: false
 
     execute TimekeepingHandoffRehearsalGuards.schema_sql
     install_rls_policies
   end
 
-  def down
-    execute "SET LOCAL lock_timeout = '5s'"
+  def drop_rehearsal_tables
     # Retained rehearsal and clearance records are release-gate evidence.
     # app.rls_mode = 'system' evaluates the RLS policy across all tenants even
     # under FORCE RLS and NOBYPASSRLS roles (where row_security = off errors).
@@ -138,8 +166,6 @@ class CreateTimekeepingHandoffRehearsals < ActiveRecord::Migration[8.1]
     execute "DROP FUNCTION IF EXISTS protect_timekeeping_handoff_rehearsals()"
     execute "DROP FUNCTION IF EXISTS guard_timekeeping_handoff_rehearsal_demo_only()"
   end
-
-  private
 
   def install_rls_policies
     execute File.read(Rails.root.join("db/rls_policies.sql"))

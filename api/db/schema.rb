@@ -9228,8 +9228,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_110000) do
     t.index ["company_id", "rehearsal_id"], name: "idx_tk_hri_company_rehearsal"
     t.index ["owner_user_id"], name: "idx_tk_hri_owner", where: "(owner_user_id IS NOT NULL)"
     t.index ["rehearsal_id", "check_code", "item_key"], name: "idx_tk_hri_rehearsal_key", unique: true
-    t.check_constraint "(status::text = 'blocking'::text) = blocking", name: "tk_hri_blocking_status_check"
-    t.check_constraint "blocking = (blocking_code IS NOT NULL)", name: "tk_hri_blocking_code_check"
+    t.check_constraint "blocking IS NOT NULL AND blocking = (blocking_code IS NOT NULL)", name: "tk_hri_blocking_code_check"
     t.check_constraint "char_length(btrim(disposition::text)) >= 1 AND char_length(btrim(disposition::text)) <= 200", name: "tk_hri_disposition_check"
     t.check_constraint "char_length(btrim(item_key::text)) >= 1 AND char_length(btrim(item_key::text)) <= 200", name: "tk_hri_item_key_check"
     t.check_constraint "char_length(btrim(source_record_id::text)) >= 1 AND char_length(btrim(source_record_id::text)) <= 160", name: "tk_hri_source_id_check"
@@ -9239,6 +9238,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_110000) do
     t.check_constraint "jsonb_typeof(details) = 'object'::text", name: "tk_hri_details_json_check"
     t.check_constraint "paying_path::text = ANY (ARRAY['none'::character varying, 'legacy_settlement'::character varying, 'native_next_regular'::character varying, 'native_corrective_paycheck'::character varying, 'not_payable'::character varying, 'conflict_multiple_paths'::character varying]::text[])", name: "tk_hri_paying_path_check"
     t.check_constraint "paying_path_count >= 0", name: "tk_hri_paying_path_count_check"
+    t.check_constraint "status IS NOT NULL AND blocking IS NOT NULL AND (status::text = 'blocking'::text) = blocking", name: "tk_hri_blocking_status_check"
     t.check_constraint "status::text = ANY (ARRAY['blocking'::character varying, 'cleared'::character varying, 'accounted'::character varying, 'pinned'::character varying, 'fenced'::character varying, 'verified'::character varying]::text[])", name: "tk_hri_status_check"
   end
 
@@ -9267,8 +9267,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_110000) do
     t.index ["company_id", "request_id"], name: "idx_tk_hr_company_request", unique: true
     t.index ["fence_id", "company_id"], name: "idx_tk_hr_fence", where: "(fence_id IS NOT NULL)"
     t.index ["id", "company_id"], name: "idx_tk_hr_tenant_key", unique: true
-    t.check_constraint "(outcome::text = 'blocked'::text) = (blocking_count > 0)", name: "tk_hr_outcome_blocking_check"
-    t.check_constraint "(outcome::text = 'cleared'::text) = (clearance_digest IS NOT NULL)", name: "tk_hr_clearance_presence_check"
     t.check_constraint "blocking_count >= 0", name: "tk_hr_blocking_count_check"
     t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 500", name: "tk_hr_reason_check"
     t.check_constraint "clearance_digest IS NULL OR clearance_digest::text ~ '^[0-9a-f]{64}$'::text", name: "tk_hr_clearance_digest_check"
@@ -9279,6 +9277,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_110000) do
     t.check_constraint "jsonb_typeof(check_results) = 'object'::text", name: "tk_hr_check_results_json_check"
     t.check_constraint "jsonb_typeof(summary) = 'object'::text", name: "tk_hr_summary_json_check"
     t.check_constraint "mode::text = ANY (ARRAY['readiness_check'::character varying, 'rehearsal_dry_run'::character varying, 'rehearsal_e2e'::character varying]::text[])", name: "tk_hr_mode_check"
+    t.check_constraint "outcome IS NOT NULL AND (outcome::text = 'cleared'::text) = (clearance_digest IS NOT NULL)", name: "tk_hr_clearance_presence_check"
+    t.check_constraint "outcome IS NOT NULL AND blocking_count IS NOT NULL AND (outcome::text = 'blocked'::text) = (blocking_count > 0)", name: "tk_hr_outcome_blocking_check"
     t.check_constraint "outcome::text = ANY (ARRAY['blocked'::character varying, 'cleared'::character varying]::text[])", name: "tk_hr_outcome_check"
     t.check_constraint "request_id::text ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text", name: "tk_hr_request_id_check"
   end
