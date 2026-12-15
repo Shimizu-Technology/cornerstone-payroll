@@ -199,11 +199,13 @@ module Timekeeping
       missing.any?
     end
 
-    # Review lists a flagged location check as an exception (p3.03), so a punch the
-    # site rules let through but flagged, or one with no clean "allowed" result, stays pending.
+    # Review lists a flagged location check as an exception (p3.03). A punch with no
+    # location check at all is fine; one that has a check without a clean "allowed"
+    # decision (flagged, blocked, missing or null) keeps the shift pending.
     def location_flagged?(company:, shift:)
       TimekeepingPunch.where(company_id: company.id, shift_id: shift.id).not_undone
-        .where("metadata -> 'location_check' ->> 'decision' IS NOT NULL AND metadata -> 'location_check' ->> 'decision' <> 'allowed'")
+        .where("jsonb_typeof(metadata -> 'location_check') IS NOT NULL AND jsonb_typeof(metadata -> 'location_check') <> 'null'")
+        .where("COALESCE(metadata -> 'location_check' ->> 'decision', '') <> 'allowed'")
         .exists?
     end
 

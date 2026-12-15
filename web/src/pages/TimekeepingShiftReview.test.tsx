@@ -3292,6 +3292,30 @@ describe('TimekeepingShiftReview', () => {
       expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
       await waitFor(() => expect(odd.listBatches).toHaveBeenCalled());
       expect(screen.queryByText('Recent approval batches')).toBeNull();
+      cleanup();
+
+      // A list with a null entry (and a good one) renders the good one and never throws.
+      const mixed = {
+        ...base,
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+        listBatches: vi.fn().mockResolvedValue({
+          batches: [null, { id: '7', saved_count: 2, created_at: '2026-12-07T09:00:00+10:00', finalized_at: null, reason: 'Checked', actor_name: 'Sam', status: 'active', reversible: true }],
+        }),
+      };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={mixed as never} />);
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      expect(await screen.findByText(/Batch #7/)).toBeTruthy();
+      cleanup();
+
+      const onlyNull = {
+        ...base,
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+        listBatches: vi.fn().mockResolvedValue({ batches: [null] }),
+      };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={onlyNull as never} />);
+      expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
+      await waitFor(() => expect(onlyNull.listBatches).toHaveBeenCalled());
+      expect(screen.queryByText('Recent approval batches')).toBeNull();
     });
 
     it('shows the auto-approved badge in the queue and the provenance in the shift details', async () => {

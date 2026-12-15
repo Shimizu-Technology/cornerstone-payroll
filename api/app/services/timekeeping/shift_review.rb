@@ -959,7 +959,15 @@ module Timekeeping
         requested_count: rows.size,
         results: results
       )
-      return build_replayed_bulk_result(finalized_batch, key) if already_finalized
+      if already_finalized
+        # Another request finalized this batch first: the stored results get the same
+        # check against the groups the reviewer covers now, not when this request began.
+        require_replay_within_current_groups!(
+          finalized_batch,
+          self.class.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
+        )
+        return build_replayed_bulk_result(finalized_batch, key)
+      end
 
       Result.new(
         status_code: 200,

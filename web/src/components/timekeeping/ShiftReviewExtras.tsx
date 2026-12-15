@@ -207,6 +207,19 @@ interface ReviewBatchesPanelProps {
   onUndone: () => void;
 }
 
+/** Keeps only well-formed batch rows, so one bad entry never breaks the panel. */
+function validBatches(raw: unknown): TimekeepingReviewBatchItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((row): row is TimekeepingReviewBatchItem => {
+    if (typeof row !== 'object' || row === null) return false;
+    const batch = row as Partial<TimekeepingReviewBatchItem>;
+    return (typeof batch.id === 'string' || typeof batch.id === 'number')
+      && typeof batch.saved_count === 'number'
+      && typeof batch.created_at === 'string'
+      && typeof batch.reason === 'string';
+  });
+}
+
 /** Recent bulk approval batches in the reviewer's scope, with reversible undo (p3.09). */
 export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone }: ReviewBatchesPanelProps) {
   const [batches, setBatches] = useState<TimekeepingReviewBatchItem[] | null>(null);
@@ -228,7 +241,7 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
     try {
       const data = await reviewsApi.listBatches();
       // An unexpected reply is treated as "no batches"; this panel never blocks the queue.
-      if (seq === loadSeqRef.current) setBatches(Array.isArray(data?.batches) ? data.batches : []);
+      if (seq === loadSeqRef.current) setBatches(validBatches(data?.batches));
     } catch (err) {
       if (seq === loadSeqRef.current && err instanceof ApiError && (err.status === 403 || err.status === 404)) {
         setHidden(true);

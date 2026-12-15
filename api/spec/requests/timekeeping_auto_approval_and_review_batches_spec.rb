@@ -525,6 +525,41 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(shift_detail(@clean)["auto_approved"]).to be(true)
     end
 
+    it "keeps a shift pending when a punch carries a location check with no decision" do
+      setup_team!
+      ana_user, ana_link = make_worker(ana, "user_p309_ana_nodecision")
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480)
+      put "/api/v1/admin/timekeeping_location_rules/sites/#{@site.id}/pin",
+        params: { latitude: "13.474500", longitude: "144.750500", radius_meters: 150, label: "Main Site" }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      put "/api/v1/admin/timekeeping_location_rules/policy",
+        params: { enforcement: "flag", unavailable_action: "block" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      schedule!(ana, "2026-12-07", 540, 780)
+
+      # The clock-in records a location check, but its decision is missing (punch evidence is append-only,
+      # so the stored check is shaped at the source).
+      allow(Timekeeping::Geofence).to receive(:evaluate).and_wrap_original do |original, **kwargs|
+        original.call(**kwargs).with(decision: nil)
+      end
+      inside = { status: "captured", latitude: 13.4746, longitude: 144.7506, accuracy_meters: 12 }
+      travel_to(guam.local(2026, 12, 7, 9, 0)) do
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "nodec-in", site_id: @site.id, work_category_id: @category.id, location: inside }.to_json,
+          headers: worker_headers(ana_user, ana_link)
+        expect(response).to have_http_status(:created), response.body
+        @no_decision = response.parsed_body.dig("shift", "id")
+      end
+      TenantScope.with_company(company.id) do
+        check = TimekeepingPunch.where(company_id: company.id, shift_id: @no_decision).first.metadata.fetch("location_check")
+        expect(check).to include("decision" => nil)
+      end
+      travel_to(guam.local(2026, 12, 7, 13, 0)) { clock_out!(ana_user, ana_link, "nodec-out") }
+      expect(shift_detail(@no_decision)["current_review_status"]).to eq("pending")
+      expect(shift_detail(@no_decision)["auto_approved"]).to be(false)
+    end
+
     it "rolls back to a savepoint and leaves the shift pending when auto-approval raises an error during clock-out" do
       setup_team!
       ana_user, ana_link = make_worker(ana, "user_p309_ana_err")
@@ -611,6 +646,35 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
         expect(TimekeepingReviewBatch.where(id: batch_id).count).to eq(1)
         expect(TimekeepingShiftReviewDecision.where(shift_id: s1, decision_source: "bulk_batch").count).to eq(1)
       end
+    end
+
+    it "checks current review groups when another request finalized the batch first" do
+      setup_team!
+      TenantScope.with_company(company.id) do
+        TimekeepingReviewGroupReviewer.create!(company: company, review_group: @back, user: supervisor_front, status: "active",
+          assigned_by_user: org_admin, assigned_at: 10.days.ago)
+      end
+      s1 = create_shift!(ana, 3, 9, 13)
+      payload = {
+        action_key: "sup-concurrent-replay", review_status: "approved", reason: "Front team verified",
+        items: [ bulk_item(s1, user: supervisor_front, base: "supervisor") ]
+      }.to_json
+
+      # Group A (Front) is taken away after this request approved the shift but before it
+      # finalizes, and a concurrent request has finalized the same batch.
+      allow_any_instance_of(Timekeeping::ShiftReview).to receive(:finalize_review_batch!).and_wrap_original do |original, *args, **kwargs|
+        TenantScope.with_company(company.id) do
+          TimekeepingReviewGroupReviewer.find_by!(company_id: company.id, review_group_id: @front.id, user_id: supervisor_front.id)
+            .update!(status: "revoked", revoked_at: Time.current, revoked_by_user: org_admin)
+        end
+        batch, = original.call(*args, **kwargs)
+        [ batch, true ]
+      end
+
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
+      expect(response.body).not_to include("Front team verified")
     end
 
     it "lets a supervisor bulk approve eligible shifts, repeat idempotently, undo untouched shifts while preserving newer decisions/corrections/locks, and enforces group, self-review, pay-redaction, and impersonation rules" do
