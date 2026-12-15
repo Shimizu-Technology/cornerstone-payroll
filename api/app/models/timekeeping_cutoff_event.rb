@@ -8,12 +8,18 @@ class TimekeepingCutoffEvent < ApplicationRecord
   belongs_to :company
   belongs_to :timekeeping_cutoff, inverse_of: :events
   belongs_to :pay_period
-  belongs_to :actor_user, class_name: "User"
+  # Native changes always have a user. A change carried from AIRE (p3.15, #888)
+  # has one only when the AIRE actor maps to a Payroll user; otherwise it keeps
+  # the actor's name as AIRE recorded it.
+  belongs_to :actor_user, class_name: "User", optional: true
+  belongs_to :external_carry_record, class_name: "ExternalWorkforceCutoffCarryRecord", optional: true
 
   validates :action, inclusion: { in: ACTIONS }
   validates :reason, presence: true, length: { maximum: REASON_MAX }
   validates :previous_cutoff_at, :cutoff_at, :policy_cutoff_at, :request_id, presence: true
   validates :notice_version, numericality: { only_integer: true, greater_than_or_equal_to: 1 }
+  validates :external_actor_label, length: { maximum: 200 }
+  validate :one_actor_source
 
   before_destroy { throw(:abort) }
 
@@ -21,5 +27,21 @@ class TimekeepingCutoffEvent < ApplicationRecord
 
   def readonly?
     persisted?
+  end
+
+  def carried?
+    external_carry_record_id.present?
+  end
+
+  def actor_name
+    actor_user&.name.presence || external_actor_label.to_s
+  end
+
+  private
+
+  def one_actor_source
+    return if actor_user_id.present? || (carried? && external_actor_label.to_s.strip.present?)
+
+    errors.add(:actor_user, "must be present")
   end
 end
