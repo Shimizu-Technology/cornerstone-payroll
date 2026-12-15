@@ -16,6 +16,7 @@ const actor = vi.hoisted(() => ({
   logoDigest: null as string | null,
   displayName: null as string | null,
   firmOpsEnabled: false,
+  employeePortalEnabled: false as boolean | undefined,
   practicePortal: false,
   accountingHandoff: false,
   employeeAppUrl: null as string | null,
@@ -70,6 +71,7 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
     payroll_intake_source_types: actor.mosa ? ['mosa_revel'] : [],
     client_capabilities: actor.delegated ? ['manage_client_configuration', 'manage_client_administration'] : [],
     firm_ops_enabled: actor.firmOpsEnabled,
+    ...(actor.employeePortalEnabled === undefined ? {} : { employee_portal_enabled: actor.employeePortalEnabled }),
     practice_portal: actor.practicePortal,
   },
   canViewClientManagement: false,
@@ -95,6 +97,7 @@ beforeEach(() => {
   actor.logoDigest = null;
   actor.displayName = null;
   actor.firmOpsEnabled = false;
+  actor.employeePortalEnabled = false;
   actor.practicePortal = false;
   actor.accountingHandoff = false;
   actor.employeeAppUrl = null;
@@ -375,12 +378,61 @@ it('hides the command shortcut badge on mobile viewports', () => {
   expect(shortcutBadge?.className).toContain('lg:inline-flex');
 });
 
-it.each(['manager', 'viewer'])('shows client branding navigation only to a %s', (access) => {
+it.each(['manager', 'viewer'])('shows client branding navigation only to a %s when employee_portal_enabled is on', (access) => {
   actor.role = 'client';
   actor.access = access;
+  actor.employeePortalEnabled = true;
   render(<MemoryRouter><Sidebar /></MemoryRouter>);
   expect(Boolean(screen.queryByRole('link', { name: 'Employee app branding & help' }))).toBe(access === 'manager');
   expect(screen.getByText(access === 'manager' ? 'Client manager' : 'Client viewer')).toBeTruthy();
+});
+
+it('hides all 3 Employee app links from client users when employee_portal_enabled is off or omitted, auto-shows when on, and leaves staff unchanged', () => {
+  actor.role = 'client';
+  actor.access = 'manager';
+  actor.employeePortalEnabled = false;
+  const view = render(<MemoryRouter><Sidebar /></MemoryRouter>);
+  expect(screen.queryByRole('link', { name: 'Employee app' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Employee app status' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Employee app branding & help' })).toBeNull();
+
+  // Fail closed when omitted from company payload.
+  actor.employeePortalEnabled = undefined;
+  view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+  expect(screen.queryByRole('link', { name: 'Employee app' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Employee app status' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Employee app branding & help' })).toBeNull();
+
+  // Client manager sees all 3 once employee_portal_enabled turns on.
+  actor.employeePortalEnabled = true;
+  view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'Employee app' }).getAttribute('href')).toBe('/companies/7/employee-app/rollout');
+  expect(screen.getByRole('link', { name: 'Employee app status' }).getAttribute('href')).toBe('/companies/7/employee-app/status');
+  expect(screen.getByRole('link', { name: 'Employee app branding & help' }).getAttribute('href')).toBe('/companies/7/employee-app');
+
+  // Client viewer sees rollout + status when on, never branding & help.
+  actor.access = 'viewer';
+  view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'Employee app' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Employee app status' })).toBeTruthy();
+  expect(screen.queryByRole('link', { name: 'Employee app branding & help' })).toBeNull();
+
+  // Client viewer with employee_portal_enabled off sees none of the 3.
+  actor.employeePortalEnabled = false;
+  view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+  expect(screen.queryByRole('link', { name: 'Employee app' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Employee app status' })).toBeNull();
+  expect(screen.queryByRole('link', { name: 'Employee app branding & help' })).toBeNull();
+
+  // Staff visibility is unchanged even when employee_portal_enabled is false.
+  actor.role = 'accountant';
+  actor.delegated = true;
+  actor.employeePortalEnabled = false;
+  view.rerender(<MemoryRouter><Sidebar /></MemoryRouter>);
+  openEverything();
+  expect(screen.getByRole('link', { name: 'Employee app' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Employee app status' })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Employee app branding & help' })).toBeTruthy();
 });
 
 it('shows Team Access navigation only to client managers when payroll.firm_ops is ON and never to viewers or when OFF', () => {

@@ -38,7 +38,7 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({
   activeCompanyId: actor.selectedId,
   activeOrganizationId: actor.organizationId,
   companies: [],
-  activeCompany: { id: 7, active: true, demo: true, name: 'Example Client',
+  activeCompany: { id: 7, active: true, demo: true, name: 'Example Client', employee_portal_enabled: true,
     client_capabilities: actor.clientConfiguration ? ['manage_client_configuration', 'manage_client_administration'] : ['manage_client_administration'] },
   canViewClientManagement: actor.clientManagement,
 }) }));
