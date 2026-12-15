@@ -69,6 +69,20 @@ RSpec.describe "Check-number worksheet", type: :request do
       .to include("3000", "3001", "3600")
   end
 
+  it "returns the same list the worksheet loads, keeping the saver's chosen printer" do
+    profile = PrinterProfile.create!(organization: company.organization, name: "Front Desk Printer",
+      check_stock_type: company.check_stock_type, check_offset_x: 0, check_offset_y: 0)
+    UserPrinterProfileSelection.create!(user: admin_user, organization: company.organization,
+      check_stock_type: company.check_stock_type, printer_profile: profile)
+
+    patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers", params: {
+      reason: "Match the paper stock", changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3100" } ]
+    }
+
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("check_print_queue", "meta", "printer_profile", "id")).to eq(profile.id)
+  end
+
   it "rolls back every requested change when one number is already used outside the worksheet" do
     other_period = create(
       :pay_period,

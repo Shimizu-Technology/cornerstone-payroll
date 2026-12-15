@@ -3,6 +3,7 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261214050517_create_external_workforce_snapshots")
 require Rails.root.join("db/migrate/20261214050519_create_external_workforce_identity_mappings")
+require Rails.root.join("db/migrate/20261215070000_create_external_workforce_cutoff_carry")
 require Rails.root.join("db/migrate/20261215080000_create_external_workforce_statement_obligations")
 
 RSpec.describe "External workforce history migrations" do
@@ -15,12 +16,14 @@ RSpec.describe "External workforce history migrations" do
   end
 
   def migrate(klass, direction)
-    migration = klass.new
+    migration = KioskPlainIndexMigration.wrap(klass.new)
     migration.suppress_messages { migration.public_send(direction) }
   end
 
+  # Statement/obligation evidence (p3.14) and cutoff carry (p3.15) reference snapshot records, so they roll back first and return last.
   def roll_back_both
     migrate(CreateExternalWorkforceStatementObligations, :down)
+    migrate(CreateExternalWorkforceCutoffCarry, :down)
     migrate(CreateExternalWorkforceIdentityMappings, :down)
     migrate(CreateExternalWorkforceSnapshots, :down)
   end
@@ -28,6 +31,7 @@ RSpec.describe "External workforce history migrations" do
   def reinstall_both
     migrate(CreateExternalWorkforceSnapshots, :up)
     migrate(CreateExternalWorkforceIdentityMappings, :up)
+    migrate(CreateExternalWorkforceCutoffCarry, :up)
     migrate(CreateExternalWorkforceStatementObligations, :up)
   end
 

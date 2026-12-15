@@ -105,9 +105,12 @@ test.describe('Payroll menu on a computer', () => {
     await page.getByRole('button', { name: 'Latte Stone Coffee' }).click();
     await expect(nav.getByRole('region', { name: 'Working on Latte Stone Coffee' })).toBeVisible();
 
+    // Check printing setup sits with the client's payroll pages, where people print checks.
+    await expect(nav.getByRole('link', { name: /^Check printing setup/ })).toHaveAttribute('href', '/check-settings');
+
     // Personal pages live in the account menu.
     await page.getByRole('button', { name: 'Open account menu' }).click();
-    for (const name of ['Account & security', 'Notifications', 'My printer & checks', 'My time-clock login']) {
+    for (const name of ['Account & security', 'Notifications', 'My time-clock login']) {
       await expect(page.getByTestId('account-menu').getByRole('link', { name })).toBeVisible();
     }
   });
@@ -121,7 +124,7 @@ test.describe('Payroll menu on a computer', () => {
     const dialog = page.getByRole('dialog', { name: 'Find a page or client' });
     const input = dialog.getByRole('textbox', { name: 'Find a page or client' });
     await input.fill('printer');
-    await expect(dialog.getByRole('button', { name: /^My printer & checks/ })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: /^Check printing setup/ })).toBeVisible();
     await input.fill('Standing Changes');
     await expect(dialog.getByRole('button', { name: /^Recurring pay changes/ })).toContainText('Used to be called “Standing Changes”');
     await input.fill('reminder');

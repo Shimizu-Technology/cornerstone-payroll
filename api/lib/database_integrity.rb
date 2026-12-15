@@ -23,6 +23,7 @@ require_relative "../db/migrate/support/timekeeping_schedule_board_guards"
 require_relative "../db/migrate/support/timekeeping_period_lock_guards"
 require_relative "../db/migrate/support/timekeeping_leave_request_guards"
 require_relative "../db/migrate/support/timekeeping_clock_rule_guards"
+require_relative "../db/migrate/support/timekeeping_review_batch_guards"
 require_relative "../db/migrate/support/audit_log_append_only_guards"
 require_relative "../db/migrate/support/payroll_source_seal_guards"
 require_relative "../db/migrate/support/native_time_pay_guards"
@@ -49,6 +50,7 @@ require_relative "../db/migrate/support/tax_intake_guards"
 require_relative "../db/migrate/support/legacy_tax_id_mapping_guards"
 require_relative "../db/migrate/support/legacy_tax_redirect_guards"
 require_relative "../db/migrate/support/external_workforce_history_guards"
+require_relative "../db/migrate/support/external_workforce_cutoff_carry_guards"
 require_relative "../db/migrate/support/external_workforce_statement_obligation_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
@@ -186,6 +188,7 @@ module DatabaseIntegrity
       NativeTimePayGuards.schema_sql +
       FinalPayRehearsalGuards.schema_sql +
       TimekeepingClockRuleGuards.schema_sql +
+      TimekeepingReviewBatchGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +
       CompanyOrganizationMoveGuard.schema_sql(schema) +
       LoanScheduleGuards.schema_sql +
@@ -213,6 +216,7 @@ module DatabaseIntegrity
       LegacyTaxIdMappingGuards.schema_sql(schema) +
       LegacyTaxRedirectGuards.schema_sql(schema) +
       ExternalWorkforceHistoryGuards.schema_sql +
+      ExternalWorkforceCutoffCarryGuards.schema_sql +
       ExternalWorkforceStatementObligationGuards.schema_sql
   end
 

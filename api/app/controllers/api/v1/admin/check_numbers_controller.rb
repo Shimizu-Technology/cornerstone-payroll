@@ -19,7 +19,8 @@ module Api
           skip_default_audit_log!
           render json: {
             updated_count: result.fetch(:updated_count),
-            check_print_queue: CheckPrintQueueService.new(pay_period: pay_period).call
+            # The same list the worksheet loads, including this person's printer.
+            check_print_queue: CheckPrintQueueService.new(pay_period: pay_period, actor: current_user).call
           }
         rescue ActiveRecord::RecordNotFound
           render json: { error: "Pay period not found" }, status: :not_found

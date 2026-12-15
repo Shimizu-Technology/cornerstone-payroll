@@ -14,12 +14,13 @@ module ExternalWorkforceHistoryHelpers
     end
   end
 
-  def aire_worker(id, first_name:, last_name:, email: nil, is_active: true, terminated_at: nil, uuid: SecureRandom.uuid)
+  def aire_worker(id, first_name:, last_name:, email: nil, is_active: true, terminated_at: nil, uuid: SecureRandom.uuid,
+                  role: "employee", kiosk: true)
     {
       "id" => id, "clerk_id" => "user_aire_#{id}", "email" => email, "first_name" => first_name, "last_name" => last_name,
-      "role" => "employee", "is_active" => is_active, "terminated_at" => terminated_at,
+      "role" => role, "is_active" => is_active, "terminated_at" => terminated_at,
       "termination_effective_on" => terminated_at&.slice(0, 10), "payroll_integration_uuid" => uuid,
-      "time_tracking_enabled" => true, "kiosk_enabled" => true, "created_at" => "2025-01-06T08:00:00.000Z"
+      "time_tracking_enabled" => kiosk, "kiosk_enabled" => kiosk, "created_at" => "2025-01-06T08:00:00.000Z"
     }
   end
 

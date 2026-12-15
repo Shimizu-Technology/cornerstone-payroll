@@ -421,6 +421,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
         item('Client overview', '/app', 'lucide-layout-dashboard'),
         item('Pay periods', companyPath('/pay-runs', '/pay-periods'), 'lucide-calendar-days'),
         item('Checks & payments', '/checks-payments', 'lucide-wallet-cards'),
+        item('Check printing setup', '/check-settings', 'lucide-printer'),
         item('Reports', '/reports', 'lucide-file-chart-column'),
         ...(firmOps ? [item('Payroll transmittals', '/tools/transmittals', 'lucide-send')] : []),
         item('Scan timecards', '/tools/timecard-ocr', 'lucide-scan-line'),
@@ -464,6 +465,7 @@ function expectedStaffSections(scenario: StaffScenario): RenderedSidebarSection[
   const time = [
     ...(timekeeping && clientGrants
       ? [
+          ...(leaveRequests ? [item("Today & Who's Working", '/companies/7/timekeeping-today', 'lucide-sun')] : []),
           item('Review shifts', '/companies/7/timekeeping-review', 'lucide-clock'),
           item('Weekly schedule', '/companies/7/timekeeping-schedule', 'lucide-calendar-plus'),
           item("Who's working", '/companies/7/timekeeping-team', 'lucide-users-round'),
@@ -632,7 +634,7 @@ const BEFORE_PRIMARY_CLIENT = (portals: boolean): string[] => [
 const BEFORE_TOOLS_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals', '/tools/finance', '/reports/client-profitability', '/tools/invoices', '/tools/expenses'];
 const BEFORE_TOOLS_NON_ADMIN = ['/tools/timecard-ocr', '/tools/transmittals'];
 const BEFORE_TIMEKEEPING_DEMO = [
-  '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-practice-choices', '/companies/7/timekeeping-staff-time-history', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-schedule', '/companies/7/timekeeping-team', '/companies/7/timekeeping-leave', '/companies/7/timekeeping-clock-rules', '/companies/7/timekeeping-work-details', '/companies/7/timekeeping-hours-report', '/companies/7/timekeeping-roles-access',
+  '/companies/7/timekeeping-today', '/companies/7/timekeeping-assignments', '/companies/7/timekeeping-practice-choices', '/companies/7/timekeeping-staff-time-history', '/companies/7/timekeeping-kiosks', '/companies/7/timekeeping-review', '/companies/7/timekeeping-schedule', '/companies/7/timekeeping-team', '/companies/7/timekeeping-leave', '/companies/7/timekeeping-clock-rules', '/companies/7/timekeeping-work-details', '/companies/7/timekeeping-hours-report', '/companies/7/timekeeping-roles-access',
   '/companies/7/timekeeping-location-rules', '/companies/7/timekeeping-workforce-exports', '/companies/7/timekeeping-activity-history',
 ];
 const BEFORE_SETTINGS = (role: TestRole, demo: boolean, portals: boolean): string[] => {
@@ -949,9 +951,9 @@ describe('Folding: only setup and firm groups fold, with a count, remembered per
 
 describe('Account menu holds the personal pages', () => {
   it.each([
-    { role: 'org_admin', expected: ['Account & security', "What's new", 'Notifications', 'My printer & checks', 'My time-clock login'] },
-    { role: 'manager', expected: ['Account & security', "What's new", 'Notifications', 'My printer & checks', 'My time-clock login'] },
-    { role: 'accountant', expected: ['Account & security', "What's new", 'Notifications', 'My printer & checks', 'My time-clock login'] },
+    { role: 'org_admin', expected: ['Account & security', "What's new", 'Notifications', 'My time-clock login'] },
+    { role: 'manager', expected: ['Account & security', "What's new", 'Notifications', 'My time-clock login'] },
+    { role: 'accountant', expected: ['Account & security', "What's new", 'Notifications', 'My time-clock login'] },
     { role: 'client', expected: ['Account & security', "What's new", 'Notifications'] },
   ] as const)('lists the personal pages for $role', ({ role, expected }) => {
     configureScenario(role, 'normal');
@@ -971,7 +973,7 @@ describe('Account menu holds the personal pages', () => {
       </MemoryRouter>,
     );
     const labels = readAccountMenu().map((link) => link.label);
-    expect(labels).toContain('My printer & checks');
+    expect(labels).toEqual(['Account & security', "What's new", 'Notifications']);
     expect(labels).not.toContain('My time-clock login');
   });
 });
@@ -1067,7 +1069,9 @@ describe('Surfaced pages keep their own route gates', () => {
   });
 
   it.each([
-    ['printer', 'My printer & checks'],
+    ['printer', 'Check printing setup'],
+    ['check settings', 'Check printing setup'],
+    ['My printer & checks', 'Check printing setup'],
     ['W-2', 'Year-end filing'],
     ['941', 'Agency notices'],
     ['health card', 'Licenses & certificates'],
@@ -1141,7 +1145,7 @@ describe('Surfaced pages keep their own route gates', () => {
     };
     expect(await badge('Year-end filing', /^Year-end filing/)).toBe('All clients');
     expect(await badge('Pay periods', /^Pay periods/)).toBe('Normal Client');
-    expect(await badge('My printer', /^My printer & checks/)).toBe('Just you');
+    expect(await badge('Check printing', /^Check printing setup/)).toBe('Just you');
   });
 });
 

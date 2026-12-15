@@ -284,14 +284,17 @@ export function CheckSettingsPage() {
     return !hasUnsavedCheckSettings || window.confirm(message);
   }, [hasUnsavedCheckSettings]);
 
-  const loadProfiles = useCallback(async () => {
+  // Returns the printers it loaded, or null when the list couldn't be read.
+  const loadProfiles = useCallback(async (): Promise<PrinterProfile[] | null> => {
     try {
       const data = await printerProfilesApi.list();
       setProfiles(data.printer_profiles);
       setProfileSelections(data.selections);
       setActivePrinterProfileId(data.active_printer_profile_id ?? null);
+      return data.printer_profiles;
     } catch {
       // Non-critical — profiles section just stays empty
+      return null;
     }
   }, []);
 
@@ -522,9 +525,11 @@ export function CheckSettingsPage() {
       setProfileSaving(false);
       return;
     }
+    const name = newProfileName.trim();
+    let response: Awaited<ReturnType<typeof printerProfilesApi.create>>;
     try {
-      const response = await printerProfilesApi.create({
-        name: newProfileName.trim(),
+      response = await printerProfilesApi.create({
+        name,
         description: newProfileDescription.trim() || null,
         notes: newProfileNotes.trim() || null,
         check_stock_type: stockType,
@@ -532,6 +537,32 @@ export function CheckSettingsPage() {
         check_offset_y: parseOffsetInput(offsetY),
         check_layout_config: layoutConfig,
       });
+    } catch (err) {
+      const status = (err as { status?: unknown } | null)?.status;
+      // A refusal (4xx) means nothing was saved. Without an answer (no
+      // connection, 0, 5xx) it may have been: read the list and say what's
+      // there, and never send the save again on our own.
+      if (typeof status === 'number' && status > 0 && status < 500) {
+        setError(err instanceof Error ? err.message : 'Failed to save profile');
+      } else {
+        const saved = await loadProfiles();
+        const match = saved?.find((profile) => profile.name.trim().toLowerCase() === name.toLowerCase() && profile.check_stock_type === stockType);
+        if (match) {
+          setNewProfileName('');
+          setNewProfileDescription('');
+          setNewProfileNotes('');
+          setShowAddProfile(false);
+          setSuccess(`We didn't get an answer, but “${match.name}” is saved in Your printers. Choose Use This Profile on it to start using it.`);
+        } else if (saved) {
+          setError(`We didn't get an answer, and “${name}” isn't in Your printers, so it wasn't saved. Check your connection, then save it again.`);
+        } else {
+          setError(`We didn't get an answer and couldn't check Your printers. Reload this page to see whether “${name}” was saved before you save it again.`);
+        }
+      }
+      setProfileSaving(false);
+      return;
+    }
+    try {
       await printerProfilesApi.selectForMe(stockType, response.printer_profile.id);
       setNewProfileName('');
       setNewProfileDescription('');
@@ -563,7 +594,13 @@ export function CheckSettingsPage() {
       setSuccess(`Saved and selected “${response.printer_profile.name}” for you.`);
       await loadProfiles();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save profile');
+      // Saved, but not chosen: say so, so nobody saves it a second time.
+      setNewProfileName('');
+      setNewProfileDescription('');
+      setNewProfileNotes('');
+      setShowAddProfile(false);
+      await loadProfiles();
+      setError(`Saved “${response.printer_profile.name}”, but couldn't select it for you${err instanceof Error && err.message ? ` (${err.message})` : ''}. Choose Use This Profile on it in Your printers.`);
     } finally {
       setProfileSaving(false);
     }
@@ -745,7 +782,7 @@ export function CheckSettingsPage() {
   if (loading) {
     return (
       <div className="min-h-screen bg-gray-50">
-        <Header title="My printer & checks" />
+        <Header title="Check printing setup" />
         <div className="p-8 text-center text-gray-500">Loading…</div>
       </div>
     );
@@ -754,7 +791,7 @@ export function CheckSettingsPage() {
   return (
     <div className="min-h-screen bg-gray-50">
       <Header
-        title="My printer & checks"
+        title="Check printing setup"
         description={canManageClientCheckSettings
           ? 'Choose your personal printer calibration and manage check controls for the active payroll client.'
           : 'Choose and calibrate the printer profile you use. Client-wide check controls stay protected.'}
@@ -809,19 +846,29 @@ export function CheckSettingsPage() {
               <p className="mt-1 font-mono font-semibold text-slate-900">X {offsetX || '0.000'} / Y {offsetY || '0.000'}</p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-              <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Selection scope</p>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Who this affects</p>
               <p className="mt-1 font-semibold text-slate-900">Only your account</p>
             </div>
           </CardContent>
         </Card>
 
+        <nav aria-label="Start here" className="rounded-2xl border border-blue-100 bg-blue-50 p-4 text-blue-950">
+          <p className="font-semibold">Start here</p>
+          <p className="mt-1 text-sm">Do these once for each printer. After that, print checks from the pay period&apos;s <strong>Checks</strong> tab.</p>
+          <ol className="mt-3 grid gap-2 sm:grid-cols-3">
+            <li><a href="#printer-profiles" className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">1</span>Add or choose your printer</a></li>
+            <li><a href="#line-up-checks" className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">2</span>Print a test page and line it up</a></li>
+            <li><a href={canManageClientCheckSettings ? '#check-numbers' : '#how-check-printing-works'} className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">3</span>{canManageClientCheckSettings ? 'Check the next check number' : 'See how printing works'}</a></li>
+          </ol>
+        </nav>
+
         {/* Printer Profiles */}
-        <Card>
+        <Card id="printer-profiles" className="scroll-mt-4">
           <div className="flex flex-col gap-4 border-b p-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="font-semibold text-gray-900">Printer Profiles</h2>
+              <h2 className="font-semibold text-gray-900">Your printers</h2>
               <p className="text-sm text-gray-500 mt-0.5">
-                Save and switch between alignment settings for different printers.
+                Each printer profile saves how checks line up on one printer. Pick the one you print with.
               </p>
               <p className="text-xs text-blue-700 mt-1">
                 Everyone in your organization can reuse these profiles. Selecting one changes only
@@ -1015,9 +1062,9 @@ export function CheckSettingsPage() {
         </Card>
 
         {/* Check Stock Settings */}
-        <Card>
+        <Card id="line-up-checks" className="scroll-mt-4">
           <div className="p-4 border-b">
-            <h2 className="font-semibold text-gray-900">{canManageClientCheckSettings ? 'Check Stock Configuration' : 'Printer Calibration'}</h2>
+            <h2 className="font-semibold text-gray-900">{canManageClientCheckSettings ? 'Check paper and alignment' : 'Line up checks with your printer'}</h2>
             <p className="text-sm text-gray-500 mt-0.5">
               {canManageClientCheckSettings
                 ? 'Use the simple controls below to line the PDF up with your check stock. Most people should not need the advanced section.'
@@ -1183,7 +1230,7 @@ export function CheckSettingsPage() {
               <div className="rounded-lg border border-blue-100 bg-blue-50 px-4 py-3">
                 <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
                   <div>
-                    <Label htmlFor="test-check-type">Test Print</Label>
+                    <Label htmlFor="test-check-type">Test print</Label>
                     <p className="mt-1 text-xs text-blue-900">
                       Generate a preview from the current draft settings, then print from the browser just like a real check.
                     </p>
@@ -1196,8 +1243,8 @@ export function CheckSettingsPage() {
                       className="w-56 bg-white"
                     >
                       <option value="payroll">Payroll check</option>
-                      <option value="fit">FIT tax check</option>
-                      <option value="grt">GRT check</option>
+                      <option value="fit">Income tax (FIT) check</option>
+                      <option value="grt">Gross receipts tax (GRT) check</option>
                       <option value="vendor">Vendor check</option>
                     </Select>
                     <Button variant="outline" onClick={handleTestCheckPdf} type="button" disabled={generatingTestCheck}>
@@ -1218,8 +1265,8 @@ export function CheckSettingsPage() {
                 )}
               </Button>
               <p className="text-xs text-gray-500">
-                The alignment test now marks the configured check-face anchors and stub row baselines.
-                Print on plain paper or a photocopy of real check stock, confirm alignment, then print on live check stock.
+                The alignment test page marks where each part of the check will print.
+                Print it on plain paper, hold it up against a real blank check, and adjust until they match. Then print on real check paper.
               </p>
             </div>
 
@@ -1316,9 +1363,9 @@ export function CheckSettingsPage() {
         </Card>
 
         {/* Check Number Sequencing */}
-        <Card>
+        <Card id="check-numbers" className="scroll-mt-4">
           <div className="p-4 border-b">
-            <h2 className="font-semibold text-gray-900">Check Number Sequencing</h2>
+            <h2 className="font-semibold text-gray-900">Check numbers</h2>
             <p className="text-sm text-gray-500 mt-0.5">
               The next check number is automatically assigned at payroll commit and increments sequentially.
             </p>
@@ -1360,17 +1407,19 @@ export function CheckSettingsPage() {
         </Card></>}
 
         {/* How it works */}
-        <Card>
+        <Card id="how-check-printing-works" className="scroll-mt-4">
           <div className="p-4 border-b">
-            <h2 className="font-semibold text-gray-900">How Check Printing Works</h2>
+            <h2 className="font-semibold text-gray-900">How check printing works</h2>
           </div>
           <CardContent className="p-4">
             <ol className="text-sm text-gray-700 space-y-2 list-decimal list-inside">
+              <li>Add your printer here once, under <strong>Your printers</strong>, and print a test page to line it up. <strong>Print checks</strong> only lets you choose from the printers added here.</li>
               <li>Run and commit a payroll — check numbers are automatically assigned.</li>
               <li>Open the pay run and go to its <strong>Checks</strong> section.</li>
-              <li>Select <strong>Print checks</strong>, review the queue, and generate a saved package. The checks are then marked prepared.</li>
-              <li>Load your pre-printed check stock, print the saved PDF, and inspect the paper.</li>
-              <li>If you need another copy, generate another package from the same check list.</li>
+              <li>Select <strong>Print checks</strong>, check the numbers against your paper (use <strong>Number checks starting from</strong> to fill them in order), and save a package. The checks are then marked prepared.</li>
+              <li>Load your check paper, open the saved PDF, print it at actual size, and look over the checks.</li>
+              <li>After each check is handed over, choose <strong>Record Issued</strong> for it on the Checks tab.</li>
+              <li>If you need another copy, open <strong>Print checks</strong>, choose <strong>Create another package</strong>, then <strong>Select all checks</strong>, and save the new package.</li>
               <li>If a check is damaged, use <strong>Reissue</strong> to preserve the old record and assign a new number.</li>
               <li>If a check must be cancelled, use <strong>Void</strong> with a written reason.</li>
             </ol>

@@ -419,6 +419,18 @@ export function ShiftFixDrawer({
                 </Alert>
               )}
 
+              {shift.auto_approved && shift.current_decision && (
+                <Alert tone="info">
+                  <div data-testid="shift-auto-approved-callout" className="space-y-2">
+                    <p className="font-semibold">Auto-approved</p>
+                    <p>
+                      Approved automatically as an ordinary shift on {formatGuamDateTime(shift.current_decision.decided_at)}.
+                      {shift.current_decision.reason ? ` ${shift.current_decision.reason}` : ''}
+                    </p>
+                  </div>
+                </Alert>
+              )}
+
               {error && <Alert tone="error">{error}</Alert>}
 
               {conflictMessage && (
@@ -1189,6 +1201,9 @@ export function ShiftFixDrawer({
                             <span className="font-semibold text-neutral-900">
                               {reviewStatusLabel(dec.review_status)}
                             </span>
+                            {dec.decision_source === 'auto_approval' && ' (auto-approved)'}
+                            {dec.decision_source === 'bulk_batch' && dec.review_batch_id && ` (batch #${dec.review_batch_id})`}
+                            {dec.decision_source === 'batch_undo' && dec.review_batch_id && ` (undo batch #${dec.review_batch_id})`}
                             {' · '}
                             {formatSecondsAsHours(dec.compensable_worked_seconds)}
                             {' · '}
@@ -1198,7 +1213,7 @@ export function ShiftFixDrawer({
                             )}
                             <span className="mt-0.5 block text-neutral-500">
                               {dec.reason ? `Note: ${dec.reason} · ` : ''}
-                              By {dec.actor_name || `User #${dec.actor_user_id}`} on {formatGuamDateTime(dec.decided_at)}
+                              By {dec.actor_name || (dec.decision_source === 'auto_approval' ? 'System (auto-approval)' : `User #${dec.actor_user_id}`)} on {formatGuamDateTime(dec.decided_at)}
                             </span>
                           </li>
                         ))}

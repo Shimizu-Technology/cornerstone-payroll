@@ -130,6 +130,7 @@ class StaffRolePolicy
   CONTROLLER_CAPABILITIES = {
     "api/v1/admin/employee_legal_texts" => :view_employee_legal_text,
     "api/v1/admin/external_workforce_history" => :manage_external_workforce_history,
+    "api/v1/admin/external_workforce_cutoff_carries" => :manage_external_workforce_history,
     "api/v1/admin/overrides_report" => :manage_client_administration,
     "api/v1/admin/payroll_entry_resolutions" => :payroll_operations,
     "api/v1/admin/payroll_standing_changes" => :manage_client_configuration,
@@ -187,6 +188,7 @@ class StaffRolePolicy
     "api/v1/admin/native_time_pay_applications" => :manage_client_configuration,
     "api/v1/admin/timekeeping_schedule_boards" => :manage_client_administration,
     "api/v1/admin/timekeeping_team_views" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_today" => :manage_client_configuration,
     "api/v1/admin/timekeeping_leave_requests" => :manage_client_configuration,
     "api/v1/admin/timekeeping_period_locks" => :manage_client_configuration,
     "api/v1/admin/timekeeping_activity_history" => :manage_client_configuration,
