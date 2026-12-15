@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
-import { timekeepingScheduleApi, type TeamActivity, type WhosWorking } from '@/services/timekeeping-schedule';
+import { clientTimekeepingScheduleApi, timekeepingScheduleApi, type TeamActivity, type WhosWorking } from '@/services/timekeeping-schedule';
 import TimekeepingTeam from './TimekeepingTeam';
 
 afterEach(() => {
@@ -363,5 +363,170 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
       recovery_source: 'missed_punch',
     });
     expect(await screen.findByText(/Recorded 3 h for Elena Gomez\. It goes to shift review\./)).toBeTruthy();
+  });
+
+  it('filters site and work category per worker, validates breaks, resets cleanly on worker switch, and submits structured payload', async () => {
+    const user = userEvent.setup();
+    const structuredActivity: TeamActivity = {
+      ...activity,
+      break_types: ['paid_rest', 'unpaid_meal'],
+      minimum_unpaid_meal_minutes: 30,
+      recordable_workers: [
+        {
+          employee_id: 55,
+          full_name: 'Ana Cruz',
+          work_choices: {
+            assignment_version: 3,
+            allowed_sites: [
+              { id: '10', name: 'Main Hangar', is_primary: true },
+              { id: '11', name: 'North Ramp', is_primary: false },
+            ],
+            allowed_work_categories: [
+              { id: '20', name: 'Flight Hours' },
+              { id: '21', name: 'Admin Duties' },
+            ],
+          },
+        },
+        {
+          employee_id: 77,
+          full_name: 'Cora Lim',
+          work_choices: {
+            assignment_version: 5,
+            allowed_sites: [{ id: '12', name: 'Harbor Kitchen', is_primary: true }],
+            allowed_work_categories: [
+              { id: '30', name: 'Line Cook' },
+              { id: '31', name: 'Prep' },
+            ],
+          },
+        },
+      ],
+    };
+    vi.spyOn(timekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(timekeepingScheduleApi, 'getActivity').mockResolvedValue(structuredActivity);
+    const createEntry = vi.spyOn(timekeepingScheduleApi, 'createStaffAssistedEntry').mockResolvedValue({
+      saved: true,
+      employee_id: 77,
+      shift: { id: '610', clocked_in_at: '2026-12-07T08:00:00+10:00', clocked_out_at: '2026-12-07T16:30:00+10:00', worked_seconds: 28_800 },
+      attendance: null,
+    });
+
+    render(<TimekeepingTeam />);
+    await user.click((await screen.findAllByRole('button', { name: 'Record work' }))[0]);
+    const dialog = await screen.findByRole('dialog');
+
+    // Pick Ana Cruz first -> sees Ana's sites and categories, zero pay/dollar rates.
+    await user.selectOptions(within(dialog).getByLabelText('Worker'), '55');
+    const siteSelect = within(dialog).getByLabelText('Work site') as HTMLSelectElement;
+    const categorySelect = within(dialog).getByLabelText('Work category / job') as HTMLSelectElement;
+    expect(Array.from(siteSelect.options).map((o) => o.text)).toEqual(['No site selected', 'Main Hangar (Primary)', 'North Ramp']);
+    expect(Array.from(categorySelect.options).map((o) => o.text)).toEqual(['No work category selected', 'Flight Hours', 'Admin Duties']);
+    expect(dialog.textContent).not.toMatch(/\$\d|\bhourly rate\b|\bwage\b/i);
+
+    await user.selectOptions(siteSelect, '10');
+    await user.selectOptions(categorySelect, '20');
+    await user.type(within(dialog).getByLabelText('Started'), '2026-12-07T08:00');
+    await user.type(within(dialog).getByLabelText('Stopped'), '2026-12-07T16:30');
+    await user.click(within(dialog).getByRole('button', { name: /Add break/i }));
+    expect(within(dialog).getByLabelText('Break 1 type')).toBeTruthy();
+
+    // Switching worker to Cora Lim cleanly resets site, category (filtered to Cora's assignment), and breaks!
+    await user.selectOptions(within(dialog).getByLabelText('Worker'), '77');
+    expect(within(dialog).queryByLabelText('Break 1 type')).toBeNull();
+    const coraSite = within(dialog).getByLabelText('Work site') as HTMLSelectElement;
+    const coraCategory = within(dialog).getByLabelText('Work category / job') as HTMLSelectElement;
+    expect(Array.from(coraSite.options).map((o) => o.text)).toEqual(['No site selected', 'Harbor Kitchen (Primary)']);
+    expect(coraSite.value).toBe('12'); // Auto-selected single site
+    expect(Array.from(coraCategory.options).map((o) => o.text)).toEqual(['No work category selected', 'Line Cook', 'Prep']);
+    expect(coraCategory.value).toBe('');
+
+    await user.selectOptions(coraCategory, '31');
+
+    // Add paid rest + unpaid meal breaks and verify validation before submit.
+    await user.click(within(dialog).getByRole('button', { name: /Add break/i }));
+    await user.selectOptions(within(dialog).getByLabelText('Break 1 type'), 'paid_rest');
+    const b1Start = within(dialog).getByLabelText('Break 1 start') as HTMLInputElement;
+    const b1End = within(dialog).getByLabelText('Break 1 end') as HTMLInputElement;
+    await user.clear(b1Start);
+    await user.type(b1Start, '2026-12-07T07:30');
+    await user.clear(b1End);
+    await user.type(b1End, '2026-12-07T07:45');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Power outage at kitchen');
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+    expect(within(dialog).getByText('Break 1 must fall within the shift window.')).toBeTruthy();
+    expect(createEntry).not.toHaveBeenCalled();
+
+    // Fix Break 1 (clears inline error) and add Break 2 (unpaid meal, fully relieved).
+    await user.clear(b1Start);
+    await user.type(b1Start, '2026-12-07T10:00');
+    expect(within(dialog).queryByText('Break 1 must fall within the shift window.')).toBeNull();
+    await user.clear(b1End);
+    await user.type(b1End, '2026-12-07T10:15');
+
+    await user.click(within(dialog).getByRole('button', { name: /Add break/i }));
+    // Lunch default 12:00–12:30 fits within 08:00–16:30.
+    expect((within(dialog).getByLabelText('Break 2 start') as HTMLInputElement).value).toBe('2026-12-07T12:00');
+    expect((within(dialog).getByLabelText('Break 2 end') as HTMLInputElement).value).toBe('2026-12-07T12:30');
+    await user.click(within(dialog).getByRole('checkbox', { name: /Fully relieved of all duty/i }));
+
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+    await waitFor(() => expect(createEntry).toHaveBeenCalledTimes(1));
+    expect(createEntry.mock.calls[0][0]).toMatchObject({
+      employee_id: 77,
+      clocked_in_at: '2026-12-07T08:00:00+10:00',
+      clocked_out_at: '2026-12-07T16:30:00+10:00',
+      reason: 'Power outage at kitchen',
+      recovery_source: 'missed_punch',
+      site_id: '12',
+      work_category_id: '31',
+      assignment_version: 5,
+      breaks: [
+        { break_type: 'paid_rest', started_at: '2026-12-07T10:00:00+10:00', ended_at: '2026-12-07T10:15:00+10:00' },
+        { break_type: 'unpaid_meal', started_at: '2026-12-07T12:00:00+10:00', ended_at: '2026-12-07T12:30:00+10:00', fully_relieved: true },
+      ],
+    });
+  });
+
+  it('wires structured site, category, and breaks through the client portal workspace API', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(clientTimekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(whosWorking);
+    vi.spyOn(clientTimekeepingScheduleApi, 'getActivity').mockResolvedValue({
+      ...activity,
+      recordable_workers: [{
+        employee_id: 55,
+        full_name: 'Ana Cruz',
+        work_choices: {
+          assignment_version: 2,
+          allowed_sites: [{ id: '10', name: 'Main Hangar', is_primary: true }],
+          allowed_work_categories: [{ id: '20', name: 'Flight Hours' }],
+        },
+      }],
+    });
+    const createEntry = vi.spyOn(clientTimekeepingScheduleApi, 'createStaffAssistedEntry').mockResolvedValue({
+      saved: true,
+      employee_id: 55,
+      shift: { id: '611', clocked_in_at: '2026-12-07T08:00:00+10:00', clocked_out_at: '2026-12-07T12:00:00+10:00', worked_seconds: 14_400 },
+      attendance: null,
+    });
+
+    render(<TimekeepingTeam audience="client" />);
+    const table = await screen.findByRole('table', { name: 'Hours and attendance by worker for the week' });
+    await user.click(within(within(table).getByRole('row', { name: /Ana Cruz/ })).getByRole('button', { name: 'Record work' }));
+    const dialog = await screen.findByRole('dialog');
+
+    // Single site & single category both auto-selected!
+    expect((within(dialog).getByLabelText('Work site') as HTMLSelectElement).value).toBe('10');
+    expect((within(dialog).getByLabelText('Work category / job') as HTMLSelectElement).value).toBe('20');
+    await user.type(within(dialog).getByLabelText('Started'), '2026-12-07T08:00');
+    await user.type(within(dialog).getByLabelText('Stopped'), '2026-12-07T12:00');
+    await user.type(within(dialog).getByLabelText('Reason'), 'Missed clock-in');
+    await user.click(within(dialog).getByRole('button', { name: 'Record work' }));
+
+    await waitFor(() => expect(createEntry).toHaveBeenCalledTimes(1));
+    expect(createEntry.mock.calls[0][0]).toMatchObject({
+      employee_id: 55,
+      site_id: '10',
+      work_category_id: '20',
+      assignment_version: 2,
+    });
   });
 });

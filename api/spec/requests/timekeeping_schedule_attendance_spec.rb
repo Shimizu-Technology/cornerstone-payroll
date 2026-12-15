@@ -1184,5 +1184,40 @@ RSpec.describe "Timekeeping schedule, attendance and team views", type: :request
         expect(recordable_ids).not_to include(ben.id, terminated_worker.id)
       end
     end
+
+    it "returns active assigned sites and work categories on recordable_workers without pay rates" do
+      at(4, 12, 0) { set_up_groups! }
+      hangar = nil
+      archived_site = nil
+      flight = nil
+      archived_cat = nil
+      TenantScope.with_company(demo_company.id) do
+        hangar = TimekeepingSite.create!(company: demo_company, name: "Main Hangar", timezone: "Pacific/Guam", status: "active", created_by_user: org_admin)
+        archived_site = TimekeepingSite.create!(company: demo_company, name: "Old Shed", timezone: "Pacific/Guam", status: "archived", created_by_user: org_admin, archived_at: Time.current, archived_by_user: org_admin)
+        flight = TimekeepingWorkCategory.create!(company: demo_company, name: "Flight Hours", status: "active", created_by_user: org_admin)
+        archived_cat = TimekeepingWorkCategory.create!(company: demo_company, name: "Old Job", status: "archived", created_by_user: org_admin, archived_at: Time.current, archived_by_user: org_admin)
+        assignment = TimekeepingWorkerAssignment.active.find_by!(company_id: demo_company.id, employee_id: ana.id)
+        TimekeepingWorkerAssignmentSite.create!(company: demo_company, worker_assignment: assignment, site: hangar, is_primary: true)
+        TimekeepingWorkerAssignmentSite.create!(company: demo_company, worker_assignment: assignment, site: archived_site, is_primary: false)
+        TimekeepingWorkerAssignmentCategory.create!(company: demo_company, worker_assignment: assignment, work_category: flight)
+        TimekeepingWorkerAssignmentCategory.create!(company: demo_company, worker_assignment: assignment, work_category: archived_cat)
+      end
+
+      at(7, 12, 0) do
+        get "/api/v1/admin/timekeeping_team/activity", params: { week_start: "2026-12-06" }, headers: staff_headers(reviewer)
+        expect(response).to have_http_status(:ok), response.body
+        body = response.parsed_body
+        expect(body["break_types"]).to be_an(Array)
+        expect(body["minimum_unpaid_meal_minutes"]).to be_an(Integer)
+
+        ana_recordable = body["recordable_workers"].find { |row| row["employee_id"] == ana.id }
+        expect(ana_recordable["work_choices"]).to eq(
+          "assignment_version" => 1,
+          "allowed_sites" => [ { "id" => hangar.id.to_s, "name" => "Main Hangar", "is_primary" => true } ],
+          "allowed_work_categories" => [ { "id" => flight.id.to_s, "name" => "Flight Hours" } ]
+        )
+        expect(ana_recordable.to_json).not_to match(/rate|wage|pay_rate|hourly/i)
+      end
+    end
   end
 end

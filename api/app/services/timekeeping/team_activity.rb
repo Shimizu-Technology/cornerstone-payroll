@@ -69,6 +69,7 @@ module Timekeeping
       categories_by_subject = switches_open ? assigned_categories_by_subject(company, active_shifts.map(&:clock_subject_id)) : nil
       working = active_shifts.map { |shift| serialize_active_shift(shift, now, categories_by_subject) }
       {
+        **Timekeeping::PolicySettings.for(company).break_configuration(Timekeeping::PolicySettings.break_types_for(company)),
         "company_id" => company.id,
         "timezone" => PayrollBusinessClock::TIME_ZONE,
         "as_of" => now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
@@ -163,6 +164,7 @@ module Timekeeping
       refusals, refusals_truncated = visible_refusals(company, assigned_group_ids, first_day, last_day)
 
       {
+        **Timekeeping::PolicySettings.for(company).break_configuration(Timekeeping::PolicySettings.break_types_for(company)),
         "company_id" => company.id,
         "timezone" => PayrollBusinessClock::TIME_ZONE,
         "week_start" => first_day.iso8601,
@@ -268,10 +270,43 @@ module Timekeeping
       end
       scope = scope.where.not(id: self_employee_ids) if self_employee_ids.any?
 
-      scope.distinct
-        .to_a
-        .map { |employee| { "employee_id" => employee.id, "full_name" => employee.full_name } }
+      employees = scope.distinct.to_a
+      choices_by_employee = worker_work_choices_by_employee(company, employees.map(&:id))
+      employees
+        .map do |employee|
+          row = { "employee_id" => employee.id, "full_name" => employee.full_name }
+          choices = choices_by_employee[employee.id]
+          row["work_choices"] = choices if choices
+          row
+        end
         .sort_by { |row| [ row["full_name"].to_s.downcase, row["employee_id"] ] }
+    end
+
+    # Active assigned sites and work categories per worker, for staff-assisted
+    # manual entries (#1324). Names and IDs only — never pay rates or wages.
+    def worker_work_choices_by_employee(company, employee_ids)
+      return {} if employee_ids.empty?
+
+      TimekeepingWorkerAssignment.active
+        .where(company_id: company.id, employee_id: employee_ids)
+        .includes(assignment_sites: :site, assignment_categories: :work_category)
+        .each_with_object({}) do |assignment, map|
+          sites = assignment.assignment_sites
+            .select { |as| as.site&.active? }
+            .sort_by { |as| [ as.is_primary? ? 0 : 1, as.site.name.downcase, as.site.id ] }
+            .map { |as| { "id" => as.site.id.to_s, "name" => as.site.name, "is_primary" => as.is_primary? } }
+          categories = assignment.assignment_categories
+            .select { |ac| ac.work_category&.active? }
+            .sort_by { |ac| [ ac.work_category.name.downcase, ac.work_category.id ] }
+            .map { |ac| { "id" => ac.work_category.id.to_s, "name" => ac.work_category.name } }
+          next if sites.empty? && categories.empty?
+
+          map[assignment.employee_id] = {
+            "assignment_version" => assignment.version,
+            "allowed_sites" => sites,
+            "allowed_work_categories" => categories
+          }
+        end
     end
 
     def assignment_history(company, subject_ids)
