@@ -213,8 +213,10 @@ RSpec.describe "Admin external workforce statements & obligations (p3.14 / #887)
         bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test", uuid: ana_uuid)),
         bundle_record("payroll_payment_attestation", aire_payment_attestation(721, user_id: 11, time_entry_id: 821, status: "pending_evidence", work_date: "2026-11-06", hours: "3.50")),
         bundle_record("pay_document_request", aire_pay_document_request(821, user_id: 11, status: "open", document_date: "2026-11-10")),
+        bundle_record("payroll_manual_allocation", aire_manual_allocation(921, user_id: 11, time_entry_id: 823, status: "issued", work_date: "2026-11-07", pay_date: "2026-11-20", issued_at: "2026-11-20T12:00:00Z", payment_reference: "CHK-921")),
         bundle_record("payroll_payment_attestation", aire_payment_attestation(722, user_id: 11, time_entry_id: 822, status: "pending_evidence", work_date: "2026-11-22", hours: "2.00")),
-        bundle_record("pay_document_request", aire_pay_document_request(822, user_id: 11, status: "open", document_date: "2026-11-25"))
+        bundle_record("pay_document_request", aire_pay_document_request(822, user_id: 11, status: "open", document_date: "2026-11-25")),
+        bundle_record("payroll_manual_allocation", aire_manual_allocation(922, user_id: 11, time_entry_id: 824, status: "issued", work_date: "2026-11-22", pay_date: "2026-12-05", issued_at: "2026-12-05T12:00:00Z", payment_reference: "CHK-922"))
       ], snapshot_key: "aire-req-period-overlap", chunk_size: 10, overrides: { "exported_at" => "2026-12-08T12:00:00Z" })
 
       overlap_snap_id = TenantScope.with_company(company.id) do
@@ -232,12 +234,26 @@ RSpec.describe "Admin external workforce statements & obligations (p3.14 / #887)
       expect(response).to have_http_status(:ok)
       nov1_ids = response.parsed_body.fetch("open_obligations").map { |o| o.fetch("source_record_id") }
       expect(nov1_ids).to contain_exactly("payroll_payment_attestation:721", "pay_document_request:821")
+      nov1_receipt_ids = response.parsed_body.fetch("receipts").map { |r| r.fetch("source_record_id") }
+      expect(nov1_receipt_ids).to contain_exactly("payroll_manual_allocation:921")
 
       get "#{base}/employees/#{ana.id}/period_evidence", params: { pay_period_id: other_period.id }, headers: headers_for(firm_admin)
       expect(response).to have_http_status(:ok)
       nov2_ids = response.parsed_body.fetch("open_obligations").map { |o| o.fetch("source_record_id") }
       expect(nov2_ids).to contain_exactly("payroll_payment_attestation:722", "pay_document_request:822")
+      nov2_receipt_ids = response.parsed_body.fetch("receipts").map { |r| r.fetch("source_record_id") }
+      expect(nov2_receipt_ids).to contain_exactly("payroll_manual_allocation:922")
     end
+  end
+
+  it "rejects incomplete one-sided date ranges on employee period_evidence with 422" do
+    get "#{base}/employees/#{ana.id}/period_evidence", params: { period_start: "2026-11-01" }, headers: headers_for(firm_admin)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("code")).to eq("period_invalid")
+
+    get "#{base}/employees/#{ana.id}/period_evidence", params: { period_end: "2026-11-15" }, headers: headers_for(firm_admin)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body.fetch("code")).to eq("period_invalid")
   end
 
   it "forbids time_supervisor, manager, and accountant from reading or converting pay statements and obligations (fail-closed 403)" do

@@ -35,14 +35,31 @@ class ExternalWorkforceStatementRecord < ApplicationRecord
   scope :for_kind, ->(kind) { where(record_kind: kind) }
   scope :for_employee_period, ->(employee_id:, pay_period_id: nil, period_start: nil, period_end: nil) do
     scope = where(employee_id: employee_id)
-    if pay_period_id.present?
-      scope = scope.where(pay_period_id: pay_period_id)
-    elsif period_start.present? && period_end.present?
+    date_overlap =
+      "((work_period_start IS NOT NULL AND work_period_end IS NOT NULL AND work_period_start <= :end_d AND work_period_end >= :start_d) " \
+      "OR ((work_period_start IS NULL OR work_period_end IS NULL) AND pay_date IS NOT NULL AND pay_date BETWEEN :start_d AND :end_d))"
+    if pay_period_id.present? && period_start.present? && period_end.present?
       scope = scope.where(
-        "(work_period_start IS NOT NULL AND work_period_end IS NOT NULL AND work_period_start <= ? AND work_period_end >= ?) " \
-        "OR (pay_date IS NOT NULL AND pay_date BETWEEN ? AND ?)",
-        period_end, period_start, period_start, period_end
+        "pay_period_id = :pp OR (pay_period_id IS NULL AND #{date_overlap})",
+        pp: pay_period_id, start_d: period_start, end_d: period_end
       )
+    elsif pay_period_id.present?
+      scope = scope.where(
+        "pay_period_id = :pp OR (pay_period_id IS NULL AND EXISTS (" \
+        "SELECT 1 FROM pay_periods pp WHERE pp.id = :pp " \
+        "AND pp.company_id = external_workforce_statement_records.company_id " \
+        "AND ((external_workforce_statement_records.work_period_start IS NOT NULL " \
+        "AND external_workforce_statement_records.work_period_end IS NOT NULL " \
+        "AND external_workforce_statement_records.work_period_start <= pp.end_date " \
+        "AND external_workforce_statement_records.work_period_end >= pp.start_date) " \
+        "OR ((external_workforce_statement_records.work_period_start IS NULL " \
+        "OR external_workforce_statement_records.work_period_end IS NULL) " \
+        "AND external_workforce_statement_records.pay_date IS NOT NULL " \
+        "AND external_workforce_statement_records.pay_date BETWEEN pp.start_date AND pp.end_date))))",
+        pp: pay_period_id
+      )
+    elsif period_start.present? && period_end.present?
+      scope = scope.where(date_overlap, start_d: period_start, end_d: period_end)
     end
     scope
   end

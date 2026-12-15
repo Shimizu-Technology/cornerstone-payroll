@@ -65,7 +65,19 @@ class ExternalWorkforcePayrollObligation < ApplicationRecord
         pp: pay_period_id, start_d: period_start, end_d: period_end
       )
     elsif pay_period_id.present?
-      scope = scope.where("pay_period_id = :pp OR target_pay_period_id = :pp", pp: pay_period_id)
+      scope = scope.where(
+        "pay_period_id = :pp OR target_pay_period_id = :pp " \
+        "OR (pay_period_id IS NULL AND target_pay_period_id IS NULL AND EXISTS (" \
+        "SELECT 1 FROM pay_periods pp WHERE pp.id = :pp " \
+        "AND pp.company_id = external_workforce_payroll_obligations.company_id " \
+        "AND ((external_workforce_payroll_obligations.work_period_start IS NOT NULL " \
+        "AND external_workforce_payroll_obligations.work_period_end IS NOT NULL " \
+        "AND external_workforce_payroll_obligations.work_period_start <= pp.end_date " \
+        "AND external_workforce_payroll_obligations.work_period_end >= pp.start_date) " \
+        "OR (external_workforce_payroll_obligations.original_work_date IS NOT NULL " \
+        "AND external_workforce_payroll_obligations.original_work_date BETWEEN pp.start_date AND pp.end_date))))",
+        pp: pay_period_id
+      )
     elsif period_start.present? && period_end.present?
       scope = scope.where(date_overlap, start_d: period_start, end_d: period_end)
     end

@@ -398,6 +398,7 @@ module ExternalWorkforceHistory
         calendar_by_id: calendar_by_id,
         calendar_by_batch_id: calendar_by_batch_id,
         batches_by_id: batches_by_id,
+        batch_checksum_status_by_id: {},
         batch_entries_by_id: batch_entries_by_id,
         batch_entries_by_batch_and_time_entry: batch_entries_by_batch_and_time_entry,
         carryover_or_correction_by_time_entry_id: carryover_or_correction_by_time_entry_id,
@@ -658,7 +659,7 @@ module ExternalWorkforceHistory
 
         embedded_checksum, checksum_reasons, batch_verification = verify_batch_checksum(ctx, payload, item[:checksum_reasons])
 
-        statement_candidates << build_statement_candidate(
+        batch_candidate = build_statement_candidate(
           ctx,
           item: item,
           record_kind: "payroll_batch",
@@ -684,6 +685,8 @@ module ExternalWorkforceHistory
             batch_checksum_verification: batch_verification
           }.compact
         )
+        ctx[:batch_checksum_status_by_id][item[:record].source_id] = batch_candidate[:checksum_status]
+        statement_candidates << batch_candidate
       end
 
       ctx[:parsed].fetch("payroll_batch_entry", []).each do |item|
@@ -1190,7 +1193,11 @@ module ExternalWorkforceHistory
         checksum_reasons = item[:checksum_reasons].dup
         request_digest = payload["request_digest"].to_s
         embedded_checksum = valid_sha256_or_nil(request_digest)
-        checksum_reasons << "correction_request_digest_invalid" if request_digest.present? && embedded_checksum.nil?
+        if request_digest.present? && embedded_checksum.nil?
+          checksum_reasons << "correction_request_digest_invalid"
+        elsif embedded_checksum.present? && !verify_correction_request_digest(payload["command"], embedded_checksum)
+          checksum_reasons << "correction_request_digest_mismatch"
+        end
         if command["batch_checksum"].present? && batch_payload["checksum"].present? &&
             !ActiveSupport::SecurityUtils.secure_compare(command["batch_checksum"].to_s, batch_payload["checksum"].to_s)
           checksum_reasons << "correction_batch_checksum_mismatch"
@@ -2061,9 +2068,21 @@ module ExternalWorkforceHistory
       embedded = valid_sha256_or_nil(declared)
       verification_mode = nil
 
-      if declared.present? && embedded.nil?
+      if declared.blank?
+        reasons << "batch_checksum_missing"
+      elsif embedded.nil?
         reasons << "batch_checksum_format_invalid"
-      elsif embedded.present?
+      else
+        existing_import = ctx[:imports_by_batch_id][payload["public_id"].to_s]
+        import_matched = false
+        if existing_import&.external_batch_checksum.present?
+          if ActiveSupport::SecurityUtils.secure_compare(embedded, existing_import.external_batch_checksum)
+            import_matched = true
+          else
+            reasons << "cornerstone_import_checksum_mismatch"
+          end
+        end
+
         canonical_json_text = payload["canonical_payload_json"].presence || payload["raw_canonical_payload"].presence
         inner = payload["payload"]
 
@@ -2073,27 +2092,36 @@ module ExternalWorkforceHistory
           else
             reasons << "batch_payload_checksum_mismatch"
           end
-        elsif inner.is_a?(Hash) && inner.any?
+        elsif inner.is_a?(Hash)
           computed_inner = Contract.sha256(Contract.canonical_json(inner))
           if ActiveSupport::SecurityUtils.secure_compare(embedded, computed_inner)
             verification_mode = "verified_canonical_json"
-          elsif verify_aire_float_canonical(embedded, inner)
+          elsif inner.any? && verify_aire_float_canonical(embedded, inner)
             verification_mode = "verified_via_canonical_float"
+          elsif inner.empty? && import_matched
+            verification_mode = "verified_via_cornerstone_import"
           else
             reasons << "batch_payload_checksum_mismatch"
           end
-        end
-
-        existing_import = ctx[:imports_by_batch_id][payload["public_id"].to_s]
-        if existing_import&.external_batch_checksum.present? &&
-            !ActiveSupport::SecurityUtils.secure_compare(embedded, existing_import.external_batch_checksum)
-          reasons << "cornerstone_import_checksum_mismatch"
+        elsif import_matched
+          verification_mode = "verified_via_cornerstone_import"
+        else
+          reasons << "batch_payload_checksum_mismatch"
         end
       end
 
       [ embedded, reasons, verification_mode ]
     rescue Error
       [ embedded, reasons + [ "batch_payload_not_canonical" ], nil ]
+    end
+
+    def verify_correction_request_digest(command, embedded_checksum)
+      return false unless command.is_a?(Hash)
+
+      computed_digest = Contract.sha256(Contract.canonical_json(command))
+      ActiveSupport::SecurityUtils.secure_compare(embedded_checksum, computed_digest)
+    rescue Error
+      false
     end
 
     def verify_exact_canonical_json(embedded, canonical_json_text, inner)
@@ -2313,7 +2341,11 @@ module ExternalWorkforceHistory
       return false unless excl_start_date && excl_end_date
 
       followup_entries.any? do |entry|
+        next false if entry[:checksum_reasons].any?
+
         entry_batch_id = entry[:payload]["payroll_batch_id"]&.to_s
+        next false unless ctx[:batch_checksum_status_by_id][entry_batch_id] == "verified"
+
         entry_batch = ctx[:batches_by_id][entry_batch_id]
         entry_start_date = parse_date(entry_batch&.dig(:payload, "start_date"))
         entry_end_date = parse_date(entry_batch&.dig(:payload, "end_date"))
