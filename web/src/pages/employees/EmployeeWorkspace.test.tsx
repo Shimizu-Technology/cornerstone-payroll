@@ -60,6 +60,11 @@ vi.mock('@/components/employees/EmployeeTimeClockCard', () => ({
     <div data-testid="staff-time-hub">{`${worker.id}:${audience ?? 'staff'}:enabled=${enabled}:edit=${canEdit}`}</div>
   ),
 }));
+vi.mock('@/components/employees/EmployeeFinalPayRehearsalPanel', () => ({
+  EmployeeFinalPayRehearsalPanel: ({ employee: worker, companyId }: { employee: { id: number }; companyId: number }) => (
+    <div data-testid="final-pay-rehearsal-slot">{`${companyId}:${worker.id}`}</div>
+  ),
+}));
 
 vi.mock('@/components/documents/PdfPreview', () => ({
   PdfPreview: ({ artifact }: { artifact: { title: string } | null }) => artifact ? <div role="dialog">{artifact.title}</div> : null,
@@ -158,6 +163,7 @@ describe('EmployeeWorkspace imported setup certification', () => {
       </MemoryRouter>,
     );
     expect((await screen.findByTestId('staff-time-hub')).textContent).toBe('2:staff:enabled=true:edit=true');
+    expect(screen.getByTestId('final-pay-rehearsal-slot').textContent).toBe('1:2');
   });
 
   it('shows direct deposit and its external transfer limitation on the overview', async () => {

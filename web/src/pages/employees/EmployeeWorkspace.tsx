@@ -3,6 +3,7 @@ import { EmployeeTippedOccupations } from '@/components/employees/EmployeeTipped
 import { EmployeeAppPanel } from '@/components/employee-app/EmployeeAppPanel';
 import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard';
 import { EmployeeTimeClockCard } from '@/components/employees/EmployeeTimeClockCard';
+import { EmployeeFinalPayRehearsalPanel } from '@/components/employees/EmployeeFinalPayRehearsalPanel';
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
@@ -430,6 +431,7 @@ export function EmployeeWorkspace(): ReactElement {
               onEditContact={() => setContactEditRequest((request) => request + 1)}
             />
             <EmployeeTimeClockCard employee={employee} enabled={canManageTimekeeping} canEdit={!readOnly && canManageTimekeeping} />
+            <EmployeeFinalPayRehearsalPanel key={`final-pay:${companyId}:${employee.id}`} employee={employee} companyId={companyId} />
             <EmployeeOverview
               companyId={companyId}
               employee={employee}
