@@ -357,20 +357,27 @@ RSpec.describe Timekeeping::FinalPayRehearsal do
         expect(open_with.call(true, value)).to eq("invalid_boolean"), "release_required: #{value.inspect}"
       end
       expect(open_with.call(nil)).to eq("conditional_payment_refused")
+      expect(open_with.call(true, nil)).to eq("invalid_boolean")
       expect(open_with.call("false")).to eq("conditional_payment_refused")
       expect(open_with.call(true, "true")).to eq("conditional_payment_refused")
       expect(rehearsal.reload.status).to eq("calculated")
 
       expect(open_with.call("true", "false")).to be_a(TimekeepingFinalPayRehearsal)
-      pay_with = lambda do |unconditional|
+      pay_with = lambda do |unconditional, release_required = false|
         code_of do
           in_company do
             service.record_conceded_payment!(rehearsal_id: rehearsal.id, employee_id: rehearsal.employee_id, amount_cents: 80_000,
-              method: "paper_check", delivered_at: guam.local(2026, 12, 14, 12).iso8601, reference: "CHK-2001", unconditional: unconditional)
+              method: "paper_check", delivered_at: guam.local(2026, 12, 14, 12).iso8601, reference: "CHK-2001", unconditional: unconditional,
+              release_required: release_required)
           end
         end
       end
-      %w[no unknown 1].each { |value| expect(pay_with.call(value)).to eq("invalid_boolean") }
+      %w[no unknown 1].each do |value|
+        expect(pay_with.call(value)).to eq("invalid_boolean")
+        expect(pay_with.call(true, value)).to eq("invalid_boolean")
+      end
+      expect(pay_with.call(true, nil)).to eq("invalid_boolean")
+      expect(pay_with.call(true, "true")).to eq("conditional_payment_refused")
       expect(pay_with.call(nil)).to eq("conditional_payment_refused")
       expect(rehearsal.reload.conceded_delivered_at).to be_nil
       expect(pay_with.call("true")).to be_a(TimekeepingFinalPayRehearsal)

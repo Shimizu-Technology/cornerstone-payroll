@@ -46,7 +46,7 @@ module Api
           skip_default_audit_log!
           render json: { final_pay_rehearsal: present(rehearsal_service.open_dispute!(rehearsal_id: params[:id], employee_id: params[:employee_id],
             total_claimed_cents: params[:total_claimed_cents], conceded_amount_cents: params[:conceded_amount_cents],
-            unconditional: params[:unconditional], release_required: params[:release_required])) }
+            unconditional: params[:unconditional], release_required: release_required_param)) }
         end
 
         # POST .../:id/notices
@@ -61,7 +61,7 @@ module Api
           skip_default_audit_log!
           render json: { final_pay_rehearsal: present(rehearsal_service.record_conceded_payment!(rehearsal_id: params[:id], employee_id: params[:employee_id],
             amount_cents: params[:amount_cents], method: params[:method], delivered_at: params[:delivered_at],
-            reference: params[:reference], unconditional: params[:unconditional], release_required: params[:release_required],
+            reference: params[:reference], unconditional: params[:unconditional], release_required: release_required_param,
             proof_reference: params[:proof_reference])) }
         end
 
@@ -73,6 +73,12 @@ module Api
         end
 
         private
+
+        # Leaving release_required out means no release (false); sending it
+        # as null is malformed and the service answers 422 invalid_boolean.
+        def release_required_param
+          params.key?(:release_required) ? params[:release_required] : false
+        end
 
         def present(rehearsal)
           Timekeeping::FinalPayRehearsal.present(rehearsal.reload, events: true)

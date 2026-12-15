@@ -638,6 +638,9 @@ module Timekeeping
     # Only a real boolean (or the exact strings "true" and "false") counts:
     # "no", "unknown", 1 and the like never confirm an unconditional payment.
     def refuse_conditions!(unconditional, release_required)
+      if release_required.nil?
+        raise Error.new("invalid_boolean", "release_required must be true or false.", details: { "field" => "release_required" })
+      end
       unless strict_boolean!(unconditional, "unconditional") == true && strict_boolean!(release_required, "release_required") != true
         raise Error.new("conditional_payment_refused", "Conceded wages must be paid unconditionally, with no release, " \
           "waiver or other condition attached.")

@@ -154,20 +154,23 @@ RSpec.describe "Admin final pay rehearsals (p3.11 / #884)", type: :request do
       expect(response).to have_http_status(:unprocessable_content), "unconditional: #{value.inspect}"
       expect(body["code"]).to eq(value.nil? ? "conditional_payment_refused" : "invalid_boolean")
     end
-    post "#{base}/#{id}/dispute", headers: headers,
-      params: { total_claimed_cents: 100_000, conceded_amount_cents: 80_000, unconditional: true, release_required: "unknown" }.to_json
-    expect(response).to have_http_status(:unprocessable_content)
-    expect(body["code"]).to eq("invalid_boolean")
+    [ "unknown", nil ].each do |value|
+      post "#{base}/#{id}/dispute", headers: headers,
+        params: { total_claimed_cents: 100_000, conceded_amount_cents: 80_000, unconditional: true, release_required: value }.to_json
+      expect(response).to have_http_status(:unprocessable_content), "release_required: #{value.inspect}"
+      expect(body["code"]).to eq("invalid_boolean")
+    end
     post "#{base}/#{id}/dispute", headers: headers,
       params: { total_claimed_cents: 100_000, conceded_amount_cents: 80_000, unconditional: "true", release_required: "false" }.to_json
     expect(response).to have_http_status(:ok), response.body
 
-    %w[no unknown].each do |value|
-      post "#{base}/#{id}/conceded_payment", headers: headers,
-        params: { amount_cents: 80_000, method: "paper_check", delivered_at: guam.local(2026, 12, 14, 12).iso8601, reference: "CHK-2001",
-                  unconditional: value }.to_json
-      expect(response).to have_http_status(:unprocessable_content)
-      expect(body["code"]).to eq("invalid_boolean")
+    conceded = { amount_cents: 80_000, method: "paper_check", delivered_at: guam.local(2026, 12, 14, 12).iso8601, reference: "CHK-2001" }
+    [ { unconditional: "no" }, { unconditional: "unknown" }, { unconditional: true, release_required: "no" },
+      { unconditional: true, release_required: "unknown" }, { unconditional: true, release_required: 1 },
+      { unconditional: true, release_required: nil } ].each do |flags|
+      post "#{base}/#{id}/conceded_payment", headers: headers, params: conceded.merge(flags).to_json
+      expect(response).to have_http_status(:unprocessable_content), flags.inspect
+      expect(body["code"]).to eq("invalid_boolean"), flags.inspect
     end
     get "#{base}/#{id}", headers: headers
     expect(body.dig("final_pay_rehearsal", "dispute", "compliance", "missing")).to include("conceded_wages_paid")
@@ -316,6 +319,7 @@ RSpec.describe "Admin final pay rehearsals (p3.11 / #884)", type: :request do
         end
         expect(response).to have_http_status(:not_found), "#{verb} #{path}: #{response.body}"
         expect(body["code"]).to eq("module_switched_off"), "#{verb} #{path}: #{response.body}"
+        expect(response.body).not_to match(/gross|net_pay|_cents|pay_rate|wage|claimed|conceded/i), "#{verb} #{path}: #{response.body}"
       end
     end
 
