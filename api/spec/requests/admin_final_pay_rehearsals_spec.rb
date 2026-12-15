@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "csv"
 
 RSpec.describe "Admin final pay rehearsals (p3.11 / #884)", type: :request do
   include EmployeeLinkHelpers
@@ -126,6 +127,50 @@ RSpec.describe "Admin final pay rehearsals (p3.11 / #884)", type: :request do
     expect(body.dig("final_pay_rehearsal", "dispute", "open_amount_status")).to eq("resolved")
     expect(AuditLog.where(record_type: "TimekeepingFinalPayRehearsal", record_id: id).pluck(:action)).to include(
       "final_pay_rehearsal.calculated", "final_pay_rehearsal.dispute_opened", "final_pay_rehearsal.resolved")
+
+    # An accountant without client management can read and export the company
+    # audit log, so it shows that each step happened but never a pay figure.
+    accountant = create(:user, role: :accountant, organization: organization, company: company, clerk_id: "user_p311r_accountant")
+    CompanyAssignment.create!(user: accountant, company: company)
+    figures = %w[100000 80000 20000 earned_gross_cents total_claimed_cents conceded_amount_cents disputed_open_amount_cents amount_cents]
+    get "/api/v1/admin/audit_logs", params: { per_page: 100 }, headers: headers(accountant)
+    expect(response).to have_http_status(:ok), response.body
+    rows = body.fetch("data").select { |row| row["record_type"] == "TimekeepingFinalPayRehearsal" }
+    expect(rows.map { |row| row["action"] }).to include("final_pay_rehearsal.dispute_opened", "final_pay_rehearsal.conceded_payment_recorded")
+    figures.each { |figure| expect(rows.to_json).not_to include(figure) }
+
+    get "/api/v1/admin/audit_logs/export", headers: headers(accountant)
+    expect(response).to have_http_status(:ok), response.body
+    exported = CSV.parse(response.body, headers: true).select { |row| row.to_h.values.any? { |value| value.to_s.start_with?("final_pay_rehearsal.") } }
+    expect(exported.size).to be >= 6
+    figures.each { |figure| expect(exported.map(&:to_h).to_json).not_to include(figure) }
+  end
+
+  it "accepts only a real boolean, or exactly \"true\" or \"false\", for unconditional and release_required" do
+    id = create_rehearsal!
+    [ "no", "unknown", "1", 1, nil ].each do |value|
+      post "#{base}/#{id}/dispute", headers: headers,
+        params: { total_claimed_cents: 100_000, conceded_amount_cents: 80_000, unconditional: value }.to_json
+      expect(response).to have_http_status(:unprocessable_content), "unconditional: #{value.inspect}"
+      expect(body["code"]).to eq(value.nil? ? "conditional_payment_refused" : "invalid_boolean")
+    end
+    post "#{base}/#{id}/dispute", headers: headers,
+      params: { total_claimed_cents: 100_000, conceded_amount_cents: 80_000, unconditional: true, release_required: "unknown" }.to_json
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(body["code"]).to eq("invalid_boolean")
+    post "#{base}/#{id}/dispute", headers: headers,
+      params: { total_claimed_cents: 100_000, conceded_amount_cents: 80_000, unconditional: "true", release_required: "false" }.to_json
+    expect(response).to have_http_status(:ok), response.body
+
+    %w[no unknown].each do |value|
+      post "#{base}/#{id}/conceded_payment", headers: headers,
+        params: { amount_cents: 80_000, method: "paper_check", delivered_at: guam.local(2026, 12, 14, 12).iso8601, reference: "CHK-2001",
+                  unconditional: value }.to_json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(body["code"]).to eq("invalid_boolean")
+    end
+    get "#{base}/#{id}", headers: headers
+    expect(body.dig("final_pay_rehearsal", "dispute", "compliance", "missing")).to include("conceded_wages_paid")
   end
 
   it "answers 404 when the phone clock is off and for a company that is not a demo company" do
@@ -260,7 +305,8 @@ RSpec.describe "Admin final pay rehearsals (p3.11 / #884)", type: :request do
         [ :post, "/api/v1/admin/employees/#{real_id}/final_pay_rehearsals/#{real_id}/notices", { recipient: "nobody", recorded_at: "garbage" } ],
         [ :post, "/api/v1/admin/employees/#{real_id}/final_pay_rehearsals/#{real_id}/conceded_payment", { amount_cents: "x" } ],
         [ :post, "/api/v1/admin/employees/#{real_id}/final_pay_rehearsals/#{real_id}/resolution", { resolution_kind: "x" } ],
-        [ :get, "/api/v1/admin/employees/#{real_id}/final_pay_rehearsals/#{real_id}", {} ]
+        [ :get, "/api/v1/admin/employees/#{real_id}/final_pay_rehearsals/#{real_id}", {} ],
+        [ :get, "/api/v1/admin/employees/#{real_id}/final_pay_rehearsals", {} ]
       ]
       calls.each do |verb, path, params|
         if verb == :get
@@ -277,7 +323,7 @@ RSpec.describe "Admin final pay rehearsals (p3.11 / #884)", type: :request do
       expect_switched_off(real)
     end
 
-    it "is a 404 module_switched_off for a real company with the phone clock on (#1308 GA), even for bad input" do
+    it "is a 404 module_switched_off for a real company with the phone clock and cutoff controls on (#1308, #1320), even for bad input" do
       owner = create(:user, role: :org_admin, organization: organization, company: real, clerk_id: "user_p311r_real_owner")
       TenantScope.with_company(real.id) do
         Timekeeping::PolicySettings.record_wording_approval!(company: real, actor: owner, note: "Client approved the wording",
@@ -290,7 +336,9 @@ RSpec.describe "Admin final pay rehearsals (p3.11 / #884)", type: :request do
         ModuleSwitch.turn_on!(real, ModuleSwitch::PHONE_CLOCK_KEY, actor: owner, expected_id: nil,
           checks: ModuleSwitch::CHECKS.fetch(ModuleSwitch::PHONE_CLOCK_KEY).transform_values { "Verified fixture" },
           session_claims: { "sub" => "user_admin", "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true })
+        ModuleSwitch.turn_on!(real, ModuleSwitch::CUTOFF_CONTROLS_KEY, actor: owner, expected_id: nil)
         expect(ModuleSwitch.on?(real, ModuleSwitch::PHONE_CLOCK_KEY)).to be(true)
+        expect(ModuleSwitch.on?(real, ModuleSwitch::CUTOFF_CONTROLS_KEY)).to be(true)
         expect(Timekeeping::FinalPayRehearsal.enabled_for?(real)).to be(false)
       end
       expect_switched_off(real)

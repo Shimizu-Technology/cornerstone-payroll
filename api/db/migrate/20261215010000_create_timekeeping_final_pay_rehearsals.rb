@@ -112,7 +112,8 @@ class CreateTimekeepingFinalPayRehearsals < ActiveRecord::Migration[8.1]
         name: :final_pay_rehearsals_no_dispute_check
       t.check_constraint "disputed_at IS NULL OR (total_claimed_cents IS NOT NULL AND conceded_amount_cents IS NOT NULL AND " \
         "conceded_amount_cents >= 0 AND conceded_amount_cents <= total_claimed_cents AND conceded_unconditional IS TRUE AND " \
-        "disputed_open_amount_cents = total_claimed_cents - conceded_amount_cents AND disputed_open_amount_cents > 0 AND " \
+        "disputed_open_amount_cents IS NOT NULL AND disputed_open_amount_cents = total_claimed_cents - conceded_amount_cents AND " \
+        "disputed_open_amount_cents > 0 AND " \
         "disputed_by_id IS NOT NULL AND delivered_at IS NULL)",
         name: :final_pay_rehearsals_dispute_amounts_check
       t.check_constraint "(status = 'resolved') = (resolved_at IS NOT NULL)", name: :final_pay_rehearsals_resolved_status_check
@@ -121,7 +122,8 @@ class CreateTimekeepingFinalPayRehearsals < ActiveRecord::Migration[8.1]
       # no resolution none of its columns are set.
       t.check_constraint "(resolved_at IS NULL AND resolved_by_id IS NULL AND resolution_kind IS NULL AND " \
         "resolution_note IS NULL AND resolution_reference IS NULL) OR " \
-        "(resolved_at IS NOT NULL AND resolved_by_id IS NOT NULL AND resolution_kind IN (#{quoted(RESOLUTIONS)}) AND " \
+        "(resolved_at IS NOT NULL AND resolved_by_id IS NOT NULL AND resolution_kind IS NOT NULL AND " \
+        "resolution_kind IN (#{quoted(RESOLUTIONS)}) AND resolution_note IS NOT NULL AND " \
         "char_length(btrim(resolution_note)) BETWEEN 10 AND 1000 AND resolution_reference IS NOT NULL AND " \
         "worker_notice_recorded_at IS NOT NULL AND director_notice_recorded_at IS NOT NULL AND " \
         "(conceded_amount_cents = 0 OR conceded_delivered_at IS NOT NULL))",

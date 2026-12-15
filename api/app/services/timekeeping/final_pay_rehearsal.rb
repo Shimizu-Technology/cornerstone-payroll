@@ -27,6 +27,10 @@ module Timekeeping
     NOTE_RANGE = (10..1000)
     RECIPIENTS = { "worker" => :worker, "director_of_labor" => :director }.freeze
     FUTURE_TOLERANCE = 5.minutes
+    # Accountants without client management can read and export the company
+    # audit log, so final pay events copy no pay figures there.
+    AUDIT_PAYLOAD_KEYS = %w[pay_period_id separation_kind rule_key on_time deadline_at delivered_at recorded_at
+                            resolution_kind unconditional citation].freeze
     EFFECTIVE_IN_DATE = "COALESCE(latest_corr.corrected_clock_in_work_date, timekeeping_shifts.clock_in_work_date)"
     EFFECTIVE_OUT_DATE = "COALESCE(latest_corr.corrected_clock_out_work_date, timekeeping_shifts.clock_out_work_date)"
     LATEST_CORRECTION_JOIN = "LEFT JOIN LATERAL (" \
@@ -631,11 +635,22 @@ module Timekeeping
     # Conceded wages are paid unconditionally: never tied to a release, a
     # waiver or any other condition (22 GCA § 3202; an employee cannot waive
     # earned wages).
+    # Only a real boolean (or the exact strings "true" and "false") counts:
+    # "no", "unknown", 1 and the like never confirm an unconditional payment.
     def refuse_conditions!(unconditional, release_required)
-      truthy = ActiveModel::Type::Boolean.new
-      if truthy.cast(release_required) == true || truthy.cast(unconditional) != true
+      unless strict_boolean!(unconditional, "unconditional") == true && strict_boolean!(release_required, "release_required") != true
         raise Error.new("conditional_payment_refused", "Conceded wages must be paid unconditionally, with no release, " \
           "waiver or other condition attached.")
+      end
+    end
+
+    def strict_boolean!(value, field)
+      case value
+      when nil then nil
+      when true, "true" then true
+      when false, "false" then false
+      else
+        raise Error.new("invalid_boolean", "#{field} must be true or false.", details: { "field" => field })
       end
     end
 
@@ -673,8 +688,18 @@ module Timekeeping
       AuditLog.record!(user: @actor, company_id: rehearsal.company_id, organization_id: @company.organization_id,
         action: "final_pay_rehearsal.#{type}", event_category: "payroll",
         record_type: "TimekeepingFinalPayRehearsal", record_id: rehearsal.id,
-        metadata: payload.merge("employee_id" => rehearsal.employee_id, "event_id" => event.id))
+        metadata: audit_metadata(rehearsal, event, payload))
       event
+    end
+
+    # The company audit log carries identifiers and state only
+    # (AUDIT_PAYLOAD_KEYS); pay figures stay in the rehearsal events.
+    def audit_metadata(rehearsal, event, payload)
+      payload.slice(*AUDIT_PAYLOAD_KEYS).merge(
+        "rehearsal_id" => rehearsal.id, "employee_id" => rehearsal.employee_id, "pay_period_id" => rehearsal.pay_period_id,
+        "event_id" => event.id, "event_kind" => event.event_type, "status" => rehearsal.status,
+        "delivery_method" => payload["method"], "rehearsal_only" => true, "disburses_money" => false
+      ).compact
     end
   end
 end

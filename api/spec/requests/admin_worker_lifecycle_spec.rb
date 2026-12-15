@@ -163,9 +163,17 @@ RSpec.describe "Admin worker lifecycle (p3.11 / #884)", type: :request do
       ]
     end
 
-    def refused_for(headers_for_user)
-      actions.map do |verb, path, params|
+    let(:pay_figures) { /gross|net_pay|earned_gross_cents|pay_rate|wage|_cents|claimed|conceded/i }
+
+    def final_pay_actions
+      actions.select { |_verb, path, _params| path.include?("separation_preview") || path.include?("final_pay_rehearsals") }
+    end
+
+    # Every refused response is checked for pay figures, not just the last one.
+    def refused_for(headers_for_user, calls = actions)
+      calls.map do |verb, path, params|
         send(verb, path, params: verb == :get ? params : params.to_json, headers: headers_for_user)
+        expect(response.body).not_to match(pay_figures), "#{verb} #{path}: #{response.body}"
         [ verb, path, response.status ]
       end
     end
@@ -173,10 +181,9 @@ RSpec.describe "Admin worker lifecycle (p3.11 / #884)", type: :request do
     it "refuses a time supervisor with 403 and never returns pay figures" do
       statuses = refused_for(headers(supervisor))
       expect(statuses.map(&:last).uniq).to eq([ 403 ])
-      expect(response.body).not_to match(/gross|net_pay|earned_gross_cents|pay_rate|wage/i)
     end
 
-    it "refuses an employee login and a client administrator" do
+    it "refuses an employee login and a client administrator, with no pay figures" do
       [ portal_user, client_user ].each do |user|
         # A demo login on the staff host is turned away at sign-in (401); the rest are 403.
         statuses = refused_for(headers(user)).map(&:last).uniq
@@ -184,17 +191,20 @@ RSpec.describe "Admin worker lifecycle (p3.11 / #884)", type: :request do
       end
     end
 
-    it "refuses a Clerk act (sign in as) session on the separation and final pay endpoints" do
+    it "refuses an accountant without client management on every separation and final pay action, with no pay figures" do
+      statuses = refused_for(headers(accountant), final_pay_actions)
+      expect(statuses.size).to eq(9)
+      expect(statuses.map(&:last).uniq).to eq([ 403 ])
+    end
+
+    it "refuses a Clerk act (sign in as) session on every separation and final pay action, with no pay figures" do
       act_headers = headers(admin).merge(bearer(admin.clerk_id, act: { "sub" => "user_support" }))
-      get "/api/v1/admin/employees/#{employee.id}/separation_preview", params: { effective_date: "2026-12-11", separation_kind: "discharge" },
-        headers: act_headers
-      expect(response).to have_http_status(:forbidden)
-      expect(response.parsed_body["code"]).to eq("view_as_forbidden")
-      get "/api/v1/admin/employees/#{employee.id}/final_pay_rehearsals", headers: act_headers
-      expect(response).to have_http_status(:forbidden)
-      post "/api/v1/admin/employees/#{employee.id}/final_pay_rehearsals/1/dispute", params: {}.to_json, headers: act_headers
-      expect(response).to have_http_status(:forbidden)
-      expect(response.parsed_body["code"]).to eq("view_as_forbidden")
+      final_pay_actions.each do |verb, path, params|
+        send(verb, path, params: verb == :get ? params : params.to_json, headers: act_headers)
+        expect(response).to have_http_status(:forbidden), "#{verb} #{path}: #{response.body}"
+        expect(response.parsed_body["code"]).to eq("view_as_forbidden")
+        expect(response.body).not_to match(pay_figures)
+      end
     end
 
     it "refuses a View As grant on the separation and final pay endpoints" do
@@ -204,12 +214,11 @@ RSpec.describe "Admin worker lifecycle (p3.11 / #884)", type: :request do
       view_headers = headers(super_admin).merge(ViewAsGrant::HEADER => response.parsed_body.fetch("token"))
       # A View As support view reaches the client surface only; the admin
       # workspace, where worker lifecycle and final pay live, is unavailable.
-      [ [ :get, "/api/v1/admin/employees/#{employee.id}/separation_preview" ],
-        [ :get, "/api/v1/admin/employees/#{employee.id}/final_pay_rehearsals" ],
-        [ :post, "/api/v1/admin/employees/#{employee.id}/final_pay_rehearsals/1/dispute" ] ].each do |verb, path|
-        send(verb, path, params: {}.to_json, headers: view_headers)
-        expect(response.status).to be_in([ 403, 404 ])
+      final_pay_actions.each do |verb, path, params|
+        send(verb, path, params: verb == :get ? params : params.to_json, headers: view_headers)
+        expect(response.status).to be_in([ 403, 404 ]), "#{verb} #{path}: #{response.body}"
         expect(response.parsed_body["code"]).to be_in(%w[view_as_unavailable view_as_read_only])
+        expect(response.body).not_to match(pay_figures)
       end
     end
   end

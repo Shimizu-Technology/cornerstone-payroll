@@ -343,6 +343,57 @@ RSpec.describe Timekeeping::FinalPayRehearsal do
       expect(rehearsal.reload.conceded_delivered_at).to be_nil
     end
 
+    it "accepts only a real boolean, or exactly \"true\" or \"false\", for unconditional and release_required" do
+      open_with = lambda do |unconditional, release_required = false|
+        code_of do
+          in_company do
+            service.open_dispute!(rehearsal_id: rehearsal.id, employee_id: rehearsal.employee_id, total_claimed_cents: 100_000,
+              conceded_amount_cents: 80_000, unconditional: unconditional, release_required: release_required)
+          end
+        end
+      end
+      [ "no", "unknown", "1", "yes", "TRUE", "", 1, 0, [ true ], { "value" => true } ].each do |value|
+        expect(open_with.call(value)).to eq("invalid_boolean"), "unconditional: #{value.inspect}"
+        expect(open_with.call(true, value)).to eq("invalid_boolean"), "release_required: #{value.inspect}"
+      end
+      expect(open_with.call(nil)).to eq("conditional_payment_refused")
+      expect(open_with.call("false")).to eq("conditional_payment_refused")
+      expect(open_with.call(true, "true")).to eq("conditional_payment_refused")
+      expect(rehearsal.reload.status).to eq("calculated")
+
+      expect(open_with.call("true", "false")).to be_a(TimekeepingFinalPayRehearsal)
+      pay_with = lambda do |unconditional|
+        code_of do
+          in_company do
+            service.record_conceded_payment!(rehearsal_id: rehearsal.id, employee_id: rehearsal.employee_id, amount_cents: 80_000,
+              method: "paper_check", delivered_at: guam.local(2026, 12, 14, 12).iso8601, reference: "CHK-2001", unconditional: unconditional)
+          end
+        end
+      end
+      %w[no unknown 1].each { |value| expect(pay_with.call(value)).to eq("invalid_boolean") }
+      expect(pay_with.call(nil)).to eq("conditional_payment_refused")
+      expect(rehearsal.reload.conceded_delivered_at).to be_nil
+      expect(pay_with.call("true")).to be_a(TimekeepingFinalPayRehearsal)
+    end
+
+    it "copies no pay figures into the company audit log" do
+      dispute!
+      notice!("worker")
+      notice!("director_of_labor")
+      pay_conceded!
+      resolve!
+      logs = AuditLog.where(record_type: "TimekeepingFinalPayRehearsal", record_id: rehearsal.id)
+      expect(logs.pluck(:action)).to include("final_pay_rehearsal.calculated", "final_pay_rehearsal.dispute_opened",
+        "final_pay_rehearsal.conceded_payment_recorded", "final_pay_rehearsal.resolved")
+      logs.each do |log|
+        expect(log.metadata.keys.grep(/cents|gross|amount|wage|claimed|conceded/)).to be_empty, log.metadata.inspect
+        expect(log.metadata).to include("rehearsal_id" => rehearsal.id, "rehearsal_only" => true, "disburses_money" => false)
+        expect(log.metadata.values.map(&:to_s)).not_to include("100000", "80000", "20000", rehearsal.earned_gross_cents.to_s)
+      end
+      # The detailed evidence stays on the rehearsal's own events.
+      expect(rehearsal.events.find_by(event_type: "dispute_opened").payload).to include("total_claimed_cents" => 100_000)
+    end
+
     it "refuses a payment that differs from the conceded amount, repeated notices and out-of-order steps" do
       expect(code_of { notice!("worker") }).to eq("not_disputed")
       expect(code_of { pay_conceded! }).to eq("not_disputed")

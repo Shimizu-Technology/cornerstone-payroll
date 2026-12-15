@@ -134,6 +134,26 @@ RSpec.describe CreateTimekeepingFinalPayRehearsals do
       expect(rehearsal.reload).to have_attributes(status: "resolved", conceded_amount_cents: 0, conceded_delivered_at: nil)
     end
 
+    # A CHECK passes when it evaluates to NULL, so each of these needs its own IS NOT NULL.
+    it "refuses a dispute with no open amount, and a resolution with no kind or no note" do
+      claim = "status = 'disputed_open', disputed_at = now(), disputed_by_id = #{admin.id}, total_claimed_cents = 100000, " \
+        "conceded_amount_cents = 0, conceded_unconditional = true"
+      expect { raw_update("#{claim}, disputed_open_amount_cents = NULL") }.to raise_error(ActiveRecord::StatementInvalid, /dispute_amounts_check/)
+
+      resolved = claim.sub("status = 'disputed_open'", "status = 'resolved'") + ", disputed_open_amount_cents = 100000, " \
+        "worker_notice_recorded_at = now(), worker_notice_reference = 'Letter worker', " \
+        "director_notice_recorded_at = now(), director_notice_reference = 'Letter director', " \
+        "resolved_at = now(), resolved_by_id = #{admin.id}, resolution_reference = 'Case 57'"
+      expect { raw_update("#{resolved}, resolution_kind = NULL, resolution_note = 'Nothing further is owed'") }
+        .to raise_error(ActiveRecord::StatementInvalid, /resolution_check/)
+      expect { raw_update("#{resolved}, resolution_kind = 'determined_not_owed', resolution_note = NULL") }
+        .to raise_error(ActiveRecord::StatementInvalid, /resolution_check/)
+      expect(rehearsal.reload.status).to eq("calculated")
+
+      raw_update("#{resolved}, resolution_kind = 'determined_not_owed', resolution_note = 'Nothing further is owed'")
+      expect(rehearsal.reload.status).to eq("resolved")
+    end
+
     it "keeps events append-only" do
       event = rehearsal.events.first
       expect { raw("UPDATE timekeeping_final_pay_rehearsal_events SET payload = '{}' WHERE id = #{event.id}") }
