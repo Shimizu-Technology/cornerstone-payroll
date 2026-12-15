@@ -4,6 +4,7 @@ require "digest"
 require "json"
 require "net/http"
 require "timeout"
+require "timeout"
 
 module WebsitePublisher
   # Netlify static host (#989, design-phase-3 §1.2). One Netlify site per
@@ -74,7 +75,7 @@ module WebsitePublisher
     end
 
     def initialize(env: ENV, sleeper: ->(seconds) { sleep(seconds) }, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
-                   timer: ->(seconds, &call) { Timeout.timeout(seconds, &call) })
+                   timer: ->(seconds, &call) { Timeout.timeout(seconds) { call.call } })
       failure = self.class.configuration_failure(env: env)
       raise NotConfigured, failure if failure
 

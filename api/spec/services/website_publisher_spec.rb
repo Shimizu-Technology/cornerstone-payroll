@@ -316,5 +316,17 @@ RSpec.describe WebsitePublisher do
       stub_request(:delete, "#{api}/sites/site-1").to_return(status: 503, body: "{}")
       expect { adapter.unpublish(site_key: "harbor-tax") }.to raise_error(WebsitePublisher::Transient)
     end
+
+    it "polls with the default Timeout.timeout timer without argument-arity errors" do
+      default_timer_adapter = described_class.new(env: ready_env, sleeper: ->(_) { })
+      stub_request(:post, "#{api}/sites/site-1/deploys")
+        .to_return(status: 200, body: { id: "dep-default-timer", required: [] }.to_json)
+      stub_request(:get, "#{api}/deploys/dep-default-timer")
+        .to_return(status: 200, body: { id: "dep-default-timer", state: "ready", deploy_ssl_url: "https://dep-default-timer--cp-harbor-tax.netlify.app" }.to_json)
+
+      result = default_timer_adapter.deploy(site_key: "harbor-tax", primary_host: primary_host, files: files)
+      expect(result.deploy_id).to eq("dep-default-timer")
+      expect(result.deploy_url).to eq("https://dep-default-timer--cp-harbor-tax.netlify.app")
+    end
   end
 end
