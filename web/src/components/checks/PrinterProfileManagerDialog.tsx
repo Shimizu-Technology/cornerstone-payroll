@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { ExternalLink, Printer, Plus } from 'lucide-react';
 import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
@@ -14,8 +14,8 @@ interface PrinterProfileManagerDialogProps {
   selectedProfileId: number | null;
   /** The print window is switching printers or saving numbers; nothing can be chosen until it finishes. */
   busy?: boolean;
-  /** Changes after a printer was created and chosen, which clears the form. */
-  formResetKey?: number;
+  /** What was typed for a printer the server refused to add, to fix and send again. */
+  draft?: Partial<PrinterProfile> | null;
   onOpenChange: (open: boolean) => void;
   /**
    * Hands the choice to the print window, which closes this dialog first and
@@ -40,43 +40,35 @@ export function PrinterProfileManagerDialog({
   profiles,
   selectedProfileId,
   busy = false,
-  formResetKey = 0,
+  draft = null,
   onOpenChange,
   onSelected,
   onCreate,
   onBeforeNavigate,
 }: PrinterProfileManagerDialogProps) {
-  const [creating, setCreating] = useState(false);
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [offsetX, setOffsetX] = useState('0');
-  const [offsetY, setOffsetY] = useState('0');
-  const wasOpenRef = useRef(false);
+  // Print checks mounts this only while it is open, so each opening is its own form.
+  const [creating, setCreating] = useState(() => Boolean(draft) || profiles.length === 0);
+  const [name, setName] = useState(draft?.name ?? '');
+  const [description, setDescription] = useState(draft?.description ?? '');
+  const [offsetX, setOffsetX] = useState(String(draft?.check_offset_x ?? 0));
+  const [offsetY, setOffsetY] = useState(String(draft?.check_offset_y ?? 0));
 
-  useEffect(() => {
-    if (open && !wasOpenRef.current) setCreating(profiles.length === 0);
-    wasOpenRef.current = open;
-  }, [open, profiles.length]);
-
-  // The form keeps what was typed until the printer is created, so a failed
-  // creation can be fixed and tried again.
-  useEffect(() => {
-    if (formResetKey === 0) return;
-    setName('');
-    setDescription('');
-    setOffsetX('0');
-    setOffsetY('0');
-    setCreating(false);
-  }, [formResetKey]);
+  // One action per opening: the first choice closes the dialog, and nothing
+  // else in it can act before it unmounts.
+  const actedRef = useRef(false);
+  const act = (): boolean => {
+    if (actedRef.current || busy) return false;
+    actedRef.current = true;
+    onOpenChange(false);
+    return true;
+  };
 
   const selectProfile = (profile: PrinterProfile): void => {
-    onOpenChange(false);
-    onSelected(profile);
+    if (act()) onSelected(profile);
   };
 
   const createProfile = (): void => {
-    if (!name.trim() || busy) return;
-    onOpenChange(false);
+    if (!name.trim() || !act()) return;
     onCreate({
       name: name.trim(),
       description: description.trim() || null,
@@ -146,12 +138,12 @@ export function PrinterProfileManagerDialog({
             <h3 className="text-sm font-semibold text-slate-950">Create a shared profile</h3>
             <p className="mt-1 text-xs leading-5 text-slate-500">Start at zero offsets. Use positive or negative inches only if this printer needs alignment correction.</p>
             <div className="mt-4 space-y-4">
-              <Input label="Profile name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Payroll room LaserJet" disabled={!creating} />
-              <Input label="Description (optional)" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Tray 2, accounting office" disabled={!creating} />
+              <Input label="Profile name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Payroll room LaserJet" disabled={!creating || busy} />
+              <Input label="Description (optional)" value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Tray 2, accounting office" disabled={!creating || busy} />
               <Input label="Check stock" value={stockLabel(stockType)} disabled />
               <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2">
-                <Input label="Horizontal offset" type="number" step="0.001" min="-2" max="2" value={offsetX} onChange={(event) => setOffsetX(event.target.value)} disabled={!creating} />
-                <Input label="Vertical offset" type="number" step="0.001" min="-2" max="2" value={offsetY} onChange={(event) => setOffsetY(event.target.value)} disabled={!creating} />
+                <Input label="Horizontal offset" type="number" step="0.001" min="-2" max="2" value={offsetX} onChange={(event) => setOffsetX(event.target.value)} disabled={!creating || busy} />
+                <Input label="Vertical offset" type="number" step="0.001" min="-2" max="2" value={offsetY} onChange={(event) => setOffsetY(event.target.value)} disabled={!creating || busy} />
               </div>
               <p className="text-xs text-slate-500">Offsets are measured in inches. You can manage profiles you create and copy a teammate’s profile when you need your own calibration.</p>
               <Button className="w-full" disabled={!creating || !name.trim() || busy} onClick={createProfile}>

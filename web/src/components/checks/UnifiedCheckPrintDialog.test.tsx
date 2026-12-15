@@ -1231,4 +1231,271 @@ describe('UnifiedCheckPrintDialog', () => {
     expect(screen.queryByText('Loading the current checks…')).toBeNull();
     expect(checkbox.checked).toBe(true);
   });
+  // Codex round 3, #1: every switch ends, and a finished package keeps editing locked while it opens.
+  it('keeps editing locked while a finished package opens', async () => {
+    const user = userEvent.setup();
+    const history = deferred<{ check_print_runs: CheckPrintRun[] }>();
+    apiMocks.printRuns.mockResolvedValueOnce({ check_print_runs: [] }).mockReturnValueOnce(history.promise);
+    apiMocks.printGeneration.mockResolvedValue({ check_print_generation: { ...queuedGeneration, status: 'ready', phase: 'ready', check_print_run_id: 42 } });
+    renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Generate and save package' }));
+    expect(await screen.findByText('Opening the finished package…', {}, { timeout: 2500 })).toBeTruthy();
+    expect((screen.getByRole('combobox', { name: 'Printer profile' }) as HTMLSelectElement).disabled).toBe(true);
+    expect((screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement).disabled).toBe(true);
+
+    await act(async () => { history.resolve({ check_print_runs: [generatedRun] }); });
+    expect(await screen.findByText('Package #42')).toBeTruthy();
+    expect(screen.queryByText('Opening the finished package…')).toBeNull();
+  });
+
+  it.each([
+    ['creating the printer', 'create'],
+    ['looking for a printer whose creation never answered', 'find'],
+    ['saving the printer choice', 'select'],
+    ['reloading the checks', 'queue'],
+  ])('never leaves the printer area busy past the time limit while %s', async (_label, hang) => {
+    const user = userEvent.setup();
+    const never = new Promise<never>(() => {});
+    apiMocks.listPrinterProfiles.mockResolvedValueOnce({ printer_profiles: [printerProfile, officePrinter], selections: [], active_printer_profile_id: 8 });
+    if (hang === 'find') apiMocks.listPrinterProfiles.mockReturnValue(never);
+    if (hang === 'create' || hang === 'find') apiMocks.createPrinterProfile.mockReturnValue(never);
+    if (hang === 'select') apiMocks.selectPrinterProfile.mockReturnValue(never);
+    if (hang === 'queue') apiMocks.printQueue.mockResolvedValueOnce(queue).mockReturnValue(never);
+    renderDialog({ printerStepTimeoutMs: 40 });
+
+    if (hang === 'create' || hang === 'find') {
+      await user.click(await screen.findByRole('button', { name: 'Change or add a printer' }));
+      await user.click(screen.getByRole('button', { name: 'New profile' }));
+      await user.type(screen.getByLabelText('Profile name'), 'Front Office Printer');
+      await user.click(screen.getByRole('button', { name: 'Create and use profile' }));
+    } else {
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Printer profile' }), '9');
+    }
+
+    const region = screen.getByRole('region', { name: 'Printer' });
+    await waitFor(() => expect(region.getAttribute('aria-busy')).toBe('false'), { timeout: 2000 });
+    expect(screen.getByRole('alert').textContent).toContain("Couldn't switch the printer. Try again.");
+  });
+
+  // Codex round 3, #2: a check this window didn't renumber stays selected only if its number and status are unchanged.
+  it('drops a selected check that someone else renumbered while this window saved others', async () => {
+    const user = userEvent.setup();
+    apiMocks.printQueue.mockResolvedValue(threeChecks('unprinted'));
+    const saved = threeChecks('unprinted');
+    saved.items = [
+      { ...saved.items[0], check_number: '5000' },
+      { ...saved.items[1], check_number: '4999' },
+      saved.items[2],
+    ];
+    apiMocks.updateCheckNumbers.mockResolvedValue({ updated_count: 1, check_print_queue: saved });
+    renderDialog();
+
+    const field = await screen.findByRole('textbox', { name: 'Check number for Ada Trainer' });
+    await user.clear(field);
+    await user.type(field, '5000');
+    await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+
+    expect((await screen.findByText(/taken out of the selection/)).textContent).toBe(
+      'A check was taken out of the selection because it changed while you worked: #4102 (Ben Cruz) was renumbered to #4999. Look it over before you add it back.'
+    );
+    expect((screen.getByRole('checkbox', { name: 'Select check 5000' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: 'Select check 4999' }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole('checkbox', { name: 'Select check 4103' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  // Codex round 3, #3: a failed or stalled reload after Create another package stays paused.
+  it.each([['fails', 'reject'], ['stalls past the time limit', 'hang']])(
+    'keeps the checks paused with Try again when the Create another package reload %s',
+    async (_label, mode) => {
+      const user = userEvent.setup();
+      apiMocks.printRuns.mockResolvedValue({ check_print_runs: [savedRun] });
+      apiMocks.printQueue.mockResolvedValueOnce(queue);
+      if (mode === 'reject') apiMocks.printQueue.mockRejectedValueOnce(new Error('Network down'));
+      else apiMocks.printQueue.mockReturnValueOnce(new Promise(() => {}));
+      apiMocks.printQueue.mockResolvedValue(queue);
+      renderDialog({ printerStepTimeoutMs: 40 });
+
+      await user.click(await screen.findByRole('button', { name: 'Create another package' }));
+      expect((await screen.findByRole('alert', {}, { timeout: 2000 })).textContent).toContain("Couldn't load the current checks. Try again.");
+      const checkbox = screen.getByRole('checkbox', { name: 'Select check 4101' }) as HTMLInputElement;
+      expect(checkbox.disabled).toBe(true);
+      expect((screen.getByRole('button', { name: 'Generate and save package' }) as HTMLButtonElement).disabled).toBe(true);
+
+      await user.click(screen.getByRole('button', { name: 'Try again' }));
+      await waitFor(() => expect(checkbox.disabled).toBe(false));
+      expect(screen.queryByRole('alert')).toBeNull();
+    },
+  );
+
+  // Codex round 3, #4: the four-up starting slot is part of the read-only worksheet.
+  it('locks the four-up starting slot during a printer switch', async () => {
+    const user = userEvent.setup();
+    const fourUp = { ...printerProfile, check_stock_type: 'first_hawaiian_4up' as const };
+    const fourUpOffice = { ...officePrinter, check_stock_type: 'first_hawaiian_4up' as const };
+    const fourUpQueue = { ...queue, meta: { ...queue.meta, check_stock_type: 'first_hawaiian_4up' as const, slot_count: 4 } };
+    apiMocks.listPrinterProfiles.mockResolvedValue({ printer_profiles: [fourUp, fourUpOffice], selections: [], active_printer_profile_id: 8 });
+    apiMocks.printQueue.mockResolvedValue(fourUpQueue);
+    apiMocks.selectPrinterProfile.mockReturnValue(new Promise(() => {}));
+    renderDialog();
+
+    const slot = await screen.findByRole('button', { name: '2' }) as HTMLButtonElement;
+    expect(slot.disabled).toBe(false);
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Printer profile' }), '9');
+    expect(slot.disabled).toBe(true);
+  });
+
+  // Codex round 3, #5: a creation whose answer never came is looked up, never sent again.
+  it('looks up a printer whose creation never answered, and never sends the creation again', async () => {
+    const user = userEvent.setup();
+    const created = { ...printerProfile, id: 19, name: 'Front Office Printer', lock_version: 0 };
+    apiMocks.createPrinterProfile.mockReturnValue(new Promise(() => {}));
+    const lookup = deferred<{ printer_profiles: typeof printerProfile[]; selections: never[]; active_printer_profile_id: number }>();
+    apiMocks.listPrinterProfiles
+      .mockResolvedValueOnce({ printer_profiles: [printerProfile], selections: [], active_printer_profile_id: 8 })
+      .mockResolvedValueOnce({ printer_profiles: [printerProfile], selections: [], active_printer_profile_id: 8 })
+      .mockReturnValueOnce(lookup.promise)
+      .mockResolvedValue({ printer_profiles: [printerProfile, created], selections: [], active_printer_profile_id: 19 });
+    apiMocks.printQueue.mockResolvedValueOnce(queue).mockResolvedValue(queueOn(19, 'Front Office Printer'));
+    renderDialog({ printerStepTimeoutMs: 40 });
+
+    await user.click(await screen.findByRole('button', { name: 'Change or add a printer' }));
+    await user.click(screen.getByRole('button', { name: 'New profile' }));
+    await user.type(screen.getByLabelText('Profile name'), 'Front Office Printer');
+    await user.click(screen.getByRole('button', { name: 'Create and use profile' }));
+
+    // Not found the first time: no failure claimed about the creation, and Try again only looks again.
+    expect((await screen.findByRole('alert', {}, { timeout: 2000 })).textContent).toContain("We couldn't find Front Office Printer in the printer list yet.");
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(within(screen.getByRole('region', { name: 'Printer' })).getByText("We're checking whether the printer was added…")).toBeTruthy();
+    await act(async () => { lookup.resolve({ printer_profiles: [printerProfile, created], selections: [], active_printer_profile_id: 8 }); });
+
+    await waitFor(() => expect(screen.getByTestId('selected-printer').textContent).toBe('Front Office Printer'));
+    expect(apiMocks.createPrinterProfile).toHaveBeenCalledTimes(1);
+    expect(apiMocks.selectPrinterProfile).toHaveBeenCalledWith('bottom_check', 19);
+  });
+
+  // Codex round 3, #6: the manager lets go at once when a printer is chosen.
+  it('closes the printer manager at once on a choice, and acts only once', async () => {
+    const user = userEvent.setup();
+    apiMocks.listPrinterProfiles.mockResolvedValue({ printer_profiles: [printerProfile, officePrinter], selections: [], active_printer_profile_id: 8 });
+    apiMocks.selectPrinterProfile.mockReturnValue(new Promise(() => {}));
+    renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Change or add a printer' }));
+    const use = within(screen.getByRole('dialog', { name: 'Printer profiles' })).getByRole('button', { name: 'Use Office Printer' });
+    // Two clicks in the same tick, before the manager can re-render.
+    act(() => { use.click(); use.click(); });
+
+    expect(screen.queryByRole('dialog', { name: 'Printer profiles' })).toBeNull();
+    expect(apiMocks.selectPrinterProfile).toHaveBeenCalledTimes(1);
+  });
+
+  // Codex round 3, #7: the form is read-only while a switch runs, and only a refused printer's typing comes back.
+  it('keeps the new-printer form read-only during a switch and brings back only what a refused creation typed', async () => {
+    const user = userEvent.setup();
+    apiMocks.createPrinterProfile
+      .mockRejectedValueOnce(Object.assign(new Error('Name has already been taken'), { status: 422 }))
+      .mockReturnValue(new Promise(() => {}));
+    renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Change or add a printer' }));
+    await user.click(screen.getByRole('button', { name: 'New profile' }));
+    await user.type(screen.getByLabelText('Profile name'), 'Payroll Room Printer');
+    await user.click(screen.getByRole('button', { name: 'Create and use profile' }));
+    expect((await screen.findByRole('alert')).textContent).toContain("The printer wasn't added. Name has already been taken");
+
+    await user.click(screen.getByRole('button', { name: 'Change or add a printer' }));
+    const name = screen.getByLabelText('Profile name') as HTMLInputElement;
+    expect(name.value).toBe('Payroll Room Printer');
+    await user.clear(name);
+    await user.type(name, 'Back Room Printer');
+    await user.click(screen.getByRole('button', { name: 'Create and use profile' }));
+
+    await user.click(screen.getByRole('button', { name: 'Change or add a printer' }));
+    expect((screen.getByLabelText('Profile name') as HTMLInputElement).value).toBe('');
+  });
+
+  it('keeps every new-printer field read-only while a printer is being added', async () => {
+    const user = userEvent.setup();
+    apiMocks.listPrinterProfiles.mockResolvedValue({ printer_profiles: [], selections: [], active_printer_profile_id: null });
+    apiMocks.printQueue.mockResolvedValue({ ...queue, meta: { ...queue.meta, printer_profile: null } });
+    apiMocks.createPrinterProfile.mockReturnValue(new Promise(() => {}));
+    renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Choose or add a printer' }));
+    await user.type(screen.getByLabelText('Profile name'), 'Front Office Printer');
+    await user.click(screen.getByRole('button', { name: 'Create and use profile' }));
+    await user.click(screen.getByRole('button', { name: 'Choose or add a printer' }));
+
+    ['Profile name', 'Description (optional)', 'Horizontal offset', 'Vertical offset'].forEach((label) => {
+      expect((screen.getByLabelText(label) as HTMLInputElement).disabled).toBe(true);
+    });
+    expect((screen.getByRole('button', { name: 'Create and use profile' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  // Codex round 3, #8: recovery keeps focus in the printer area, and announcements wait for the manager.
+  it('keeps focus in the printer area through Try again and back on the dropdown after', async () => {
+    const user = userEvent.setup();
+    apiMocks.listPrinterProfiles.mockResolvedValue({ printer_profiles: [printerProfile, officePrinter], selections: [], active_printer_profile_id: 8 });
+    apiMocks.printQueue.mockResolvedValueOnce(queue).mockResolvedValue(queueOn(9, 'Office Printer'));
+    const retried = deferred<{ selection: { id: number } }>();
+    apiMocks.selectPrinterProfile.mockRejectedValueOnce(new Error('Printer service is down')).mockReturnValueOnce(retried.promise);
+    renderDialog();
+
+    const printers = await screen.findByRole('combobox', { name: 'Printer profile' });
+    await user.selectOptions(printers, '9');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Try again' })));
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Printer' }));
+
+    await act(async () => { retried.resolve({ selection: { id: 9 } }); });
+    await waitFor(() => expect(document.activeElement).toBe(printers));
+  });
+
+  it('holds an announcement until the printer manager has closed', async () => {
+    const user = userEvent.setup();
+    apiMocks.listPrinterProfiles.mockResolvedValue({ printer_profiles: [printerProfile, officePrinter], selections: [], active_printer_profile_id: 8 });
+    apiMocks.printQueue.mockResolvedValueOnce(queue).mockResolvedValue(queueOn(9, 'Office Printer'));
+    const selection = deferred<{ selection: { id: number } }>();
+    apiMocks.selectPrinterProfile.mockReturnValue(selection.promise);
+    renderDialog();
+
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Printer profile' }), '9');
+    await user.click(screen.getByRole('button', { name: 'Change or add a printer' }));
+    await act(async () => { selection.resolve({ selection: { id: 9 } }); });
+    await waitFor(() => expect(screen.getByTestId('selected-printer').textContent).toBe('Office Printer'));
+    const live = document.querySelector('[aria-live="polite"]');
+    expect(live?.textContent).toBe('Switching printer to Office Printer…');
+
+    await user.click(within(screen.getByRole('dialog', { name: 'Printer profiles' })).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(live?.textContent).toBe('Printer switched. Checks will be lined up for Office Printer.'));
+  });
+
+  // Codex round 3, #9: a failed package's Retry waits for the same reasons Generate does.
+  it('gives a failed package Retry the same reasons as Generate, including no checks and no printer', async () => {
+    const user = userEvent.setup();
+    apiMocks.printGeneration.mockResolvedValue({ check_print_generation: { ...queuedGeneration, status: 'failed', phase: 'failed', error_code: 'generation_failed',
+      error_message: 'The package could not be generated. Try again.', failed_at: new Date().toISOString() } });
+    renderDialog();
+
+    await user.click(await screen.findByRole('button', { name: 'Generate and save package' }));
+    expect(await screen.findByText('Package not generated', {}, { timeout: 2500 })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }));
+    const retry = screen.getByRole('button', { name: 'Try again with the same selection' }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+    expect(screen.getByText('Select at least one check first.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Generate and save package' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('names a missing printer as the reason a package must wait', async () => {
+    apiMocks.printQueue.mockResolvedValue({ ...queue, meta: { ...queue.meta, printer_profile: null } });
+    apiMocks.activePrintGeneration.mockResolvedValue({ check_print_generation: { ...queuedGeneration, status: 'failed', phase: 'failed', error_code: 'generation_failed',
+      error_message: 'The package could not be generated. Try again.', failed_at: new Date().toISOString() } });
+    renderDialog();
+
+    const retry = await screen.findByRole('button', { name: 'Try again with the same selection' }) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+    expect(screen.getByText('Choose a printer first.')).toBeTruthy();
+  });
 });
