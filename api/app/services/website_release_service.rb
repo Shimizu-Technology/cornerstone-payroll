@@ -13,9 +13,11 @@
 #    paused, the publisher is configured, and publishing is still on; then it
 #    rebuilds the bundle from the snapshot, checks the sha256 still matches,
 #    deploys it atomically, and moves the site's live pointer. It makes one
-#    host deploy at most (#1332): the deploy ID is recorded on the release
-#    the moment the host accepts it, a run that finds one recorded starts no
-#    other, and any host failure marks the release failed with the reason.
+#    host deploy at most (#1332): before calling the host a run atomically
+#    claims the release (a claim marker in deploy_id), so a second run
+#    starts no deploy; the host's deploy ID replaces the marker the moment
+#    the host accepts it, and any host failure marks the release failed
+#    with the reason.
 #
 # rollback! re-points the site at an earlier release in one step: the host
 # restores that release's deploy (or, if the host has pruned it, redeploys
@@ -34,6 +36,9 @@ module WebsiteReleaseService
   class MaintenanceActive < StandardError; end
 
   BUILD_TIMEOUT = 30.minutes
+  # Held in deploy_id from the claim until the host returns a deploy ID.
+  # Never a host deploy, never shown to admins.
+  DEPLOY_CLAIM_PREFIX = "claim:"
   NOTES_MAX = 2_000
   ROLLBACK_SOURCES = %w[live rolled_back unpublished].freeze
   SNAPSHOT_MAX_BYTES = 450_000
@@ -124,24 +129,36 @@ module WebsiteReleaseService
         next fail_release!(release, site, "The release snapshot no longer matches its recorded sha256", requested_by_id)
       end
 
-      { site_key: site.site_host_label, primary_host: release.snapshot.dig("hosts", "default"), bundle: bundle }
+      # The claim is one conditional UPDATE, committed before the host call:
+      # of two runs that both got here, Postgres lets only one set it.
+      claim = "#{DEPLOY_CLAIM_PREFIX}#{SecureRandom.hex(8)}"
+      claimed = TenantSiteRelease.where(id: release.id, status: "building", deploy_id: nil).update_all(deploy_id: claim, updated_at: Time.current)
+      if claimed.zero?
+        PayrollTelemetry.log(:warn, "website_publish_duplicate_skipped", release_id: release.id)
+        next :skipped
+      end
+
+      { site_key: site.site_host_label, primary_host: release.snapshot.dig("hosts", "default"), bundle: bundle, claim: claim }
     end
     return prepared unless prepared.is_a?(Hash)
 
     failure = nil
+    failure_deploy_id = nil
     deploy = begin
       adapter.deploy(site_key: prepared[:site_key], primary_host: prepared[:primary_host], files: prepared[:bundle].files,
-        on_created: ->(deploy_id) { record_deploy_started!(release_id, scope, deploy_id) })
+        on_created: ->(deploy_id) { record_deploy_started!(release_id, scope, prepared[:claim], deploy_id) })
     rescue WebsitePublisher::Error => error
       # Never retried: another try would spend another host deploy.
       PayrollTelemetry.log(:error, "website_publish_deploy_failed", release_id: release_id, error_class: error.class.name)
       failure = error.message
+      failure_deploy_id = error.deploy_id
       nil
     end
     if deploy && !publishing_on?(organization_id, company_id)
       take_down!(adapter, prepared[:site_key], organization_id, company_id, requested_by_id)
       failure = "Website publishing was turned off during the deploy"
     end
+    known_deploy_id = deploy&.deploy_id || failure_deploy_id
 
     outcome = TenantScope.as_website_system(
       reason: "Record a Website release deploy", actor: "WebsitePublishJob", organization_id: organization_id,
@@ -153,7 +170,13 @@ module WebsiteReleaseService
 
         site = TenantSite.lock("FOR UPDATE").find(release.tenant_site_id)
         release.reload
-        next superseded(site) unless release.status == "building"
+        # Swap the claim for the host's deploy ID (or clear it), even if
+        # recording it as the host accepted it failed.
+        release.deploy_id = known_deploy_id&.to_s&.truncate(200, omission: "") if claim_marker?(release.deploy_id) || release.deploy_id.nil?
+        unless release.status == "building"
+          release.save! if release.deploy_id_changed?
+          next superseded(site)
+        end
         next fail_release!(release, site, failure, requested_by_id) if failure
         # The site's address can't change mid-publish (TenantSite refuses it),
         # but a release built for another address must never go live.
@@ -193,11 +216,7 @@ module WebsiteReleaseService
   # lookup carries the job's organization and company, so a release ID from
   # another tenant finds nothing.
   def in_system_scope(release_id, scope, reason)
-    TenantScope.as_website_system(
-      reason: reason, actor: "WebsitePublishJob", organization_id: scope.fetch(:organization_id),
-      company_id: scope.fetch(:company_id), action: "tenant_site_release#deploy",
-      metadata: { release_id: release_id, requested_by_user_id: scope[:requested_by_id] }
-    ) do
+    release_system_scope(release_id, scope, reason) do
       release = TenantSiteRelease.find_by(id: release_id, organization_id: scope.fetch(:organization_id), company_id: scope.fetch(:company_id))
       next :skipped unless release&.status == "building"
 
@@ -205,12 +224,21 @@ module WebsiteReleaseService
     end
   end
 
-  # Records the host's deploy ID on the still-building release as soon as
-  # the host accepts it, so a duplicate run starts no second deploy and an
-  # operator can find this one if it never finishes.
-  def record_deploy_started!(release_id, scope, deploy_id)
-    in_system_scope(release_id, scope, "Record the static host deploy a Website release started") do |release, _site|
-      release.update!(deploy_id: deploy_id.to_s.truncate(200, omission: ""))
+  def release_system_scope(release_id, scope, reason, &)
+    TenantScope.as_website_system(
+      reason: reason, actor: "WebsitePublishJob", organization_id: scope.fetch(:organization_id),
+      company_id: scope.fetch(:company_id), action: "tenant_site_release#deploy",
+      metadata: { release_id: release_id, requested_by_user_id: scope[:requested_by_id] }, &
+    )
+  end
+
+  # Swaps this run's claim for the host's deploy ID as soon as the host
+  # accepts the deploy, so an operator can find it if it never finishes.
+  # The swap holds whatever the release's status is now.
+  def record_deploy_started!(release_id, scope, claim, deploy_id)
+    release_system_scope(release_id, scope, "Record the static host deploy a Website release started") do
+      TenantSiteRelease.where(id: release_id, organization_id: scope.fetch(:organization_id), company_id: scope.fetch(:company_id), deploy_id: claim)
+        .update_all(deploy_id: deploy_id.to_s.truncate(200, omission: ""), updated_at: Time.current)
     end
   rescue StandardError => error
     # The deploy is already under way; failing to note it mustn't abandon it.
@@ -280,8 +308,24 @@ module WebsiteReleaseService
     end
   end
 
+  # Only a release that actually went live can be restored. One whose
+  # deploy was interrupted before going live (a teardown mid-upload leaves it
+  # unpublished with a deploy ID) never counts.
+  def restorable?(release)
+    ROLLBACK_SOURCES.include?(release.status) && host_deploy_id(release).present? && release.published_at.present?
+  end
+
+  # The release's deploy on the host; nil while only a claim is held.
+  def host_deploy_id(release)
+    release.deploy_id unless claim_marker?(release.deploy_id)
+  end
+
+  def claim_marker?(deploy_id)
+    deploy_id.to_s.start_with?(DEPLOY_CLAIM_PREFIX)
+  end
+
   def check_rollback!(site, release, now)
-    unless ROLLBACK_SOURCES.include?(release.status) && release.deploy_id.present?
+    unless restorable?(release)
       raise Refused.new("That release was never published, so there's nothing to roll back to.", code: "website_release_not_restorable")
     end
     if site.published_release_id == release.id && site.status == "published"
@@ -405,7 +449,7 @@ module WebsiteReleaseService
   end
 
   def fail_release!(release, site, reason, requested_by_id)
-    release.update!(status: "failed", notes: [ release.notes, "Publish failed: #{reason}" ].compact.join("\n\n").truncate(NOTES_MAX))
+    release.update!(status: "failed", notes: failure_notes(release.notes, reason))
     system_audit!(site, action: "tenant_site_release#deploy", outcome: "error", record: release, reason: reason,
       metadata: { version_number: release.version_number, requested_by_user_id: requested_by_id })
     PayrollTelemetry.log(:warn, "website_publish_failed", tenant_site_id: site.id, release_id: release.id)
@@ -414,8 +458,18 @@ module WebsiteReleaseService
 
   def expire_stale_builds!(site, now)
     site.releases.where(status: "building").where(created_at: ...(now - BUILD_TIMEOUT)).find_each do |stale|
-      stale.update!(status: "failed", notes: [ stale.notes, "Publish failed: timed out" ].compact.join("\n\n").truncate(NOTES_MAX))
+      stale.update!(status: "failed", deploy_id: host_deploy_id(stale), notes: failure_notes(stale.notes, "timed out"))
     end
+  end
+
+  # The release's notes with the failure line after them. The failure line
+  # always fits whole; the earlier notes give way when space runs out.
+  def failure_notes(notes, reason)
+    line = "Publish failed: #{reason}".truncate(NOTES_MAX)
+    room = NOTES_MAX - line.length - 2
+    return line if notes.blank? || room < 10
+
+    "#{notes.truncate(room)}\n\n#{line}"
   end
 
   def normalize_notes!(notes)

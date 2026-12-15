@@ -26,27 +26,41 @@
 # which refuses every call with NotConfigured, so a dark or half-configured
 # environment never silently "publishes".
 module WebsitePublisher
-  class Error < StandardError; end
+  # deploy_id names the host deploy a failure belongs to, when one exists.
+  class Error < StandardError
+    attr_reader :deploy_id
+
+    def initialize(message = nil, deploy_id: nil)
+      @deploy_id = deploy_id
+      super(message)
+    end
+  end
   # The host isn't configured; nothing was sent anywhere.
   class NotConfigured < Error; end
   # The host refused the request; retrying the same request won't help.
   class DeployFailed < Error; end
   # The host was unreachable, rate limited, or failed on its side; retry later.
   class Transient < Error; end
+  # The host is rate limiting; it turned the request away unprocessed.
+  class RateLimited < Transient; end
   # The site or deploy no longer exists on the host.
   class NotFound < Error; end
   # Another site on the host already serves this hostname.
   class DomainConflict < Error; end
-  # The host accepted a deploy but it didn't finish in time, or its status
-  # couldn't be read. It may still go live on the host, so nothing retries
-  # it automatically (#1332): an operator checks that deploy first.
+  # A deploy may exist on the host but didn't finish in time, its status
+  # couldn't be read, or the request creating it got no clear answer. It may
+  # still go live on the host, so nothing retries it automatically (#1332):
+  # an operator checks the host first.
   class DeployUnconfirmed < Error
-    attr_reader :deploy_id
-
     def initialize(deploy_id, detail)
-      @deploy_id = deploy_id
-      super("The static host accepted deploy #{deploy_id} but it didn't finish (#{detail}). " \
-            "Check that deploy's status on the host before publishing again.")
+      message = if deploy_id
+        "The static host accepted deploy #{deploy_id} but it didn't finish (#{detail}). " \
+          "Check that deploy's status on the host before publishing again."
+      else
+        "The static host gave no clear answer to the deploy request (#{detail}), so it may or may not have accepted it. " \
+          "Check the site's deploys on the host before publishing again."
+      end
+      super(message, deploy_id: deploy_id)
     end
   end
 

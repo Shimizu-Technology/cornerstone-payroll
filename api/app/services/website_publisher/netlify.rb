@@ -29,6 +29,10 @@ module WebsitePublisher
     DEPLOY_POLL_ATTEMPTS = 30
     DEPLOY_POLL_INTERVAL = 2
     DEPLOY_POLL_MAX_INTERVAL = 10
+    # Wall-clock budget for status polls, slow requests included. It ends
+    # inside the admin page's 3-minute refresh window.
+    DEPLOY_POLL_BUDGET = 150
+    DEPLOY_POLL_MIN_REQUEST = 1
     SITE_NAME_MAX = 63
     TRANSIENT_NETWORK_ERRORS = [
       Timeout::Error, Net::OpenTimeout, Net::ReadTimeout, SocketError, EOFError, IOError,
@@ -63,10 +67,12 @@ module WebsitePublisher
     end
 
     def self.site_name_prefix(env)
-      env["NETLIFY_SITE_NAME_PREFIX"].to_s.strip.downcase
+      # Exactly as configured: an uppercase or look-alike Unicode prefix is
+      # refused, not folded into something else.
+      env["NETLIFY_SITE_NAME_PREFIX"].to_s.strip
     end
 
-    def initialize(env: ENV, sleeper: ->(seconds) { sleep(seconds) })
+    def initialize(env: ENV, sleeper: ->(seconds) { sleep(seconds) }, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
       failure = self.class.configuration_failure(env: env)
       raise NotConfigured, failure if failure
 
@@ -75,6 +81,7 @@ module WebsitePublisher
       @account_slug = env["NETLIFY_ACCOUNT_SLUG"].to_s.strip.presence
       @prefix = self.class.site_name_prefix(env)
       @sleeper = sleeper
+      @clock = clock
     end
 
     # Never show the API token in logs, errors, or consoles.
@@ -88,9 +95,17 @@ module WebsitePublisher
       site = find_site(site_key) || create_site(site_key, primary_host)
       ensure_primary_host!(site, primary_host)
       digests = files.to_h { |path, body| [ normalize_path(path), Digest::SHA1.hexdigest(body) ] }
-      created = request(:post, "#{site_path(site)}/deploys", { files: digests })
+      created = begin
+        request(:post, "#{site_path(site)}/deploys", { files: digests })
+      rescue RateLimited
+        raise
+      rescue Transient => error
+        # A timeout or server error here leaves it unknown whether the host
+        # created the deploy.
+        raise DeployUnconfirmed.new(nil, error.message)
+      end
       deploy_id = created["id"].to_s
-      raise DeployFailed, "The static host accepted the deploy but returned no deploy ID; check the host before publishing again" if deploy_id.empty?
+      raise DeployUnconfirmed.new(nil, "the host returned no deploy ID") if deploy_id.empty?
 
       on_created&.call(deploy_id)
       begin
@@ -105,7 +120,7 @@ module WebsitePublisher
       rescue Transient => error
         raise DeployUnconfirmed.new(deploy_id, error.message)
       rescue NotFound, DeployFailed => error
-        raise DeployFailed, "#{error.message} (deploy #{deploy_id})"
+        raise DeployFailed.new("#{error.message} (deploy #{deploy_id})", deploy_id: deploy_id)
       end
       Deploy.new(deploy_id: deploy_id, deploy_url: ready["deploy_ssl_url"].presence || ready["ssl_url"])
     end
@@ -224,14 +239,23 @@ module WebsitePublisher
       :pending
     end
 
-    # Polls the one deploy, waiting a little longer each time. A status read
-    # never starts another deploy, so a brief host hiccup just costs a poll.
+    # Polls the one deploy, waiting a little longer each time, until a
+    # monotonic deadline; each request's timeouts shrink to fit what's left.
+    # A status read never starts another deploy, so a brief host hiccup just
+    # costs a poll.
     def wait_until_ready(deploy_id)
+      deadline = @clock.call + DEPLOY_POLL_BUDGET
       last_seen = "no status yet"
       DEPLOY_POLL_ATTEMPTS.times do |attempt|
-        @sleeper.call([ DEPLOY_POLL_INTERVAL * attempt, DEPLOY_POLL_MAX_INTERVAL ].min) if attempt.positive?
+        if attempt.positive?
+          pause = [ DEPLOY_POLL_INTERVAL * attempt, DEPLOY_POLL_MAX_INTERVAL, deadline - @clock.call ].min
+          @sleeper.call(pause) if pause.positive?
+        end
+        remaining = deadline - @clock.call
+        break if remaining < DEPLOY_POLL_MIN_REQUEST
+
         begin
-          current = request(:get, "/deploys/#{escape_segment(deploy_id)}")
+          current = request(:get, "/deploys/#{escape_segment(deploy_id)}", timeout: remaining)
         rescue Transient => error
           last_seen = error.message
           next
@@ -242,7 +266,7 @@ module WebsitePublisher
         end
         last_seen = "last state: #{current['state'].to_s.truncate(40).presence || 'unknown'}"
       end
-      raise DeployUnconfirmed.new(deploy_id, "still not ready after #{DEPLOY_POLL_ATTEMPTS} status checks, #{last_seen}")
+      raise DeployUnconfirmed.new(deploy_id, "still not ready after about #{DEPLOY_POLL_BUDGET} seconds of status checks, #{last_seen}")
     end
 
     def normalize_path(path)
@@ -262,7 +286,8 @@ module WebsitePublisher
       URI.encode_www_form_component(segment.to_s).gsub("+", "%20")
     end
 
-    def request(verb, path, body = nil, content_type: "application/json")
+    # timeout caps the connect, read, and write timeouts (seconds).
+    def request(verb, path, body = nil, content_type: "application/json", timeout: nil)
       uri = URI.parse("#{@api}#{path}")
       klass = { get: Net::HTTP::Get, post: Net::HTTP::Post, put: Net::HTTP::Put, patch: Net::HTTP::Patch, delete: Net::HTTP::Delete }.fetch(verb)
       req = klass.new(uri)
@@ -272,8 +297,9 @@ module WebsitePublisher
         req["Content-Type"] = content_type
         req.body = content_type == "application/json" ? JSON.generate(body) : body
       end
+      open_timeout, read_timeout = [ OPEN_TIMEOUT, READ_TIMEOUT ].map { |limit| timeout ? [ limit, timeout ].min : limit }
       response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, verify_mode: OpenSSL::SSL::VERIFY_PEER,
-        open_timeout: OPEN_TIMEOUT, read_timeout: READ_TIMEOUT, write_timeout: READ_TIMEOUT) do |http|
+        open_timeout: open_timeout, read_timeout: read_timeout, write_timeout: read_timeout) do |http|
         http.request(req)
       end
       handle(response)
@@ -287,7 +313,8 @@ module WebsitePublisher
       when 200..299
         response.body.to_s.strip.empty? ? {} : JSON.parse(response.body)
       when 404 then raise NotFound, "The static host has no such site or deploy"
-      when 429, 500..599 then raise Transient, "The static host is busy (HTTP #{code})"
+      when 429 then raise RateLimited, "The static host is rate limiting requests (HTTP 429)"
+      when 500..599 then raise Transient, "The static host is busy (HTTP #{code})"
       else raise DeployFailed, "The static host refused the request (HTTP #{code})"
       end
     rescue JSON::ParserError

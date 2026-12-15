@@ -245,6 +245,89 @@ RSpec.describe "Website publishing admin API", type: :request do
       expect(release_row(release_id).status).to eq("live")
     end
 
+    it "lets only one of two runs that both passed the duplicate check reach the host (the claim)" do
+      release_id = queue_publish!
+      nested = nil
+      allow(WebsiteStaticBundle).to receive(:build).and_wrap_original do |original, *args|
+        bundle = original.call(*args)
+        if nested.nil?
+          nested = :running
+          # A second run for the same release, before the first has claimed it or called the host.
+          nested = WebsiteReleaseService.deploy!(release_id: release_id, organization_id: org_a.id, company_id: nil)
+        end
+        bundle
+      end
+      allow(memory).to receive(:deploy).and_call_original
+
+      outer = WebsiteReleaseService.deploy!(release_id: release_id, organization_id: org_a.id, company_id: nil)
+      expect([ nested, outer ]).to eq(%i[live skipped])
+      expect(memory).to have_received(:deploy).once
+      expect(release_row(release_id).status).to eq("live")
+    end
+
+    it "drops a second queued job for the same release while one runs" do
+      job = WebsitePublishJob.new(41, org_a.id, nil, org_admin_a.id)
+      expect(job.concurrency_key).to eq("WebsitePublishJob/website-publish:41")
+      expect(WebsitePublishJob.concurrency_limit).to eq(1)
+      expect(WebsitePublishJob.concurrency_on_conflict).to eq(:discard)
+      expect(WebsitePublishJob.concurrency_duration).to be > Integer(WebsitePublisher::Netlify::DEPLOY_POLL_BUDGET).seconds
+    end
+
+    it "never offers a rollback to a release whose deploy was interrupted before it went live" do
+      release_id = queue_publish!
+      allow(memory).to receive(:deploy).and_wrap_original do |original, **args|
+        deploy = original.call(**args)
+        # What a teardown does to a release still uploading.
+        WebsiteReleaseService.in_system_scope(release_id, { organization_id: org_a.id, company_id: nil }, "Spec teardown mid-upload") do |release, _site|
+          release.update!(status: "unpublished")
+        end
+        deploy
+      end
+      perform_enqueued_jobs(only: WebsitePublishJob)
+      expect(release_row(release_id)).to have_attributes(status: "unpublished", published_at: nil)
+      expect(release_row(release_id).deploy_id).to start_with("mem-")
+
+      get "#{org_path}/releases", headers: headers
+      expect(response.parsed_body.fetch("releases").first).to include("id" => release_id, "rollback_eligible" => false)
+      post "#{org_path}/releases/#{release_id}/rollback", headers: headers, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("code")).to eq("website_release_not_restorable")
+    end
+
+    it "keeps the whole failure reason after a full-length note" do
+      post "#{org_path}/publish", headers: headers, as: :json, params: { notes: "n" * WebsiteReleaseService::NOTES_MAX }
+      expect(response).to have_http_status(:accepted), response.body
+      release_id = response.parsed_body.dig("release", "id")
+      memory.fail_next!(:deploy, WebsitePublisher::DeployFailed.new("The static host refused the request (HTTP 422)"))
+      perform_enqueued_jobs(only: WebsitePublishJob)
+
+      notes = release_row(release_id).notes
+      expect(notes.length).to be <= WebsiteReleaseService::NOTES_MAX
+      expect(notes).to start_with("nnn").and end_with("\n\nPublish failed: The static host refused the request (HTTP 422)")
+    end
+
+    it "keeps the deploy ID on the failed release even when recording it early failed, and never shows the claim" do
+      release_id = queue_publish!
+      allow(WebsiteReleaseService).to receive(:record_deploy_started!).and_return(nil)
+      allow(memory).to receive(:deploy) do |on_created:, **|
+        on_created.call("dep-unrecorded-2")
+        get "#{org_path}/publishing", headers: headers
+        expect(response.parsed_body.dig("building_release", "deploy_id")).to be_nil
+        expect(release_row(release_id).deploy_id).to start_with(WebsiteReleaseService::DEPLOY_CLAIM_PREFIX)
+        raise WebsitePublisher::DeployUnconfirmed.new("dep-unrecorded-2", "The static host is busy (HTTP 503)")
+      end
+      perform_enqueued_jobs(only: WebsitePublishJob)
+
+      expect(release_row(release_id)).to have_attributes(status: "failed", deploy_id: "dep-unrecorded-2")
+    end
+
+    it "clears the claim when the host refused before any deploy existed" do
+      release_id = queue_publish!
+      memory.fail_next!(:deploy, WebsitePublisher::DeployFailed.new("The static host wouldn't create the site; that name may already be taken"))
+      perform_enqueued_jobs(only: WebsitePublishJob)
+      expect(release_row(release_id)).to have_attributes(status: "failed", deploy_id: nil)
+    end
+
     it "marks the release failed and surfaces an unexpected error without retrying it" do
       release_id = queue_publish!
       allow(WebsiteReleaseService).to receive(:deploy!).and_raise(ArgumentError, "boom")

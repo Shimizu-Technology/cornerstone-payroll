@@ -10,6 +10,9 @@
 # stays building until request_publish! expires it.
 class WebsitePublishJob < ApplicationJob
   queue_as :default
+  # A second job for the same release, queued while one runs, is dropped.
+  # WebsiteReleaseService.deploy!'s claim covers every other way in.
+  limits_concurrency to: 1, key: ->(release_id, *) { "website-publish:#{release_id}" }, duration: 10.minutes, on_conflict: :discard
 
   EXPECTED_STOPS = [ RlsDatabase::IsolatedRuntimeNotReadyError, WebsiteReleaseService::MaintenanceActive, WebsitePublisher::Error ].freeze
 
