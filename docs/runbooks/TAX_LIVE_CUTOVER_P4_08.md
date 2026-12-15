@@ -47,7 +47,7 @@ Check each gate before its dependent step and again before 11A.
   production Payroll console. #1308 (merged) removed it from the list on
   `main` and gates real-company activation; confirm the deployed build includes
   it. PR #1276's `RehearsalDeployment.rehearsal_time_history_allowed?` exception is **isolated
-  rehearsal only**. Never use it, rehearsal settings or either rehearsal rake
+  rehearsal only**. Never use it, rehearsal settings or any rehearsal rake
   task in production.
 - [ ] If historical `unassigned_time` needs bulk acceptance, verify the deployed
   build includes #1300 (`p2.18`, merged), which adds audited bulk `accept_as_is`
@@ -278,11 +278,28 @@ After switchover, `Timekeeping::PracticeChoices::NativeFeed` supplies native
 IDs and Sync writes `source_instance: "tax_practice"`. Those rows cannot
 satisfy the legacy lookups. Sync refuses a source that no longer matches.
 
-1. Recheck the Phone clock release gate. With `:manage_organization`, Payroll
-   access and company access, use the normal company control for
-   `ModuleSwitch.turn_on!(company, "timekeeping.phone_clock", actor: actor, expected_id: latest_id)`.
-   Use the company's `latest_id` even after a previous closure, or `nil` for
-   no history. Verify it is on. Keep live clock use on hold.
+1. Recheck the Phone clock release gate, then turn Phone clock on for the
+   practice company through the authenticated company control only: the
+   Modules switches on the company's client profile
+   (`PATCH /api/v1/admin/companies/<company_id>/module_switches/timekeeping.phone_clock`),
+   as an admin with `:manage_organization`, Payroll access and company
+   access. Never call `ModuleSwitch.turn_on!` from a console or use a
+   rehearsal task here. The control enforces the #1308 general-availability
+   gates ([Phone clock GA](../TIMEKEEPING_PHONE_CLOCK_GA.md)), so have them
+   ready first:
+   - the client's recorded approval of the **current** wording revision
+     (Step 7);
+   - no active external timekeeping source on the company (single clock);
+   - written results for both readiness checks, `workweek_and_breaks` and
+     `walkthrough`, as the GA document describes;
+   - the admin's own second factor verified within the last 10 minutes
+     (`MfaPolicy::STEP_UP_MAX_AGE_MINUTES`), with no Sign in as or other
+     impersonation session.
+
+   The control uses the company's latest switch ID (even after a previous
+   closure) or none when there is no history. Verify it is on, record the
+   activation ID and the readiness evidence location in the cutover log, and
+   keep live clock use on hold.
 2. With `:manage_client_administration`, run
    `POST /api/v1/admin/timekeeping_practice_choices/refresh` for that company.
    This audited request runs `Timekeeping::PracticeChoices::Sync` with the
@@ -652,7 +669,8 @@ recorded step; nothing else releases it.
    comma; for example `3` becomes `3,7`) on every Payroll service that runs
    the campaign or sends portal invitations (web and workers), then apply the
    change and wait until every instance has restarted on it.
-3. In the Payroll console, confirm:
+3. In a console on **each** restarted Payroll service that sends (web and
+   workers), confirm:
 
    ```ruby
    TaxPortal::EmailHold.status_for(organization)
@@ -661,16 +679,14 @@ recorded step; nothing else releases it.
    ```
 
    Stop and restore the previous list if `reason` is anything but
-   `"released"`; `"invalid_configuration"` means the list is malformed and
-   holds every firm.
+   `"released"` on any service; `"invalid_configuration"` means the list is
+   malformed and holds every firm.
 4. Record in the cutover log: `email_hold_released_at` (UTC), the organization
    ID released, the full released-ID list after the change, the services
    changed, the operator's and approving reviewer's user IDs, and the
    `status_for` result. IDs, booleans and timestamps only.
 
-To hold again, remove the ID, apply the change, confirm `status_for` reports
-`held: true`, and record `email_hold_reheld_at` with the same details.
-Run the preview again against the migrated links.
+**Preview, then send.** Run the preview again against the migrated links.
 
 ```ruby
 p TaxMigration::PortalOnboardingCampaign.new(
@@ -694,6 +710,39 @@ Record **counts only**. Compare `invited` with `email_sent`. Investigate
 the private staff workflow. A failed or skipped delivery can leave an issued
 invitation. Use Portal Access to resend after correction. A rerun selects
 only still-staged links. Never assume a rerun resends issued invitations.
+
+### Step 12R · Hold the firm's Tax email again (only if needed)
+
+Not part of the normal send. Use it only if the reviewer decides to stop
+client email for this firm after the release (for example, a delivery problem
+or a wrong audience). It affects only this firm's Tax client-portal email.
+
+1. Remove **only this firm's** organization ID from
+   `TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS` on every Payroll service that
+   sends (web and workers). Keep every other released ID exactly as it was,
+   comma-separated with no trailing comma. If this firm was the only ID,
+   remove the variable or leave it blank. Apply the change and wait until
+   every instance has restarted on it.
+2. In a console on **each** restarted service that sends, confirm the firm is
+   held for a **valid** reason:
+
+   ```ruby
+   status = TaxPortal::EmailHold.status_for(organization)
+   status[:held] && %w[env_unset organization_not_released].include?(status[:reason])   # => true
+   ```
+
+   `"invalid_configuration"` also reports `held: true`, but it means the list
+   is malformed and silently holds **every** firm, including the others that
+   were released. Treat it as a failure: fix the list, apply it again and
+   recheck. For each other firm that was released, confirm its own
+   `status_for` still reports `reason: "released"`.
+3. Record in the cutover log: `email_hold_reheld_at` (UTC), the organization
+   ID, the full released-ID list after the change, the services changed, the
+   operator's and approving reviewer's user IDs, and each service's
+   `status_for` result. IDs, booleans and timestamps only.
+
+Invitations already issued stay valid while the firm is held again. End any
+that shouldn't stand from Portal Access.
 
 ## Step 13 · Forward-fix burn-in and p4.09 handoff
 

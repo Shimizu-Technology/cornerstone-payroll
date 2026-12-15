@@ -17,6 +17,8 @@ const PORTAL_HOST = 'sample-firm.portal.example.test';
 const FILE_HOST = 'https://files.example.test';
 const TOKEN = 'f'.repeat(64);
 const EMAIL_RELEASED = { held: false, released: true, reason: 'released' };
+const EMAIL_HELD = { held: true, released: false, reason: 'env_unset' };
+const screenshotDir = process.env.E2E_SCREENSHOT_DIR;
 const VIEWPORTS = [
   { name: 'phone', viewport: { width: 390, height: 844 }, mobile: true },
   { name: 'desktop', viewport: { width: 1280, height: 800 }, mobile: false },
@@ -53,7 +55,8 @@ function staffLink(overrides: Json): Json {
   };
 }
 
-async function mockStaffApi(page: Page) {
+async function mockStaffApi(page: Page, options: { emailHold?: Json } = {}) {
+  const emailHold = options.emailHold ?? EMAIL_RELEASED;
   const state = { links: [] as Json[], invitations: [] as Json[], revoked: [] as number[] };
   await page.route('**/api/v1/**', async (route: Route) => {
     const request = route.request();
@@ -80,7 +83,7 @@ async function mockStaffApi(page: Page) {
       return json({ documents: [{ id: 601, tax_return_id: 71, filename: 'signed-form-2848.pdf', category: 'other', downloadable: true, scan_status: 'clean' }], meta: { per_page: 100, next_after_id: null } });
     }
     if (path === '/tax_practice/clients/11/consents') return json({ consents: [], meta: { per_page: 100, next_after_id: null } });
-    if (path === '/tax_practice/clients/11/portal_access') return json({ links: state.links, email_hold: EMAIL_RELEASED });
+    if (path === '/tax_practice/clients/11/portal_access') return json({ links: state.links, email_hold: emailHold });
     if (path === '/tax_practice/clients/11/portal_access/invitations' && request.method() === 'POST') {
       const invitation = (request.postDataJSON() as { invitation: Json }).invitation;
       state.invitations.push(invitation);
@@ -89,7 +92,7 @@ async function mockStaffApi(page: Page) {
         authorization_basis: invitation.authorization_basis ?? 'self', authority_document_id: invitation.authority_document_id ?? null,
       });
       state.links.push(link);
-      return json({ link, invite_token: TOKEN, invite_url: `https://${PORTAL_HOST}/invite#token=${TOKEN}`, email_hold: EMAIL_RELEASED }, 201);
+      return json({ link, invite_token: TOKEN, invite_url: `https://${PORTAL_HOST}/invite#token=${TOKEN}`, email_hold: emailHold }, 201);
     }
     const revoke = /^\/tax_practice\/clients\/11\/portal_access\/(\d+)\/revoke$/.exec(path);
     if (revoke && request.method() === 'POST') {
@@ -283,6 +286,27 @@ for (const { name, viewport, mobile } of VIEWPORTS) {
       await expect.poll(() => state.revoked).toEqual([21]);
       await expect(spouseRow.getByText('Access ended')).toBeVisible();
       await expectNoSidewaysScroll(page);
+    });
+
+    test('a Tax admin sees that client emails are on hold, including on a new invitation', async ({ page }) => {
+      const state = await mockStaffApi(page, { emailHold: EMAIL_HELD });
+      await page.goto('/tax/clients/11/portal');
+      await expect(page.getByRole('heading', { name: 'Portal access' })).toBeVisible();
+      const notice = page.getByRole('status').filter({ hasText: 'Client emails are on hold for this firm.' });
+      await expect(notice).toBeVisible();
+      await expect(notice).toContainText('An invitation you create here is a link you send yourself.');
+      await expectNoSidewaysScroll(page);
+      if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/portal-access-held-${viewport.width}px.png`, fullPage: true });
+
+      await page.getByRole('button', { name: 'Invite someone' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Invite to the tax portal' });
+      await dialog.getByLabel('Their email').fill('sample.taxpayer@example.test');
+      await dialog.getByRole('button', { name: 'Create invitation' }).click();
+      const ready = page.getByRole('dialog', { name: 'Invitation ready' });
+      await expect(ready.getByText('Client emails are on hold for this firm, so the portal didn’t email this invitation.')).toBeVisible();
+      await expect(ready.getByLabel('Invitation link')).toHaveValue(`https://${PORTAL_HOST}/invite#token=${TOKEN}`);
+      await expectNoSidewaysScroll(page);
+      expect(state.invitations).toEqual([{ relationship: 'self', invited_email: 'sample.taxpayer@example.test' }]);
     });
 
     test('the taxpayer accepts, follows a return, uploads from the phone, switches profiles and loses a revoked one', async ({ page }) => {

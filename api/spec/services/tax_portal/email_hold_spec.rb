@@ -73,6 +73,16 @@ RSpec.describe TaxPortal::EmailHold, :portal_notifications do
       end
     end
 
+    it "holds every organization when an entry uses non-ASCII digits" do
+      # Arabic-Indic one, fullwidth one, Devanagari one, and each beside a valid ID.
+      [ "\u0661", "\uFF11", "\u0967", "#{organization.id},\u0661", "\uFF11#{organization.id}" ].each do |value|
+        release!(value)
+        expect(described_class.held?(organization)).to be(true), "#{value.inspect} released the organization"
+        expect(described_class.status_for(organization)).to eq(organization_id: organization.id, held: true, released: false,
+          reason: "invalid_configuration")
+      end
+    end
+
     it "releases only the listed organizations" do
       release!("#{organization.id}, #{third.id}")
 
