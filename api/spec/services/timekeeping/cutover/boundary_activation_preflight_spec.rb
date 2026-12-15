@@ -1008,6 +1008,84 @@ RSpec.describe Timekeeping::Cutover::BoundaryActivationPreflight do
       expect(Timekeeping::Cutover::ActivationEvidencePacket.verify!(result.evidence_packet)).to be(true)
     end
 
+    it "skips a lowest-ID worker terminated between native_effective_on and rehearsal_clock_at in favor of another eligible worker at the same site" do
+      fixtures = configure_live_company_for_full_rehearsal!
+      stub_p316_fence!(live_company, state: "native_active", activation_generation: 3)
+
+      second_employee = nil
+      TenantScope.with_company(live_company.id) do
+        # Lowest-ID worker terminates on 2027-01-02 (after native_effective_on 2027-01-01,
+        # but before simulated rehearsal_clock_at 2027-01-03).
+        live_employee.update!(termination_date: Date.new(2027, 1, 2))
+
+        second_employee = create(
+          :employee,
+          company: live_company,
+          first_name: "Elena",
+          last_name: "Reyes",
+          email: "elena.reyes.secret@example.test",
+          hire_date: Date.new(2025, 1, 1),
+          status: "active"
+        )
+        second_worker = create(
+          :user,
+          role: :portal_employee,
+          organization: organization,
+          company: live_company,
+          email: "elena.portal.secret@example.test"
+        )
+        EmployeeAccountLink.create!(
+          company: live_company,
+          employee: second_employee,
+          user: second_worker,
+          status: "active",
+          activated_at: december_clock - 1.day
+        )
+        second_subject = TimekeepingClockSubject.create!(
+          company: live_company,
+          subject_kind: "employee",
+          employee: second_employee
+        )
+        TimekeepingKioskWorkerCredential.create!(
+          company: live_company,
+          clock_subject: second_subject,
+          employee: second_employee,
+          status: "active",
+          worker_code: "1002",
+          pin_verifier: "v1$#{Digest::SHA256.hexdigest("pin-verifier-#{SecureRandom.hex(8)}")}",
+          configured_at: december_clock - 1.day,
+          configured_by_user: live_admin
+        )
+        second_assignment = TimekeepingWorkerAssignment.create!(
+          company: live_company,
+          clock_subject: second_subject,
+          employee: second_employee,
+          status: "active",
+          version: 1,
+          assigned_at: december_clock - 1.day,
+          assigned_by_user: live_admin
+        )
+        TimekeepingWorkerAssignmentSite.create!(
+          company: live_company,
+          worker_assignment: second_assignment,
+          site: fixtures[:site]
+        )
+      end
+
+      result = build_preflight(
+        live_company,
+        now: december_clock,
+        rehearsal_clock_at: "2027-01-03T09:00:00+10:00"
+      ).rehearse_boundary!
+
+      expect(result.accepted?).to be(true)
+      boundary = result.evidence_packet["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]
+      expect(boundary).to include("passed" => true, "status" => "passed", "work_date" => "2027-01-03")
+      expect(boundary["phone"]["employee_id"]).to eq(second_employee.id)
+      expect(boundary["kiosk"]["employee_id"]).to eq(second_employee.id)
+      expect(Timekeeping::Cutover::ActivationEvidencePacket.verify!(result.evidence_packet)).to be(true)
+    end
+
     it "raises InvalidInputError on malformed, naive, non-ISO, out-of-range, or pre-boundary rehearsal_clock_at values" do
       [
         "not-a-timestamp",

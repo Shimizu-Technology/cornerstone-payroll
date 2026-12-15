@@ -1246,6 +1246,7 @@ module Timekeeping
       end
 
       def eligible_phone_links(at: now)
+        cutoff_date = [ native_effective_on, PayrollBusinessClock.date_for(at) ].max
         EmployeeAccountLink.where(company_id: company.id, status: "active")
           .includes(:employee, :user)
           .order(:id)
@@ -1262,7 +1263,7 @@ module Timekeeping
               retire_windows: false,
               now: at
             )
-            next false if emp.termination_date.present? && emp.termination_date <= native_effective_on
+            next false if emp.termination_date.present? && emp.termination_date <= cutoff_date
 
             true
           end
@@ -1280,13 +1281,14 @@ module Timekeeping
 
         return [] if assigned_employee_ids.empty?
 
+        cutoff_date = [ native_effective_on, PayrollBusinessClock.date_for(at) ].max
         TimekeepingKioskWorkerCredential.active
           .where(company_id: company.id, employee_id: assigned_employee_ids)
           .includes(:employee, :clock_subject)
           .order(:id)
           .select do |cred|
             emp = cred.employee
-            emp&.active? && !cred.locked?(at) && (emp.termination_date.nil? || emp.termination_date > native_effective_on)
+            emp&.active? && !cred.locked?(at) && (emp.termination_date.nil? || emp.termination_date > cutoff_date)
           end
       end
 
