@@ -1438,6 +1438,7 @@ module Timekeeping
             decimal_payroll_field_entries_total(item, "non_taxable_addition")
           ).round(2)
 
+          verify_native_exact_pay(item)
           expected_gross, gross_diff = compute_expected_gross_and_diff(item)
           if gross_diff != ZERO
             add_blocker(
@@ -1601,11 +1602,19 @@ module Timekeeping
         diffs = []
 
         if item.hourly?
+          exact = native_exact_buckets(item)
           wage_pay = if item.wage_rate_hours.present?
-            item.wage_rate_hours.sum(ZERO) do |entry|
+            item.wage_rate_hours.each_with_index.sum(ZERO) do |entry, index|
               rate = parse_stored_decimal(entry["rate"])
-              line_amount(parse_stored_decimal(entry["regular_hours"]) * rate) +
-                line_amount(parse_stored_decimal(entry["overtime_hours"]) * rate * OVERTIME_MULTIPLIER) +
+              # Payroll time's exact cents (29 CFR 778.115 weighted overtime),
+              # where the calculator trusts them; hours x rate otherwise.
+              worked = if exact[index]
+                parse_stored_decimal(entry["regular_pay"]) + parse_stored_decimal(entry["overtime_pay"])
+              else
+                line_amount(parse_stored_decimal(entry["regular_hours"]) * rate) +
+                  line_amount(parse_stored_decimal(entry["overtime_hours"]) * rate * OVERTIME_MULTIPLIER)
+              end
+              worked +
                 line_amount(parse_stored_decimal(entry["holiday_hours"]) * rate) +
                 line_amount(parse_stored_decimal(entry["pto_hours"]) * rate)
             end
@@ -1637,6 +1646,39 @@ module Timekeeping
 
         diff = diffs.find { |d| d != ZERO } || ZERO
         [ expected_gross, diff ]
+      end
+
+      # Which buckets carry trusted Payroll time cents, by the calculator's own
+      # rule; none when it refuses them (verify_native_exact_pay reports that).
+      def native_exact_buckets(item)
+        Timekeeping::NativeExactPay.honored(item)
+      rescue ArgumentError
+        item.wage_rate_hours.map { false }
+      end
+
+      # A Payroll time paycheck's rate buckets, cents included, must be the
+      # ones its application recorded, and the calculator must trust them.
+      # Provenance is resolved even with no buckets, so a paycheck whose
+      # Payroll time buckets were removed is reported, not checked as scalar pay.
+      def verify_native_exact_pay(item)
+        begin
+          Timekeeping::NativeExactPay.honored(item)
+        rescue ArgumentError => error
+          add_blocker(check: "money_reconciliation", code: "native_exact_pay_invalid", employee_id: item.employee_id,
+            payroll_item_id: item.id, details: { "reason" => error.message })
+          return
+        end
+        return unless item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY
+
+        application = NativeTimePayApplication.where(pay_period_id: item.pay_period_id).order(:id).last
+        line = application&.lines&.find { |row| row["employee_id"] == item.employee_id && row["outcome"].in?(%w[applied unchanged]) }
+        # Single-rate Payroll time has no rate buckets on either side.
+        return if item.wage_rate_hours.empty? && Array(line&.dig("wage_rate_hours")).empty?
+        return if line && Timekeeping::NativePayApply.saved_buckets(item.wage_rate_hours) ==
+          Timekeeping::NativePayApply.saved_buckets(line["wage_rate_hours"])
+
+        add_blocker(check: "money_reconciliation", code: "native_exact_pay_mismatch", employee_id: item.employee_id,
+          payroll_item_id: item.id, details: { "application_id" => application&.id })
       end
 
       def compute_non_tax_deductions(item)
@@ -2109,11 +2151,14 @@ module Timekeeping
         covered_by_disposition = false
         verified_dispositions = []
 
+        # Compared as the approval seal's evidence version saw it (#1324).
+        approval_version = approval_seal&.evidence.to_h["version"].to_i
+        commit_digest = commit_seal && approval_seal && PayrollSourceFreshness.source_digest_as_of(commit_seal, approval_version)
         if @pay_period.committed? && approval_seal && commit_seal &&
-            approval_seal.source_digest != commit_seal.source_digest
+            approval_seal.source_digest != commit_digest
           pre_commit_chain = verify_late_correction_chain(
             seal: approval_seal,
-            current_source_digest: commit_seal.source_digest
+            current_source_digest: commit_digest
           )
           verified_dispositions.concat(pre_commit_chain[:dispositions])
           if pre_commit_chain[:covered] && pre_commit_chain[:valid]
@@ -2132,6 +2177,7 @@ module Timekeeping
         end
 
         if reference_seal
+          current_evidence = current_evidence.as_of(reference_seal.evidence.to_h["version"].to_i)
           if reference_seal.source_digest == current_evidence.source_digest
             source_fresh = !covered_by_disposition
           else

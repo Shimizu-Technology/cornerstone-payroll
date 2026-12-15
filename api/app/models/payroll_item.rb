@@ -5,6 +5,10 @@ class PayrollItem < ApplicationRecord
   include TrainingBaselineImmutable
   PAYROLL_ADJUSTMENTS_SOURCE_KEY = "payroll_adjustments_source"
   CUSTOM_EARNINGS_SOURCE_KEY = "custom_earnings_source"
+  # Kept as saved on each rate bucket. regular_pay and overtime_pay are the
+  # exact cents Payroll time recorded and exact_rate the rate they were
+  # computed at (Timekeeping::NativeExactPay decides which paychecks use them).
+  PASSTHROUGH_WAGE_RATE_KEYS = %w[source_bucket_key source_lines regular_pay overtime_pay exact_rate].freeze
   EMPLOYEE_DEFAULT_ADJUSTMENTS_SOURCE = "employee_default"
   MANUAL_ADJUSTMENTS_SOURCE = "manual"
   FLOOR_CAPPED_LOANS_KEY = "floor_capped_loan_payments"
@@ -937,7 +941,7 @@ class PayrollItem < ApplicationRecord
     Array(entries).map do |entry|
       normalized = normalize_wage_rate_entry(entry)
       {
-        **normalized.stringify_keys.slice("source_bucket_key", "source_lines"),
+        **normalized.stringify_keys.slice(*PASSTHROUGH_WAGE_RATE_KEYS),
         "employee_wage_rate_id" => normalized["employee_wage_rate_id"] || normalized[:employee_wage_rate_id],
         "label" => normalized["label"] || normalized[:label],
         "rate" => (normalized["rate"] || normalized[:rate]).to_f,
@@ -958,7 +962,7 @@ class PayrollItem < ApplicationRecord
       next if label.blank?
 
       {
-        **normalized.stringify_keys.slice("source_bucket_key", "source_lines"),
+        **normalized.stringify_keys.slice(*PASSTHROUGH_WAGE_RATE_KEYS),
         "employee_wage_rate_id" => normalized["employee_wage_rate_id"] || normalized[:employee_wage_rate_id],
         "label" => label,
         "rate" => round_currency_value(normalized["rate"] || normalized[:rate]).to_f,

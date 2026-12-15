@@ -58,12 +58,25 @@ module Timekeeping
       # canonical locked clock transaction (after TimekeepingClockSubject FOR UPDATE).
       # Locks assignment and referenced catalog rows FOR SHARE so concurrent
       # reassignment or archival (FOR UPDATE) serializes cleanly.
-      def validate_selection!(company:, clock_subject:, site_id:, work_category_id:, expected_assignment_version: nil)
-        assignment = TimekeepingWorkerAssignment.active
-          .where(company_id: company.id, clock_subject_id: clock_subject.id)
-          .lock("FOR SHARE")
-          .first
+      #
+      # `at` is for recorded past work (a recovery or a staff-assisted entry):
+      # the choice must come from the assignment in force when the work began,
+      # so a later reassignment can't change the site, review group or the
+      # category that prices it.
+      def validate_selection!(company:, clock_subject:, site_id:, work_category_id:, expected_assignment_version: nil, at: nil)
+        scope = TimekeepingWorkerAssignment.where(company_id: company.id, clock_subject_id: clock_subject.id)
+        scope = if at
+          scope.where("assigned_at <= ? AND (superseded_at IS NULL OR superseded_at > ?)", at, at)
+            .order(version: :desc, assigned_at: :desc, id: :desc)
+        else
+          scope.active
+        end
+        assignment = scope.lock("FOR SHARE").first
         unless assignment
+          if at
+            raise ValidationError.new("no_assignment_at_time", "This worker had no schedule or work choices assigned when this work began.")
+          end
+
           raise ValidationError.new(
             "no_active_assignment",
             "No active schedule or work choices are assigned to you yet."
@@ -126,6 +139,39 @@ module Timekeeping
           work_category: category,
           schedule: schedule&.active? ? schedule : nil,
           review_group: review_group&.active? ? review_group : nil
+        )
+      end
+
+      # Records the site and work category of a recovered shift (a worker's
+      # outage recovery or a reviewer's staff-assisted entry) against its
+      # manual_recovery clock-in punch, as a live clock-in records them.
+      # `selection` comes from validate_selection! under the same locks.
+      def record_recovered_choice!(selection:, shift:, punch:, activation:)
+        TimekeepingWorkChoiceRecord.create!(
+          company_id: shift.company_id,
+          clock_subject_id: shift.clock_subject_id,
+          employee_id: punch.employee_id,
+          shift: shift,
+          punch: punch,
+          punch_type: punch.punch_type,
+          capture_channel: punch.capture_channel,
+          client_action_key: punch.client_action_key,
+          worker_assignment: selection.assignment,
+          assignment_version: selection.assignment.version,
+          module_switch: activation,
+          site: selection.site,
+          work_category: selection.work_category,
+          schedule: selection.schedule,
+          review_group: selection.review_group,
+          actor_user_id: punch.actor_user_id,
+          employee_account_link_id: punch.employee_account_link_id,
+          site_name_snapshot: selection.site.name,
+          work_category_name_snapshot: selection.work_category.name,
+          schedule_name_snapshot: selection.schedule&.name,
+          review_group_name_snapshot: selection.review_group&.name,
+          recorded_at: punch.occurred_at,
+          work_date: punch.work_date,
+          timezone: punch.timezone
         )
       end
 
