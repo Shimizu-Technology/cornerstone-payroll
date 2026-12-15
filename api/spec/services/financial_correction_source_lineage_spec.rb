@@ -191,8 +191,8 @@ RSpec.describe "Financial correction ownership recovery" do
     _period, item = build_correction
     accept_link(item)
     expect { item.mark_package_prepared!(user: actor) }.not_to raise_error
-    allow(CheckPackagePreparation).to receive(:current_for?).with(item).and_return(true)
-    item.mark_delivered!(user: actor, delivered_on: PayrollBusinessClock.today, delivery_method: "hand_delivery", attestation: true, evidence_reference: "Synthetic delivery")
+    allow_any_instance_of(CheckIssueReview).to receive(:package_current?).with(item).and_return(true)
+    item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay, user: actor, delivered_on: item.pay_period.pay_date, delivery_method: "hand_delivery", attestation: true, evidence_reference: "Synthetic delivery")
     expect { item.ensure_financial_source_payment_ready! }.not_to raise_error
     expect { item.mark_printed!(user: actor) }.not_to raise_error
     expect(item.aire_payroll_entry_acknowledgements.find_by!(status: "payment_issued").wire_payload["external_pay_period_id"]).to eq(item.pay_period_id.to_s)

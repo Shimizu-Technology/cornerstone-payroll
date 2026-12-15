@@ -1211,11 +1211,29 @@ Rails.application.routes.draw do
         get "external_workforce_history", to: "external_workforce_history#index"
         get "external_workforce_history/snapshots/:id", to: "external_workforce_history#show_snapshot"
         post "external_workforce_history/snapshots/:id/verify", to: "external_workforce_history#verify_snapshot"
+        post "external_workforce_history/snapshots/:id/convert_statements_obligations/preview",
+          to: "external_workforce_history#preview_statement_obligation_conversion"
+        post "external_workforce_history/snapshots/:id/convert_statements_obligations",
+          to: "external_workforce_history#convert_statements_obligations"
         get "external_workforce_history/snapshots/:id/records", to: "external_workforce_history#records"
         get "external_workforce_history/records/:id", to: "external_workforce_history#show_record"
         get "external_workforce_history/identity_mappings", to: "external_workforce_history#identity_mappings"
         post "external_workforce_history/identity_mappings/:id/disposition", to: "external_workforce_history#record_disposition"
         post "external_workforce_history/identity_mappings/:id/login_link", to: "external_workforce_history#record_login_link"
+        get "external_workforce_history/statements_obligations", to: "external_workforce_history#statements_obligations"
+        get "external_workforce_history/employees/:employee_id/period_evidence",
+          to: "external_workforce_history#employee_period_evidence"
+        get "external_workforce_history/cutoff_carry", to: "external_workforce_cutoff_carries#index"
+        post "external_workforce_history/snapshots/:id/cutoff_carry/preview", to: "external_workforce_cutoff_carries#preview"
+        post "external_workforce_history/snapshots/:id/cutoff_carry", to: "external_workforce_cutoff_carries#create"
+        get "external_workforce_conversions", to: "external_workforce_conversions#index"
+        post "external_workforce_conversions/snapshots/:snapshot_id/convert", to: "external_workforce_conversions#convert"
+        get "external_workforce_conversions/snapshots/:snapshot_id/reconciliation", to: "external_workforce_conversions#reconciliation"
+        get "external_workforce_conversions/runs/:id", to: "external_workforce_conversions#show_run"
+        get "external_workforce_conversions/runs/:id/items", to: "external_workforce_conversions#items"
+        get "external_workforce_conversions/runs/:id/role_mappings", to: "external_workforce_conversions#role_mappings"
+        get "external_workforce_conversions/runs/:id/leave_requests", to: "external_workforce_conversions#leave_requests"
+        get "external_workforce_conversions/runs/:id/leave_requests/:source_id/trace", to: "external_workforce_conversions#leave_trace"
         get "timekeeping_statements", to: "timekeeping_statements#index"
         get "timekeeping_statements/workers/:employee_id", to: "timekeeping_statements#worker"
         post "timekeeping_statements/workers/:employee_id/deliver", to: "timekeeping_statements#deliver"
@@ -1229,6 +1247,18 @@ Rails.application.routes.draw do
         get  "timekeeping_today/whos_working", to: "timekeeping_today#whos_working"
 
         get "timekeeping_roles_access", to: "timekeeping_roles_access#show"
+        get "timekeeping_period_ownership_fence", to: "timekeeping_period_ownership_fences#show", format: false
+        get "timekeeping_period_ownership_fence/inventory", to: "timekeeping_period_ownership_fences#inventory", format: false
+        post "timekeeping_period_ownership_fence/begin_activation", to: "timekeeping_period_ownership_fences#begin_activation", format: false
+        post "timekeeping_period_ownership_fence/complete_activation", to: "timekeeping_period_ownership_fences#complete_activation", format: false
+        post "timekeeping_period_ownership_fence/begin_rollback", to: "timekeeping_period_ownership_fences#begin_rollback", format: false
+        post "timekeeping_period_ownership_fence/complete_rollback", to: "timekeeping_period_ownership_fences#complete_rollback", format: false
+        get  "timekeeping_handoff_rehearsals", to: "timekeeping_handoff_rehearsals#index", format: false
+        get  "timekeeping_handoff_rehearsals/readiness", to: "timekeeping_handoff_rehearsals#readiness", format: false
+        get  "timekeeping_handoff_rehearsals/:id", to: "timekeeping_handoff_rehearsals#show", format: false
+        post "timekeeping_handoff_rehearsals/evaluate", to: "timekeeping_handoff_rehearsals#evaluate", format: false
+        post "timekeeping_handoff_rehearsals/rehearse", to: "timekeeping_handoff_rehearsals#rehearse", format: false
+        post "timekeeping_handoff_rehearsals/pin_drafts", to: "timekeeping_handoff_rehearsals#pin_drafts", format: false
         get "timekeeping_cutoff", to: "timekeeping_cutoffs#show"
         post "timekeeping_cutoff/changes", to: "timekeeping_cutoffs#change", format: false
         post "timekeeping_cutoff/acknowledge", to: "timekeeping_cutoffs#acknowledge", format: false
@@ -1435,6 +1465,8 @@ Rails.application.routes.draw do
           get  "checks/rehearsal_preview_pdf", to: "checks#rehearsal_preview_pdf"
           post "checks/batch_pdf",          to: "checks#batch_pdf"
           post "checks/mark_all_printed",   to: "checks#mark_all_printed"
+          post "checks/mark_all_delivered", to: "checks#mark_all_delivered"
+          get  "checks/issue_review",       to: "checks#issue_review"
           get  "check_print_queue",          to: "check_print_runs#queue"
           get  "check_print_runs",           to: "check_print_runs#index"
           get  "check_print_generations/active", to: "check_print_generations#active"

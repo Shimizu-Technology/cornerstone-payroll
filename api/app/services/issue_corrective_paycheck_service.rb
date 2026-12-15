@@ -1103,6 +1103,10 @@ class IssueCorrectivePaycheckService
 
     return if fit_total.to_f <= 0 # no positive FIT delta → no deposit needed
 
+    # The check write lock for the supplemental run, as every check writer
+    # takes it. Its organization and company are already held by this
+    # issue's ModuleSwitch locks, so no stronger lock is requested.
+    CheckWriteLock.lock!(company_id: supplemental.company_id, pay_period_ids: [ supplemental.id ])
     check = NonEmployeeCheck.create!(
       company_id:           supplemental.company_id,
       pay_period_id:        supplemental.id,

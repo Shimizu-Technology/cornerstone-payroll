@@ -9,7 +9,7 @@ require_relative "support/native_time_pay_guards"
 # companies remain blocked at the database layer. All retention, immutability,
 # and native allocation integrity triggers remain intact.
 #
-# Zero new tables, so the RLS table count stays unchanged (EXPECT_RLS = 300).
+# Zero new tables, so the RLS table count stays unchanged (EXPECT_RLS = 312).
 class AllowRealCompanyNativeTimePayAuthorizations < ActiveRecord::Migration[8.1]
   disable_ddl_transaction!
 

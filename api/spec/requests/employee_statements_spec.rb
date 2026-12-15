@@ -441,7 +441,7 @@ RSpec.describe "Employee statements", type: :request do
 
       travel_to(Time.current + 1.minute) do
         item.update_columns(check_printed_at: Time.current, updated_at: Time.current)
-        item.mark_delivered!(user: create(:user, role: :admin, company: company), delivered_on: period.pay_date,
+        item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay, user: create(:user, role: :admin, company: company), delivered_on: period.pay_date,
           delivery_method: CheckEvent::DELIVERY_EVIDENCE_TYPES.first, attestation: true)
       end
       get "/api/v1/employee/statements/#{document.id}", headers: headers_for

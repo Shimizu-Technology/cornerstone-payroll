@@ -1,25 +1,38 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CheckItem } from '@/types';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { RecordCheckDeliveryDialog } from './RecordCheckDeliveryDialog';
 
-const apiMocks = vi.hoisted(() => ({ markDelivered: vi.fn() }));
+const apiMocks = vi.hoisted(() => ({ markDelivered: vi.fn(), issueReview: vi.fn() }));
+const reviewed = { payroll_item_id: 44, check_number: '9001', net_pay: '750.0', payee: 'Sarah Shimizu', payee_address: '1 Route 4, Hagatna, GU 96910', check_date: '2026-03-19', fingerprint: 'f-44' };
 
 vi.mock('@/services/api', () => ({ checksApi: apiMocks }));
+// A fixed business date in the checks' year, so the calendar never makes
+// these checks "released in another year". Cross-year cases pass their dates.
+vi.mock('@/lib/payrollBusinessDate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/payrollBusinessDate')>();
+  return { ...actual, guamBusinessDate: (date?: Date) => (date ? actual.guamBusinessDate(date) : '2026-03-20') };
+});
+
 
 describe('RecordCheckDeliveryDialog', () => {
-  beforeEach(() => apiMocks.markDelivered.mockReset().mockResolvedValue({ data: {}, meta: {} }));
+  beforeEach(() => {
+    apiMocks.markDelivered.mockReset().mockResolvedValue({ data: {}, meta: {} });
+    apiMocks.issueReview.mockReset().mockResolvedValue({ data: { checks: [reviewed] } });
+  });
   afterEach(cleanup);
 
   it('requires an attestation and submits explicit issuance evidence', async () => {
     const user = userEvent.setup();
     const onComplete = vi.fn().mockResolvedValue(undefined);
-    const item = { id: 44, check_number: '9001', employee_name: 'Sarah Shimizu' } as CheckItem;
+    const item = { id: 44, pay_period_id: 9, check_number: '9001', employee_name: 'Sarah Shimizu', net_pay: 750 } as CheckItem;
     render(<RecordCheckDeliveryDialog item={item} onClose={vi.fn()} onComplete={onComplete} />);
+    expect(await screen.findByText('1 Route 4, Hagatna, GU 96910')).toBeTruthy();
+    expect(apiMocks.issueReview).toHaveBeenCalledWith(9, [44]);
 
     expect(screen.getByText(/released to the business or employee/)).toBeTruthy();
     expect(screen.getByText(/later distribution does not change this issue date/)).toBeTruthy();
@@ -28,13 +41,17 @@ describe('RecordCheckDeliveryDialog', () => {
     expect(save.disabled).toBe(true);
     await user.selectOptions(screen.getByLabelText('How it was issued'), 'mail');
     await user.type(screen.getByLabelText('Reference (optional)'), 'USPS receipt 123');
-    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('checkbox', { name: /I confirm this check was released/ }));
     expect(save.disabled).toBe(false);
     await user.click(save);
 
     await waitFor(() => expect(apiMocks.markDelivered).toHaveBeenCalledWith(44, expect.objectContaining({
       delivery_method: 'mail',
       attestation: true,
+      expected_check_number: '9001',
+      expected_net_pay: '750.0',
+      expected_fingerprint: 'f-44',
+      year_change_confirmed: false,
       evidence_reference: 'USPS receipt 123',
     })));
     expect(onComplete).toHaveBeenCalledOnce();
@@ -42,5 +59,71 @@ describe('RecordCheckDeliveryDialog', () => {
 
   it('uses the Guam business date at the UTC day boundary', () => {
     expect(guamBusinessDate(new Date('2026-08-31T16:30:00Z'))).toBe('2026-09-01');
+  });
+
+  it('asks for a confirmation when a check dated one year is released in the next', async () => {
+    const user = userEvent.setup();
+    const item = { id: 44, pay_period_id: 9, check_number: '9001', employee_name: 'Sarah Shimizu', net_pay: 750 } as CheckItem;
+    render(<RecordCheckDeliveryDialog item={item} payDate="2025-12-31" onClose={vi.fn()} onComplete={vi.fn().mockResolvedValue(undefined)} />);
+    await screen.findByRole('list', { name: 'Checks to record' });
+
+    const date = screen.getByLabelText('Issue date');
+    await user.clear(date);
+    await user.type(date, '2026-01-05');
+    await user.click(screen.getByRole('checkbox', { name: /I confirm this check was released/ }));
+    const save = screen.getByRole('button', { name: 'Record Issued' }) as HTMLButtonElement;
+    expect(screen.getByText('This check is dated 2025 but was released in 2026. Confirm the date is right.')).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    await user.click(screen.getByRole('checkbox', { name: 'Confirm the issue year' }));
+    await user.click(save);
+
+    await waitFor(() => expect(apiMocks.markDelivered).toHaveBeenCalledWith(44, expect.objectContaining({
+      delivered_on: '2026-01-05', year_change_confirmed: true, expected_check_number: '9001', expected_net_pay: '750.0', expected_fingerprint: 'f-44',
+    })));
+  });
+
+  it('says nothing was recorded, shows what changed and asks again when the check changed since it was shown', async () => {
+    const user = userEvent.setup();
+    const message = 'A check changed since you opened this (its number, amount, payee or address, or it was reissued). Review and try again.';
+    const onStale = vi.fn();
+    apiMocks.markDelivered.mockRejectedValueOnce(Object.assign(new Error(message), { data: { error: message, code: 'check_changed' } }));
+    apiMocks.issueReview.mockResolvedValueOnce({ data: { checks: [reviewed] } })
+      .mockResolvedValue({ data: { checks: [{ ...reviewed, check_number: '9002', payee: 'Sarah K. Shimizu', fingerprint: 'f-44b' }] } });
+    const item = { id: 44, pay_period_id: 9, check_number: '9001', employee_name: 'Sarah Shimizu', net_pay: 750 } as CheckItem;
+    render(<RecordCheckDeliveryDialog item={item} onClose={vi.fn()} onComplete={vi.fn().mockResolvedValue(undefined)} onStale={onStale} />);
+    await screen.findByRole('list', { name: 'Checks to record' });
+    expect(screen.getByText('Check date: Mar 19, 2026')).toBeTruthy();
+
+    await user.click(screen.getByRole('checkbox', { name: /I confirm this check was released/ }));
+    await user.click(screen.getByRole('button', { name: 'Record Issued' }));
+
+    const notice = await screen.findByRole('alert');
+    expect(within(notice).getByText('Nothing was recorded. A check changed since you opened this:')).toBeTruthy();
+    expect(within(notice).getByText('Check #9001 (Sarah Shimizu): its number is now #9002; the payee is now Sarah K. Shimizu.')).toBeTruthy();
+    expect(screen.getByText(/^Check #9002 for Sarah K\. Shimizu\./)).toBeTruthy();
+    expect((screen.getByRole('checkbox', { name: /I confirm this check was released/ }) as HTMLInputElement).checked).toBe(false);
+    expect(onStale).toHaveBeenCalledExactlyOnceWith(message);
+  });
+
+  it("can't be confirmed while the check loads again", async () => {
+    const user = userEvent.setup();
+    const message = 'A check changed since you opened this (its number, amount, payee or address, or it was reissued). Review and try again.';
+    let finishReload!: (value: unknown) => void;
+    apiMocks.markDelivered.mockRejectedValueOnce(Object.assign(new Error(message), { data: { error: message, code: 'check_changed' } }));
+    apiMocks.issueReview.mockResolvedValueOnce({ data: { checks: [reviewed] } })
+      .mockReturnValueOnce(new Promise((resolve) => { finishReload = resolve; }));
+    const item = { id: 44, pay_period_id: 9, check_number: '9001', employee_name: 'Sarah Shimizu', net_pay: 750 } as CheckItem;
+    render(<RecordCheckDeliveryDialog item={item} onClose={vi.fn()} onComplete={vi.fn().mockResolvedValue(undefined)} />);
+    await screen.findByRole('list', { name: 'Checks to record' });
+    await user.click(screen.getByRole('checkbox', { name: /I confirm this check was released/ }));
+    await user.click(screen.getByRole('button', { name: 'Record Issued' }));
+
+    await screen.findByText('Loading the checks to review…');
+    const confirm = screen.getByRole('checkbox', { name: /I confirm this check was released/ }) as HTMLInputElement;
+    expect(confirm.disabled).toBe(true);
+    expect(confirm.checked).toBe(false);
+    await act(async () => { finishReload({ data: { checks: [{ ...reviewed, fingerprint: 'f-44b' }] } }); });
+    expect(await screen.findByText('Check #9001 (Sarah Shimizu): the check itself changed (reissued, or its stub changed).')).toBeTruthy();
+    expect((screen.getByRole('checkbox', { name: /I confirm this check was released/ }) as HTMLInputElement).checked).toBe(false);
   });
 });

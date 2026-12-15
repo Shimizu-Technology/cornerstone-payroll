@@ -15,6 +15,8 @@ const apiMocks = vi.hoisted(() => ({
   list: vi.fn(),
   checkPdf: vi.fn(),
   markDelivered: vi.fn(),
+  issueReview: vi.fn(),
+  markAllDelivered: vi.fn(),
   confirmDirectDepositPayment: vi.fn(),
   reversePaycheck: vi.fn(),
   batchPdf: vi.fn(),
@@ -22,11 +24,24 @@ const apiMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/services/api', () => ({
-  checksApi: { reversePaycheck: apiMocks.reversePaycheck, checkPdf: apiMocks.checkPdf, list: apiMocks.list, markDelivered: apiMocks.markDelivered, confirmDirectDepositPayment: apiMocks.confirmDirectDepositPayment },
+  checksApi: { reversePaycheck: apiMocks.reversePaycheck, checkPdf: apiMocks.checkPdf, list: apiMocks.list, markDelivered: apiMocks.markDelivered, issueReview: apiMocks.issueReview, markAllDelivered: apiMocks.markAllDelivered, confirmDirectDepositPayment: apiMocks.confirmDirectDepositPayment },
   payStubsApi: { batchPdf: apiMocks.batchPdf, directDepositStubsPdf: apiMocks.directDepositStubsPdf },
 }));
 
+// A fixed business date in the checks' year, so the calendar never makes
+// these checks "released in another year". Cross-year cases pass their dates.
+vi.mock('@/lib/payrollBusinessDate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/payrollBusinessDate')>();
+  return { ...actual, guamBusinessDate: (date?: Date) => (date ? actual.guamBusinessDate(date) : '2026-10-09') };
+});
+
 const previewMocks = vi.hoisted(() => ({ show: vi.fn() }));
+// "Record issued" loads each check as the server will record it.
+beforeEach(() => {
+  apiMocks.issueReview.mockImplementation(async (_payPeriodId: number, ids: number[]) => ({ data: { checks: ids.map((id) => ({
+    payroll_item_id: id, check_number: String(id), net_pay: '1.0', payee: 'Reviewed payee', payee_address: null, check_date: null, fingerprint: `f-${id}`,
+  })) } }));
+});
 
 vi.mock('@/components/documents/PdfPreview', () => ({
   PdfPreview: ({ artifact, onClose, actions }: { artifact: { blob: Blob; filename: string; title?: string } | null; onClose: () => void; actions?: import('react').ReactNode }) => {
@@ -87,13 +102,86 @@ describe('ChecksPanel status changes', () => {
 
     fireEvent.click((await screen.findAllByRole('button', { name: 'Record Issued' }))[0]);
     const dialog = screen.getByRole('dialog', { name: 'Record check issued' });
-    fireEvent.click(within(dialog).getByRole('checkbox'));
+    await within(dialog).findByRole('list', { name: 'Checks to record' });
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Record Issued' }));
 
     await waitFor(() => expect(onChecksChanged).toHaveBeenCalledOnce());
     expect(apiMocks.list).toHaveBeenCalledTimes(2);
   });
 
+});
+
+describe('ChecksPanel recording many checks as issued', () => {
+  afterEach(cleanup);
+
+  it('offers every ready check at once, names the ones held back and why, and records at most 100', async () => {
+    vi.clearAllMocks();
+    const ready = Array.from({ length: 101 }, (_, index) => ({ ...check, id: 1000 + index, check_number: String(9000 + index), employee_name: `Employee ${index}` }));
+    const held = { ...check, id: 2000, check_number: '9999', employee_name: 'Held Example', source_payment_blocker: 'Time tracking hours need review' };
+    apiMocks.list.mockResolvedValue({ checks: [...ready, held], direct_deposit_items: [], meta: { ...meta, total: 102 } });
+    render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
+
+    const button = await screen.findByRole('button', { name: 'Record all as issued (100)' });
+    expect(screen.getByText('101 printed checks are ready to record as issued.')).toBeTruthy();
+    expect(screen.getByText('Up to 100 are recorded at a time; record the rest after.')).toBeTruthy();
+    expect(screen.getByText('Not included: #9999 Held Example (Time tracking hours need review).')).toBeTruthy();
+
+    fireEvent.click(button);
+    const dialog = await screen.findByRole('dialog', { name: 'Record 100 checks as issued' });
+    await within(dialog).findByRole('list', { name: 'Checks to record' });
+    expect(apiMocks.issueReview).toHaveBeenCalledWith(8, ready.slice(0, 100).map((item) => item.id));
+  });
+});
+
+describe('ChecksPanel when a batch is refused because a check changed', () => {
+  afterEach(cleanup);
+
+  it('keeps the dialog and what was typed, shows why, and reloads the list after it closes', async () => {
+    vi.clearAllMocks();
+    const message = 'A check changed since you opened this (its number, amount, payee or address, or it was reissued). Review and try again.';
+    apiMocks.list.mockResolvedValue({ checks: [check, { ...check, id: 43, check_number: '8102', employee_name: 'Blake Example' }], direct_deposit_items: [], meta });
+    apiMocks.markAllDelivered.mockRejectedValueOnce(Object.assign(new Error(message), { data: { error: message, code: 'check_changed' } }));
+    render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Record all as issued (2)' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Record 2 checks as issued' });
+    await within(dialog).findByRole('list', { name: 'Checks to record' });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Reference (optional)' }), { target: { value: 'Front desk log 9' } });
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /I confirm these 2 checks/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record 2 as issued' }));
+
+    expect(await within(dialog).findByText(`Nothing was recorded. ${message}`)).toBeTruthy();
+    expect((within(dialog).getByRole('textbox', { name: 'Reference (optional)' }) as HTMLInputElement).value).toBe('Front desk log 9');
+    expect(apiMocks.list).toHaveBeenCalledOnce();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(apiMocks.list).toHaveBeenCalledTimes(2));
+  });
+
+  it('keeps the one-check dialog on a refusal, shows the new number, and reloads the list after it closes', async () => {
+    vi.clearAllMocks();
+    const message = 'A check changed since you opened this (its number, amount, payee or address, or it was reissued). Review and try again.';
+    apiMocks.list.mockResolvedValue({ checks: [check], direct_deposit_items: [], meta });
+    apiMocks.issueReview
+      .mockResolvedValueOnce({ data: { checks: [{ payroll_item_id: 42, check_number: '8101', net_pay: '1.0', payee: 'Avery Example', payee_address: null, check_date: null, fingerprint: 'f-42' }] } })
+      .mockResolvedValue({ data: { checks: [{ payroll_item_id: 42, check_number: '8102', net_pay: '1.0', payee: 'Avery Example', payee_address: null, check_date: null, fingerprint: 'f-42b' }] } });
+    apiMocks.markDelivered.mockRejectedValueOnce(Object.assign(new Error(message), { data: { error: message, code: 'check_changed' } }));
+    render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
+
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Record Issued' }))[0]);
+    const dialog = screen.getByRole('dialog', { name: 'Record check issued' });
+    await within(dialog).findByRole('list', { name: 'Checks to record' });
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record Issued' }));
+
+    expect(await within(dialog).findByText('Check #8101 (Avery Example): its number is now #8102.')).toBeTruthy();
+    expect(within(dialog).getByText(/^Check #8102 for Avery Example\./)).toBeTruthy();
+    expect(apiMocks.list).toHaveBeenCalledOnce();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(apiMocks.list).toHaveBeenCalledTimes(2));
+  });
 });
 
 const statementOnly = {
@@ -151,7 +239,8 @@ describe('ChecksPanel earnings statements', () => {
     fireEvent.click((await screen.findAllByRole('button', { name: 'Record Issued' }))[0]);
     const dialog = screen.getByRole('dialog', { name: 'Record check issued' });
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'Note (optional)' }), { target: { value: 'Keep the entered handoff draft' } });
-    fireEvent.click(within(dialog).getByRole('checkbox'));
+    await within(dialog).findByRole('list', { name: 'Checks to record' });
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Record Issued' }));
     await screen.findByText('Workspace access expired. No changes were saved.');
     companyContext.activeCompany = { ...companyContext.activeCompany, workspace_can_write: false, test_workspace_expired: true };

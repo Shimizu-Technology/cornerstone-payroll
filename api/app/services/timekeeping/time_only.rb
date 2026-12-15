@@ -351,6 +351,10 @@ module Timekeeping
 
               validate_work_date_window!(date)
               Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: date, to: date, error_class: ConflictError)
+              # The dated period ownership fence (p3.16, #889) closes native
+              # time on dates native timekeeping doesn't own right now.
+              fence_block = Timekeeping::PeriodOwnershipFence.native_block(company: locked_company.id, work_dates: [ date ])
+              raise ConflictError.new(fence_block.code, fence_block.message, details: fence_block.details) if fence_block
 
               entry = TimekeepingTimeOnlyEntry.create!(
                 company: locked_company, grant: locked_grant, user: fresh_user, work_date: date, minutes: duration,

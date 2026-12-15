@@ -29,8 +29,9 @@ class PayrollPaymentMethodService
 
     TimeTracking::PaymentCancellationBridge.with_item_lock(item.id) do
       ApplicationRecord.transaction do
-        company = Company.lock.find(item.company_id)
-        period = PayPeriod.lock.find(item.pay_period_id)
+        CheckWriteLock.lock!(company_id: item.company_id, pay_period_ids: [ item.pay_period_id ])
+        company = Company.find(item.company_id)
+        period = PayPeriod.find(item.pay_period_id)
         item.lock!
         raise Error, "Employee payment belongs to a different company" unless period.company_id == company.id
         raise Error, "Employee payment belongs to a different company" unless item.employee.company_id == company.id

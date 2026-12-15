@@ -54,9 +54,9 @@ RSpec.describe "TimeTracking::ExactLineCorrectionService concurrent commit recei
     company.assign_check_numbers!([ item ])
     item.reload
     item.update!(check_printed_at: Time.current)
-    item.mark_delivered!(
+    item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay,
       user: actor,
-      delivered_on: database_guam_today,
+      delivered_on: item.pay_period.pay_date,
       delivery_method: "hand_delivery",
       attestation: true,
       evidence_reference: "Synthetic verified delivery #{batch_suffix}"

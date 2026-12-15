@@ -2,7 +2,7 @@
 
 require "rails_helper"
 
-RSpec.describe "Api::V1::Admin::Checks#replace_check", type: :request do
+RSpec.describe "Api::V1::Admin::Checks#replace_check", :check_write_guard, type: :request do
   let!(:tax_table) { create(:tax_table) }
   let(:company)    { create(:company, auto_create_fit_check: false, next_check_number: 1001) }
   let(:department) { create(:department, company: company) }

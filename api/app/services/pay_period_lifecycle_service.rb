@@ -650,7 +650,27 @@ class PayPeriodLifecycleService
     end
   end
 
+  # Numbers typed on draft paychecks are kept at commit, so they follow the
+  # rules of every other assignment, by number identity: not on two
+  # paychecks, never a voided or replaced check's number, never one another
+  # check carries.
+  def validate_typed_check_numbers!(committed_items)
+    typed = committed_items.select { |item| item.effective_payment_delivery_method == "paper_check" && item.check_number.present? }
+    return if typed.empty?
+
+    repeated = typed.group_by { |item| CheckNumberIdentity.normalize(item.check_number) }.values.find { |rows| rows.size > 1 }
+    raise InvalidTransitionError, "Check number #{repeated.first.check_number} is on more than one paycheck in this payroll" if repeated
+
+    number, reason = pay_period.company.check_number_conflicts(typed.map(&:check_number), excluding_payroll_item_ids: typed.map(&:id)).first
+    return unless reason
+
+    raise InvalidTransitionError, Company.retired_check_number_message(number) if reason == :retired
+
+    raise InvalidTransitionError, "Check number #{number} is already used by another check. Change it before committing."
+  end
+
   def assign_check_numbers!(committed_items)
+    validate_typed_check_numbers!(committed_items)
     unassigned = committed_items.select do |item|
       item.effective_payment_delivery_method == "paper_check" && item.check_number.nil? && item.net_pay.to_d.positive?
     end

@@ -3,6 +3,8 @@
 require "rails_helper"
 
 RSpec.describe "Api::V1::Admin::AirePayrollCockpits", type: :request do
+  include PeriodOwnershipFenceHelpers
+
   before { ensure_verified_test_tax_years(2024, 2025, 2026) }
   let(:company) { create(:company) }
   let(:admin) { create(:user, company: company, organization: company.organization, role: "admin") }
@@ -866,6 +868,81 @@ RSpec.describe "Api::V1::Admin::AirePayrollCockpits", type: :request do
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body.fetch("error")).to eq("Decision must be approve or deny")
     expect(TimeTracking::Client).not_to have_received(:new)
+  end
+
+  context "under the dated period ownership fence (p3.16, #889)" do
+    let(:delegated_client) { instance_double(TimeTracking::Client) }
+    let(:origin_start) { pay_period.start_date }
+
+    before do
+      pay_period.update!(start_date: Date.new(2026, 10, 1), end_date: Date.new(2026, 10, 15), pay_date: Date.new(2026, 10, 25))
+      create(:time_tracking_delegation, company: company, time_tracking_source: source, user: admin, token: "admin-grant")
+      allow(TimeTracking::Client).to receive(:new).with(source, delegation: kind_of(TimeTrackingDelegation)).and_return(delegated_client)
+      allow(delegated_client).to receive(:finalize_payroll_cockpit_period).and_return("result" => { "status" => "finalized" }, "command" => { "replayed" => false })
+      allow(delegated_client).to receive(:route_payroll_settlement_case).and_return("settlement_case" => { "id" => SecureRandom.uuid, "version" => 3 }, "command" => { "replayed" => false })
+    end
+
+    def finalize!
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/aire_payroll_cockpit/finalize",
+        params: { command_id: SecureRandom.uuid, expected_version: 2, reason: "Cutoff review complete" }
+    end
+
+    def next_regular_calendar!
+      next_period = create(:pay_period, company: company, start_date: Date.new(2026, 10, 16), end_date: Date.new(2026, 10, 31), pay_date: Date.new(2026, 11, 10))
+      calendar = create(:aire_payroll_calendar_period, company: company, time_tracking_source: source, pay_period: next_period)
+      create(:aire_payroll_calendar_publication, aire_payroll_calendar_period: calendar, delivery_status: "delivered")
+      calendar
+    end
+
+    def route!(calendar)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/aire_payroll_cockpit/settlement_cases/#{SecureRandom.uuid}/route", params: {
+        command_id: SecureRandom.uuid, expected_version: 2, reason: "Move to the next regular payroll",
+        destination_kind: "regular", target_external_pay_period_id: calendar.external_pay_period_id
+      }
+    end
+
+    it "refuses to finalize a period native timekeeping owns" do
+      force_fence!(company, admin, state: "native_active", effective_on: Date.new(2026, 10, 1))
+      finalize!
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "period_owned_by_native_timekeeping", "ownership" => "native")
+      expect(delegated_client).not_to have_received(:finalize_payroll_cockpit_period)
+    end
+
+    it "still finalizes a legacy period, and every period when there is no fence" do
+      finalize!
+      expect(response).to have_http_status(:accepted)
+      force_fence!(company, admin, state: "native_active", effective_on: Date.new(2026, 10, 16))
+      finalize!
+      expect(response).to have_http_status(:accepted)
+    end
+
+    it "answers a caller who may not command 403, never a 409 that shows the fence" do
+      force_fence!(company, admin, state: "native_active", effective_on: Date.new(2026, 10, 1))
+      accountant = create(:user, company: company, organization: company.organization, role: "accountant")
+      allow_any_instance_of(Api::V1::Admin::AirePayrollCockpitsController).to receive(:current_user).and_return(accountant)
+      finalize!
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "does not offer a native-owned period as a settlement routing destination, and refuses to route into one" do
+      calendar = next_regular_calendar!
+      allow(client).to receive(:payroll_cockpit_period).and_return(period_payload)
+      allow(client).to receive(:payroll_cockpit_employees).and_return(employee_payload)
+
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/aire_payroll_cockpit"
+      expect(response.parsed_body.dig("aire_payroll_cockpit", "routing_options").map { |o| o["external_pay_period_id"] }).to eq([ calendar.external_pay_period_id ])
+
+      force_fence!(company, admin, state: "native_active", effective_on: Date.new(2026, 10, 16))
+      get "/api/v1/admin/pay_periods/#{pay_period.id}/aire_payroll_cockpit"
+      expect(response.parsed_body.dig("aire_payroll_cockpit", "routing_options")).to eq([])
+
+      route!(calendar)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "period_owned_by_native_timekeeping", "ownership" => "native")
+      expect(delegated_client).not_to have_received(:route_payroll_settlement_case)
+    end
   end
 
   it "maps AIRE conflicts to an operator-resolvable conflict response" do

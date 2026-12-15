@@ -85,7 +85,7 @@ test('the printer chooser stays usable at laptop height and sends people to setu
   expect(Math.abs(laptopBounds!.x + laptopBounds!.width / 2 - 1366 / 2)).toBeLessThan(2);
   await expect(manager.getByRole('button', { name: 'Done' })).toBeVisible();
   await expect(manager.getByRole('button', { name: /New profile|Create/ })).toHaveCount(0);
-  await expect(manager.getByRole('link', { name: /Add or adjust a printer on the Check printing setup page/ })).toHaveAttribute('href', '/check-settings');
+  await expect(manager.getByRole('link', { name: /Add or adjust a printer on the Check printing setup page/ })).toHaveAttribute('href', '/check-settings?return_to=%2F');
   await page.setViewportSize({ width: 2048, height: 1137 });
   const desktopBounds = await manager.boundingBox();
   expect(desktopBounds).not.toBeNull();
@@ -245,5 +245,188 @@ test('check printing blocks dismissal only while saving check-number mutations',
     await expect(dialog.getByText('Check number save failed')).toBeVisible();
   } finally {
     await saveRequest.cleanup();
+  }
+});
+
+test('a payment release hold is explained above the fold on desktop and phone', async ({ page }): Promise<void> => {
+  const hold = 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.';
+  await routeWorkspace(page);
+  await page.route(queuePattern, (route) => fulfillJson(route, {
+    ...queueResponse,
+    items: [
+      { ...queueResponse.items[0], eligible: false, disabled_reason: hold },
+      { ...queueResponse.items[0], key: 'payroll_item:902', source_id: 902, check_number: '1002', payee: 'Sample Worker', amount: 250, eligible: false, disabled_reason: hold },
+    ],
+    meta: { ...queueResponse.meta, total: 2, eligible: 0, unprinted: 2 },
+  }));
+  await mountHarness(page);
+  const workspace = page.getByRole('dialog', { name: 'Print checks' });
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const banner = workspace.getByRole('alert', { name: /Printing is paused: payment is on hold for 2 paychecks/ });
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('Ask an administrator to review those hours. Printing can resume once the hold is cleared.');
+    const bounds = await banner.boundingBox();
+    // The sticky footer must not cover the banner.
+    const footer = await workspace.locator('#check-print-hold-footer').locator('..').boundingBox();
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(footer!.y);
+    const selectAll = workspace.getByRole('button', { name: 'Select all checks (0 of 2 can print)' });
+    await expect(selectAll).toBeDisabled();
+    await expect(selectAll).toHaveAccessibleDescription(/committed without a saved time record/);
+    const generate = workspace.getByRole('button', { name: 'Generate and save package' });
+    await expect(generate).toBeDisabled();
+    await expect(generate).toHaveAccessibleDescription(/Payment is on hold, so no checks can print yet/);
+    await expect(workspace.getByText('Payment is on hold, so no checks can print yet. See the note at the top.')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+});
+
+// WCAG contrast of an element's text against its composited sRGB background (handles oklch/rgba).
+async function textContrast(page: Page, selector: string): Promise<{ foreground: string; background: string; ratio: number }> {
+  return page.evaluate((target) => {
+    const element = document.querySelector<HTMLElement>(target)!;
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    const ctx = canvas.getContext('2d')!;
+    const ancestors: HTMLElement[] = [];
+    for (let node: HTMLElement | null = element; node; node = node.parentElement) ancestors.unshift(node);
+    // Composite each ancestor's background over white so translucent tints (e.g. bg-blue-50/50) measure accurately.
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, 1, 1);
+    for (const node of ancestors) {
+      const bg = getComputedStyle(node).backgroundColor;
+      if (bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') {
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, 1, 1);
+      }
+    }
+    const [bgR, bgG, bgB] = ctx.getImageData(0, 0, 1, 1).data;
+    // Composite the element's text color onto the measured background in case text has alpha (e.g. text-white/80).
+    ctx.fillStyle = getComputedStyle(element).color;
+    ctx.fillRect(0, 0, 1, 1);
+    const [fgR, fgG, fgB] = ctx.getImageData(0, 0, 1, 1).data;
+    const luminance = (r: number, g: number, b: number): number => {
+      const [rl, gl, bl] = [r, g, b].map((channel) => {
+        const c = channel / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * rl + 0.7152 * gl + 0.0722 * bl;
+    };
+    const [light, dark] = [luminance(fgR, fgG, fgB), luminance(bgR, bgG, bgB)].sort((a, b) => b - a);
+    return {
+      foreground: `rgb(${fgR}, ${fgG}, ${fgB})`,
+      background: `rgb(${bgR}, ${bgG}, ${bgB})`,
+      ratio: (light + 0.05) / (dark + 0.05),
+    };
+  }, selector);
+}
+
+const preparedRun = {
+  id: 42, pay_period_id: 703, status: 'prepared', check_stock_type: 'bottom_check',
+  printer_profile_id: 8, printer_profile_name: 'Payroll Room Printer', printer_profile_lock_version: 3,
+  calibration_digest: 'b'.repeat(64), starting_slot: 1, selected_count: 1,
+  manifest: [{ key: 'payroll_item:901', source_type: 'payroll_item', source_id: 901, check_number: '1001', payee: 'Test Employee', amount: '100.00' }],
+  filename: 'checks.pdf', sha256: 'a'.repeat(64), byte_size: 100,
+  generated_at: '2026-09-22T01:00:00Z', confirmed_at: null,
+  created_by_id: 1, created_by_name: 'Demo Admin', confirmed_by_id: null, confirmed_by_name: null,
+  confirmation_state: 'prepared', confirmation_issue: null,
+};
+
+test('the Print checks header subtitle meets WCAG AA in light and dark color schemes', async ({ page }): Promise<void> => {
+  await routeWorkspace(page);
+  await page.route(queuePattern, (route) => fulfillJson(route, queueResponse));
+  await mountHarness(page);
+  const dialog = page.getByRole('dialog', { name: 'Print checks' });
+  const subtitle = dialog.getByText(/Generate and save an exact package/);
+  await expect(subtitle).toBeVisible();
+  await subtitle.evaluate((element) => element.setAttribute('data-contrast-probe', ''));
+
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      const { ratio } = await textContrast(page, '[data-contrast-probe]');
+      expect(ratio).toBeGreaterThanOrEqual(4.5);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(dialog.getByText('Bottom-of-page check paper')).toBeVisible();
+  await expect(dialog.getByRole('textbox', { name: 'Number checks starting from' })).toHaveAttribute('placeholder', 'e.g. 1041');
+});
+
+test('a new package explains earlier ones, offers one Select all, and confirms saved check numbers', async ({ page }): Promise<void> => {
+  const preparedItem = { ...queueResponse.items[0], status: 'prepared', prepared_at: '2026-09-22T01:05:00Z' };
+  const prepared = {
+    ...queueResponse,
+    items: [preparedItem, { ...preparedItem, key: 'payroll_item:902', source_id: 902, check_number: '1002', payee: 'Sample Worker', amount: 250 }],
+    meta: { ...queueResponse.meta, total: 2, eligible: 2, unprinted: 0, prepared: 2 },
+  };
+  await routeWorkspace(page);
+  await page.route(queuePattern, (route) => fulfillJson(route, prepared));
+  await page.unroute('**/admin/pay_periods/703/check_print_runs');
+  await page.route('**/admin/pay_periods/703/check_print_runs', (route) => fulfillJson(route, { check_print_runs: [preparedRun] }));
+  await page.route('**/admin/check_print_runs/42/pdf**', (route) => route.fulfill({ status: 200, contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' }));
+  await page.route('**/admin/pay_periods/703/check_numbers', (route) => fulfillJson(route, {
+    updated_count: 1,
+    check_print_queue: { ...prepared, items: [{ ...prepared.items[0], check_number: '1041' }, prepared.items[1]] },
+  }));
+  await mountHarness(page);
+
+  const dialog = page.getByRole('dialog', { name: 'Print checks' });
+  await expect(dialog.getByText('Saved package history', { exact: true })).toBeVisible();
+  await expect(dialog.getByText(/Saving another package does not automatically make an earlier one Outdated/)).toHaveCount(1);
+  await dialog.getByRole('button', { name: 'Create another package' }).click();
+  await expect(dialog.getByText('Every check here is already in a saved package.')).toBeVisible();
+  await expect(dialog.getByText(/Saving another package does not automatically make an earlier one Outdated/)).toHaveCount(2);
+  await expect(dialog.getByRole('button', { name: /^Select all/ })).toHaveCount(1);
+  await expect(dialog.getByRole('button', { name: 'Select all 2 checks' })).toBeVisible();
+
+  await dialog.getByRole('textbox', { name: 'Check number for Test Employee' }).fill('1041');
+  await dialog.getByRole('button', { name: 'Save check numbers' }).click();
+  await expect(dialog.getByRole('status').filter({ hasText: 'Saved check numbers.' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Save check numbers' })).toHaveCount(0);
+});
+
+test('Check printing setup offers a way back to the pay period and labels printer notes', async ({ page }): Promise<void> => {
+  await page.route('**/api/v1/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/auth/me')) return route.fulfill({ json: { user: {
+      id: 1, role: 'admin', name: 'Demo Admin', company_id: 1, organization_id: 1, assigned_company_ids: [1],
+      capabilities: ['use_printer_profiles', 'manage_printer_profile_library', 'manage_client_check_settings'],
+    } } });
+    if (path.endsWith('/companies')) return route.fulfill({ json: { companies: [{ id: 1, name: 'Sample Client Co', active: true, client_capabilities: ['manage_client_check_settings'] }], can_switch_company: false, current_company_id: 1 } });
+    if (path.endsWith('/check_settings')) return route.fulfill({ json: { check_settings: {
+      check_stock_type: 'bottom_check', check_offset_x: 0.125, check_offset_y: -0.05, bank_name: 'Sample Bank', bank_address: '', check_layout_config: {},
+      check_memo_template: '', auto_create_fit_check: false, require_distinct_check_print_confirmer: false, next_check_number: 1041,
+      active_printer_profile_id: 8, active_printer_profile_name: printerProfile.name, active_printer_profile_lock_version: 3,
+    } } });
+    if (path.endsWith('/check_layout')) return route.fulfill({ json: { check_layout: null } });
+    if (path.endsWith('/printer_profiles')) return route.fulfill({ json: { printer_profiles: [{ ...printerProfile, description: 'Load paper face down, logo first' }], selections: [], active_printer_profile_id: 8 } });
+    return route.fulfill({ json: {} });
+  });
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(`/check-settings?return_to=${encodeURIComponent('/companies/1/pay-runs/703?tab=checks')}`);
+    const back = page.getByRole('link', { name: 'Back to pay period' });
+    await expect(back).toBeVisible();
+    await expect(back).toHaveAttribute('href', '/companies/1/pay-runs/703?tab=checks');
+    await expect(page.getByText('Note: Load paper face down, logo first')).toBeVisible();
+    const stockLine = page.getByText(/Stock: Bottom-of-page check/);
+    await expect(stockLine).toBeVisible();
+    await stockLine.evaluate((element) => element.setAttribute('data-stock-contrast-probe', ''));
+    const { ratio: stockContrast } = await textContrast(page, '[data-stock-contrast-probe]');
+    expect(stockContrast).toBeGreaterThanOrEqual(4.5);
+    if (viewport.width === 390) await expect(page.getByTestId('phone-header-scope')).toHaveText('Your printerCheck printing setup');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+
+  for (const rejectedReturn of ['//evil.example/phish', '/check-settings', '/check-settings?company_id=1']) {
+    await page.goto(`/check-settings?return_to=${encodeURIComponent(rejectedReturn)}`);
+    await expect(page.getByText('Note: Load paper face down, logo first')).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Back to pay period' })).toHaveCount(0);
   }
 });

@@ -136,10 +136,9 @@ class ReplaceCheckService
     validate_for_replace!
 
     PayrollItem.transaction do
-      # Match commit and payment-delivery changes to avoid item/company lock
-      # inversion when an accountant corrects a check concurrently.
-      Company.lock.find(@payroll_item.company_id)
-      PayPeriod.lock.find(@payroll_item.pay_period_id)
+      # The check write lock, so a correction can't deadlock with another
+      # check writer.
+      CheckWriteLock.lock!(company_id: @payroll_item.company_id, pay_period_ids: [ @payroll_item.pay_period_id ])
       @payroll_item.lock!
       assert_replaceable!
 

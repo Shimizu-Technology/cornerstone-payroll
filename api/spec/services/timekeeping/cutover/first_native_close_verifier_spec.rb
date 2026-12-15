@@ -1606,7 +1606,9 @@ RSpec.describe Timekeeping::Cutover::FirstNativeCloseVerifier do
     end
 
     it "fails closed with fence_not_deployed when TimekeepingPeriodOwnershipFence is undefined, rejects arbitrary source_id when company has no sources, and validates live source binding" do
-      # Undefined TimekeepingPeriodOwnershipFence MUST fail closed with fence_not_deployed.
+      # Undefined TimekeepingPeriodOwnershipFence MUST fail closed with fence_not_deployed
+      # (p3.16 now defines it, so hide it to keep a Payroll without p3.16 covered).
+      hide_const("TimekeepingPeriodOwnershipFence")
       undeployed_report = TenantScope.with_company(company.id) do
         described_class.call(company: company, pay_period: period, native_effective_on: Date.new(2026, 12, 6))
       end
