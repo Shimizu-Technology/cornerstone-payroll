@@ -87,6 +87,12 @@ class PayrollWageRateInput
     rated_jobs = employee.wage_rates_on(payroll_item.pay_period.end_date).index_by { |row| row.id.to_s }
     saved_entries = imported_source ? payroll_item.wage_rate_hours : Array(source_item&.wage_rate_hours)
     native_saved = native_exact_entries(payroll_item)
+    # Payroll time priced these hours by rate bucket, so every bucket, leave
+    # included, must name one of the worker's own rates: a bucket without one
+    # would be priced at a rate the request chose.
+    if native_saved && Array(entries).any? { |raw| bucket_rate_id(raw).blank? }
+      raise ArgumentError, "Enter holiday or PTO hours against one of this worker's pay rates."
+    end
     normalized = Array(entries).map do |raw|
       data = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw
       raise ArgumentError, "Wage-rate hours must contain objects" unless data.is_a?(Hash)
@@ -135,6 +141,11 @@ class PayrollWageRateInput
       refusal: native ? Timekeeping::NativePayApply::REPLACEMENT_HOLD : Timekeeping::NativeExactPay::CHANGED)
   end
 
+  def self.bucket_rate_id(raw)
+    data = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw
+    data.is_a?(Hash) ? data.stringify_keys["employee_wage_rate_id"] : nil
+  end
+
   # The trusted worked buckets a save must keep, from
   # Timekeeping::NativeExactPay.trusted_source: a Payroll time paycheck's own,
   # or for a correction copy, those of the Payroll time paycheck it descends
@@ -173,15 +184,17 @@ class PayrollWageRateInput
 
   # A scalar holiday or PTO edit can't land on a Payroll time paycheck priced
   # by rate bucket: the buckets' own leave hours are what it pays. Sent with
-  # the buckets, each scalar total must be theirs, or the save would keep one
-  # and calculation the other.
+  # the buckets, each scalar total must be that of the buckets as they will be
+  # saved (normalized, which raises for a bucket it refuses), or the save
+  # would keep one and calculation the other. The worksheet row and Calculate
+  # Payroll both check here before changing the paycheck.
   def self.scalar_leave_edit_problem(payroll_item, changed_fields, allocations:, requested: {})
     return if native_exact_entries(payroll_item).nil?
 
     if allocations.present?
-      entries = Array(allocations).map { |raw| raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw }.select { |raw| raw.is_a?(Hash) }
+      entries = normalize(payroll_item: payroll_item, entries: allocations)
       mismatched = requested.any? do |field, value|
-        value.to_d.round(2) != entries.sum { |entry| entry.stringify_keys[field.to_s].to_d }.round(2)
+        value.to_d.round(2) != entries.sum { |entry| entry[field.to_s].to_d }.round(2)
       end
       return unless mismatched
 

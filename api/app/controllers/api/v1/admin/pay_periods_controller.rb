@@ -551,6 +551,15 @@ module Api
               if params[:hours] && params[:hours][employee_id.to_s]
                 hours_data = params[:hours][employee_id.to_s]
                 wage_rate_hours = hours_data[:wage_rates] || hours_data["wage_rates"]
+                # Leave on a Payroll time paycheck priced by rate bucket must
+                # agree with the buckets, checked as the worksheet row does.
+                requested_leave = { "holiday_hours" => :holiday, "pto_hours" => :pto }
+                  .select { |_field, key| hours_data.key?(key) }.transform_values { |key| hours_data[key] }
+                changed_leave = requested_leave.select { |field, value| value.to_d != payroll_item[field].to_d }.keys
+                if (leave_problem = PayrollWageRateInput.scalar_leave_edit_problem(payroll_item, changed_leave,
+                    allocations: wage_rate_hours, requested: requested_leave))
+                  raise ArgumentError, leave_problem
+                end
 
                 manual_change = HoursSources::Write.manual_change?(payroll_item, regular: hours_data[:regular],
                   overtime: hours_data[:overtime], allocations: wage_rate_hours)

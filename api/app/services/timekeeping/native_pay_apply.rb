@@ -307,6 +307,12 @@ module Timekeeping
             "or rehire the worker, before paying it.")
           next
         end
+        # Checked before either pricing path, so neither the buckets nor the
+        # paycheck totals are dropped when they disagree.
+        if (problem = saved_leave_problem(item, name))
+          blockers << blocker(row, *problem)
+          next
+        end
         rate_plan = rate_plan(row, employee, item) if multi_rate?(row)
         problem = row_problem(row, employee, item, rate_plan)
         if problem
@@ -594,24 +600,34 @@ module Timekeeping
       parts
     end
 
+    # Paycheck holiday or PTO totals that disagree with its rate buckets'
+    # own leave: pricing by bucket would keep the buckets' hours, and pricing
+    # at one rate the larger total, so either way the difference would go.
+    # A zero total with leave only in the buckets loses nothing: both paths
+    # carry the buckets' hours.
+    def saved_leave_problem(item, name)
+      return unless item&.persisted? && item.wage_rate_hours.any?
+
+      mismatched = %w[holiday_hours pto_hours].any? do |field|
+        total = item[field].to_d.round(2)
+        total.nonzero? && total != item.wage_rate_hours.sum { |entry| entry[field].to_d }.round(2)
+      end
+      return unless mismatched
+
+      [ "unsupported_mixed_rate", "#{name}'s saved holiday or PTO hours don't match the hours saved against their " \
+        "pay rates. Payroll time would drop the difference. Enter their holiday or PTO hours against one of their " \
+        "rates, then apply again." ]
+    end
+
     # Holiday and PTO hours already on the paycheck move into the buckets at
     # the rate they were saved at, so Payroll time never reprices them. Leave
-    # saved at a rate that is no longer active can't be carried, and neither
-    # can paycheck totals that disagree with the buckets' own leave: carrying
-    # the buckets would drop the difference.
+    # saved at a rate that is no longer active can't be carried
+    # (saved_leave_problem has already held totals that disagree).
     def carry_saved_leave!(buckets, item, current, pay_rate, name)
       return unless item&.persisted?
 
       saved = item.wage_rate_hours
       leave = if saved.any?
-        mismatched = %w[holiday_hours pto_hours].any? do |field|
-          item[field].to_d.round(2) != saved.sum { |entry| entry[field].to_d }.round(2)
-        end
-        if mismatched
-          return [ "unsupported_mixed_rate", "#{name}'s saved holiday or PTO hours don't match the hours saved against " \
-            "their pay rates. Payroll time would drop the difference. Enter their holiday or PTO hours against one of " \
-            "their rates, then apply again." ]
-        end
         saved.select { |entry| entry["holiday_hours"].to_d.positive? || entry["pto_hours"].to_d.positive? }
       elsif item.holiday_hours.to_d.positive? || item.pto_hours.to_d.positive?
         primary = current.values.find(&:is_primary) || current.values.first
