@@ -55,14 +55,19 @@ class ExternalWorkforcePayrollObligation < ApplicationRecord
   scope :closed_obligations, -> { where(obligation_status: CLOSED_STATUSES) }
   scope :for_employee_period, ->(employee_id:, pay_period_id: nil, period_start: nil, period_end: nil) do
     scope = where(employee_id: employee_id)
-    if pay_period_id.present?
+    date_overlap =
+      "((work_period_start IS NOT NULL AND work_period_end IS NOT NULL AND work_period_start <= :end_d AND work_period_end >= :start_d) " \
+      "OR (original_work_date IS NOT NULL AND original_work_date BETWEEN :start_d AND :end_d))"
+    if pay_period_id.present? && period_start.present? && period_end.present?
+      scope = scope.where(
+        "pay_period_id = :pp OR target_pay_period_id = :pp " \
+        "OR (pay_period_id IS NULL AND target_pay_period_id IS NULL AND #{date_overlap})",
+        pp: pay_period_id, start_d: period_start, end_d: period_end
+      )
+    elsif pay_period_id.present?
       scope = scope.where("pay_period_id = :pp OR target_pay_period_id = :pp", pp: pay_period_id)
     elsif period_start.present? && period_end.present?
-      scope = scope.where(
-        "(work_period_start IS NOT NULL AND work_period_end IS NOT NULL AND work_period_start <= :end_d AND work_period_end >= :start_d) " \
-        "OR (original_work_date IS NOT NULL AND original_work_date BETWEEN :start_d AND :end_d)",
-        start_d: period_start, end_d: period_end
-      )
+      scope = scope.where(date_overlap, start_d: period_start, end_d: period_end)
     end
     scope
   end
