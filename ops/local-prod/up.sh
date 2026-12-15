@@ -495,11 +495,12 @@ start_rails() {
   fi
   rm -f "$pidfile"
   [[ -z "$port" ]] || require_free_port "$port" "$name"
-  # One process per service: the shell records its own pid and execs the
-  # app, and nothing holds this script's output open after it exits.
+  # One process per service: validated_env.py records its own pid, checks
+  # the env file and execs the app with exactly its settings, and nothing
+  # holds this script's output open after it exits.
   (cd "$API_DIR" && exec env -i HOME="$HOME" USER="${USER:-}" PATH="$PATH" LANG="${LANG:-en_US.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" \
     ${RBENV_VERSION:+RBENV_VERSION="$RBENV_VERSION"} \
-    nohup bash -c 'echo $$ >"$1"; set -a; . "$2"; set +a; shift 2; exec "$@"' _ "$pidfile" "$envfile" "$@") \
+    nohup python3 -I "$LP_DIR/validated_env.py" --pidfile "$pidfile" "$envfile" -- "$@") \
     >>"$LOGS/$name.log" 2>&1 </dev/null &
   for _ in {1..30}; do [[ -s "$pidfile" ]] && break; sleep 1; done
   service_alive "$name" || die "$name did not start (see $LOGS/$name.log)"

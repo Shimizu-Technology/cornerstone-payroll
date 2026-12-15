@@ -15,6 +15,11 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 printf 'psql user=%s sql=%s\n' "$user" "$(tr '\n' ' ' <<<"$sql" | tr -s ' ')" >>"$STUB_LOG"
 answer() { [[ -f "$STUB_DIR/$1" ]] && cat "$STUB_DIR/$1"; }
+# Replaces an env file in the middle of verification, once: swap.to names the
+# file, swap.from holds its new contents.
+if [[ "$user" == cornerstone_owner && "$sql" == *"current_database()"* && -f "$STUB_DIR/swap.from" ]]; then
+  cp "$STUB_DIR/swap.from" "$(cat "$STUB_DIR/swap.to")" && rm "$STUB_DIR/swap.from"
+fi
 case "$user:$sql" in
   postgres:*"current_setting('data_directory'), current_setting('port')"*) answer super.settings ;;
   cornerstone_owner:*"current_database()"*) answer owner.row ;;

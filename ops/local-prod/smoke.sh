@@ -41,9 +41,14 @@ expect_header "employee address sends the enforcing CSP" "$tenant/" "^content-se
 expect_body "employee address serves the draft terms page" "$tenant/terms" "<title>Employee App Terms of Use" 'id="root"'
 # /terms and /privacy serve exactly the pair fixtures.lock pins and bootstrap records.
 for legal in terms privacy; do
-  read -r pinned_sha pinned < <(awk -v name="employee-$legal-" '$1 == "terms" && index($3, name) {print $2, $3}' "$LP_DIR/fixtures.lock")
+  pinned_sha="" pinned=""
+  read -r pinned_sha pinned < <(awk -v name="employee-$legal-" '$1 == "terms" && index($3, name) {print $2, $3}' "$LP_DIR/fixtures.lock") || true
+  if [[ -z "$pinned_sha" ]]; then
+    fail "/$legal serves the pinned legal file" "fixtures.lock has no terms entry for employee-$legal-*.html"
+    continue
+  fi
   served="$(fetch "$tenant/$legal" | shasum -a 256 | cut -d' ' -f1 || true)"
-  if [[ -n "${pinned_sha:-}" && "$served" == "$pinned_sha" ]]; then
+  if [[ "$served" == "$pinned_sha" ]]; then
     pass "/$legal serves the pinned $(basename "$pinned") (SHA-256 from fixtures.lock)"
   else
     fail "/$legal serves the pinned ${pinned:-legal file}" "the served page differs from fixtures.lock"
@@ -63,8 +68,12 @@ expect_status "employee API has no Cable" 404 "$EMPLOYEE_API_ORIGIN/cable"
 
 echo "== Database (rls:status as staff web)"
 # Nothing below runs Rails against the database unless staff.env and the
-# server it reaches are this mirror's own.
-if ! identity="$( (validate_db_settings "staff.env" "$ENVS/staff.env" && verify_cluster_identity) 2>&1)"; then
+# server it reaches are this mirror's own. rls:status and readiness both run
+# from one private snapshot of staff.env, validated again as each starts.
+staff_snapshot="$(mktemp "$ENVS/.smoke.XXXXXX")"
+trap 'rm -f "$staff_snapshot"' EXIT
+cat "$ENVS/staff.env" >"$staff_snapshot"
+if ! identity="$( (validate_db_settings "staff.env" "$staff_snapshot" && verify_cluster_identity) 2>&1)"; then
   fail "cluster identity" "$(tail -1 <<<"$identity")"
   echo
   echo "$failures smoke check(s) failed; stopped before rls:status and readiness."
@@ -72,7 +81,7 @@ if ! identity="$( (validate_db_settings "staff.env" "$ENVS/staff.env" && verify_
 fi
 pass "cluster identity: staff.env and 127.0.0.1:55432 are this mirror's own database"
 phase="$(cat "$STATE/phase" 2>/dev/null || echo unknown)"
-report="$(cd "$API_DIR" && with_env "$ENVS/staff.env" bundle exec rails rls:status 2>/dev/null | sed -n '/^{/,$p' || true)"
+report="$(cd "$API_DIR" && with_env "$staff_snapshot" bundle exec rails rls:status 2>/dev/null | sed -n '/^{/,$p' || true)"
 if verdicts="$(python3 -I - "$report" "$phase" <<'PY'
 import json, sys
 report, phase = sys.argv[1], sys.argv[2]
@@ -103,7 +112,7 @@ else
 fi
 
 echo "== Employee app switch readiness (computed by staff web)"
-if out="$(cd "$API_DIR" && with_env "$ENVS/staff.env" bundle exec rails runner "$LP_DIR/readiness.rb" 2>"$LOGS/smoke-readiness.err")"; then
+if out="$(cd "$API_DIR" && with_env "$staff_snapshot" bundle exec rails runner "$LP_DIR/readiness.rb" 2>"$LOGS/smoke-readiness.err")"; then
   pass "every readiness check passes for every employee-app employer in fixtures.lock (only mfa may be waived)"
 else
   fail "readiness checks" "see below and $LOGS/smoke-readiness.err"

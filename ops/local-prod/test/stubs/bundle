@@ -2,5 +2,6 @@
 # bundle stub: logs the Rails command it would have run.
 # clean_env drops the test's variables but keeps HOME (the test's $T/home).
 STUB_DIR="${STUB_DIR:-$HOME/../stub}" STUB_LOG="${STUB_LOG:-$HOME/../stub.log}"
-printf 'bundle %s\n' "$*" >>"$STUB_LOG"
+# The database it was given: host, port and name only (never the password).
+printf 'bundle %s db=%s\n' "$*" "${DATABASE_URL##*@}" >>"$STUB_LOG"
 exit "$(cat "$STUB_DIR/bundle.exit" 2>/dev/null || echo 0)"

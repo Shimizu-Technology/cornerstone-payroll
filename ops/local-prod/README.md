@@ -45,7 +45,7 @@ So a staging or shared test instance is never repointed.
 
 ### Safety rails
 
-- **Settings come only from the generated env files.** The API skips `api/.env` when `DEPLOYMENT_ENV=local`. `up.sh` stops if `web/` has a `.env*` file other than `.env.example`.
+- **Settings come only from the generated env files, read one way.** Every process (Rails maintenance, bootstrap, the servers, `maint.sh`, `smoke.sh`) gets them through `validated_env.py`: it reads the file once with a strict grammar (no `export`, substitutions or repeated keys), refuses any database setting that isn't the mirror's own, and execs the command with exactly those values. Nothing sources the files. The API skips `api/.env` when `DEPLOYMENT_ENV=local`. `up.sh` stops if `web/` has a `.env*` file other than `.env.example`.
 - **Secrets stay off the command line.** psql reads passwords from `pgpass` (mode 600), and SQL that sets passwords goes in on stdin.
 - **Pid files are checked before anything is signalled.** A pid must be a positive integer, and its process's command line must match the service (Puma on its own port, `bin/jobs`, this Caddyfile, Redis on 56379, Postgres on this data directory). Anything else is reported and left alone.
 - **Ports are checked before each start.** `preflight_target` checks every mirror port (8443, 2099, 55432, 56379, 3110, 3111) on loopback before PostgreSQL starts; one held by anything but this home's own service stops the run. After Caddy starts, its own listeners must be loopback only (TCP 8443 and 2099, plus UDP 8443 for HTTP/3, recorded in `caddy-listeners`). Tailscale's tailnet listener on 8443 is another process and is left alone.

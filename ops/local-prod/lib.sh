@@ -204,10 +204,13 @@ clean_env() {
     ${RBENV_VERSION:+RBENV_VERSION="$RBENV_VERSION"} "$@"
 }
 
-# Run a command with one generated env file loaded (values never on argv).
+# Run a command with exactly one generated env file's settings: the file is
+# read once (strict grammar), its database settings are validated, and the
+# command is exec'd with those values and nothing inherited. Never sourced,
+# never re-read; values never on argv (validated_env.py).
 with_env() {
   local file="$1"; shift
-  clean_env bash -c 'set -a; . "$1"; set +a; shift; exec "$@"' _ "$file" "$@"
+  clean_env python3 -I "$LP_DIR/validated_env.py" "$file" -- "$@"
 }
 
 pid_file() {
@@ -375,41 +378,11 @@ verify_cluster_stage2() {
 
 verify_cluster_identity() { verify_cluster_stage2; }
 
-# The exact database settings a process will get from these generated env
-# files: every *DATABASE_URL is postgres://cornerstone_owner or payroll_app at
-# 127.0.0.1:55432/cornerstone_payroll with no parameters, and no PG* routing
-# line. Prints the target once. Used by up.sh before PostgreSQL starts and by
-# maint.sh and smoke.sh before Rails runs with them.
+# The database settings in these generated env files, read with
+# validated_env.py's strict grammar and checked against the mirror's own
+# cluster (127.0.0.1:55432/cornerstone_payroll). Prints the target once.
 validate_db_settings() {
-  local label="$1" targets name scheme user database host port query
-  shift
-  targets="$(python3 -I - "$@" <<'PY'
-import re, sys, urllib.parse
-for path in sys.argv[1:]:
-    for line in open(path, encoding="utf-8"):
-        line = line.rstrip("\n")
-        if re.match(r"^PG[A-Z_]*=", line):
-            print(f"{line.split('=', 1)[0]} routing - - - - -")
-            continue
-        match = re.match(r"^([A-Z_]*DATABASE_URL)='(.*)'$", line)
-        if not match:
-            continue
-        url = urllib.parse.urlsplit(match.group(2))
-        query = "query" if url.query or url.fragment else "-"
-        print(f"{match.group(1)} {url.scheme or '-'} {url.username or '-'} {url.path.lstrip('/') or '-'} {url.hostname or '-'} {url.port or '-'} {query}")
-PY
-)" || die "can't read the database settings in $*"
-  [[ -n "$targets" ]] || die "no database settings in $*"
-  while read -r name scheme user database host port query; do
-    [[ "$scheme" != routing ]] || die "refusing: $name is set in a generated env file"
-    [[ "$scheme" == postgres || "$scheme" == postgresql ]] || die "refusing: $name is not a postgres URL"
-    [[ "$user" == "$DB_OWNER" || "$user" == payroll_app ]] || die "refusing: $name connects as $user"
-    [[ "$host" == "$MIRROR_PG_HOST" ]] || die "refusing: $name targets host $host, not $MIRROR_PG_HOST"
-    [[ "$port" == "$MIRROR_PG_PORT" ]] || die "refusing: $name targets port $port, not $MIRROR_PG_PORT"
-    [[ "$database" == "$MIRROR_DB_NAME" ]] || die "refusing: $name targets database $database, not $MIRROR_DB_NAME"
-    [[ "$query" == - ]] || die "refusing: $name carries connection parameters"
-  done <<<"$targets"
-  log "target: database $MIRROR_DB_NAME on $MIRROR_PG_HOST port $MIRROR_PG_PORT ($label)"
+  clean_env python3 -I "$LP_DIR/validated_env.py" --check "$@" || exit 1
 }
 
 # Polls a check; with a service name, also fails as soon as that service dies.

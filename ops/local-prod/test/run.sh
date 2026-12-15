@@ -306,13 +306,13 @@ test_maint_refuses_a_mismatched_maint_env_before_rails() {
   fake_cluster
   # Identity would pass (the server on 55432 is ours), but Rails would use 55433.
   sed -i.bak "s/^DATABASE_URL='\(.*\):55432\//DATABASE_URL='\1:55433\//" "$ENVS/maint.env"
-  expect_refusal "DATABASE_URL targets port 55433, not 55432" run_maint rls:status
+  expect_refusal "targets port 55433, not 55432" run_maint rls:status
   cp "$ENVS/maint.env.bak" "$ENVS/maint.env"
   sed -i.bak "s/^RLS_DATABASE_URL='\(.*\)\/cornerstone_payroll'/RLS_DATABASE_URL='\1\/postgres'/" "$ENVS/maint.env"
-  expect_refusal "RLS_DATABASE_URL targets database postgres" run_maint rls:status
+  expect_refusal "targets database postgres, not cornerstone_payroll" run_maint rls:status
   cp "$ENVS/maint.env.bak" "$ENVS/maint.env"
   echo "PGHOST='db.example.com'" >>"$ENVS/maint.env"
-  expect_refusal "PGHOST is set in a generated env file" run_maint rls:status
+  expect_refusal "sets PGHOST, a database setting local-prod doesn't generate" run_maint rls:status
   assert_not_contains "$(stub_log)" "bundle exec"
 }
 
@@ -326,6 +326,105 @@ test_smoke_stops_before_rls_status_when_identity_fails() {
   out="$(env LOCAL_PROD_HOME="$STATE" LOCAL_PROD_PG_BIN="$TEST_DIR/stubs" "$LP_SRC/smoke.sh" 2>&1)" && fail "smoke passed with a foreign database"
   assert_contains "$out" "stopped before rls:status and readiness"
   assert_not_contains "$(stub_log)" "bundle exec"
+}
+
+# -- validated_env.py: one strict reading of an env file --------------------------
+
+GOOD_URL="postgres://cornerstone_owner:pw@127.0.0.1:55432/cornerstone_payroll"
+
+# Runs validated_env.py on a file with these lines and prints the
+# DATABASE_URL the command received.
+run_validated() {
+  printf '%s\n' "$@" >"$T/test.env"
+  python3 -I "$LP_SRC/validated_env.py" "$T/test.env" -- python3 -I -c 'import os; print(os.environ.get("DATABASE_URL", "unset"))'
+}
+
+test_validated_env_reads_every_quoting_form_the_way_it_validates() {
+  local out
+  out="$(run_validated "DATABASE_URL=\"$GOOD_URL\"")" || fail "double-quoted DATABASE_URL refused"
+  [[ "$out" == "$GOOD_URL" ]] || fail "the command got $out"
+  out="$(run_validated "DATABASE_URL='$GOOD_URL'")" || fail "single-quoted DATABASE_URL refused"
+  [[ "$out" == "$GOOD_URL" ]] || fail "the command got $out"
+  out="$(run_validated "DATABASE_URL=$GOOD_URL")" || fail "unquoted DATABASE_URL refused"
+  [[ "$out" == "$GOOD_URL" ]] || fail "the command got $out"
+  expect_refusal "targets port 55433" run_validated "DATABASE_URL=\"${GOOD_URL/55432/55433}\""
+}
+
+test_validated_env_refuses_other_forms_duplicates_and_unknown_database_keys() {
+  expect_refusal "is not KEY=value" run_validated "export DATABASE_URL='$GOOD_URL'"
+  expect_refusal "is not KEY=value" run_validated "DATABASE_URL=\$(cat /tmp/other)"
+  expect_refusal "is not KEY=value" run_validated "DATABASE_URL=\"\${OTHER_URL}\""
+  expect_refusal "is not KEY=value" run_validated "DATABASE_URL='$GOOD_URL'x"
+  expect_refusal "is not KEY=value" run_validated "DATABASE_URL = '$GOOD_URL'"
+  expect_refusal "sets DATABASE_URL a second time" run_validated "DATABASE_URL='$GOOD_URL'" "DATABASE_URL='${GOOD_URL/55432/55433}'"
+  expect_refusal "sets PRIMARY_DATABASE_HOST, a database setting" run_validated "DATABASE_URL='$GOOD_URL'" "PRIMARY_DATABASE_HOST=db.example.com"
+  expect_refusal "sets PGHOSTADDR, a database setting" run_validated "DATABASE_URL='$GOOD_URL'" "PGHOSTADDR=10.0.0.5"
+  expect_refusal "connects as postgres" run_validated "DATABASE_URL='${GOOD_URL/cornerstone_owner/postgres}'"
+  expect_refusal "has no DATABASE_URL" run_validated "RAILS_ENV=production"
+}
+
+test_validated_env_passes_only_the_files_settings() {
+  local out
+  printf '%s\n' "DATABASE_URL='$GOOD_URL'" "RAILS_ENV='production'" >"$T/test.env"
+  out="$(env CALLER_SECRET=leak python3 -I "$LP_SRC/validated_env.py" "$T/test.env" -- python3 -I -c 'import os; print(" ".join(sorted(os.environ)))')"
+  assert_not_contains "$out" "CALLER_SECRET"
+  assert_contains "$out" "DATABASE_URL"
+  assert_contains "$out" "RAILS_ENV"
+}
+
+# A file replaced while identity is being verified: each path either keeps the
+# validated target or refuses; Rails never gets the replacement.
+swap_during_identity() { cp "$2" "$STUB_DIR/swap.from"; echo "$1" >"$STUB_DIR/swap.to"; }
+
+foreign_copy() { sed "s/127.0.0.1:55432\/cornerstone_payroll/127.0.0.1:55433\/cornerstone_payroll/" "$1" >"$2"; }
+
+test_startup_refuses_a_maint_env_replaced_during_verification() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  foreign_copy "$ENVS/maint.env" "$T/foreign.env"
+  swap_during_identity "$ENVS/maint.env" "$T/foreign.env"
+  (mutate "db:schema:load" "$T/schema.log" rails_maint db:schema:load) >/dev/null 2>&1 && fail "the schema load ran with a replaced maint.env"
+  assert_contains "$(cat "$T/schema.log")" "targets port 55433"
+  assert_not_contains "$(stub_log)" "bundle exec"
+}
+
+test_maint_keeps_the_validated_target_when_maint_env_is_replaced() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  foreign_copy "$ENVS/maint.env" "$T/foreign.env"
+  swap_during_identity "$ENVS/maint.env" "$T/foreign.env"
+  run_maint rls:status >/dev/null 2>&1 || fail "maint.sh failed"
+  assert_contains "$(stub_log)" "bundle exec rails rls:status db=127.0.0.1:55432/cornerstone_payroll"
+  assert_not_contains "$(stub_log)" "55433"
+}
+
+test_smoke_keeps_the_validated_target_when_staff_env_is_replaced() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  fake_cluster
+  foreign_copy "$ENVS/staff.env" "$T/foreign.env"
+  swap_during_identity "$ENVS/staff.env" "$T/foreign.env"
+  env LOCAL_PROD_HOME="$STATE" LOCAL_PROD_PG_BIN="$TEST_DIR/stubs" "$LP_SRC/smoke.sh" >/dev/null 2>&1
+  local runs
+  runs="$(stub_log | grep -c "^bundle exec rails .* db=127.0.0.1:55432/cornerstone_payroll$" || true)"
+  [[ "$runs" == 2 ]] || fail "expected rls:status and readiness on the validated target: $(stub_log | grep '^bundle')"
+  assert_not_contains "$(stub_log)" "55433"
+}
+
+test_smoke_reports_a_missing_legal_entry() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  fake_cluster
+  local lp="$T/copy/ops/local-prod" out
+  mkdir -p "$lp"
+  cp -R "$LP_SRC/." "$lp/"
+  grep -v "employee-privacy-" "$LP_SRC/fixtures.lock" >"$lp/fixtures.lock"
+  out="$(env LOCAL_PROD_HOME="$STATE" LOCAL_PROD_PG_BIN="$TEST_DIR/stubs" "$lp/smoke.sh" 2>&1 || true)"
+  assert_contains "$out" "fixtures.lock has no terms entry for employee-privacy-*.html"
 }
 
 # -- fresh builds, Clerk stub mode, audit overrides ------------------------------
