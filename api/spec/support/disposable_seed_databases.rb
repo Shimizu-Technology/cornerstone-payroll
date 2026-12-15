@@ -63,11 +63,13 @@ module DisposableSeedDatabases
     connection&.close
   end
 
-  # The child process's environment: nothing inherited but the basics, no
-  # .env, and only the settings the spec passes.
-  def child_env(settings)
+  # The child process's environment: nothing inherited but the basics, the
+  # boot shim (no .env; spec/fixtures/seed_compat/boot_shim.rb) loaded before
+  # Rails, and only the settings the spec passes. extra_requires go on RUBYOPT too.
+  def child_env(settings, extra_requires: [])
+    requires = [ Rails.root.join("spec/fixtures/seed_compat/boot_shim.rb"), *extra_requires ].map { |file| "-r#{file}" }
     env = { "HOME" => Dir.home, "PATH" => ENV.fetch("PATH"), "LANG" => ENV.fetch("LANG", "en_US.UTF-8"), "TMPDIR" => Dir.tmpdir,
-            "BUNDLE_GEMFILE" => Rails.root.join("Gemfile").to_s, "CORNERSTONE_SKIP_DOTENV" => "1" }
+            "BUNDLE_GEMFILE" => Rails.root.join("Gemfile").to_s, "RUBYOPT" => requires.join(" ") }
     env["RBENV_VERSION"] = ENV["RBENV_VERSION"] if ENV["RBENV_VERSION"]
     # Authentication only, never routing: a password the test URL leaves out.
     env["PGPASSWORD"] = ENV["PGPASSWORD"] if ENV["PGPASSWORD"].present?

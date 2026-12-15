@@ -318,7 +318,8 @@ owner_psql() {
 
 # The last port setting in a postgresql.conf (up.sh appends port = 55432).
 conf_port() {
-  sed -nE 's/^[[:space:]]*port[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$1" 2>/dev/null | tail -1
+  [[ -f "$1" ]] || return 0
+  sed -nE 's/^[[:space:]]*port[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$1" | tail -1
 }
 
 # The filesystem half of cluster identity, also run before initdb and pg_ctl:
@@ -373,6 +374,43 @@ verify_cluster_stage2() {
 }
 
 verify_cluster_identity() { verify_cluster_stage2; }
+
+# The exact database settings a process will get from these generated env
+# files: every *DATABASE_URL is postgres://cornerstone_owner or payroll_app at
+# 127.0.0.1:55432/cornerstone_payroll with no parameters, and no PG* routing
+# line. Prints the target once. Used by up.sh before PostgreSQL starts and by
+# maint.sh and smoke.sh before Rails runs with them.
+validate_db_settings() {
+  local label="$1" targets name scheme user database host port query
+  shift
+  targets="$(python3 -I - "$@" <<'PY'
+import re, sys, urllib.parse
+for path in sys.argv[1:]:
+    for line in open(path, encoding="utf-8"):
+        line = line.rstrip("\n")
+        if re.match(r"^PG[A-Z_]*=", line):
+            print(f"{line.split('=', 1)[0]} routing - - - - -")
+            continue
+        match = re.match(r"^([A-Z_]*DATABASE_URL)='(.*)'$", line)
+        if not match:
+            continue
+        url = urllib.parse.urlsplit(match.group(2))
+        query = "query" if url.query or url.fragment else "-"
+        print(f"{match.group(1)} {url.scheme or '-'} {url.username or '-'} {url.path.lstrip('/') or '-'} {url.hostname or '-'} {url.port or '-'} {query}")
+PY
+)" || die "can't read the database settings in $*"
+  [[ -n "$targets" ]] || die "no database settings in $*"
+  while read -r name scheme user database host port query; do
+    [[ "$scheme" != routing ]] || die "refusing: $name is set in a generated env file"
+    [[ "$scheme" == postgres || "$scheme" == postgresql ]] || die "refusing: $name is not a postgres URL"
+    [[ "$user" == "$DB_OWNER" || "$user" == payroll_app ]] || die "refusing: $name connects as $user"
+    [[ "$host" == "$MIRROR_PG_HOST" ]] || die "refusing: $name targets host $host, not $MIRROR_PG_HOST"
+    [[ "$port" == "$MIRROR_PG_PORT" ]] || die "refusing: $name targets port $port, not $MIRROR_PG_PORT"
+    [[ "$database" == "$MIRROR_DB_NAME" ]] || die "refusing: $name targets database $database, not $MIRROR_DB_NAME"
+    [[ "$query" == - ]] || die "refusing: $name carries connection parameters"
+  done <<<"$targets"
+  log "target: database $MIRROR_DB_NAME on $MIRROR_PG_HOST port $MIRROR_PG_PORT ($label)"
+}
 
 # Polls a check; with a service name, also fails as soon as that service dies.
 wait_for() {

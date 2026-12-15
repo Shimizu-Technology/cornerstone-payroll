@@ -17,11 +17,11 @@ RSpec.describe "local-prod synthetic seed autoload trace" do
       DisposableSeedDatabases.with_databases("trace") do |created|
         name = created.fetch("trace")
         target = DisposableSeedDatabases.server
-        env = DisposableSeedDatabases.child_env(
+        env = DisposableSeedDatabases.child_env({
           "RAILS_ENV" => "test", "TEST_DATABASE_URL" => DisposableSeedDatabases.url(name),
           "SEED_COMPAT_TARGET" => [ name, target[:host], target[:port] ].join("|"),
           "LP_CLERK_STAFF_USER_ID" => "user_traceonly", "LP_TENANT_ORIGIN_SUFFIX" => ".cornerstone.localhost:8443"
-        )
+        })
         stdout, stderr, status = Open3.capture3(env, "bin/rails", "runner", "spec/fixtures/seed_compat/trace_child.rb", output,
           chdir: Rails.root.to_s, unsetenv_others: true)
         raise "trace failed:\n#{stdout.lines.last(20).join}\n#{stderr.lines.grep_v(/\A\s+from /).last(15).join}" unless status.success?

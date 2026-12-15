@@ -71,11 +71,10 @@ RSpec.describe "db/seeds.rb extraction compatibility" do
     File.write(outbound, "")
     target = DisposableSeedDatabases.server
     env = DisposableSeedDatabases.child_env(settings.merge(
-      "RAILS_ENV" => rails_env,
-      "RUBYOPT" => "-r#{fixtures.join('outbound_guard.rb')}", "SEED_COMPAT_OUTBOUND_LOG" => outbound,
+      "RAILS_ENV" => rails_env, "SEED_COMPAT_OUTBOUND_LOG" => outbound,
       "SEED_COMPAT_TARGET" => [ database, target[:host], target[:port] ].join("|"),
       (rails_env == "test" ? "TEST_DATABASE_URL" : "DATABASE_URL") => DisposableSeedDatabases.url(database)
-    ))
+    ), extra_requires: [ fixtures.join("outbound_guard.rb") ])
     stdout, stderr, status = Open3.capture3(env, "bin/rails", "runner", fixtures.join("child.rb").to_s, seed.to_s, output,
       chdir: Rails.root.to_s, unsetenv_others: true)
     raise "#{variant} seed in #{rails_env} failed:\n#{stdout.lines.last(20).join}\n#{stderr.lines.grep_v(/\A\s+from /).last(15).join}" unless status.success?

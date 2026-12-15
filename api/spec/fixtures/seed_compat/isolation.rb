@@ -4,14 +4,14 @@
 # database configuration this Rails environment resolved (primary, and in
 # production cache, queue and cable) is the one disposable database the spec
 # created, and no credential or routing setting arrived from anywhere but the
-# spec (a developer's api/.env is skipped with CORNERSTONE_SKIP_DOTENV=1).
+# spec (boot_shim.rb keeps a developer's api/.env out).
 module SeedCompatIsolation
   SENSITIVE_ENV = /DATABASE_URL|API_KEY|SECRET|TOKEN|PASSWORD|ACCESS_KEY|\A(R2|RESEND|CLERK|AWS|SENTRY|POSTHOG|OPENROUTER|WORKOS|PG)_?/
 
   module_function
 
   def verify!
-    abort "seed isolation: CORNERSTONE_SKIP_DOTENV is not set" unless ENV["CORNERSTONE_SKIP_DOTENV"] == "1"
+    abort "seed isolation: boot_shim.rb did not stop Dotenv.load" unless defined?(SeedCompatBootShim) && SeedCompatBootShim.applied?
     database, host, port = ENV.fetch("SEED_COMPAT_TARGET").split("|")
     configs = ActiveRecord::Base.configurations.configs_for(env_name: Rails.env)
     abort "seed isolation: no database configuration for #{Rails.env}" if configs.empty?

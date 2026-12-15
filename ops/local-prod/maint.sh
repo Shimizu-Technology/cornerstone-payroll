@@ -9,9 +9,13 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 [[ $# -ge 1 ]] || die "usage: maint.sh <rails task> [args...]"
-[[ -f "$ENVS/maint.env" ]] || die "no $ENVS/maint.env: run up.sh first"
-service_alive postgres || die "the mirror's PostgreSQL is not running: run up.sh first"
+[[ -f "$ENVS/maint.env" && ! -L "$ENVS/maint.env" ]] || die "no $ENVS/maint.env: run up.sh first"
 refuse_inherited_routing
+# Rails gets exactly the file validated here: a private copy, checked, then used.
+MAINT_SETTINGS="$(mktemp "$ENVS/.maint.XXXXXX")"
+trap 'rm -f "$MAINT_SETTINGS"' EXIT
+cat "$ENVS/maint.env" >"$MAINT_SETTINGS"
+validate_db_settings "maint.env: $*" "$MAINT_SETTINGS"
+service_alive postgres || die "the mirror's PostgreSQL is not running: run up.sh first"
 verify_cluster_identity
-log "target: database $MIRROR_DB_NAME on $MIRROR_PG_HOST port $MIRROR_PG_PORT ($*)"
-cd "$API_DIR" && with_env "$ENVS/maint.env" bundle exec rails "$@"
+cd "$API_DIR" && with_env "$MAINT_SETTINGS" bundle exec rails "$@"

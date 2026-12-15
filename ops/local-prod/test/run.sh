@@ -285,6 +285,49 @@ test_stage2_refuses_another_database_owner_or_a_non_empty_database() {
   assert_contains "$(stub_log)" "bundle exec rails db:schema:load"
 }
 
+# -- maint.sh and smoke.sh: the settings Rails gets are the mirror's ------------
+
+run_maint() { env LOCAL_PROD_HOME="$STATE" LOCAL_PROD_PG_BIN="$TEST_DIR/stubs" "$LP_SRC/maint.sh" "$@"; }
+
+test_maint_runs_rails_only_with_validated_settings() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  local out
+  out="$(run_maint rls:status 2>&1)" || fail "maint.sh refused its own mirror: $out"
+  assert_contains "$out" "target: database cornerstone_payroll on 127.0.0.1 port 55432 (maint.env: rls:status)"
+  assert_contains "$(stub_log)" "bundle exec rails rls:status"
+  assert_no_file "$(ls "$ENVS"/.maint.* 2>/dev/null | head -1)"
+}
+
+test_maint_refuses_a_mismatched_maint_env_before_rails() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  # Identity would pass (the server on 55432 is ours), but Rails would use 55433.
+  sed -i.bak "s/^DATABASE_URL='\(.*\):55432\//DATABASE_URL='\1:55433\//" "$ENVS/maint.env"
+  expect_refusal "DATABASE_URL targets port 55433, not 55432" run_maint rls:status
+  cp "$ENVS/maint.env.bak" "$ENVS/maint.env"
+  sed -i.bak "s/^RLS_DATABASE_URL='\(.*\)\/cornerstone_payroll'/RLS_DATABASE_URL='\1\/postgres'/" "$ENVS/maint.env"
+  expect_refusal "RLS_DATABASE_URL targets database postgres" run_maint rls:status
+  cp "$ENVS/maint.env.bak" "$ENVS/maint.env"
+  echo "PGHOST='db.example.com'" >>"$ENVS/maint.env"
+  expect_refusal "PGHOST is set in a generated env file" run_maint rls:status
+  assert_not_contains "$(stub_log)" "bundle exec"
+}
+
+test_smoke_stops_before_rls_status_when_identity_fails() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  fake_cluster
+  echo "postgres|127.0.0.1|55432|cornerstone_owner|postgres|$STATE/pg/data" >"$STUB_DIR/owner.row"
+  local out
+  out="$(env LOCAL_PROD_HOME="$STATE" LOCAL_PROD_PG_BIN="$TEST_DIR/stubs" "$LP_SRC/smoke.sh" 2>&1)" && fail "smoke passed with a foreign database"
+  assert_contains "$out" "stopped before rls:status and readiness"
+  assert_not_contains "$(stub_log)" "bundle exec"
+}
+
 # -- fresh builds, Clerk stub mode, audit overrides ------------------------------
 
 test_failed_fresh_build_marks_the_home_and_is_never_reused() {
@@ -604,13 +647,18 @@ test_an_interrupted_start_can_still_be_aborted() {
   export FAKE_UP_SLEEP=30
   "$AUDIT" start >/dev/null 2>&1 &
   local runner=$!
-  for _ in {1..100}; do grep -q '"status": "starting"' "$HOME/.cplp/current.json" 2>/dev/null && break; sleep 0.1; done
+  # Signal only once up.sh is really running.
+  local up_pid=""
+  for _ in {1..100}; do
+    up_pid="$(cat "$FAKE_UP_LOG.pid" 2>/dev/null || true)"
+    [[ -n "$up_pid" ]] && kill -0 "$up_pid" 2>/dev/null && break
+    sleep 0.1
+  done
+  [[ -n "$up_pid" ]] && kill -0 "$up_pid" 2>/dev/null || fail "up.sh never started"
   assert_contains "$(cat "$HOME/.cplp/current.json")" '"status": "starting"'
   kill "$runner" 2>/dev/null
   wait "$runner" 2>/dev/null
   # audit.sh stopped its up.sh before exiting.
-  local up_pid
-  up_pid="$(cat "$FAKE_UP_LOG.pid")"
   ! kill -0 "$up_pid" 2>/dev/null || fail "up.sh ($up_pid) kept running after audit.sh was stopped"
   unset FAKE_UP_SLEEP
   local home

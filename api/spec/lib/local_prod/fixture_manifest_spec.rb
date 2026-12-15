@@ -89,17 +89,24 @@ RSpec.describe LocalProd::FixtureManifest do
     "::Kernel.require inside a block" => '[ 1 ].each { ::Kernel.require Rails.root.join("db/seeds/unlisted_fixture").to_s }',
     "an indirect send(:load)" => 'send(:load, "db/seeds/legacy_tax_tables.rb")',
     "a computed path" => 'load Rails.root.join("db", "seeds", "unlisted_fixture.rb")',
+    "self.load" => 'self.load(Rails.root.join("db/seeds/unlisted_fixture.rb"))',
+    "self.require_relative" => 'self.require_relative "unlisted_fixture"',
+    "self.require" => 'self.require Rails.root.join("db/seeds/unlisted_fixture").to_s',
     "a suffix expression on a listed path" => 'load Rails.root.join("db/seeds/legacy_tax_tables.rb").to_s.sub("legacy_tax_tables", "unlisted_fixture")',
     "an interpolated path" => 'name = "unlisted"; require_relative "#{name}_fixture"'
   }.each do |form, code|
-    it "stops before any seed for #{form} of an unlisted file, even after relocking" do
+    it "stops before any seed for #{form} of an unlisted file, even after relocking, and runs nothing" do
       Dir.mktmpdir("fixture-manifest") do |dir|
         root = copied_root(dir)
+        # The unlisted file leaves a marker if anything ever executes it.
+        marker = File.join(dir, "unlisted-ran")
+        root.join("api/db/seeds/unlisted_fixture.rb").write("File.write(#{marker.inspect}, \"ran\")\n")
         append_and_relock(root, "api/db/seeds/information_return_thresholds.rb", code)
         runner = seed_runner(root)
 
         expect(Kernel).not_to receive(:load)
         expect { runner.run! }.to raise_error(described_class::Refused, /doesn't list|can't resolve|indirectly|may not use/)
+        expect(File).not_to exist(marker)
       end
     end
   end

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "open3"
 
 # The seed specs' disposable databases: only what a session created is ever
 # dropped, and only after the same server is checked again.
@@ -48,6 +49,18 @@ RSpec.describe DisposableSeedDatabases do
   it "percent-encodes credentials as URI components" do
     url = described_class.url("cornerstone_payroll_seedcompat_1_old", host: "localhost", port: 5432, user: "a b", password: "p+q r")
     expect(url).to eq("postgres://a%20b:p%2Bq%20r@localhost:5432/cornerstone_payroll_seedcompat_1_old")
+  end
+
+  it "keeps a .env out of child processes with the boot shim, and only there" do
+    Dir.mktmpdir("dotenv-shim") do |dir|
+      File.write(File.join(dir, ".env"), "SEED_SHIM_PROBE_SECRET=from-dotenv\n")
+      probe = 'require "bundler/setup"; require "dotenv"; Dotenv.load; print ENV.fetch("SEED_SHIM_PROBE_SECRET", "unset")'
+      env = { "BUNDLE_GEMFILE" => Rails.root.join("Gemfile").to_s }
+      shimmed, = Open3.capture2(env.merge("RUBYOPT" => "-r#{Rails.root.join('spec/fixtures/seed_compat/boot_shim.rb')}"), "ruby", "-e", probe, chdir: dir)
+      plain, = Open3.capture2(env, "ruby", "-e", probe, chdir: dir)
+      expect(shimmed).to eq("unset")
+      expect(plain).to eq("from-dotenv")
+    end
   end
 
   it "drops what it created after the block, on the same server" do

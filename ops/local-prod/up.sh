@@ -165,30 +165,7 @@ write_envs() {
 preflight_target() {
   refuse_inherited_routing
   check_socket_path
-  local targets
-  targets="$(python3 -I - "$ENVS/maint.env" "$ENVS/common.env" <<'PY'
-import re, sys, urllib.parse
-seen = set()
-for path in sys.argv[1:]:
-    for line in open(path, encoding="utf-8"):
-        match = re.match(r"^([A-Z_]*DATABASE_URL)='(.*)'$", line.rstrip("\n"))
-        if not match:
-            continue
-        url = urllib.parse.urlsplit(match.group(2))
-        query = urllib.parse.parse_qs(url.query)
-        seen.add(f"{match.group(1)} {url.path.lstrip('/')} {url.hostname} {url.port} {'query' if query else '-'}")
-print("\n".join(sorted(seen)))
-PY
-)" || die "can't read the database settings in $ENVS"
-  [[ -n "$targets" ]] || die "no database settings in $ENVS"
-  local name database host port query
-  while read -r name database host port query; do
-    [[ "$name" == MIGRATION_DATABASE_URL ]] && log "target: database $database on $host port $port (maint.env, owner)"
-    [[ "$host" == "$MIRROR_PG_HOST" ]] || die "refusing: $name targets host $host, not $MIRROR_PG_HOST"
-    [[ "$port" == "$MIRROR_PG_PORT" ]] || die "refusing: $name targets port $port, not $MIRROR_PG_PORT"
-    [[ "$database" == "$MIRROR_DB_NAME" ]] || die "refusing: $name targets database $database, not $MIRROR_DB_NAME"
-    [[ "$query" == - ]] || die "refusing: $name carries connection parameters"
-  done <<<"$targets"
+  validate_db_settings "maint.env, owner" "$ENVS/maint.env" "$ENVS/common.env"
   preflight_ports
 }
 

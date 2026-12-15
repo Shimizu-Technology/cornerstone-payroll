@@ -180,10 +180,10 @@ module LocalProd
       end
     end
 
-    # nil (self), Kernel, ::Kernel or Object: the receivers a loader is called on.
+    # nil, self, Kernel, ::Kernel or Object: the receivers a loader is called on.
     def kernel_receiver?(receiver)
       case receiver
-      when nil then true
+      when nil, Prism::SelfNode then true
       when Prism::ConstantReadNode then %i[Kernel Object].include?(receiver.name)
       when Prism::ConstantPathNode then receiver.parent.nil? && %i[Kernel Object].include?(receiver.name)
       else false
