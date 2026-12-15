@@ -364,14 +364,46 @@ describe('EmployeeFinalPayRehearsalPanel strict dark gate', () => {
     second.unmount();
   });
 
-  it('still fails closed when initial rehearsals list returns 500 and payPeriods returns 403', async () => {
-    apiMocks.list.mockRejectedValueOnce(new ApiError('Server error', 500));
-    apiMocks.listPayPeriods.mockRejectedValueOnce(new ApiError('Authorization required.', 403, undefined, { code: 'forbidden' }));
+  it.each([
+    {
+      label: 'list 500 + payPeriods 403',
+      listError: () => new ApiError('Server error', 500),
+      periodsError: () => new ApiError('Authorization required.', 403, undefined, { code: 'forbidden' }),
+    },
+    {
+      label: 'list 403 + payPeriods 500',
+      listError: () => new ApiError('Authorization required.', 403, undefined, { code: 'forbidden' }),
+      periodsError: () => new ApiError('Server error', 500),
+    },
+    {
+      label: 'list 500 + payPeriods 404 module_switched_off',
+      listError: () => new ApiError('Server error', 500),
+      periodsError: () => new ApiError('Module switched off.', 404, undefined, { code: 'module_switched_off' }),
+    },
+  ])('fails closed after both startup requests settle for mixed denial ($label)', async ({ listError, periodsError }) => {
+    const listDeferred = deferred<FinalPayRehearsal[]>();
+    const periodsDeferred = deferred<{ pay_periods: PayPeriod[] }>();
+    apiMocks.list.mockReturnValueOnce(listDeferred.promise);
+    apiMocks.listPayPeriods.mockReturnValueOnce(periodsDeferred.promise);
 
     const { container } = render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
-    await waitFor(() => expect(apiMocks.listPayPeriods).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(container.firstChild).toBeNull());
+    await waitFor(() => {
+      expect(apiMocks.list).toHaveBeenCalledTimes(1);
+      expect(apiMocks.listPayPeriods).toHaveBeenCalledTimes(1);
+    });
+
+    await act(async () => {
+      listDeferred.reject(listError());
+      periodsDeferred.reject(periodsError());
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.firstChild).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Run separation preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Create final-pay rehearsal' })).toBeNull();
   });
 
   it('renders only a load-error card with Retry and hides all workflow forms on initial list or detail 500', async () => {
@@ -884,6 +916,30 @@ describe('EmployeeFinalPayRehearsalPanel J5 workflows & edge cases', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Inspect rehearsal #77' }));
     await waitFor(() => expect(within(listRegion).getAllByText('Delivered')).toHaveLength(2));
     expect(within(listRegion).queryByText('Calculated')).toBeNull();
+  });
+
+  it('clears rehearsal-specific form errors when creating and switching to a different rehearsal', async () => {
+    const rehearsalA = calculatedRehearsal({ id: 77, pay_period_id: 404 });
+    const rehearsalB = calculatedRehearsal({ id: 78, pay_period_id: 405 });
+    apiMocks.list.mockResolvedValueOnce([rehearsalA]);
+    apiMocks.get.mockResolvedValueOnce(rehearsalA);
+    apiMocks.recordDelivery.mockRejectedValueOnce(
+      new ApiError('Delivery cannot be earlier than the separation date.', 422, undefined, { code: 'delivery_before_separation' }),
+    );
+    apiMocks.create.mockResolvedValueOnce({ replayed: false, final_pay_rehearsal: rehearsalB });
+
+    render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
+    await screen.findByText('Rehearsal #77 (Pay period #404)');
+
+    // Trigger a failed delivery submission on rehearsal A
+    fireEvent.change(screen.getByLabelText('Delivery reference'), { target: { value: 'CHK-BAD' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record delivery' }));
+    expect(await screen.findByText(/Delivery cannot be earlier than the separation date/)).toBeTruthy();
+
+    // Create rehearsal B -> selected rehearsal switches to #78 and rehearsal A's delivery error is cleared
+    fireEvent.click(screen.getByRole('button', { name: 'Create final-pay rehearsal' }));
+    expect(await screen.findByText('Rehearsal #78 (Pay period #405)')).toBeTruthy();
+    expect(screen.queryByText(/Delivery cannot be earlier than the separation date/)).toBeNull();
   });
 
   it('resets draft form fields on rehearsal switch, prevents out-of-order detail clobbering, ignores stale employee responses, and prevents double submission', async () => {

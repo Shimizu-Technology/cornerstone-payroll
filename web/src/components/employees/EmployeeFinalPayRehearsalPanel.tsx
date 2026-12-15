@@ -52,6 +52,15 @@ type RehearsalFormKey =
   | 'conceded_payment'
   | 'resolution';
 
+const REHEARSAL_SCOPED_FORM_KEYS: readonly RehearsalFormKey[] = [
+  'select',
+  'delivery',
+  'dispute',
+  'notice',
+  'conceded_payment',
+  'resolution',
+];
+
 const SEPARATION_KIND_OPTIONS = [
   { value: 'discharge', label: 'Discharge (involuntary)' },
   { value: 'resignation', label: 'Resignation (voluntary)' },
@@ -313,6 +322,15 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
     setFormErrors((current) => ({ ...current, [form]: message }));
   }, []);
 
+  const clearRehearsalFormErrors = useCallback((): void => {
+    setFormErrors((current) => {
+      if (!REHEARSAL_SCOPED_FORM_KEYS.some((key) => key in current)) return current;
+      const next = { ...current };
+      for (const key of REHEARSAL_SCOPED_FORM_KEYS) delete next[key];
+      return next;
+    });
+  }, []);
+
   const resetDraftForms = useCallback((rehearsal: FinalPayRehearsal | null): void => {
     const nowLocal = guamDateTimeLocalValue();
     setActionTab('delivery');
@@ -354,6 +372,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
 
     if (resetAll || previousId !== nextId) {
       resetDraftForms(rehearsal);
+      clearRehearsalFormErrors();
       return;
     }
     if (!rehearsal) return;
@@ -366,7 +385,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
         setNoticeRecipient('director_of_labor');
       }
     }
-  }, [resetDraftForms]);
+  }, [clearRehearsalFormErrors, resetDraftForms]);
 
   const cancelInFlightDetail = useCallback((): void => {
     detailSeqRef.current += 1;
@@ -597,7 +616,6 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
       setRehearsals((current) => upsertRehearsal(current, full));
       setSelectedRehearsal(full);
       syncSelectedForms(full, true);
-      setFormErrors({});
     } catch (failure) {
       if (scopeSeq !== scopeSeqRef.current || detailSeq !== detailSeqRef.current || controller.signal.aborted) return;
       handleFormError('select', failure, 'Could not load the selected rehearsal.');
