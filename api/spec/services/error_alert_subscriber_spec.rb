@@ -86,6 +86,16 @@ RSpec.describe ErrorAlertSubscriber do
       expect(sent.size).to eq(2)
     end
 
+    it "still sends Tax document scanner alerts" do
+      described_class.new(env: prod_env).report(
+        TaxDocumentScanner::InfectedDocumentAlert.new("tax_return_documents id=42 status=infected"),
+        handled: true, severity: :error, context: { job_class: "ScanTaxReturnDocumentJob" }, source: "tax_document_scanner"
+      )
+
+      expect(sent.size).to eq(1)
+      expect(sent.first[:subject]).to include("TaxDocumentScanner::InfectedDocumentAlert")
+    end
+
     it "still sends the recovery drill alert, including when run inside rails runner" do
       load Rails.root.join("lib/tasks/operations_backups_and_alerts.rake") unless Rake::Task.task_defined?("operations:error_alert:test")
       task = Rake::Task["operations:error_alert:test"]
