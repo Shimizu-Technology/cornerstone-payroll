@@ -84,6 +84,33 @@ RSpec.describe CheckWriteLock, :check_write_guard do
       end
     end
 
+    it "lets one transaction commit two companies' payrolls in ascending company id, and refuses the reverse" do
+      other = create(:company, organization: company.organization, next_check_number: 9000, check_stock_type: "bottom_check")
+      lower, higher = [ company, other ].sort_by(&:id)
+      approved = lambda do |owner|
+        create(:pay_period, :approved, company: owner,
+          start_date: Date.new(2026, 4, 1), end_date: Date.new(2026, 4, 14), pay_date: Date.new(2026, 4, 19)).tap do |period|
+          create(:payroll_item, pay_period: period, employee: create(:employee, company: owner), gross_pay: 800, net_pay: 660,
+            withholding_tax: 80, social_security_tax: 49.60, medicare_tax: 11.60, total_deductions: 141.20, check_number: nil)
+        end
+      end
+      commit = ->(period) { PayPeriodLifecycleService.new(pay_period: period, actor: actor).commit! }
+
+      ApplicationRecord.transaction(requires_new: true) do
+        commit.call(approved.call(lower))
+        commit.call(approved.call(higher))
+        expect(PayPeriod.where(company_id: [ lower.id, higher.id ], status: "committed").count).to eq(2)
+        raise ActiveRecord::Rollback
+      end
+
+      ApplicationRecord.transaction(requires_new: true) do
+        commit.call(approved.call(higher))
+        lower_period = approved.call(lower)
+        expect { commit.call(lower_period) }.to raise_error(CheckWriteLock::OutOfOrder, "Lock company #{lower.id} before companies [#{higher.id}]")
+        raise ActiveRecord::Rollback
+      end
+    end
+
     it "takes a later pay period of a company it already holds, in any order" do
       lower, higher = [ pay_period.id, later_period.id ].sort
       ApplicationRecord.transaction(requires_new: true) do

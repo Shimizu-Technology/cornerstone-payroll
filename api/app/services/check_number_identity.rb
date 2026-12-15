@@ -25,21 +25,32 @@ module CheckNumberIdentity
     !identity.nil? && identity == normalize(right)
   end
 
-  # SQL for a check-number column's identity, matching .normalize.
-  def self.sql(column)
-    "(CASE WHEN #{column} ~ '^[0-9]+$' THEN COALESCE(NULLIF(LTRIM(#{column}, '0'), ''), '0') ELSE BTRIM(#{column}) END)"
+  # A check-number column's identity in SQL, matching .normalize, built from
+  # Arel nodes on the scope's own table (no SQL strings):
+  #   CASE WHEN col ~ '^[0-9]+$' THEN COALESCE(NULLIF(LTRIM(col, '0'), ''), '0') ELSE BTRIM(col) END
+  def self.expression(scope, column)
+    attribute = scope.arel_table[column]
+    digits = Arel::Nodes.build_quoted("^[0-9]+$")
+    zero = Arel::Nodes.build_quoted("0")
+    stripped = Arel::Nodes::NamedFunction.new("LTRIM", [ attribute, zero ])
+    numeric = Arel::Nodes::NamedFunction.new("COALESCE",
+      [ Arel::Nodes::NamedFunction.new("NULLIF", [ stripped, Arel::Nodes.build_quoted("") ]), zero ])
+    Arel::Nodes::Case.new.when(Arel::Nodes::Regexp.new(attribute, digits)).then(numeric)
+      .else(Arel::Nodes::NamedFunction.new("BTRIM", [ attribute ]))
   end
 
-  # Rows of scope whose column has the identity of any of numbers.
+  # Rows of scope whose column (a column of the scope's own table) has the
+  # identity of any of numbers.
   def self.matching(scope, column, numbers)
     identities = Array(numbers).filter_map { |number| normalize(number) }.uniq
     return scope.none if identities.empty?
 
-    scope.where("#{sql(column)} IN (?)", identities)
+    scope.where(expression(scope, column).in(identities))
   end
 
-  # Distinct identities of column among rows of scope.
-  def self.identities(scope, column)
-    scope.distinct.pluck(Arel.sql(sql(column))).to_set
+  # Distinct identities of column among the rows of scope having the identity
+  # of any of numbers.
+  def self.identities(scope, column, numbers)
+    matching(scope, column, numbers).distinct.pluck(expression(scope, column)).to_set
   end
 end

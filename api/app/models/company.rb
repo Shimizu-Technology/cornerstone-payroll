@@ -365,16 +365,9 @@ class Company < ApplicationRecord
     numbers = Array(numbers).compact
     return Set.new if numbers.empty?
 
-    CheckNumberIdentity.identities(
-      CheckNumberIdentity.matching(CheckEvent.where(company_id: id, event_type: "voided"), "check_events.check_number", numbers),
-      "check_events.check_number"
-    ) + CheckNumberIdentity.identities(
-      CheckNumberIdentity.matching(PayrollItem.where(company_id: id), "payroll_items.reprint_of_check_number", numbers),
-      "payroll_items.reprint_of_check_number"
-    ) + CheckNumberIdentity.identities(
-      CheckNumberIdentity.matching(PayrollItem.where(company_id: id), "payroll_items.replaced_check_number", numbers),
-      "payroll_items.replaced_check_number"
-    )
+    CheckNumberIdentity.identities(CheckEvent.where(company_id: id, event_type: "voided"), :check_number, numbers) +
+      CheckNumberIdentity.identities(PayrollItem.where(company_id: id), :reprint_of_check_number, numbers) +
+      CheckNumberIdentity.identities(PayrollItem.where(company_id: id), :replaced_check_number, numbers)
   end
 
   def retired_check_number?(number)
@@ -391,14 +384,8 @@ class Company < ApplicationRecord
     return {} if numbers.empty?
 
     retired = retired_check_numbers(numbers)
-    payroll = CheckNumberIdentity.identities(
-      CheckNumberIdentity.matching(PayrollItem.where(company_id: id).where.not(id: excluding_payroll_item_ids),
-        "payroll_items.check_number", numbers), "payroll_items.check_number"
-    )
-    standalone = CheckNumberIdentity.identities(
-      CheckNumberIdentity.matching(NonEmployeeCheck.where(company_id: id).where.not(id: excluding_non_employee_check_ids),
-        "non_employee_checks.check_number", numbers), "non_employee_checks.check_number"
-    )
+    payroll = CheckNumberIdentity.identities(PayrollItem.where(company_id: id).where.not(id: excluding_payroll_item_ids), :check_number, numbers)
+    standalone = CheckNumberIdentity.identities(NonEmployeeCheck.where(company_id: id).where.not(id: excluding_non_employee_check_ids), :check_number, numbers)
     numbers.each_with_object({}) do |number, conflicts|
       identity = CheckNumberIdentity.normalize(number)
       reason = if retired.include?(identity) then :retired
@@ -725,17 +712,9 @@ class Company < ApplicationRecord
   # (padded or not), by any check history, or by a voided or replaced check.
   def issued_check_numbers_in_range(start_number, end_number)
     numbers = (start_number..end_number).map(&:to_s)
-    taken = CheckNumberIdentity.identities(
-      CheckNumberIdentity.matching(PayrollItem.where(company_id: id), "payroll_items.check_number", numbers), "payroll_items.check_number"
-    )
-    taken += CheckNumberIdentity.identities(
-      CheckNumberIdentity.matching(NonEmployeeCheck.where(company_id: id), "non_employee_checks.check_number", numbers),
-      "non_employee_checks.check_number"
-    )
-    taken += CheckNumberIdentity.identities(
-      CheckNumberIdentity.matching(CheckEvent.joins(:payroll_item).where(payroll_items: { company_id: id }), "check_events.check_number", numbers),
-      "check_events.check_number"
-    )
+    taken = CheckNumberIdentity.identities(PayrollItem.where(company_id: id), :check_number, numbers)
+    taken += CheckNumberIdentity.identities(NonEmployeeCheck.where(company_id: id), :check_number, numbers)
+    taken += CheckNumberIdentity.identities(CheckEvent.joins(:payroll_item).where(payroll_items: { company_id: id }), :check_number, numbers)
     taken + retired_check_numbers(numbers)
   end
   def purge_test_workspace_compensation_history
