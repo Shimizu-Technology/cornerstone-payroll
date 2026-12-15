@@ -1,0 +1,16 @@
+# Hand-computed in expected_workings.md (CALCULATION_DESIGN.md §7.2).
+A:
+  gross_pay: "749.20"
+  hours_worked: "40.00"
+  overtime_hours: "0.00"
+  lines:
+    - ["2026-06-08", "8.0000", "17.4800", "139.84", "1.2500", "10.00"]
+    - ["2026-06-09", "8.0000", "17.4800", "139.84", "1.2500", "10.00"]
+    - ["2026-06-10", "8.0000", "17.4800", "139.84", "1.2500", "10.00"]
+    - ["2026-06-11", "8.0000", "17.4800", "139.84", "1.2500", "10.00"]
+    - ["2026-06-12", "8.0000", "17.4800", "139.84", "1.2500", "10.00"]
+  earnings:
+    - [regular, "PROJ-A Carpenter (Form Work Only)", "40.00", "17.4800", "699.20"]
+    - [prevailing_wage_cash_fringe, "PROJ-A Carpenter (Form Work Only) cash fringe", "40.00", "1.2500", "50.00"]
+  worked_hours_on_reports: "40.00"
+  approval: allowed

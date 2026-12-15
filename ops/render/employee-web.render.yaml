@@ -12,9 +12,9 @@
 # services run the same code from api/.
 services:
   - type: web
-    name: cornerstone-payroll-employee-api
+    name: cornerstone-payroll-usw-employee-api   # Oregon twin (docs/runbooks/REGION_MOVE_US_WEST_PLAN.md); was cornerstone-payroll-employee-api in Singapore
     runtime: ruby
-    region: singapore          # same region as the database and the Payroll services
+    region: oregon             # same region as the database and the Payroll services
     plan: starter              # $7 a month: 0.5 CPU, 512 MB. Payroll web's RSS is about 230 MB.
     rootDir: api
     branch: main

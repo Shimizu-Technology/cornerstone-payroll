@@ -89,7 +89,7 @@ module ActivityOverview
     end
 
     def scoped_users
-      scope = User.active.where.not(role: %w[employee portal_employee])
+      scope = User.active.where.not(role: %w[employee portal_employee tax_client])
       scope = scope.where(organization_id: @organization_id) unless @platform_scope
       scope
     end
@@ -834,7 +834,7 @@ module ActivityOverview
       audit_scope = AuditLog
         .joins(:user)
         .where("audit_logs.created_at >= ?", start_utc)
-        .where.not(users: { role: %w[employee portal_employee] })
+        .where.not(users: { role: %w[employee portal_employee tax_client] })
       unless @platform_scope
         audit_scope = audit_scope
           .where(audit_logs: { organization_id: @organization_id })

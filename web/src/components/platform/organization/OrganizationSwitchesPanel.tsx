@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { ActionFeedback } from '@/components/ui/action-feedback';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { CheckCircle2, CircleAlert, Info, ShieldCheck } from 'lucide-react';
+import { Link } from 'react-router';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
+import { FIRM_WEBSITE_PATH } from '@/lib/routes';
 import { formatGuamDateTime } from '@/lib/utils';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { STEP_UP_INCOMPLETE_MESSAGE } from '@/lib/useStepUpRequest';
@@ -27,6 +30,10 @@ const SWITCH_COPY: Record<string, { what: string; off: string }> = {
   'org.tax_staff_shared_login': {
     what: 'Lets staff with a Tax access grant sign in to the tax practice with their payroll login.',
     off: 'Staff can no longer sign in to the tax practice with their payroll login. Their Tax access grants are kept, and nothing is deleted.',
+  },
+  'org.website.publishing': {
+    what: 'Lets the firm publish its website and connect its own domain. Pages, publishing and domains are managed in Firm website.',
+    off: 'The firm’s website goes offline, its own domains stop showing it, and its forms stop accepting messages. Pages and leads are kept. Delete the domain’s DNS records afterwards.',
   },
 };
 const PLAN_REVOKED = 'plan_revoked';
@@ -247,6 +254,10 @@ function SwitchCard({ item, canManage, open, saving, failure, saved, onToggle, o
                 {item.second_factor_required && <Badge variant="outline">Sign-in check to turn on</Badge>}
               </div>
               {copy && <p className="text-sm leading-6 text-neutral-700">{copy.what}</p>}
+              {/* Only where the Firm website page would open: in the plan, for someone who manages these switches. */}
+              {item.key === 'org.website.publishing' && item.entitled && canManage && (
+                <Link to={FIRM_WEBSITE_PATH} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-700 underline-offset-4 hover:underline">Open Firm website</Link>
+              )}
               {item.on && item.turned_on_at && (
                 <p className="break-words text-sm text-neutral-600">On since {guamTime(item.turned_on_at)}{item.turned_on_by && ` · ${item.turned_on_by}`}</p>
               )}
@@ -273,7 +284,7 @@ function SwitchCard({ item, canManage, open, saving, failure, saved, onToggle, o
           </div>
 
           {/* In the card, under its button: confirming a change never moves the button just pressed (UI-07). */}
-          {saved && <Alert tone="success" role="status">{saved}</Alert>}
+          {saved && <ActionFeedback tone="success" message={saved} />}
 
           <div>
             <h4 className="text-sm font-semibold text-neutral-900">Readiness checks</h4>

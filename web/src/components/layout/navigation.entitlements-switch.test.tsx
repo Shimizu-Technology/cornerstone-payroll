@@ -34,6 +34,7 @@ vi.mock('@/services/api', () => ({
 vi.mock('@/lib/analytics', () => ({ analytics: { companySwitch: vi.fn() } }));
 vi.mock('@/hooks/usePortalCounts', () => ({ usePortalCounts: () => null }));
 vi.mock('@/hooks/useW2cCorrectionsAvailability', () => ({ useW2cCorrectionsAvailability: () => false }));
+vi.mock('@/hooks/useAccountingHandoffAvailability', () => ({ useAccountingHandoffAvailability: () => false }));
 vi.mock('@/support/grant', () => ({ supportToken: null }));
 vi.mock('./CompanySwitcher', () => ({ CompanySwitcher: () => null }));
 vi.mock('./OrganizationSwitcher', () => ({ OrganizationSwitcher: () => null }));
@@ -158,8 +159,8 @@ describe('Limited entitlement summary tagging across client switches and failed 
     await waitFor(() => expect(screen.queryByRole('link', { name: 'Employee app' })).toBeNull());
     expect(screen.queryByRole('link', { name: 'Employee app status' })).toBeNull();
 
-    const dialog = screen.getByRole('dialog', { name: 'Command palette' });
-    const input = within(dialog).getByPlaceholderText('Search sidebar pages, reports, actions, or clients...');
+    const dialog = screen.getByRole('dialog', { name: 'Find a page or client' });
+    const input = within(dialog).getByRole('textbox', { name: 'Find a page or client' });
     await user.type(input, 'Employee app');
     expect(within(dialog).queryByRole('button', { name: /Employee app/i })).toBeNull();
   });

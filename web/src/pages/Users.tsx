@@ -1,9 +1,12 @@
 import { formatGuamDateTime } from '@/lib/utils';
 import { cleanEmailInput, pasteCleanEmail } from '@/lib/email-input';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { roleLabel } from '@/lib/role-labels';
 import { invitationNotSent, invitationOutcomeMessage } from '@/lib/invitationOutcome';
 import { useState, useEffect, useCallback, useId, useRef, Fragment, type Dispatch, type SetStateAction } from 'react';
+import { isReverificationCancelledError } from '@clerk/react/errors';
+import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
+import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { Plus, Check, X, AlertCircle, UserCheck, UserX, Mail, MailX, RefreshCw, Trash2, UserCircle, Activity, ShieldCheck, ArrowRightLeft, FlaskConical, ChevronDown } from 'lucide-react';
 import { DemoBadge } from '@/components/ui/demo-badge';
 import { Header } from '@/components/layout/Header';
@@ -23,11 +26,12 @@ import {
 } from '@/components/ui/table';
 import { usersApi, companiesApi, ApiError } from '@/services/api';
 import type { ClientAccessLevel, TaxStaffRole, User, UserRole } from '@/types';
-import type { CompanyListItem, InvitationDeliveryResponse } from '@/services/api';
+import type { CompanyListItem, InvitationDeliveryResponse, UserCreatePayload, UserUpdatePayload } from '@/services/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { ClientManagementDialog } from '@/components/users/ClientManagementDialog';
 import { UserActivityPanel } from '@/components/users/UserActivityPanel';
 import { RecoverClerkLoginDialog } from '@/components/users/RecoverClerkLoginDialog';
+import { PhoneNumberLookupCard } from '@/components/users/PhoneNumberLookupCard';
 import { ResetTwoStepDialog } from '@/components/users/ResetTwoStepDialog';
 import { MovePracticeLoginDialog } from '@/components/users/MovePracticeLoginDialog';
 import { RoleGuide, RoleHint, type RoleOption } from '@/components/users/RoleGuide';
@@ -51,7 +55,7 @@ const allRoleOptions: RoleOption[] = [
   { value: 'accountant', label: 'Accountant', scope: 'Only assigned payroll clients', can: 'Run payroll, manage employees and payroll fields, view employee verification queues and assigned-client history, and create, select, or copy printer profiles.', cannot: 'Client management (including verifying client employee changes) is off by default. An administrator can grant it separately for each assigned client. This never grants Users, employee readiness overrides, source credentials, firm-wide settings, or another person’s printer-profile access.', assignment: 'At least one payroll client should be assigned.' },
   { value: 'client', label: 'Client Portal User', scope: 'Only assigned client portal workspaces', can: 'As a Client manager: add, edit, terminate, and rehire employees (directly in client-managed mode, where incomplete setup blocks pay unless an Organization Admin overrides it and Cornerstone verifies afterwards), upload documents, review payroll and reports, and submit approvals or change requests. A Client viewer can only view.', cannot: 'Cannot enter the internal payroll workspace, print checks, override incomplete setup, or see firm-wide settings and audit history.', assignment: 'Assign only the client companies this person represents.' },
   { value: 'tax_only', label: 'Tax-Only Staff', scope: 'Cornerstone Tax staff entrance only', can: 'Sign in at the Cornerstone Tax staff entrance with two-step sign-in (MFA) using an explicit Tax staff access grant.', cannot: 'Cannot open the Payroll console, access any payroll client company, view employee records, or see pay data.', assignment: 'No payroll client assignment allowed.' },
-  { value: 'time_supervisor', label: 'Time Supervisor', scope: 'Team time in assigned review groups at assigned companies', can: 'Review, correct and approve team shifts in the review groups an Organization Admin assigns, and open their own employee view with the same sign-in.', cannot: 'Cannot see pay, pay statements, identity or tax details, run payroll, change settings or open other companies.', assignment: 'Invite from a company’s Roles & access page.', separateInvite: true },
+  { value: 'time_supervisor', label: 'Time Supervisor', scope: 'Team time in assigned review groups at assigned companies', can: 'Review, correct and approve team shifts and decide leave requests in the review groups an Organization Admin assigns, and open their own employee view with the same sign-in.', cannot: 'Cannot see pay, pay statements, identity or tax details, run payroll, change settings or the weekly schedule, decide their own shifts or leave, or open other companies.', assignment: 'Invite from a company’s Roles & access page.', separateInvite: true },
   { value: 'employee', label: 'Employee', scope: 'No payroll workspace access today', can: 'Reserved for a future employee self-service experience.', cannot: 'Cannot currently sign in to staff or client payroll workspaces.', assignment: 'Do not use for active access until the employee portal is released.' },
 ];
 
@@ -146,6 +150,20 @@ function inviteFieldErrors(email: string, role: UserRole, companyIds: number[], 
   return errors;
 }
 
+const STEP_UP_CANCELLED_MESSAGE = 'Sign-in check cancelled. Nothing was changed.';
+
+/**
+ * A refused step-up request as an ApiError, so the usual field and notice
+ * handling applies. mfa_enrollment_required and mfa_required keep the
+ * server's own guidance; a reverification that wasn't completed reads as such.
+ */
+async function stepUpResponseError(response: Response, fallback: string): Promise<ApiError> {
+  const body: unknown = await response.json().catch(() => null);
+  const raw = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
+  const message = Array.isArray(raw) && raw.length > 0 ? raw.map(String).join(' ') : stepUpErrorMessage(body, fallback);
+  return new ApiError(message, response.status, undefined, body);
+}
+
 // Server refusals that name one field go under that field.
 function inviteServerFieldErrors(err: ApiError): InviteFieldErrors {
   const code = errorCode(err);
@@ -175,9 +193,17 @@ export function Users() {
   const inviteClientsId = useId();
   const inviteTaxUserIdId = useId();
   const isSuperAdmin = currentUser?.role === 'super_admin';
-  const roleOptions = isSuperAdmin
-    ? allRoleOptions
-    : allRoleOptions.filter((role) => role.value !== 'super_admin');
+  // Tax-only staff and Tax staff access grants are managed only by
+  // organization and platform admins, with their own fresh second factor (#970).
+  const canManageTaxStaff = isSuperAdmin || currentUser?.role === 'org_admin';
+  const roleOptions = allRoleOptions.filter((role) =>
+    (isSuperAdmin || role.value !== 'super_admin') && (canManageTaxStaff || role.value !== 'tax_only'));
+  const sendCreateWithStepUp = useOptionalStepUpRequest(useCallback(
+    (token: string, payload: UserCreatePayload) => usersApi.createWithToken(token, payload), []),
+  { notifyMfaRequired: false });
+  const sendUpdateWithStepUp = useOptionalStepUpRequest(useCallback(
+    (token: string, id: number, payload: UserUpdatePayload) => usersApi.updateWithToken(token, id, payload), []),
+  { notifyMfaRequired: false });
   // Organization admins can reset two-step sign-in, so only a super admin
   // grants, removes or resends Organization Admin or Super Admin (the API
   // enforces it).
@@ -194,7 +220,7 @@ export function Users() {
     setErrorMessage(message);
     setErrorActions(actions);
   }, [setErrorMessage]);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const { notify } = useFeedback();
   // The account exists but the sign-in invitation did not go out. Kept apart from
   // success so it reads as unfinished work, with a retry beside it.
   const [inviteWarning, setInviteWarning] = useState<{ user: User; reason: string; confirmedFailure: boolean } | null>(null);
@@ -315,12 +341,6 @@ export function Users() {
     loadCompanies();
   }, [loadCompanies]);
 
-  useEffect(() => {
-    if (successMessage) {
-      const timer = setTimeout(() => setSuccessMessage(null), 6000);
-      return () => clearTimeout(timer);
-    }
-  }, [successMessage]);
 
   // --- New user form ---
   const handleStartAddNew = async () => {
@@ -375,18 +395,28 @@ export function Users() {
           : {}),
         company_ids: companyIds,
       };
-      const response = await usersApi.create(payload);
+      let response: Awaited<ReturnType<typeof usersApi.create>>;
+      if (newRole === 'tax_only') {
+        const raw = await sendCreateWithStepUp(payload);
+        if (!raw.ok) throw await stepUpResponseError(raw, 'Could not create the user. Try again.');
+        response = await raw.json() as Awaited<ReturnType<typeof usersApi.create>>;
+      } else {
+        response = await usersApi.create(payload);
+      }
       setInviteWarning(null);
       if (invitationNeedsRetry(response)) {
-        setSuccessMessage(null);
         setInviteWarning({ user: response.data, reason: inviteFailureReason(response), confirmedFailure: invitationNotSent(response) });
       } else {
-        setSuccessMessage(`Account created. ${invitationOutcomeMessage(response)}`);
+        notify({ tone: 'success', message: `Account created. ${invitationOutcomeMessage(response)}` });
       }
 
       handleCancelAddNew();
       await fetchUsers();
     } catch (err) {
+      if (isReverificationCancelledError(err)) {
+        setNewError(STEP_UP_CANCELLED_MESSAGE);
+        return;
+      }
       const serverFieldErrors = err instanceof ApiError ? inviteServerFieldErrors(err) : {};
       if (Object.keys(serverFieldErrors).length > 0) setNewFieldErrors(serverFieldErrors);
       else setNewError(err instanceof ApiError ? err.message : 'Could not create the user. Try again.');
@@ -402,10 +432,9 @@ export function Users() {
       const response = await usersApi.resendInvitation(user.id);
       await fetchUsers();
       setError(null);
-      setSuccessMessage(null);
       setInviteWarning(null);
       if (invitationNeedsRetry(response)) setInviteWarning({ user, reason: inviteFailureReason(response), confirmedFailure: invitationNotSent(response) });
-      else setSuccessMessage(invitationOutcomeMessage(response));
+      else notify({ tone: 'success', message: invitationOutcomeMessage(response) });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to resend invitation';
       setError(message, errorCode(err) === 'practice_copy_closed' ? { user, move: true } : null);
@@ -439,7 +468,7 @@ export function Users() {
 
     let nextGrantTaxUserId: number | null = editOpenedTaxUserId;
     let grantChanged = false;
-    if (editHadActiveTaxGrant) {
+    if (editHadActiveTaxGrant && canManageTaxStaff) {
       const trimmedTaxUserId = editTaxUserId.trim();
       if (trimmedTaxUserId === '') {
         if (editRole === 'tax_only') {
@@ -501,7 +530,12 @@ export function Users() {
         payload.company_ids = assignmentCompanyIdsForRole(editRole, editClientIds, availableCompanies);
       }
 
-      await usersApi.update(editingId, payload);
+      if (payload.tax_staff_access_grant) {
+        const raw = await sendUpdateWithStepUp(editingId, payload);
+        if (!raw.ok) throw await stepUpResponseError(raw, 'Failed to update user');
+      } else {
+        await usersApi.update(editingId, payload);
+      }
       setEditingId(null);
       setEditClientIds([]);
       setEditTaxUserId('');
@@ -509,9 +543,12 @@ export function Users() {
       setEditOpenedTaxRole(null);
       setEditOpenedTaxUserId(null);
       setEditOpenedGrantUpdatedAt(null);
+      notify({ tone: 'success', message: 'User access saved.' });
       fetchUsers();
     } catch (err) {
-      if (errorCode(err) === 'stale_tax_staff_access_grant') {
+      if (isReverificationCancelledError(err)) {
+        setEditError(STEP_UP_CANCELLED_MESSAGE);
+      } else if (errorCode(err) === 'stale_tax_staff_access_grant') {
         try {
           const refreshed = await usersApi.list();
           setUsers(refreshed.data);
@@ -553,6 +590,7 @@ export function Users() {
       if (user.active === false) { await usersApi.activate(user.id); }
       else { await usersApi.deactivate(user.id); }
       setError(null);
+      notify({ tone: 'success', message: user.active === false ? `${user.name} can sign in again.` : `${user.name} is deactivated and can no longer sign in.` });
       fetchUsers();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to update user';
@@ -569,7 +607,7 @@ export function Users() {
     try {
       await usersApi.delete(user.id);
       setError(null);
-      setSuccessMessage(`${user.name} has been deleted`);
+      notify({ tone: 'success', message: `${user.name} has been deleted` });
       fetchUsers();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to delete user';
@@ -590,10 +628,9 @@ export function Users() {
       // The skipped message already says when to resend.
       ? `${moved} ${inviteFailureReason(invitation)}${invitation.invitation_delivery_status === 'skipped' ? '' : ' Use Resend on their row to try again.'}` : null;
     if (inviteFailure) {
-      setSuccessMessage(null);
       setError(inviteFailure);
     } else {
-      setSuccessMessage(`${moved}${user.active === false ? ' The login is still inactive.' : ''}${invitation ? ` ${invitationOutcomeMessage(invitation)}` : ''}`);
+      notify({ tone: 'success', message: `${moved}${user.active === false ? ' The login is still inactive.' : ''}${invitation ? ` ${invitationOutcomeMessage(invitation)}` : ''}` });
     }
     void fetchUsers({ keepFeedback: true }).then(refreshError => {
       if (refreshError) setError([inviteFailure, `The user list could not be refreshed: ${refreshError}`].filter(Boolean).join(' '));
@@ -701,7 +738,7 @@ export function Users() {
   ) : null;
 
   const renderTaxGrantEditPanel = (user: User) => {
-    if (!user.active_tax_staff_access_grant) return null;
+    if (!user.active_tax_staff_access_grant || !canManageTaxStaff) return null;
     return (
       <div className="rounded-lg border border-primary-200 bg-white p-3">
         <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-primary-700">
@@ -870,7 +907,7 @@ export function Users() {
   return (
     <div>
       <Header
-        title="User Management"
+        title="Users & access"
         organizationWide
         description="Manage staff accounts, roles, and payroll client access"
         actions={
@@ -885,6 +922,9 @@ export function Users() {
 
       <div className="p-4 sm:p-6 lg:p-8">
         <RoleGuide roles={roleGuideOptions} />
+        {(currentUser?.role === 'super_admin' || currentUser?.role === 'org_admin') && (
+          <PhoneNumberLookupCard users={users} onResetTwoStep={setTwoStepUser} />
+        )}
 
         {error && (
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error}>
@@ -919,10 +959,6 @@ export function Users() {
           </ActionFeedback>
         )}
 
-        {successMessage && (
-          <ActionFeedback tone="success" message={successMessage}><Mail className="w-5 h-5 text-green-600 shrink-0 mt-0.5" />
-            <p className="text-green-700">{successMessage}</p></ActionFeedback>
-        )}
 
         {/* Invite New User Form */}
         {isAddingNew && (
@@ -1073,7 +1109,7 @@ export function Users() {
                             {twoStepAction(user)}
                             {moveAction(user, 'compact')}
                             {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {user.invitation_pending && roleAssignable(user.role) && (
+                            {user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
                               <Button size="sm" variant="outline" onClick={() => handleResendInvitation(user)} disabled={resendingId === user.id}>
                                 <RefreshCw className={`mr-1 h-4 w-4 ${resendingId === user.id ? 'animate-spin' : ''}`} />
                                 Resend
@@ -1171,7 +1207,7 @@ export function Users() {
                             {twoStepAction(user)}
                             {moveAction(user, 'compact')}
                             {!user.platform_owner && <Button size="sm" variant="outline" onClick={() => handleStartEdit(user)}>Edit</Button>}
-                            {user.invitation_pending && roleAssignable(user.role) && (
+                            {user.invitation_pending && user.active !== false && roleAssignable(user.role) && (
                               <Button
                                 size="sm"
                                 variant="outline"
@@ -1267,7 +1303,7 @@ export function Users() {
             setUsers((rows) => rows.map((row) => row.id === updated.id ? updated : row));
             setInviteWarning((warning) => warning?.user.id === updated.id ? null : warning);
             setError(null);
-            setSuccessMessage(`Clerk account linked for ${updated.name}.`);
+            notify({ tone: 'success', message: `Clerk account linked for ${updated.name}.` });
             setRecoveryUser(null);
           }}
         />
@@ -1285,11 +1321,11 @@ const INVITE_EMAIL_NOT_SENT = new Set(['skipped', 'failed', 'refused']);
 function StatusBadges({ user }: { user: User }) {
   return (
     <span className="flex flex-wrap items-center gap-1.5">
-      {user.active === false ? <Badge>Inactive</Badge> : <Badge variant="success">Active</Badge>}
-      {user.invitation_pending && (
-        <Badge variant="warning"><Mail className="mr-1 h-3 w-3" aria-hidden="true" />Pending invite</Badge>
-      )}
-      {user.invitation_pending && INVITE_EMAIL_NOT_SENT.has(user.invite_email_status ?? '') && (
+      {/* One status: an invited login isn't active for the person until they accept. */}
+      {user.active === false ? <Badge>Inactive</Badge>
+        : user.invitation_pending ? <Badge variant="warning"><Mail className="mr-1 h-3 w-3" aria-hidden="true" />Invited</Badge>
+          : <Badge variant="success">Active</Badge>}
+      {user.active !== false && user.invitation_pending && INVITE_EMAIL_NOT_SENT.has(user.invite_email_status ?? '') && (
         <Badge variant="danger"><MailX className="mr-1 h-3 w-3" aria-hidden="true" />Invite email not sent</Badge>
       )}
     </span>

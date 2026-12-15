@@ -15,7 +15,12 @@ interface NativeHoursWorksheetPreviewProps {
   // for this period (p2.11). Otherwise the preview stays non-payable.
   payable?: boolean;
   hasStagedChanges?: boolean;
-  onApplied?: () => void;
+  // Workers left out of this run, and, on a final run, the only workers it
+  // pays. Held time of anyone else never blocks Apply for the rest.
+  excludedEmployeeIds?: number[];
+  payrollEmployeeIds?: number[] | null;
+  onApplyingChange?: (applying: boolean) => void;
+  onApplied?: () => void | Promise<unknown>;
 }
 
 type MealView = NonNullable<NativeHoursWorksheetPreviewResponse['meal_pay_reporting_mode']>;
@@ -69,7 +74,15 @@ function formatHourlyRate(rate: number): string {
   return `$${rate.toFixed(4)}`;
 }
 
-export function NativeHoursWorksheetPreview({ payPeriodId, payable = false, hasStagedChanges = false, onApplied }: NativeHoursWorksheetPreviewProps) {
+export function NativeHoursWorksheetPreview({
+  payPeriodId,
+  payable = false,
+  hasStagedChanges = false,
+  excludedEmployeeIds = [],
+  payrollEmployeeIds = null,
+  onApplyingChange,
+  onApplied,
+}: NativeHoursWorksheetPreviewProps) {
   const [data, setData] = useState<NativeHoursWorksheetPreviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [projecting, setProjecting] = useState(false);
@@ -81,6 +94,12 @@ export function NativeHoursWorksheetPreview({ payPeriodId, payable = false, hasS
   const [mealViewChoice, setMealViewChoice] = useState<{ payPeriodId: number; view: MealView } | null>(null);
   const mealView: MealView =
     (mealViewChoice?.payPeriodId === payPeriodId ? mealViewChoice.view : null) ?? data?.meal_pay_reporting_mode ?? 'separate';
+
+  // Only held time of workers this run pays can stop Apply, as on the server.
+  const runHeldDayCount = (data?.manifest.held_days ?? []).filter(
+    (day) => !excludedEmployeeIds.includes(day.employee_id)
+      && (payrollEmployeeIds === null || payrollEmployeeIds.includes(day.employee_id)),
+  ).length;
 
   // Safe read-only GET on mount; never mutates DailyTimeRecord.
   const loadPreview = useCallback(async () => {
@@ -188,9 +207,10 @@ export function NativeHoursWorksheetPreview({ payPeriodId, payable = false, hasS
           payPeriodId={payPeriodId}
           manifestDigest={data?.manifest.manifest_digest ?? null}
           pendingDayCount={data?.manifest.pending_projection_day_count ?? 0}
-          heldDayCount={data?.manifest.held_day_count ?? 0}
+          heldDayCount={runHeldDayCount}
           hasStagedChanges={hasStagedChanges}
           previewBusy={busy}
+          onApplyingChange={onApplyingChange}
           onApplied={onApplied}
         />
       )}

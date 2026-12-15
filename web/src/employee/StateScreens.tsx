@@ -11,7 +11,7 @@ import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledErro
 import { askManager } from './brand';
 import { useBrand, useEmployeeAuth } from './contexts';
 import { useDocumentTitle } from './hooks';
-import { SECURITY_PATH } from './security';
+import { SECURITY_PATH } from './routing';
 import { EmpButton, EmpButtonLink } from './ui';
 
 function StateIcon({ icon: Icon, tone = 'neutral' }: { icon: LucideIcon; tone?: 'neutral' | 'bad' }): ReactElement {
@@ -188,10 +188,11 @@ export function SignInLoadErrorScreen(): ReactElement {
   );
 }
 
-export function UnavailableScreen({ onRetry, onSignOut }: { onRetry?: () => void; onSignOut?: () => void }): ReactElement {
+export function UnavailableScreen({ onRetry, onSignOut, staffConsoleUrl }: { onRetry?: () => void; onSignOut?: () => void; staffConsoleUrl?: string | null }): ReactElement {
   const brand = useBrand();
   return (
     <FullScreenState icon={Power} title="The employee app isn't available right now" actions={<>
+      {staffConsoleUrl && <a href={staffConsoleUrl} className="emp-btn emp-btn-primary emp-btn-block">Open staff console</a>}
       {onRetry && (
         <EmpButton block onClick={onRetry}>
           <RefreshCw aria-hidden="true" className="size-6" />
@@ -206,10 +207,11 @@ export function UnavailableScreen({ onRetry, onSignOut }: { onRetry?: () => void
   );
 }
 
-export function UnlinkedAccountScreen({ onRetry, onSignOut }: { onRetry?: () => void; onSignOut?: () => void }): ReactElement {
+export function UnlinkedAccountScreen({ onRetry, onSignOut, staffConsoleUrl }: { onRetry?: () => void; onSignOut?: () => void; staffConsoleUrl?: string | null }): ReactElement {
   const brand = useBrand();
   return (
     <FullScreenState icon={UserX} title="This login isn't connected here" actions={<>
+      {staffConsoleUrl && <a href={staffConsoleUrl} className="emp-btn emp-btn-primary emp-btn-block">Open staff console</a>}
       {onSignOut && <EmpButton block onClick={onSignOut}>Sign out</EmpButton>}
       {onRetry && (
         <EmpButton block variant="quiet" onClick={onRetry}>
@@ -297,15 +299,15 @@ function SetUpTwoStepScreen({ onRetry, onSignOut, auto }: { onRetry: () => void;
   }, [secondStepSetUp, auto, retryFresh]);
 
   return (
-    <FullScreenState icon={ShieldCheck} title="Add your phone to keep your pay secure" actions={<>
+    <FullScreenState icon={ShieldCheck} title="Set up two-step sign-in to keep your pay secure" actions={<>
       <EmpButtonLink block to={SECURITY_PATH}>Set up now</EmpButtonLink>
       <EmpButton block variant="secondary" onClick={retryFresh}>I've set it up</EmpButton>
       <TroubleLink onSignOut={onSignOut} />
     </>}>
-      <p className="emp-lead">This first time, we'll text you two codes. After that, it's one code each time you sign in.</p>
-      <p className="text-neutral-700">Tap Set up now and add your mobile number. Enter the first code we text you to confirm it's yours.</p>
+      <p className="emp-lead">Choose text codes on your mobile phone or an authenticator app (like Apple Passwords, Google Authenticator, or 1Password).</p>
+      <p className="text-neutral-700">Tap Set up now, open Two-step verification, and choose SMS code or Authenticator application.</p>
       <p className="text-neutral-700">Copy or print your backup codes, and keep them somewhere safe.</p>
-      <p className="text-neutral-700">When you're done, tap Done. Enter the second code we text you to finish signing in.</p>
+      <p className="text-neutral-700">When you're done, tap Done and enter a code to finish signing in.</p>
       <p className="text-neutral-600">{askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}</p>
     </FullScreenState>
   );

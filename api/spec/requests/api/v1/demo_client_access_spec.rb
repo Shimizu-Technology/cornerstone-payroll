@@ -328,6 +328,11 @@ RSpec.describe "Demo company staff and client access", type: :request do
       expect(outcomes).to all(be_complete)
       expect(User.where(company: demo).order(:name).pluck(:name, :role)).to eq([ [ "Client Manager", "client" ], [ "Client User", "client" ] ])
       expect(CompanyAssignment.where(company: demo).count).to eq(2)
+      # Each persona's invite lands on its own login's page, so opening the
+      # second while the first is signed in offers to switch accounts.
+      User.where(company: demo).find_each do |login|
+        expect(invitation).to have_received(:send_invite).with(login, redirect_url: a_string_ending_with("/login/invite/#{login.id}"))
+      end
       # Each email carries its own invitation's acceptance URL (with the ticket).
       %w[tk_1 tk_2].each do |ticket|
         expect(UserInviteEmailService).to have_received(:send_invite).with(hash_including(invitation_url: a_string_including("ticket=#{ticket}")))

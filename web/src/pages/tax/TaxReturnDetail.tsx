@@ -1,0 +1,224 @@
+import { useCallback, useEffect, useState, type ReactElement } from 'react';
+import { Link, Navigate, useParams, useSearchParams } from 'react-router';
+import { ArrowLeft, Banknote, FileSignature, FileText, FolderLock, History, Pencil, UserCheck, UserRound, Wallet } from 'lucide-react';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
+import type { WorkspaceTab } from '@/components/records/WorkspaceTabs';
+import { HandOverDocumentsLink } from '@/components/tax/HandOverDocumentsLink';
+import { TaxConsentManager } from '@/components/tax/TaxConsentManager';
+import { TaxDocumentVault } from '@/components/tax/TaxDocumentVault';
+import { TaxInvoiceLinkPanel } from '@/components/tax/TaxInvoiceLinkPanel';
+import { TaxNoticeRoutingCue } from '@/components/tax/TaxNoticeRoutingCue';
+import { TaxPanelErrorBoundary } from '@/components/tax/TaxPanelErrorBoundary';
+import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
+import { TaxReturnFees } from '@/components/tax/TaxReturnFees';
+import { TaxReturnFormDialog } from '@/components/tax/TaxReturnFormDialog';
+import { TaxReturnHistory } from '@/components/tax/TaxReturnHistory';
+import { TaxReturnIncomeSources } from '@/components/tax/TaxReturnIncomeSources';
+import { TaxTabStrip } from '@/components/tax/TaxTabStrip';
+import { TaxReturnFacts, TaxReturnFilingPanel, TaxReturnOutcomePanel, TaxReturnStagePanel } from '@/components/tax/TaxReturnOverview';
+import { useTaxStaffPeople } from '@/hooks/useTaxStaffPeople';
+import {
+  guamDueLabel, isReturnLate, JURISDICTION_LABELS, NOTICE_CATEGORY_LABELS, PAYMENT_STATUS_LABELS, PRIORITY_LABELS, RETURN_TYPE_LABELS,
+  returnListReturnPath, taxClientPath, taxReturnPath,
+} from '@/lib/tax-practice';
+import { ApiError } from '@/services/api';
+import { taxPracticeApi, type TaxReturnDetail as TaxReturnRecord, type TaxWorkflowStage } from '@/services/tax-practice';
+
+const TABS = ['overview', 'income', 'fees', 'documents', 'consents', 'history'] as const;
+type Tab = typeof TABS[number];
+
+export function TaxReturnDetail(): ReactElement {
+  const { returnId: rawId, tab: rawTab } = useParams();
+  const context = useTaxPractice();
+  const returnId = Number(rawId);
+  const [params, setParams] = useSearchParams();
+  const editing = params.get('edit') === '1';
+  const [loaded, setLoaded] = useState<TaxReturnRecord>();
+  // Only the return the URL names, so nothing from the last return shows while the next one loads.
+  const taxReturn = loaded?.id === returnId ? loaded : undefined;
+  const [loadError, setLoadError] = useState<{ message: string; missing: boolean }>();
+  const [attempt, setAttempt] = useState(0);
+  const [stages, setStages] = useState<TaxWorkflowStage[]>([]);
+  const [stagesFailed, setStagesFailed] = useState(false);
+  const [stagesAttempt, setStagesAttempt] = useState(0);
+  const [notice, setNotice] = useState<string>();
+  const valid = Number.isSafeInteger(returnId) && returnId > 0;
+  const staffPeople = useTaxStaffPeople(context, { extras: [taxReturn?.assigned_to, taxReturn?.reviewed_by] });
+
+  useEffect(() => {
+    if (!valid) return;
+    const controller = new AbortController();
+    setLoadError(undefined);
+    taxPracticeApi.getReturn(returnId, controller.signal)
+      // A late answer for a return the user has left is dropped (the abort may not reach a finished request).
+      .then((next) => { if (!controller.signal.aborted) setLoaded(next); })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        const missing = error instanceof ApiError && error.status === 404;
+        setLoadError({
+          missing,
+          message: missing ? 'This return isn’t in your practice, or the link is out of date.' : 'This return couldn’t be loaded. Check your connection and try again.',
+        });
+      });
+    return () => controller.abort();
+  }, [returnId, valid, attempt]);
+
+  useEffect(() => { setNotice(undefined); }, [returnId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setStagesFailed(false);
+    taxPracticeApi.listWorkflowStages(controller.signal)
+      .then((next) => { if (!controller.signal.aborted) setStages(next); })
+      .catch(() => { if (!controller.signal.aborted) setStagesFailed(true); });
+    return () => controller.abort();
+  }, [stagesAttempt]);
+
+  // A save answers with the whole return; one from a return the user has since left is dropped.
+  const saved = useCallback((next: TaxReturnRecord) => {
+    setLoaded((current) => (current && current.id !== next.id ? current : next));
+  }, []);
+  const reload = useCallback(() => setAttempt((value) => value + 1), []);
+
+  if (!valid) return <Navigate to="/tax/returns" replace />;
+  const tab: Tab = (TABS as readonly string[]).includes(rawTab ?? '') ? rawTab as Tab : 'overview';
+  const backLink = (
+    <Link to={returnListReturnPath(context)} className="inline-flex min-h-11 items-center gap-1.5 rounded-full pr-3 text-sm font-semibold text-neutral-700 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+      <ArrowLeft aria-hidden="true" className="h-4 w-4" />All returns
+    </Link>
+  );
+
+  if (loadError && !taxReturn) {
+    return (
+      <div className="mx-auto max-w-5xl space-y-4">
+        {backLink}
+        <Alert tone={loadError.missing ? 'warning' : 'error'} className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <span>{loadError.message}</span>
+          {!loadError.missing && <Button type="button" variant="outline" onClick={reload}>Try again</Button>}
+        </Alert>
+      </div>
+    );
+  }
+  if (!taxReturn) return <WorkspaceLoader label="Loading return" />;
+
+  const isNotice = taxReturn.return_type === 'notice';
+  const tabs: WorkspaceTab[] = [
+    { id: 'overview', label: 'Overview', href: taxReturnPath(taxReturn.id), icon: FileText, end: true },
+    { id: 'income', label: 'Income sources', href: taxReturnPath(taxReturn.id, 'income'), icon: Banknote, count: taxReturn.income_sources.length },
+    { id: 'fees', label: 'Fees and payments', href: taxReturnPath(taxReturn.id, 'fees'), icon: Wallet },
+    { id: 'documents', label: 'Documents', href: taxReturnPath(taxReturn.id, 'documents'), icon: FolderLock },
+    { id: 'consents', label: 'Client consents', href: taxReturnPath(taxReturn.id, 'consents'), icon: FileSignature },
+    { id: 'history', label: 'History', href: taxReturnPath(taxReturn.id, 'history'), icon: History },
+  ];
+  const title = `${taxReturn.tax_year} ${RETURN_TYPE_LABELS[taxReturn.return_type] ?? 'return'}${taxReturn.form_type && taxReturn.form_type !== 'general' ? ` · Form ${taxReturn.form_type}` : ''}`;
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-5">
+      {backLink}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0">
+          <Link to={taxClientPath(taxReturn.tax_client_id, 'returns')} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-0">
+            {taxReturn.client_display_name ?? 'Tax client'}
+          </Link>
+          <h1 className="font-display text-[1.65rem] font-extrabold leading-tight tracking-tight text-neutral-950 sm:text-3xl">
+            <span className="break-words">{title}</span>
+          </h1>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {isReturnLate(taxReturn) && <Badge variant="danger">Late</Badge>}
+            <Badge variant={taxReturn.stage?.is_terminal ? 'success' : 'info'}>{taxReturn.stage?.name ?? 'No stage yet'}</Badge>
+            <Badge variant="outline">{JURISDICTION_LABELS[taxReturn.jurisdiction] ?? 'Agency'}</Badge>
+            {isNotice && taxReturn.notice_category && <Badge variant="outline">{NOTICE_CATEGORY_LABELS[taxReturn.notice_category]} notice</Badge>}
+            {taxReturn.priority && taxReturn.priority !== 'normal' && <Badge variant="warning">{PRIORITY_LABELS[taxReturn.priority]} priority</Badge>}
+            {taxReturn.payment_status && <Badge variant={taxReturn.payment_status === 'paid' || taxReturn.payment_status === 'waived' ? 'success' : 'outline'}>{PAYMENT_STATUS_LABELS[taxReturn.payment_status]}</Badge>}
+          </div>
+          <p className="mt-2 text-sm text-neutral-700">Due {guamDueLabel(taxReturn.due_on)} · All dates and times are Guam time.</p>
+        </div>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <HandOverDocumentsLink clientId={taxReturn.tax_client_id} returnId={taxReturn.id} />
+          <Button type="button" variant="outline" onClick={() => setParams({ edit: '1' })}>
+            <Pencil aria-hidden="true" className="mr-2 h-4 w-4" />Edit details
+          </Button>
+        </div>
+      </div>
+
+      <dl aria-label="Return team" data-testid="return-team-strip" className="grid grid-cols-2 gap-2 rounded-2xl border border-neutral-200 bg-white p-3 sm:flex sm:gap-8 sm:px-5">
+        <div className="flex min-w-0 items-center gap-2">
+          <UserRound aria-hidden="true" className="h-4 w-4 shrink-0 text-neutral-500" />
+          <div className="min-w-0">
+            <dt className="text-xs font-semibold text-neutral-600">Preparer</dt>
+            <dd className="truncate text-sm font-bold text-neutral-950">{taxReturn.assigned_to?.name ?? 'Nobody yet'}</dd>
+          </div>
+        </div>
+        <div className="flex min-w-0 items-center gap-2">
+          <UserCheck aria-hidden="true" className="h-4 w-4 shrink-0 text-neutral-500" />
+          <div className="min-w-0">
+            <dt className="text-xs font-semibold text-neutral-600">Reviewer</dt>
+            <dd className="truncate text-sm font-bold text-neutral-950">{taxReturn.reviewed_by?.name ?? 'Nobody yet'}</dd>
+          </div>
+        </div>
+      </dl>
+
+      {isNotice && <TaxNoticeRoutingCue routing={taxReturn.notice_routing} where="page" />}
+      {notice && <Alert tone="success" role="status">{notice}</Alert>}
+      {loadError && <Alert tone="error">The latest changes couldn’t be loaded. What you see may be out of date.</Alert>}
+
+      <TaxTabStrip label="Return sections" tabs={tabs} />
+
+      {/* Every panel is keyed by the return, so nothing from the last return carries over. */}
+      <TaxPanelErrorBoundary resetKey={`${taxReturn.id}:${tab}`} onRetry={reload}>
+      {tab === 'overview' && (
+        <div key={taxReturn.id} className="space-y-5">
+          <TaxReturnStagePanel
+            taxReturn={taxReturn}
+            stages={stages}
+            people={staffPeople}
+            stagesFailed={stagesFailed}
+            onRetryStages={() => setStagesAttempt((value) => value + 1)}
+            onSaved={saved}
+          />
+          <TaxReturnFilingPanel taxReturn={taxReturn} onSaved={saved} />
+          <TaxReturnOutcomePanel taxReturn={taxReturn} onSaved={saved} />
+          <TaxReturnFacts taxReturn={taxReturn} people={staffPeople} onSaved={saved} />
+          {isNotice && (taxReturn.notice_number || taxReturn.payroll_notice_reference) && (
+            <section aria-label="Notice details" className="rounded-2xl border border-neutral-200 bg-white p-4 text-sm text-neutral-800 sm:p-5">
+              {taxReturn.notice_number && <p><span className="font-semibold">Notice number:</span> {taxReturn.notice_number}</p>}
+              {taxReturn.payroll_notice_reference && <p><span className="font-semibold">Payroll notice reference:</span> {taxReturn.payroll_notice_reference}</p>}
+            </section>
+          )}
+        </div>
+      )}
+      {tab === 'income' && (
+        <TaxReturnIncomeSources
+          key={taxReturn.id}
+          returnId={taxReturn.id}
+          sources={taxReturn.income_sources}
+          onChange={(income_sources) => setLoaded((current) => (current?.id === taxReturn.id ? { ...current, income_sources } : current))}
+        />
+      )}
+      {tab === 'fees' && (
+        <div key={taxReturn.id} className="space-y-5">
+          <TaxReturnFees taxReturn={taxReturn} onSaved={saved} />
+          <TaxInvoiceLinkPanel taxReturn={taxReturn} onReturnChanged={reload} />
+        </div>
+      )}
+      {tab === 'documents' && <TaxDocumentVault key={taxReturn.id} returnId={taxReturn.id} />}
+      {tab === 'consents' && (
+        <TaxConsentManager key={taxReturn.id} clientId={taxReturn.tax_client_id} returnId={taxReturn.id} returnYear={taxReturn.tax_year} />
+      )}
+      {tab === 'history' && <TaxReturnHistory key={`${taxReturn.id}:${taxReturn.updated_at ?? ''}`} returnId={taxReturn.id} />}
+      </TaxPanelErrorBoundary>
+
+      <TaxReturnFormDialog
+        open={editing}
+        taxReturn={taxReturn}
+        stages={stages}
+        people={staffPeople}
+        onClose={() => setParams({}, { replace: true })}
+        onSaved={(next) => { saved(next); setNotice('Changes saved.'); setParams({}, { replace: true }); }}
+      />
+    </div>
+  );
+}

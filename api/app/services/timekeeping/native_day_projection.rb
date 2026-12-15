@@ -9,7 +9,9 @@ module Timekeeping
   # key and `native_clock` source marker.
   #
   # Invariants:
-  # - Demo-only and gated behind ModuleSwitch `timekeeping.phone_clock`.
+  # - Gated behind ModuleSwitch `timekeeping.phone_clock` (off by default; real
+  #   companies turn it on once its go-live gates pass). Preview only: payable
+  #   native hours stay demo-only (NativePayApply, NativePayOwnership).
   # - Canonical lock hierarchy (matches #914 ShiftReview and PhoneClock):
   #   Organization (FOR SHARE) -> Company (FOR SHARE) ->
   #   ModuleSwitch.with_open! (FOR SHARE) -> Employee (FOR SHARE, ordered by id) ->
@@ -58,8 +60,7 @@ module Timekeeping
             locked_company = Company.lock("FOR SHARE").find(company.id)
             unless locked_company.organization_id == locked_organization.id &&
                 locked_organization.active? && locked_company.active? &&
-                locked_company.operating? && !locked_company.practice_copy? &&
-                locked_company.demo?
+                locked_company.operating? && !locked_company.practice_copy?
               raise Timekeeping::ShiftReview::ForbiddenError
             end
 
@@ -200,7 +201,7 @@ module Timekeeping
       window_start, = Timekeeping::PolicyEvaluator.guam_day_bounds(range.begin - 2.days)
       _, window_end = Timekeeping::PolicyEvaluator.guam_day_bounds(range.end + 2.days)
 
-      candidate_shifts = TimekeepingShift.where(
+      candidate_shifts = TimekeepingShift.not_undone.where(
         company_id: company.id,
         clock_subject_id: subject.id
       ).overlapping_raw_or_effective_interval(window_start, window_end)
@@ -375,7 +376,7 @@ module Timekeeping
           next
         end
 
-        prior_shifts = TimekeepingShift.where(company_id: company.id, id: prior_shift_ids).order(:id).to_a
+        prior_shifts = TimekeepingShift.not_undone.where(company_id: company.id, id: prior_shift_ids).order(:id).to_a
         prior_in_scope = prior_shifts.length == prior_shift_ids.length && prior_shifts.all? do |prior_shift|
           group_id = group_id_by_shift_id.fetch(prior_shift.id) do
             Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: prior_shift, lock: "FOR SHARE")

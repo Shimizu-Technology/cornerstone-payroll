@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261208110000_create_timekeeping_final_pay_rehearsals")
+require Rails.root.join("db/migrate/20261215010000_create_timekeeping_final_pay_rehearsals")
 
 RSpec.describe CreateTimekeepingFinalPayRehearsals do
   include EnforcedRlsHelpers

@@ -24,9 +24,13 @@ module AirePayrollCalendar
 
     attr_reader :pay_period
 
-    def initialize(pay_period, source: nil)
+    # previous_pay_date: an estimate's previous regular payday, used instead
+    # of looking up the adjacent run (PayPeriodReadiness, before that run is
+    # usable). Never pass it when publishing.
+    def initialize(pay_period, source: nil, previous_pay_date: nil)
       @pay_period = pay_period
       @source = source
+      @assumed_previous_pay_date = previous_pay_date
     end
 
     # Publications made before admin lock times existed carry no cutoff_source;
@@ -173,6 +177,7 @@ module AirePayrollCalendar
 
     def previous_regular_pay_date
       return @previous_regular_pay_date if defined?(@previous_regular_pay_date)
+      return @previous_regular_pay_date = @assumed_previous_pay_date if @assumed_previous_pay_date
 
       candidates = PayPeriod.where(
         company_id: pay_period.company_id,

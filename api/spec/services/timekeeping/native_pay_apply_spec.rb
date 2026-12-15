@@ -388,19 +388,65 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(period.reload).to be_approved
     end
 
-    it "stops approving an applied run once its authorization is revoked, and committing it too" do
-      apply_native_time!(period, admin)
+    it "stops approving an applied run once its authorization is revoked, and needs a new apply after it is restored" do
+      first = apply_native_time!(period, admin)
       calculate_native_period!(period, admin)
       revoke!(authorization)
 
-      expect(approve_error(period).message).to include("no longer authorized")
+      error = approve_error(period)
+      expect(error.message).to include("no longer authorized")
+      expect(error.message).not_to include("Remove")
 
-      second = authorize_native_pay!(company, admin)
+      second_authorization = authorize_native_pay!(company, admin)
+      # The old application recorded a revoked authorization, so restoring one is not enough.
+      expect(approve_error(period).message).to include("authorized again").and include("Apply Payroll time again")
+
+      second = apply_native_time!(period, admin)
+      expect(second.replayed).to be(false)
+      expect(second.application.id).not_to eq(first.application.id)
+      expect(second.application.native_time_pay_authorization_id).to eq(second_authorization.id)
+      expect(applications(period).map(&:id)).to eq([ first.application.id, second.application.id ])
+      expect(apply_native_time!(period, admin).replayed).to be(true)
+      calculate_native_period!(period, admin)
       TenantScope.with_company(company.id) { native_lifecycle(period.reload, admin).approve! }
-      revoke!(second, reason: "Revoked again before commit")
+
+      revoke!(second_authorization, reason: "Revoked again before commit")
       expect {
         TenantScope.with_company(company.id) { native_lifecycle(period.reload, admin).commit! }
       }.to raise_error(PayPeriodLifecycleService::CommitConflict) { |error| expect(error.code).to eq("payroll_time_not_authorized") }
+      expect(period.reload).to be_approved
+    end
+
+    it "reports an approved run that lost its authorization as not ready to commit" do
+      apply_native_time!(period, admin)
+      calculate_native_period!(period, admin)
+      TenantScope.with_company(company.id) { native_lifecycle(period.reload, admin).approve! }
+      status = TenantScope.with_company(company.id) { PayrollSourceFreshness.new(period.reload).status_payload }
+      expect(status).to include("state" => "fresh", "commit_allowed" => true)
+
+      revoke!(authorization)
+
+      status = TenantScope.with_company(company.id) { PayrollSourceFreshness.new(period.reload).status_payload }
+      expect(status).to include("state" => "stale", "code" => "payroll_time_not_authorized", "commit_allowed" => false)
+      expect(status["message"]).to include("Restore the authorization").and include("apply Payroll time again")
+      expect(status["message"]).not_to include("Remove")
+    end
+
+    it "refuses approval when the pay rate no longer matches the rate Payroll time was reviewed at" do
+      apply_native_time!(period, admin)
+      calculate_native_period!(period, admin)
+      item = items(period).first
+      TenantScope.with_company(company.id) { item.update_columns(pay_rate: 25) }
+
+      expect(approve_error(period).message).to include("Pay setup changed").and include("apply Payroll time again")
+      status = TenantScope.with_company(company.id) { PayrollSourceFreshness.new(period.reload).status_payload }
+      expect(status).to include("commit_allowed" => false)
+
+      # Applying again rewrites the reviewed rate, and approval goes ahead.
+      apply_native_time!(period, admin)
+      expect(items(period).first.pay_rate.to_d).to eq(20)
+      calculate_native_period!(period, admin)
+      TenantScope.with_company(company.id) { native_lifecycle(period.reload, admin).approve! }
       expect(period.reload).to be_approved
     end
   end
@@ -462,6 +508,88 @@ RSpec.describe Timekeeping::NativePayApply do
 
       expect(apply_native_time!(regular, admin).replayed).to be(false)
       expect(items(regular).first.hours_worked.to_d).to eq(40)
+    end
+
+    it "refuses a correction run that would pay days a later run has since taken from the voided payroll" do
+      void_final!
+      expect(apply_native_time!(regular, admin).replayed).to be(false)
+
+      expect {
+        TenantScope.with_company(company.id) do
+          PayPeriodCorrectionService.create_correction_run!(source_pay_period: final.reload, actor: admin,
+            reason: "Redo the rehearsal run")
+        end
+      }.to raise_error(PayPeriodCorrectionService::NativeTimeClaimedError, /already paid on payroll ##{regular.id}/)
+      expect(final.reload.superseded_by_id).to be_nil
+
+      # Once the later run drops the worker, the redo can go ahead.
+      TenantScope.with_company(company.id) { regular.payroll_items.where(employee_id: ana.id).destroy_all }
+      correction = TenantScope.with_company(company.id) do
+        PayPeriodCorrectionService.create_correction_run!(source_pay_period: final.reload, actor: admin,
+          reason: "Redo the rehearsal run")
+      end
+      expect(final.reload.superseded_by_id).to eq(correction.id)
+    end
+
+    it "refuses a second correction run that would copy hours whose native days a later run has taken" do
+      void_final!
+      first_redo = TenantScope.with_company(company.id) do
+        PayPeriodCorrectionService.create_correction_run!(source_pay_period: final.reload, actor: admin,
+          reason: "Redo the rehearsal run")
+      end
+      calculate_native_period!(first_redo, admin)
+      TenantScope.with_company(company.id) do
+        native_lifecycle(first_redo.reload, admin).approve!
+        native_lifecycle(first_redo.reload, admin).commit!
+        PayPeriodCorrectionService.void!(authorization: rollback, pay_period: first_redo.reload, actor: admin,
+          reason: "Void the redo too", acknowledge_later_runs: true)
+      end
+      expect(first_redo.reload).to be_voided
+      # The redo copied hours without native claims, so only the first payroll holds them.
+      TenantScope.with_company(company.id) do
+        expect(PayrollTimeAllocation.native_clock.where(payroll_item_id: first_redo.payroll_items.select(:id))).to be_empty
+      end
+      expect(apply_native_time!(regular, admin).replayed).to be(false)
+
+      expect {
+        TenantScope.with_company(company.id) do
+          PayPeriodCorrectionService.create_correction_run!(source_pay_period: first_redo.reload, actor: admin,
+            reason: "Redo the redo")
+        end
+      }.to raise_error(PayPeriodCorrectionService::NativeTimeClaimedError, /already paid on payroll ##{regular.id}/)
+      expect(first_redo.reload.superseded_by_id).to be_nil
+    end
+
+    it "refuses a correction run when the correction chain is longer than the lineage check can walk" do
+      void_final!
+      first_redo = TenantScope.with_company(company.id) do
+        PayPeriodCorrectionService.create_correction_run!(source_pay_period: final.reload, actor: admin,
+          reason: "Redo the rehearsal run")
+      end
+      calculate_native_period!(first_redo, admin)
+      TenantScope.with_company(company.id) do
+        native_lifecycle(first_redo.reload, admin).approve!
+        native_lifecycle(first_redo.reload, admin).commit!
+        PayPeriodCorrectionService.void!(authorization: rollback, pay_period: first_redo.reload, actor: admin,
+          reason: "Void the redo too", acknowledge_later_runs: true)
+      end
+      stub_const("PayPeriodCorrectionService::MAX_CORRECTION_LINEAGE_DEPTH", 1)
+
+      expect {
+        TenantScope.with_company(company.id) do
+          PayPeriodCorrectionService.create_correction_run!(source_pay_period: first_redo.reload, actor: admin,
+            reason: "Redo the redo")
+        end
+      }.to raise_error(PayPeriodCorrectionService::NativeTimeClaimedError, /corrected too many times/)
+      expect(first_redo.reload.superseded_by_id).to be_nil
+
+      # Two levels cover the whole chain (the redo and the payroll it corrects).
+      stub_const("PayPeriodCorrectionService::MAX_CORRECTION_LINEAGE_DEPTH", 2)
+      redo_of_redo = TenantScope.with_company(company.id) do
+        PayPeriodCorrectionService.create_correction_run!(source_pay_period: first_redo.reload, actor: admin,
+          reason: "Redo the redo")
+      end
+      expect(first_redo.reload.superseded_by_id).to eq(redo_of_redo.id)
     end
 
     it "keeps the day with the correction run that replaces a voided payroll (void and redo)" do
@@ -544,6 +672,55 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(items(period)).to be_empty
     end
 
+    it "does not block on an out-of-scope worker whose shift ended at the opening midnight and paid nothing in the period" do
+      raw_shift!(cara, in_at: guam(Date.new(2026, 12, 5), 16), out_at: guam(Date.new(2026, 12, 6), 0),
+        in_date: Date.new(2026, 12, 5), out_date: Date.new(2026, 12, 6))
+
+      result = apply_native_time!(period, manager)
+
+      expect(result.replayed).to be(false)
+      expect(items(period).map(&:employee_id)).to eq([ ana.id ])
+    end
+
+    it "does not block on an out-of-scope worker whose corrected shift ends at the opening midnight" do
+      shift = raw_shift!(cara, in_at: guam(Date.new(2026, 12, 5), 16), out_at: guam(Date.new(2026, 12, 5), 23),
+        in_date: Date.new(2026, 12, 5), out_date: Date.new(2026, 12, 5))
+      TenantScope.with_company(company.id) do
+        TimekeepingShiftCorrection.create!(company: company, clock_subject: shift.clock_subject, shift: shift,
+          module_switch: setup[:activation], review_group: other_group, actor_user: admin, revision_number: 1,
+          corrected_clocked_in_at: guam(Date.new(2026, 12, 5), 16), corrected_clocked_out_at: guam(Date.new(2026, 12, 6), 0),
+          corrected_clock_in_work_date: Date.new(2026, 12, 5), corrected_clock_out_work_date: Date.new(2026, 12, 6),
+          corrected_workweek_started_on: Date.new(2026, 11, 29), corrected_worked_seconds: 8 * 3600,
+          reason: "Forgot to clock out at midnight", action_key: "native-pay-midnight-#{SecureRandom.hex(4)}",
+          request_fingerprint: Digest::SHA256.hexdigest("native-pay-midnight"), recorded_at: Time.current)
+      end
+
+      result = apply_native_time!(period, manager)
+
+      expect(result.replayed).to be(false)
+      expect(items(period).map(&:employee_id)).to eq([ ana.id ])
+    end
+
+    it "refuses a worker whose other workweek of the period sits with a review group the actor cannot see" do
+      TenantScope.with_company(company.id) do
+        subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: ana.id)
+        moved_at = guam(Date.new(2026, 12, 13), 0)
+        TimekeepingWorkerAssignment.where(clock_subject_id: subject.id).update_all(
+          status: "superseded", superseded_at: moved_at, superseded_by_user_id: admin.id
+        )
+        TimekeepingWorkerAssignment.create!(company: company, clock_subject: subject, employee: ana,
+          review_group: other_group, version: 2, assigned_at: moved_at, assigned_by_user: admin, status: "active")
+      end
+      shift = native_pay_shift!(company: company, employee: ana, activation: setup[:activation], work_date: Date.new(2026, 12, 15))
+      approve_native_shift!(company: company, shift: shift, admin: admin, group: other_group, activation: setup[:activation])
+
+      error = manager_apply_error
+
+      expect(error.code).to eq("apply_blocked")
+      expect(error.details["blockers"]).to contain_exactly(include("employee_id" => ana.id, "code" => "incomplete_workweek"))
+      expect(items(period)).to be_empty
+    end
+
     it "blocks when a correction moved an out-of-scope worker's shift into the period" do
       shift = raw_shift!(cara, in_at: guam(Date.new(2026, 12, 3), 8), out_at: guam(Date.new(2026, 12, 3), 16),
         in_date: Date.new(2026, 12, 3), out_date: Date.new(2026, 12, 3))
@@ -621,6 +798,28 @@ RSpec.describe Timekeeping::NativePayApply do
 
       expect(error.code).to eq("apply_blocked")
       expect(error.details["blockers"]).to contain_exactly(include("employee_id" => ana.id, "code" => "unsupported_pay_basis"))
+    end
+
+    it "refuses to reprice holiday and PTO hours saved in a job at a different rate" do
+      TenantScope.with_company(company.id) do
+        row = period.payroll_items.create!(company: company, employee: ana, employment_type: "hourly", pay_rate: 20,
+          hours_worked: 30, hours_source_key: "manual", payment_delivery_method: "paper_check")
+        row.update_columns(custom_columns_data: { "wage_rate_hours" => [
+          { "label" => "Bar lead", "rate" => 30, "regular_hours" => 30, "overtime_hours" => 0, "holiday_hours" => 8,
+            "pto_hours" => 0, "is_primary" => true, "active" => true }
+        ] }, holiday_hours: 0, pto_hours: 0)
+      end
+
+      error = apply_error(period)
+
+      expect(error.code).to eq("apply_blocked")
+      expect(error.details["blockers"]).to contain_exactly(
+        include("employee_id" => ana.id, "code" => "unsupported_mixed_rate",
+          "message" => a_string_including("$30.00/hr").and(including("$20.00/hr")))
+      )
+      item = items(period).first
+      expect(item).to have_attributes(hours_source_key: "manual", hours_worked: 30.to_d)
+      expect(item.wage_rate_hours.first).to include("rate" => 30, "holiday_hours" => 8)
     end
 
     it "keeps holiday and PTO hours that sat only in a job's saved hours" do

@@ -3,7 +3,19 @@
 class OrganizationModuleSwitch < ApplicationRecord
   FIRM_OPS_KEY = "org.firm_ops.enabled"
   TAX_STAFF_SHARED_LOGIN_KEY = "org.tax_staff_shared_login"
-  KEYS = [ FIRM_OPS_KEY, TAX_STAFF_SHARED_LOGIN_KEY ].freeze
+  # Tax Practice operational switches (#970).
+  TAX_PRACTICE_WORKSPACE_KEY = "org.tax_practice.workspace"
+  TAX_PRACTICE_CLIENT_PORTAL_KEY = "org.tax_practice.client_portal"
+  TAX_PRACTICE_PUBLIC_INTAKE_KEY = "org.tax_practice.public_intake"
+  # Payroll's profitability, work hours and practice timekeeping read the
+  # native Tax Practice records instead of the legacy Tax app (p4.05, #997).
+  # Off everywhere until the p4.08 cutover; TaxPracticeNativeMaster reads it.
+  TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY = "org.tax_practice.native_clock_master"
+  TAX_PRACTICE_KEYS = [
+    TAX_PRACTICE_WORKSPACE_KEY, TAX_PRACTICE_CLIENT_PORTAL_KEY, TAX_PRACTICE_PUBLIC_INTAKE_KEY, TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY
+  ].freeze
+  WEBSITE_PUBLISHING_KEY = "org.website.publishing"
+  KEYS = [ FIRM_OPS_KEY, TAX_STAFF_SHARED_LOGIN_KEY, *TAX_PRACTICE_KEYS, WEBSITE_PUBLISHING_KEY ].freeze
   REASON_MAX_LENGTH = 500
   CLOSING_ATTRIBUTES = %w[turned_off_at turned_off_by_id off_reason updated_at].freeze
 
@@ -19,6 +31,12 @@ class OrganizationModuleSwitch < ApplicationRecord
   validate :history_unchanged, on: :update
 
   before_destroy :prevent_destroy
+  after_commit { TaxPortalOriginRegistry.invalidate! if key == TAX_PRACTICE_CLIENT_PORTAL_KEY }
+  # Public form and public tax intake origins (#988, #987) follow these switches.
+  after_commit do
+    WebsiteHostRegistry.invalidate_public_hosts! if [ WEBSITE_PUBLISHING_KEY, TAX_PRACTICE_PUBLIC_INTAKE_KEY ].include?(key)
+  end
+  after_commit :enqueue_website_teardown, if: :website_publishing_closed?
 
   scope :open, -> { where(turned_off_at: nil) }
   scope :for_key, ->(key) { where(key: key) }
@@ -31,6 +49,20 @@ class OrganizationModuleSwitch < ApplicationRecord
   end
 
   private
+
+  def website_publishing_closed?
+    key == WEBSITE_PUBLISHING_KEY && saved_change_to_turned_off_at? && turned_off_at.present?
+  end
+
+  # Turning Website publishing off, directly or through a plan downgrade,
+  # unpublishes the organization's site and removes its custom-domain
+  # routing (#989).
+  def enqueue_website_teardown
+    trigger = off_reason.to_s.start_with?(PlatformEntitlements::DowngradeCascade::OFF_REASON_PREFIX) ? "entitlement_revoked" : "org_publishing_off"
+    WebsiteTeardownJob.perform_later(organization_id, nil, trigger, turned_off_by_id)
+  rescue StandardError => error
+    PayrollTelemetry.log(:error, "website_teardown_enqueue_failed", organization_id: organization_id, error_class: error.class.name)
+  end
 
   def checks_must_be_object
     return if checks.is_a?(Hash)

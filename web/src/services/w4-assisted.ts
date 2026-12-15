@@ -1,6 +1,7 @@
 import api, { ApiError, getApiBaseUrl } from '@/services/api';
 import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
 import type { W4Copy, W4Entries, W4Review, W4Step } from '@/employee/w4-contracts';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 export interface AssistedW4IdTypeOption {
   value: string;
@@ -164,7 +165,7 @@ async function assistedRequest<T>(
   // The staff origin keeps the handoff cookie first-party and lets exit
   // cleanup issue keepalive requests without a CORS preflight.
   const baseUrl = options.sameOrigin ? SAME_ORIGIN_API : getApiBaseUrl();
-  const response = await fetch(`${baseUrl}${path}`, {
+  const response = await trackedFetch(`${baseUrl}${path}`, {
     method: options.method ?? 'POST',
     credentials: options.credentials ?? 'omit',
     cache: 'no-store',
@@ -224,7 +225,7 @@ export async function verifyManagerSignedOut(): Promise<boolean> {
   // Confirm an unauthenticated probe to /auth/me does NOT authenticate as the
   // facilitator (catches cookie-backed sessions or stuck Clerk auth state).
   try {
-    const probe = await fetch(`${getApiBaseUrl()}/auth/me`, {
+    const probe = await trackedFetch(`${getApiBaseUrl()}/auth/me`, {
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',

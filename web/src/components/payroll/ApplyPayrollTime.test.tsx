@@ -55,6 +55,13 @@ describe('ApplyPayrollTime', () => {
     vi.clearAllMocks();
   });
 
+  it('uses the standard touch target for Apply Payroll time', async () => {
+    renderPanel();
+    const button = await screen.findByRole('button', { name: 'Apply Payroll time' });
+    expect(button.classList.contains('min-h-11')).toBe(true);
+    expect(button.classList.contains('sm:pointer-coarse:min-h-11')).toBe(true);
+  });
+
   it('applies the reviewed manifest once, shows the evidence and refreshes the run', async () => {
     const onApplied = vi.fn();
     const freshness = vi.fn();
@@ -106,6 +113,30 @@ describe('ApplyPayrollTime', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Apply Payroll time' }));
     expect(await screen.findByText('Ana Cruz has time that is not approved yet (Dec 8).')).toBeTruthy();
+  });
+
+  it('reports busy from the apply until the reload after it has finished', async () => {
+    const calls: string[] = [];
+    let finishReload: () => void = () => {};
+    const onApplied = vi.fn(() => new Promise<void>((resolve) => {
+      calls.push('reload started');
+      finishReload = () => { calls.push('reload finished'); resolve(); };
+    }));
+    const onApplyingChange = vi.fn((applying: boolean) => { calls.push(applying ? 'busy' : 'idle'); });
+    vi.mocked(nativeTimePayApi.apply).mockResolvedValue({
+      replayed: false, application, native_time_pay: { ...enabled, latest_application: application },
+    });
+    renderPanel({ onApplied, onApplyingChange });
+    const button = await screen.findByRole('button', { name: 'Apply Payroll time' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+
+    fireEvent.click(button);
+    await waitFor(() => expect(onApplied).toHaveBeenCalledTimes(1));
+    expect(calls).toEqual([ 'busy', 'reload started' ]);
+
+    finishReload();
+    await waitFor(() => expect(onApplyingChange).toHaveBeenLastCalledWith(false));
+    expect(calls).toEqual([ 'busy', 'reload started', 'reload finished', 'idle' ]);
   });
 
   it('stays disabled with the reason when time is held, pending or unsaved, or the run is approved', async () => {
@@ -218,6 +249,45 @@ describe('NativeHoursWorksheetPreview payable gate', () => {
     expect(await screen.findByText('Demo · Authorized to pay')).toBeTruthy();
     expect(await screen.findByRole('button', { name: 'Apply Payroll time' })).toBeTruthy();
     expect(nativeTimePayApi.getAvailability).toHaveBeenCalledWith(42, expect.any(AbortSignal));
+  });
+
+  it('only lets held time of workers paid on this run stop Apply', async () => {
+    const withHeld = (employeeIds: number[]) => ({
+      adapter_key: 'native_clock_preview' as const, preview_only: true as const, payable: false as const,
+      authority_level: 'preview_only' as const, demo_only: true as const, persisted: false, company_id: 1, pay_period_id: 42,
+      pay_period_start_date: '2026-12-06', pay_period_end_date: '2026-12-19', timezone: 'Pacific/Guam',
+      manifest: {
+        manifest_version: 4, manifest_digest: DIGEST, projected_day_count: 0, pending_projection_day_count: 0,
+        held_day_count: employeeIds.length, daily_time_record_revisions: [], boundary_workweek_revisions: [],
+        pending_projection_days: [],
+        held_days: employeeIds.map((employee_id) => ({
+          employee_id, work_date: '2026-12-08', status: 'held_unreviewed', hold_reasons: [ 'unreviewed_shift' ],
+        })),
+        generated_at: '2026-12-20T00:00:00Z',
+      },
+      employees: [],
+    });
+    const heldMessage = /Some time is not approved yet/;
+
+    // Ben (20) is left out of this run: his held day does not stop Ana (10).
+    vi.mocked(nativeHoursPreviewApi.getPreview).mockResolvedValue(withHeld([ 20 ]));
+    const { unmount } = render(<NativeHoursWorksheetPreview payPeriodId={42} payable excludedEmployeeIds={[ 20 ]} />);
+    const button = await screen.findByRole('button', { name: 'Apply Payroll time' });
+    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.queryByText(heldMessage)).toBeNull();
+    unmount();
+
+    // On a final run, only workers with a paycheck count.
+    render(<NativeHoursWorksheetPreview payPeriodId={42} payable payrollEmployeeIds={[ 10 ]} />);
+    const finalButton = await screen.findByRole('button', { name: 'Apply Payroll time' });
+    await waitFor(() => expect((finalButton as HTMLButtonElement).disabled).toBe(false));
+    cleanup();
+
+    // A worker who is paid on this run still blocks it.
+    vi.mocked(nativeHoursPreviewApi.getPreview).mockResolvedValue(withHeld([ 10 ]));
+    render(<NativeHoursWorksheetPreview payPeriodId={42} payable excludedEmployeeIds={[ 20 ]} payrollEmployeeIds={[ 10 ]} />);
+    expect(await screen.findByText(heldMessage)).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Apply Payroll time' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('keeps internal table names out of the helper text', async () => {

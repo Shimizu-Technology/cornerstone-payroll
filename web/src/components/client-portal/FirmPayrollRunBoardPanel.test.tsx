@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
 import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { fulfillmentView } from '@/components/payroll/fulfillment/fulfillmentFixtures';
 import { FirmPayrollRunBoardPanel, type RunBoardClient } from './FirmPayrollRunBoardPanel';
 import type { RunBoardResponse, RunBoardRow } from '@/services/clientInbox';
 
 const mocks = vi.hoisted(() => ({ runBoard: vi.fn(), onOpenLink: vi.fn() }));
 vi.mock('@/services/clientInbox', async original => ({ ...await original<object>(), clientInboxApi: { runBoard: mocks.runBoard } }));
+const fulfillment = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn() }));
+vi.mock('@/services/fulfillmentSteps', async original => ({ ...await original<object>(), fulfillmentStepsApi: fulfillment }));
 
 const baseRow: RunBoardRow = {
   key: 'pay_period:11',
@@ -315,4 +319,96 @@ it('renders, filters, and deep-links overdue agency notice blockers', async () =
 
   const cardButton = within(screen.getAllByTestId('run-board-card')[0]).getByRole('button', { name: '2 overdue agency notices' });
   expect(cardButton.className).toContain('min-h-11');
+});
+
+const committedRow: RunBoardRow = {
+  ...baseRow,
+  key: 'pay_period:41',
+  company_id: 7,
+  company_name: 'Coral Lantern Cafe',
+  source: 'committed',
+  pay_period_id: 41,
+  pay_period_status: 'committed',
+  submission_period_id: null,
+  submission_status: null,
+  files_due_on: null,
+  approval_due_on: null,
+  pay_date: '2026-12-04',
+  stage: 'payroll_checks_pending',
+  next_owner: 'cornerstone',
+  blockers: [{ kind: 'overdue_fulfillment_step', label: '2 overdue fulfillment steps', severity: 'danger', overdue: true, count: 2, due_on: '2026-12-04' }],
+  overdue: true,
+  tax_deposits: { active: false },
+  links: { primary: '/companies/7/pay-runs/41/checks', pay_period: '/companies/7/pay-runs/41/work', submission_period: null },
+  fulfillment: {
+    progress: { done: 3, applicable: 5, label: '3 of 5', complete: false, open_step_count: 2, open_item_count: 0 },
+    active_step: { id: 3, step_key: 'prep_payroll_checks', label: 'Prepare payroll checks', status: 'not_started', due_on: '2026-12-04', calendar_warning: null, assigned_to: { id: 3, name: 'Sample Preparer' } },
+    earliest_due_on: '2026-12-04',
+  },
+};
+
+function committedResponse(): RunBoardResponse {
+  return response({
+    data: [baseRow, committedRow],
+    summary: { ...response().summary, total_active_runs: 3, fulfillment_count: 1, fulfillment_overdue_count: 1 },
+  });
+}
+
+it('shows committed runs with combined progress, the active step owner and overdue step blockers', async () => {
+  mocks.runBoard.mockResolvedValue(committedResponse());
+  render(<Harness />);
+
+  const row = (await screen.findAllByTestId('run-board-row')).find(element => within(element).queryByText('Coral Lantern Cafe'))!;
+  expect(within(row).getByTestId('run-board-progress').textContent).toBe('3 of 5');
+  expect(within(row).getByText('Payroll checks')).toBeTruthy();
+  expect(within(row).getByText('Sample Preparer · Step owner')).toBeTruthy();
+  expect(within(row).getByText(/Now: Prepare payroll checks/)).toBeTruthy();
+  expect(within(row).getByText(/2 overdue fulfillment steps/)).toBeTruthy();
+  expect(within(row).getByText('Committed run')).toBeTruthy();
+  expect(within(screen.getByLabelText('Payroll run counts')).getByRole('button', { name: /1\s*In fulfillment/ })).toBeTruthy();
+
+  fireEvent.click(within(screen.getByLabelText('Payroll run counts')).getByRole('button', { name: /In fulfillment/ }));
+  await waitFor(() => expect(tableRows()).toHaveLength(1));
+  expect(within(tableRows()[0]).getByText('Coral Lantern Cafe')).toBeTruthy();
+});
+
+it('opens the fulfillment drawer inline, refreshes the board after a change, and keeps the sticky table (UI-03)', async () => {
+  mocks.runBoard.mockResolvedValue(committedResponse());
+  fulfillment.get.mockResolvedValue(fulfillmentView());
+  fulfillment.update.mockResolvedValue(fulfillmentView());
+  render(<MemoryRouter><Harness /></MemoryRouter>);
+
+  const table = await screen.findByRole('table');
+  expect(table.querySelector('thead')!.className).toEqual(expect.stringContaining('sticky top-0'));
+  const row = (await screen.findAllByTestId('run-board-row')).find(element => within(element).queryByText('Coral Lantern Cafe'))!;
+  const steps = within(row).getByRole('button', { name: 'Fulfillment for Coral Lantern Cafe Nov 15 – Nov 28, 2026' });
+  expect(steps.className).toContain('min-h-11');
+  fireEvent.click(steps);
+
+  const drawer = await screen.findByTestId('fulfillment-drawer');
+  expect(within(drawer).getByText(/Fulfillment · Nov 15 – Nov 28, 2026/)).toBeTruthy();
+  await waitFor(() => expect(fulfillment.get).toHaveBeenCalledWith(7, 41));
+  expect((await within(drawer).findByTestId('fulfillment-progress')).textContent).toBe('3 of 5');
+
+  const deliver = within(drawer).getByTestId('fulfillment-step-deliver_payroll_checks');
+  fireEvent.click(within(deliver).getByRole('button', { name: 'Block' }));
+  fireEvent.change(within(deliver).getByLabelText('Why is this step blocked?'), { target: { value: 'Courier delayed' } });
+  fireEvent.click(within(deliver).getByRole('button', { name: 'Save blocker' }));
+  await waitFor(() => expect(mocks.runBoard).toHaveBeenCalledTimes(2));
+
+  fireEvent.click(within(drawer).getByRole('button', { name: 'Open Guam Form 500' }));
+  expect(mocks.onOpenLink).toHaveBeenCalledWith(committedRow, '/pay-periods/41/form-500');
+  await waitFor(() => expect(screen.queryByTestId('fulfillment-drawer')).toBeNull());
+});
+
+it('gives committed phone cards a full-width fulfillment action and no pay period files link', async () => {
+  mocks.runBoard.mockResolvedValue(committedResponse());
+  render(<Harness />);
+
+  const card = (await screen.findAllByTestId('run-board-card')).find(element => within(element).queryByText('Coral Lantern Cafe'))!;
+  const action = within(card).getByRole('button', { name: /Fulfillment steps/ });
+  expect(action.className).toContain('min-h-11');
+  expect(action.className).toContain('w-full');
+  expect(within(card).queryByRole('button', { name: 'Pay period files' })).toBeNull();
+  expect(within(card).getByTestId('run-board-progress').textContent).toBe('3 of 5');
 });

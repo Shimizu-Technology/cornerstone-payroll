@@ -7,10 +7,12 @@ import { FicaHistoryReviewNotice } from './FicaHistoryReviewNotice';
 import { BusyStatus } from '@/components/ui/busy-status';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatCurrency } from '@/lib/utils';
-import type { PayPeriod } from '@/types';
+import { payrollTimeRecovery } from '@/lib/payrollTimeHold';
+import type { PayPeriod, PayrollSourceFreshness } from '@/types';
 
 type Props = {
   open: boolean;
+  sourceFreshness?: PayrollSourceFreshness | null;
   payPeriod: Pick<PayPeriod, 'id' | 'company_id' | 'status' | 'start_date' | 'end_date' | 'pay_date' | 'compliance_warnings' | 'wage_warnings' | 'annual_fica_review' | 'annual_fica_review_note' | 'correction_status' | 'payroll_review' | 'client_payroll_approval_required' | 'check_number_summary' | 'payroll_items' | 'outstanding_file_requests' | 'client_file_link_error' | 'unverified_employee_changes'>;
   companyName: string;
   processing: boolean;
@@ -18,13 +20,14 @@ type Props = {
   onConfirm: (payPeriodId: number, snapshot: PayrollCommitSnapshot) => Promise<void>;
 };
 type Conflict =
+  | { kind: 'time'; message: string }
   | { kind: 'counter'; previous: number; current: number }
   | { kind: 'requests'; added: number[]; resolved: string[] }
   | { kind: 'verification_changes'; addedCount: number; updatedCount: number; resolvedCount: number };
 const warningStyle = 'rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm leading-6 text-warning-950';
 const verificationItemKey = (item: { id: number; updated_at: string }) => `${item.id}:${item.updated_at}`;
 
-export function PayrollCommitDialog({ open, payPeriod: initialPeriod, companyName, processing, onCancel, onConfirm }: Props) {
+export function PayrollCommitDialog({ open, payPeriod: initialPeriod, sourceFreshness, companyName, processing, onCancel, onConfirm }: Props) {
   const [loaded, setLoaded] = useState<{ id: number; companyId?: number; period: PayPeriod } | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -85,7 +88,10 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, companyNam
   const clientCommitReason = payPeriod.client_file_link_error || payrollClientCommitReason(payPeriod);
   const hasPaperChecks = items.some(item => (item.effective_payment_delivery_method ?? item.payment_delivery_method ?? 'paper_check') === 'paper_check');
   const numbering = payPeriod.check_number_summary;
-  const canConfirm = ready && (!requests.length || acknowledged) && allUnverifiedAcknowledged && !clientCommitReason && !busy && payPeriod.status === 'approved' &&
+  const timeHold = sourceFreshness?.commit_allowed === false
+    ? payrollTimeRecovery(sourceFreshness) ?? 'Commit is on hold. Close this dialog and review the time notice on the Payroll tab.'
+    : conflict?.kind === 'time' ? conflict.message : undefined;
+  const canConfirm = ready && !timeHold && (!requests.length || acknowledged) && allUnverifiedAcknowledged && !clientCommitReason && !busy && payPeriod.status === 'approved' &&
     payPeriod.correction_status !== 'voided' && (!hasPaperChecks || !!numbering);
   const confirm = async () => {
     if (!canConfirm) return;
@@ -102,7 +108,18 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, companyNam
       });
     } catch (err) {
       if (current !== generation.current) return;
-      const code = err instanceof ApiError ? (err.data as { code?: string } | undefined)?.code : undefined;
+      const data = err instanceof ApiError ? err.data as {
+        code?: string; disposition_allowed?: boolean; details?: { disposition_allowed?: boolean };
+      } | undefined : undefined;
+      const code = data?.code;
+      if (err instanceof ApiError && err.status === 409 &&
+          (code === 'payroll_source_changed' || code === 'payroll_time_stale' || code === 'payroll_time_not_authorized')) {
+        // Commit can return only the code. The time check refreshes on a 409
+        // and determines whether a plan is available for this run.
+        const recovery = payrollTimeRecovery({ code, disposition_allowed: data?.disposition_allowed ?? data?.details?.disposition_allowed });
+        setConflict({ kind: 'time', message: recovery ?? 'Time changed after approval. Close this dialog and review the time notice on the Payroll tab.' });
+        return;
+      }
       if (code === 'outstanding_file_requests_changed' || code === 'check_number_changed' || code === 'unverified_changes_changed') {
         setAcknowledgedKey(null);
         setCheckedVerificationKeys(new Set());
@@ -154,6 +171,7 @@ export function PayrollCommitDialog({ open, payPeriod: initialPeriod, companyNam
         <DialogDescription>This locks the calculated payroll and updates year-to-date totals. Checks and bank payments require separate issuance or settlement confirmation.</DialogDescription>
       </DialogHeader>
       {loading && <p role="status" className="rounded-xl border border-neutral-200 bg-neutral-50 p-4 text-sm text-neutral-700">Loading current requests and check numbering…</p>}
+      {timeHold && <div role="alert" ref={conflictAlert} tabIndex={-1} className={warningStyle}>{timeHold}</div>}
       {error && <p role="alert" className={warningStyle}>{error}</p>}
       {ready && <div className="space-y-4">
         <dl className="grid gap-3 rounded-xl border border-neutral-200 bg-neutral-50 p-4 text-sm sm:grid-cols-2">

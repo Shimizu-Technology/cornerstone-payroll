@@ -5,8 +5,8 @@ import { MemoryRouter, useLocation } from 'react-router';
 import { ClientInbox } from './ClientInbox';
 import type { CompanyListItem } from '@/services/api';
 import { mergeInboxRows, type InboxRow, type RunBoardRow } from '@/services/clientInbox';
-const mocks = vi.hoisted(() => ({ list: vi.fn(), counts: vi.fn(), hrTasks: vi.fn(), runBoard: vi.fn(), switchCompany: vi.fn(), companies: [] as CompanyListItem[] }));
-vi.mock('@/services/clientInbox', async original => ({ ...await original<object>(), clientInboxApi: { list: mocks.list, counts: mocks.counts, hrTasks: mocks.hrTasks, runBoard: mocks.runBoard } }));
+const mocks = vi.hoisted(() => ({ list: vi.fn(), counts: vi.fn(), hrTasks: vi.fn(), runBoard: vi.fn(), payPeriodReadiness: vi.fn(), switchCompany: vi.fn(), companies: [] as CompanyListItem[] }));
+vi.mock('@/services/clientInbox', async original => ({ ...await original<object>(), clientInboxApi: { list: mocks.list, counts: mocks.counts, hrTasks: mocks.hrTasks, runBoard: mocks.runBoard, payPeriodReadiness: mocks.payPeriodReadiness } }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 1, organization_id: 1 } }) }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ companies: mocks.companies, switchCompany: mocks.switchCompany }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
@@ -22,6 +22,7 @@ beforeEach(() => {
   mocks.list.mockResolvedValue({ data: [row('message')], meta: { next_cursor: null } });
   mocks.counts.mockResolvedValue({ data: { unread_count: 310, unread_messages: 210, unread_documents: 100, waiting_count: 320 } });
   mocks.hrTasks.mockResolvedValue({ data: [], groups: [], counts: { overdue: 0, due_this_week: 0, waiting_on_client: 0 }, meta: { next_cursor: null, per_page: 25, as_of: '2026-12-04' } });
+  mocks.payPeriodReadiness.mockResolvedValue({ data: [], meta: { lead_days: 5 } });
   mocks.switchCompany.mockReturnValue(true);
 });
 afterEach(cleanup);
@@ -580,4 +581,18 @@ describe('Payroll runs tab (C-03)', () => {
     expect(params.get('company_id')).toBe('2');
     expect(params.get('inbox')).toBe('/app/client-inbox?view=runs&blocker=overdue_agency_notices');
   });
+});
+
+it('switches to the client before opening a pay period that is not ready', async () => {
+  mocks.payPeriodReadiness.mockResolvedValue({ data: [{
+    key: '2:2026-11-16:2026-11-30', company_id: 2, company_name: 'Second client', source_kind: 'calendar_source', source_name: 'AIRE time tracking',
+    state: 'needs_pay_run', publication_status: 'none', recovery: null, start_date: '2026-11-16', end_date: '2026-11-30', pay_date: '2026-12-15', cutoff_at: '2026-12-07T17:00:00+10:00',
+    warn_from: '2026-12-02T17:00:00+10:00', lead_days: 5, pay_period_id: null, dates_provisional: true, create_blocked: false, create_prerequisite: null, schedule_blocker: null, publish_blocker: null, publication_error: null,
+    connected_payroll_enabled: true, can_publish: false,
+  }], meta: { lead_days: 5 } });
+  render(<MemoryRouter initialEntries={['/app/client-inbox']}><ClientInbox /><Destination /></MemoryRouter>);
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Create pay run' }));
+  expect(mocks.switchCompany).toHaveBeenCalledWith(2);
+  expect(screen.getByTestId('destination').textContent).toBe('/companies/2/pay-runs?new_regular=2026-11-16_2026-11-30_2026-12-15');
 });

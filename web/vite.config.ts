@@ -59,6 +59,8 @@ export default defineConfig(({ mode, command }): UserConfig => {
   const uploadSentrySourceMaps = command === 'build' && Boolean(sentryAuthToken)
 
   return {
+    // Tells the stale-chunk reload guard (src/lib/stale-chunk-reload.ts) one build from the next.
+    define: { __APP_BUILD_ID__: JSON.stringify(new Date().toISOString()) },
     ...(uploadSentrySourceMaps ? { build: { sourcemap: 'hidden' as const } } : {}),
     test: {
       testTimeout: ORDINARY_TEST_TIMEOUT_MS,

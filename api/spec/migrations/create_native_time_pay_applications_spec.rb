@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261207180000_create_native_time_pay_applications")
+require Rails.root.join("db/migrate/20261213154435_create_native_time_pay_applications")
 
 RSpec.describe CreateNativeTimePayApplications do
   include EnforcedRlsHelpers
@@ -76,6 +76,71 @@ RSpec.describe CreateNativeTimePayApplications do
       expect(authorization).not_to be_valid
       expect(authorization.errors[:company]).to include("must be a demo company during Phase 2")
       expect { in_savepoint { authorization.save!(validate: false) } }.to raise_error(ActiveRecord::CheckViolation, /demo company/)
+    end
+
+    it "accepts an authorization for a legacy demo company that keeps demo false" do
+      legacy = Company.create!(organization: organization, name: "Legacy Demo", payroll_environment: "migration_rehearsal",
+        demo: false, test_workspace_purpose: "demo", migration_rehearsal_status: "ready",
+        migration_rehearsal_created_by: admin, migration_rehearsal_created_at: 1.day.ago,
+        migration_rehearsal_completed_at: 23.hours.ago,
+        test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "native-pay-legacy" })
+      authorization = NativeTimePayAuthorization.new(company: legacy, starts_on: Date.new(2026, 12, 6),
+        reason: "Rehearse Payroll time for the legacy demo", authorized_by: admin, authorized_at: Time.current)
+
+      expect(legacy.demo?).to be(true)
+      expect { in_savepoint { authorization.save!(validate: false) } }.not_to raise_error
+      expect(authorization).to be_persisted
+    end
+
+    it "keeps a native clock day off an allocation labeled as another ledger" do
+      setup = native_pay_setup!(company, admin)
+      ana = native_pay_employee!(company, admin, setup[:group], first_name: "Ana")
+      approved_native_shifts!(company: company, employee: ana, admin: admin, setup: setup,
+        dates: (7..11).map { |day| Date.new(2026, 12, day) })
+      authorize_native_pay!(company, admin)
+      period = native_pay_period!(company)
+      ensure_verified_test_tax_years(2026)
+      apply_native_time!(period, admin)
+
+      TenantScope.with_company(company.id) do
+        item = period.payroll_items.find_by!(employee_id: ana.id)
+        native = item.payroll_time_allocations.native_clock.first
+        earlier = create(:pay_period, company: company, start_date: Date.new(2026, 11, 22), end_date: Date.new(2026, 12, 5),
+          pay_date: Date.new(2026, 12, 10), status: "draft", run_purpose: "regular")
+        manual_item = earlier.payroll_items.create!(company: company, employee_id: ana.id, employment_type: "hourly",
+          pay_rate: 20, hours_worked: 8, hours_source_key: "manual", payment_delivery_method: "paper_check")
+        relabeled = PayrollTimeAllocation.new(native.attributes.except("id", "created_at", "updated_at")
+          .merge("payroll_item_id" => manual_item.id, "ledger_key" => "authoritative", "source" => "manual"))
+        expect { in_savepoint { relabeled.save!(validate: false) } }
+          .to raise_error(ActiveRecord::CheckViolation, /applied Payroll time/)
+      end
+    end
+
+    it "keeps a native clock day off an allocation labeled as another ledger even on an applied Payroll time item" do
+      setup = native_pay_setup!(company, admin)
+      ana = native_pay_employee!(company, admin, setup[:group], first_name: "Ana")
+      approved_native_shifts!(company: company, employee: ana, admin: admin, setup: setup,
+        dates: (7..11).map { |day| Date.new(2026, 12, day) })
+      authorize_native_pay!(company, admin)
+      period = native_pay_period!(company)
+      ensure_verified_test_tax_years(2026)
+      apply_native_time!(period, admin)
+
+      TenantScope.with_company(company.id) do
+        item = period.payroll_items.find_by!(employee_id: ana.id)
+        native = item.payroll_time_allocations.native_clock.order(:work_date).first
+        other = item.payroll_time_allocations.native_clock.order(:work_date).second
+        # Same applied item, same native day, labeled otherwise. Raw inserts skip
+        # model validations, so each one meets the database guard directly.
+        [ { "ledger_key" => "authoritative", "source" => "manual" },
+          { "ledger_key" => "native_clock", "source" => "manual" },
+          { "ledger_key" => "authoritative", "source" => "native_clock" } ].each do |labels|
+          raw = other.attributes.except("id", "created_at", "updated_at")
+            .merge("daily_time_record_id" => native.daily_time_record_id, "work_date" => native.work_date).merge(labels)
+          expect { in_savepoint { PayrollTimeAllocation.insert_all!([ raw.symbolize_keys ]) } }
+            .to raise_error(ActiveRecord::CheckViolation)
+        end
+      end
     end
 
     it "keeps native allocations on the matching item and worker, and holds an item on Payroll time while they exist" do

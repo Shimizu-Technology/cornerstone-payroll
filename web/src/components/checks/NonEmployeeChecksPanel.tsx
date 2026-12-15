@@ -237,6 +237,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
         check_number: formData.check_number || undefined,
       });
       onChecksChanged?.();
+      notify({ tone: 'success', message: `Check to ${formData.payable_to} added.` });
       setShowForm(false);
       setFormData({ payable_to: '', amount: '', check_type: 'other', memo: '', description: '', reference_number: '', check_number: '' });
       loadChecks();
@@ -260,6 +261,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
         await nonEmployeeChecksApi.voidCheck(check.id, voidReason);
       }
       onChecksChanged?.();
+      notify({ tone: 'success', message: 'Check voided.' });
       setVoidingId(null);
       setFitNotice(null);
       setVoidReason('');
@@ -277,9 +279,10 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     try {
       await nonEmployeeChecksApi.delete(id);
       onChecksChanged?.();
+      notify({ tone: 'success', message: 'Check deleted.' });
       loadChecks();
-    } catch {
-      // ignore
+    } catch (err) {
+      notify({ tone: 'error', message: err instanceof Error ? err.message : 'The check was not deleted. Try again.' });
     } finally {
       setDeletingId(null);
     }
@@ -380,6 +383,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
         })),
         'Saved from the non-employee Checks worksheet'
       );
+      notify({ tone: 'success', message: 'Check numbers saved.' });
       onChecksChanged?.();
       await loadChecks();
     } catch (err) {

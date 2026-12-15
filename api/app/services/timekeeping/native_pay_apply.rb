@@ -127,8 +127,6 @@ module Timekeeping
       fingerprint = Digest::SHA256.hexdigest(JSON.generate([ "native_time_pay_v1", @pay_period.id, expected ]))
 
       result = nil
-      # The preview re-reads under an Organization FOR SHARE lock, and a held
-      # lock never upgrades inside one transaction (#953): take it up front.
       ModuleSwitch.with_open_locks(@pay_period.company, LOCK_KEYS, organization_lock: "FOR SHARE") do |locked|
         company = locked.fetch(:company)
         unless company.demo? && locked.fetch(:activations).key?(SWITCH_KEY)
@@ -249,9 +247,11 @@ module Timekeeping
       @pay_period.invalidate_calculation!(reason: RECALCULATE_REASON) if changed && @pay_period.calculated?
       evidence = PayrollSourceFreshness.new(@pay_period.reload).evidence(lock: true)
       # Approval refuses Payroll time whose application evidence no longer
-      # matches the current time, so a repeat must record a fresh application
-      # when anything outside the hours (a break, a roster change) moved.
-      if !changed && latest&.manifest_digest == current_digest && latest.source_digest == evidence.source_digest
+      # matches the current time or the authorization it recorded, so a repeat
+      # must record a fresh application when anything outside the hours (a
+      # break, a roster change, a new authorization) moved.
+      if !changed && latest&.manifest_digest == current_digest && latest.source_digest == evidence.source_digest &&
+          latest.native_time_pay_authorization_id == authorization.id
         return Result.new(application: latest, replayed: true)
       end
 
@@ -315,11 +315,12 @@ module Timekeeping
       end
 
       in_manifest = employees.map { |row| row["employee_id"] }.to_set
-      # The same shifts the approval evidence tracks: dated in the period, an
-      # overnight shift that began the day before, or one a correction moved in.
+      # The shifts the approval evidence tracks that pay time in the period:
+      # dated in it, an overnight shift that began the day before, or one a
+      # correction moved in. A shift ending at the opening midnight pays none.
       subjects = TimekeepingClockSubject.where(company_id: @pay_period.company_id).where.not(employee_id: nil)
       shifts = PayrollSourceFreshness.shifts_touching_dates(@pay_period.company_id, subjects.select(:id),
-        @pay_period.start_date, @pay_period.end_date)
+        @pay_period.start_date, @pay_period.end_date, with_work_only: true)
       with_time = subjects.where(id: shifts.reorder(nil).select(:clock_subject_id)).distinct.pluck(:employee_id)
       with_time |= DailyTimeRecord.current.native_clock
         .where(company_id: @pay_period.company_id, work_date: @pay_period.start_date..@pay_period.end_date)
@@ -343,6 +344,13 @@ module Timekeeping
       name = row["employee_name"]
       hours = row["compensable_hours"].to_h
       pay = row["pay_preview"].to_h
+      # docs/certified-payroll/CALCULATION_DESIGN.md §1.4 step 7: native clock
+      # time and certified hours can't share a paycheck yet. Entries are found
+      # by run and employee, so a run with no paycheck yet is caught too.
+      if item&.certified_calculated_at.present? ||
+          CertifiedPayrollTimeEntry.where(pay_period_id: @pay_period.id, employee_id: employee.id).exists?
+        return [ "certified_hours", "#{name} has certified hours on this payroll. Native and certified hours can't be combined yet." ]
+      end
       unless row.dig("review_disposition", "all_days_approved") && hours["allocation_complete"]
         return [ "incomplete_workweek", "#{name}'s regular and overtime split is not complete. " \
           "#{pay['suppression_reason'] || 'Confirm the workweek and work profile first.'}" ]
@@ -364,8 +372,28 @@ module Timekeeping
         return [ "rate_mismatch", "#{name}'s Payroll rate (#{format_rate(rate)}) does not match the rate in Payroll time " \
           "(#{format_rate(pay['pay_rate'])}). Check the pay rate, refresh the preview, then apply." ]
       end
+      if (bucket = repriced_leave_bucket(item, rate))
+        return [ "unsupported_mixed_rate", "#{name} has holiday or PTO hours saved at #{format_rate(bucket)}, not " \
+          "#{format_rate(rate)}. Payroll time prices them at one rate and would change that pay. " \
+          "Enter these hours another way." ]
+      end
       if (readiness = PayrollReadinessPolicy.readiness_blocker_for(pay_period: @pay_period, employee: employee, payroll_item: item))
         return [ "employee_readiness_incomplete", "#{name}: #{readiness.reason}" ]
+      end
+      nil
+    end
+
+    # Holiday and PTO hours saved in a job's own hours move onto the paycheck,
+    # which prices them at the one Payroll time rate. The rate of a saved job
+    # bucket that carries them, when it differs from that rate; nil when none do.
+    def repriced_leave_bucket(item, rate)
+      return unless item&.persisted?
+
+      item.wage_rate_hours.each do |entry|
+        next unless entry["holiday_hours"].to_d.positive? || entry["pto_hours"].to_d.positive?
+
+        bucket_rate = entry["rate"].presence ? entry["rate"].to_d : item.pay_rate.to_d
+        return bucket_rate unless bucket_rate == rate
       end
       nil
     end

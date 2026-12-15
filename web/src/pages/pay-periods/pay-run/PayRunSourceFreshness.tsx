@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { payrollTimeRecovery } from '@/lib/payrollTimeHold';
 import { apiErrorCode } from '@/lib/api-error-code';
 import { formatDate, formatDateRange } from '@/lib/utils';
 import { PAYROLL_SOURCE_FRESHNESS_EVENT } from '@/lib/payroll-source-freshness-event';
@@ -26,6 +27,7 @@ type Props = {
   // Bumped by the pay run page so the Payroll and Checks tabs reload together.
   refreshKey?: number;
   onChanged?: () => void;
+  onFreshness?: (freshness: PayrollSourceFreshness) => void;
 };
 
 type PayingPath = PayrollLateCorrectionDisposition['paying_path'];
@@ -67,7 +69,7 @@ function eligibleTargets(freshness: PayrollSourceFreshness, path: PayingPath, de
     target.paying_path === path && (allowLate || !target.pay_date || !deliverBy || target.pay_date <= deliverBy));
 }
 
-export function PayRunSourceFreshness({ payPeriod, canApprovePlan, placement, refreshKey = 0, onChanged }: Props) {
+export function PayRunSourceFreshness({ payPeriod, canApprovePlan, placement, refreshKey = 0, onChanged, onFreshness }: Props) {
   const [freshness, setFreshness] = useState<PayrollSourceFreshness | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -86,6 +88,7 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, placement, re
       const response = await payPeriodsApi.sourceFreshness(payPeriod.id, payPeriod.company_id ?? undefined);
       if (request !== requestRef.current) return;
       setFreshness(response.source_freshness);
+      onFreshness?.(response.source_freshness);
       setLoadError('');
     } catch (err) {
       if (request !== requestRef.current) return;
@@ -93,10 +96,11 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, placement, re
     } finally {
       if (request === requestRef.current) setLoading(false);
     }
-  }, [payPeriod.id, payPeriod.company_id]);
+  }, [payPeriod.id, payPeriod.company_id, onFreshness]);
 
   useEffect(() => {
     if (!hidden) void load();
+    return () => { requestRef.current += 1; };
   }, [load, hidden, payPeriod.status, payPeriod.updated_at, refreshKey]);
 
   // A refused commit or payment release elsewhere on the page means the
@@ -133,13 +137,14 @@ export function PayRunSourceFreshness({ payPeriod, canApprovePlan, placement, re
 
   const changed = (next: PayrollSourceFreshness) => {
     setFreshness(next);
+    onFreshness?.(next);
     setFocusStatus(true);
     onChanged?.();
   };
   const dispositions = (freshness.dispositions ?? []).filter((row) => !row.superseded);
 
   return (
-    <section aria-labelledby={headingId} className="space-y-3">
+    <section id={placement === 'work' ? 'payroll-source-freshness' : undefined} tabIndex={-1} aria-labelledby={headingId} className="scroll-mt-16 space-y-3">
       <h2 id={headingId} className="sr-only">
         {placement === 'release' ? 'Time check before payment release' : 'Time check for approval and commit'}
       </h2>
@@ -194,13 +199,17 @@ function FreshnessStatus({ freshness, committed, placement }: { freshness: Payro
     );
   }
   if (freshness.state === 'unsealed' || freshness.state === 'stale') {
+    const recovery = payrollTimeRecovery(freshness);
+    const message = recovery && committed
+      ? 'Review the time changes with an admin before releasing payment.'
+      : recovery ?? freshness.message;
     return (
       <div role="alert" className="rounded-xl border border-danger-200 bg-danger-50 p-4 text-sm text-danger-900">
         <p className="flex items-center gap-2 font-semibold">
           <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
           {committed ? 'Payment release is on hold' : 'Commit is on hold'}
         </p>
-        <p className="mt-1 break-words">{freshness.message}</p>
+        <p className="mt-1 break-words">{message}</p>
       </div>
     );
   }
@@ -237,19 +246,19 @@ function StalePanel({ freshness, committed, canApprovePlan, payPeriod, onRecorde
           )}
         </>
       )}
-      <div className="mt-3 space-y-3 border-t border-danger-200 pt-3">
+      {freshness.disposition_allowed && <div className="mt-3 space-y-3 border-t border-danger-200 pt-3">
         {committed ? (
           <p>This payroll is already committed, so its amounts stay as they are. Pay the change through one later payroll with an approved plan.</p>
         ) : (
           <p><span className="font-semibold">Recalculate and approve again:</span> unapprove this payroll, recalculate it with the new time, then approve it again.</p>
         )}
-        {freshness.disposition_allowed && canApprovePlan && (
+        {canApprovePlan && (
           <LateCorrectionForm freshness={freshness} payPeriod={payPeriod} committed={committed} onRecorded={onRecorded} onConflict={onConflict} />
         )}
-        {freshness.disposition_allowed && !canApprovePlan && (
+        {!canApprovePlan && (
           <p>An admin can {committed ? '' : 'instead '}approve a plan that pays this change through one later payroll.</p>
         )}
-      </div>
+      </div>}
     </div>
   );
 }
@@ -455,14 +464,15 @@ function LinkPayrollForm({ freshness, row, payPeriod, onLinked }: {
 
   // A refreshed target list can drop the payroll that was chosen (it got
   // committed, linked elsewhere or voided); never submit a stale choice.
+  const validTargetId = targets.some((target) => String(target.id) === targetId) ? targetId : '';
   useEffect(() => {
-    if (targetId && !targets.some((target) => String(target.id) === targetId)) setTargetId('');
-  }, [targetId, targets]);
+    if (targetId && !validTargetId) setTargetId('');
+  }, [targetId, validTargetId]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting.current || !payPeriod.company_id || !row.disposition_id) return;
-    if (!targetId) {
+    if (!validTargetId) {
       setError('Choose the payroll that pays this change.');
       return;
     }
@@ -470,7 +480,7 @@ function LinkPayrollForm({ freshness, row, payPeriod, onLinked }: {
     setSaving(true);
     setError('');
     try {
-      const response = await payPeriodsApi.linkLateCorrectionPayroll(payPeriod.id, payPeriod.company_id, row.disposition_id, Number(targetId));
+      const response = await payPeriodsApi.linkLateCorrectionPayroll(payPeriod.id, payPeriod.company_id, row.disposition_id, Number(validTargetId));
       setTargetId('');
       onLinked(response.source_freshness);
     } catch (err) {
@@ -491,7 +501,7 @@ function LinkPayrollForm({ freshness, row, payPeriod, onLinked }: {
   return (
     <form onSubmit={submit} noValidate className="flex flex-col gap-2 pt-1 sm:flex-row sm:items-end">
       <div className="min-w-0 flex-1">
-        <Select label={row.target_pay_period ? 'Link a different paying payroll' : 'Link the paying payroll'} value={targetId}
+        <Select label={row.target_pay_period ? 'Link a different paying payroll' : 'Link the paying payroll'} value={validTargetId}
           onChange={(event) => setTargetId(event.target.value)} className="min-h-11" error={error || undefined}
           options={[{ value: '', label: 'Choose a payroll' }, ...targets.map((target) => ({ value: String(target.id), label: targetLabel(target) }))]} />
       </div>

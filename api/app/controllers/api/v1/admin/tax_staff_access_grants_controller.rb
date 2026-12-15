@@ -22,7 +22,7 @@ module Api
         end
 
         rescue_from TaxStaffAccess::GrantService::Error do |error|
-          render json: { error: error.message, code: error.code }, status: error.status
+          render_tax_staff_grant_error(error)
         end
 
         rescue_from OrganizationModuleSwitchService::Forbidden do |error|
@@ -253,7 +253,7 @@ module Api
         end
 
         def grant_service
-          TaxStaffAccess::GrantService.new(actor: current_user)
+          TaxStaffAccess::GrantService.new(actor: current_user, session_claims: @clerk_token_payload)
         end
 
         def create_params

@@ -157,10 +157,7 @@ module PayrollImport
     def loans_unchanged?
       return true if candidates.none? { |candidate| candidate[:kind].in?(%w[loan scheduled_loan]) }
 
-      now = LoanReconciliation.new(employee: @employee, pay_date: @pay_period.pay_date, source_row: loan_source_row).call
-      same = money(now[:direct_loan_deduction]) == money(source_row[:loan_deduction]) &&
-        loan_matches(now[:matches]) == loan_matches(source_row[:loan_reconciliation_matches])
-      @loan_reason = now[:errors].first || ("Employee Loans changed since the import." unless same)
+      @loan_reason = LoanReconciliation.change_since_review(employee: @employee, pay_period: @pay_period, row: source_row)
       @loan_reason.nil?
     end
 
@@ -196,7 +193,8 @@ module PayrollImport
     end
 
     def scheduled_amount(loan)
-      loan.scheduled_payment_for(pay_date: @pay_period.pay_date, requested_amount: loan.payment_amount || 0).to_d
+      loan.scheduled_payment_for(pay_date: @pay_period.pay_date, requested_amount: LoanSchedules.import_request(loan),
+        pay_period: @pay_period).to_d
     end
 
     def loan_setup_due?
@@ -207,13 +205,7 @@ module PayrollImport
 
     # The workbook's loan columns as the import read them.
     def loan_source_row
-      values = source_row.slice(:one_payroll_deduction, :recurring_loan_deduction, :installment_payment,
-        :installment_beginning_balance, :installment_new_amount, :installment_estimated_ending_balance)
-      values.merge(loan_deduction: values.values_at(:one_payroll_deduction, :recurring_loan_deduction, :installment_payment).sum { |value| money(value) })
-    end
-
-    def loan_matches(matches)
-      Array(matches).map { |match| match.to_h.symbolize_keys }.map { |match| [ match[:employee_loan_id].to_i, money(match[:amount]) ] }.sort
+      LoanReconciliation.source_loan_columns(source_row)
     end
 
     def components

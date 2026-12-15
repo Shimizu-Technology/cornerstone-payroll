@@ -277,6 +277,24 @@ RSpec.describe "Admin final pay rehearsals (p3.11 / #884)", type: :request do
       expect_switched_off(real)
     end
 
+    it "is a 404 module_switched_off for a real company with the phone clock on (#1308 GA), even for bad input" do
+      TenantScope.with_company(real.id) do
+        Timekeeping::PolicySettings.record_wording_approval!(company: real, actor: admin, note: "Client approved the wording",
+          expected_version: Timekeeping::PolicySettings.for(real).version)
+        CompanyWorkweek.create!(
+          company: real, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam", source: "operator_confirmed",
+          confirmation_status: "confirmed", confirmed_by: admin, confirmed_at: Time.current,
+          notes: "Confirmed Sunday Guam workweek", effective_on: Date.new(2026, 1, 1)
+        )
+        ModuleSwitch.turn_on!(real, ModuleSwitch::PHONE_CLOCK_KEY, actor: admin, expected_id: nil,
+          checks: ModuleSwitch::CHECKS.fetch(ModuleSwitch::PHONE_CLOCK_KEY).transform_values { "Verified fixture" },
+          session_claims: { "sub" => "user_admin", "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true })
+        expect(ModuleSwitch.on?(real, ModuleSwitch::PHONE_CLOCK_KEY)).to be(true)
+        expect(Timekeeping::FinalPayRehearsal.enabled_for?(real)).to be(false)
+      end
+      expect_switched_off(real)
+    end
+
     it "is a 404 module_switched_off with the phone clock switched off, even for bad input and unknown workers" do
       TenantScope.with_company(company.id) do
         ModuleSwitch.turn_off!(company, Timekeeping::ShiftReview::SWITCH_KEY, actor: admin, expected_id: setup[:activation].id,

@@ -59,6 +59,13 @@ module Timekeeping
     # A failure that checked no real verifier (unknown number, wrong site,
     # wrong-length PIN) runs one derivation with the same cost parameters, so
     # every sign-in failure takes the same time (spec 6.2, Non-enumeration).
+    # Placeholder verifier stored while waiting for the worker to choose their
+    # own PIN ("Let them set it"). Satisfies the column length constraint and
+    # intentionally does not match VERIFIER_PATTERN, so verify_pin always fails.
+    def unusable_pending_verifier
+      "pending$#{SecureRandom.hex(32)}"
+    end
+
     def dummy_verify!
       OpenSSL::KDF.scrypt(DUMMY_PIN, salt: DUMMY_SALT, N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P, length: SCRYPT_KEY_LENGTH)
       false

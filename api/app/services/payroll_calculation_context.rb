@@ -253,7 +253,11 @@ class PayrollCalculationContext
         "payroll_field_assignments" => stable_rows.call(employee.employee_payroll_fields),
         "retirement_elections" => stable_rows.call(employee.employee_retirement_elections),
         "retirement_year_inputs" => stable_rows.call(employee.employee_retirement_year_inputs),
-        "loans" => stable_rows.call(employee.employee_loans)
+        # deduction_schedule is left out at its default so the column's deploy
+        # changes no fingerprint (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md B5.1).
+        "loans" => stable_rows.call(employee.employee_loans).map do |row|
+          row["deduction_schedule"] == LoanSchedules::EVERY_PAYDAY ? row.except("deduction_schedule") : row
+        end
       }
       Digest::SHA256.hexdigest(JSON.generate(canonicalize(setup)))
     end

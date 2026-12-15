@@ -1,0 +1,22 @@
+# Hand-computed in expected_workings.md (CALCULATION_DESIGN.md §7.1 (CP-1.3a part)).
+A:
+  gross_pay: "749.68"
+  hours_worked: "46.00"
+  overtime_hours: "0.00"
+  lines:
+    # [work_date, hours, applied_basic_rate, st_basic_amount, applied_cash_fringe_rate, cash_fringe_amount]
+    - ["2026-06-08", "8.0000", "15.0000", "120.00", "0.0000", "0.00"]
+    - ["2026-06-09", "8.0000", "15.0000", "120.00", "0.0000", "0.00"]
+    - ["2026-06-10", "4.0000", "15.0000", "60.00", "0.0000", "0.00"]
+    - ["2026-06-10", "4.0000", "17.4800", "69.92", "1.2500", "5.00"]
+    - ["2026-06-11", "8.0000", "17.4800", "139.84", "1.2500", "10.00"]
+    - ["2026-06-12", "4.0000", "17.4800", "69.92", "1.2500", "5.00"]
+    - ["2026-06-12", "6.0000", "15.0000", "90.00", "0.0000", "0.00"]
+    - ["2026-06-13", "4.0000", "15.0000", "60.00", "0.0000", "0.00"]
+  earnings:
+    - [regular, "PROJ-A Laborer: Common or General", "20.00", "15.0000", "300.00"]
+    - [regular, "PROJ-A Carpenter (Form Work Only)", "16.00", "17.4800", "279.68"]
+    - [regular, "Private work", "10.00", "15.0000", "150.00"]
+    - [prevailing_wage_cash_fringe, "PROJ-A Carpenter (Form Work Only) cash fringe", "16.00", "1.2500", "20.00"]
+  worked_hours_on_reports: "46.00"
+  approval: { blocked: "Joaquin Cruz worked 46.00 hours in the week of June 7, 2026. Overtime on certified payroll isn't available yet, so this payroll can't be approved." }

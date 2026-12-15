@@ -174,6 +174,8 @@ module PaydayRule
         first.step(to, 14).to_a
       when "semimonthly"
         (from.beginning_of_month..to).select { |date| date.day == 15 || date == date.end_of_month }.select { |date| date >= from }
+      when "semimonthly_nth_weekdays"
+        PaySchedule::NthWeekdayCalendar.period_ends(schedule, from: from, to: to)
       else
         []
       end
@@ -190,12 +192,18 @@ module PaydayRule
     # Without a forced rule or calendar, each period uses the settings in
     # effect on its own period end (as decide_for does); the header shows the
     # settings in effect today, or at the year's edge.
-    def year_calendar(schedule, year, rule: nil, calendar: nil)
+    #
+    # recorded: the saved runs to merge, instead of the default (one regular
+    # run per end date). Scheduled loan deductions pass every eligible regular
+    # run, duplicates included, and correction runs standing in for a voided
+    # one (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §4.2). Runs outside this
+    # calendar's window are ignored.
+    def year_calendar(schedule, year, rule: nil, calendar: nil, recorded: nil)
       header_on = PayrollBusinessClock.today.clamp(Date.new(year, 1, 1), Date.new(year, 12, 31))
       header_rule, header_calendar = settings_for(schedule.company, on: header_on) if rule.nil? || calendar.nil?
       window = Date.new(year - 1, 11, 1)..Date.new(year, 12, 31)
       ends = period_ends(schedule, from: window.begin, to: window.end)
-      recorded = recorded_periods(schedule.company_id, window)
+      recorded = recorded ? recorded.select { |run| window.cover?(run.end_date) } : recorded_periods(schedule.company_id, window)
       by_end = recorded.group_by(&:end_date).transform_values(&:first)
       tracking = tracking_for(schedule.company)
       rows = ends.filter_map do |period_end|
@@ -254,6 +262,12 @@ module PaydayRule
       end
     end
 
+    # The first day of the period that ends on period_end, by the schedule's
+    # period rule.
+    def period_start_for(schedule, period_end)
+      period_start(schedule, period_end)
+    end
+
     private
 
     # Regular runs already created with period ends in the window, whatever
@@ -280,6 +294,7 @@ module PaydayRule
       case schedule.period_rule
       when "weekly" then period_end - 6
       when "biweekly" then period_end - 13
+      when "semimonthly_nth_weekdays" then PaySchedule::NthWeekdayCalendar.period_start_for(schedule, period_end)
       else period_end.day == 15 ? period_end.change(day: 1) : period_end.change(day: 16)
       end
     end
@@ -460,12 +475,14 @@ module PaydayRule
       @previous_payday_lock_floor = begin
         tracking = @tracking || PaydayRule.send(:tracking_for, @schedule.company)
         if tracking.fetch(:any) && @schedule.time_tracking_cutoff_rule == "after_previous_regular_payday" &&
-            @schedule.period_rule.in?(%w[weekly biweekly semimonthly])
+            @schedule.period_rule.in?(%w[weekly biweekly semimonthly semimonthly_nth_weekdays])
           start = PaydayRule.send(:period_start, @schedule, @period_end)
-          previous = PayPeriod.where(company_id: @schedule.company_id, end_date: start - 1, cycle: "regular", run_purpose: "regular",
-            correction_status: [ nil, "correction" ], parallel_run: false, test_workspace_role: nil)
-            .where.not(status: "retired_history").order(id: :desc).pick(:pay_date)
-          previous && previous + @schedule.time_tracking_cutoff_days.to_i + 1
+          if start
+            previous = PayPeriod.where(company_id: @schedule.company_id, end_date: start - 1, cycle: "regular", run_purpose: "regular",
+              correction_status: [ nil, "correction" ], parallel_run: false, test_workspace_role: nil)
+              .where.not(status: "retired_history").order(id: :desc).pick(:pay_date)
+            previous && previous + @schedule.time_tracking_cutoff_days.to_i + 1
+          end
         end
       end
     end

@@ -4,6 +4,7 @@ import { Header } from '@/components/layout/Header';
 import { LinkQueue } from '@/components/client-profitability/LinkQueue';
 import { ReportView } from '@/components/client-profitability/ReportView';
 import { ConnectionSteps, SetupPanel } from '@/components/client-profitability/SetupPanel';
+import { SwitchDatesPanel } from '@/components/client-profitability/SwitchDatesPanel';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { cn } from '@/lib/utils';
 import { clientProfitabilityApi, type ProfitabilityOverview, type WorkHourImportStatus } from '@/services/clientProfitability';
@@ -97,7 +98,7 @@ export function ClientProfitability() {
         {overview && (
           <>
             {!overview.connection.connected && <ConnectionSteps overview={overview} showDiagnostics={showDiagnostics} />}
-            <nav aria-label="Client profitability sections" className="-mx-4 overflow-x-auto px-4">
+            <nav aria-label="Client profitability sections" data-scroll-row className="-mx-4 overflow-x-auto px-4">
               <div className="inline-flex min-w-max gap-1 rounded-full border border-neutral-200 bg-white p-1">
                 {TABS.map((entry) => (
                   <button key={entry.id} type="button" aria-current={tab === entry.id ? 'page' : undefined} onClick={() => goTo(entry.id)}
@@ -118,8 +119,11 @@ export function ClientProfitability() {
               : <p className="rounded-2xl border border-neutral-200 bg-white p-6 text-sm leading-6 text-neutral-700">The report fills in once Cornerstone Tax is connected and hours have been refreshed. Follow the steps above, then open Setup.</p>)}
             {tab === 'link' && <LinkQueue onChanged={refreshAll} reloadKey={reloadKey} />}
             {tab === 'setup' && (
-              <SetupPanel overview={overview} onChanged={settingsChanged} activeImport={activeImport} monitorError={monitorError}
-                onStarted={startWatching} />
+              <>
+                <SetupPanel overview={overview} onChanged={settingsChanged} activeImport={activeImport} monitorError={monitorError}
+                  onStarted={startWatching} />
+                <SwitchDatesPanel practiceCompanyId={overview.settings.practice_company_id} onChanged={() => setReloadKey((key) => key + 1)} />
+              </>
             )}
           </>
         )}

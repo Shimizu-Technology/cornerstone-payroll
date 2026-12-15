@@ -102,8 +102,11 @@ export type HrTaskQueueResponse = {
   meta: { next_cursor: string | null; per_page: number; as_of: string };
 };
 
-// C-03 Payroll Run Board. Post-commit fulfillment stages join these later.
-export type RunBoardStage = 'awaiting_files' | 'changes_requested' | 'draft' | 'awaiting_approval' | 'ready_to_commit';
+// C-03 Payroll Run Board. Committed runs stay listed while post-commit
+// fulfillment steps or custom checklist items are open.
+export type RunBoardPreCommitStage = 'awaiting_files' | 'changes_requested' | 'draft' | 'awaiting_approval' | 'ready_to_commit';
+export type RunBoardPostCommitStage = 'tax_checks_pending' | 'payroll_checks_pending' | 'delivery_pending' | 'checklist_pending';
+export type RunBoardStage = RunBoardPreCommitStage | RunBoardPostCommitStage;
 export type RunBoardOwner = 'client' | 'cornerstone' | 'approver';
 export type RunBoardBlocker = {
   kind: string;
@@ -125,12 +128,26 @@ export type RunBoardTaxDeposits =
     undated_count: number;
     next_due_on: string | null;
   };
+export type RunBoardFulfillment = {
+  progress: { done: number; applicable: number; label: string; complete: boolean; open_step_count: number; open_item_count: number };
+  active_step: {
+    id: number;
+    step_key: string;
+    label: string;
+    status: string;
+    due_on: string | null;
+    calendar_warning: string | null;
+    /** name is null for staff outside the client's current organization. */
+    assigned_to: { id: number; name: string | null } | null;
+  } | null;
+  earliest_due_on: string | null;
+};
 export type RunBoardRow = {
   key: string;
   company_id: number;
   company_name: string;
   is_demo: boolean;
-  source: 'pay_period' | 'submission_period' | 'schedule';
+  source: 'pay_period' | 'submission_period' | 'schedule' | 'committed';
   pay_period_id: number | null;
   pay_period_status: string | null;
   /** A replacement run for a voided regular run. */
@@ -154,7 +171,9 @@ export type RunBoardRow = {
   blockers: RunBoardBlocker[];
   overdue: boolean;
   tax_deposits: RunBoardTaxDeposits;
-  links: { primary: string; pay_period: string | null; submission_period: string };
+  links: { primary: string; pay_period: string | null; submission_period: string | null };
+  /** Present on committed runs only. */
+  fulfillment?: RunBoardFulfillment | null;
 };
 export type RunBoardSummary = {
   total_active_runs: number;
@@ -167,6 +186,8 @@ export type RunBoardSummary = {
   waiting_on_client_count: number;
   blocked_count: number;
   unassigned_count: number;
+  fulfillment_count?: number;
+  fulfillment_overdue_count?: number;
 };
 export type RunBoardResponse = {
   enabled: boolean;
@@ -175,7 +196,49 @@ export type RunBoardResponse = {
   meta: { as_of: string; enabled_company_count: number; live_company_count: number; demo_run_count: number };
 };
 
+export type PayPeriodReadinessState = 'needs_pay_run' | 'needs_schedule_fix' | 'needs_publication' | 'publication_pending' | 'publication_failed' | 'cutoff_missed';
+/** The latest published cutoff's delivery, apart from cutoff timing. unconfirmed: the source may have it but never answered. */
+export type PayPeriodPublicationStatus = 'none' | 'pending' | 'unconfirmed' | 'rejected';
+export type PayPeriodReadinessSourceKind = 'calendar_source' | 'native_timekeeping';
+
+// A client's next regular pay period that is not ready before its time cutoff.
+export type PayPeriodReadinessAlert = {
+  key: string;
+  company_id: number;
+  company_name: string;
+  source_kind: PayPeriodReadinessSourceKind;
+  source_name: string;
+  state: PayPeriodReadinessState;
+  publication_status: PayPeriodPublicationStatus;
+  /** After a missed cutoff: retry an unconfirmed delivery first, or lock in the source when the period is known unpublished. */
+  recovery: 'retry_delivery' | 'lock_without_published_period' | null;
+  start_date: string;
+  end_date: string;
+  pay_date: string | null;
+  cutoff_at: string;
+  warn_from: string;
+  lead_days: number;
+  pay_period_id: number | null;
+  /** The pay date or cutoff is estimated from the pay schedule. */
+  dates_provisional: boolean;
+  /** The pay schedule can't produce this period's payday, so it must be fixed before a pay run can be created. */
+  create_blocked: boolean;
+  /** Why a pay run can't be created yet (recorded prior-provider history not turned on), with where to fix it. */
+  create_prerequisite: { message: string; link_label: string; path: string } | null;
+  /** The pay schedule doesn't match the adjacent pay run, so the cutoff is an estimate. */
+  schedule_blocker: string | null;
+  publish_blocker: string | null;
+  /** Why the time source refused the published cutoff. */
+  publication_error: string | null;
+  connected_payroll_enabled: boolean;
+  can_publish: boolean;
+};
+
+export type PayPeriodReadinessResponse = { data: PayPeriodReadinessAlert[]; meta: { lead_days: number } };
+
 export const clientInboxApi = {
+  payPeriodReadiness: (params: { company_id?: number } = {}): Promise<PayPeriodReadinessResponse> =>
+    api.get<PayPeriodReadinessResponse>('/admin/client_inbox/pay_period_readiness', params, { companyId: null }),
   list: (params: InboxFilters & { cursor?: string; per_page?: number } = {}) =>
     api.get<{ data: InboxRow[]; meta: { next_cursor: string | null; per_page: number } }>('/admin/client_inbox', params, { companyId: null }),
   counts: (params: InboxFilters = {}) =>

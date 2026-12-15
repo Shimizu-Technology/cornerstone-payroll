@@ -1,4 +1,4 @@
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
 import { AlertTriangle, FileClock, Plus, RefreshCw, RotateCcw } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -46,6 +46,7 @@ export function HistoricalAdjustmentPanel({ companyId, paycheck }: HistoricalAdj
   const [acknowledgement, setAcknowledgement] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
   const [reversingId, setReversingId] = useState<number | null>(null);
   const [reversalReason, setReversalReason] = useState('');
   const [reversalAcknowledgement, setReversalAcknowledgement] = useState('');
@@ -101,6 +102,7 @@ export function HistoricalAdjustmentPanel({ companyId, paycheck }: HistoricalAdj
       setReason('');
       setReference('');
       setAmounts(EMPTY_AMOUNTS);
+      notify({ tone: 'success', message: 'Historical adjustment recorded.' });
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not record this adjustment.');
@@ -113,6 +115,7 @@ export function HistoricalAdjustmentPanel({ companyId, paycheck }: HistoricalAdj
     try {
       setBusy(true);
       await historicalAdjustmentsApi.event(adjustment.id, eventType, '', companyId);
+      notify({ tone: 'success', message: 'Review decision recorded.' });
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not record the review decision.');
@@ -134,6 +137,7 @@ export function HistoricalAdjustmentPanel({ companyId, paycheck }: HistoricalAdj
       setReversingId(null);
       setReversalReason('');
       setReversalAcknowledgement('');
+      notify({ tone: 'success', message: 'Adjustment reversed.' });
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not reverse this adjustment.');

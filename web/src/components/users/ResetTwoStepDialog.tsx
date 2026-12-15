@@ -36,6 +36,7 @@ const METHODS: { value: IdentityCheckMethod; label: string }[] = [
 
 const FACTORS: { key: TwoStepFactor; label: string }[] = [
   { key: 'text_codes', label: 'Text codes' },
+  { key: 'phone_numbers', label: 'Phone number on account' },
   { key: 'authenticator_app', label: 'Authenticator app' },
   { key: 'backup_codes', label: 'Backup codes' },
   { key: 'passkeys', label: 'Passkeys' },
@@ -66,10 +67,25 @@ function resultLines(result: TwoStepActionResult): Line[] {
   for (const { key, label } of FACTORS) {
     const status = result.factors?.[key];
     if (status === 'removed') {
-      const count = result.passkeys_removed;
-      lines.push({ state: 'done', text: key === 'passkeys' && count > 0 ? `${count} ${count === 1 ? 'passkey' : 'passkeys'} removed` : `${label} removed` });
+      if (key === 'phone_numbers') {
+        const count = result.phone_numbers_removed ?? 1;
+        lines.push({
+          state: 'done',
+          text: count > 1
+            ? `${count} phone numbers removed (free to use on another login)`
+            : 'Phone number removed (free to use on another login)',
+        });
+      } else {
+        const count = result.passkeys_removed;
+        lines.push({ state: 'done', text: key === 'passkeys' && count > 0 ? `${count} ${count === 1 ? 'passkey' : 'passkeys'} removed` : `${label} removed` });
+      }
     }
-    if (status === 'still_present') lines.push({ state: 'not_done', text: `${label} still set up` });
+    if (status === 'still_present') {
+      lines.push({
+        state: 'not_done',
+        text: key === 'phone_numbers' ? 'Phone number still on account (still blocks reuse on another login)' : `${label} still set up`,
+      });
+    }
     if (status === 'unknown') lines.push({ state: 'unknown', text: `${label}: couldn't confirm whether it's gone` });
   }
   const { status, sessions } = result.sign_out;
@@ -290,7 +306,7 @@ export function ResetTwoStepDialog({ user, onClose }: ResetTwoStepDialogProps) {
             {finished && result?.action === 'reset' && (
               <div className="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm text-primary-950">
                 <p className="font-semibold">What to tell {name}</p>
-                <p className="mt-1">Ask them to sign in again. If two-step sign-in is required, Payroll will walk them through setting up text codes.</p>
+                <p className="mt-1">Ask them to sign in again. If two-step sign-in is required, Payroll will walk them through setting up text codes or an authenticator app.</p>
               </div>
             )}
             {!finished && (
@@ -327,8 +343,9 @@ export function ResetTwoStepDialog({ user, onClose }: ResetTwoStepDialogProps) {
         <form onSubmit={submit} className="mt-4 space-y-4">
           <SetupPanel setup={setup} loading={loadingSetup} busy={Boolean(busy)} error={setupError} onCheckAgain={() => void loadSetup()} />
           <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
-            Resetting removes what’s listed above: text codes, the authenticator app, backup codes and passkeys. If two-step
-            sign-in is required, they’ll set it up again the next time they sign in.
+            Resetting removes what’s listed above: text codes, the authenticator app, backup codes and passkeys. Also removes
+            their phone number so it can be used on another login. If two-step sign-in is required, they’ll set it up again
+            the next time they sign in.
           </p>
           <fieldset className="min-w-0 space-y-1" disabled={Boolean(busy)}>
             <legend className="text-sm font-semibold text-neutral-900">How did you check it’s really them?</legend>

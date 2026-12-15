@@ -11,12 +11,14 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   size?: 'sm' | 'md' | 'lg';
   loading?: boolean;
   loadingLabel?: string;
+  /** Let a long label wrap onto more lines instead of staying on one. */
+  wrap?: boolean;
 }
 
 const Button = forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant = 'primary', size = 'md', disabled, loading = false, loadingLabel, children, ...props }, ref) => {
+  ({ className, variant = 'primary', size = 'md', disabled, loading = false, loadingLabel, wrap = false, children, ...props }, ref) => {
     const baseStyles =
-      'inline-flex items-center justify-center whitespace-nowrap rounded-full font-semibold tracking-[-0.01em] transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 disabled:opacity-60 disabled:pointer-events-none active:scale-[0.97] motion-reduce:active:scale-100';
+      'inline-flex items-center justify-center rounded-full font-semibold tracking-[-0.01em] transition-[background-color,border-color,color,box-shadow,transform] duration-150 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 disabled:opacity-60 disabled:pointer-events-none active:scale-[0.97] motion-reduce:active:scale-100';
 
     const variants = {
       primary:
@@ -41,7 +43,7 @@ const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     return (
       <button
         ref={ref}
-        className={cn(baseStyles, variants[variant === 'default' || variant === 'destructive' ? aliases[variant] : variant], sizes[size], className)}
+        className={cn(baseStyles, wrap ? 'whitespace-normal' : 'whitespace-nowrap', variants[variant === 'default' || variant === 'destructive' ? aliases[variant] : variant], sizes[size], className)}
         disabled={disabled || loading}
         aria-busy={loading || undefined}
         {...props}
