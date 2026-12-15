@@ -557,6 +557,11 @@ module Api
                 use_manual_hours = !manual_change || hours_source_write.accept?(payroll_item, source: "manual")
                 if use_manual_hours && wage_rate_hours.present?
                   apply_wage_rate_hours(payroll_item, wage_rate_hours, employee)
+                elsif use_manual_hours && Timekeeping::NativeExactPay.requires_buckets?(payroll_item)
+                  # Payroll time priced these hours by rate bucket. As on the
+                  # worksheet row, sending no buckets keeps them, and new
+                  # scalar hours can't replace them.
+                  raise ArgumentError, Timekeeping::NativeExactPay::CHANGED if manual_change
                 elsif use_manual_hours
                   payroll_item.clear_wage_rate_hours!
                   sync_pay_rate_from_employee(payroll_item, employee) unless @preserve_entered_pay_rates || preserve_correction_rate

@@ -152,6 +152,35 @@ module Timekeeping
       }
     end
 
+    # The paycheck is priced by wage rate bucket when the preview priced the
+    # time by work category (even if all of it landed on one rate, such as a
+    # secondary rate) or at more than one wage rate. The preview and apply
+    # share this rule through the preview's rate_source.
+    def self.rate_bucket_pay?(pay_preview)
+      segments = Array(pay_preview.to_h["rate_segments"])
+      return false if segments.empty? || segments.any? { |segment| segment["employee_wage_rate_id"].nil? }
+
+      pay_preview["rate_source"] == "work_category" || segments.map { |segment| segment["employee_wage_rate_id"] }.uniq.many?
+    end
+
+    # The rate buckets as approval compares them (PayrollSourceFreshness):
+    # each rate with its hours and exact pay. A missing or unreadable amount
+    # stays distinct from zero, because the calculator prices a bucket that
+    # lacks either amount at hours x rate.
+    def self.saved_buckets(entries)
+      Array(entries).map do |entry|
+        amounts = Timekeeping::NativeExactPay::KEYS.map do |key|
+          next "missing" unless entry.key?(key)
+
+          value = BigDecimal(entry[key].to_s, exception: false)
+          value&.finite? ? value.round(2).to_s("F") : "invalid"
+        end
+        [ entry["employee_wage_rate_id"].to_i, entry["rate"].to_d.round(2).to_s("F"),
+          *entry.values_at("regular_hours", "overtime_hours", "holiday_hours", "pto_hours").map { |value| value.to_d.round(2).to_s("F") },
+          *amounts ]
+      end.sort
+    end
+
     def initialize(pay_period:, actor:, hours_write:, preview: Timekeeping::NativeHoursWorksheetPreview.new)
       @pay_period = pay_period
       @actor = actor
@@ -278,13 +307,14 @@ module Timekeeping
             "or rehire the worker, before paying it.")
           next
         end
-        problem = row_problem(row, employee, item)
+        rate_plan = rate_plan(row, employee, item) if multi_rate?(row)
+        problem = row_problem(row, employee, item, rate_plan)
         if problem
           blockers << blocker(row, *problem)
           next
         end
         plans << { row: row, employee: employee, item: item, outcome: "apply",
-          revisions: Array(revisions_by_employee[row["employee_id"]]) }
+          revisions: Array(revisions_by_employee[row["employee_id"]]), rate_plan: rate_plan }
       end
       raise Error.new("apply_blocked", blocked_message(blockers), details: { "blockers" => blockers }) if blockers.any?
 
@@ -327,6 +357,8 @@ module Timekeeping
         day_count: paid_lines.sum { |line| line["day_count"] },
         evidence: {
           "version" => 1,
+          # Which source evidence source_digest covers (PayrollSourceFreshness).
+          "source_evidence_version" => PayrollSourceFreshness::EVIDENCE_VERSION,
           "manifest_version" => manifest.dig("manifest", "manifest_version"),
           "pay_period_start_date" => @pay_period.start_date.iso8601,
           "pay_period_end_date" => @pay_period.end_date.iso8601,
@@ -399,7 +431,7 @@ module Timekeeping
       Array(revisions).map { |rev| Date.iso8601(rev["work_date"]) }.select { |date| date > employee.termination_date }.sort
     end
 
-    def row_problem(row, employee, item)
+    def row_problem(row, employee, item, rate_plan = nil)
       name = row["employee_name"]
       hours = row["compensable_hours"].to_h
       pay = row["pay_preview"].to_h
@@ -417,8 +449,9 @@ module Timekeeping
       unless pay["supported"]
         return [ pay["rate_profile_status"].presence || "unsupported_pay", "#{name}: #{pay['suppression_reason']}" ]
       end
+      multi_rate = !rate_plan.nil?
       rates = Array(pay["rate_segments"]).map { |segment| segment["rate"] }.uniq
-      if pay["calculation_method"] != "single_rate" || rates.size > 1 || pay["pay_rate"].nil?
+      if !multi_rate && (pay["calculation_method"] != "single_rate" || rates.size > 1 || pay["pay_rate"].nil?)
         return [ "unsupported_mixed_rate", "#{name} has more than one pay rate in this period. " \
           "Payroll time pays one verified rate for now. Enter these hours another way." ]
       end
@@ -426,20 +459,184 @@ module Timekeeping
       unless compensation.employment_type == "hourly" && (item.nil? || item.new_record? || item.employment_type == "hourly")
         return [ "unsupported_pay_basis", "#{name} is not paid hourly in Payroll. Payroll time pays hourly workers only." ]
       end
-      rate = employee.default_payroll_rate_on(@pay_period.end_date).to_d
-      unless rate == pay["pay_rate"].to_d
-        return [ "rate_mismatch", "#{name}'s Payroll rate (#{format_rate(rate)}) does not match the rate in Payroll time " \
-          "(#{format_rate(pay['pay_rate'])}). Check the pay rate, refresh the preview, then apply." ]
-      end
-      if (bucket = repriced_leave_bucket(item, rate))
-        return [ "unsupported_mixed_rate", "#{name} has holiday or PTO hours saved at #{format_rate(bucket)}, not " \
-          "#{format_rate(rate)}. Payroll time prices them at one rate and would change that pay. " \
-          "Enter these hours another way." ]
+      if multi_rate
+        return rate_plan.problem if rate_plan.problem
+      else
+        rate = employee.default_payroll_rate_on(@pay_period.end_date).to_d
+        unless rate == pay["pay_rate"].to_d
+          return [ "rate_mismatch", "#{name}'s Payroll rate (#{format_rate(rate)}) does not match the rate in Payroll time " \
+            "(#{format_rate(pay['pay_rate'])}). Check the pay rate, refresh the preview, then apply." ]
+        end
+        if (bucket = repriced_leave_bucket(item, rate))
+          return [ "unsupported_mixed_rate", "#{name} has holiday or PTO hours saved at #{format_rate(bucket)}, not " \
+            "#{format_rate(rate)}. Payroll time prices them at one rate and would change that pay. " \
+            "Enter these hours another way." ]
+        end
       end
       if (readiness = PayrollReadinessPolicy.readiness_blocker_for(pay_period: @pay_period, employee: employee, payroll_item: item))
         return [ "employee_readiness_incomplete", "#{name}: #{readiness.reason}" ]
       end
       nil
+    end
+
+    def multi_rate?(row)
+      self.class.rate_bucket_pay?(row["pay_preview"])
+    end
+
+    # A multi-rate worker's paycheck buckets, one per wage rate, or why not.
+    RatePlan = Data.define(:buckets, :pay_rate, :problem)
+
+    # One paycheck bucket per wage rate, for the payroll calculator's existing
+    # multi-rate path. Each bucket keeps the in-period hours worked at its
+    # rate, regular and overtime as the preview split them, plus their pay in
+    # exact cents: straight time at the rate, and each overtime hour at the
+    # rate plus half the workweek's weighted regular rate (29 CFR 778.115:
+    # straight time over every hour of the workweek). That premium does not
+    # depend on which rate an overtime hour fell on, so either half of a
+    # workweek that spans two payrolls prices cleanly. Each workweek's cents
+    # are apportioned to the preview's own rounded workweek pay, so the
+    # paycheck, the preview and the comparator agree to the cent. Holiday and
+    # PTO hours already saved stay with the rate they were saved at.
+    def rate_plan(row, employee, item)
+      name = row["employee_name"]
+      pay = row["pay_preview"]
+      segments = Array(pay["rate_segments"])
+      current = employee.wage_rates_on(@pay_period.end_date).index_by(&:id)
+      segments.each do |segment|
+        rate = current[segment["employee_wage_rate_id"]]
+        next if rate && rate.rate.to_d.round(2) == rate.rate.to_d && rate.rate.to_d == BigDecimal(segment["rate"].to_s)
+
+        label = segment["label"] || "pay"
+        return RatePlan.new(buckets: nil, pay_rate: nil, problem: [ "rate_mismatch", "#{name}'s #{label} rate " \
+          "(#{format_rate(segment['rate'])}) in Payroll time is not one of their current Payroll rates. " \
+          "Check the pay rates, refresh the preview, then apply." ])
+      end
+
+      calculations = Array(pay["workweek_rate_calculations"]).index_by { |calc| calc["workweek_started_on"] }
+      seconds = Hash.new { |hash, id| hash[id] = { regular: 0, overtime: 0 } }
+      cents = Hash.new { |hash, id| hash[id] = { regular: 0, overtime: 0 } }
+      segments.group_by { |segment| segment["workweek_started_on"] }.each do |week, week_segments|
+        calc = calculations.fetch(week)
+        week_seconds = week_segments.sum { |segment| segment["workweek_worked_seconds"].to_i }
+        straight = week_segments.sum(0r) { |segment| segment["workweek_worked_seconds"].to_i * current.fetch(segment["employee_wage_rate_id"]).rate.to_r }
+        regular_rate = week_seconds.positive? ? straight / week_seconds : 0r
+        parts = week_segments.flat_map do |segment|
+          id = segment["employee_wage_rate_id"]
+          rate = current.fetch(id).rate.to_r
+          overtime = segment["period_overtime_seconds"].to_i
+          regular = segment["period_worked_seconds"].to_i - overtime
+          seconds[id][:regular] += regular
+          seconds[id][:overtime] += overtime
+          [ [ id, :regular, regular * rate / 3600 ], [ id, :overtime, overtime * (rate + regular_rate / 2) / 3600 ] ]
+        end
+        target = (BigDecimal(calc["period_gross_pay"].to_s) * 100).round.to_i
+        placed = apportion(target, parts.map(&:last))
+        unless placed
+          return RatePlan.new(buckets: nil, pay_rate: nil, problem: [ "unsupported_mixed_rate", "#{name}'s pay for the " \
+            "workweek of #{Date.iso8601(week).strftime('%b %-d')} can't be split across their rates to the cent. " \
+            "Enter these hours another way." ])
+        end
+        placed.each_with_index do |part_cents, index|
+          id, kind, = parts[index]
+          cents[id][kind] += part_cents
+        end
+      end
+
+      # A rate worked only in the other half of a spanning workweek sets the
+      # regular rate but has no time on this paycheck.
+      ids = seconds.keys.select { |id| (seconds[id].values + cents[id].values).any?(&:nonzero?) }.sort
+      hours = row["compensable_hours"]
+      regular = hundredths(hours["regular_hours"].to_d.round(2), ids.map { |id| Rational(seconds[id][:regular], 3600) })
+      overtime = hundredths(hours["overtime_hours"].to_d.round(2), ids.map { |id| Rational(seconds[id][:overtime], 3600) })
+      buckets = ids.each_with_index.map do |id, index|
+        rate = current.fetch(id)
+        bucket(rate).merge("regular_hours" => regular[index], "overtime_hours" => overtime[index],
+          "regular_pay" => (cents[id][:regular].to_d / 100).to_s("F"), "overtime_pay" => (cents[id][:overtime].to_d / 100).to_s("F"))
+      end
+      pay_rate = employee.default_payroll_rate_on(@pay_period.end_date).to_d
+      problem = carry_saved_leave!(buckets, item, current, pay_rate, name)
+      RatePlan.new(buckets: buckets, pay_rate: pay_rate, problem: problem)
+    end
+
+    def bucket(rate)
+      { "employee_wage_rate_id" => rate.id, "label" => rate.label, "rate" => rate.rate.to_d, "is_primary" => rate.is_primary,
+        "active" => true, "regular_hours" => 0.to_d, "overtime_hours" => 0.to_d, "holiday_hours" => 0.to_d, "pto_hours" => 0.to_d,
+        "regular_pay" => "0.0", "overtime_pay" => "0.0", "exact_rate" => rate.rate.to_d.to_s("F") }
+    end
+
+    # Whole cents summing to `target`, in proportion to exact dollar parts:
+    # floors first, then the largest remainders take the difference, or the
+    # smallest give it back. Only parts with work take part, and a part never
+    # gives back below zero, so no rate shows a negative earning. Nil when the
+    # cents can't be placed that way (the caller holds the worker).
+    def apportion(target, exacts)
+      cents = exacts.map { |value| value * 100 }
+      parts = cents.map(&:floor)
+      remainder = target - parts.sum
+      worked = cents.each_index.select { |index| exacts[index].positive? }
+      order = worked.sort_by { |index| [ -(cents[index] - cents[index].floor), index ] }
+      if remainder.positive?
+        return nil if order.empty?
+
+        remainder.times { |step| parts[order[step % order.size]] += 1 }
+      elsif remainder.negative?
+        order.reverse.cycle.first(order.size * remainder.abs).each do |index|
+          break if remainder.zero?
+          next unless parts[index].positive?
+
+          parts[index] -= 1
+          remainder += 1
+        end
+        return nil unless remainder.zero?
+      end
+      parts
+    end
+
+    # Holiday and PTO hours already on the paycheck move into the buckets at
+    # the rate they were saved at, so Payroll time never reprices them. Leave
+    # saved at a rate that is no longer active can't be carried.
+    def carry_saved_leave!(buckets, item, current, pay_rate, name)
+      return unless item&.persisted?
+
+      saved = item.wage_rate_hours
+      leave = if saved.any?
+        saved.select { |entry| entry["holiday_hours"].to_d.positive? || entry["pto_hours"].to_d.positive? }
+      elsif item.holiday_hours.to_d.positive? || item.pto_hours.to_d.positive?
+        primary = current.values.find(&:is_primary) || current.values.first
+        unless primary && primary.rate.to_d == item.pay_rate.to_d
+          return [ "unsupported_mixed_rate", "#{name} has holiday or PTO hours saved at #{format_rate(item.pay_rate)}, " \
+            "which is not their primary pay rate. Payroll time would change that pay. Enter these hours another way." ]
+        end
+        [ { "employee_wage_rate_id" => primary.id, "rate" => primary.rate.to_d,
+          "holiday_hours" => item.holiday_hours.to_d, "pto_hours" => item.pto_hours.to_d } ]
+      else
+        []
+      end
+      leave.each do |entry|
+        rate = current[entry["employee_wage_rate_id"].to_i]
+        unless rate && rate.rate.to_d == BigDecimal(entry["rate"].to_s)
+          return [ "unsupported_mixed_rate", "#{name} has holiday or PTO hours saved at #{format_rate(entry['rate'])}, " \
+            "which is not one of their current pay rates. Payroll time would change that pay. Enter these hours another way." ]
+        end
+
+        target = buckets.find { |row| row["employee_wage_rate_id"] == rate.id }
+        target ||= bucket(rate).tap { |row| buckets << row }
+        target["holiday_hours"] += entry["holiday_hours"].to_d
+        target["pto_hours"] += entry["pto_hours"].to_d
+      end
+      buckets.sort_by! { |bucket| bucket["employee_wage_rate_id"] }
+      nil
+    end
+
+    # Splits a total of hundredths of an hour across exact parts by largest
+    # remainder, in order, so the parts add back to the paid total.
+    def hundredths(total, exacts)
+      cents = exacts.map { |value| value * 100 }
+      parts = cents.map(&:floor)
+      remainder = (total * 100).to_i - parts.sum
+      cents.each_with_index.sort_by { |value, index| [ -(value - value.floor), index ] }.first(remainder.clamp(0, parts.size))
+        .each { |_value, index| parts[index] += 1 }
+      parts.map { |part| part.to_d / 100 }
     end
 
     # Holiday and PTO hours saved in a job's own hours move onto the paycheck,
@@ -540,7 +737,9 @@ module Timekeeping
       # application evidence records the rounded hours that were paid.
       regular = hours["regular_hours"].to_d.round(2)
       overtime = hours["overtime_hours"].to_d.round(2)
-      rate = row.dig("pay_preview", "pay_rate").to_d
+      rate_plan = plan[:rate_plan]
+      rate = rate_plan ? rate_plan.pay_rate : row.dig("pay_preview", "pay_rate").to_d
+      buckets = rate_plan&.buckets
       days = native_days(row, plan[:revisions])
       item = plan[:item] || @pay_period.payroll_items.build(employee_id: employee.id, company_id: company.id)
       previous = { "previous_source" => (HoursSources::Write.source_for(item) if item.persisted?),
@@ -550,8 +749,16 @@ module Timekeeping
         "regular_hours" => regular.to_s("F"), "overtime_hours" => overtime.to_s("F"), "pay_rate" => rate.to_s("F"),
         "day_count" => days.size, "days" => days
       )
+      if buckets
+        line["calculation_method"] = row.dig("pay_preview", "calculation_method")
+        line["wage_rate_hours"] = buckets.map do |bucket|
+          bucket.slice("employee_wage_rate_id", "label", "regular_pay", "overtime_pay", "exact_rate").merge(
+            bucket.slice("rate", "regular_hours", "overtime_hours", "holiday_hours", "pto_hours").transform_values { |value| value.to_s("F") }
+          )
+        end
+      end
 
-      if unchanged?(item, regular, overtime, rate, days)
+      if unchanged?(item, regular, overtime, rate, days, buckets)
         return [ line.merge("outcome" => "unchanged", "payroll_item_id" => item.id), false ]
       end
 
@@ -568,10 +775,18 @@ module Timekeeping
       end
 
       item.sync_default_payroll_adjustments!(employee) if item.new_record?
-      # Keep them on the paycheck, so clearing those buckets never drops pay.
-      item.holiday_hours = [ item.holiday_hours.to_d, bucket_holiday ].max if bucket_holiday.positive?
-      item.pto_hours = [ item.pto_hours.to_d, bucket_pto ].max if bucket_pto.positive?
-      item.clear_wage_rate_hours!
+      if buckets
+        # The calculator's multi-rate path prices each rate's hours, saved
+        # leave included (rate_plan carried it into its bucket).
+        item.wage_rate_hours = buckets
+        item.holiday_hours = buckets.sum { |bucket| bucket["holiday_hours"] }
+        item.pto_hours = buckets.sum { |bucket| bucket["pto_hours"] }
+      else
+        # Keep them on the paycheck, so clearing those buckets never drops pay.
+        item.holiday_hours = [ item.holiday_hours.to_d, bucket_holiday ].max if bucket_holiday.positive?
+        item.pto_hours = [ item.pto_hours.to_d, bucket_pto ].max if bucket_pto.positive?
+        item.clear_wage_rate_hours!
+      end
       item.hours_worked = regular
       item.overtime_hours = overtime
       item.pay_rate = rate
@@ -619,17 +834,19 @@ module Timekeeping
       end
     end
 
-    def unchanged?(item, regular, overtime, rate, days)
+    def unchanged?(item, regular, overtime, rate, days, buckets)
       return false unless item.persisted? && item.hours_source_key == SOURCE_KEY &&
         item.timekeeping_source == TIMEKEEPING_SOURCE
       return false unless item.hours_worked.to_d == regular && item.overtime_hours.to_d == overtime &&
-        item.pay_rate.to_d == rate && item.wage_rate_hours.empty?
+        item.pay_rate.to_d == rate && saved_buckets(item.wage_rate_hours) == saved_buckets(buckets)
 
       saved = item.payroll_time_allocations.native_clock.order(:work_date)
         .pluck(:daily_time_record_id, :regular_hours, :overtime_hours)
         .map { |id, reg, ot| [ id, reg.to_d, ot.to_d ] }
       saved == days.map { |day| [ day["daily_time_record_id"], day["regular_hours"].to_d, day["overtime_hours"].to_d ] }
     end
+
+    def saved_buckets(entries) = self.class.saved_buckets(entries)
 
     # A worker whose Payroll time hours are no longer in the native time (for
     # example, every shift was corrected away) goes back to zero hours here, so
@@ -648,6 +865,11 @@ module Timekeeping
           item.payroll_time_allocations.native_clock.delete_all
           item.hours_worked = 0
           item.overtime_hours = 0
+          # A multi-rate paycheck keeps only the leave saved in its rate buckets.
+          if item.wage_rate_hours.any?
+            leave = item.wage_rate_hours.select { |entry| entry["holiday_hours"].positive? || entry["pto_hours"].positive? }
+            leave.empty? ? item.clear_wage_rate_hours! : item.wage_rate_hours = leave.map { |entry| entry.merge("regular_hours" => 0, "overtime_hours" => 0).except("regular_pay", "overtime_pay") }
+          end
           item.hours_source_key = nil
           item.timekeeping_source = nil
           item.timekeeping_context_snapshot = {}

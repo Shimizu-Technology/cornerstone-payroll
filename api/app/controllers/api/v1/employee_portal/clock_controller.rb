@@ -118,7 +118,10 @@ module Api
             active_break_fully_relieved: input["active_break_fully_relieved"],
             active_break_interrupted: input["active_break_interrupted"],
             breaks: input["breaks"],
-            exceptions: input["exceptions"] || []
+            exceptions: input["exceptions"] || [],
+            site_id: input["site_id"],
+            work_category_id: input["work_category_id"],
+            assignment_version: input["assignment_version"]
           )
           skip_default_audit_log!
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed

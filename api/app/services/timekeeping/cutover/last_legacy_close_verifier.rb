@@ -156,9 +156,11 @@ module Timekeeping
           return
         end
         (@proof[:seal_ids] ||= []) << seal.id
-        unless seal.payable_revision_digest == current.payable_revision_digest &&
+        version = seal.evidence["version"]
+        current = current.as_of(version)
+        unless version.in?(1..PayrollSourceFreshness::EVIDENCE_VERSION) && seal.payable_revision_digest == current.payable_revision_digest &&
             seal.source_digest == current.source_digest && seal.native_manifest_digest == current.native_manifest_digest &&
-            seal.evidence["version"] == 1 && seal.entries == current.entries && seal.spanning_started_on == current.spanning_started_on &&
+            seal.entries == current.entries && seal.spanning_started_on == current.spanning_started_on &&
             seal.spanning_ended_on == current.spanning_ended_on && seal.material_ended_on == current.material_ended_on
           @blockers << "stale_source_seal"
         end

@@ -16,7 +16,9 @@ module TaxMigration
   # - the isolated Tax runtime verifies (fail closed);
   # - actor holds an active Tax admin grant in the organization;
   # - org.tax_practice.client_portal is on.
-  # Sending also refuses unless portal email delivery is configured and the
+  # Sending also refuses while the organization's Tax client-portal email is
+  # held (TaxPortal::EmailHold, audited; a dry run still counts and reports
+  # email_held), and unless portal email delivery is configured and the
   # firm has a portal host label, and, for a live (non-demo) organization,
   # unless it has an active tax_practice_counsel compliance clearance and the
   # caller passes confirm_live_onboarding: true. In a demo organization every
@@ -37,9 +39,11 @@ module TaxMigration
     # preview: [{ link_id:, tax_client_id:, outcome:, delivery: }] in link
     # order. outcome is invited, or email_failed when the invitation was
     # issued but its email wasn't sent (delivery: failed or skipped).
-    Report = Data.define(:organization_id, :dry_run, :counts, :preview) do
+    # email_held: whether TaxPortal::EmailHold holds this organization's email.
+    Report = Data.define(:organization_id, :dry_run, :email_held, :counts, :preview) do
       def to_h
-        { "organization_id" => organization_id, "dry_run" => dry_run, "counts" => counts, "preview" => preview }
+        { "organization_id" => organization_id, "dry_run" => dry_run, "email_held" => email_held, "counts" => counts,
+          "preview" => preview }
       end
     end
 
@@ -87,7 +91,8 @@ module TaxMigration
           end
           preview << row
         end
-        report = Report.new(organization_id: @organization.id, dry_run: @dry_run, counts: counts.sort.to_h, preview: preview)
+        report = Report.new(organization_id: @organization.id, dry_run: @dry_run,
+          email_held: TaxPortal::EmailHold.held?(@organization), counts: counts.sort.to_h, preview: preview)
         audit_summary!(report) unless @dry_run
         PayrollTelemetry.log(:info, ACTION, organization_id: @organization.id, dry_run: @dry_run, counts: report.counts)
         report
@@ -201,6 +206,11 @@ module TaxMigration
       raise Refused, "Turn on org.tax_practice.client_portal first" unless self.class.client_portal_on?(@organization)
       return if @dry_run
 
+      if TaxPortal::EmailHold.held?(@organization)
+        TaxPortal::EmailHold.audit_held!(organization: @organization, action: "#{ACTION}#held", actor: @actor,
+          channel: TaxPortal::InviteEmail::CHANNEL)
+        raise Refused, "Tax client portal email is on hold for this organization"
+      end
       raise Refused, "Portal email delivery isn't configured" unless TaxPortal::InviteEmail.delivery_configured?
       unless TaxPortalOriginRegistry.portal_origin(@organization.portal_host_label)
         raise Refused, "The firm needs a portal host label before invitations go out"

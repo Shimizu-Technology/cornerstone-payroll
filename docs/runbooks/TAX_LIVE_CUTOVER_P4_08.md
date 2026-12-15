@@ -44,30 +44,58 @@ Check each gate before its dependent step and again before 11A.
 - [ ] The deployed build has released `timekeeping.phone_clock` out of
   `ModuleSwitch::DEMO_ONLY_KEYS` for live companies. Require
   `ModuleSwitch.demo_only_key?("timekeeping.phone_clock") == false` in the
-  production Payroll console. The reviewed build still lists the key. PR #1276's
-  `RehearsalDeployment.rehearsal_time_history_allowed?` exception is **isolated
-  rehearsal only**. Never use it, rehearsal settings or either rehearsal rake
+  production Payroll console. #1308 (merged) removed it from the list on
+  `main` and gates real-company activation; confirm the deployed build includes
+  it. PR #1276's `RehearsalDeployment.rehearsal_time_history_allowed?` exception is **isolated
+  rehearsal only**. Never use it, rehearsal settings or any rehearsal rake
   task in production.
-- [ ] If historical `unassigned_time` needs bulk acceptance, verify the `p2.18`
-  change is deployed and #841 supports audited bulk `accept_as_is` for that set.
-  The current controller handles one item per request. Stop if bulk is needed
-  and unavailable.
+- [ ] If historical `unassigned_time` needs bulk acceptance, verify the deployed
+  build includes #1300 (`p2.18`, merged), which adds audited bulk `accept_as_is`
+  for open `unassigned_time` items (#841): the Staff Time History bulk action
+  (`POST /api/v1/admin/timekeeping_staff_time_history/items/bulk_accept_unassigned`)
+  or the dry-run-first `staff_time_history:bulk_accept_unassigned` task. Stop if
+  bulk is needed and the deployed build lacks it.
 - [ ] Both apps have the rehearsed changes and all required migrations. In
   production, `DatabaseIntegrity.verify!` and
   `RlsDatabase.verify_isolated_runtime!(ActiveRecord::Base.connection)` pass
   without overrides, and `RlsContextGuard.enabled?` is true.
-- [ ] The **Tax-specific portal email hold** (`#1313`) is merged and deployed
-  before Step 5 records clearance, and therefore before live Step 10
-  (`org.tax_practice.client_portal` activation). It lets Payroll hold Tax
-  onboarding email independently of the deployment-wide
+- [ ] The **Tax-specific portal email hold** (`TaxPortal::EmailHold`, #1313) is
+  deployed before Step 5 records clearance, and therefore before live Step 10
+  (`org.tax_practice.client_portal` activation). It holds Tax client-portal
+  invitation email independently of the deployment-wide
   `PORTAL_EMAIL_NOTIFICATIONS_ENABLED` flag. That flag gates live Payroll,
   Employee, W-9 and Website notifications for every firm sharing the
-  deployment, so it cannot serve as the Tax hold. Verify the hold is on before
-  Step 10 and stays on through Step 11.
+  deployment, so it cannot serve as the Tax hold. The hold fails closed: an
+  organization is held unless its ID is listed in
+  `TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS` (comma-separated organization
+  IDs, for example `1` or `1,3`). An unset or blank value holds every
+  organization, and any malformed entry (`*`, `all`, `01`, a trailing comma)
+  holds every organization. Verify the hold is on before Step 10 and stays on
+  through Step 11 (see [Verify the Tax email hold](#verify-the-tax-email-hold)).
 - [ ] The operator and firm leadership jointly approve the quiet window,
   rollback deadline and traffic plan (`gate-p4-a2`). Staff know when to stop
   entering time. Confirm authorized J2 and J3 test access and verify Steps
   1–10 before the drain.
+
+### Verify the Tax email hold
+
+In the Payroll production console:
+
+```ruby
+TaxPortal::EmailHold.status_for(organization)
+# held:     { organization_id: <id>, held: true, released: false, reason: "env_unset" }
+#           (or "organization_not_released" while other firms are listed)
+# released: { organization_id: <id>, held: false, released: true, reason: "released" }
+```
+
+Stop if `reason` is `"invalid_configuration"`: the list is malformed and every
+firm's Tax email is held until it is fixed. While held,
+`TaxPortal::InviteEmail.deliver` returns `:held` without sending, the
+onboarding campaign's send refuses before converting any link, and each is
+recorded in `tax_audit_logs` as a denied `security` entry
+(`tax_portal_email#held` or `tax_portal_onboarding_campaign#held`) with IDs
+and a reason code only. The campaign's dry run still works and reports
+`email_held: true`.
 
 ## Days ahead · dark staging, no downtime
 
@@ -100,8 +128,9 @@ immediately.
   firms, and skipped notifications do not replay. During dark pre-staging
   `org.tax_practice.workspace` and `org.tax_practice.client_portal` stay off,
   and `TaxMigration::PortalOnboardingCampaign` refuses while `client_portal` is
-  off, so the switches already prevent Tax email delivery. Use the Tax-specific
-  email hold (`#1313`) from before Step 10 through Step 11. Keep legacy read
+  off, so the switches already prevent Tax email delivery. Keep the firm's
+  organization ID out of `TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS` (the Tax
+  email hold, #1313) from before Step 10 through Step 11. Keep legacy read
   access, the signed choices and history feeds, and the protected migration
   inputs ready.
 
@@ -114,7 +143,8 @@ Preserve stored objects, backups and the existing production routes.
 and the Step 6 portal host label, check
 `OrganizationComplianceClearance.active_for?(organization, "tax_practice_counsel")`.
 If a valid clearance already exists, the clearance-only activation lock below
-will not be in effect once Steps 2 and 6 are staged: confirm `#1313` and all
+will not be in effect once Steps 2 and 6 are staged: confirm
+`TaxPortal::EmailHold.status_for(organization)` reports `held: true` and all
 access holds are verified before proceeding.
 
 For both entitlement steps use Platform Admin as a `super_admin`
@@ -223,7 +253,8 @@ clearance is still held, read the readiness for all three Tax switches
 `tax_practice_counsel_clearance`. Any other failing check means staging is
 incomplete: fix it before the window. (If a valid clearance already existed
 before staging, confirm `on: false` and all other checks pass, and verify the
-access holds and `#1313` are enforced before leaving the switches reachable.)
+access holds and the Tax email hold are enforced before leaving the switches
+reachable.)
 
 ## Before the window · timekeeping and #841, no downtime
 
@@ -247,11 +278,29 @@ After switchover, `Timekeeping::PracticeChoices::NativeFeed` supplies native
 IDs and Sync writes `source_instance: "tax_practice"`. Those rows cannot
 satisfy the legacy lookups. Sync refuses a source that no longer matches.
 
-1. Recheck the Phone clock release gate. With `:manage_organization`, Payroll
-   access and company access, use the normal company control for
-   `ModuleSwitch.turn_on!(company, "timekeeping.phone_clock", actor: actor, expected_id: latest_id)`.
-   Use the company's `latest_id` even after a previous closure, or `nil` for
-   no history. Verify it is on. Keep live clock use on hold.
+1. Recheck the Phone clock release gate, then turn Phone clock on for the
+   practice company through the authenticated company control only: the
+   Modules switches on the company's client profile
+   (`PATCH /api/v1/admin/companies/<company_id>/module_switches` with
+   `key: "timekeeping.phone_clock"` in the request body),
+   as an admin with `:manage_organization`, Payroll access and company
+   access. Never call `ModuleSwitch.turn_on!` from a console or use a
+   rehearsal task here. The control enforces the #1308 general-availability
+   gates ([Phone clock GA](../TIMEKEEPING_PHONE_CLOCK_GA.md)), so have them
+   ready first:
+   - the client's recorded approval of the **current** wording revision
+     (Step 7);
+   - no active external timekeeping source on the company (single clock);
+   - written results for both readiness checks, `workweek_and_breaks` and
+     `walkthrough`, as the GA document describes;
+   - the admin's own second factor verified within the last 10 minutes
+     (`MfaPolicy::STEP_UP_MAX_AGE_MINUTES`), with no Sign in as or other
+     impersonation session.
+
+   The control uses the company's latest switch ID (even after a previous
+   closure) or none when there is no history. Verify it is on, record the
+   activation ID and the readiness evidence location in the cutover log, and
+   keep live clock use on hold.
 2. With `:manage_client_administration`, run
    `POST /api/v1/admin/timekeeping_practice_choices/refresh` for that company.
    This audited request runs `Timekeeping::PracticeChoices::Sync` with the
@@ -293,15 +342,16 @@ satisfy the legacy lookups. Sync refuses a source that no longer matches.
 
 ### Step 5 · Record clearance (held until cutover, immediately before Step 9)
 
-Run this step only after Steps 1–4 and 6–8 are done, the `#1313` Tax email hold
-is deployed (see the hard gates) and the access holds are verified.
+Run this step only after Steps 1–4 and 6–8 are done, the Tax email hold
+reports `held: true` for the firm (see the hard gates) and the access holds are
+verified.
 
 **Why it waits.** Once entitlements (Step 2) and the branded portal host label
 (Step 6) are staged, `tax_practice_counsel` clearance is the **only** failing
 readiness check on all three Tax switches (`workspace`, `client_portal` and
 `public_intake`). Recording it days ahead would let any active `org_admin` with
-MFA turn those switches on before the cutover window opens, and before `#1313`
-or the staff holds are in place. Holding clearance until now keeps a hard
+MFA turn those switches on before the cutover window opens, and before the Tax
+email hold or the staff holds are verified. Holding clearance until now keeps a hard
 `super_admin` plus fresh-MFA fail-closed lock on all three switches during dark
 staging. If a valid clearance already exists, that lock is not in effect:
 confirm the holds before leaving the switches reachable.
@@ -355,8 +405,9 @@ website entitlement and isolation, no Tax step-up). Leave the site unpublished.
 Have the reviewer confirm the permanent label choice, then enable
 `org.tax_practice.client_portal` (Tax checks plus `portal_host_label_configured`).
 Verify both switches and the access holds. Leave public intake off until
-Step 11D. Before enabling `client_portal`, confirm the `#1313` Tax email hold
-is on and keep it on through Step 11. Do not touch the deployment-wide
+Step 11D. Before enabling `client_portal`, confirm
+`TaxPortal::EmailHold.status_for(organization)` reports `held: true` and keep
+the firm's ID out of `TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS` through Step 11. Do not touch the deployment-wide
 `PORTAL_EMAIL_NOTIFICATIONS_ENABLED` flag. Do not invite anyone.
 
 ## Step 11 · Live quiet window
@@ -602,14 +653,41 @@ unpublishes the site and removes custom-domain routing. Turning off
 
 ## Step 12 · Onboard clients after smoke
 
-Require reviewer approval of both smoke results. Release the `#1313` Tax email
-hold in Payroll, apply the change and confirm
-`TaxPortal::InviteEmail.delivery_configured?`. The deployment-wide
+Require reviewer approval of both smoke results. The deployment-wide
 `PORTAL_EMAIL_NOTIFICATIONS_ENABLED` flag must already be `true`, as it is for
 the other live firms. If it is not, changing it affects every firm on the
 deployment: stop and get separate approval first. Recheck the active Tax
 admin grant, portal switch, host, isolated runtime and counsel clearance.
-Run the preview again against the migrated links.
+
+**Release the Tax email hold for this firm only.** This is a deliberate,
+recorded step; nothing else releases it.
+
+1. Read the current list (on the Payroll service's environment settings, not
+   in chat) and confirm the firm is still held:
+   `TaxPortal::EmailHold.status_for(organization)` reports `held: true`.
+2. Set `TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS` to the current list plus
+   this firm's organization ID (comma-separated, no spaces needed, no trailing
+   comma; for example `3` becomes `3,7`) on every Payroll service that runs
+   the campaign or sends portal invitations (web and workers), then apply the
+   change and wait until every instance has restarted on it.
+3. In a console on **each** restarted Payroll service that sends (web and
+   workers), confirm:
+
+   ```ruby
+   TaxPortal::EmailHold.status_for(organization)
+   # => { organization_id: <id>, held: false, released: true, reason: "released" }
+   TaxPortal::InviteEmail.delivery_allowed_for?(organization)   # => true
+   ```
+
+   Stop and restore the previous list if `reason` is anything but
+   `"released"` on any service; `"invalid_configuration"` means the list is
+   malformed and holds every firm.
+4. Record in the cutover log: `email_hold_released_at` (UTC), the organization
+   ID released, the full released-ID list after the change, the services
+   changed, the operator's and approving reviewer's user IDs, and the
+   `status_for` result. IDs, booleans and timestamps only.
+
+**Preview, then send.** Run the preview again against the migrated links.
 
 ```ruby
 p TaxMigration::PortalOnboardingCampaign.new(
@@ -633,6 +711,39 @@ Record **counts only**. Compare `invited` with `email_sent`. Investigate
 the private staff workflow. A failed or skipped delivery can leave an issued
 invitation. Use Portal Access to resend after correction. A rerun selects
 only still-staged links. Never assume a rerun resends issued invitations.
+
+### Step 12R · Hold the firm's Tax email again (only if needed)
+
+Not part of the normal send. Use it only if the reviewer decides to stop
+client email for this firm after the release (for example, a delivery problem
+or a wrong audience). It affects only this firm's Tax client-portal email.
+
+1. Remove **only this firm's** organization ID from
+   `TAX_PORTAL_EMAIL_RELEASED_ORGANIZATION_IDS` on every Payroll service that
+   sends (web and workers). Keep every other released ID exactly as it was,
+   comma-separated with no trailing comma. If this firm was the only ID,
+   remove the variable or leave it blank. Apply the change and wait until
+   every instance has restarted on it.
+2. In a console on **each** restarted service that sends, confirm the firm is
+   held for a **valid** reason:
+
+   ```ruby
+   status = TaxPortal::EmailHold.status_for(organization)
+   status[:held] && %w[env_unset organization_not_released].include?(status[:reason])   # => true
+   ```
+
+   `"invalid_configuration"` also reports `held: true`, but it means the list
+   is malformed and silently holds **every** firm, including the others that
+   were released. Treat it as a failure: fix the list, apply it again and
+   recheck. For each other firm that was released, confirm its own
+   `status_for` still reports `reason: "released"`.
+3. Record in the cutover log: `email_hold_reheld_at` (UTC), the organization
+   ID, the full released-ID list after the change, the services changed, the
+   operator's and approving reviewer's user IDs, and each service's
+   `status_for` result. IDs, booleans and timestamps only.
+
+Invitations already issued stay valid while the firm is held again. End any
+that shouldn't stand from Portal Access.
 
 ## Step 13 · Forward-fix burn-in and p4.09 handoff
 

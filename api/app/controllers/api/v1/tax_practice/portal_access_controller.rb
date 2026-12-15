@@ -18,6 +18,10 @@ module Api
       #   403 tax_portal_disabled, so nothing new is sent while the portal is
       #   dark; listing and revoking stay available so admins can always see
       #   and end access.
+      # - index and invitations include email_hold ({ held, released, reason }
+      #   from TaxPortal::EmailHold, #1313), so staff can see when the firm's
+      #   client emails are on hold. It names no address and not the raw
+      #   configuration.
       #
       # Every response is Cache-Control: private, no-store.
       class PortalAccessController < BaseController
@@ -36,7 +40,7 @@ module Api
         def index
           links = TaxClientAccountLink.uncached { links_scope.order(:id).to_a }
           tax_audit("read", resource_type: "TaxClientAccountLink", metadata: { result_count: links.size })
-          render json: { links: links.map { |link| summary(link) } }
+          render json: { links: links.map { |link| summary(link) }, email_hold: email_hold_status }
         end
 
         # POST /api/v1/tax_practice/clients/:client_id/portal_access/invitations
@@ -69,7 +73,8 @@ module Api
           render json: {
             link: summary(invitation.link),
             invite_token: invitation.raw_token,
-            invite_url: ::TaxPortal::StaffPortalAccessService.invite_url(tax_organization, invitation.raw_token)
+            invite_url: ::TaxPortal::StaffPortalAccessService.invite_url(tax_organization, invitation.raw_token),
+            email_hold: email_hold_status
           }, status: :created
         end
 
@@ -103,6 +108,10 @@ module Api
         end
 
         private
+
+        def email_hold_status
+          ::TaxPortal::EmailHold.status_for(tax_organization).slice(:held, :released, :reason)
+        end
 
         def require_client_portal!
           sql = ActiveRecord::Base.sanitize_sql_array([
