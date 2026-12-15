@@ -239,12 +239,15 @@ RSpec.describe "Pay stub line order" do
       scan_in_physical_order
       write_additions(additions.keys.reverse)
       scramble_additions!
+      # Gross that foots with the taxable fields prints itemized earnings rows.
+      item.update_columns(gross_pay: 1_641, ytd_gross: 1_641)
     end
 
     it "prints them in id order from the threshold on" do
       threshold(item.id.to_s)
 
       expect(addition_output).to eq(earnings: additions.keys.first(2), other_pay: additions.keys.last(2))
+      expect(PayrollItem.find(item.id).payroll_field_entries_for_calculation.map(&:label)).to eq(additions.keys)
     end
 
     it "prints them in loaded order before the threshold" do
@@ -252,6 +255,7 @@ RSpec.describe "Pay stub line order" do
       loaded = loaded_order("payroll_item_field_entries")
 
       expect(addition_output).to eq(earnings: loaded & additions.keys.first(2), other_pay: loaded & additions.keys.last(2))
+      expect(PayrollItem.find(item.id).payroll_field_entries_for_calculation.map(&:label)).to eq(loaded)
     end
   end
 
