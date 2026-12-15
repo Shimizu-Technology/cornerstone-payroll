@@ -33,6 +33,7 @@ module Timekeeping
       PAYMENT_OWNERS = %w[legacy_last_payroll native_payroll].freeze
       FENCE_STATES = %w[legacy_only activating_native native_active rolling_back_to_legacy].freeze
       FENCE_MODES = %w[live_p3_16_fence blocked_pending_p3_16_fence].freeze
+      CLOCK_MODES = %w[live_wall_clock simulated_boundary_clock].freeze
       SCENARIO_STATUSES = %w[passed failed blocked_pending_p3_16_fence blocked_no_active_aire_source].freeze
       OBLIGATION_TYPES = %w[
         pay_period payroll_item_check non_employee_check late_correction_disposition late_hours_run
@@ -183,6 +184,11 @@ module Timekeeping
         savepoint_rolled_back
         fence_mode
         scenarios
+      ].freeze
+
+      OPTIONAL_REHEARSAL_PROOF_KEYS = %w[
+        clock_mode
+        simulated_clock_at_utc
       ].freeze
 
       REQUIRED_SCENARIO_KEYS = %w[
@@ -389,7 +395,7 @@ module Timekeeping
           require_positive_int!(body["company_id"], "company_id")
           require_pattern!(body["payroll_release_sha"], RELEASE_SHA_PATTERN, "payroll_release_sha")
           require_pattern!(body["external_release_sha"], RELEASE_SHA_PATTERN, "external_release_sha")
-          validate_iso_date!(body["native_effective_on"], "native_effective_on")
+          effective_on = validate_iso_date!(body["native_effective_on"], "native_effective_on")
 
           unless body["business_timezone"] == BUSINESS_TIMEZONE
             raise InvalidPacketError.new("business_timezone_invalid", "business_timezone must be #{BUSINESS_TIMEZONE}.")
@@ -400,7 +406,7 @@ module Timekeeping
           require_boolean!(body["live_activation_ready"], "live_activation_ready")
 
           validate_readiness_checks!(body["readiness_checks"])
-          validate_rehearsal_proof!(body["rehearsal_proof"])
+          validate_rehearsal_proof!(body["rehearsal_proof"], effective_on: effective_on)
           validate_payment_owners!(body["payment_owners"])
           reconcile_payment_owners!(body["payment_owners"], body["readiness_checks"]["unique_payment_owners"])
           validate_live_activation_ready_consistency!(body)
@@ -552,15 +558,21 @@ module Timekeeping
           require_obligation_id_array!(check["doubly_owned_obligation_ids"], "#{path}.doubly_owned_obligation_ids")
         end
 
-        def validate_rehearsal_proof!(proof)
+        def validate_rehearsal_proof!(proof, effective_on:)
           unless proof.is_a?(Hash)
             raise InvalidPacketError.new("rehearsal_proof_invalid", "rehearsal_proof must be an object.")
           end
 
-          require_exact_keys!(proof, REQUIRED_REHEARSAL_PROOF_KEYS, path: "rehearsal_proof")
+          require_allowed_keys!(
+            proof,
+            required: REQUIRED_REHEARSAL_PROOF_KEYS,
+            optional: OPTIONAL_REHEARSAL_PROOF_KEYS,
+            path: "rehearsal_proof"
+          )
           require_boolean!(proof["passed"], "rehearsal_proof.passed")
           require_boolean!(proof["savepoint_rolled_back"], "rehearsal_proof.savepoint_rolled_back")
           require_enum!(proof["fence_mode"], FENCE_MODES, "rehearsal_proof.fence_mode")
+          validate_rehearsal_clock!(proof, effective_on: effective_on)
 
           scenarios = proof["scenarios"]
           unless scenarios.is_a?(Hash)
@@ -574,6 +586,41 @@ module Timekeeping
           validate_duplicate_stale_scenario!(scenarios["duplicate_and_stale_request_fencing"])
           validate_obligations_scenario!(scenarios["pending_obligations_invariant"])
           validate_zero_side_effects_scenario!(scenarios["zero_persisted_side_effects"])
+        end
+
+        def validate_rehearsal_clock!(proof, effective_on:)
+          unless proof.key?("clock_mode")
+            if proof.key?("simulated_clock_at_utc")
+              raise InvalidPacketError.new(
+                "rehearsal_clock_inconsistent",
+                "rehearsal_proof.simulated_clock_at_utc requires rehearsal_proof.clock_mode."
+              )
+            end
+            return
+          end
+
+          clock_mode = proof["clock_mode"]
+          require_enum!(clock_mode, CLOCK_MODES, "rehearsal_proof.clock_mode")
+
+          simulated_at = proof["simulated_clock_at_utc"]
+          if clock_mode == "simulated_boundary_clock"
+            parsed = validate_utc_timestamp!(
+              simulated_at,
+              field: "rehearsal_proof.simulated_clock_at_utc",
+              code: "simulated_clock_at_utc_invalid"
+            )
+            if PayrollBusinessClock.date_for(parsed) < effective_on
+              raise InvalidPacketError.new(
+                "simulated_clock_at_utc_before_effective_date",
+                "rehearsal_proof.simulated_clock_at_utc must be on or after native_effective_on in #{BUSINESS_TIMEZONE}."
+              )
+            end
+          elsif proof.key?("simulated_clock_at_utc") && !simulated_at.nil?
+            raise InvalidPacketError.new(
+              "rehearsal_clock_inconsistent",
+              "rehearsal_proof.simulated_clock_at_utc is only allowed when rehearsal_proof.clock_mode is simulated_boundary_clock."
+            )
+          end
         end
 
         def validate_phone_kiosk_scenario!(scenario)
@@ -1060,14 +1107,15 @@ module Timekeeping
           raise InvalidPacketError.new("date_invalid", "#{field} must be a valid calendar date.")
         end
 
-        def validate_utc_timestamp!(value)
+        def validate_utc_timestamp!(value, field: "recorded_at_utc", code: "#{field}_invalid")
           unless value.is_a?(String) && value.match?(UTC_TIMESTAMP_PATTERN)
-            raise InvalidPacketError.new("recorded_at_utc_invalid", "recorded_at_utc must be an ISO-8601 UTC timestamp.")
+            raise InvalidPacketError.new(code, "#{field} must be an ISO-8601 UTC timestamp.")
           end
 
+          Date.iso8601(value[0, 10])
           Time.iso8601(value)
-        rescue ArgumentError
-          raise InvalidPacketError.new("recorded_at_utc_invalid", "recorded_at_utc must be a valid ISO-8601 UTC timestamp.")
+        rescue ArgumentError, Date::Error
+          raise InvalidPacketError.new(code, "#{field} must be a valid ISO-8601 UTC timestamp.")
         end
 
         def normalize_payment_owners(owners)
