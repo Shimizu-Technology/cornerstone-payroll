@@ -234,7 +234,7 @@ module Timekeeping
       @employee_work_profiles_by_employee_id = nil
       @category_rate_matchers = nil
       @rate_shifts_by_id = nil
-      @work_category_names = nil
+      @work_categories = nil
     end
 
     private
@@ -1333,8 +1333,9 @@ module Timekeeping
         pieces.each_with_index do |(category_id, snapshot_name, _weight), index|
           next unless parts[index].positive?
 
-          category_name = work_category_names(company_id)[category_id].presence || snapshot_name
-          rate, = matcher.call({ "name" => category_name }, rates, employee_id: employee.id)
+          current_name, code = work_categories(company_id)[category_id]
+          category_name = current_name.presence || snapshot_name
+          rate = category_rate(matcher, category_name, code, rates, employee.id)
           unless rate
             return { problem: [ "unmapped_work_category", "#{category_name} on #{label} does not match exactly one of " \
               "#{employee.full_name}'s active pay rates. Map the category to a pay rate, then refresh the preview." ] }
@@ -1375,10 +1376,23 @@ module Timekeeping
       cache.slice(*shift_ids)
     end
 
-    # Current names, so a renamed category still matches its rate; a switch
-    # or choice keeps its own snapshot name when the category is gone.
-    def work_category_names(company_id)
-      (@work_category_names ||= {})[company_id] ||= TimekeepingWorkCategory.where(company_id: company_id).pluck(:id, :name).to_h
+    # Current names and codes, so a renamed category still matches its rate;
+    # a switch or choice keeps its own snapshot name when the category is gone.
+    def work_categories(company_id)
+      (@work_categories ||= {})[company_id] ||= TimekeepingWorkCategory.where(company_id: company_id)
+        .pluck(:id, :name, :code).to_h { |id, name, code| [ id, [ name, code ] ] }
+    end
+
+    # A category's code is matched first, since reviewed AIRE mappings are
+    # keyed by AIRE's own category slug (for example "maintenance" for
+    # Aircraft Maintenance). A mapping found by code decides even when no rate
+    # fits it; only when the code matches nothing is the name tried.
+    def category_rate(matcher, name, code, rates, employee_id)
+      if code.present?
+        rate, method = matcher.call({ "key" => code, "name" => name }, rates, employee_id: employee_id)
+        return rate if rate || method == "company_category_mapping"
+      end
+      matcher.call({ "name" => name }, rates, employee_id: employee_id).first
     end
 
     # Splits whole seconds across weights by largest remainder, in order, so

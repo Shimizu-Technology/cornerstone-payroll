@@ -11,7 +11,8 @@
 # in its own (SHARE UPDATE EXCLUSIVE, so writers keep working), each step
 # under a 5s lock_timeout with row security off, and each skipped when a rerun
 # after an interruption finds it already done. Rolling back refuses while any
-# recovered shift records a manual_recovery choice.
+# recovered shift records a manual_recovery choice. A narrowed check left by
+# an interrupted rollback is dropped on either path, so a rerun heals.
 #
 # Zero new tables, so the RLS table count is unchanged.
 class AllowManualRecoveryWorkChoiceRecords < ActiveRecord::Migration[8.1]
@@ -27,6 +28,7 @@ class AllowManualRecoveryWorkChoiceRecords < ActiveRecord::Migration[8.1]
 
   def up
     locked_step do
+      remove_check_constraint TABLE, name: NARROW_TMP if check_exists?(NARROW_TMP)
       unless check_exists?(MANUAL_CHECK)
         remove_check_constraint TABLE, name: CHANNEL_CHECK if check_exists?(CHANNEL_CHECK)
         add_check_constraint TABLE, WIDE_EXPR, name: CHANNEL_CHECK, validate: false
@@ -49,18 +51,20 @@ class AllowManualRecoveryWorkChoiceRecords < ActiveRecord::Migration[8.1]
     end
     begin
       locked_step { validate_check_constraint TABLE, name: NARROW_TMP unless validated?(NARROW_TMP) }
-    rescue ActiveRecord::StatementInvalid => error
-      raise unless error.cause.is_a?(PG::CheckViolation)
-
+      locked_step do
+        remove_check_constraint TABLE, name: MANUAL_CHECK if check_exists?(MANUAL_CHECK)
+        remove_check_constraint TABLE, name: CHANNEL_CHECK if check_exists?(CHANNEL_CHECK)
+        execute "ALTER TABLE #{TABLE} RENAME CONSTRAINT #{connection.quote_column_name(NARROW_TMP)} " \
+          "TO #{connection.quote_column_name(CHANNEL_CHECK)}"
+      end
+    rescue StandardError => error
+      # The widened checks are still in place; drop the narrowed one so the
+      # table is as `up` left it.
       locked_step { remove_check_constraint TABLE, name: NARROW_TMP if check_exists?(NARROW_TMP) }
+      raise unless error.is_a?(ActiveRecord::StatementInvalid) && error.cause.is_a?(PG::CheckViolation)
+
       raise ActiveRecord::IrreversibleMigration,
         "Cannot remove the manual_recovery channel while recovered shifts record a work choice."
-    end
-    locked_step do
-      remove_check_constraint TABLE, name: MANUAL_CHECK if check_exists?(MANUAL_CHECK)
-      remove_check_constraint TABLE, name: CHANNEL_CHECK if check_exists?(CHANNEL_CHECK)
-      execute "ALTER TABLE #{TABLE} RENAME CONSTRAINT #{connection.quote_column_name(NARROW_TMP)} " \
-        "TO #{connection.quote_column_name(CHANNEL_CHECK)}"
     end
   end
 

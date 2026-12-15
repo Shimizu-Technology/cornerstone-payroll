@@ -504,7 +504,7 @@ module Timekeeping
       current = employee.wage_rates_on(@pay_period.end_date).index_by(&:id)
       segments.each do |segment|
         rate = current[segment["employee_wage_rate_id"]]
-        next if rate && rate.rate.to_d.round(2) == rate.rate.to_d && rate.rate.to_f == segment["rate"]
+        next if rate && rate.rate.to_d.round(2) == rate.rate.to_d && rate.rate.to_d == BigDecimal(segment["rate"].to_s)
 
         label = segment["label"] || "pay"
         return RatePlan.new(buckets: nil, pay_rate: nil, problem: [ "rate_mismatch", "#{name}'s #{label} rate " \
@@ -561,7 +561,7 @@ module Timekeeping
     def bucket(rate)
       { "employee_wage_rate_id" => rate.id, "label" => rate.label, "rate" => rate.rate.to_d, "is_primary" => rate.is_primary,
         "active" => true, "regular_hours" => 0.to_d, "overtime_hours" => 0.to_d, "holiday_hours" => 0.to_d, "pto_hours" => 0.to_d,
-        "regular_pay" => "0.0", "overtime_pay" => "0.0" }
+        "regular_pay" => "0.0", "overtime_pay" => "0.0", "exact_rate" => rate.rate.to_d.to_s("F") }
     end
 
     # Whole cents summing to `target`, in proportion to exact dollar parts:
@@ -607,14 +607,14 @@ module Timekeeping
           return [ "unsupported_mixed_rate", "#{name} has holiday or PTO hours saved at #{format_rate(item.pay_rate)}, " \
             "which is not their primary pay rate. Payroll time would change that pay. Enter these hours another way." ]
         end
-        [ { "employee_wage_rate_id" => primary.id, "rate" => primary.rate.to_f,
-          "holiday_hours" => item.holiday_hours.to_f, "pto_hours" => item.pto_hours.to_f } ]
+        [ { "employee_wage_rate_id" => primary.id, "rate" => primary.rate.to_d,
+          "holiday_hours" => item.holiday_hours.to_d, "pto_hours" => item.pto_hours.to_d } ]
       else
         []
       end
       leave.each do |entry|
         rate = current[entry["employee_wage_rate_id"].to_i]
-        unless rate && rate.rate.to_f == entry["rate"].to_f
+        unless rate && rate.rate.to_d == BigDecimal(entry["rate"].to_s)
           return [ "unsupported_mixed_rate", "#{name} has holiday or PTO hours saved at #{format_rate(entry['rate'])}, " \
             "which is not one of their current pay rates. Payroll time would change that pay. Enter these hours another way." ]
         end
@@ -752,7 +752,7 @@ module Timekeeping
       if buckets
         line["calculation_method"] = row.dig("pay_preview", "calculation_method")
         line["wage_rate_hours"] = buckets.map do |bucket|
-          bucket.slice("employee_wage_rate_id", "label", "regular_pay", "overtime_pay").merge(
+          bucket.slice("employee_wage_rate_id", "label", "regular_pay", "overtime_pay", "exact_rate").merge(
             bucket.slice("rate", "regular_hours", "overtime_hours", "holiday_hours", "pto_hours").transform_values { |value| value.to_s("F") }
           )
         end

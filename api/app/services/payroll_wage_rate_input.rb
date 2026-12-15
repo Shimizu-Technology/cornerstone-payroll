@@ -77,7 +77,8 @@ class PayrollWageRateInput
     imported_source = source_locked?(payroll_item)
     rated_jobs = employee.wage_rates_on(payroll_item.pay_period.end_date).index_by { |row| row.id.to_s }
     saved_entries = imported_source ? payroll_item.wage_rate_hours : Array(source_item&.wage_rate_hours)
-    Array(entries).map do |raw|
+    native_saved = native_exact_entries(payroll_item)
+    normalized = Array(entries).map do |raw|
       data = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw
       raise ArgumentError, "Wage-rate hours must contain objects" unless data.is_a?(Hash)
       data = data.stringify_keys
@@ -118,5 +119,39 @@ class PayrollWageRateInput
         data.merge(rate.attributes.slice(*RATE_ATTRIBUTES))
       end
     end
+    native_saved ? keep_native_exact_pay(normalized, native_saved) : normalized
+  end
+
+  # A Payroll time paycheck's buckets as applied, by wage rate, or nil.
+  def self.native_exact_entries(payroll_item)
+    return unless payroll_item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY
+
+    payroll_item.wage_rate_hours.select { |entry| Timekeeping::NativeExactPay.carries_keys?(entry) }
+      .index_by { |entry| entry["employee_wage_rate_id"].to_s }.presence
+  end
+
+  # Saving a Payroll time paycheck again (unchanged hours, or holiday and PTO
+  # only) keeps each bucket's exact pay and the rate it was computed at, so
+  # the paycheck still pays the weighted overtime; NativeExactPay holds it if
+  # the rate moved. Its worked hours change only by applying Payroll time.
+  def self.keep_native_exact_pay(entries, saved_by_id)
+    entries.map do |entry|
+      saved = saved_by_id[entry["employee_wage_rate_id"].to_s]
+      next entry.except(*Timekeeping::NativeExactPay::KEYS, "exact_rate") unless saved
+
+      worked = ->(row) { row.values_at("regular_hours", "overtime_hours").map { |hours| BigDecimal(hours.to_s).round(2) } }
+      raise ArgumentError, Timekeeping::NativePayApply::REPLACEMENT_HOLD unless worked.call(entry) == worked.call(saved)
+
+      entry.merge(saved.slice(*Timekeeping::NativeExactPay::KEYS, "exact_rate"))
+    end
+  end
+
+  # A scalar holiday or PTO edit can't land on a Payroll time paycheck priced
+  # by rate bucket: the buckets' own leave hours are what it pays.
+  def self.scalar_leave_edit_problem(payroll_item, changed_fields, allocations_sent:)
+    return if allocations_sent || native_exact_entries(payroll_item).nil?
+    return unless changed_fields.intersect?(%w[holiday_hours pto_hours])
+
+    "This worker's Payroll time is paid by pay rate. Enter holiday or PTO hours against one of their rates."
   end
 end

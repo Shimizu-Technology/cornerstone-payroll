@@ -191,21 +191,40 @@ module Timekeeping
 
     # Each category's share of the shift's time on one Guam workday, for
     # pricing native time by rate (NativeHoursWorksheetPreview): the segments
-    # cut at the day's bounds, less the unpaid breaks inside each piece (none
-    # after a correction, as in #segments). Returns [[category_id,
-    # category_name, weight]] with weights in milliseconds; the caller splits
-    # the day's compensable seconds by them.
+    # cut at the day's bounds, less the unpaid time inside each piece, so a
+    # meal comes off the category it was taken in. After a correction that is
+    # the original unpaid breaks it kept plus its own unpaid meal intervals
+    # (as Timekeeping::ShiftReview evaluates it), clipped to the corrected
+    # times. Returns [[category_id, category_name, weight]] with weights in
+    # milliseconds; the caller splits the day's compensable seconds by them.
     def day_shares(shift, work_date:, now:)
       day_start, day_end = Timekeeping::PolicyEvaluator.guam_day_bounds(work_date)
-      correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
-      unpaid = correction ? [] : shift.breaks.select { |brk| brk.completed? && brk.paid == false }
+      unpaid = unpaid_intervals(shift)
       segments(shift, now: now).filter_map do |segment|
         from = [ segment.started_at, day_start ].max
         to = [ segment.ended_at || now, day_end ].min
         next unless to > from
 
-        overlap = unpaid.sum { |brk| [ [ to, brk.ended_at ].min - [ from, brk.started_at ].max, 0 ].max }
+        overlap = unpaid.sum { |started, ended| [ [ to, ended ].min - [ from, started ].max, 0 ].max }
         [ segment.category_id, segment.category_name, [ (((to - from) - overlap) * 1000).round, 0 ].max ]
+      end
+    end
+
+    # [started_at, ended_at] of the shift's unpaid time.
+    def unpaid_intervals(shift)
+      correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
+      breaks = shift.breaks.select { |brk| brk.completed? && brk.paid == false }
+      return breaks.map { |brk| [ brk.started_at, brk.ended_at ] } unless correction
+
+      meals = Array(correction.corrected_unpaid_meal_intervals).map { |row| Timekeeping::ShiftReview::MealInterval.from_stored(row) }
+      replaced = meals.map(&:source_break_id).to_set
+      start = correction.corrected_clocked_in_at
+      finish = correction.corrected_clocked_out_at || start
+      (breaks.reject { |brk| replaced.include?(brk.id) }.map { |brk| [ brk.started_at, brk.ended_at ] } +
+        meals.map { |meal| [ meal.started_at, meal.ended_at ] }).filter_map do |from, to|
+        from = [ from, start ].max
+        to = [ to, finish ].min
+        [ from, to ] if to > from
       end
     end
 

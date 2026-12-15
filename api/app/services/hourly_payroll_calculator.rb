@@ -110,8 +110,8 @@ class HourlyPayrollCalculator < PayrollCalculator
         label = entry[:label]
 
         build_multi_rate_earning("regular", label, entry[:regular_hours], rate, entry[:regular_pay])
-        build_multi_rate_earning("overtime", "#{label} OT", entry[:overtime_hours], (entry[:overtime_rate] || rate * 1.5).to_f,
-          entry[:overtime_pay])
+        build_multi_rate_earning("overtime", "#{label} OT", entry[:overtime_hours],
+          entry[:overtime_rate] || entry[:rate] * BigDecimal("1.5"), entry[:overtime_pay])
         build_multi_rate_earning("holiday", "#{label} Holiday", entry[:holiday_hours], rate, entry[:holiday_pay])
         build_multi_rate_earning("pto", "#{label} PTO", entry[:pto_hours], rate, entry[:pto_pay])
       end

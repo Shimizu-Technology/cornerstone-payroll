@@ -16,6 +16,8 @@ module Timekeeping
     KEYS = %w[regular_pay overtime_pay].freeze
     MAX_GENERATIONS = 20
     INCOMPLETE = "This paycheck's Payroll time pay is incomplete. Apply Payroll time again, then calculate."
+    RATE_CHANGED = "A pay rate changed after Payroll time was applied, so its saved pay no longer matches. Apply Payroll " \
+      "time again, then calculate."
     CHANGED = "Payroll time paid this worker's overtime at the weighted regular rate, and these hours, rates or amounts " \
       "changed in the correction, so they can't be repriced here. Enter the corrected hours again in the worksheet, " \
       "or keep the original hours."
@@ -30,6 +32,7 @@ module Timekeeping
 
       if item.hours_source_key == NativePayApply::SOURCE_KEY
         raise ArgumentError, INCOMPLETE unless entries.all? { |entry| !carries_keys?(entry) || complete?(entry) }
+        raise ArgumentError, RATE_CHANGED unless entries.all? { |entry| !carries_keys?(entry) || priced_at_saved_rate?(entry) }
 
         return entries.map { |entry| complete?(entry) }
       end
@@ -42,7 +45,8 @@ module Timekeeping
         next false unless carries_keys?(entry)
 
         source = saved[entry["employee_wage_rate_id"].to_s]
-        raise ArgumentError, CHANGED unless source && complete?(entry) && fingerprint(entry) == fingerprint(source)
+        raise ArgumentError, CHANGED unless source && complete?(entry) && priced_at_saved_rate?(entry) &&
+          fingerprint(entry) == fingerprint(source)
 
         true
       end
@@ -74,6 +78,12 @@ module Timekeeping
         value = BigDecimal(entry[key].to_s, exception: false)
         value&.finite? && !value.negative? && value.round(2) == value
       end
+    end
+
+    # The bucket's rate is still the rate its cents were computed at.
+    def priced_at_saved_rate?(entry)
+      saved = BigDecimal(entry["exact_rate"].to_s, exception: false)
+      saved&.finite? && saved.round(2) == BigDecimal(entry["rate"].to_s).round(2)
     end
 
     def fingerprint(entry)

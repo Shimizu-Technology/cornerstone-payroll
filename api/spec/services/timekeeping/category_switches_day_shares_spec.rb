@@ -38,14 +38,30 @@ RSpec.describe Timekeeping::CategorySwitches do
       .to eq([ [ 10, "Admin Duties", 7_200_000 ], [ 20, "Flight Hours", 14_400_000 ] ])
   end
 
-  it "follows a review correction's times, which already account for breaks" do
+  it "follows a review correction's times and still takes the kept meal off the category it fell in" do
     correction = TimekeepingShiftCorrection.new(revision_number: 1, corrected_clocked_in_at: clock_in,
-      corrected_clocked_out_at: clock_in + 7.hours, corrected_worked_seconds: 25_200)
+      corrected_clocked_out_at: clock_in + 7.hours, corrected_worked_seconds: 23_400)
     shift = shift_with(correction: correction)
+
+    expect(described_class.day_shares(shift, work_date: Date.new(2026, 12, 1), now: now))
+      .to eq([ [ 10, "Admin Duties", 5_400_000 ] ])
+    expect(described_class.day_shares(shift, work_date: Date.new(2026, 12, 2), now: now))
+      .to eq([ [ 10, "Admin Duties", 7_200_000 ], [ 20, "Flight Hours", 10_800_000 ] ])
+  end
+
+  # The correction moved the meal to 3:00-3:30 AM, during Flight Hours: 4h
+  # at $10 less nothing, and 3h30m at $30, is $145, not an even split.
+  it "takes a correction's own meal interval off the category it replaced the break in" do
+    meal = { "started_at" => (clock_in + 5.hours).iso8601, "ended_at" => (clock_in + 330.minutes).iso8601,
+             "source_break_id" => 7, "relief_basis" => "reviewer_confirmed" }
+    correction = TimekeepingShiftCorrection.new(revision_number: 1, corrected_clocked_in_at: clock_in,
+      corrected_clocked_out_at: clock_in + 8.hours, corrected_worked_seconds: 27_000, corrected_unpaid_meal_intervals: [ meal ])
+    shift = shift_with(correction: correction)
+    shift.breaks.first.id = 7
 
     expect(described_class.day_shares(shift, work_date: Date.new(2026, 12, 1), now: now))
       .to eq([ [ 10, "Admin Duties", 7_200_000 ] ])
     expect(described_class.day_shares(shift, work_date: Date.new(2026, 12, 2), now: now))
-      .to eq([ [ 10, "Admin Duties", 7_200_000 ], [ 20, "Flight Hours", 10_800_000 ] ])
+      .to eq([ [ 10, "Admin Duties", 7_200_000 ], [ 20, "Flight Hours", 12_600_000 ] ])
   end
 end

@@ -79,6 +79,22 @@ RSpec.describe AllowManualRecoveryWorkChoiceRecords, type: :migration do
     end
   end
 
+  it "heals a narrowed check left by an interrupted rollback" do
+    connection.execute("ALTER TABLE timekeeping_work_choice_records ADD CONSTRAINT #{described_class::NARROW_TMP} " \
+      "CHECK (#{described_class::NARROW_EXPR}) NOT VALID")
+
+    migration.up
+    expect(constraints.keys).to contain_exactly(described_class::CHANNEL_CHECK, described_class::MANUAL_CHECK)
+  end
+
+  it "drops the narrowed check when the final swap fails, leaving the widened checks" do
+    allow(migration).to receive(:execute).and_call_original
+    allow(migration).to receive(:execute).with(/RENAME CONSTRAINT/).and_raise(ActiveRecord::LockWaitTimeout)
+
+    expect { migration.down }.to raise_error(ActiveRecord::LockWaitTimeout)
+    expect(constraints.keys).to contain_exactly(described_class::CHANNEL_CHECK, described_class::MANUAL_CHECK)
+  end
+
   it "adds no table, so the RLS table count is unchanged" do
     expect(RlsTables::PROTECTED_TABLES.size).to eq(299)
   end

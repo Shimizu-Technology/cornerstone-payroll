@@ -712,8 +712,8 @@ RSpec.describe "Admin timekeeping native hours preview policy outcomes (p1.07 / 
         "effective_regular_rate" => 22.2727,
         "estimated_straight_time_pay" => 980.0,
         "estimated_overtime_premium_pay" => 44.55,
-        "estimated_regular_pay" => 890.91,
-        "estimated_overtime_pay" => 133.64,
+        "estimated_regular_pay" => 880.0,
+        "estimated_overtime_pay" => 144.55,
         "estimated_gross_pay" => 1024.55
       )
       expect((luis.dig("pay_preview", "estimated_regular_pay") + luis.dig("pay_preview", "estimated_overtime_pay")).round(2)).to eq(1024.55)
@@ -1074,7 +1074,8 @@ RSpec.describe "Admin timekeeping native hours preview policy outcomes (p1.07 / 
     it "unifies spanning-boundary and whole-week weighted mixed-rate regular/overtime split to the exact cent when OT falls on a higher-rate period" do
       # 30h @ $10 in Period 1 (Mon-Wed 10h each) + 15h @ $20 in Period 2 (Thu 10h, Fri 5h -> 5h weekly OT on $20 day).
       # Weighted rate = $600 / 45h = $13.3333.../hr; OT premium = 0.5 * (40/3) * 5 = $33.33; Gross = $633.33.
-      # Unified split: OT pay = 1.5 * (40/3) * 5 = $100.00; Regular pay = $633.33 - $100.00 = $533.33.
+      # Split as Payroll time's rate buckets price it (#1324): regular hours at their own rates (30h x $10 +
+      # 10h x $20 = $500.00); overtime pay is the rest, 5h x $20 + $33.33 premium = $133.33.
       TenantScope.with_company(company.id) do
         EmployeeCompensationChangeService.new(
           employee: mixed_covered_worker,
@@ -1119,8 +1120,8 @@ RSpec.describe "Admin timekeeping native hours preview policy outcomes (p1.07 / 
         "rate_profile_status" => "verified_mixed_rate_weighted",
         "estimated_straight_time_pay" => 600.0,
         "estimated_overtime_premium_pay" => 33.33,
-        "estimated_regular_pay" => 533.33,
-        "estimated_overtime_pay" => 100.0,
+        "estimated_regular_pay" => 500.0,
+        "estimated_overtime_pay" => 133.33,
         "estimated_gross_pay" => 633.33
       )
 
@@ -1139,8 +1140,8 @@ RSpec.describe "Admin timekeeping native hours preview policy outcomes (p1.07 / 
         "estimated_gross_pay" => 300.0
       )
       expect(p2_pay).to include(
-        "estimated_regular_pay" => 233.33,
-        "estimated_overtime_pay" => 100.0,
+        "estimated_regular_pay" => 200.0,
+        "estimated_overtime_pay" => 133.33,
         "estimated_gross_pay" => 333.33
       )
       expect((p1_pay["estimated_regular_pay"] + p2_pay["estimated_regular_pay"]).round(2)).to eq(whole_pay["estimated_regular_pay"])

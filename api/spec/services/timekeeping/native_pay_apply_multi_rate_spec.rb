@@ -348,6 +348,30 @@ RSpec.describe Timekeeping::NativePayApply do
     shift
   end
 
+  # AIRE mappings are keyed by AIRE's category slug, which a native category
+  # carries as its code.
+  it "matches a category's code to a mapping keyed by AIRE's slug before its name" do
+    live = create(:company, organization: organization, payroll_environment: "live", auto_create_fit_check: false)
+    employee = TenantScope.as_system(reason: "Lane H matcher spec") { create(:employee, :hourly, company: live, department: nil) }
+    TenantScope.with_company(live.id) do
+      source = create(:time_tracking_source, company: live, source_type: "aire_services", active: false,
+        cutoff_enforcement_starts_on: Date.new(2026, 11, 16))
+      TimeTrackingCategoryMapping.create!(company: live, time_tracking_source: source, source_category_key: "maintenance",
+        earning_label: "Flight Hours", import_enabled: true, reviewed_by: admin,
+        reason: "Maintenance pays as Flight Hours", evidence: "Reviewed AIRE category mapping")
+      employee.employee_wage_rates.destroy_all
+      flight = EmployeeWageRate.create!(employee: employee, company_id: live.id, label: "Flight Hours", rate: 30, is_primary: true)
+      EmployeeWageRate.create!(employee: employee, company_id: live.id, label: "Admin Duties", rate: 10)
+      rates = employee.reload.wage_rates_on(nov_end)
+      preview = Timekeeping::NativeHoursWorksheetPreview.new
+      matcher = preview.send(:category_rate_matcher, live.id, employee.id)
+
+      expect(preview.send(:category_rate, matcher, "Aircraft Maintenance", "maintenance", rates, employee.id)).to eq(flight)
+      expect(preview.send(:category_rate, matcher, "Aircraft Maintenance", nil, rates, employee.id)).to be_nil
+      expect(preview.send(:category_rate, matcher, "Admin Duties", "ADM", rates, employee.id).label).to eq("Admin Duties")
+    end
+  end
+
   def period!(start_date, end_date, pay_date)
     authorize_native_pay!(company, admin, starts_on: Date.new(2026, 11, 16)) unless
       TenantScope.with_company(company.id) { NativeTimePayAuthorization.where(company_id: company.id).exists? }
@@ -709,6 +733,31 @@ RSpec.describe Timekeeping::NativePayApply do
       TenantScope.with_company(company.id) do
         with_bucket!(item, ->(entry) { entry.merge("overtime_pay" => "110.99") })
         expect(PayrollSourceFreshness.new(january.reload).applied_time_problem&.first).to eq("payroll_time_stale")
+      end
+    end
+
+    it "keeps exact pay when unchanged hours are saved again, and refuses changed ones" do
+      _kai, _january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        resent = item.wage_rate_hours.map { |entry| entry.except("regular_pay", "overtime_pay", "exact_rate") }
+        kept = PayrollWageRateInput.normalize(payroll_item: item, entries: resent)
+        expect(kept.map { |entry| entry.values_at("regular_pay", "overtime_pay", "exact_rate") }).to eq([ [ "0.0", "111.0", "10.0" ] ])
+
+        changed = resent.map { |entry| entry.merge("overtime_hours" => entry["overtime_hours"] - 1) }
+        expect { PayrollWageRateInput.normalize(payroll_item: item, entries: changed) }
+          .to raise_error(ArgumentError, /Apply Payroll time again/)
+        expect(PayrollWageRateInput.scalar_leave_edit_problem(item, %w[holiday_hours], allocations_sent: false))
+          .to include("against one of their rates")
+        expect(PayrollWageRateInput.scalar_leave_edit_problem(item, %w[holiday_hours], allocations_sent: true)).to be_nil
+      end
+    end
+
+    it "holds exact pay whose bucket rate moved off the rate it was computed at" do
+      kai, _january, item = applied_january!
+      TenantScope.with_company(company.id) do
+        with_bucket!(item, ->(entry) { entry.merge("rate" => 12) })
+        expect { gross_only!(item, kai) }.to raise_error(ArgumentError, /pay rate changed/)
+        expect(PayrollSourceFreshness.new(item.pay_period.reload).applied_time_problem&.first).to eq("payroll_time_stale")
       end
     end
 
