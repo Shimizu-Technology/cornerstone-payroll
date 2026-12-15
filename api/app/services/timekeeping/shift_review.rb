@@ -200,6 +200,11 @@ module Timekeeping
           user.supervisor_company_ids.include?(company.id)
       end
 
+      # A stable signed 64-bit advisory lock key for one (company, actor, action key).
+      def bulk_action_lock_key(company_id, actor_id, action_key)
+        Digest::SHA256.digest("timekeeping_bulk_review:#{company_id}:#{actor_id}:#{action_key}")[0, 8].unpack1("q>")
+      end
+
       def assigned_review_group_ids_for(company:, actor:, lock: nil, audience: :staff)
         if audience == :client
           return [] unless ClientAccess.manager?(actor, company)
@@ -2654,27 +2659,15 @@ module Timekeeping
       )
     end
 
-    # Serializes the row work and finalization of one batch key. A session advisory lock is taken
-    # before any Company, Employee or Shift lock and nothing else waits on it, so it cannot deadlock
-    # with them; a retry that waits here re-reads the finalized batch instead of starting its own rows.
-    def with_bulk_action_lock(company, actor, key)
-      lock_key = "timekeeping_bulk_review:#{company.id}:#{actor.id}:#{key}"
-      ActiveRecord::Base.with_connection do |connection|
-        quoted = connection.quote(lock_key)
-        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + BULK_LOCK_WAIT_SECONDS
-        until connection.select_value("SELECT pg_try_advisory_lock(hashtextextended(#{quoted}, 0))")
-          if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-            raise ConflictError.new("bulk_review_in_progress", "This bulk review is still being saved. Try again in a moment.")
-          end
-
-          sleep 0.05
-        end
-        begin
-          yield
-        ensure
-          connection.select_value("SELECT pg_advisory_unlock(hashtextextended(#{quoted}, 0))")
-        end
-      end
+    # Serializes the row work and finalization of one batch key. The lock is held on its own
+    # connection inside one open transaction (DedicatedAdvisoryLock), so it is safe behind a
+    # transaction-mode pooler and its polling never reads the query cache. It is taken before any
+    # Company, Employee or Shift lock and nothing else waits on it, so it cannot deadlock with them;
+    # a retry that waits here re-reads the finalized batch instead of starting its own rows.
+    def with_bulk_action_lock(company, actor, key, &)
+      DedicatedAdvisoryLock.with_lock(self.class.bulk_action_lock_key(company.id, actor.id, key), wait_seconds: BULK_LOCK_WAIT_SECONDS, &)
+    rescue DedicatedAdvisoryLock::Unavailable
+      raise ConflictError.new("bulk_review_in_progress", "This bulk review is still being saved. Try again in a moment.")
     end
 
     # The same decimal revision read as 0 and "0" (or " 0 ") must hash alike, so a retry replays.

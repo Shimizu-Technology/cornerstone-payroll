@@ -443,7 +443,8 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
 
     thread_a = Thread.new { ActiveRecord::Base.connection_pool.with_connection { request.call(first) } }
     expect(in_rows.pop(timeout: 10)).to be(true)
-    thread_b = Thread.new { ActiveRecord::Base.connection_pool.with_connection { request.call(second) } }
+    # The waiting retry runs under the request-level query cache, as a real request does.
+    thread_b = Thread.new { ActiveRecord::Base.connection_pool.with_connection { ActiveRecord::Base.cache { request.call(second) } } }
     sleep 0.5
     # The retry is parked on the batch key while the first request is still inside its row work.
     expect(thread_b.status).to eq("sleep")
@@ -466,5 +467,39 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
   ensure
     release << true if release
     [ thread_a, thread_b ].compact.each { |thread| thread.join(2) }
+  end
+
+  it "answers 409 bulk_review_in_progress when another request keeps the batch key past the wait" do
+    shift = create_shift_fixture!
+    token = TenantScope.with_company(company.id) do
+      Timekeeping::ShiftReview.new.shift_detail_payload(company: company, actor: reviewer_1, shift_id: shift.id)
+        .dig("shift", "source_revision", "revision_token")
+    end
+    stub_const("Timekeeping::ShiftReview::BULK_LOCK_WAIT_SECONDS", 0.2)
+    key = Timekeeping::ShiftReview.bulk_action_lock_key(company.id, reviewer_1.id, "held-bulk-1")
+    held = Queue.new
+    release = Queue.new
+    holder = Thread.new do
+      DedicatedAdvisoryLock.with_lock(key, wait_seconds: 5) do
+        held << true
+        release.pop(timeout: 10)
+      end
+    end
+    expect(held.pop(timeout: 10)).to be(true)
+
+    expect do
+      TenantScope.with_company(company.id) do
+        Timekeeping::ShiftReview.new.bulk_decide!(
+          company: company, actor: reviewer_1, action_key: "held-bulk-1", review_status: "approved", reason: "Held",
+          items: [ { "shift_id" => shift.id.to_s, "expected_correction_revision" => 0, "expected_decision_number" => 0, "expected_revision_token" => token } ]
+        )
+      end
+    end.to raise_error(Timekeeping::ShiftReview::ConflictError) { |error| expect(error.code).to eq("bulk_review_in_progress") }
+    TenantScope.with_company(company.id) do
+      expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shift.id).count).to eq(0)
+    end
+  ensure
+    release << true if release
+    holder&.join(2)
   end
 end
