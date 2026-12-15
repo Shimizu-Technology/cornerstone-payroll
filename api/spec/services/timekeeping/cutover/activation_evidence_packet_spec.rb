@@ -456,5 +456,133 @@ RSpec.describe Timekeeping::Cutover::ActivationEvidencePacket do
       expect { build_packet(payment_owners: multi_path) }
         .to raise_error(described_class::InvalidPacketError, /paying_path_count must equal 1/)
     end
+
+    it "seals and validates rehearsal_proof clock_mode and simulated_clock_at_utc while staying backward-compatible" do
+      # Backward-compatible: packet without clock_mode / simulated_clock_at_utc still verifies.
+      legacy_packet = build_packet
+      expect(legacy_packet["rehearsal_proof"]).not_to have_key("clock_mode")
+      expect(legacy_packet["rehearsal_proof"]).not_to have_key("simulated_clock_at_utc")
+      expect(described_class.verify!(legacy_packet)).to be(true)
+
+      # Live wall clock mode (omitted or nil simulated_clock_at_utc)
+      live_proof = rehearsal_proof.merge("clock_mode" => "live_wall_clock")
+      live_packet = build_packet(rehearsal_proof: live_proof)
+      expect(live_packet["rehearsal_proof"]["clock_mode"]).to eq("live_wall_clock")
+      expect(live_packet["rehearsal_proof"]).not_to have_key("simulated_clock_at_utc")
+      expect(described_class.verify!(live_packet)).to be(true)
+
+      live_nil_packet = build_packet(rehearsal_proof: live_proof.merge("simulated_clock_at_utc" => nil))
+      expect(described_class.verify!(live_nil_packet)).to be(true)
+
+      # Simulated boundary clock mode with real earlier recorded_at_utc
+      sim_proof = rehearsal_proof.merge(
+        "clock_mode" => "simulated_boundary_clock",
+        "simulated_clock_at_utc" => "2026-12-31T14:05:00Z"
+      )
+      sim_packet = build_packet(rehearsal_proof: sim_proof, recorded_at_utc: Time.utc(2026, 12, 27, 1, 0, 0))
+      expect(sim_packet["recorded_at_utc"]).to eq("2026-12-27T01:00:00Z")
+      expect(sim_packet["rehearsal_proof"]["clock_mode"]).to eq("simulated_boundary_clock")
+      expect(sim_packet["rehearsal_proof"]["simulated_clock_at_utc"]).to eq("2026-12-31T14:05:00Z")
+      expect(described_class.verify!(sim_packet)).to be(true)
+
+      # Tampering clock_mode or simulated_clock_at_utc fails checksum verification
+      tampered_clock = sim_packet.deep_dup
+      tampered_clock["rehearsal_proof"]["clock_mode"] = "live_wall_clock"
+      expect { described_class.verify!(tampered_clock) }
+        .to raise_error(described_class::TamperError, /checksum mismatch/)
+
+      tampered_sim_time = sim_packet.deep_dup
+      tampered_sim_time["rehearsal_proof"]["simulated_clock_at_utc"] = "2027-01-01T00:00:00Z"
+      expect { described_class.verify!(tampered_sim_time) }
+        .to raise_error(described_class::TamperError, /checksum mismatch/)
+
+      # Invalid clock_mode enum rejected even when freshly sealed
+      bad_mode_proof = rehearsal_proof.merge("clock_mode" => "manual_override")
+      expect { build_packet(rehearsal_proof: bad_mode_proof) }
+        .to raise_error(described_class::InvalidPacketError, /closed-vocabulary/)
+
+      # simulated_boundary_clock requires a valid UTC simulated_clock_at_utc on or after native_effective_on (Pacific/Guam)
+      missing_sim_time = rehearsal_proof.merge("clock_mode" => "simulated_boundary_clock")
+      expect { build_packet(rehearsal_proof: missing_sim_time) }
+        .to raise_error(described_class::InvalidPacketError, /simulated_clock_at_utc/)
+
+      non_utc_sim_time = rehearsal_proof.merge(
+        "clock_mode" => "simulated_boundary_clock",
+        "simulated_clock_at_utc" => "2027-01-01T00:05:00+10:00"
+      )
+      expect { build_packet(rehearsal_proof: non_utc_sim_time) }
+        .to raise_error(described_class::InvalidPacketError, /ISO-8601 UTC timestamp/)
+
+      # 2026-12-31T13:59:59Z is 2026-12-31T23:59:59+10:00 in Pacific/Guam (< 2027-01-01)
+      pre_boundary_sim_time = rehearsal_proof.merge(
+        "clock_mode" => "simulated_boundary_clock",
+        "simulated_clock_at_utc" => "2026-12-31T13:59:59Z"
+      )
+      expect { build_packet(rehearsal_proof: pre_boundary_sim_time) }
+        .to raise_error(described_class::InvalidPacketError, /on or after native_effective_on/)
+
+      # live_wall_clock cannot carry a non-nil simulated_clock_at_utc
+      contradictory_live = rehearsal_proof.merge(
+        "clock_mode" => "live_wall_clock",
+        "simulated_clock_at_utc" => "2026-12-31T14:05:00Z"
+      )
+      expect { build_packet(rehearsal_proof: contradictory_live) }
+        .to raise_error(described_class::InvalidPacketError, /only allowed when rehearsal_proof.clock_mode is simulated_boundary_clock/)
+
+      # simulated_clock_at_utc without clock_mode is refused
+      orphan_sim_time = rehearsal_proof.merge("simulated_clock_at_utc" => "2026-12-31T14:05:00Z")
+      expect { build_packet(rehearsal_proof: orphan_sim_time) }
+        .to raise_error(described_class::InvalidPacketError, /requires rehearsal_proof.clock_mode/)
+
+      # Reconciles simulated_clock_at_utc against scenario, phone, and kiosk work_date in Pacific/Guam
+      # 2027-01-01T14:05:00Z is 2027-01-02T00:05:00+10:00 (2027-01-02 in Guam), contradicting 2027-01-01 work dates
+      contradictory_sim = sim_packet.deep_dup
+      contradictory_sim["rehearsal_proof"]["simulated_clock_at_utc"] = "2027-01-01T14:05:00Z"
+      contradictory_sim["packet_sha256"] = described_class.compute_sha256(contradictory_sim.except("packet_sha256"))
+      expect { described_class.verify!(contradictory_sim) }
+        .to raise_error(described_class::InvalidPacketError) do |error|
+          expect(error.code).to eq("rehearsal_work_date_mismatch")
+        end
+
+      # Individual phone or kiosk work_date mismatch also fails closed when freshly sealed
+      mismatched_phone = sim_packet.deep_dup
+      mismatched_phone["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]["phone"]["work_date"] = "2027-01-02"
+      mismatched_phone["packet_sha256"] = described_class.compute_sha256(mismatched_phone.except("packet_sha256"))
+      expect { described_class.verify!(mismatched_phone) }
+        .to raise_error(described_class::InvalidPacketError) do |error|
+          expect(error.code).to eq("rehearsal_work_date_mismatch")
+        end
+
+      mismatched_kiosk = sim_packet.deep_dup
+      mismatched_kiosk["rehearsal_proof"]["scenarios"]["phone_and_kiosk_boundary_acceptance"]["kiosk"]["work_date"] = "2027-01-02"
+      mismatched_kiosk["packet_sha256"] = described_class.compute_sha256(mismatched_kiosk.except("packet_sha256"))
+      expect { described_class.verify!(mismatched_kiosk) }
+        .to raise_error(described_class::InvalidPacketError) do |error|
+          expect(error.code).to eq("rehearsal_work_date_mismatch")
+        end
+
+      # Out-of-range ISO-8601 UTC time components are refused on both simulated_clock_at_utc and recorded_at_utc
+      %w[
+        2027-01-01T25:00:00Z
+        2027-01-01T24:00:00Z
+        2027-01-01T12:60:00Z
+        2027-01-01T12:00:60Z
+        2027-02-30T00:00:00Z
+      ].each do |invalid_utc|
+        bad_sim_ts = rehearsal_proof.merge(
+          "clock_mode" => "simulated_boundary_clock",
+          "simulated_clock_at_utc" => invalid_utc
+        )
+        expect { build_packet(rehearsal_proof: bad_sim_ts) }
+          .to raise_error(described_class::InvalidPacketError) do |error|
+            expect(error.code).to eq("simulated_clock_at_utc_invalid")
+          end
+
+        expect { build_packet(recorded_at_utc: invalid_utc) }
+          .to raise_error(described_class::InvalidPacketError) do |error|
+            expect(error.code).to eq("recorded_at_utc_invalid")
+          end
+      end
+    end
   end
 end

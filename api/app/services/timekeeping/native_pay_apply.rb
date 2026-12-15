@@ -297,6 +297,16 @@ module Timekeeping
             "and leave them out of this run.")
           next
         end
+        # Time earned on or before the separation date is paid after separation.
+        # A later work date needs an authorized rehire first (p3.11, demo only
+        # until final pay leaves rehearsal).
+        late_dates = post_separation_dates(company, employee, revisions_by_employee[row["employee_id"]])
+        if late_dates.any?
+          blockers << blocker(row, "post_separation_time", "#{name} has time after the separation date " \
+            "(#{late_dates.map { |date| date.strftime('%b %-d') }.join(', ')}). Deny or correct those days in Time review, " \
+            "or rehire the worker, before paying it.")
+          next
+        end
         rate_plan = rate_plan(row, employee, item) if multi_rate?(row)
         problem = row_problem(row, employee, item, rate_plan)
         if problem
@@ -412,6 +422,13 @@ module Timekeeping
       raise Error.new("outside_review_scope", "Payroll time for #{count} #{count == 1 ? 'worker is' : 'workers are'} " \
         "not in your preview. Ask an admin who reviews every time group to apply it, so nobody is left out.",
         status: :forbidden, details: { "missing_employee_count" => count })
+    end
+
+    def post_separation_dates(company, employee, revisions)
+      return [] unless Timekeeping::FinalPayRehearsal.demo_gate?(company)
+      return [] unless employee.status == "terminated" && employee.termination_date
+
+      Array(revisions).map { |rev| Date.iso8601(rev["work_date"]) }.select { |date| date > employee.termination_date }.sort
     end
 
     def row_problem(row, employee, item, rate_plan = nil)

@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261215003225_allow_manual_recovery_work_choice_records")
+require Rails.root.join("db/migrate/20261215030000_allow_manual_recovery_work_choice_records")
 
 RSpec.describe AllowManualRecoveryWorkChoiceRecords, type: :migration do
   include NativeTimePayFixture
@@ -80,6 +80,6 @@ RSpec.describe AllowManualRecoveryWorkChoiceRecords, type: :migration do
   end
 
   it "adds no table, so the RLS table count is unchanged" do
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(297)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(299)
   end
 end

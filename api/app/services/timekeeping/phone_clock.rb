@@ -64,7 +64,7 @@ module Timekeeping
     Result = Data.define(:status_code, :payload, :replayed)
 
     class << self
-      def can_view?(link:, user:, impersonated: false, company: nil, employee: nil, check_switch: true, retire_windows: true)
+      def can_view?(link:, user:, impersonated: false, company: nil, employee: nil, check_switch: true, retire_windows: true, now: Time.current)
         return false if impersonated || Current.view_as_grant.present?
         return false unless worker_session_eligible?(
           link: link,
@@ -72,14 +72,15 @@ module Timekeeping
           company: company,
           employee: employee,
           require_active_link: false,
-          retire_windows: retire_windows
+          retire_windows: retire_windows,
+          now: now
         )
 
         target_company = company || link.company
         !check_switch || ModuleSwitch.on?(target_company, SWITCH_KEY)
       end
 
-      def can_clock?(link:, user:, impersonated: false, company: nil, employee: nil, check_switch: true, retire_windows: true)
+      def can_clock?(link:, user:, impersonated: false, company: nil, employee: nil, check_switch: true, retire_windows: true, now: Time.current)
         return false if impersonated || Current.view_as_grant.present?
         return false unless worker_session_eligible?(
           link: link,
@@ -87,7 +88,8 @@ module Timekeeping
           company: company,
           employee: employee,
           require_active_link: true,
-          retire_windows: retire_windows
+          retire_windows: retire_windows,
+          now: now
         )
 
         target_company = company || link.company
@@ -119,24 +121,27 @@ module Timekeeping
 
       private
 
-      def worker_session_eligible?(link:, user:, company:, employee:, require_active_link:, retire_windows:)
+      def worker_session_eligible?(link:, user:, company:, employee:, require_active_link:, retire_windows:, now: Time.current)
         return false unless link.is_a?(EmployeeAccountLink) && user.is_a?(User)
         return false unless user.active? && user.payroll_access_allowed?(deactivate_closed_practice: false)
         return false unless link.user_id == user.id
-        return false if link.activation_locked?
+        return false if link.activation_locked?(now)
 
         target_company = company || link.company
         target_employee = employee || link.employee
         return false unless target_company && target_employee
         return false unless link.company_id == target_company.id && link.employee_id == target_employee.id &&
           target_employee.company_id == target_company.id
-        return false unless EmployeeAccountLink.portal_enabled_for?(target_company, retire_windows: retire_windows)
+        return false unless EmployeeAccountLink.portal_enabled_for?(
+          target_company,
+          retire_windows: retire_windows,
+          on: PayrollBusinessClock.date_for(now)
+        )
 
         if require_active_link
           return false unless link.active? && target_employee.active?
-          return false if target_employee.termination_date.present? && target_employee.termination_date <= PayrollBusinessClock.today
+          return false if target_employee.termination_date.present? && target_employee.termination_date <= PayrollBusinessClock.date_for(now)
         else
-          now = Time.current
           eligible_link = link.active? || (link.former? && link.former_access_until.present? && link.former_access_until > now)
           return false unless eligible_link
         end
@@ -146,7 +151,7 @@ module Timekeeping
     end
 
     def initialize(context:, actor:, link: nil, azp: nil, origin: nil, impersonated: false,
-                   verified_session: nil, verified_assisted_fence_generation: nil)
+                   verified_session: nil, verified_assisted_fence_generation: nil, now: nil)
       @context = context
       @company = context.company
       @employee = context.employee
@@ -157,6 +162,7 @@ module Timekeeping
       @impersonated = impersonated
       @verified_session = verified_session
       @verified_assisted_fence_generation = verified_assisted_fence_generation
+      @now = now
     end
 
     def status_payload
@@ -1343,7 +1349,7 @@ module Timekeeping
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
               fresh_employee, fresh_link, fresh_user = lock_and_reverify_worker!(locked_organization, locked_company)
               subject = lock_clock_subject!(locked_company, fresh_employee, create_if_missing: create_subject)
-              require_punch_date_eligible!(fresh_employee, Time.current)
+              require_punch_date_eligible!(fresh_employee, current_time)
               yield locked_company, activation, fresh_employee, fresh_link, fresh_user, subject
             end
           end
@@ -1374,7 +1380,11 @@ module Timekeeping
       fresh_user.association(:organization).target = locked_organization if fresh_user.organization_id == locked_organization.id
       fresh_user.association(:company).target = locked_company if fresh_user.company_id == locked_company.id
 
-      fresh_features = CompanyFeatures.for(locked_company, retire_windows: false)
+      fresh_features = CompanyFeatures.for(
+        locked_company,
+        on: PayrollBusinessClock.date_for(current_time),
+        retire_windows: false
+      )
       allowed = self.class.can_clock?(
         link: fresh_link,
         user: fresh_user,
@@ -1382,7 +1392,8 @@ module Timekeeping
         company: locked_company,
         employee: fresh_employee,
         check_switch: false,
-        retire_windows: false
+        retire_windows: false,
+        now: current_time
       )
       raise AuthorizationError unless allowed
 
@@ -1465,7 +1476,7 @@ module Timekeeping
       )
       return subject if subject || !create_if_missing
 
-      now = Time.current
+      now = current_time
       TimekeepingClockSubject.connection.exec_insert(
         <<~SQL.squish,
           INSERT INTO timekeeping_clock_subjects (company_id, subject_kind, employee_id, created_at, updated_at)
@@ -1519,9 +1530,13 @@ module Timekeeping
       Timekeeping::PeriodLocks.shift_dates(shift, correction_dates)
     end
 
+    def current_time
+      @now || Time.current
+    end
+
     def capture_punch_at!(fresh_employee)
       # Use the precision that PostgreSQL stores for both evidence and rounding.
-      occurred_at = Time.current.floor(6)
+      occurred_at = current_time.floor(6)
       require_punch_date_eligible!(fresh_employee, occurred_at)
       occurred_at
     end
@@ -3961,7 +3976,7 @@ module Timekeeping
       channel == "kiosk" ? "kiosk" : shift.entry_source
     end
 
-    def build_outcome_payload(action:, action_key:, shift:, punch:, punches:, related_shifts: nil, now: Time.current, work_choice: nil)
+    def build_outcome_payload(action:, action_key:, shift:, punch:, punches:, related_shifts: nil, now: current_time, work_choice: nil)
       {
         "action" => action,
         "action_key" => action_key,
@@ -3991,7 +4006,7 @@ module Timekeeping
       }
     end
 
-    def serialize_shift(shift, punches: nil, breaks: nil, exceptions: nil, recoveries: nil, related_shifts: nil, now: Time.current, work_choice: :load, policy_shift: nil, policy_related_shifts: nil, extra_exceptions: nil)
+    def serialize_shift(shift, punches: nil, breaks: nil, exceptions: nil, recoveries: nil, related_shifts: nil, now: current_time, work_choice: :load, policy_shift: nil, policy_related_shifts: nil, extra_exceptions: nil)
       punch_rows = (punches || shift.punches.sort_by { |row| [ row.occurred_at, row.id ] }).reject(&:undone?)
       choice_row = work_choice == :load ? shift.work_choice_record : work_choice
       break_rows = (breaks || shift.breaks.sort_by { |row| [ row.started_at, row.id ] }).reject(&:undone?)
