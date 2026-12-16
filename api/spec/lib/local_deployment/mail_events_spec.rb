@@ -40,6 +40,56 @@ RSpec.describe LocalDeployment::MailEvents do
     end
   end
 
+  [ "production", "staging", nil, "development", "test" ].each do |deployment|
+    it "never evaluates a message's company or recipients, nor a refusal's details, when DEPLOYMENT_ENV is #{deployment.inspect}" do
+      boom = -> { raise ActiveRecord::ConnectionTimeoutError }
+      employee = instance_double(Employee)
+      allow(employee).to receive(:email).and_raise(ActiveRecord::ConnectionTimeoutError)
+      with_env("DEPLOYMENT_ENV" => deployment, "LOCAL_MAIL_CAPTURE_DIR" => dir, "DEMO_EMAIL_ALLOWLIST" => "listed@example.com") do
+        expect(described_class.message(channel: "x", company: boom, upstream: boom) { :sent }).to eq(:sent)
+        expect { EmployeeLinks::Invite.new(employee: employee, actor: nil, delivery: "email").send(:record_refusal, EmployeeLinks::Error.new("x")) }
+          .not_to raise_error
+        allow(described_class).to receive(:record)
+        expect(DemoOutbound.filter(company: demo, emails: [ "unlisted@example.com" ], channel: "payroll_reminder")).to eq([])
+        expect(described_class).not_to have_received(:record)
+      end
+      expect(Dir.children(dir)).to be_empty
+    end
+  end
+
+  it "in a local copy, never raises into the sender: an unreadable context is left out, an unwritable log is skipped" do
+    local do
+      boom = -> { raise ActiveRecord::ConnectionTimeoutError }
+      expect(described_class.message(channel: "x", company: boom, upstream: boom) { :sent }).to eq(:sent)
+      FileUtils.chmod(0o500, dir)
+      expect { described_class.record("captured", recipient: "a@example.com") }.not_to raise_error
+    ensure
+      FileUtils.chmod(0o700, dir)
+    end
+  end
+
+  it "logs one decision per recipient and outcome in a message, however often the recipient is checked" do
+    local do
+      described_class.message(channel: "payroll_reminder", company: demo) do
+        2.times { DemoOutbound.filter(company: demo, emails: [ "unlisted@example.com" ], channel: "payroll_reminder") }
+        DemoOutbound.scoped(demo) { StagingMailTransport.deliver({ from: "p@example.com", to: [ "unlisted@example.com" ], subject: "x", html: "x" }) }
+      end
+    end
+    expect(events.map { |event| event.values_at("recipient", "outcome") }).to eq([ [ "unlisted@example.com", "suppressed" ] ])
+  end
+
+  it "gives a transport call with no open message one message_id for its refusals, captures and capture file" do
+    response = local do
+      DemoOutbound.scoped(demo) do
+        StagingMailTransport.deliver({ from: "p@example.com", to: [ "listed@example.com", "unlisted@example.com" ], subject: "x", html: "x" })
+      end
+    end
+    expect(events.map { |event| event["message_id"] }.uniq).to eq([ response.fetch("message_id") ])
+    expect(events.map { |event| event.values_at("recipient", "outcome") })
+      .to contain_exactly([ "unlisted@example.com", "suppressed" ], [ "listed@example.com", "captured" ])
+    expect(JSON.parse(File.read(File.join(dir, "#{response.fetch('id')}.json")))["message_id"]).to eq(response.fetch("message_id"))
+  end
+
   it "correlates one message's upstream recipients, suppressions and captures, and tells a skip from a refusal" do
     local do
       described_class.message(channel: "payroll_reminder", company: demo, upstream: [ "Listed@example.com", "unlisted@example.com" ]) do

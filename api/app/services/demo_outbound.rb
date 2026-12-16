@@ -280,8 +280,10 @@ module DemoOutbound
     scope = company ? "company_id=#{company.id}" : "company_id= organization_id=#{organization&.id}"
     Rails.logger.info("[DemoOutbound] refused channel=#{channel} #{scope} domain=#{domain}")
     # A local production copy's decision log (inert elsewhere).
-    LocalDeployment::MailEvents.record("suppressed", recipient: address, reason: reason || "not_on_demo_list",
-      channel: channel, company_id: company&.id)
+    if LocalDeployment::MailEvents.enabled?
+      LocalDeployment::MailEvents.record("suppressed", recipient: address, reason: reason || "not_on_demo_list",
+        channel: channel, company_id: company&.id)
+    end
     if tax_channel?(channel)
       return refuse_tax!(organization: organization, channel: channel, domain: domain, digest: digest, user: user, reason: reason)
     end

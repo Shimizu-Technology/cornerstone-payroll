@@ -96,7 +96,7 @@ module EmployeeLinks
     # A local production copy's mail decision log (inert elsewhere): an emailed
     # invite refused to the caller is a refusal, not a suppression or a skip.
     def record_refusal(error)
-      return unless @delivery == "email"
+      return unless LocalDeployment::MailEvents.enabled? && @delivery == "email"
 
       LocalDeployment::MailEvents.record("refused", recipient: @employee.email, reason: REFUSAL_REASONS.fetch(error.message, "invite_refused"),
         channel: InviteEmail::CHANNEL, company_id: @employee.company_id)

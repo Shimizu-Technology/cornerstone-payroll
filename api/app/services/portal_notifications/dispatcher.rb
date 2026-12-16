@@ -613,8 +613,8 @@ module PortalNotifications
       # A local production copy records the batch's address before DemoOutbound
       # filters it (LocalDeployment::MailEvents; inert elsewhere).
       channel = channel_for(group.fetch(:audience))
-      upstream = Array(group[:address] || payload[:to] || payload["to"])
-      response = LocalDeployment::MailEvents.message(channel: channel, company: demo_company, upstream: upstream) do
+      response = LocalDeployment::MailEvents.message(channel: channel, company: demo_company,
+        upstream: -> { Array(group[:address] || payload[:to] || payload["to"]) }) do
         DemoOutbound.scoped(demo_company, channel: channel) do
           Transport.deliver(payload, idempotency_key: group.fetch(:key))
         end

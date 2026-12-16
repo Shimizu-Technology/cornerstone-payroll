@@ -14,6 +14,8 @@ module LocalProd
   # keeps it that way. ops/local-prod/up.sh installs them through
   # local_prod:synthetic:install_guards after cluster identity (both stages)
   # has passed, and smoke.sh reads them back with local_prod:synthetic:guards.
+  # install! repeats both stages itself (ClusterIdentity) before its first
+  # statement, so the task called directly can't write to another database.
   #
   # The functions sit in an owner-owned schema that payroll_app can't use,
   # with EXECUTE revoked from PUBLIC and payroll_app. PostgreSQL checks
@@ -82,9 +84,18 @@ module LocalProd
     def local_production? = SyntheticSeed.local_production?
 
     # Installs (or reinstalls) both triggers in one transaction, then reads
-    # them back. Refuses before any statement outside a local production copy.
-    def install!(connection: ActiveRecord::Base.connection, allowed: -> { local_production? })
+    # them back. Refuses before any statement outside a local production copy,
+    # and before any write unless the two-stage cluster identity check passes
+    # (read-only: files and SELECTs).
+    def install!(connection: ActiveRecord::Base.connection, allowed: -> { local_production? },
+                 identity: -> { ClusterIdentity.verify!(connection: connection) })
       raise Refused, "local_prod:synthetic:install_guards runs only in a local production copy (DEPLOYMENT_ENV=local)" unless allowed.call
+
+      begin
+        identity.call
+      rescue ClusterIdentity::Refused => error
+        raise Refused, "refusing to install the demo-shape guards: #{error.message}"
+      end
 
       connection.transaction do
         connection.execute(install_sql(connection))
@@ -174,7 +185,9 @@ module LocalProd
     # trigger or constraint refused a row these guards let through,
     # "passed guard, then <error class>". Needs one valid demo organization and
     # company to copy (the ids given); writes nothing that survives.
-    def self_test(organization_id:, company_id:, connection: ActiveRecord::Base.connection)
+    def self_test(organization_id:, company_id:, connection: ActiveRecord::Base.connection,
+                  identity: -> { ClusterIdentity.verify_connection!(connection: connection) })
+      identity.call
       results = []
       connection.transaction(requires_new: true) do
         SelfTest.new(connection, organization_id, company_id, results).run

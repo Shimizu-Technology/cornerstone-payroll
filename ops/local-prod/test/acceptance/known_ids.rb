@@ -26,7 +26,10 @@ ids = TenantScope.as_system(reason: "Read the local mirror's fixture ids for its
       document_id: ClientDocument.find_by!(company_id: company.id, file_name: document).id,
       punch_ids: TimekeepingPunch.where(company_id: company.id, employee_id: worker.id).order(:id).pluck(:id), shift_id: punch.shift_id,
       punch_entry_id: entry.id, timecard_id: entry.timecard_id,
-      link_id: EmployeeAccountLink.find_by(company_id: company.id, employee_id: worker.id)&.id
+      link_id: EmployeeAccountLink.find_by(company_id: company.id, employee_id: worker.id)&.id,
+      # The employee app's statement id is the posted stub's employee document id.
+      statement_id: EmployeeDocument.where(company_id: company.id, employee_id: worker.id, status: "posted").where.not(payroll_item_id: nil)
+        .order(:id).last!.id
     } ]
   end
   capture = fixtures.fetch("capture")

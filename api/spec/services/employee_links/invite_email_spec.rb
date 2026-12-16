@@ -36,6 +36,35 @@ RSpec.describe EmployeeLinks::InviteEmail do
     end
   end
 
+  # Codex review of #1370: the local instrumentation must not evaluate the
+  # link before the delivery check or outside the original rescue.
+  [ "production", "staging", "development", "test", nil, "local" ].each do |deployment|
+    context "when DEPLOYMENT_ENV is #{deployment.inspect} and the link's company lookup times out" do
+      let(:timing_out) do
+        instance_double(EmployeeAccountLink, id: 9).tap do |link|
+          allow(link).to receive(:company).and_raise(ActiveRecord::ConnectionTimeoutError)
+          allow(link).to receive(:invite_email).and_raise(ActiveRecord::ConnectionTimeoutError)
+        end
+      end
+
+      let(:dir) { Dir.mktmpdir }
+
+      before { stub_const("ENV", ENV.to_h.merge("DEPLOYMENT_ENV" => deployment, "LOCAL_MAIL_CAPTURE_DIR" => dir).compact) }
+      after { FileUtils.rm_rf(dir) }
+
+      it "reports :skipped with notifications off, without reading the link (as before)" do
+        allow(PortalNotifications).to receive(:delivery_enabled?).and_return(false)
+        expect(described_class.deliver(link: timing_out, token: "token", path: "sign_up")).to eq(:skipped)
+        expect(timing_out).not_to have_received(:company)
+      end
+
+      it "reports :failed with notifications on (as before)" do
+        allow(EmployeeLinks::AppUrl).to receive(:invite_url).and_call_original
+        expect(described_class.deliver(link: timing_out, token: "token", path: "sign_up")).to eq(:failed)
+      end
+    end
+  end
+
   it "reports :skipped without sending while notifications are off, and :failed when the transport raises" do
     allow(PortalNotifications).to receive(:delivery_enabled?).and_return(false)
     allow(PortalNotifications::Transport).to receive(:deliver)

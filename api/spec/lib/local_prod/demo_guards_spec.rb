@@ -12,7 +12,7 @@ RSpec.describe LocalProd::DemoGuards do
   let!(:company) { create_live_demo_company(organization: organization, name: "Harbor Finch Kitchen", fixture_key: "harbor-finch-kitchen") }
   let(:allowed) { -> { true } }
 
-  def install! = described_class.install!(connection: connection, allowed: allowed)
+  def install! = described_class.install!(connection: connection, allowed: allowed, identity: -> { true })
 
   def guard_names
     described_class::TRIGGERS.flat_map { |trigger| [ trigger.name, trigger.function ] } + [ described_class::SCHEMA ]
@@ -77,7 +77,7 @@ RSpec.describe LocalProd::DemoGuards do
   it "refuses every invalid shape and accepts both valid shapes and the conversion, as the owner" do
     install!
 
-    results = described_class.self_test(organization_id: organization.id, company_id: company.id, connection: connection)
+    results = described_class.self_test(organization_id: organization.id, company_id: company.id, connection: connection, identity: -> { true })
 
     expect(results.reject { |row| row[:ok] }).to be_empty
     expect(results.select { |row| row[:expected] == :accepted }.map { |row| row[:outcome] }.uniq).to eq([ :accepted ])
@@ -101,7 +101,7 @@ RSpec.describe LocalProd::DemoGuards do
     end
     connection.execute("SET LOCAL ROLE #{role}")
 
-    results = described_class.self_test(organization_id: organization.id, company_id: company.id, connection: connection)
+    results = described_class.self_test(organization_id: organization.id, company_id: company.id, connection: connection, identity: -> { true })
 
     connection.execute("RESET ROLE")
     expect(results.reject { |row| row[:ok] }).to be_empty
@@ -125,6 +125,99 @@ RSpec.describe LocalProd::DemoGuards do
     end
   end
 
+  describe "cluster identity, inside the installer" do
+    # A marked home with a data directory, postmaster.pid and a live process
+    # whose command line is postgres -D on it, as lib.sh's tests fake one.
+    let(:home) { Dir.mktmpdir("lpg").then { |dir| File.realpath(dir) } }
+    let(:data) { File.join(home, "pg", "data") }
+    let(:env) { { "LOCAL_MAIL_CAPTURE_DIR" => File.join(home, "mail"), "LOCAL_STORAGE_ROOT" => File.join(home, "storage") } }
+    let!(:postgres) do
+      FileUtils.mkdir_p([ data, File.join(home, "pg", "run") ])
+      File.write(File.join(home, ".cornerstone-local-prod"), "test home\n")
+      File.write(File.join(data, "postgresql.conf"), "port = 55432\n")
+      pid = Process.spawn("bash", "-c", "exec -a 'postgres -D #{data}' sleep 60", out: File::NULL, err: File::NULL)
+      File.write(File.join(data, "postmaster.pid"), "#{pid}\n#{data}\n0\n55432\n")
+      pid
+    end
+
+    after do
+      Process.kill("TERM", postgres)
+      Process.wait(postgres)
+      FileUtils.rm_rf(home)
+    end
+
+    # A connection that answers the identity queries and records everything
+    # else it is asked to run.
+    def database_double(settings:, connection_row:)
+      double("connection").tap do |db|
+        allow(db).to receive(:select_rows) { |sql| [ sql.include?("current_database()") ? connection_row : settings ] }
+        %i[execute exec_query select_value select_all transaction update insert].each { |name| allow(db).to receive(name) }
+      end
+    end
+
+    def mirror_row = [ "cornerstone_payroll", "127.0.0.1", "55432", "cornerstone_owner", "cornerstone_owner", data ]
+    def mirror_settings = [ data, "55432", File.join(home, "pg", "run") ]
+
+    def install_with(db, environment = env)
+      described_class.install!(connection: db, allowed: -> { true },
+        identity: -> { LocalProd::ClusterIdentity.verify!(connection: db, env: environment) })
+    end
+
+    def expect_no_writes(db)
+      %i[execute exec_query select_value select_all transaction update insert].each { |name| expect(db).not_to have_received(name) }
+    end
+
+    it "accepts the mirror's own cluster" do
+      db = database_double(settings: mirror_settings, connection_row: mirror_row)
+      expect(LocalProd::ClusterIdentity.verify!(connection: db, env: env)).to be(true)
+    end
+
+    {
+      "another cluster's server settings" => { settings: ->(t) { [ "/other/pg/data", "55432", "/other/pg/run" ] }, row: ->(t) { t.mirror_row } },
+      "a different database on 55432" => { settings: ->(t) { t.mirror_settings },
+        row: ->(t) { [ "cornerstone_decoy", "127.0.0.1", "55432", "cornerstone_owner", "cornerstone_owner", t.send(:data) ] } },
+      "another owner" => { settings: ->(t) { t.mirror_settings },
+        row: ->(t) { [ "cornerstone_payroll", "127.0.0.1", "55432", "cornerstone_owner", "postgres", t.send(:data) ] } },
+      "another host or port" => { settings: ->(t) { t.mirror_settings },
+        row: ->(t) { [ "cornerstone_payroll", "10.0.0.5", "5432", "cornerstone_owner", "cornerstone_owner", t.send(:data) ] } }
+    }.each do |label, answers|
+      it "issues no DDL and no write for #{label}" do
+        db = database_double(settings: answers[:settings].call(self), connection_row: answers[:row].call(self))
+        expect { install_with(db) }.to raise_error(described_class::Refused, /cluster identity/)
+        expect_no_writes(db)
+      end
+    end
+
+    it "refuses before any query without the marker, with another postmaster.pid, port or home" do
+      db = database_double(settings: mirror_settings, connection_row: mirror_row)
+      File.delete(File.join(home, ".cornerstone-local-prod"))
+      expect { install_with(db) }.to raise_error(described_class::Refused, /no .cornerstone-local-prod marker/)
+      File.write(File.join(home, ".cornerstone-local-prod"), "test home\n")
+      File.write(File.join(data, "postgresql.conf"), "port = 55433\n")
+      expect { install_with(db) }.to raise_error(described_class::Refused, /does not set port = 55432/)
+      File.write(File.join(data, "postgresql.conf"), "port = 55432\n")
+      File.write(File.join(data, "postmaster.pid"), "#{postgres}\n/other/pg/data\n0\n55432\n")
+      expect { install_with(db) }.to raise_error(described_class::Refused, /postmaster.pid names another data directory/)
+      expect { install_with(db, {}) }.to raise_error(described_class::Refused, /LOCAL_MAIL_CAPTURE_DIR/)
+      expect(db).not_to have_received(:select_rows)
+      expect_no_writes(db)
+    end
+
+    it "makes the rake task itself refuse a database that isn't the mirror's, with only reads" do
+      Rails.application.load_tasks unless Rake::Task.task_defined?("local_prod:synthetic:install_guards")
+      allow(LocalProd::SyntheticSeed).to receive(:local_production?).and_return(true)
+      stub_const("ENV", ENV.to_h.merge(env))
+      before = checksum
+
+      statements = statements_during do
+        expect { Rake::Task["local_prod:synthetic:install_guards"].execute }.to raise_error(SystemExit)
+      end
+
+      expect(statements.grep_v(/\A\s*SELECT\b/i)).to be_empty
+      expect(checksum).to eq(before)
+    end
+  end
+
   it "stays out of migrations, db/schema.rb and DatabaseIntegrity's snapshot" do
     sources = [ Rails.root.join("db/schema.rb"), Rails.root.join("db/integrity.sql"), *Dir[Rails.root.join("db/migrate/**/*.rb")] ]
     sources.each do |path|
@@ -133,6 +226,7 @@ RSpec.describe LocalProd::DemoGuards do
     end
     snapshot = DatabaseIntegrity.snapshot_sql(connection)
     guard_names.each { |name| expect(snapshot).not_to include(name) }
+    expect(Rails.root.join("lib/database_integrity.rb").read).not_to include("ClusterIdentity")
     expect(Rails.root.join("lib/database_integrity.rb").read).not_to include("DemoGuards")
   end
 end

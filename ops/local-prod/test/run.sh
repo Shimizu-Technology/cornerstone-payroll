@@ -980,6 +980,27 @@ PY
   expect_refusal "is not a Clerk stub-mode home" python3 -I "$LP_SRC/stub_session.py" token "$STATE" qa-admin "$STAFF_ORIGIN"
 }
 
+# Nothing mints a stub token unless the home's own generated settings say
+# DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub (the API accepts them only
+# under both; spec/services/clerk_token_verifier_stub_containment_spec.rb).
+test_stub_sessions_refuse_to_mint_outside_local_stub_settings() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  configure_clerk >/dev/null || fail "configure_clerk failed in stub mode"
+  local mint=(python3 -I "$LP_SRC/stub_session.py" token "$STATE" qa-admin "$STAFF_ORIGIN") deployment
+  "${mint[@]}" >/dev/null || fail "a local stub-mode home refused to mint"
+  cp "$ENVS/common.env" "$T/common.env"
+  for deployment in production staging development test; do
+    sed "s/^DEPLOYMENT_ENV='local'/DEPLOYMENT_ENV='$deployment'/" "$T/common.env" >"$ENVS/common.env"
+    expect_refusal "does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub" "${mint[@]}"
+  done
+  grep -v '^LOCAL_CLERK_MODE=' "$T/common.env" >"$ENVS/common.env"
+  expect_refusal "does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub" "${mint[@]}"
+  rm "$ENVS/common.env"
+  expect_refusal "does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub" "${mint[@]}"
+  expect_refusal "does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub" python3 -I "$LP_SRC/stub_session.py" keys "$STATE"
+}
+
 # Stub mode activates Kitchen through the staff API with a stub token, never
 # a browser; with nothing answering, up.sh stops.
 test_stub_mode_activates_through_the_staff_api_not_a_browser() {

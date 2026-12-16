@@ -18,13 +18,16 @@ class PayrollReminderService
 
   # In a local production copy, each reminder is one message in the mail
   # decision log (LocalDeployment::MailEvents), opened before
-  # allowed_recipients filters anyone. Elsewhere it only calls the method.
+  # allowed_recipients filters anyone. Elsewhere it calls the method and
+  # nothing else, so the method's own rescue still covers everything.
   module LocalMailMessages
     SENDERS = %i[send_period_reminder send_create_reminder send_cycle_reminder send_pay_period_not_ready_reminder].freeze
 
     SENDERS.each do |name|
       define_method(name) do |config, *args|
-        LocalDeployment::MailEvents.message(channel: "payroll_reminder", company: config.company) { super(config, *args) }
+        return super(config, *args) unless LocalDeployment::MailEvents.enabled?
+
+        LocalDeployment::MailEvents.message(channel: "payroll_reminder", company: -> { config.company }) { super(config, *args) }
       end
     end
     private(*SENDERS)
@@ -468,7 +471,7 @@ class PayrollReminderService
     # Written per recipient, so an interruption leaves every finished send recorded.
     def record_outcome(log, outcome, email)
       log.update!(recipients_snapshot: log.recipients_snapshot.merge(outcome => Array(log.recipients_snapshot[outcome]) | [ email ]))
-      LocalDeployment::MailEvents.record("skipped", recipient: email, reason: outcome) if outcome.start_with?("skipped_")
+      LocalDeployment::MailEvents.record("skipped", recipient: email, reason: outcome) if LocalDeployment::MailEvents.enabled? && outcome.start_with?("skipped_")
     end
 
     def pay_period_not_ready_subject(company, alert, cutoff)
@@ -482,7 +485,7 @@ class PayrollReminderService
     # A local production copy records the configured recipients first, so the
     # ones DemoOutbound drops show up in its mail decision log.
     def allowed_recipients(config)
-      LocalDeployment::MailEvents.upstream!(config.recipients)
+      LocalDeployment::MailEvents.upstream!(config.recipients) if LocalDeployment::MailEvents.enabled?
       DemoOutbound.filter(company: config.company, emails: config.recipients, channel: "payroll_reminder")
     end
 

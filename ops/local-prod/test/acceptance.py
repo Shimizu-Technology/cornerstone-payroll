@@ -49,6 +49,7 @@ EMPLOYEE_API = f"https://employee-api.{ROOT}:{PORT}/api/v1"
 KITCHEN_TENANT = f"https://harborfinch.{ROOT}:{PORT}"
 CPLP = Path.home().resolve() / ".cplp"
 HARNESS = "lp-acceptance"
+STUBS_REASON = "Local mirror isolation probe (ops/local-prod acceptance.py): Kitchen pay stubs on for the statement probe."
 
 
 class Phase:
@@ -225,11 +226,24 @@ def phase_isolation(p):
     shifts = [str(shift.get("id")) for shift in (clock or {}).get("recent_shifts") or []]
     p.check(f"qa-employee-kitchen reads its own Kitchen shift (HTTP {status})", status == 200 and str(kitchen["shift_id"]) in shifts, shifts)
     p.check("qa-employee-kitchen's shifts never include Catering's", str(catering["shift_id"]) not in shifts, shifts)
-    for label, path, link in (("Catering's workspace (its link)", "/employee/clock", catering["link_id"]),
-                              ("Catering's statement", f"/employee/statements/{catering['payroll_item_id']}", kitchen["link_id"])):
-        status, _ = p.employee("qa-employee-kitchen", "GET", path, link=link)
-        evidence["employee"].append({"probe": label, "status": status})
-        p.check(f"qa-employee-kitchen is refused {label} (HTTP {status})", status in (401, 403, 404))
+    status, _ = p.employee("qa-employee-kitchen", "GET", "/employee/clock", link=catering["link_id"])
+    evidence["employee"].append({"probe": "Catering's workspace (its link)", "status": status})
+    p.check(f"qa-employee-kitchen is refused Catering's workspace (its link) (HTTP {status})", status in (401, 403, 404))
+
+    # Statements: an id is the posted stub's employee document id. Kitchen's pay
+    # stubs go on through the staff API (the switch page's call), so its own
+    # stub reading 200 shows a 404 on Catering's is a refusal, not a switch
+    # that is off or an id of the wrong kind.
+    saved, answer = p.staff("qa-admin", "PATCH", "/admin/employee_app_switch", company=kitchen["company_id"],
+                            body={"changes": {"employee_portal.features.stubs": True}, "reason": STUBS_REASON})
+    p.check(f"Kitchen's pay stubs turn on through the staff API for the statement probe (HTTP {saved})", saved == 200, answer)
+    status, own = p.employee("qa-employee-kitchen", "GET", f"/employee/statements/{kitchen['statement_id']}", link=kitchen["link_id"])
+    evidence["employee"].append({"probe": "its own statement", "statement_id": kitchen["statement_id"], "status": status})
+    p.check(f"positive control: qa-employee-kitchen reads its own statement {kitchen['statement_id']} (HTTP {status})",
+            status == 200 and isinstance(own, dict), own if status != 200 else "")
+    status, _ = p.employee("qa-employee-kitchen", "GET", f"/employee/statements/{catering['statement_id']}", link=kitchen["link_id"])
+    evidence["employee"].append({"probe": "Catering's statement", "statement_id": catering["statement_id"], "status": status})
+    p.check(f"qa-employee-kitchen is refused Catering's statement {catering['statement_id']} (HTTP {status})", status == 404)
     p.save("isolation-evidence.json", evidence)
 
 
@@ -482,13 +496,15 @@ def digest(p, name):
 
 
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+DIGEST = re.compile(r"[0-9a-f]{32,}")
 
 
 def storage_files(state):
-    """Stored objects by path, with the random UUID segments bootstrap's
-    uploads get replaced, so two builds of the same fixtures compare equal."""
+    """Stored objects by path, with the random UUID segments and content
+    digests (a posted stub's key names its PDF's SHA-256, and the PDF its build
+    time) bootstrap's uploads get replaced, so two builds compare equal."""
     root = Path(state) / "storage"
-    return sorted(UUID.sub("<uuid>", str(path.relative_to(root))) for path in root.rglob("*") if path.is_file())
+    return sorted(DIGEST.sub("<digest>", UUID.sub("<uuid>", str(path.relative_to(root)))) for path in root.rglob("*") if path.is_file())
 
 
 def mail_subjects(state):
@@ -583,6 +599,14 @@ def diff_tables(left, right):
             for table in sorted(set(a) | set(b)) if a.get(table) != b.get(table)}
 
 
+def verify_identity(p):
+    run = subprocess.run(["bash", "-c", f'source "{LP}/lib.sh"; refuse_inherited_routing; verify_cluster_stage2'], env=p.env(),
+                         capture_output=True, text=True, timeout=300)
+    if not p.check(f"cluster identity (stage 1 and stage 2) for {p.state}, before any change", run.returncode == 0,
+                   (run.stdout + run.stderr).strip()[-300:]):
+        raise RuntimeError("cluster identity refused; nothing was changed")
+
+
 PHASES = {"guards": phase_guards, "isolation": phase_isolation, "capture": phase_capture, "wrong-target": phase_wrong_target,
           "reset": phase_reset}
 
@@ -598,6 +622,9 @@ def main(argv):
         sys.exit("acceptance.py needs a Clerk stub-mode home (its API calls use stub session tokens)")
     phase = Phase(state, argv[1])
     try:
+        # Every phase changes something (grants, mail, logging, a reset), so
+        # cluster identity, stage 1 and stage 2, comes before any of it.
+        verify_identity(phase)
         PHASES[argv[0]](phase)
     except Exception as error:  # noqa: BLE001 -- reported as a failed check, with the phase's evidence kept
         phase.check(f"{argv[0]} ran to the end", False, f"{type(error).__name__}: {error}")

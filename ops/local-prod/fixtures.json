@@ -46,7 +46,7 @@
     "unlinked_invitee": { "employee": "employee-07", "email": "qa-employee-07+clerk_test@example.com" }
   },
   "isolation": {
-    "about": "Known records the isolation probes (M1.3, ops/local-prod/test/acceptance.sh) read as each tenant and refuse across tenants: one employee, one staff-assisted shift (two timekeeping_punches rows), one legacy timecard with a punch_entries row and one client document per company. Catering's phone clock goes on for its shift, as Kitchen's does.",
+    "about": "Known records the isolation probes (M1.3, ops/local-prod/test/acceptance.py) read as each tenant and refuse across tenants: one employee, one staff-assisted shift (two timekeeping_punches rows), one legacy timecard with a punch_entries row, one client document and one posted pay stub (the employee app's statement) per company. Catering's phone clock goes on for its shift, as Kitchen's does.",
     "phone_clock_override": "Demo setup reserves timekeeping.phone_clock (DemoCompany::EnableFeatures); the local mirror turns it on for Harbor Finch Catering's isolation fixture shift.",
     "companies": [
       { "company": "harbor-finch-kitchen", "employee": "employee-01", "site_code": "HFK-MAIN",

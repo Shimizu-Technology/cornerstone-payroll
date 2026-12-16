@@ -42,6 +42,12 @@ module LocalDeployment
   ROOT_DOMAIN_PATTERN = /\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+localhost\z/
   CLERK_DEVELOPMENT_ISSUER = %r{\Ahttps://[a-z0-9-]+\.clerk\.accounts\.dev/?\z}
   CLERK_API_HOST = "api.clerk.com"
+  # ops/local-prod's Clerk stub mode signs its own session tokens
+  # (stub_session.py): this issuer, key ids starting with this prefix, keys
+  # served from a clerk-stub.*.localhost host. ClerkTokenVerifier accepts them
+  # only when clerk_stub? is true, and nothing else then.
+  STUB_CLERK_ISSUER = "https://local-prod-stub.clerk.accounts.dev"
+  STUB_KEY_ID_PREFIX = "stub-"
   LIVE_KEY = /\A(?:sk|pk)_live_/
 
   module_function
@@ -195,6 +201,12 @@ module LocalDeployment
   # are kept as bytes under attachments/<message_id>/, each with its SHA-256,
   # and every recipient gets a captured event in events.jsonl (MailEvents).
   def capture_mail!(payload, options: {}, env: ENV)
+    # Joins the sender's message, or opens one, so the capture file and every
+    # recipient's event share one message_id.
+    MailEvents.message(channel: "mail_transport") { write_capture(payload, options, env) }
+  end
+
+  def write_capture(payload, options, env)
     dir = env.fetch("LOCAL_MAIL_CAPTURE_DIR")
     FileUtils.mkdir_p(dir, mode: 0o700)
     id = "local-#{Time.now.utc.strftime('%Y%m%dT%H%M%S%6N')}-#{SecureRandom.hex(4)}"

@@ -95,6 +95,12 @@ RSpec.describe PayrollReminderService do
       logs.sole
     end
 
+    it "makes no decision-log call outside a local production copy" do
+      %i[message upstream! record].each { |name| allow(LocalDeployment::MailEvents).to receive(name).and_call_original }
+      run_with({ "id" => "re_123" })
+      %i[message upstream! record].each { |name| expect(LocalDeployment::MailEvents).not_to have_received(name) }
+    end
+
     it "records a provider acceptance as delivered" do
       expect(run_with({ "id" => "re_123" })).to have_attributes(delivered_recipients: [ "payroll-team@example.com" ])
     end

@@ -321,6 +321,13 @@ isolation.fetch("companies").each do |spec|
         entry.hours_worked = 4.0
       end
 
+      # One posted pay stub per worker, for the employee app's statement probe
+      # (a statement's id is its employee document's id).
+      paid = PayrollItem.joins(:pay_period).where(company_id: company.id, employee_id: employee.id, pay_periods: { status: "committed" })
+        .order("pay_periods.pay_date").last || abort("#{spec.fetch('employee')} has no committed paycheck for the statement probe")
+      EmployeeDocuments::PostPayStub.new(paid).call unless EmployeeDocument.exists?(payroll_item_id: paid.id)
+      abort "no pay stub posted for #{spec.fetch('employee')}" unless EmployeeDocument.exists?(payroll_item_id: paid.id, status: "posted")
+
       document = isolation.fetch("document")
       unless ClientDocument.exists?(company_id: company.id, file_name: document.fetch("file_name"))
         data = "Isolation probe document for #{company.name} (local mirror fixture).\n"
@@ -331,7 +338,7 @@ isolation.fetch("companies").each do |spec|
           uploaded_by: actor, visible_to_client: true, scan_status: "clean", preview_status: "not_required")
       end
       punches = TimekeepingPunch.where(company_id: company.id, employee_id: employee.id).count
-      puts "isolation company=#{key} employee=#{spec.fetch('employee')} punches=#{punches} punch_entries=#{card.punch_entries.count} " \
+      puts "isolation company=#{key} employee=#{spec.fetch('employee')} punches=#{punches} punch_entries=#{card.punch_entries.count} stub=#{paid.id} " \
            "documents=#{ClientDocument.where(company_id: company.id, file_name: document.fetch('file_name')).count}"
     end
   end

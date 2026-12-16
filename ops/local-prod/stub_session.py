@@ -22,7 +22,11 @@ one of the managed identities. Instead the stub home is its own issuer:
   page's call) and leaves Catering off, then reads both back.
 
 A purge or reset deletes the key with its home, so every token it signed
-stops working. Every subcommand refuses a home that isn't in stub mode.
+stops working. Every subcommand refuses unless the home was built in stub
+mode and its own generated settings (env/common.env, read with
+validated_env.py's strict grammar) say DEPLOYMENT_ENV=local and
+LOCAL_CLERK_MODE=stub: the API accepts these tokens only under exactly those
+two settings (ClerkTokenVerifier), and nothing here can mint one otherwise.
 """
 
 import argparse
@@ -37,6 +41,10 @@ import sys
 import time
 import urllib.error
 import urllib.request
+
+# Run with python3 -I, which leaves this directory off sys.path.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import validated_env  # noqa: E402  (reads files only)
 
 STUB_ISSUER = "https://local-prod-stub.clerk.accounts.dev"
 REASON = "Local mirror activation (ops/local-prod activate_tenants, stub mode): Kitchen employee app on for synthetic audits."
@@ -55,6 +63,10 @@ def require_stub(state):
         mode = ""
     if mode != "stub":
         sys.exit(f"stub_session.py: {state} is not a Clerk stub-mode home")
+    common = os.path.join(state, "env", "common.env")
+    settings = validated_env.parse(common) if os.path.isfile(common) and not os.path.islink(common) else {}
+    if settings.get("DEPLOYMENT_ENV") != "local" or settings.get("LOCAL_CLERK_MODE") != "stub":
+        sys.exit(f"stub_session.py: {common} does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub; stub tokens exist only there")
 
 
 def paths(state):
