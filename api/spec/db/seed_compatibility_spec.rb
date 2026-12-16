@@ -14,7 +14,7 @@ module SeedCompatibilityPin
   # pinned here rather than read from origin/main (which moves). CI checks out
   # one commit, so the file itself is kept as a fixture and checked against
   # the blob id.
-  OLD_SEED_COMMIT = "a13c24d4ba0fafbfbc98f07a8c11f2d15c8ac2ac"
+  OLD_SEED_COMMIT = "b6a2fa9d181d7581d5f027abe80d862c66d9c8d7"
   OLD_SEED_BLOB = "890d1c83fe28fbca5e94c2ce488fd14251fed3d2"
 end
 
