@@ -139,11 +139,13 @@ module Timekeeping
         # nothing real can be reached (RECOVERY_DRILL.md section 4).
         ISOLATED_DEPLOYMENTS = %w[rehearsal staging local].freeze
         THREAD_KEY = :timekeeping_cutover_isolation
+        MAIL_FENCE_LOCK = Mutex.new
 
         class OutboundAttempt < StandardError; end
 
-        # Registered once on ActionMailer; inert unless an isolated run is
-        # active on this thread. It raises before the delivery method runs.
+        # Registered on ActionMailer only while a run is open (counted, so
+        # overlapping runs share it) and inert unless a run is active on this
+        # thread. It raises before the delivery method runs.
         module MailFence
           def self.delivering_email(_message)
             counters = Thread.current[THREAD_KEY]
@@ -224,6 +226,7 @@ module Timekeeping
           before = snapshot(company)
           result = nil
           Thread.current[THREAD_KEY] = counters
+          register_mail_fence!
           begin
             silence_sql do
               ActiveRecord::Base.transaction(requires_new: true) do
@@ -232,6 +235,7 @@ module Timekeeping
               end
             end
           ensure
+            unregister_mail_fence!
             Thread.current[THREAD_KEY] = previous
           end
           after = snapshot(company)
@@ -266,8 +270,6 @@ module Timekeeping
         end
 
         def install_fences!
-          ActionMailer::Base.register_interceptor(MailFence) unless @mail_fence_installed
-          @mail_fence_installed = true
           fence(ActiveJob::Base, JobFence)
           fence(ActiveJob.singleton_class, BulkJobFence)
           fence(PortalNotifications::Transport.singleton_class, TransportFence)
@@ -275,6 +277,28 @@ module Timekeeping
 
         def fence(target, mod)
           target.prepend(mod) unless target.ancestors.include?(mod)
+        end
+
+        def register_mail_fence!
+          MAIL_FENCE_LOCK.synchronize do
+            ActionMailer::Base.register_interceptor(MailFence) if mail_fence_runs.zero?
+            @mail_fence_runs = mail_fence_runs + 1
+          end
+        end
+
+        def unregister_mail_fence!
+          MAIL_FENCE_LOCK.synchronize do
+            @mail_fence_runs = [ mail_fence_runs - 1, 0 ].max
+            ActionMailer::Base.unregister_interceptor(MailFence) if mail_fence_runs.zero?
+          end
+        end
+
+        def mail_fence_runs
+          @mail_fence_runs || 0
+        end
+
+        def mail_fence_registered?
+          Mail.class_variable_get(:@@delivery_interceptors).include?(MailFence)
         end
       end
 

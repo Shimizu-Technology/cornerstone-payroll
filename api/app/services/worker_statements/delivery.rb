@@ -143,6 +143,17 @@ module WorkerStatements
       end
     end
 
+    # Whether a staff or supervisor send would go to this worker: the same
+    # recipient rules a send applies (an address on file, the employee app on,
+    # a demo's allow list), without sending. nil when it would, else the
+    # refusal code.
+    def recipient_refusal(company:, employee:, origin: "staff")
+      recipient_for!(company, employee, origin)
+      nil
+    rescue ValidationError, ForbiddenError => error
+      error.code
+    end
+
     # --- The worker's own stub (employee app) ---
 
     # Only to the worker's own verified address. The link, login and fence are

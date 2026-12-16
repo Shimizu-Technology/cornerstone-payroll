@@ -343,7 +343,7 @@ module Timekeeping
         worker, site_id, reason = in_company { kiosk.candidate }
         return not_applicable(key, reason) unless worker
 
-        operator = kiosk.operator
+        operator = in_company { kiosk.operator }
         return not_applicable(key, "no_operator_user") unless operator
 
         detail, clock_reads, history_reads, writes = in_company do

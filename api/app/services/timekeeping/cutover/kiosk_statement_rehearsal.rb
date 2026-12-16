@@ -15,6 +15,14 @@ module Timekeeping
     # Sending itself is never tried; the request is dismissed instead.
     class KioskStatementRehearsal
       MAX_CANDIDATES = 50
+      MAX_OPERATORS = 500
+      # The staff requests the rehearsal stands in for: the pay stub request
+      # list, a dismissal, and pairing a kiosk.
+      STAFF_ACTIONS = [
+        [ "api/v1/admin/timekeeping_statements", "index", "GET" ],
+        [ "api/v1/admin/timekeeping_statements", "dismiss", "POST" ],
+        [ "api/v1/admin/timekeeping_kiosks", "create", "POST" ]
+      ].freeze
       KIOSK_RESPONSE_KEYS = %w[status message].freeze
       STAFF_REQUEST_KEYS = %i[id employee_id full_name source status requested_at resolved_at].freeze
       STAFF_WORKER_KEYS = %i[employee_id full_name email_on_file open_request_id].freeze
@@ -34,8 +42,22 @@ module Timekeeping
         @label = label
       end
 
+      # The first active staff login the admin controllers would let make
+      # every one of STAFF_ACTIONS for this company (Admin::BaseController's
+      # own checks), or nil. Run inside the company scope.
       def operator
-        User.where(organization_id: company.organization_id).order(:id).first
+        User.where(organization_id: company.organization_id, active: true).order(:id).limit(MAX_OPERATORS)
+          .detect { |user| staff_authorized?(user) }
+      end
+
+      def staff_authorized?(user)
+        StaffRolePolicy.allowed?(user, :staff_workspace) && user.payroll_access_allowed?(deactivate_closed_practice: false) &&
+          user.can_access_company?(company.id) &&
+          STAFF_ACTIONS.all? do |controller_path, action_name, request_method|
+            capability = StaffRolePolicy.capability_for(controller_path: controller_path, action_name: action_name)
+            (!capability || StaffRolePolicy.allowed?(user, capability, company: company)) &&
+              TestWorkspaceAccessPolicy.allowed?(user: user, company: company, request_method: request_method, capability: capability)
+          end
       end
 
       # [worker, site_id, nil] for the first current worker with no employee
@@ -99,6 +121,7 @@ module Timekeeping
         help = delivery.help_payload(company: company, actor: operator, scope: WorkerStatements::STAFF_SCOPE)
         row = help.fetch(:requests).detect { |item| request && item[:id] == request.id.to_s }
         listed = delivery.worker_statements(company: company, actor: operator, scope: WorkerStatements::STAFF_SCOPE, employee_id: worker.id)
+        refusal = delivery.recipient_refusal(company: company, employee: worker)
         dismissed = delivery.dismiss_request!(company: company, request_id: request.id, reason: @label,
           scope: WorkerStatements::STAFF_SCOPE, authorize: ->(_locked) { operator })
 
@@ -111,6 +134,8 @@ module Timekeeping
           "statement_available_to_send" => listed.fetch(:statements).any? { |entry| entry[:can_send] },
           "sendable_statements" => listed.fetch(:statements).size,
           "email_on_file" => listed.dig(:worker, :email_on_file) == true,
+          "recipient_eligible" => refusal.nil?,
+          "recipient_refusal" => refusal,
           "request_dismissible" => dismissed.dig(:request, :status) == "dismissed" && request.reload.status == "dismissed"
         }
       end

@@ -2,6 +2,7 @@
 
 require "digest"
 require "json"
+require "set"
 require "uri"
 
 module Timekeeping
@@ -11,25 +12,28 @@ module Timekeeping
     # - an authorized former worker still opens their eligible statements in
     #   the employee app, and an ineligible one (access ended, login revoked
     #   or turned off, another login, another company) is refused;
-    # - a kiosk-only worker still asks for a pay stub at the kiosk, and staff
-    #   still see and resolve the request;
-    # - a live emailed link keeps its remaining downloads, and a wrong-worker,
-    #   unknown, expired, revoked, used-up or former-worker link is refused;
-    # - the native phone clock, the kiosk and the client portal's pay stub and
-    #   timekeeping reads stay reachable.
+    # - a kiosk-only worker still asks for a pay stub at the kiosk, and an
+    #   authorized staff member still sees and resolves the request;
+    # - a live emailed link keeps its remaining downloads and can still be
+    #   redeemed, and a wrong-worker, unknown, expired, revoked, used-up or
+    #   former-worker link is refused on its page and on download;
+    # - the native phone clock, the kiosk, the client portal and any practice
+    #   copy's client portal stay reachable.
     #
     # Dark. One read-only pass (a transaction set READ ONLY, always rolled
-    # back) takes the starting inventory. Everything else runs in a savepoint
-    # that is always rolled back, only where Isolation allows it (never on a
-    # live production build): the company's legacy time sources are turned
-    # off inside it, and every outbound path is refused before it leaves:
-    # mail, jobs and portal transport (Isolation), and any HTTP connection or
-    # legacy time tracking client (NetworkFence), which fails its check by
-    # name.
+    # back) takes the starting inventory and the live link's baseline.
+    # Everything else runs in a savepoint that is always rolled back, only in
+    # a non-production environment or a validated DEPLOYMENT_ENV=rehearsal
+    # production build: the company's legacy time sources are turned off
+    # inside it, and every outbound path is refused before it leaves: mail,
+    # jobs and portal transport (Isolation), and, for every thread while the
+    # rehearsal runs, any HTTP connection or legacy time tracking client
+    # (NetworkFence), which fails its check by name.
     #
     # A report passes only on positive evidence: every mandatory check must
-    # pass. A mandatory check that had nothing to check, or could not run,
-    # leaves the report incomplete and not passed.
+    # pass. A mandatory check that had nothing to check, could not run, or
+    # read only part of what it had to, leaves the report incomplete and not
+    # passed.
     #
     # The report carries IDs, codes, counts, dates and a digest. It never
     # carries a name, an address, a token, a pay amount or a file's bytes.
@@ -41,12 +45,14 @@ module Timekeeping
       ].freeze
       ISOLATION_CHECK = "detached_legacy_isolation_and_rollback"
       MANDATORY_CHECKS = (REHEARSAL_CHECKS + [ ISOLATION_CHECK ]).freeze
-      MAX_FORMER_LINKS = 200
       MAX_LINKS = 500
       MAX_CLIENT_ITEMS = 50
+      MAX_PRACTICE_COPIES = 10
       SHA256_PATTERN = /\A[0-9a-f]{64}\z/
       LABEL = "Retirement rehearsal"
       LINK_PAGE_KEYS = Cutover::StatementContinuityVerifier::LINK_PAGE_KEYS
+      # All a refused link's page may say.
+      REFUSED_PAGE_KEYS = %i[state message uses_left].freeze
       FORMER_PROBES = %w[access_ended login_revoked login_inactive wrong_login wrong_company].freeze
       # Each refused link variation and the code its download must refuse with.
       LINK_DENIALS = {
@@ -62,11 +68,14 @@ module Timekeeping
       StatementReads = Cutover::StatementReads
 
       # Refuses every HTTP connection and every legacy time tracking client
-      # before it opens, while a rehearsal runs on this thread. Inert
-      # otherwise. Counts each attempt, and those aimed at the company's
-      # legacy source host, so the isolation check fails by name.
+      # before it opens, from any thread or fiber, while at least one
+      # rehearsal is running. Each run counts its own attempts, including
+      # those aimed at the company's legacy source host, so the isolation
+      # check fails by name. Ruby can't remove a prepended module, so the two
+      # small hooks stay in place, but they hold no state and do nothing once
+      # the last run has ended.
       module NetworkFence
-        THREAD_KEY = :timekeeping_retirement_network_fence
+        LOCK = Mutex.new
 
         class LegacyNetworkAttempt < StandardError; end
 
@@ -94,26 +103,37 @@ module Timekeeping
         module_function
 
         def refuse!(kind, host)
-          counters = Thread.current[THREAD_KEY]
-          return unless counters
+          LOCK.synchronize do
+            return if runs.empty?
 
-          counters[kind] += 1
-          counters[:legacy_source_host] += 1 if host && counters[:legacy_hosts].include?(host.to_s.downcase)
+            runs.each do |counters, hosts|
+              counters[kind] += 1
+              counters[:legacy_source_host] += 1 if host && hosts.include?(host.to_s.downcase)
+            end
+          end
           raise LegacyNetworkAttempt, "Outbound network access is forbidden while the prior timekeeping service is detached."
         end
 
         # [block result, attempt counts]
         def run(legacy_hosts)
           install!
-          counters = { network: 0, legacy_client: 0, legacy_source_host: 0, legacy_hosts: legacy_hosts.to_set }
-          previous = Thread.current[THREAD_KEY]
-          Thread.current[THREAD_KEY] = counters
+          counters = { network: 0, legacy_client: 0, legacy_source_host: 0 }
+          entry = [ counters, legacy_hosts.to_set ]
+          LOCK.synchronize { runs << entry }
           begin
             outcome = yield
           ensure
-            Thread.current[THREAD_KEY] = previous
+            LOCK.synchronize { runs.delete_if { |running| running.equal?(entry) } }
           end
-          [ outcome, counters.except(:legacy_hosts).transform_keys(&:to_s) ]
+          [ outcome, counters.transform_keys(&:to_s) ]
+        end
+
+        def active_runs
+          LOCK.synchronize { runs.size }
+        end
+
+        def runs
+          @runs ||= []
         end
 
         def install!
@@ -131,7 +151,7 @@ module Timekeeping
       end
 
       def verify
-        problem = Isolation.containment_problem
+        problem = containment_problem
         checks = []
         Isolation.silence_sql do
           checks << read_only("starting_inventory") { inventory_check }
@@ -146,6 +166,16 @@ module Timekeeping
       end
 
       private
+
+      # Isolation's own rules, narrowed: a production build may rehearse only
+      # as a validated isolated rehearsal, never as staging or local.
+      def containment_problem(env = ENV)
+        problem = Isolation.containment_problem(env)
+        return problem if problem
+        return "isolated_rehearsal_required" if Rails.env.production? && env["DEPLOYMENT_ENV"].to_s != "rehearsal"
+
+        nil
+      end
 
       def build_report(checks, rehearsed:)
         # A mandatory check that is missing altogether counts as one that did not run.
@@ -228,12 +258,17 @@ module Timekeeping
 
       # --- The starting inventory (read-only) ---
 
+      # Also fixes the live link's baseline (its downloads left, use count
+      # and expiry) before anything is detached, so a change made by the
+      # detachment itself is caught.
       def inventory_check
         key = "starting_inventory"
         detail = in_company do
           sources = TimeTrackingSource.where(company_id: company.id)
           former = EmployeeAccountLink.where(company_id: company.id, status: "former")
           sample = links.includes(:employee, :request).order(id: :desc).limit(MAX_LINKS).to_a
+          live = live_link
+          @baseline = live && { id: live.id, uses_left: live.uses_left, use_count: live.use_count, expires_at: live.expires_at.iso8601 }
           {
             "legacy_sources" => sources.count,
             "legacy_sources_active" => sources.where(active: true).count,
@@ -248,6 +283,8 @@ module Timekeeping
             "link_states" => sample.map { |link| link.state(@now) }.tally.sort.to_h,
             "links_digest_malformed" => sample.count { |link| !digests_well_formed?(link) },
             "links_tenant_mismatch" => sample.count { |link| !link_in_scope?(link) },
+            "live_link_id" => @baseline&.fetch(:id),
+            "live_link_uses_left" => @baseline&.fetch(:uses_left),
             "open_kiosk_requests" => WorkerStatementRequest.open.where(company_id: company.id).count
           }
         end
@@ -266,6 +303,15 @@ module Timekeeping
       def link_in_scope?(link)
         link.employee&.company_id == company.id &&
           (link.request.nil? || (link.request.company_id == company.id && link.request.employee_id == link.employee_id))
+      end
+
+      # The newest active link of a current worker whose statement still
+      # resolves, with a download left.
+      def live_link
+        links.includes(:employee).order(id: :desc).limit(MAX_LINKS).detect do |link|
+          link.state(@now) == "active" && link.employee && WorkerStatements.current_worker?(link.employee, @now) &&
+            WorkerStatements.find_sendable(company.id, link.employee_id, link.statement_ref)
+        end
       end
 
       # --- The rehearsal (rolled back, prior service detached) ---
@@ -317,6 +363,8 @@ module Timekeeping
       end
 
       # What the rehearsal must leave exactly as it found it, as digests.
+      # Kiosk credentials, devices and sessions carry no secret here: only
+      # their state columns go into the digest.
       def fingerprints
         in_company do
           {
@@ -326,77 +374,102 @@ module Timekeeping
               .pluck(:id, :status, :user_id, :former_access_until, :updated_at),
             "employees" => Employee.where(company_id: company.id).order(:id).pluck(:id, :status, :termination_date, :updated_at),
             "users" => User.where(organization_id: company.organization_id).order(:id).pluck(:id, :active, :updated_at),
+            "kiosk_credentials" => TimekeepingKioskWorkerCredential.where(company_id: company.id).order(:id)
+              .pluck(:id, :employee_id, :status, :failed_attempts, :locked_until, :disabled_at, :updated_at),
+            "kiosk_devices" => TimekeepingKioskDevice.where(company_id: company.id).order(:id).pluck(:id, :status, :updated_at),
+            "kiosk_sessions" => TimekeepingKioskSession.where(company_id: company.id).order(:id).pluck(:id, :status, :updated_at),
             "clock" => Cutover::LegacyContinuityGuard.clock_fingerprint(company)
           }.transform_values { |rows| Digest::SHA256.hexdigest(JSON.generate(rows.as_json)) }
         end
       end
 
       # The legacy clock's tables (its source, imports and AIRE) may be read
-      # while the source is off, and are reported; none may be written.
+      # while the source is off, and are reported; none may be written. The
+      # live link must keep the downloads it had before the run.
       def isolation_check(before, after, detached, network, legacy, proof)
         unchanged = before.to_h { |name, digest| [ name, after[name] == digest ] }
         network ||= {}
         clock_reads, _history_reads, writes = legacy || [ [], [], nil ]
+        live_uses_left = @baseline && in_company { WorkerStatementLink.find_by(id: @baseline[:id])&.uses_left }
         detail = proof.merge(
           "legacy_sources" => detached || {},
           "legacy_network_attempts" => network,
           "legacy_clock_tables_read" => clock_reads,
           "legacy_tables_written" => writes,
+          "live_link_uses_left_after_rollback" => live_uses_left,
           "rows_unchanged" => unchanged
         )
         passed = proof.fetch("clean") && detached.is_a?(Hash) && detached["active_after"]&.zero? && !detached.key?("error_class") &&
-          network.values.all?(&:zero?) && network.any? && writes&.empty? && unchanged.values.all?
+          network.values.all?(&:zero?) && network.any? && writes&.empty? && unchanged.values.all? &&
+          (@baseline.nil? || live_uses_left == @baseline[:uses_left])
         result(ISOLATION_CHECK, passed ? "pass" : "fail", detail)
       end
 
       # --- (1) Former workers in the employee app ---
 
-      # Each former login is opened the way the employee app opens it. An
-      # eligible one must list its statements (none dated after its access
-      # ends) and find each again; an ineligible one must not open. Then,
-      # one eligible login at a time, each refusal is rehearsed on its own:
+      # Every former login is first judged eligible or not from its own rows
+      # (former, access not yet ended, not locked, an active login), then
+      # opened the way the employee app opens it. The two must agree: an
+      # eligible login the app refuses fails, and so does an ineligible one
+      # it opens, and an error is never taken for a refusal. An eligible
+      # login must list real statements (a withdrawal notice alone doesn't
+      # count), none dated after its access ends, each found again by its ID.
+      # Then, on one eligible login, each refusal is rehearsed on its own:
       # access ended, login revoked, login turned off, another login asking
-      # for it, and the same worker's statements asked for under another
-      # company.
+      # for it, and the worker's statements asked for in another company.
       def former_worker_check
         key = "former_worker_statement_access"
         return not_applicable(key, "employee_app_pay_stubs_off") unless in_company { CompanyFeatures.for(company).employee_portal_feature?(:stubs) }
 
-        logins = in_company do
-          EmployeeAccountLink.where(company_id: company.id, status: "former").includes(:user, :employee).order(:id).limit(MAX_FORMER_LINKS).to_a
-        end
-        return not_applicable(key, "no_former_worker_login") if logins.empty?
-
         tally = Hash.new(0)
         errors = Hash.new(0)
         probe_login = nil
-        logins.each do |login|
-          unless portal_opens?(login.user, login.id)
-            tally["ineligible_refused"] += 1
-            next
+        in_company { EmployeeAccountLink.where(company_id: company.id, status: "former").includes(:user, :employee).order(:id).to_a }
+          .each do |login|
+            tally["former_logins"] += 1
+            eligible = expected_eligible?(login)
+            opened = portal_opens?(login.user, login.id)
+            if eligible && opened
+              tally["eligible_opened"] += 1
+              listed = tally_former_statements(login, tally, errors)
+              probe_login ||= login if listed&.any? { |statement| !statement.withdrawn? }
+            elsif eligible
+              tally["eligible_refused"] += 1
+            elsif opened
+              tally["ineligible_opened"] += 1
+            else
+              tally["ineligible_refused"] += 1
+            end
+          rescue StandardError => error
+            errors[error.class.name] += 1
           end
-
-          tally["eligible_opened"] += 1
-          listed = tally_former_statements(login, tally, errors)
-          probe_login ||= login if listed&.any?
-        end
         detail = %w[
-          eligible_opened ineligible_refused eligible_with_statements statements history_capped scope_violations
-          round_trip_failures access_bound_violations
+          former_logins eligible_opened eligible_refused ineligible_opened ineligible_refused eligible_with_statements
+          statements withdrawn_notices history_capped scope_violations round_trip_failures access_bound_violations
         ].index_with { |name| tally[name] }
         detail["error_classes"] = errors.sort.to_h if errors.any?
-        detail["truncated"] = logins.size == MAX_FORMER_LINKS
-        return result(key, "fail", detail) if errors.any? ||
-          %w[scope_violations round_trip_failures access_bound_violations].any? { |name| tally[name].positive? }
+        failures = %w[eligible_refused ineligible_opened scope_violations round_trip_failures access_bound_violations]
+        return result(key, "fail", detail) if errors.any? || failures.any? { |name| tally[name].positive? }
+        return not_applicable(key, "no_former_worker_login") if tally["former_logins"].zero?
+        return not_applicable(key, "statement_history_truncated", detail) if tally["history_capped"].positive?
         return not_applicable(key, "no_eligible_former_worker_with_statements", detail) unless probe_login
 
         probes = former_probes(probe_login)
         detail["probe_login_id"] = probe_login.id
         detail["probes"] = probes
-        refused = probes.values.all? { |outcome| outcome == "refused" }
-        return not_applicable(key, "no_second_login_for_wrong_login_probe", detail) if probes["wrong_login"] == "not_run"
+        missing = { "wrong_login" => "no_second_login_for_wrong_login_probe",
+                    "wrong_company" => "no_second_company_for_wrong_company_probe" }.find { |name, _reason| probes[name] == "not_run" }
+        return result(key, "fail", detail) if probes.value?("opened")
+        return not_applicable(key, missing.last, detail) if missing
 
-        result(key, refused ? "pass" : "fail", detail)
+        result(key, "pass", detail)
+      end
+
+      # Eligibility read from the login's own rows, not from the gates being
+      # tested.
+      def expected_eligible?(login)
+        login.status == "former" && login.former_access_until.present? && login.former_access_until > @now &&
+          !login.activation_locked?(@now) && login.user&.active? == true
       end
 
       # The employee app's own gates for a login, in its order: an active
@@ -418,21 +491,21 @@ module Timekeeping
         end
       end
 
-      # The statements the employee app lists for this login, each found
+      # The statements the employee app lists for this login, every one found
       # again by its ID, none dated after the login's access ends.
       def tally_former_statements(login, tally, errors)
         in_company do
           statements = EmployeeStatements.new(link: login)
           listed, capped = StatementReads.list(statements)
           bound = login.former_access_until&.in_time_zone(PayrollBusinessClock::TIME_ZONE)&.to_date
+          real = listed.reject(&:withdrawn?)
           tally["history_capped"] += 1 if capped
-          tally["eligible_with_statements"] += 1 if listed.any?
-          tally["statements"] += listed.size
+          tally["eligible_with_statements"] += 1 if real.any?
+          tally["statements"] += real.size
+          tally["withdrawn_notices"] += listed.size - real.size
           listed.each do |statement|
             tally["scope_violations"] += 1 unless StatementReads.in_scope?(statement, company.id, login.employee_id)
             tally["access_bound_violations"] += 1 if bound.nil? || StatementReads.pay_date(statement) > bound
-          end
-          [ listed.first, listed.last ].compact.uniq.each do |statement|
             tally["round_trip_failures"] += 1 unless statements.find(statement.id)
           end
           listed
@@ -443,9 +516,9 @@ module Timekeeping
       end
 
       # "refused" when the employee app turns the request away, "opened" when
-      # it lets it through, "not_run" when there was no one to ask as. Each
-      # change is made to the stored row and read back fresh, so nothing a
-      # probe changes is still in memory for the next one.
+      # it lets it through, "not_run" when there was no one or nowhere to ask
+      # from. Each change is made to the stored row and read back fresh, so
+      # nothing a probe changes is still in memory for the next one.
       def former_probes(login)
         user_id = login.user_id
         other = User.where(organization_id: company.organization_id).where.not(id: user_id).order(:id).first
@@ -470,7 +543,7 @@ module Timekeeping
           when "wrong_login"
             other ? verdict(!portal_opens?(other, login.id)) : "not_run"
           when "wrong_company"
-            verdict(wrong_company_sees_nothing?(login))
+            wrong_company_probe(login)
           end
         end
       end
@@ -479,14 +552,22 @@ module Timekeeping
         refused ? "refused" : "opened"
       end
 
-      # The same worker's statements asked for under a company that is not
-      # theirs: nothing is listed, and none of their own statement IDs is found.
-      def wrong_company_sees_nothing?(login)
-        in_company do
-          own = StatementReads.list(EmployeeStatements.new(link: login)).first.map(&:id)
-          elsewhere = WorkerStatements.statements_for(company.id + 1, login.employee_id)
-          StatementReads.list(elsewhere).first.empty? && own.none? { |id| elsewhere.find(id) }
+      # A real second company, read inside its own tenant scope: the login is
+      # not one of its links, and nothing of this worker's is listed or found
+      # there by its ID.
+      def wrong_company_probe(login)
+        other_id = TenantScope.as_system(reason: "Find a second company for the retirement statement rehearsal") do
+          Company.where.not(id: company.id).order(:id).pick(:id)
         end
+        return "not_run" unless other_id
+
+        own = in_company { StatementReads.list(EmployeeStatements.new(link: login)).first.map(&:id) }
+        refused = TenantScope.with_company(other_id) do
+          elsewhere = WorkerStatements.statements_for(other_id, login.employee_id)
+          !EmployeeAccountLink.where(company_id: other_id, id: login.id).exists? &&
+            StatementReads.list(elsewhere).first.empty? && own.none? { |id| elsewhere.find(id) }
+        end
+        verdict(refused)
       end
 
       # --- (2) A kiosk-only worker and the staff who help them ---
@@ -499,8 +580,8 @@ module Timekeeping
         worker, site_id, reason = in_company { kiosk.candidate }
         return not_applicable(key, reason) unless worker
 
-        operator = kiosk.operator
-        return not_applicable(key, "no_operator_user") unless operator
+        operator = in_company { kiosk.operator }
+        return not_applicable(key, "no_authorized_staff_user") unless operator
 
         detail, clock_reads, _history_reads, writes = in_company do
           session = kiosk.session!(worker, site_id, operator)
@@ -509,29 +590,29 @@ module Timekeeping
         detail["legacy_clock_tables_read"] = clock_reads
         detail["legacy_tables_written"] = writes
         passed = detail.values_at("request_recorded", "kiosk_response_blind", "second_request_refused", "request_visible_to_staff",
-          "staff_views_blind", "statement_available_to_send", "email_on_file", "request_dismissible").all? &&
+          "staff_views_blind", "statement_available_to_send", "email_on_file", "recipient_eligible", "request_dismissible").all? &&
           clock_reads.empty? && writes.empty?
         result(key, passed ? "pass" : "fail", detail)
       end
 
       # --- (3) A live emailed link and the links that must be refused ---
 
-      # The newest live link (a current worker's, its statement still there)
-      # is served by its own ID with its remaining downloads untouched. A copy
-      # of it (same expiry and allowance, only the token differs) resolves
-      # through the public path, outside any company scope, and serves its
-      # page inside it, with its PDF still found. Then each refusal: an
-      # unknown token, a copy bound to another worker, expired, revoked and
-      # used-up copies, and a copy whose worker has left. Each refused
-      # download names its reason before any file is read or any use spent.
-      # The live link's own file is never downloaded, so no use is spent.
+      # The live link fixed by the inventory is served by its own ID with the
+      # downloads and expiry it had before anything was detached. A copy of it
+      # (only the token differs) resolves through the public path, outside
+      # any company scope, serves its page inside it, and is redeemed once:
+      # the PDF comes back from storage, exactly one use is spent, and the
+      # download is audited. Then each refusal, on its page and on download:
+      # an unknown token, a copy bound to another worker, expired, revoked and
+      # used-up copies, and a copy whose worker has left. A refused page
+      # names nothing; a refused download names its reason before any file is
+      # read or any use spent. The live link itself is never downloaded.
       def link_check
         key = "preexisting_link_allowance_and_denials"
         return not_applicable(key, "statement_links_unavailable") unless in_company { WorkerStatements.available?(company) }
+        return not_applicable(key, "no_preexisting_active_link") unless @baseline
 
-        source = in_company { live_link }
-        return not_applicable(key, "no_preexisting_active_link") unless source
-
+        source = in_company { WorkerStatementLink.find(@baseline[:id]) }
         other = in_company do
           Employee.where(company_id: company.id).where.not(id: source.employee_id).order(:id).limit(MAX_LINKS).detect do |employee|
             WorkerStatements.current_worker?(employee, @now)
@@ -539,31 +620,25 @@ module Timekeeping
         end
         return not_applicable(key, "no_second_worker_for_wrong_worker_probe") unless other
 
-        detail = { "link_id" => source.id, "uses_left_before" => source.uses_left, "own_page" => own_page(source),
-                   "active_copy" => active_copy_outcome(source) }
+        detail = { "link_id" => source.id, "uses_left_before" => @baseline[:uses_left], "own_page" => own_page(source),
+                   "active_copy" => active_copy_outcome(source), "redemption" => redemption_outcome(source) }
         detail["denials"] = LINK_DENIALS.keys.index_with { |variation| probe { denial_outcome(variation, source, other) } }
         detail["uses_left_after"] = in_company { WorkerStatementLink.find(source.id).uses_left }
 
-        passed = detail["own_page"].values.all? && detail["active_copy"].values.all? &&
-          detail["denials"].values.all? { |outcome| outcome.values_at("denied_as_expected", "uses_unchanged", "page_is_blind", "no_file").all? } &&
-          detail["uses_left_after"] == source.uses_left && source.uses_left.positive?
+        passed = detail.values_at("own_page", "active_copy", "redemption").all? { |proof| proof.values.all?(true) } &&
+          detail["denials"].values.all? do |outcome|
+            outcome.values_at("denied_as_expected", "page_refused", "uses_unchanged", "no_file").all?
+          end && detail["uses_left_after"] == @baseline[:uses_left] && @baseline[:uses_left].positive?
         result(key, passed ? "pass" : "fail", detail)
-      end
-
-      def live_link
-        links.includes(:employee).order(id: :desc).limit(MAX_LINKS).detect do |link|
-          link.state(@now) == "active" && link.employee && WorkerStatements.current_worker?(link.employee, @now) &&
-            WorkerStatements.find_sendable(company.id, link.employee_id, link.statement_ref)
-        end
       end
 
       def own_page(source)
         page = in_company { WorkerStatements::LinkAccess.new(link_id: source.id).summary }
         {
           "state_active" => page[:state] == "active",
-          "allowance_preserved" => page[:uses_left] == source.uses_left && page[:expires_at] == source.expires_at.iso8601,
+          "allowance_preserved" => page[:uses_left] == @baseline[:uses_left] && page[:expires_at] == @baseline[:expires_at],
           "page_is_blind" => (page.keys - LINK_PAGE_KEYS).empty?,
-          "uses_unchanged" => in_company { WorkerStatementLink.find(source.id).use_count } == source.use_count
+          "uses_unchanged" => in_company { WorkerStatementLink.find(source.id).use_count } == @baseline[:use_count]
         }
       end
 
@@ -575,18 +650,41 @@ module Timekeeping
         {
           "resolved_to_company" => resolved == [ copy.id, company.id ],
           "state_active" => page&.fetch(:state, nil) == "active",
-          "allowance_preserved" => page.present? && page[:uses_left] == source.uses_left && page[:expires_at] == source.expires_at.iso8601,
+          "allowance_preserved" => page.present? && page[:uses_left] == @baseline[:uses_left] && page[:expires_at] == @baseline[:expires_at],
           "page_is_blind" => page.present? && (page.keys - LINK_PAGE_KEYS).empty?,
-          "file_still_found" => in_company { file_found?(copy) },
-          "uses_unchanged" => in_company { WorkerStatementLink.find(copy.id).use_count } == source.use_count
+          "uses_unchanged" => in_company { WorkerStatementLink.find(copy.id).use_count } == @baseline[:use_count]
         }
       end
 
-      # The PDF a download would serve, found the way LinkAccess finds it,
-      # without reading storage.
-      def file_found?(link)
+      # One real download of a copy, in its own savepoint: the bytes come
+      # from storage and match the posted document's SHA-256, one use is
+      # spent and no more, and the download is in the audit log. Only
+      # booleans leave this method.
+      def redemption_outcome(source)
+        probe do
+          token = WorkerStatementLink.generate_token
+          copy = in_company { copy_link(source, token) }
+          resolved = WorkerStatements::LinkAccess.resolve(token)
+          served = in_company { WorkerStatements::LinkAccess.new(link_id: resolved.first).download! }
+          in_company do
+            after = WorkerStatementLink.find(copy.id)
+            document = served_document(copy)
+            {
+              "file_served" => document.present? && served[:body].present? && Digest::SHA256.hexdigest(served[:body]) == document.sha256,
+              "one_use_spent" => after.use_count == copy.use_count + 1 && after.uses_left == copy.uses_left - 1,
+              "download_audited" => AuditLog.where(company_id: company.id, action: WorkerStatements::LinkAccess::DOWNLOAD_ACTION,
+                record_type: "WorkerStatementLink", record_id: copy.id).exists?
+            }
+          end
+        end
+      rescue Timekeeping::Kiosk::Error => error
+        { "file_served" => false, "refused_with" => error.code }
+      end
+
+      # The PDF a download serves, found the way LinkAccess finds it.
+      def served_document(link)
         entry = WorkerStatements.find_sendable(link.company_id, link.employee_id, link.statement_ref)
-        entry.present? && WorkerStatements.statements_for(link.company_id, link.employee_id).pdf_document(entry.id).present?
+        entry && WorkerStatements.statements_for(link.company_id, link.employee_id).pdf_document(entry.id)
       end
 
       def denial_outcome(variation, source, other)
@@ -601,8 +699,8 @@ module Timekeeping
           "state" => page&.fetch(:state, nil),
           "denial_code" => code,
           "denied_as_expected" => code == LINK_DENIALS.fetch(variation),
+          "page_refused" => page.nil? || (page[:state] != "active" && (page.keys - REFUSED_PAGE_KEYS).empty?),
           "uses_unchanged" => copy.nil? || in_company { WorkerStatementLink.find(copy.id).use_count } == copy.use_count,
-          "page_is_blind" => page.nil? || (page.keys - LINK_PAGE_KEYS).empty?,
           "no_file" => !served
         }
       end
@@ -629,80 +727,146 @@ module Timekeeping
         WorkerStatementLink.create!(attributes)
       end
 
-      # --- (4) The native clock and the client portal ---
+      # --- (4) The native clock and the client portals ---
 
-      # The phone clock's status for a worker with an active login, a kiosk
-      # session started for a worker assigned to a site, and the client
-      # portal's Who's Working board and pay stub list for a client manager.
+      # The phone clock for a worker with an active login, a kiosk session for
+      # a worker assigned to a site, and the client portals: the company's own
+      # (its gate, pay stub list, Who's Working board) and each ready practice
+      # copy's (its gate and pay stub list). Every part is tried, so the
+      # report shows them all; a part with nothing to try names its reason.
       def clock_and_portal_check
         key = "active_clock_and_client_portal_reachability"
-        return not_applicable(key, "phone_clock_off") unless in_company { ModuleSwitch.on?(company, Timekeeping::PhoneClock::SWITCH_KEY) }
+        clock_on = in_company { ModuleSwitch.on?(company, Timekeeping::PhoneClock::SWITCH_KEY) }
+        detail = { "phone" => part { clock_on ? phone_clock_proof : { "reason" => "phone_clock_off" } },
+                   "kiosk" => part { clock_on ? kiosk_clock_proof : { "reason" => "phone_clock_off" } },
+                   "client_portal" => part { client_portal_proof(clock_on) } }
+        failed = detail.values.any? { |proof| proof.key?("error_class") || proof.except("reason", "exercised").values.any?(false) }
+        return result(key, "fail", detail) if failed
 
-        phone = phone_clock_proof
-        return not_applicable(key, phone) if phone.is_a?(String)
+        reason = detail.values.filter_map { |proof| proof["reason"] }.first
+        return not_applicable(key, reason, detail) if reason
 
-        kiosk = kiosk_clock_proof
-        return not_applicable(key, kiosk, "phone" => phone) if kiosk.is_a?(String)
-
-        client = client_portal_proof
-        return not_applicable(key, client, "phone" => phone, "kiosk" => kiosk) if client.is_a?(String)
-
-        detail = { "phone" => phone, "kiosk" => kiosk, "client_portal" => client }
-        passed = detail.values.all? { |proof| proof.values.all? { |value| value == true || (value.is_a?(Integer) && value.positive?) } }
-        result(key, passed ? "pass" : "fail", detail)
+        result(key, "pass", detail)
       end
 
+      def part
+        yield
+      rescue StandardError => error
+        { "error_class" => error.class.name }
+      end
+
+      # Uses the phone clock's own answers: can_clock? and the status it
+      # serves, never an assumed true.
       def phone_clock_proof
         login = in_company do
           EmployeeAccountLink.where(company_id: company.id, status: "active").includes(:user, :employee, :company).order(:id).limit(MAX_LINKS)
-            .detect { |candidate| candidate.user && Timekeeping::PhoneClock.can_clock?(link: candidate, user: candidate.user) }
+            .detect { |candidate| candidate.user&.active? && WorkerStatements.current_worker?(candidate.employee, @now) }
         end
-        return "no_phone_clock_worker" unless login
+        return { "reason" => "no_phone_clock_worker" } unless login
 
-        status = in_company { Timekeeping::PhoneClock.new(context: login, actor: login.user, link: login).status_payload }
-        { "can_clock" => true, "status_served" => status.is_a?(Hash) && status["status"].is_a?(String) && status.key?("can_clock") }
+        in_company do
+          can_clock = Timekeeping::PhoneClock.can_clock?(link: login, user: login.user)
+          status = Timekeeping::PhoneClock.new(context: login, actor: login.user, link: login).status_payload
+          { "can_clock" => can_clock == true, "status_served" => status["status"].is_a?(String),
+            "status_can_clock" => status["can_clock"] == true }
+        end
       end
 
       def kiosk_clock_proof
         kiosk = Cutover::KioskStatementRehearsal.new(company: company, now: @now, label: LABEL)
-        operator = kiosk.operator
-        return "no_operator_user" unless operator
+        operator = in_company { kiosk.operator }
+        return { "reason" => "no_authorized_staff_user" } unless operator
 
         worker, site_id = in_company do
-          Employee.where(company_id: company.id).order(:id).limit(Cutover::KioskStatementRehearsal::MAX_CANDIDATES).lazy
+          Employee.where(company_id: company.id).order(:id).limit(Cutover::KioskStatementRehearsal::MAX_CANDIDATES).to_a
             .select { |employee| WorkerStatements.current_worker?(employee, @now) }
-            .map { |employee| [ employee, kiosk.site_id(employee) ] }.detect { |_employee, site| site }
+            .lazy.map { |employee| [ employee, kiosk.site_id(employee) ] }.detect { |_employee, site| site }
         end
-        return "no_kiosk_site_assignment" unless worker
+        return { "reason" => "no_kiosk_site_assignment" } unless worker
 
         session = in_company { kiosk.session!(worker, site_id, operator) }
         { "session_started" => session[:session_token].present? }
       end
 
-      def client_portal_proof
-        manager = in_company do
-          User.where(organization_id: company.organization_id, role: :client, client_access_level: "manager", active: true).order(:id)
-            .detect { |user| Timekeeping::ClientAccess.manager?(user, company) }
+      # The client portal's own gates for a login (Client::BaseController: a
+      # client login with payroll access and access to the company), then
+      # what a client reads there.
+      def client_portal_proof(clock_on)
+        proof = { "exercised" => [] }
+        client = in_company do
+          User.where(organization_id: company.organization_id, role: :client, active: true).order(:id).limit(MAX_LINKS)
+            .detect { |user| client_portal_opens?(user, company.id) }
         end
-        return "no_client_manager" unless manager
+        if client
+          proof["exercised"] << "client_pay_stub_list"
+          proof["printable_pay_stubs"] = in_company { client_printable_pay_stubs(company.id) }
+          proof["reason"] = "no_printable_pay_stubs" if proof["printable_pay_stubs"].zero?
+        else
+          proof["reason"] = "no_client_portal_user"
+        end
 
-        in_company do
-          board = Timekeeping::TeamActivity.new(audience: :client).whos_working_payload(company: company, actor: manager)
-          {
-            "timekeeping_available" => Timekeeping::ClientAccess.available?(manager, company),
-            "whos_working_served" => board.is_a?(Hash),
-            "printable_pay_stubs" => client_printable_pay_stubs
-          }
+        # Client timekeeping rides on the phone clock, so it is asked for
+        # only where the clock is on.
+        manager = clock_on && in_company do
+          User.where(organization_id: company.organization_id, role: :client, client_access_level: "manager", active: true).order(:id)
+            .limit(MAX_LINKS).detect { |user| Timekeeping::ClientAccess.manager?(user, company) }
+        end
+        if !clock_on
+          proof["reason"] ||= "phone_clock_off"
+        elsif manager
+          proof["exercised"] << "client_whos_working"
+          proof["timekeeping_available"] = in_company { Timekeeping::ClientAccess.available?(manager, company) }
+          board = in_company { Timekeeping::TeamActivity.new(audience: :client).whos_working_payload(company: company, actor: manager) }
+          proof["whos_working_served"] = board.is_a?(Hash)
+        else
+          proof["reason"] ||= "no_client_manager"
+        end
+        proof.merge(practice_copy_proof).tap do |merged|
+          merged["exercised"] << "practice_copy_pay_stub_list" if merged["practice_portals_opened"].positive?
         end
       end
 
-      # The pay stubs Client::PayStubsController#index lists, across the
+      def client_portal_opens?(user, company_id)
+        user.client? && user.active? && user.payroll_access_allowed?(deactivate_closed_practice: false) && user.can_access_company?(company_id)
+      end
+
+      # Each ready practice copy of this company (a sandbox test workspace)
+      # with a practice client login: the practice portal opens for that
+      # login and serves the copy's pay stub list, inside the copy's own
+      # tenant scope. Client timekeeping stays closed in a practice copy by
+      # design (ClientAccess), so it is not asked for. A copy with no
+      # practice login is counted and skipped.
+      def practice_copy_proof
+        copies = TenantScope.as_system(reason: "Find practice copies for the retirement statement rehearsal") do
+          Company.where(migration_source_company_id: company.id, test_workspace_purpose: "sandbox").order(:id)
+            .limit(MAX_PRACTICE_COPIES).to_a.select(&:test_workspace_ready?)
+        end
+        tally = { "practice_copies_ready" => copies.size, "practice_copies_without_login" => 0, "practice_portals_opened" => 0,
+                  "practice_pay_stubs" => 0, "practice_portals_refused" => 0 }
+        copies.each do |copy|
+          TenantScope.with_company(copy.id) do
+            logins = User.where(practice_company_id: copy.id, role: :client, active: true).order(:id).limit(MAX_LINKS)
+              .select { |user| user.company_assignments.active_access.exists?(company_id: copy.id) }
+            next tally["practice_copies_without_login"] += 1 if logins.empty?
+
+            if logins.all? { |user| user.practice_portal_open? && client_portal_opens?(user, copy.id) }
+              tally["practice_portals_opened"] += 1
+              tally["practice_pay_stubs"] += client_printable_pay_stubs(copy.id)
+            else
+              tally["practice_portals_refused"] += 1
+            end
+          end
+        end
+        tally.merge("practice_portals_all_opened" => tally["practice_portals_refused"].zero?)
+      end
+
+      # The pay stubs Client::PayStubsController#index lists, across a
       # company's workers: finished runs, reportable items, printable ones.
-      def client_printable_pay_stubs
-        finished = PayPeriod.client_finished.where(company_id: company.id)
+      def client_printable_pay_stubs(company_id)
+        finished = PayPeriod.client_finished.where(company_id: company_id)
         PayrollItem.financially_reportable.reportable
-          .where(company_id: company.id, pay_period_id: finished.select(:id))
-          .where(employee_id: Employee.where(company_id: company.id).select(:id))
+          .where(company_id: company_id, pay_period_id: finished.select(:id))
+          .where(employee_id: Employee.where(company_id: company_id).select(:id))
           .includes(:pay_period).newest_printed_first.limit(MAX_CLIENT_ITEMS).to_a
           .count { |item| EarningsStatementEligibility.printable?(item) }
       end

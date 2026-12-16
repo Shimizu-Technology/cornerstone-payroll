@@ -94,12 +94,21 @@ RSpec.describe "Worker statement delivery RLS isolation", :rls, type: :model do
 
   it "resolves a link token to its own company only through the narrow system lookup" do
     token = WorkerStatementLink.generate_token
-    link = TenantScope.with_company(company_b.id) do
-      WorkerStatementLink.create!(
-        company: company_b, employee: employee_b, origin: "staff", sent_by_user: admin, statement_ref: "qb-7",
-        pay_date: Date.new(2026, 11, 27), recipient_digest: "b" * 64, token_digest: WorkerStatementLink.digest(token),
-        expires_at: 1.day.from_now, max_uses: 3, email_status: "sent", emailed_at: Time.current
-      )
+    missing_token = WorkerStatementLink.generate_token
+    link, missing = TenantScope.with_company(company_b.id) do
+      period = create(:pay_period, :committed, company: company_b, start_date: Date.new(2026, 11, 9), end_date: Date.new(2026, 11, 22),
+        pay_date: Date.new(2026, 11, 27))
+      item = create(:payroll_item, pay_period: period, employee: employee_b, gross_pay: 500, net_pay: 400)
+      document = EmployeeDocument.create!(company_id: company_b.id, payroll_item: item, revision: 1, status: "posted",
+        storage_key: "employee_documents/test/rls-#{item.id}-1.pdf", sha256: Digest::SHA256.hexdigest("pdf"), posted_at: Time.current,
+        payment_line: "Direct deposit")
+      { token => document.id.to_s, missing_token => "qb-7" }.map do |raw, ref|
+        WorkerStatementLink.create!(
+          company: company_b, employee: employee_b, origin: "staff", sent_by_user: admin, statement_ref: ref,
+          pay_date: Date.new(2026, 11, 27), recipient_digest: "b" * 64, token_digest: WorkerStatementLink.digest(raw),
+          expires_at: 1.day.from_now, max_uses: 3, email_status: "sent", emailed_at: Time.current
+        )
+      end
     end
 
     expect(WorkerStatements::LinkAccess.resolve(token)).to eq([ link.id, company_b.id ])
@@ -107,6 +116,10 @@ RSpec.describe "Worker statement delivery RLS isolation", :rls, type: :model do
     TenantScope.with_company(company_b.id) do
       summary = WorkerStatements::LinkAccess.new(link_id: link.id).summary
       expect(summary).to include(employer: company_b.name, first_name: "Ben", pay_date: "2026-11-27")
+      # A link whose pay stub isn't there names nothing (p5.03).
+      expect(WorkerStatements::LinkAccess.new(link_id: missing.id).summary).to eq(
+        state: "inactive", message: WorkerStatements::LinkAccess::UNAVAILABLE.fetch("inactive"), uses_left: 0
+      )
     end
   end
 end
