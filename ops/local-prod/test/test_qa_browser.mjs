@@ -8,7 +8,7 @@
 //
 //   node ops/local-prod/test/test_qa_browser.mjs
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -150,12 +150,17 @@ await check('a verified enrollment whose inventory record fails to write keeps i
   assert.equal(inventory.totp_required, undefined)
 })
 
-await check('a pending requirement is refused for a user that is not the identity\'s', async () => {
-  qaHome()
-  const { page } = enrollingPage(() => ({ verified: true }))
+await check('a signed-in user that is not the identity\'s gets no TOTP and no Keychain seed', async () => {
+  const home = qaHome()
+  const { page, attempts } = enrollingPage(() => ({ verified: true }))
   await page.evaluate(() => { window.Clerk.user.id = 'user_someone_else' })
   await assert.rejects(signIn(page, 'https://payroll.cornerstone.localhost:8443', 'qa-admin', { target: loadVerifiedTarget({ pinFile, targetFile }) }),
     /totp-pending failed: .*not qa-admin's user/)
+  assert.deepEqual(attempts, ['setActive'])
+  assert.equal(existsSync(path.join(process.env.HOME, 'security.stdin')), false, 'a seed reached Keychain')
+  const inventory = home.inventory()
+  assert.equal(inventory.totp_pending, undefined)
+  assert.equal(inventory.totp_required, undefined)
 })
 for (const name of Object.keys(process.env)) if (!(name in savedEnv)) delete process.env[name]
 Object.assign(process.env, savedEnv)

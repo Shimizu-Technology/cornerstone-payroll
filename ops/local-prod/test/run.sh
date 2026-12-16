@@ -472,24 +472,64 @@ interrupt_before_the_claim() {
   assert_not_contains "$(stub_log)" "dev-lifecycle claim"
 }
 
+# A session that began before the orphan (not in its baseline) claims it.
 test_a_service_left_unclaimed_by_a_killed_up_sh_is_claimed_by_the_next_up_sh() {
   load_up "$HOME/.cplp/abcdef01"
   prepare_home
   write_process_envs
   interrupt_before_the_claim
+  assert_contains "$(cat "$RUN/staff.claim-pending")" "pid=$SERVICE_PID"
+  assert_contains "$(cat "$RUN/staff.claim-pending")" "started=$(process_started "$SERVICE_PID")"
+  assert_contains "$(cat "$RUN/staff.claim-pending")" "command=puma tcp://127.0.0.1:3110"
+  # Killed before the command line was recorded (between exec and that
+  # record): the start time and the service's own checks still identify it.
+  sed -i.bak '/^command=/d' "$RUN/staff.claim-pending"
   # What the next up.sh runs before anything else starts.
   DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims >/dev/null 2>&1 || fail "reconcile_pending_claims failed"
   assert_contains "$(stub_log)" "dev-lifecycle claim --session session-2 --reason local-prod staff process $SERVICE_PID"
   assert_no_file "$RUN/staff.claim-pending"
   kill -0 "$SERVICE_PID" 2>/dev/null || fail "reconciling stopped the service"
-  # Once the service is gone, a leftover marker is just removed.
-  : >"$RUN/staff.claim-pending"
-  kill "$SERVICE_PID"
-  for _ in {1..20}; do kill -0 "$SERVICE_PID" 2>/dev/null || break; sleep 0.1; done
-  : >"$STUB_LOG"
-  DEV_LIFECYCLE_SESSION=session-3 reconcile_pending_claims >/dev/null 2>&1 || fail "reconcile_pending_claims failed"
-  assert_no_file "$RUN/staff.claim-pending"
+}
+
+# The recorded pid now belongs to a process with another start time (pid
+# reuse) or another command line: nothing is claimed or signalled.
+test_a_pending_claim_whose_pid_was_reused_is_left_alone() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  interrupt_before_the_claim
+  local marker="$RUN/staff.claim-pending" out
+  cp "$marker" "$T/marker"
+  sed -i.bak 's/^started=.*/started=Thu Jan  1 00:00:00 2026/' "$marker"
+  out="$(DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims 2>&1)" || fail "reconcile_pending_claims failed: $out"
+  assert_contains "$out" "names no live process with its recorded start time and command"
+  cp "$T/marker" "$marker"
+  sed -i.bak 's/^command=.*/command=puma tcp:\/\/127.0.0.1:3111/' "$marker"
+  out="$(DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims 2>&1)" || fail "reconcile_pending_claims failed: $out"
+  assert_contains "$out" "names no live process with its recorded start time and command"
   assert_not_contains "$(stub_log)" "dev-lifecycle claim"
+  kill -0 "$SERVICE_PID" 2>/dev/null || fail "a process with another identity was signalled"
+  assert_no_file "$marker"
+  assert_file "$RUN/staff.pid"
+}
+
+# A fresh session whose baseline holds the orphan may not claim it (the real
+# dev-lifecycle refuses borrowed processes): it is stopped and reported.
+test_a_service_left_unclaimed_in_a_new_sessions_baseline_is_stopped_not_claimed() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  interrupt_before_the_claim
+  dev-lifecycle begin --project "$LP_SRC"
+  local out
+  out="$(DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims 2>&1)" || fail "reconcile_pending_claims failed: $out"
+  assert_contains "$out" "stopped staff ($SERVICE_PID): an interrupted start left it unclaimed, and it predates this lifecycle session"
+  assert_not_contains "$out" "claimed staff"
+  ! kill -0 "$SERVICE_PID" 2>/dev/null || fail "the borrowed service is still running"
+  assert_no_file "$RUN/staff.claim-pending"
+  assert_no_file "$RUN/staff.pid"
+  # The stub refuses any baseline process with the real helper's words.
+  assert_contains "$(dev-lifecycle claim --session session-2 --reason x process "$PPID" 2>&1)" "it existed in the session baseline"
 }
 
 test_a_service_left_unclaimed_by_a_killed_up_sh_is_claimed_and_released_by_down_sh() {
@@ -595,6 +635,10 @@ test_validated_env_refuses_what_rails_would_resolve_differently() {
   expect_refusal "sets PATH, which only validated_env.py sets" run_profile maint NONE "PATH='/tmp/evil:/usr/bin'"
   expect_refusal "sets RBENV_VERSION, which only validated_env.py sets" run_profile maint NONE "RBENV_VERSION='2.7.0'"
   expect_refusal "sets RUBYOPT, which only validated_env.py sets" run_profile maint NONE "RUBYOPT='-r/tmp/evil'"
+  # rails_probe.rb writes the file LOCAL_PROD_PROBE_READY names; only a test's own launcher may set it.
+  expect_refusal "sets LOCAL_PROD_PROBE_READY, which only validated_env.py sets" run_profile maint NONE "LOCAL_PROD_PROBE_READY='$T/overwritten'"
+  expect_refusal "sets LOCAL_PROD_PROBE_PARENT, which only validated_env.py sets" run_profile maint NONE "LOCAL_PROD_PROBE_PARENT='1'"
+  assert_no_file "$T/overwritten"
   expect_refusal "sets APP_PROCESS_ROLE, which the staff profile must not have" run_profile staff NONE "APP_PROCESS_ROLE='employee_web'"
   assert_not_contains "$(stub_log)" "bundle exec"
 }

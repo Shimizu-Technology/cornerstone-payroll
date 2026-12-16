@@ -569,10 +569,10 @@ start_rails() {
   fi
   rm -f "$pidfile"
   [[ -z "$port" ]] || require_free_port "$port" "$name"
-  # Removed once claimed; if this script dies first, the next up.sh or down.sh
-  # claims what it finds (reconcile_pending_claims).
-  local pending="$RUN/$name.claim-pending"
-  [[ -z "${DEV_LIFECYCLE_SESSION:-}" ]] || : >"$pending"
+  # Pending ownership until claimed; if this script dies first, the next
+  # up.sh or down.sh reconciles it (reconcile_pending_claims in lib.sh).
+  local pending=""
+  [[ -z "${DEV_LIFECYCLE_SESSION:-}" ]] || { pending="$RUN/$name.claim-pending"; : >"$pending"; }
   # One process per service: validated_env.py records its own pid, checks
   # the env file and execs the app with exactly its settings, and nothing
   # holds this script's output open after it exits.
@@ -584,6 +584,7 @@ start_rails() {
   # The launcher's pid is the eventual server's (exec all the way down). Wait
   # longer than its probe may take; give up only after stopping it.
   PENDING_LAUNCHER=$!
+  [[ -z "$pending" ]] || printf 'pid=%s\nstarted=%s\n' "$PENDING_LAUNCHER" "$(process_started "$PENDING_LAUNCHER")" >"$pending"
   for ((waited = 0; waited < LAUNCH_WAIT; waited++)); do
     [[ -s "$pidfile" ]] && break
     kill -0 "$PENDING_LAUNCHER" 2>/dev/null || break
@@ -591,7 +592,7 @@ start_rails() {
   done
   if [[ ! -s "$pidfile" ]]; then
     stop_launcher
-    rm -f "$pidfile" "$pending"
+    rm -f "$pidfile" ${pending:+"$pending"}
     die "$name did not start within ${LAUNCH_WAIT}s, or its settings were refused (see $LOGS/$name.log)"
   fi
   PENDING_LAUNCHER=""
@@ -607,8 +608,10 @@ start_rails() {
       sleep 1
     done
   fi
-  claim "$(service_pid "$name")" "local-prod $name"
-  rm -f "$pending"
+  local pid; pid="$(service_pid "$name")"
+  [[ -z "$pending" ]] || printf 'command=%s\n' "$(process_command "$pid")" >>"$pending"
+  claim "$pid" "local-prod $name"
+  [[ -z "$pending" ]] || rm -f "$pending"
 }
 
 # Post-start (M1.2): Kitchen's employee app goes on through the staff app,

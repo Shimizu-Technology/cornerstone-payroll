@@ -18,7 +18,8 @@
 # validated_env.py names itself in LOCAL_PROD_PROBE_PARENT. If that process
 # dies (even by SIGKILL), this one is reparented: exit at once, before loading
 # anything more. macOS has no parent-death signal, so a thread polls. With
-# LOCAL_PROD_PROBE_READY (tests only; validated_env.py never sets it), the
+# LOCAL_PROD_PROBE_READY (tests only: validated_env.py refuses it in an env file
+# and never sets it), the
 # thread writes that file once it is polling, so a test can wait for it
 # instead of guessing how long Bundler takes to get here.
 if (launcher = ENV["LOCAL_PROD_PROBE_PARENT"].to_s).match?(/\A[1-9][0-9]*\z/)

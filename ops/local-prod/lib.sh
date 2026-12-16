@@ -302,44 +302,85 @@ require_free_port() {
   [[ -z "$holder" ]] || die "port $1 ($2) is already in use by pid $holder; stop it or change the port in lib.sh"
 }
 
-claim() {
-  # Register a started process with dev-lifecycle when an agent session is set,
-  # under the session's own owner (DEV_LIFECYCLE_OWNER for a subagent, else the
-  # session's). It declines postgres and redis-server by design; their validated
-  # pid files and down.sh cover those two. Any other refusal stops the run.
+# dev-lifecycle claim under the session's own owner (DEV_LIFECYCLE_OWNER for a
+# subagent, else the session's); prints only what it refused with.
+lifecycle_claim() {
   local pid="$1" reason="$2" owner=()
-  [[ -n "${DEV_LIFECYCLE_SESSION:-}" ]] || return 0
   [[ -z "${DEV_LIFECYCLE_OWNER:-}" ]] || owner=(--owner "$DEV_LIFECYCLE_OWNER")
-  if command -v dev-lifecycle >/dev/null 2>&1 &&
-    dev-lifecycle claim --session "$DEV_LIFECYCLE_SESSION" ${owner[@]+"${owner[@]}"} --reason "$reason" process "$pid" >/dev/null 2>&1; then
-    return 0
-  fi
+  command -v dev-lifecycle >/dev/null 2>&1 || { echo "dev-lifecycle is not installed"; return 1; }
+  dev-lifecycle claim --session "$DEV_LIFECYCLE_SESSION" ${owner[@]+"${owner[@]}"} --reason "$reason" process "$pid" 2>&1 >/dev/null
+}
+
+claim() {
+  # Register a started process with dev-lifecycle when an agent session is set.
+  # It declines postgres and redis-server by design; their validated pid files
+  # and down.sh cover those two. Any other refusal stops the run.
+  local pid="$1" reason="$2"
+  [[ -n "${DEV_LIFECYCLE_SESSION:-}" ]] || return 0
+  lifecycle_claim "$pid" "$reason" >/dev/null && return 0
   [[ "$reason" == *postgres* || "$reason" == *redis* ]] && return 0
   die "dev-lifecycle did not claim pid $pid ($reason) for session $DEV_LIFECYCLE_SESSION; stop it with down.sh"
 }
 
-# A Rails service's pending ownership. start_rails writes $RUN/<name>.claim-pending
-# before launching and removes it once the service is claimed. If up.sh dies in
-# between (validated_env.py has written the pid file and exec'd, the claim
-# hasn't run), the service runs unclaimed; the next up.sh or down.sh claims it
-# here under its own session. A marker whose service is gone is removed.
+# A process's identity as dev-lifecycle records it: its start time (kept
+# through exec) and its exact command line.
+process_started() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//' || true; }
+process_command() { ps -ww -o command= -p "$1" 2>/dev/null || true; }
+marker_value() { sed -n "s/^$2=//p" "$1" | head -1; }
+
+# A Rails service's pending ownership, $RUN/<name>.claim-pending: start_rails
+# writes it before launching, adds the launcher's pid and start time right
+# after (the service keeps both through exec), then the service's command
+# line once it is up, and removes it once the service is claimed. If up.sh
+# dies in between, the service runs unclaimed, and the next up.sh or down.sh
+# reconciles it here: only a live process with the recorded pid and start
+# time, the recorded command line (or, if up.sh died before recording it, the
+# service's own checks), and this mirror's service identity. That one is
+# claimed under the current session; if dev-lifecycle refuses because it was
+# already running when this session began (its baseline), it is stopped
+# instead and reported. Anything else is left alone and the marker dropped.
 reconcile_pending_claims() {
-  local name marker pid
+  local name marker pid started command refusal
   for name in staff worker employee; do
     marker="$RUN/$name.claim-pending"
     [[ -f "$marker" ]] || continue
-    pid="$(service_pid "$name")"
-    if [[ -z "$pid" ]]; then
+    pid="$(marker_value "$marker" pid)" started="$(marker_value "$marker" started)" command="$(marker_value "$marker" command)"
+    if ! pending_identity_matches "$name" "$pid" "$started" "$command"; then
+      log "$name's pending claim names no live process with its recorded start time and command; nothing to reconcile"
       rm -f "$marker"
     elif [[ -z "${DEV_LIFECYCLE_SESSION:-}" ]]; then
-      warn "$name ($pid) was left unclaimed by an interrupted start; a run with DEV_LIFECYCLE_SESSION claims it"
-    elif (claim "$pid" "local-prod $name"); then
+      warn "$name ($pid) was left unclaimed by an interrupted start; a run with DEV_LIFECYCLE_SESSION claims or stops it"
+    elif refusal="$(lifecycle_claim "$pid" "local-prod $name")"; then
       log "claimed $name ($pid), left unclaimed by an interrupted start"
       rm -f "$marker"
+    elif [[ "$refusal" == *"existed in the session baseline"* ]]; then
+      stop_left_service "$name" "$pid" "$started" "$command"
+      rm -f "$marker"
+      warn "stopped $name ($pid): an interrupted start left it unclaimed, and it predates this lifecycle session, which may not claim it"
     else
-      warn "$name ($pid) was left unclaimed by an interrupted start and dev-lifecycle refused it; stop it with down.sh"
+      warn "$name ($pid) was left unclaimed by an interrupted start and dev-lifecycle refused it ($refusal); stop it with down.sh"
     fi
   done
+}
+
+pending_identity_matches() {
+  local name="$1" pid="$2" started="$3" command="$4"
+  [[ "$pid" =~ ^[1-9][0-9]*$ && -n "$started" ]] || return 1
+  [[ "$(process_started "$pid")" == "$started" ]] || return 1
+  [[ -z "$command" || "$(process_command "$pid")" == "$command" ]] || return 1
+  is_our_service "$name" "$pid"
+}
+
+# Signals the process only while its start time and command still match.
+stop_left_service() {
+  local name="$1" pid="$2" started="$3" command="$4" signal
+  for signal in TERM KILL; do
+    pending_identity_matches "$name" "$pid" "$started" "$command" || break
+    kill "-$signal" "$pid" 2>/dev/null || true
+    for _ in {1..30}; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  done
+  kill -0 "$pid" 2>/dev/null && [[ "$(process_started "$pid")" == "$started" ]] && die "$name ($pid) is still running; stop it by hand"
+  [[ "$(head -1 "$(pid_file "$name")" 2>/dev/null)" != "$pid" ]] || rm -f "$(pid_file "$name")"
 }
 
 release() {

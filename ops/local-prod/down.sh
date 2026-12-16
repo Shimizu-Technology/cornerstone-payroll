@@ -92,7 +92,8 @@ verify_home() {
 [[ -d "$STATE" ]] || { log "nothing to stop ($STATE does not exist)"; exit 0; }
 [[ ! -L "$STATE" ]] || die "refusing $STATE: it is a symlink"
 verify_home
-# Claim first what an interrupted up.sh left unclaimed, so stopping releases it.
+# First what an interrupted up.sh left unclaimed: claimed, so stopping releases
+# it, or stopped there if it predates this lifecycle session.
 reconcile_pending_claims
 
 stop_service staff

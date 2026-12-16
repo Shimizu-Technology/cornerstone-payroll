@@ -9,4 +9,20 @@ if [[ "$1" == claim && -f "$STUB_DIR/dev-lifecycle.pause" ]]; then
   exec sleep 600
 fi
 printf 'dev-lifecycle %s\n' "$*" >>"$STUB_LOG"
+# Like the real helper: `begin` snapshots every process (pid, start time,
+# command line) as the session baseline, and a process claim whose pid still
+# has that identity is refused as borrowed.
+identity() { tr -s ' ' | sed 's/^ //; s/ $//'; }
+if [[ "$1" == begin ]]; then
+  ps -axww -o pid=,lstart=,command= | identity >"$STUB_DIR/dev-lifecycle.baseline"
+  exit 0
+fi
+if [[ "$1" == claim && "${*: -2:1}" == process && -f "$STUB_DIR/dev-lifecycle.baseline" ]]; then
+  pid="${*: -1}"
+  current="$(ps -ww -o pid=,lstart=,command= -p "$pid" | identity)"
+  if [[ -n "$current" ]] && grep -qxF -- "$current" "$STUB_DIR/dev-lifecycle.baseline"; then
+    echo "Refusing to claim borrowed process $pid; it existed in the session baseline" >&2
+    exit 1
+  fi
+fi
 exit "$(cat "$STUB_DIR/dev-lifecycle.exit" 2>/dev/null || echo 0)"
