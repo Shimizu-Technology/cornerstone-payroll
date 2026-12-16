@@ -121,6 +121,8 @@ preflight_run() {
     [[ -z "${!name:-}" ]] || die "$name is refused for audit runs (audit.sh chooses the home and paths)"
   done
   [[ -z "$CLERK_MODE" || "$CLERK_MODE" == stub ]] || die "LOCAL_PROD_CLERK_MODE must be stub or unset"
+  # Before anything is purged: up.sh would refuse this after reset had deleted the run.
+  [[ "${LOCAL_PROD_REQUIRE_MFA:-true}" == true ]] || die "audit runs enforce MFA; LOCAL_PROD_REQUIRE_MFA=false is refused"
   refuse_inherited_routing
   [[ -z "$(git -C "$REPO_DIR" status --porcelain --untracked-files=no)" ]] ||
     die "the checkout has uncommitted changes; an audit runs at a committed SHA"

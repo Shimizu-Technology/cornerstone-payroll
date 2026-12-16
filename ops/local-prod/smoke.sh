@@ -132,19 +132,23 @@ for line in sys.argv[1].splitlines():
 PY
 
 echo "== Post-start activation (activate_tenants)"
-if activation="$(python3 -I - "$STATE/activation.json" "$(cat "$STATE/clerk-mode" 2>/dev/null)" <<'PY'
+activation_skip=""
+[[ "$(cat "$STATE/clerk-mode" 2>/dev/null)" == stub ]] && activation_skip=stub
+[[ -z "$activation_skip" && "$(cat "$STATE/phase" 2>/dev/null)" == shadow ]] && activation_skip=shadow
+if activation="$(python3 -I - "$STATE/activation.json" "$activation_skip" <<'PY'
 import json, sys
-path, mode = sys.argv[1:3]
+path, skip = sys.argv[1:3]
 data = json.load(open(path, encoding="utf-8"))
-if mode == "stub":
-    sys.exit(0 if data.get("mode") == "stub" else "stub mode, but activation.json is not a stub record")
+if skip:
+    sys.exit(0 if data.get("mode") == skip and data.get("skipped") else f"{skip}, but activation.json is not a {skip} skip record")
 switches = {entry["fixture"]: entry["switches"] for entry in data.get("companies", {}).values()}
 kitchen, catering = switches.get("harbor-finch-kitchen", {}), switches.get("harbor-finch-catering", {})
 ok = data.get("passed") is True and kitchen.get("employee_portal_enabled") is True and catering.get("employee_portal_enabled") is False
 sys.exit(0 if ok else f"Kitchen {kitchen}, Catering {catering}")
 PY
 )"; then
-  if [[ "$(cat "$STATE/clerk-mode" 2>/dev/null)" == stub ]]; then echo "SKIP  activation (Clerk stub mode: no Clerk sign-in; recorded as skipped)"
+  if [[ "$activation_skip" == stub ]]; then echo "SKIP  activation (Clerk stub mode: no Clerk sign-in; recorded as skipped)"
+  elif [[ "$activation_skip" == shadow ]]; then echo "SKIP  activation (RLS shadow phase: the switch needs enforced RLS; recorded as skipped)"
   else pass "Kitchen's employee app is on and Catering's is off (activation.json)"; fi
 else
   fail "Kitchen's employee app is on and Catering's is off" "see $STATE/activation.json"

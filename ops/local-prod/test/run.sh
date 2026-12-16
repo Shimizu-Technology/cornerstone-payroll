@@ -782,11 +782,58 @@ test_the_builds_refuse_a_publishable_key_for_another_host_than_verified() {
 }
 
 test_real_clerk_mode_refuses_an_unapproved_pin_before_anything_starts() {
-  load_up "$HOME/.cplp/abcdef01"
+  # A copy of the scripts with an unapproved pin, so this holds after the
+  # operator fills in the checkout's real one.
+  mkdir -p "$T/lp"
+  cp "$LP_SRC"/*.sh "$LP_SRC"/*.py "$LP_SRC"/*.json "$LP_SRC"/fixtures.lock "$T/lp/"
+  printf '# operator setup pending\n' >"$T/lp/clerk-instance.pin"
+  export LOCAL_PROD_HOME="$HOME/.cplp/abcdef01"
+  # shellcheck disable=SC1091
+  source "$T/lp/up.sh"
+  set +e
   CLERK_MODE=""
-  # The committed pin names no instance until the operator approves one.
   expect_refusal "operator-approved clerk-instance.pin" check_clerk_pin
   [[ "$(stub_log)" == "" ]] || fail "something ran before the pin check: $(stub_log)"
+}
+
+test_shadow_phase_records_activation_as_skipped() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  CLERK_MODE="" PHASE=shadow activate_tenants >/dev/null
+  assert_contains "$(cat "$STATE/activation.json")" '"mode": "shadow"'
+  assert_not_contains "$(stub_log)" "node"
+}
+
+test_a_home_seeded_before_the_fixtures_is_refused_with_a_recovery_path() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  touch "$STATE/seeded"
+  expect_refusal "seeded before the managed identities and timekeeping fixtures; purge it with down.sh --purge" check_home_state
+  touch "$STATE/fixtures-applied"
+  check_home_state || fail "a home with its fixtures applied was refused"
+}
+
+test_real_mode_needs_playwrights_chromium_before_building() {
+  load_up "$HOME/.cplp/abcdef01"
+  CLERK_MODE=""
+  expect_refusal "npx playwright install chromium" check_chromium
+  mkdir -p "$HOME/Library/Caches/ms-playwright/chromium-1234"
+  check_chromium || fail "an installed Chromium was refused"
+  CLERK_MODE=stub
+  rm -rf "$HOME/Library/Caches/ms-playwright"
+  check_chromium || fail "stub mode needs no browser"
+}
+
+test_clerk_stub_keeps_a_legacy_staff_id() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  printf '{"instance_id": "ins_localprodstub", "staff_user_id": "user_stublegacy", "mode": "stub"}\n' >"$STATE/clerk.json"
+  configure_clerk >/dev/null
+  python3 -I - "$STATE/clerk.json" <<'PY' || fail "the legacy staff id was not kept"
+import json, sys
+clerk = json.load(open(sys.argv[1]))
+assert clerk["identities"]["payroll-admin"] == "user_stublegacy" == clerk["staff_user_id"], clerk
+PY
 }
 
 test_mfa_is_enforced_in_both_service_environments() {
@@ -927,6 +974,16 @@ test_audit_passes_its_clerk_mode_through_and_reset_keeps_it() {
   home="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["home"])' "$HOME/.cplp/current.json")"
   assert_contains "$(cat "$home/run.json")" '"clerk_mode": "real"'
   expect_refusal "uses Clerk mode real" env LOCAL_PROD_CLERK_MODE=stub "$AUDIT" reset
+  assert_file "$home"
+  "$AUDIT" abort >/dev/null 2>&1 || fail "abort failed"
+}
+
+test_audit_reset_refuses_mfa_off_before_purging() {
+  fake_repo
+  "$AUDIT" start >/dev/null 2>&1 || fail "start failed"
+  local home
+  home="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["home"])' "$HOME/.cplp/current.json")"
+  expect_refusal "LOCAL_PROD_REQUIRE_MFA=false is refused" env LOCAL_PROD_REQUIRE_MFA=false "$AUDIT" reset
   assert_file "$home"
   "$AUDIT" abort >/dev/null 2>&1 || fail "abort failed"
 }

@@ -51,9 +51,10 @@ def main():
         with open(output, encoding="utf-8") as handle:
             existing = json.load(handle)
     identities = clerk_guard.load_identities()["identities"]
-    # Kept across reruns, so bootstrap's logins stay bound to one id each.
-    ids = {identity["key"]: existing.get("identities", {}).get(identity["key"]) or f"user_stub{secrets.token_hex(8)}"
-           for identity in identities}
+    # Kept across reruns, so bootstrap's logins stay bound to one id each. A
+    # record from before identities existed keeps its staff id for payroll-admin.
+    known = {**({STAFF_KEY: existing["staff_user_id"]} if existing.get("staff_user_id") else {}), **existing.get("identities", {})}
+    ids = {identity["key"]: known.get(identity["key"]) or f"user_stub{secrets.token_hex(8)}" for identity in identities}
     staff = next(identity for identity in identities if identity["key"] == STAFF_KEY)
     write_private(output, {"instance_id": "ins_localprodstub", "identities": ids, "staff_user_id": ids[STAFF_KEY],
                            "staff_email": staff["email"], "mode": "stub"})

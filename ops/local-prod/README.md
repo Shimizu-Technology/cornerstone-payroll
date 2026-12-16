@@ -139,9 +139,9 @@ The first `up.sh` seeds only the files listed in `fixtures.lock`, each checked a
 
 After a reviewed change to a listed file, refresh its hash with `cd api && bundle exec rails local_prod:synthetic:relock` and review the diff. `api/spec/lib/local_prod/synthetic_seed_trace_spec.rb` fails when a synthetic seed autoloads an application file the lock lists neither as `data` nor as reviewed `code`.
 
-A fresh build that fails marks its home `FAILED`; `up.sh` never reuses it. Purge it with `down.sh --purge`.
+A fresh build that fails marks its home `FAILED`; `up.sh` never reuses it. Purge it with `down.sh --purge`. A home seeded before the managed identities and timekeeping fixtures existed is refused too (bootstrap runs once); purge it and run `up.sh` again.
 
-Bootstrap leaves the employee app switch off. `up.sh`'s last phase, `activate_tenants`, runs once RLS is enforced and Caddy and the employee API are healthy. `qa-admin` signs in with TOTP (the step-up) and turns on Kitchen's employee app and web address through the staff API. Catering stays off. Both outcomes are read back into `activation.json`, and a failure fails `up.sh`. Stub mode records the phase as skipped.
+Bootstrap leaves the employee app switch off. `up.sh`'s last phase, `activate_tenants`, runs once RLS is enforced and Caddy and the employee API are healthy. `qa-admin` signs in with TOTP (the step-up) and turns on Kitchen's employee app and web address through the staff API. Catering stays off. Both outcomes are read back into `activation.json`, and a failure fails `up.sh`. Stub mode, and an RLS shadow run (the switch needs enforced RLS), record the phase as skipped.
 
 ### Signing in
 
@@ -198,7 +198,8 @@ Real Clerk mode needs these steps in the "Cornerstone Payroll Local" development
    mfa_evidence_sha256=<shasum -a 256 of the screenshot>
    ```
    Commit it through a PR (Leon owns it in CODEOWNERS).
-7. **Check the target.** Run `python3 -I ops/local-prod/clerk_guard.py verify ~/.config/shimizu/clerk-payroll-local.env` once. It makes read-only requests only. It prints the verified instance, its frontend host and the key's SHA-256.
+7. **Install the browser.** Real mode signs in with Playwright's Chromium: run `(cd web && npx playwright install chromium)` once. `up.sh` checks for it before building.
+8. **Check the target.** Run `python3 -I ops/local-prod/clerk_guard.py verify ~/.config/shimizu/clerk-payroll-local.env` once. It makes read-only requests only. It prints the verified instance, its frontend host and the key's SHA-256.
 
 The first real `up.sh` or `audit.sh start` refuses any user the instance already has that isn't a fixture identity. Delete those users in the dashboard first.
 

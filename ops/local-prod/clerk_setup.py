@@ -81,12 +81,21 @@ def delete_surplus(client, user_id, identities, inventory):
         raise Refused(f"user {user_id} still exists after deletion")
 
 
-def pending_invitations(client):
-    return client.pages("/invitations", counted=True, status="pending")
+def pending_invitations(client, identities=None):
+    """Every pending invitation (Clerk's counted shape: paginated=true). With
+    identities, refuses (before any write) one addressed outside the manifest."""
+    invitations = client.pages("/invitations", counted=True, status="pending", paginated="true")
+    if identities is not None:
+        addresses = guard.fixture_addresses(identities)
+        foreign = [invitation["id"] for invitation in invitations if invitation.get("email_address") not in addresses]
+        if foreign:
+            raise Refused(f"{len(foreign)} pending invitation(s) are addressed outside the manifest ({', '.join(foreign[:5])}); "
+                          "nothing was changed")
+    return invitations
 
 
-def revoke_invitations(client):
-    for invitation in pending_invitations(client):
+def revoke_invitations(client, identities):
+    for invitation in pending_invitations(client, identities):
         client.call("POST", f"/invitations/{invitation['id']}/revoke", allow=(200, 400, 404))
     left = pending_invitations(client)
     if left:
@@ -153,7 +162,9 @@ def create(client, identity, inventory):
 def missing_identities(identities, classified):
     """The identities to create; refuses (before any write) when a surplus user holds one's address."""
     present = {key for _, kind, key in classified if kind == "managed"}
-    held = {guard.primary_email(user) for user, kind, _ in classified if kind == "surplus"}
+    # Every address a surplus user holds, not only its primary.
+    held = {address.get("email_address") for user, kind, _ in classified if kind == "surplus"
+            for address in user.get("email_addresses") or []}
     missing = [identity for identity in identities["identities"] if identity["key"] not in present]
     blocked = [identity["key"] for identity in missing if identity["email"] in held]
     if blocked:
@@ -197,9 +208,9 @@ def run(mode, snapshot_env, snapshot_record, output, origins, transport=None, pi
     pin, client = guard.connect(snapshot_env, transport, pin_file, env, snapshot_record=snapshot_record)
     identities = guard.load_identities()
     inventory = guard.load_inventory(pin["instance_id"])
-    if mode == "reconcile":
-        # Read before anything changes, so an unreadable list changes nothing.
-        pending_invitations(client)
+    # Read before anything changes, in both modes, so an unreadable, incomplete
+    # or foreign invitation list changes nothing. Only reconcile revokes.
+    pending_invitations(client, identities)
     classified = client.scan_users(identities, inventory)
     if mode == "provision":
         missing_identities(identities, classified)
@@ -209,7 +220,7 @@ def run(mode, snapshot_env, snapshot_record, output, origins, transport=None, pi
         for user, kind, _ in classified:
             if kind == "surplus":
                 delete_surplus(client, user["id"], identities, inventory)
-        revoke_invitations(client)
+        revoke_invitations(client, identities)
         classified = client.scan_users(identities, inventory)
     provision(client, identities, inventory, classified)
     if mode == "reconcile":

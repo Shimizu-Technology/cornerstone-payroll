@@ -83,10 +83,22 @@ export async function sessionClaims(page) {
   })
 }
 
+// Ends an existing session without Clerk's sign-out navigation (the callback
+// form skips the redirect), then reloads the sign-in page and checks the
+// loaded target again before anything else runs on it.
+async function signOutQuietly(page, url, target) {
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    window.Clerk.signOut(() => resolve()).catch(reject)
+  })).catch(() => {})
+  await page.goto(url, { waitUntil: 'domcontentloaded' })
+  await page.waitForFunction(() => Boolean(window.Clerk?.loaded), null, { timeout: 60_000 })
+  await assertLoadedTarget(page, target)
+  if (await page.evaluate(() => Boolean(window.Clerk.session))) throw new Error('the previous Clerk session is still active after sign-out')
+}
+
 async function firstFactor(page, email) {
   return page.evaluate(async ({ email, code }) => {
     const clerk = window.Clerk
-    if (clerk.session) await clerk.signOut()
     const signIn = await clerk.client.signIn.create({ identifier: email })
     const factor = (signIn.supportedFirstFactors || []).find((entry) => entry.strategy === 'email_code')
     if (!factor) throw new Error('email code sign-in is off for this Clerk instance (Operator setup)')
@@ -111,15 +123,20 @@ async function enrollTotp(page, key) {
   qaSecret(['totp-store', key], seed)
   const code = totpCode(key)
   await page.evaluate(async (code) => { await window.Clerk.user.verifyTOTP({ code }) }, code)
+  // Only now, with Clerk's verification done, does the inventory record it.
+  qaSecret(['totp-enrolled', key])
 }
 
 // Signs `key` in on `origin` (its sign-in page at `signInPath`) and returns the
 // session's claims, which must carry two_factor_enabled: true.
-export async function signIn(page, origin, key, { signInPath = '/login', enrolled = false, target = loadVerifiedTarget() } = {}) {
+// pinFile and target default to the checkout's pin and LOCAL_PROD_CLERK_TARGET.
+export async function signIn(page, origin, key, { signInPath = '/login', enrolled = false, pinFile, target = loadVerifiedTarget({ pinFile }) } = {}) {
   const { email } = identity(key)
-  await page.goto(`${origin}${signInPath}`, { waitUntil: 'domcontentloaded' })
+  const url = `${origin}${signInPath}`
+  await page.goto(url, { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => Boolean(window.Clerk?.loaded), null, { timeout: 60_000 })
   await assertLoadedTarget(page, target)
+  if (await page.evaluate(() => Boolean(window.Clerk.session))) await signOutQuietly(page, url, target)
   const status = await firstFactor(page, email)
   if (status === 'needs_second_factor') {
     await secondFactor(page, totpCode(key))

@@ -72,6 +72,18 @@ check_home_state() {
   local recorded mode="${CLERK_MODE:-real}"
   recorded="$(cat "$STATE/clerk-mode" 2>/dev/null || true)"
   [[ -z "$recorded" || "$recorded" == "$mode" ]] || die "refusing $STATE: it was built with Clerk mode $recorded, not $mode"
+  # Seeded before the managed identities and timekeeping fixtures (M1.2):
+  # bootstrap runs once, so this home would come up without them.
+  [[ ! -f "$STATE/seeded" || -f "$STATE/fixtures-applied" ]] ||
+    die "refusing $STATE: it was seeded before the managed identities and timekeeping fixtures; purge it with down.sh --purge and run up.sh again"
+}
+
+# Real mode signs in with Playwright's Chromium (activate_tenants, smoke). Its
+# browser binary isn't part of the npm package, so check before building.
+check_chromium() {
+  [[ "$CLERK_MODE" != stub ]] || return 0
+  compgen -G "$HOME/Library/Caches/ms-playwright/chromium*" >/dev/null ||
+    die "real Clerk mode needs Playwright's Chromium: (cd web && npx playwright install chromium)"
 }
 
 begin_build() {
@@ -460,7 +472,7 @@ bootstrap_data() {
     (cd "$API_DIR" && with_env maint "$ENVS/maint.env" env LP_CLERK_JSON="$STATE/clerk.json" \
       LP_TENANT_ORIGIN_SUFFIX=".$ROOT_DOMAIN:$HTTPS_PORT" bundle exec rails local_prod:synthetic:bootstrap) >"$LOGS/bootstrap.log" 2>&1 ||
     die "bootstrap failed (see $LOGS/bootstrap.log)"
-  touch "$STATE/seeded"
+  touch "$STATE/fixtures-applied" "$STATE/seeded"
 }
 
 enforce_rls() {
@@ -604,6 +616,11 @@ activate_tenants() {
     log "Clerk stub mode: skipping activate_tenants (needs a Clerk sign-in); Kitchen and Catering stay off"
     return
   fi
+  if [[ "$PHASE" != enforced ]]; then
+    printf '{"mode": "shadow", "skipped": "the employee app switch needs enforced RLS; Kitchen and Catering stay off"}\n' >"$STATE/activation.json"
+    log "RLS shadow phase: skipping activate_tenants (the switch needs enforced RLS); Kitchen and Catering stay off"
+    return
+  fi
   log "activate_tenants: qa-admin turns Kitchen's employee app on through the staff app; Catering stays off"
   clean_env LOCAL_PROD_CLERK_TARGET="$CLERK_SNAPSHOT_RECORD" node "$LP_DIR/activate_tenants.mjs" "$WEB_DIR" "$STAFF_ORIGIN" "$API_ORIGIN" \
     "$STATE/activation.json" >"$LOGS/activate_tenants.log" 2>&1 ||
@@ -638,6 +655,7 @@ main() {
   ensure_dirs
   check_run_json
   check_home_state
+  check_chromium
   begin_build
   ensure_secrets
   refuse_dotenv_files

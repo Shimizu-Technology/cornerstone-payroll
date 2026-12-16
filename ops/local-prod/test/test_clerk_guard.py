@@ -132,6 +132,9 @@ class FakeClerk:
         if route == ("GET", "/invitations"):
             pending = [entry for entry in self.invitations if entry["status"] == query.get("status", entry["status"])]
             offset, limit = int(query.get("offset", 0)), int(query.get("limit", 10))
+            # As Clerk does: the counted shape only with paginated=true, else a bare array.
+            if query.get("paginated") != "true":
+                return 200, pending[offset:offset + limit]
             return 200, {"data": pending[offset:offset + limit], "total_count": len(pending) + self.extra_total}
         if method == "POST" and path.startswith("/invitations/") and path.endswith("/revoke"):
             for entry in self.invitations:
@@ -390,6 +393,25 @@ class ReconcileTest(GuardTest):
             with self.assertRaisesRegex(guard.Refused, "qa-admin had TOTP and no longer has it"):
                 self.run_setup(mode, FakeClerk(users=copy.deepcopy(users)))
         self.assertEqual(json.loads(self.inventory.read_text())["totp_required"], {"qa-admin": "2026-12-01T00:00:00Z"})
+
+    def test_a_pending_invitation_outside_the_manifest_refuses_before_any_write(self):
+        inventory, users = self.inventory_with()
+        guard.save_inventory(inventory)
+        for mode in ("provision", "reconcile"):
+            fake = FakeClerk(users=copy.deepcopy(users), invitations=[
+                {"id": "inv_fixture", "status": "pending", "email_address": "qa-employee-07+clerk_test@example.com"},
+                {"id": "inv_real", "status": "pending", "email_address": "someone@shimizu-technology.com"}])
+            self.assert_refused(fake, "addressed outside the manifest", mode=mode)
+            self.assertEqual([entry["status"] for entry in fake.invitations], ["pending", "pending"])
+        # Exactly: a case-different fixture address is outside the manifest too.
+        fake = FakeClerk(users=users, invitations=[{"id": "inv_case", "status": "pending", "email_address": "QA-Employee-07+clerk_test@example.com"}])
+        self.assert_refused(fake, "addressed outside the manifest", mode="reconcile")
+
+    def test_provision_refuses_a_surplus_user_holding_an_identity_address_as_a_secondary(self):
+        staff = next(identity for identity in IDENTITIES if identity["key"] == "payroll-admin")
+        holder = user("user_surplus", "demo.viewer+clerk_test@example.com")
+        holder["email_addresses"].append({"id": "idn_second", "email_address": staff["email"]})
+        self.assert_refused(FakeClerk(users=[holder]), "surplus user holds the address of payroll-admin", mode="provision")
 
     def test_an_uncounted_invitation_list_refuses(self):
         inventory, users = self.inventory_with()

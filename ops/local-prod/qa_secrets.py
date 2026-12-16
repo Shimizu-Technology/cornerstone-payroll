@@ -4,8 +4,10 @@
       cornerstone-local-kiosk-pin-<employee>; prints {"<employee>": "<pin>"} for
       a pipe into bootstrap (refuses a terminal)
   qa_secrets.py kiosk-pin EMPLOYEE                  the stored PIN, for a pipe only
-  qa_secrets.py totp-store KEY                      reads a TOTP seed on stdin, stores it as
-      cornerstone-local-qa-<role> and records the enrollment in ~/.cplp/clerk-inventory.json
+  qa_secrets.py totp-store KEY                      reads a TOTP seed on stdin and stores it as
+      cornerstone-local-qa-<role> (not yet an enrollment)
+  qa_secrets.py totp-enrolled KEY                   records the enrollment in ~/.cplp/clerk-inventory.json,
+      only once Clerk has verified a code from the stored seed
   qa_secrets.py totp-code KEY                       the current 6-digit code (never the seed),
       waiting for a time step no earlier call used, since Clerk refuses a code twice
   qa_secrets.py totp-forget KEY                     an operator's deliberate confirmation that KEY's
@@ -160,6 +162,8 @@ def main(argv):
         if not SEED.match(seed):
             refuse("the TOTP seed on stdin is not base32")
         keychain_store(totp_item(args[0]), seed)
+    elif command == "totp-enrolled" and len(args) == 1:
+        keychain_read(totp_item(args[0]))
         record_enrollment(args[0])
     elif command == "totp-forget" and len(args) == 1:
         forget_totp(args[0])

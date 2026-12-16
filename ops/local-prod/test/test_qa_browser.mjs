@@ -18,7 +18,7 @@ function fakePage(host) {
   const attempts = []
   const clerk = {
     loaded: true, frontendApi: host, publishableKey: pk(host), session: null,
-    signOut: async () => attempts.push('signOut'),
+    signOut: async (callback) => { attempts.push('signOut'); clerk.session = null; callback?.() },
     client: { signIn: { create: async () => { attempts.push('signIn.create'); throw new Error('reached the first factor') } } },
   }
   const page = {
@@ -38,11 +38,16 @@ async function check(name, body) {
   try { await body(); console.log(`ok    ${name}`) } catch (error) { failures += 1; console.log(`FAIL  ${name}\n      ${error.message}`) }
 }
 
-await check('the committed (empty) pin refuses before the page or Clerk is touched', async () => {
+await check('an empty pin refuses before the page or Clerk is touched', async () => {
+  // A temporary empty pin, so the test holds after the operator fills in the real one.
   process.env.LOCAL_PROD_CLERK_TARGET = targetFile
   const { page, attempts } = fakePage(VERIFIED)
-  await assert.rejects(signIn(page, 'https://payroll.cornerstone.localhost:8443', 'qa-admin'), /names no approved instance/)
+  let opened = false
+  page.goto = async () => { opened = true }
+  await assert.rejects(signIn(page, 'https://payroll.cornerstone.localhost:8443', 'qa-admin', { pinFile: write('unapproved.pin', '# operator setup pending\n') }),
+    /names no approved instance/)
   assert.deepEqual(attempts, [])
+  assert.equal(opened, false)
 })
 
 await check('an empty pin file and a missing verification both refuse', async () => {
@@ -63,6 +68,17 @@ await check('the verified host is let through to the first factor', async () => 
   await assert.rejects(signIn(page, 'https://payroll.cornerstone.localhost:8443', 'qa-admin', { target: loadVerifiedTarget({ pinFile, targetFile }) }),
     /reached the first factor/)
   assert.deepEqual(attempts, ['signIn.create'])
+})
+
+await check('an existing session is signed out without navigating, then the target is checked again', async () => {
+  const { page, attempts } = fakePage(VERIFIED)
+  let loads = 0
+  page.goto = async () => { loads += 1 }
+  await page.evaluate(() => { window.Clerk.session = { id: 'sess_old' } })
+  await assert.rejects(signIn(page, 'https://payroll.cornerstone.localhost:8443', 'qa-admin', { target: loadVerifiedTarget({ pinFile, targetFile }) }),
+    /reached the first factor/)
+  assert.deepEqual(attempts, ['signOut', 'signIn.create'])
+  assert.equal(loads, 2)
 })
 
 console.log(failures === 0 ? 'qa_browser: all passed' : `qa_browser: ${failures} failed`)
