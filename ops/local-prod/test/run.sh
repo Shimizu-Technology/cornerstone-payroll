@@ -324,6 +324,64 @@ test_maint_refuses_a_mismatched_maint_env_before_rails() {
   assert_not_contains "$(stub_log)" "bundle exec"
 }
 
+test_maint_runs_only_listed_tasks_without_arguments() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  expect_refusal "usage: maint.sh <task>" run_maint rls:status RAILS_ENV=test
+  expect_refusal "usage: maint.sh <task>" run_maint runner -e test 'puts 1'
+  expect_refusal "maint.sh runs only these tasks" run_maint RAILS_ENV=test
+  expect_refusal "maint.sh runs only these tasks" run_maint runner
+  expect_refusal "maint.sh runs only these tasks" run_maint --environment=test
+  assert_not_contains "$(stub_log)" "bundle exec"
+  # A schema load only into an empty database.
+  echo "3|0|0|0|0" >"$STUB_DIR/owner.empty"
+  expect_refusal "is not empty" run_maint db:schema:load
+  assert_not_contains "$(stub_log)" "bundle exec"
+}
+
+test_commands_cannot_retarget_rails_after_the_probe() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  expect_refusal "the command sets RAILS_ENV" with_env maint "$ENVS/maint.env" bundle exec rails rls:status RAILS_ENV=test
+  expect_refusal "the command sets DATABASE_URL" with_env maint "$ENVS/maint.env" bundle exec rails rls:status "DATABASE_URL=postgres://x@db.example.com/x"
+  expect_refusal "passes -e to Rails" with_env maint "$ENVS/maint.env" bundle exec rails runner -e test 'puts 1'
+  expect_refusal "passes -etest to Rails" with_env maint "$ENVS/maint.env" bundle exec rails runner -etest 'puts 1'
+  expect_refusal "passes --environment to Rails" with_env maint "$ENVS/maint.env" bundle exec rails runner --environment=test 'puts 1'
+  expect_refusal "the command sets RAILS_ENV" with_env maint "$ENVS/maint.env" env RAILS_ENV=test bundle exec rails rls:status
+  assert_not_contains "$(stub_log)" "bundle exec"
+  # What up.sh itself passes is allowed.
+  with_env maint "$ENVS/maint.env" bundle exec rails rls:enforce BATCH_PAUSE=0 >/dev/null || fail "BATCH_PAUSE=0 refused"
+  with_env maint "$ENVS/maint.env" env LP_CLERK_STAFF_USER_ID=user_x LP_TENANT_ORIGIN_SUFFIX=.cornerstone.localhost:8443 \
+    bundle exec rails local_prod:synthetic:bootstrap >/dev/null || fail "bootstrap's settings refused"
+  assert_contains "$(stub_log)" "bundle exec rails rls:enforce BATCH_PAUSE=0 db=127.0.0.1:55432/cornerstone_payroll"
+}
+
+test_a_slow_probe_never_launches_after_startup_reports_failure() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo 5 >"$STUB_DIR/probe.delay"
+  LAUNCH_WAIT=2
+  local started=$SECONDS
+  expect_refusal "staff did not start within 2s" start_rails staff 3110 bundle exec puma -C config/puma.rb
+  ((SECONDS - started < 5)) || fail "start_rails waited for the slow probe"
+  # The launcher and its probe were stopped before the failure was reported.
+  [[ -z "$(ps -axo pid=,command= | grep -F "$LP_SRC/rails_probe.rb" | grep -v grep)" ]] || fail "the probe kept running"
+  # Well past the probe's delay: nothing was launched after the failure.
+  sleep 6
+  assert_not_contains "$(stub_log)" "bundle exec puma"
+  assert_no_file "$RUN/staff.pid"
+}
+
+test_maint_and_smoke_refuse_path_overrides_in_audit_mode() {
+  local script
+  for script in maint.sh smoke.sh; do
+    expect_refusal "LOCAL_PROD_RUBY_BIN is refused in audit mode" env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" \
+      LOCAL_PROD_RUBY_BIN=/tmp/bin "$LP_SRC/$script" rls:status
+  done
+}
+
 test_smoke_stops_before_rls_status_when_identity_fails() {
   load_up "$HOME/.cplp/abcdef01"
   prepare_home

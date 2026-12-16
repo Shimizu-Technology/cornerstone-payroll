@@ -26,9 +26,27 @@ DEMO_EMAIL_ALLOWLIST_VALUE="${LOCAL_PROD_DEMO_EMAIL_ALLOWLIST:-demo.client+clerk
 STUB_CLERK_ISSUER="https://local-prod-stub.clerk.accounts.dev"
 STUB_CLERK_PUBLISHABLE_KEY="pk_test_Y2xlcmstc3R1Yi5jb3JuZXJzdG9uZS5sb2NhbGhvc3Qk"
 STUB_CLERK_SECRET_KEY="sk_test_localprodstubnotakey"
+# validated_env.py's Rails probe gives up after PROBE_TIMEOUT; a server's
+# launcher is waited for longer than that.
+PROBE_TIMEOUT=120
+LAUNCH_WAIT=$((PROBE_TIMEOUT + 60))
+
+# A server launch still being validated (validated_env.py and its Rails probe):
+# stopped and reaped before up.sh reports anything, so nothing starts after.
+PENDING_LAUNCHER=""
+stop_launcher() {
+  local pid="$PENDING_LAUNCHER"
+  PENDING_LAUNCHER=""
+  [[ -n "$pid" ]] || return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  for _ in {1..20}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
 
 on_exit() {
   local status=$?
+  stop_launcher
   ((status == 0)) && return
   if [[ -f "$STATE/building" && ! -L "$STATE/building" ]]; then
     mv "$STATE/building" "$STATE/FAILED"
@@ -248,25 +266,6 @@ bootstrap_cluster() {
     psql_super -c "CREATE DATABASE $DB_NAME OWNER $DB_OWNER"
     psql_super -d "$DB_NAME" -c "ALTER SCHEMA public OWNER TO $DB_OWNER"
   fi
-}
-
-# The mirror database has nothing in it: no relations, sequences, functions or
-# types outside the system schemas, no schema but public, no extension but
-# plpgsql. A missing schema_migrations table alone isn't enough.
-check_empty_database() {
-  local counts
-  counts="$(owner_psql -tA -F '|' -c "SELECT
-    (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname !~ '^pg_(toast_)?temp_'),
-    (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')),
-    (SELECT count(*) FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
-      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')),
-    (SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'public')
-      AND nspname !~ '^pg_(toast_)?temp_'),
-    (SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql')")" || die "can't inspect $DB_NAME"
-  [[ "$counts" == "0|0|0|0|0" ]] ||
-    die "refusing to load the schema: $DB_NAME is not empty (relations|functions|types|schemas|extensions = $counts)"
 }
 
 # Owner maintenance that writes to the database: stage 2 first, every time,
@@ -501,9 +500,22 @@ start_rails() {
   (cd "$API_DIR" && exec env -i HOME="$HOME" USER="${USER:-}" PATH="$PATH" LANG="${LANG:-en_US.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" \
     ${RBENV_VERSION:+RBENV_VERSION="$RBENV_VERSION"} \
     nohup python3 -I "$LP_DIR/validated_env.py" --profile "$name" ${RUBY_BIN:+--ruby-bin "$RUBY_BIN"} --cache "$RUN/probe" \
-      --pidfile "$pidfile" "$envfile" -- "$@") \
+      --probe-timeout "$PROBE_TIMEOUT" --pidfile "$pidfile" "$envfile" -- "$@") \
     >>"$LOGS/$name.log" 2>&1 </dev/null &
-  for _ in {1..30}; do [[ -s "$pidfile" ]] && break; sleep 1; done
+  # The launcher's pid is the eventual server's (exec all the way down). Wait
+  # longer than its probe may take; give up only after stopping it.
+  PENDING_LAUNCHER=$!
+  for ((waited = 0; waited < LAUNCH_WAIT; waited++)); do
+    [[ -s "$pidfile" ]] && break
+    kill -0 "$PENDING_LAUNCHER" 2>/dev/null || break
+    sleep 1
+  done
+  if [[ ! -s "$pidfile" ]]; then
+    stop_launcher
+    rm -f "$pidfile"
+    die "$name did not start within ${LAUNCH_WAIT}s, or its settings were refused (see $LOGS/$name.log)"
+  fi
+  PENDING_LAUNCHER=""
   service_alive "$name" || die "$name did not start (see $LOGS/$name.log)"
   if [[ "$name" == worker ]]; then
     # dev-lifecycle ties a claim to the exact command line, and Solid Queue

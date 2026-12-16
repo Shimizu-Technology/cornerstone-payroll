@@ -38,6 +38,13 @@ CLERK_MODE="${LOCAL_PROD_CLERK_MODE:-}"
 # in the home's run.json, and live in short homes under ~/.cplp/<8 hex>.
 AUDIT_RUN="${LOCAL_PROD_AUDIT_RUN:-}"
 CPLP_ROOT="$(cd "$HOME" && pwd -P)/.cplp"
+# An audit run takes every path from its home and the repo, in every script.
+if [[ -n "$AUDIT_RUN" ]]; then
+  for _override in LOCAL_PROD_CLERK_ENV LOCAL_PROD_PG_BIN LOCAL_PROD_RUBY_BIN; do
+    [[ -z "${!_override:-}" ]] || die "$_override is refused in audit mode (LOCAL_PROD_AUDIT_RUN is set)"
+  done
+  unset _override
+fi
 # macOS's sun_path holds 104 bytes with its terminator; keep a margin.
 SOCKET_PATH_LIMIT=100
 
@@ -382,6 +389,25 @@ verify_cluster_stage2() {
 }
 
 verify_cluster_identity() { verify_cluster_stage2; }
+
+# The mirror database has nothing in it: no relations, sequences, functions or
+# types outside the system schemas, no schema but public, no extension but
+# plpgsql. A missing schema_migrations table alone isn't enough.
+check_empty_database() {
+  local counts
+  counts="$(owner_psql -tA -F '|' -c "SELECT
+    (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname !~ '^pg_(toast_)?temp_'),
+    (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')),
+    (SELECT count(*) FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')),
+    (SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'public')
+      AND nspname !~ '^pg_(toast_)?temp_'),
+    (SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql')")" || die "can't inspect $DB_NAME"
+  [[ "$counts" == "0|0|0|0|0" ]] ||
+    die "refusing to load the schema: $DB_NAME is not empty (relations|functions|types|schemas|extensions = $counts)"
+}
 
 # Generated env files, each read with validated_env.py's strict grammar and
 # checked against its process profile and the mirror's own cluster.

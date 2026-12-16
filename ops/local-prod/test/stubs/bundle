@@ -7,6 +7,8 @@
 STUB_DIR="${STUB_DIR:-$HOME/../stub}" STUB_LOG="${STUB_LOG:-$HOME/../stub.log}"
 if [[ " $* " == *"rails_probe.rb "* ]]; then
   printf 'bundle probe guard=%s\n' "${RLS_CONTEXT_GUARD_MODE:-}" >>"$STUB_LOG"
+  # A slow probe, for launch-timeout tests.
+  [[ ! -f "$STUB_DIR/probe.delay" ]] || sleep "$(cat "$STUB_DIR/probe.delay")"
   if [[ -f "$STUB_DIR/probe.json" ]]; then
     echo "LOCAL_PROD_PROBE $(cat "$STUB_DIR/probe.json")"
   else

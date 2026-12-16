@@ -18,7 +18,8 @@
 
 usage:
   validated_env.py --check LABEL PROFILE=FILE [PROFILE=FILE ...]
-  validated_env.py --profile PROFILE [--ruby-bin DIR] [--cache DIR] [--pidfile PATH] FILE -- COMMAND [ARG ...]
+  validated_env.py --profile PROFILE [--ruby-bin DIR] [--cache DIR] [--pidfile PATH] [--probe-timeout SECONDS]
+                   FILE -- COMMAND [ARG ...]
 
 Grammar, one per line: blank, "# comment", KEY=value, KEY='value' or
 KEY="value", where KEY is [A-Z_][A-Z0-9_]*, an unquoted value has no space,
@@ -33,6 +34,7 @@ import json
 import os
 import pwd
 import re
+import signal
 import subprocess
 import sys
 import urllib.parse
@@ -60,6 +62,13 @@ DATABASE_RELATED = re.compile(r"DATABASE|\APG|\ADB_|POSTGRES|SQL|REDIS")
 RESERVED = re.compile(r"\A(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z]+|TMPDIR|RBENV_[A-Z_]+|RUBY[A-Z_]*|GEM_[A-Z_]+"
                       r"|BUNDLE_[A-Z_]+|BUNDLER_[A-Z_]+|BOOTSNAP_[A-Z_]+|DYLD_[A-Z_]+|LD_[A-Z_]+|NODE_OPTIONS|SPRING_[A-Z_]+)\Z")
 LINE = re.compile(r"""\A([A-Z_][A-Z0-9_]*)=(?:'([^']*)'|"([^"$`\\]*)"|([^\s'"$`\\]*))\Z""")
+# The only KEY=VALUE arguments a command may carry (env assignments for
+# bootstrap, rake's BATCH_PAUSE): anything else could change what the probe
+# approved, as could Rails' environment option.
+ASSIGNABLE = {"LP_CLERK_STAFF_USER_ID", "LP_TENANT_ORIGIN_SUFFIX", "BATCH_PAUSE"}
+ASSIGNMENT = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)=")
+# The probe never outlives this; up.sh waits longer for a server's pid file.
+PROBE_TIMEOUT = 120
 
 BASE = {"RAILS_ENV": "production", "DEPLOYMENT_ENV": "local"}
 URLS = ["DATABASE_URL", "CACHE_DATABASE_URL", "QUEUE_DATABASE_URL", "CABLE_DATABASE_URL", "RLS_DATABASE_URL"]
@@ -166,6 +175,17 @@ def expected(profile, values):
             "runtime_url_selected": rules["primary"] == RUNTIME, "connections": want}
 
 
+def check_command(command):
+    for arg in command[1:]:
+        match = ASSIGNMENT.match(arg)
+        if match and match.group(1) not in ASSIGNABLE:
+            refuse(f"the command sets {match.group(1)}, which only the env file may set")
+    if any(os.path.basename(arg) == "rails" for arg in command):
+        for arg in command[1:]:
+            if arg == "-e" or arg.startswith(("-e", "--environment", "--env")):
+                refuse(f"the command passes {arg.split('=', 1)[0]} to Rails, which would change its environment")
+
+
 def checkout_fingerprint():
     digest = hashlib.sha256()
     for command in (["git", "rev-parse", "HEAD"], ["git", "status", "--porcelain=v1", "-uall"], ["git", "diff", "HEAD"]):
@@ -173,15 +193,32 @@ def checkout_fingerprint():
     return digest.hexdigest()
 
 
-def probe(profile, values, env, cache):
+def probe(profile, values, env, cache, timeout=PROBE_TIMEOUT):
     key = hashlib.sha256(json.dumps([profile, sorted(env.items()), checkout_fingerprint()]).encode()).hexdigest()
     marker = os.path.join(cache, key) if cache else None
     if marker and os.path.isfile(marker):
         return
-    result = subprocess.run(["bundle", "exec", "ruby", PROBE], env=env, capture_output=True, text=True, timeout=300, check=False)
-    lines = [line for line in result.stdout.splitlines() if line.startswith("LOCAL_PROD_PROBE ")]
-    if result.returncode != 0 or len(lines) != 1:
-        refuse(f"Rails could not report what the {profile} process would connect to: {(result.stderr or result.stdout).strip()[-300:]}")
+    # Its own process group, so a stop (TERM, INT, HUP) or the timeout takes
+    # the whole probe down before this process exits; nothing runs after.
+    child = subprocess.Popen(["bundle", "exec", "ruby", PROBE], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, start_new_session=True)
+
+    def stop(*_):
+        stop_group(child)
+        sys.exit(143)
+
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, stop)
+    try:
+        stdout, stderr = child.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        stop_group(child)
+        refuse(f"Rails did not report what the {profile} process would connect to within {timeout}s")
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, signal.SIG_DFL)
+    lines = [line for line in stdout.splitlines() if line.startswith("LOCAL_PROD_PROBE ")]
+    if child.returncode != 0 or len(lines) != 1:
+        refuse(f"Rails could not report what the {profile} process would connect to: {(stderr or stdout).strip()[-300:]}")
     resolved = json.loads(lines[0][len("LOCAL_PROD_PROBE "):])
     want = expected(profile, values)
     if resolved != want:
@@ -191,6 +228,14 @@ def probe(profile, values, env, cache):
         os.makedirs(cache, mode=0o700, exist_ok=True)
         with open(marker, "w", encoding="utf-8") as handle:
             handle.write("ok\n")
+
+
+def stop_group(child):
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    child.wait()
 
 
 def main(argv):
@@ -203,7 +248,7 @@ def main(argv):
         print(f"[local-prod] target: database {DATABASE} on {HOST} port {PORT} ({argv[1]})")
         return
     options = {}
-    while argv and argv[0] in ("--profile", "--ruby-bin", "--cache", "--pidfile"):
+    while argv and argv[0] in ("--profile", "--ruby-bin", "--cache", "--pidfile", "--probe-timeout"):
         options[argv[0]] = argv[1]
         argv = argv[2:]
     if "--profile" not in options or len(argv) < 3 or argv[1] != "--":
@@ -213,11 +258,12 @@ def main(argv):
         refuse("the common profile is for --check only")
     values = parse(path)
     validate(path, profile, values)
+    check_command(command)
     # The Ruby bin directory: rbenv's shims under the account's home unless
     # up.sh passes LOCAL_PROD_RUBY_BIN (refused in audit mode).
     ruby_bin = options.get("--ruby-bin") or os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".rbenv", "shims")
     env = environment(values, ruby_bin)
-    probe(profile, values, env, options.get("--cache"))
+    probe(profile, values, env, options.get("--cache"), int(options.get("--probe-timeout", PROBE_TIMEOUT)))
     if "--pidfile" in options:
         # The command keeps this pid through exec.
         with open(options["--pidfile"], "w", encoding="utf-8") as handle:
