@@ -70,10 +70,14 @@ class WebsiteHostRegistry
       "https://#{host}#{LocalDeployment.port_suffix(env)}"
     end
 
+    # nil for anything that isn't text, has a NUL anywhere (strip would drop
+    # a trailing one, and PostgreSQL refuses it outright), or keeps another
+    # control character after trimming: no hostname has one.
     def normalize_hostname(hostname)
-      return nil unless hostname.is_a?(String)
+      return nil unless hostname.is_a?(String) && hostname.valid_encoding? && !hostname.include?("\0")
 
-      hostname.strip.downcase.delete_suffix(".")
+      normalized = hostname.strip.downcase.delete_suffix(".")
+      normalized unless normalized.match?(/[[:cntrl:]]/)
     end
 
     def valid_custom_hostname?(hostname, env: ENV)

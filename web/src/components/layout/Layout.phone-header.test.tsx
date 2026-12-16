@@ -166,7 +166,7 @@ describe('Phone header says what the page acts on, and offers Find', () => {
     { path: '/settings/organization-package?tab=checklists', scopeLabel: 'All clients', page: 'Pay-run checklist (all clients)' },
     { path: '/settings/organization-package?tab=firm-defaults', scopeLabel: 'All clients', page: 'Firm plan & defaults' },
     { path: '/reports/overrides', scopeLabel: 'All clients', page: 'Exceptions & approvals' },
-    { path: '/check-settings', scopeLabel: 'Just you', page: 'My printer & checks' },
+    { path: '/check-settings', scopeLabel: 'Your printer', page: 'Check printing setup' },
     { path: '/app/aire-account-connection', scopeLabel: 'Just you', page: 'My time-clock login' },
     { path: '/app/time-account-connection', scopeLabel: 'Just you', page: 'My time-clock login' },
     { path: '/app/account-security', scopeLabel: 'Just you', page: 'Account & security' },

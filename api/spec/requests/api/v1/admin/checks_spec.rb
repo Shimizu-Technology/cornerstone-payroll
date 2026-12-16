@@ -3,7 +3,7 @@
 require "rails_helper"
 require "pdf/reader"
 
-RSpec.describe "Api::V1::Admin::Checks", type: :request do
+RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
   before { ensure_verified_test_tax_years(2024, 2025, 2026) }
   let!(:company) do
     create(:company,
@@ -65,9 +65,9 @@ RSpec.describe "Api::V1::Admin::Checks", type: :request do
 
   def reconcile_item!(item, status)
     item.mark_printed!(user: admin_user)
-    item.mark_delivered!(
+    item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay,
       user: admin_user,
-      delivered_on: database_guam_today,
+      delivered_on: item.pay_period.pay_date,
       delivery_method: "hand_delivery",
       attestation: true
     )
@@ -436,6 +436,9 @@ RSpec.describe "Api::V1::Admin::Checks", type: :request do
         delivered_on: "2026-03-19",
         delivery_method: "hand_delivery",
         attestation: true,
+        expected_check_number: "3000",
+        expected_net_pay: "960.00",
+        expected_fingerprint: item_a.issue_fingerprint,
         evidence_reference: "Front desk log 18"
       }
 
@@ -456,6 +459,743 @@ RSpec.describe "Api::V1::Admin::Checks", type: :request do
 
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body).to include("error" => match(/committed/), "details" => include("base"))
+    end
+
+    it "requires the reviewed number, so an old screen can't record a reissued check" do
+      item_b.mark_printed!(user: admin_user)
+      fingerprint_before_reissue = item_b.reload.issue_fingerprint
+      post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      expect(response).to have_http_status(:created)
+      expect(item_b.reload.check_number).to eq("3789")
+      item_b.mark_printed!(user: admin_user)
+      old_screen = { delivered_on: "2026-03-19", delivery_method: "hand_delivery", attestation: true }
+      path = "/api/v1/admin/payroll_items/#{item_b.id}/check/mark_delivered"
+
+      post path, params: old_screen
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("Refresh and review the check before recording it as issued")
+
+      post path, params: old_screen.merge(expected_check_number: "3789")
+      expect(response.parsed_body["error"]).to eq("Refresh and review the check before recording it as issued")
+
+      post path, params: old_screen.merge(expected_check_number: "3001", expected_net_pay: "840.00", expected_fingerprint: item_b.reload.issue_fingerprint)
+      expect(response.parsed_body["code"]).to eq("check_changed")
+      post path, params: old_screen.merge(expected_check_number: "3789", expected_net_pay: "839.99", expected_fingerprint: item_b.reload.issue_fingerprint)
+      expect(response.parsed_body["code"]).to eq("check_changed")
+      post path, params: old_screen.merge(expected_check_number: "3789", expected_net_pay: "840.00")
+      expect(response.parsed_body["error"]).to eq("Refresh and review the check before recording it as issued")
+      post path, params: old_screen.merge(expected_check_number: "3789", expected_net_pay: "840.00", expected_fingerprint: fingerprint_before_reissue)
+      expect(response.parsed_body["code"]).to eq("check_changed")
+      expect(item_b.check_events.deliveries).to be_empty
+
+      post path, params: old_screen.merge(expected_check_number: "3789", expected_net_pay: "840.00", expected_fingerprint: item_b.reload.issue_fingerprint)
+      expect(response).to have_http_status(:ok)
+      expect(item_b.check_events.deliveries.sole.check_number).to eq("3789")
+    end
+
+    it "never gives a voided check's number back, so an old request can't record the reissued check" do
+      retired = "Check number 3000 belongs to a check that was voided or replaced. Use a new number."
+      item_a.mark_printed!(user: admin_user)
+      old_request = { delivered_on: "2026-03-19", delivery_method: "hand_delivery", attestation: true,
+                      expected_check_number: "3000", expected_net_pay: "960.00", expected_fingerprint: item_a.reload.issue_fingerprint }
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      expect(response).to have_http_status(:created)
+
+      patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number", params: { check_number: "3000", reason: "Back to the old number" }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq(retired)
+      patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers",
+        params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3000" } ] }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq(retired)
+      post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { reason: "Damaged in the printer tray", replacement_check_number: "3000" }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq(retired)
+      expect(item_a.reload.check_number).to eq("3789")
+
+      item_a.mark_printed!(user: admin_user)
+      post "/api/v1/admin/payroll_items/#{item_a.id}/check/mark_delivered", params: old_request
+      expect(response.parsed_body["code"]).to eq("check_changed")
+
+      # Older data that already carries the dead number is refused under the delivery lock.
+      item_a.update_columns(check_number: "3000")
+      post "/api/v1/admin/payroll_items/#{item_a.id}/check/mark_delivered", params: old_request.merge(expected_fingerprint: item_a.reload.issue_fingerprint)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq(retired)
+      expect(item_a.check_events.deliveries).to be_empty
+    end
+
+    it "compares check numbers as numbers, so leading zeros can't bring back a voided number or slip past another check" do
+      retired = "Check number 03000 belongs to a check that was voided or replaced. Use a new number."
+      item_a.mark_printed!(user: admin_user)
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      expect(response).to have_http_status(:created)
+
+      patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number", params: { check_number: "03000", reason: "Back to the old number" }
+      expect(response.parsed_body["error"]).to eq(retired)
+      patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers",
+        params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "03000" } ] }
+      expect(response.parsed_body["error"]).to eq(retired)
+      post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { reason: "Damaged in the printer tray", replacement_check_number: "003000" }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(item_a.reload.check_number).to eq("3789")
+
+      # Printed and recorded with a padded copy of the voided number (older data): refused under the lock.
+      item_a.update_columns(check_number: "03000")
+      item_a.mark_printed!(user: admin_user)
+      post "/api/v1/admin/payroll_items/#{item_a.id}/check/mark_delivered", params: {
+        delivered_on: "2026-03-19", delivery_method: "hand_delivery", attestation: true,
+        expected_check_number: "03000", expected_net_pay: "960.00", expected_fingerprint: item_a.reload.issue_fingerprint
+      }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq(retired)
+      expect(item_a.check_events.deliveries).to be_empty
+
+      # A standalone check numbered 03128 holds 3128 for payroll too, and the other way round.
+      standalone = create(:non_employee_check, company: company, pay_period: pay_period, check_number: "03128")
+      patch "/api/v1/admin/payroll_items/#{item_b.id}/check_number", params: { check_number: "3128", reason: "Match the stock" }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/already used by a non-employee check/)
+      patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers",
+        params: { changes: [ { source_type: "payroll_item", source_id: item_b.id, check_number: "3128" } ] }
+      expect(response).to have_http_status(:unprocessable_entity)
+      patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers",
+        params: { changes: [ { source_type: "non_employee_check", source_id: standalone.id, check_number: "3001" } ] }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(item_b.reload.check_number).to eq("3001")
+      expect(standalone.reload.check_number).to eq("03128")
+
+      # The next number handed out skips a replaced check's number, written with padding.
+      company.update_columns(next_check_number: 3790)
+      item_b.update_columns(replaced_check_number: "03790")
+      expect(company.reload.next_check_number!).to eq("3791")
+    end
+
+    it "recognizes a retried delivery before checking the number, and after the payee's address changed" do
+      item_b.mark_printed!(user: admin_user)
+      request = { delivered_on: "2026-03-19", delivery_method: "hand_delivery", attestation: true,
+                  expected_check_number: "3001", expected_net_pay: "840.00", expected_fingerprint: item_b.reload.issue_fingerprint }
+      path = "/api/v1/admin/payroll_items/#{item_b.id}/check/mark_delivered"
+      post path, params: request
+      expect(response).to have_http_status(:ok)
+      expect(item_b.check_events.deliveries.sole.details).to include("reviewed_fingerprint" => request[:expected_fingerprint])
+
+      # The payee moved after the check went out, and older data marks 3001 voided elsewhere.
+      item_b.employee.update_columns(address_line1: "12 Later Move Rd")
+      CheckEvent.create!(payroll_item: item_a, event_type: "voided", check_number: "03001", effective_on: pay_period.pay_date,
+        reason: "Older padded void")
+      post path, params: request
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("meta", "already_delivered")).to be(true)
+      expect(item_b.check_events.deliveries.count).to eq(1)
+
+      # A request reviewed against something else is still refused.
+      post path, params: request.merge(expected_fingerprint: "0" * 64)
+      expect(response.parsed_body["code"]).to eq("check_changed")
+    end
+
+    it "records a check whose real number has a leading zero, and records it again as the same delivery" do
+      item_b.update_columns(check_number: "03127")
+      item_b.mark_printed!(user: admin_user)
+      request = { delivered_on: "2026-03-19", delivery_method: "hand_delivery", attestation: true,
+                  expected_check_number: "03127", expected_net_pay: "840.00", expected_fingerprint: item_b.reload.issue_fingerprint }
+      path = "/api/v1/admin/payroll_items/#{item_b.id}/check/mark_delivered"
+
+      post path, params: request
+      expect(response).to have_http_status(:ok)
+      post path, params: request
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("meta", "already_delivered")).to be(true)
+      expect(item_b.check_events.deliveries.sole.check_number).to eq("03127")
+    end
+
+    it "keeps a voided or used number off a draft paycheck, padded or not" do
+      item_a.mark_printed!(user: admin_user)
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      expect(response).to have_http_status(:created)
+
+      patch "/api/v1/admin/pay_periods/#{draft_period.id}/payroll_items/#{draft_item.id}",
+        params: { payroll_item: { check_number: "03000" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("Check number 03000 belongs to a check that was voided or replaced. Use a new number.")
+      patch "/api/v1/admin/pay_periods/#{draft_period.id}/payroll_items/#{draft_item.id}",
+        params: { payroll_item: { check_number: "03001" } }, as: :json
+      expect(response.parsed_body["error"]).to eq("Check number 03001 is already used by another check")
+      expect(draft_item.reload.check_number).to eq("3999")
+
+      # A free number is stored as the check will print it, without padding spaces.
+      patch "/api/v1/admin/pay_periods/#{draft_period.id}/payroll_items/#{draft_item.id}",
+        params: { payroll_item: { check_number: " 3998 " } }, as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(draft_item.reload.check_number).to eq("3998")
+    end
+
+    it "applies the same rules, under the check write lock, to a number typed on a new draft paycheck" do
+      item_a.mark_printed!(user: admin_user)
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      expect(response).to have_http_status(:created)
+      path = "/api/v1/admin/pay_periods/#{draft_period.id}/payroll_items"
+
+      post path, params: { employee_id: employee_b.id, payroll_item: { hours_worked: 8, check_number: "03000" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("Check number 03000 belongs to a check that was voided or replaced. Use a new number.")
+      post path, params: { employee_id: employee_b.id, payroll_item: { hours_worked: 8, check_number: "03001" } }, as: :json
+      expect(response.parsed_body["error"]).to eq("Check number 03001 is already used by another check")
+      expect(draft_period.payroll_items.where(employee: employee_b)).to be_empty
+
+      locked = []
+      allow(CheckWriteLock).to receive(:lock!).and_wrap_original { |original, **kwargs| locked << kwargs; original.call(**kwargs) }
+      post path, params: { employee_id: employee_b.id, payroll_item: { hours_worked: 8, check_number: " 3997 " } }, as: :json
+      expect(response).to have_http_status(:created), response.body
+      expect(draft_period.payroll_items.find_by!(employee: employee_b).check_number).to eq("3997")
+      expect(locked).to include(company_id: company.id, pay_period_ids: [ draft_period.id ])
+    end
+
+    it "treats only true, \"true\" and \"1\" as an attestation" do
+      item_a.mark_printed!(user: admin_user)
+      path = "/api/v1/admin/payroll_items/#{item_a.id}/check/mark_delivered"
+      base = { delivered_on: "2026-03-19", delivery_method: "hand_delivery", expected_check_number: "3000", expected_net_pay: "960",
+               expected_fingerprint: item_a.issue_fingerprint }
+
+      [ base.merge(attestation: "no"), base.merge(attestation: "false"), base.merge(attestation: "0"), base ].each do |params|
+        post path, params: params
+        expect(response.parsed_body["error"]).to eq("Confirm the delivery attestation")
+      end
+      expect(item_a.check_events.deliveries).to be_empty
+    end
+  end
+
+  describe "GET /api/v1/admin/pay_periods/:pay_period_id/checks/issue_review" do
+    let(:review_path) { "/api/v1/admin/pay_periods/#{pay_period.id}/checks/issue_review" }
+
+    it "shows each check's number, amount, legal payee and mailing address, with the fingerprint that records it" do
+      get review_path, params: { payroll_item_ids: [ item_b.id, item_a.id ] }
+
+      expect(response).to have_http_status(:ok)
+      rows = response.parsed_body.dig("data", "checks")
+      expect(rows.map { |row| row["payroll_item_id"] }).to eq([ item_a.id, item_b.id ])
+      expect(rows.first).to include("check_number" => "3000", "net_pay" => "960.0", "payee" => item_a.employee.legal_name,
+        "payee_address" => item_a.employee.full_address.presence, "fingerprint" => item_a.issue_fingerprint)
+    end
+
+    it "refuses a check from another pay period or too many at once" do
+      other_period = create(:pay_period, :committed, company: company, start_date: Date.new(2026, 4, 1), end_date: Date.new(2026, 4, 14), pay_date: Date.new(2026, 4, 17))
+      other = create(:payroll_item, :with_check, pay_period: other_period, employee: item_a.employee, check_number: "3900", net_pay: 100, gross_pay: 120, total_deductions: 20)
+      get review_path, params: { payroll_item_ids: [ item_a.id, other.id ] }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("Some of these checks are not part of this pay period. Refresh and try again.")
+
+      get review_path, params: { payroll_item_ids: (1..(CheckDeliveryBatch::MAX_CHECKS + 1)).to_a }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("Review #{CheckDeliveryBatch::MAX_CHECKS} checks or fewer at a time")
+    end
+  end
+
+  describe "POST /api/v1/admin/pay_periods/:pay_period_id/checks/mark_all_delivered" do
+    let(:batch_path) { "/api/v1/admin/pay_periods/#{pay_period.id}/checks/mark_all_delivered" }
+    let(:handoff) do
+      { delivered_on: "2026-03-19", delivery_method: "mail", attestation: true, evidence_reference: "USPS receipt 44", note: "Mailed to the office" }
+    end
+
+    def reviewed(*items)
+      items.map { |item| { payroll_item_id: item.id, check_number: item.check_number, net_pay: item.net_pay.to_s, fingerprint: item.reload.issue_fingerprint } }
+    end
+
+    def delivery_audits
+      AuditLog.where(action: "checks#mark_delivered")
+    end
+
+    before do
+      # Renumbering here stays below the next check number, so no counter
+      # confirmation is asked.
+      company.update_columns(next_check_number: 3200)
+      item_a.mark_printed!(user: admin_user)
+      item_b.mark_printed!(user: admin_user)
+    end
+
+    it "records one handoff for every selected check, with the same event and activity entry as one at a time" do
+      expect {
+        post batch_path, params: handoff.merge(checks: reviewed(item_a, item_b))
+      }.to change { delivery_audits.count }.by(2)
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["meta"]).to eq("recorded_count" => 2, "already_delivered_count" => 0)
+      expect(response.parsed_body.dig("data", "payroll_items").map { |item| item["check_status"] }).to eq(%w[delivered delivered])
+      [ item_a, item_b ].each do |item|
+        expect(item.check_events.deliveries.sole).to have_attributes(
+          check_number: item.check_number,
+          effective_on: Date.new(2026, 3, 19),
+          evidence_type: "mail",
+          evidence_reference: "USPS receipt 44",
+          reason: "Mailed to the office",
+          user_id: admin_user.id,
+          details: include("attested" => true, "reviewed_fingerprint" => a_string_matching(/\A\h{64}\z/))
+        )
+        expect(item.reload.check_status).to eq("delivered")
+      end
+      logs = delivery_audits.order(:id)
+      expect(logs.map { |log| log.metadata["payroll_item_id"] }).to contain_exactly(item_a.id, item_b.id)
+      expect(logs.map(&:subject_name)).to contain_exactly("Alice Reyes", "Bob Santos")
+      expect(logs.map { |log| log.metadata["pay_period_id"] }.uniq).to eq([ pay_period.id ])
+    end
+
+    it "refuses the whole batch when a check was renumbered after it was reviewed" do
+      reviewed_before = reviewed(item_a, item_b)
+      patch "/api/v1/admin/payroll_items/#{item_b.id}/check_number", params: { check_number: "3175", reason: "Matched the printed stock" }
+      expect(response).to have_http_status(:ok)
+      expect(item_b.reload.check_number).to eq("3175")
+
+      expect {
+        post batch_path, params: handoff.merge(checks: reviewed_before)
+      }.not_to change(CheckEvent.deliveries, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include(
+        "error" => "A check changed since you opened this (its number, amount, payee or address, or it was reissued). Review and try again.",
+        "code" => "check_changed"
+      )
+      expect(delivery_audits).to be_empty
+      expect(item_a.reload.check_status).to eq("printed")
+    end
+
+    it "says the numbers changed, not that the package is old, when a prepared check was renumbered" do
+      item_c = create(:payroll_item, :with_check, pay_period: pay_period,
+        employee: create(:employee, company: company, first_name: "Carmen", last_name: "Diaz"),
+        check_number: "3002", net_pay: 500.00, gross_pay: 600.00, total_deductions: 100.00)
+      item_c.mark_package_prepared!(user: admin_user)
+      reviewed_before = reviewed(item_a, item_c)
+      patch "/api/v1/admin/payroll_items/#{item_c.id}/check_number", params: { check_number: "3176", reason: "Matched the printed stock" }
+      expect(response).to have_http_status(:ok)
+
+      post batch_path, params: handoff.merge(checks: reviewed_before)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include(
+        "error" => "A check changed since you opened this (its number, amount, payee or address, or it was reissued). Review and try again.", "code" => "check_changed"
+      )
+      expect(CheckEvent.deliveries).to be_empty
+    end
+
+    it "refuses malformed check rows with a plain message" do
+      [ [ 123 ], [ "3000" ], { "0" => "x" } ].each do |rows|
+        post batch_path, params: handoff.merge(checks: rows), as: :json
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["error"]).to eq("Each check needs its payroll item, check number, amount and review fingerprint")
+      end
+      expect(CheckEvent.deliveries).to be_empty
+    end
+
+    it "treats only true, \"true\" and \"1\" as yes" do
+      %w[no false 0 yes].each do |answer|
+        post batch_path, params: handoff.merge(attestation: answer, checks: reviewed(item_a))
+        expect(response.parsed_body["error"]).to eq("Confirm the delivery attestation")
+      end
+      post batch_path, params: handoff.except(:attestation).merge(checks: reviewed(item_a))
+      expect(response.parsed_body["error"]).to eq("Confirm the delivery attestation")
+      expect(CheckEvent.deliveries).to be_empty
+
+      post batch_path, params: handoff.merge(attestation: "1", checks: reviewed(item_a))
+      expect(response).to have_http_status(:ok)
+    end
+
+    it "refuses a check sent without the number, amount or fingerprint that was reviewed" do
+      fingerprint = item_a.issue_fingerprint
+      [ { check_number: "", net_pay: "960.00", fingerprint: fingerprint }, { check_number: "3000", fingerprint: fingerprint },
+        { check_number: "3000", net_pay: "abc", fingerprint: fingerprint }, { check_number: "3000", net_pay: "", fingerprint: fingerprint },
+        { check_number: "3000", net_pay: "960.00" }, { check_number: "3000", net_pay: "960.00", fingerprint: " " } ].each do |fields|
+        post batch_path, params: handoff.merge(checks: [ { payroll_item_id: item_a.id }.merge(fields) ])
+
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["error"]).to eq("Refresh and review the check before recording it as issued")
+      end
+      expect(CheckEvent.deliveries).to be_empty
+    end
+
+    it "refuses the whole batch when a payee's legal name or mailing address changed after it was reviewed, on every check stock" do
+      # First Hawaiian four-up stock prints no mailing address, so the review binds it on its own.
+      %w[first_hawaiian_4up bottom_check].product(%i[legal_name address]).each_with_index do |(stock, change), index|
+        company.update_columns(check_stock_type: stock)
+        reviewed_before = reviewed(item_a, item_b)
+        employee = item_b.employee
+        if change == :legal_name
+          employee.update_columns(last_name: "Santos-Cruz#{index}")
+        else
+          employee.update_columns(address_line1: "#{88 + index} New Mailing Rd")
+        end
+
+        post batch_path, params: handoff.merge(checks: reviewed_before)
+
+        expect(response.parsed_body).to include("error" => "A check changed since you opened this (its number, amount, payee or address, or it was reissued). Review and try again.", "code" => "check_changed"), "#{stock} #{change}"
+        expect(CheckEvent.deliveries).to be_empty
+      end
+
+      post batch_path, params: handoff.merge(checks: reviewed(item_a, item_b))
+      expect(response).to have_http_status(:ok)
+    end
+
+    it "refuses a check renumbered away and back after it was reviewed, though its number and amount match again" do
+      item_a.mark_printed!(user: admin_user)
+      reviewed_before = reviewed(item_a)
+      [ "3175", "3000" ].each do |number|
+        patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number", params: { check_number: number, reason: "Matched the printed stock" }
+        expect(response).to have_http_status(:ok)
+      end
+
+      post batch_path, params: handoff.merge(checks: reviewed_before)
+
+      expect(response.parsed_body["code"]).to eq("check_changed")
+      expect(CheckEvent.deliveries).to be_empty
+    end
+
+    it "refuses the whole batch when a check's amount changed after it was reviewed" do
+      reviewed_before = reviewed(item_a, item_b)
+      item_b.update_columns(net_pay: 841.00)
+
+      post batch_path, params: handoff.merge(checks: reviewed_before)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include(
+        "error" => "A check changed since you opened this (its number, amount, payee or address, or it was reissued). Review and try again.", "code" => "check_changed"
+      )
+      expect(CheckEvent.deliveries).to be_empty
+    end
+
+    it "refuses the whole batch when a check was reissued after it was reviewed" do
+      reviewed_before = reviewed(item_a, item_b)
+      post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      expect(response).to have_http_status(:created)
+      item_b.reload.mark_printed!(user: admin_user)
+
+      post batch_path, params: handoff.merge(checks: reviewed_before)
+
+      expect(response.parsed_body["code"]).to eq("check_changed")
+      expect(CheckEvent.deliveries).to be_empty
+
+      post batch_path, params: handoff.merge(checks: reviewed(item_a, item_b.reload))
+      expect(response).to have_http_status(:ok)
+      expect(item_b.check_events.deliveries.sole.check_number).to eq("3789")
+    end
+
+    it "takes the release locks once and keeps the query count flat for a 20-check batch" do
+      more = 18.times.map do |index|
+        create(:payroll_item, :with_check, pay_period: pay_period, employee: create(:employee, company: company),
+          check_number: (3100 + index).to_s, net_pay: 500.00, gross_pay: 600.00, total_deductions: 100.00)
+          .tap { |item| item.mark_printed!(user: admin_user) }
+      end
+      checks = reviewed(item_a, item_b, *more)
+      company_locks = 0
+      queries = 0
+      counter = lambda do |*, payload|
+        next if payload[:name] == "SCHEMA" || payload[:cached]
+
+        queries += 1
+        company_locks += 1 if payload[:sql].match?(/FROM "companies".*FOR UPDATE/m)
+      end
+
+      ActiveSupport::Notifications.subscribed(counter, "sql.active_record") do
+        post batch_path, params: handoff.merge(checks: checks)
+      end
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("meta", "recorded_count")).to eq(20)
+      # Measured at 349: about 15 per check (its own row lock, delivered event, activity entry,
+      # the rendered inputs its fingerprint covers, time-tracking evidence and the cutover
+      # fence read of LegacyContinuityGuard) plus a fixed cost. The parent locks are taken
+      # once. Prepared checks: check_delivery_batch_budget_spec.rb.
+      expect(company_locks).to eq(1)
+      expect(queries).to be <= 360
+    end
+
+    it "is safe to send again: checks already recorded are left alone and nothing is added" do
+      post batch_path, params: handoff.merge(checks: reviewed(item_a))
+      expect(response).to have_http_status(:ok)
+
+      expect {
+        post batch_path, params: handoff.merge(checks: reviewed(item_a, item_b))
+      }.to change { delivery_audits.count }.by(1)
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["meta"]).to eq("recorded_count" => 1, "already_delivered_count" => 1)
+      expect(item_a.check_events.deliveries.count).to eq(1)
+      expect(item_b.check_events.deliveries.count).to eq(1)
+
+      post batch_path, params: handoff.merge(checks: reviewed(item_a, item_b))
+      expect(response.parsed_body["meta"]).to eq("recorded_count" => 0, "already_delivered_count" => 2)
+    end
+
+    it "keeps one issued event per check when batches and single records overlap" do
+      item_c = create(:payroll_item, :with_check, pay_period: pay_period,
+        employee: create(:employee, company: company, first_name: "Carmen", last_name: "Diaz"),
+        check_number: "3002", net_pay: 500.00, gross_pay: 600.00, total_deductions: 100.00)
+      item_c.mark_printed!(user: admin_user)
+
+      post batch_path, params: handoff.merge(checks: reviewed(item_a, item_b))
+      post "/api/v1/admin/payroll_items/#{item_b.id}/check/mark_delivered", params: handoff.merge(expected_check_number: "3001", expected_net_pay: "840.0", expected_fingerprint: item_b.reload.issue_fingerprint)
+      expect(response.parsed_body.dig("meta", "already_delivered")).to be(true)
+      post batch_path, params: handoff.merge(checks: reviewed(item_b, item_c))
+      expect(response.parsed_body["meta"]).to eq("recorded_count" => 1, "already_delivered_count" => 1)
+
+      expect([ item_a, item_b, item_c ].map { |item| item.check_events.deliveries.count }).to eq([ 1, 1, 1 ])
+    end
+
+    it "records nothing when one check cannot be recorded, and names that check" do
+      unprepared = create(:payroll_item, :with_check, pay_period: pay_period,
+        employee: create(:employee, company: company, first_name: "Carmen", last_name: "Diaz"),
+        check_number: "3002", net_pay: 500.00, gross_pay: 600.00, total_deductions: 100.00)
+
+      expect {
+        post batch_path, params: handoff.merge(checks: reviewed(item_a, item_b, unprepared))
+      }.not_to change(CheckEvent.deliveries, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq(
+        "Check #3002 for Carmen Diaz: Generate a current check package before marking it delivered. Nothing was recorded."
+      )
+      expect(delivery_audits).to be_empty
+      expect(item_a.reload.check_status).to eq("printed")
+    end
+
+    it "refuses a voided check inside the batch without recording the others" do
+      item_b.void!(user: admin_user, reason: "Printer jam destroyed this check")
+
+      post batch_path, params: handoff.merge(checks: reviewed(item_a, item_b))
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to match(/Check #3001 for Bob Santos: Cannot mark a voided check as delivered/)
+      expect(item_a.check_events.deliveries).to be_empty
+    end
+
+    it "checks the shared handoff details once before touching any check" do
+      [
+        [ handoff.merge(attestation: false), "Confirm the delivery attestation" ],
+        [ handoff.merge(delivery_method: "carrier_pigeon"), "Select how the check was delivered" ],
+        [ handoff.merge(delivered_on: (PayrollBusinessClock.today + 2).iso8601), "Issue date cannot be in the future" ],
+        [ handoff.merge(delivered_on: "03/19/2026"), "Delivery date is invalid" ],
+        [ handoff.merge(delivered_on: "2026-02-28"), "Issue date cannot be before the pay period starts (Mar 1, 2026)" ]
+      ].each do |params, message|
+        post batch_path, params: params.merge(checks: reviewed(item_a, item_b))
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["error"]).to eq(message)
+      end
+      expect(CheckEvent.deliveries).to be_empty
+    end
+
+    it "refuses checks from another pay period or company, and empty selections" do
+      draft_item
+      other_company = create(:company, name: "Other Client")
+      other_period = create(:pay_period, :committed, company: other_company,
+        start_date: Date.new(2026, 3, 1), end_date: Date.new(2026, 3, 14), pay_date: Date.new(2026, 3, 19))
+      other_item = create(:payroll_item, :with_check, pay_period: other_period,
+        employee: create(:employee, company: other_company), check_number: "7000", net_pay: 100, gross_pay: 120, total_deductions: 20)
+
+      [ draft_item, other_item ].each do |foreign|
+        post batch_path, params: handoff.merge(checks: reviewed(item_a) + [ { payroll_item_id: foreign.id, check_number: foreign.check_number, net_pay: foreign.net_pay.to_s, fingerprint: "f" * 64 } ])
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["error"]).to match(/not part of this pay period/)
+      end
+
+      post "/api/v1/admin/pay_periods/#{other_period.id}/checks/mark_all_delivered",
+        params: handoff.merge(checks: [ { payroll_item_id: other_item.id, check_number: "7000", net_pay: "100", fingerprint: "f" * 64 } ])
+      expect(response).to have_http_status(:not_found)
+
+      post batch_path, params: handoff.merge(checks: [ { payroll_item_id: "", check_number: "3000", net_pay: "960", fingerprint: "f" * 64 } ])
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("Each check needs its payroll item, check number, amount and review fingerprint")
+      expect(CheckEvent.deliveries).to be_empty
+    end
+
+    it "refuses a pay period that is not committed" do
+      post "/api/v1/admin/pay_periods/#{draft_period.id}/checks/mark_all_delivered",
+        params: handoff.merge(checks: reviewed(draft_item))
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("error" => match(/committed pay periods/), "details" => include("base"))
+    end
+
+    context "with linked time tracking hours" do
+      let!(:source) { create(:time_tracking_source, company: company, source_type: "aire_services") }
+      let!(:time_tracking_import) do
+        create(:time_tracking_import, :finalized_aire_batch, pay_period: pay_period, time_tracking_source: source,
+          status: "applied", applied_at: Time.current)
+      end
+      let!(:manual_allocation) do
+        TimeTrackingManualAllocation.create!(company: company, time_tracking_source: source,
+          pay_period: pay_period, payroll_item: item_b, employee: employee_b, created_by: admin_user,
+          source_user_uuid: SecureRandom.uuid, source_time_entry_id: "41", source_time_entry_version: 2,
+          original_work_date: pay_period.start_date, regular_hours: 5, overtime_hours: 0,
+          reconciliation_note: "Synthetic committed source hours", status: "committed", remote_allocation_id: "501", remote_version: 0)
+      end
+
+      before do
+        allow(AirePayrollEntryStatusSyncJob).to receive(:perform_later).and_return(true)
+        allow(AireManualAllocationSyncJob).to receive(:perform_later).and_return(true)
+        allow(AirePayrollEntryAcknowledgement).to receive(:dispatch_pending!).and_call_original
+        TimeTrackingEntryAllocation.create!(
+          company: company, time_tracking_source: source, time_tracking_import: time_tracking_import,
+          pay_period: pay_period, payroll_item: item_a, employee: employee_a,
+          source_user_id: "aire-user-1", source_user_uuid: SecureRandom.uuid, source_time_entry_id: "1508",
+          line_key: "flight:3000", source_kind: "current", original_work_date: pay_period.start_date,
+          category_snapshot: { "name" => "Flight Hours" }, total_hours: 8, regular_hours: 8, overtime_hours: 0
+        )
+      end
+
+      def issued_receipt_ids
+        AirePayrollEntryAcknowledgement.where(payroll_item: item_a, status: "payment_issued").pluck(:id)
+      end
+
+      it "marks the linked hours paid and sends both syncs exactly as recording the checks alone does" do
+        post batch_path, params: handoff.merge(checks: reviewed(item_a, item_b))
+
+        expect(response).to have_http_status(:ok)
+        expect(item_a.aire_payroll_entry_acknowledgements.where(status: "payment_issued").sole).to have_attributes(
+          payment_method: "paper_check",
+          payment_reference: "3000",
+          source_time_entry_id: "1508"
+        )
+        expect(AirePayrollEntryAcknowledgement).to have_received(:dispatch_pending!).with(ids: issued_receipt_ids).once
+        expect(AireManualAllocationSyncJob).to have_received(:perform_later).with(manual_allocation.id).once
+      end
+
+      it "sends no further sync on a resend" do
+        post batch_path, params: handoff.merge(checks: reviewed(item_a, item_b))
+        post batch_path, params: handoff.merge(checks: reviewed(item_a, item_b))
+
+        expect(response.parsed_body["meta"]).to eq("recorded_count" => 0, "already_delivered_count" => 2)
+        expect(AirePayrollEntryAcknowledgement).to have_received(:dispatch_pending!).once
+        expect(AireManualAllocationSyncJob).to have_received(:perform_later).once
+      end
+
+      it "sends nothing when the batch is rolled back after an earlier check was recorded" do
+        # Item A (3000) is recorded first, then item B (3001) is refused and the batch rolls back.
+        allocation_a = TimeTrackingManualAllocation.create!(company: company, time_tracking_source: source,
+          pay_period: pay_period, payroll_item: item_a, employee: employee_a, created_by: admin_user,
+          source_user_uuid: SecureRandom.uuid, source_time_entry_id: "42", source_time_entry_version: 2,
+          original_work_date: pay_period.start_date, regular_hours: 3, overtime_hours: 0,
+          reconciliation_note: "Synthetic committed source hours", status: "committed", remote_allocation_id: "502", remote_version: 0)
+        item_b.update_columns(check_printed_at: nil, check_prepared_at: nil)
+
+        post batch_path, params: handoff.merge(checks: reviewed(item_a, item_b))
+
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["error"]).to start_with("Check #3001 for Bob Santos:")
+        expect(issued_receipt_ids).to be_empty
+        expect(AirePayrollEntryAcknowledgement).not_to have_received(:dispatch_pending!)
+        expect(AireManualAllocationSyncJob).not_to have_received(:perform_later).with(allocation_a.id)
+        expect(AireManualAllocationSyncJob).not_to have_received(:perform_later)
+      end
+    end
+
+    describe "who may record" do
+      def sign_in_as(user)
+        user.update!(clerk_id: "user_#{SecureRandom.hex(6)}")
+        allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(false)
+        allow_any_instance_of(ApplicationController).to receive(:verify_clerk_token)
+          .and_return({ "sub" => user.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true })
+        { "Authorization" => "Bearer fake.jwt.token" }
+      end
+
+      it "refuses client portal users, managers and viewers alike, as staff-only" do
+        %w[manager viewer].each do |level|
+          client = create(:user, company: company, role: "client", client_access_level: level)
+          CompanyAssignment.create!(user: client, company: company)
+          post batch_path, params: handoff.merge(checks: reviewed(item_a)), headers: sign_in_as(client).merge("X-Company-Id" => company.id.to_s)
+          expect(response).to have_http_status(:forbidden)
+          expect(response.parsed_body["error"]).to eq("Staff access required")
+        end
+        expect(CheckEvent.deliveries).to be_empty
+      end
+
+      context "in a test workspace" do
+        let(:workspace) do
+          create(:company, organization: company.organization, payroll_environment: "migration_rehearsal",
+            test_workspace_purpose: "training_replay", migration_source_company: company, migration_rehearsal_status: "ready")
+        end
+
+        def post_in_workspace(level)
+          user = create(:user, company: company, organization: company.organization, role: "accountant")
+          CompanyAssignment.create!(user: user, company: workspace, workspace_access_level: level)
+          post batch_path, params: handoff.merge(checks: reviewed(item_a)), headers: sign_in_as(user).merge("X-Company-Id" => workspace.id.to_s)
+        end
+
+        it "refuses a QA Viewer by its read-only access" do
+          post_in_workspace("reviewer")
+
+          expect(response).to have_http_status(:forbidden)
+          expect(response.parsed_body["error"]).to eq("Your test workspace access does not allow this action")
+          expect(CheckEvent.deliveries).to be_empty
+        end
+
+        it "refuses an operator too, because test workspaces never issue checks" do
+          post_in_workspace("operator")
+
+          expect(response).to have_http_status(:forbidden)
+          expect(response.parsed_body["code"]).to eq(Company::CONTAINED_COMPANY_RESTRICTED_CODE)
+          expect(CheckEvent.deliveries).to be_empty
+        end
+      end
+    end
+  end
+
+  describe "issue date rules shared by one check and a batch" do
+    let!(:december_period) do
+      create(:pay_period, :committed, company: company,
+        start_date: Date.new(2025, 12, 14), end_date: Date.new(2025, 12, 27), pay_date: Date.new(2025, 12, 31))
+    end
+    let!(:december_item) do
+      create(:payroll_item, :with_check, pay_period: december_period, employee: employee_a,
+        check_number: "2950", net_pay: 900.00, gross_pay: 1100.00, total_deductions: 200.00)
+    end
+    let(:january_handoff) { { delivered_on: "2026-01-05", delivery_method: "hand_delivery", attestation: true } }
+
+    before { december_item.mark_printed!(user: admin_user) }
+
+    {
+      "one check" => ->(spec, item, params) { spec.post "/api/v1/admin/payroll_items/#{item.id}/check/mark_delivered", params: params.merge(expected_check_number: item.check_number, expected_net_pay: item.net_pay.to_s, expected_fingerprint: item.reload.issue_fingerprint) },
+      "a batch" => ->(spec, item, params) {
+        spec.post "/api/v1/admin/pay_periods/#{item.pay_period_id}/checks/mark_all_delivered",
+          params: params.merge(checks: [ { payroll_item_id: item.id, check_number: item.check_number, net_pay: item.net_pay.to_s, fingerprint: item.reload.issue_fingerprint } ])
+      }
+    }.each do |path, record|
+      it "asks #{path} to confirm a release in a later year, then records the confirmation" do
+        record.call(self, december_item, january_handoff)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body).to include(
+          "error" => "This check is dated 2025 but was released in 2026. Confirm the date is right.",
+          "code" => "issue_year_confirmation_required"
+        )
+        expect(december_item.check_events.deliveries).to be_empty
+
+        %w[no false 0].each do |answer|
+          record.call(self, december_item, january_handoff.merge(year_change_confirmed: answer))
+          expect(response.parsed_body["code"]).to eq("issue_year_confirmation_required")
+        end
+        expect(december_item.check_events.deliveries).to be_empty
+
+        record.call(self, december_item, january_handoff.merge(year_change_confirmed: true))
+        expect(response).to have_http_status(:ok)
+        expect(december_item.check_events.deliveries.sole).to have_attributes(
+          effective_on: Date.new(2026, 1, 5),
+          details: include("attested" => true, "issue_year_confirmed" => true)
+        )
+      end
+
+      it "refuses #{path} with an issue date before the pay period starts or in the future" do
+        record.call(self, december_item, january_handoff.merge(delivered_on: "2025-12-01", year_change_confirmed: true))
+        expect(response.parsed_body["error"]).to eq("Issue date cannot be before the pay period starts (Dec 14, 2025)")
+
+        record.call(self, december_item, january_handoff.merge(delivered_on: (PayrollBusinessClock.today + 1).iso8601, year_change_confirmed: true))
+        expect(response.parsed_body["error"]).to eq("Issue date cannot be in the future")
+        expect(december_item.check_events.deliveries).to be_empty
+      end
+    end
+
+    it "needs no confirmation for a release in the check's own year" do
+      post "/api/v1/admin/payroll_items/#{december_item.id}/check/mark_delivered",
+        params: january_handoff.merge(delivered_on: "2025-12-31", expected_check_number: "2950", expected_net_pay: "900", expected_fingerprint: december_item.issue_fingerprint)
+
+      expect(response).to have_http_status(:ok)
+      expect(december_item.check_events.deliveries.sole.details).to include("attested" => true)
+      expect(december_item.check_events.deliveries.sole.details).not_to have_key("issue_year_confirmed")
     end
   end
 
@@ -617,6 +1357,20 @@ RSpec.describe "Api::V1::Admin::Checks", type: :request do
   # Corrects an already-assigned check number and syncs report drafts.
   # -----------------------------------------------------------------------
   describe "PATCH /api/v1/admin/payroll_items/:payroll_item_id/check_number" do
+    # Corrections below the next check number save without a counter confirmation.
+    before { company.update_columns(next_check_number: 5000) }
+
+    it "refuses when the check's number changed between opening it and taking its lock" do
+      opened = PayrollItem.find(item_a.id)
+      PayrollItem.where(id: item_a.id).update_all(check_number: "3500")
+
+      expect {
+        CheckNumberCorrectionService.new(payroll_item: opened, new_check_number: "3600", actor: admin_user, reason: "Matched the stock").call
+      }.to raise_error(CheckNumberCorrectionService::Error, "This check's number changed to #3500 since it was opened. Refresh and try again.")
+      expect(item_a.reload.check_number).to eq("3500")
+      expect(item_a.check_events.where(event_type: "renumbered")).to be_empty
+    end
+
     it "updates the payroll item check number" do
       patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number",
         params: { check_number: "3010", reason: "Actual physical check stock used" }
@@ -638,9 +1392,9 @@ RSpec.describe "Api::V1::Admin::Checks", type: :request do
 
     it "requires the reissue workflow after a check has been issued" do
       item_a.mark_printed!(user: admin_user)
-      item_a.mark_delivered!(
+      item_a.mark_delivered!(expected_fingerprint: item_a.issue_fingerprint, expected_check_number: item_a.check_number, expected_net_pay: item_a.net_pay,
         user: admin_user,
-        delivered_on: Date.current,
+        delivered_on: item_a.pay_period.pay_date,
         delivery_method: "hand_delivery",
         attestation: true
       )
@@ -697,11 +1451,109 @@ RSpec.describe "Api::V1::Admin::Checks", type: :request do
       )
     end
 
-    it "advances next_check_number when the corrected number is ahead of the sequence" do
-      patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number",
-        params: { check_number: "4000", reason: "Loaded a higher-numbered check sheet" }
+    it "asks to confirm before a corrected number ahead of the sequence moves the next check number" do
+      expect {
+        patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number",
+          params: { check_number: "05100", reason: "Loaded a higher-numbered check sheet" }
+      }.not_to change { [ AuditLog.count, CheckEvent.count ] }
 
-      expect(company.reload.next_check_number).to eq(4001)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to eq(
+        "code" => "next_check_number_advance_confirmation_required",
+        "error" => "Next check number will change from 5000 to 5101. Confirm to save these check numbers.",
+        "current_next_check_number" => 5000,
+        "proposed_next_check_number" => 5101
+      )
+      expect(item_a.reload.check_number).to eq("3000")
+      expect(company.reload.next_check_number).to eq(5000)
+    end
+
+    it "advances next_check_number once the move is confirmed from the current number" do
+      patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number",
+        params: { check_number: "5100", reason: "Loaded a higher-numbered check sheet",
+                  confirm_next_check_number_advance: true, expected_next_check_number: 5000, confirmed_next_check_number: 5101 }
+
+      expect(response).to have_http_status(:ok)
+      expect(item_a.reload.check_number).to eq("5100")
+      expect(company.reload.next_check_number).to eq(5101)
+      log = AuditLog.find_by!(action: "checks#next_check_number_advanced")
+      expect(log.metadata).to include("next_check_number_before" => 5000, "next_check_number_after" => 5101, "confirmed" => true,
+        "pay_period_id" => pay_period.id)
+    end
+
+    {
+      "a \"no\" answer" => { confirm_next_check_number_advance: "no", expected_next_check_number: 5000, confirmed_next_check_number: 5101 },
+      "an empty object for the answer" => { confirm_next_check_number_advance: {}, expected_next_check_number: 5000, confirmed_next_check_number: 5101 },
+      "a new number with letters in it" => { confirm_next_check_number_advance: true, expected_next_check_number: 5000, confirmed_next_check_number: "5101abc" },
+      "no new number" => { confirm_next_check_number_advance: true, expected_next_check_number: 5000 }
+    }.each do |label, confirmation|
+      it "does not take #{label} as a confirmation" do
+        patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number", params: { check_number: "5100", **confirmation }, as: :json
+
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body).to include("code" => "next_check_number_advance_confirmation_required",
+          "current_next_check_number" => 5000, "proposed_next_check_number" => 5101)
+        expect(item_a.reload.check_number).to eq("3000")
+        expect(company.reload.next_check_number).to eq(5000)
+      end
+    end
+
+    it "refuses a confirmation made before someone else moved the number past what this correction needs" do
+      company.update_columns(next_check_number: 6000)
+
+      expect {
+        patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number",
+          params: { check_number: "5100", confirm_next_check_number_advance: true, expected_next_check_number: 5000, confirmed_next_check_number: 5101 }
+      }.not_to change { [ AuditLog.count, CheckEvent.count ] }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "next_check_number_changed", "current_next_check_number" => 6000,
+        "proposed_next_check_number" => nil)
+      expect(response.parsed_body["error"]).to start_with("This client's next check number changed to 6000 before you confirmed.")
+      expect(item_a.reload.check_number).to eq("3000")
+      expect(company.reload.next_check_number).to eq(6000)
+    end
+
+    it "refuses a stale confirmation even when the check already has the number and nothing would be written" do
+      item_a.update_columns(check_number: "5004")
+      company.update_columns(next_check_number: 6000)
+
+      expect {
+        patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number",
+          params: { check_number: "5004", confirm_next_check_number_advance: true, expected_next_check_number: 1041, confirmed_next_check_number: 5005 }
+      }.not_to change { [ AuditLog.count, CheckEvent.count, item_a.reload.updated_at ] }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "next_check_number_changed", "current_next_check_number" => 6000,
+        "proposed_next_check_number" => nil)
+      expect(company.reload.next_check_number).to eq(6000)
+
+      patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number", params: { check_number: "5004" }
+      expect(response).to have_http_status(:ok)
+    end
+
+    it "stops the next check number at 9,999,999, the highest check number" do
+      patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number", params: { check_number: "9999999" }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("current_next_check_number" => 5000, "proposed_next_check_number" => 9_999_999)
+
+      patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number",
+        params: { check_number: "9999999", confirm_next_check_number_advance: "true", expected_next_check_number: "5000", confirmed_next_check_number: "9999999" }
+      expect(response).to have_http_status(:ok)
+      expect(item_a.reload.check_number).to eq("9999999")
+      expect(company.reload.next_check_number).to eq(9_999_999)
+    end
+
+    it "asks again when the next check number moved after the person confirmed" do
+      company.update_columns(next_check_number: 5050)
+
+      patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number",
+        params: { check_number: "5100", confirm_next_check_number_advance: true, expected_next_check_number: 5000, confirmed_next_check_number: 5101 }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("current_next_check_number" => 5050, "proposed_next_check_number" => 5101)
+      expect(item_a.reload.check_number).to eq("3000")
+      expect(company.reload.next_check_number).to eq(5050)
     end
 
     it "rejects duplicate payroll check numbers" do
@@ -1289,39 +2141,182 @@ RSpec.describe "Api::V1::Admin::Checks", type: :request do
   end
 
   describe "PATCH /api/v1/admin/companies/next_check_number" do
-    it "rejects a number that is already in the issued check range" do
-      patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 3001 }
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to include("highest issued check number")
+    # A client whose next number was moved to 5005 by a mistaken renumber of
+    # 1037..1040 to 5001..5004 that was then put back.
+    def mistaken_renumber_put_back!
+      draft_item.update_columns(check_number: "1038")
+      item_a.update_columns(check_number: "1039")
+      item_b.update_columns(check_number: "1040")
+      create(:check_event, payroll_item: item_a, user: admin_user, event_type: "renumbered", check_number: "5001")
+      create(:check_event, payroll_item: item_b, user: admin_user, event_type: "renumbered", check_number: "05004")
+      company.update_columns(next_check_number: 5005)
     end
 
-    it "rejects moving backward into an unissued range below the current next number" do
-      company.update!(next_check_number: 5000)
+    it "rejects a number at or below the highest issued check number" do
+      patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 3001 }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq(
+        "Next check number must be higher than the highest issued, used, or retired check number (3999). Enter 4000 or higher."
+      )
+    end
+
+    it "sets the next check number back down above every used number, though renumber history went higher" do
+      mistaken_renumber_put_back!
+
+      expect {
+        patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 1041 }
+      }.to change { AuditLog.where(action: "checks#update_next_check_number").count }.by(1)
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("next_check_number_before" => 5005, "next_check_number_after" => 1041)
+      expect(response.parsed_body.dig("check_settings", "next_check_number")).to eq(1041)
+      expect(company.reload.next_check_number).to eq(1041)
+      log = AuditLog.where(action: "checks#update_next_check_number").sole
+      expect(log).to have_attributes(record_type: "Company", record_id: company.id, user_id: admin_user.id)
+      expect(log.metadata).to include(
+        "before_values" => { "next_check_number" => 5005 },
+        "after_values" => { "next_check_number" => 1041 },
+        "direction" => "lowered"
+      )
+      # The next check the client prints takes 1041; the renumber history
+      # numbers (5001, and 5004 recorded as "05004") are skipped when the
+      # counter reaches them.
+      expect(company.next_check_number!).to eq("1041")
+      company.update_columns(next_check_number: 5001)
+      expect(company.next_check_number!).to eq("5002")
+      company.update_columns(next_check_number: 5004)
+      expect(company.next_check_number!).to eq("5005")
+    end
+
+    it "refuses the change when someone else changed the number after this person loaded it" do
+      company.update_columns(next_check_number: 4200)
+
+      expect {
+        patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4100, expected_next_check_number: 4000 }
+      }.not_to change { AuditLog.count }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to eq(
+        "code" => "next_check_number_changed",
+        "error" => "Someone changed this client's next check number to 4200 while you were working. Nothing was saved. Review the number, then update it again.",
+        "current_next_check_number" => 4200
+      )
+      expect(company.reload.next_check_number).to eq(4200)
+
+      patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4100, expected_next_check_number: 4200 }
+      expect(response).to have_http_status(:ok)
+      expect(company.reload.next_check_number).to eq(4100)
+    end
+
+    [ "3000abc", "abc", "", "   " ].each do |expected|
+      it "rejects #{expected.inspect} sent as the starting number" do
+        patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4100, expected_next_check_number: expected }
+
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["error"]).to eq("The next check number this change started from isn't a whole number. Reload the page and try again.")
+        expect(company.reload.next_check_number).to eq(3000)
+      end
+    end
+
+    it "rejects a null starting number, and treats one never sent as an older caller" do
+      patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4100, expected_next_check_number: nil }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(company.reload.next_check_number).to eq(3000)
+
+      patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4100 }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(company.reload.next_check_number).to eq(4100)
+    end
+
+    it "judges access on the client as it is once locked: a practice workspace sealed meanwhile is refused" do
+      source_company = create(:company, organization: company.organization)
+      company.update_columns(payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox",
+        migration_source_company_id: source_company.id, migration_rehearsal_status: "ready")
+      allow(CheckWriteLock).to receive(:lock!).and_wrap_original do |original, **options|
+        Company.where(id: company.id).update_all(test_workspace_sealed_at: Time.current)
+        original.call(**options)
+      end
 
       patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4000 }
 
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to include("cannot move backward")
+      expect(response).to have_http_status(:forbidden)
+      expect(company.reload.next_check_number).to eq(3000)
+      expect(AuditLog.where(action: "checks#update_next_check_number")).to be_empty
     end
 
-    it "allows moving the next check number forward after checks exist" do
+    {
+      "an issued payroll check, padded" => -> { item_b.update_columns(check_number: "03005") },
+      "a non-employee check" => -> { create(:non_employee_check, company: company, pay_period: pay_period, payment_period_type: "pay_period", check_number: "3005") },
+      "a voided check" => -> { create(:check_event, payroll_item: item_a, user: admin_user, event_type: "voided", check_number: "3005") },
+      "a reissued check's old number" => -> { item_a.update_columns(reprint_of_check_number: "3005") },
+      "a replaced check's old number" => -> { item_a.update_columns(replaced_check_number: "3005") }
+    }.each do |source, setup|
+      it "refuses to set the number back down to or below #{source}" do
+        mistaken_renumber_put_back!
+        instance_exec(&setup)
+
+        [ 3005, 1041 ].each do |number|
+          expect {
+            patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: number }
+          }.not_to change { AuditLog.count }
+
+          expect(response).to have_http_status(:unprocessable_entity)
+          expect(response.parsed_body["error"]).to eq(
+            "Next check number must be higher than the highest issued, used, or retired check number (3005). Enter 3006 or higher."
+          )
+        end
+        expect(company.reload.next_check_number).to eq(5005)
+
+        patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 3006 }
+        expect(response).to have_http_status(:ok)
+        expect(company.reload.next_check_number).to eq(3006)
+      end
+    end
+
+    it "allows moving the next check number forward after checks exist, and audits it" do
       patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4000 }
       expect(response).to have_http_status(:ok)
       expect(company.reload.next_check_number).to eq(4000)
+      log = AuditLog.where(action: "checks#update_next_check_number").sole
+      expect(log.metadata).to include("before_values" => { "next_check_number" => 3000 }, "after_values" => { "next_check_number" => 4000 },
+        "direction" => "raised")
+    end
+
+    it "takes the check write lock before changing the number" do
+      expect(CheckWriteLock).to receive(:lock!).with(company_id: company.id).at_least(:once).and_call_original
+
+      patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4000 }
+
+      expect(response).to have_http_status(:ok)
+    end
+
+    it "requires check-settings access" do
+      accountant_user = User.create!(company: company, email: "next-number-accountant@example.com", name: "Next Number Accountant",
+        role: "accountant", active: true)
+      CompanyAssignment.create!(user: accountant_user, company: company)
+      allow_any_instance_of(Api::V1::Admin::ChecksController).to receive(:current_user).and_return(accountant_user)
+
+      patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4000 }
+
+      expect(response).to have_http_status(:forbidden)
+      expect(company.reload.next_check_number).to eq(3000)
     end
 
     it "ignores non-numeric historical check numbers when finding the highest issued number" do
-      item_a.update!(check_number: "VOID-3000")
+      draft_item.update_columns(check_number: "VOID-3999")
 
-      patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4000 }
+      patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 3002 }
 
       expect(response).to have_http_status(:ok)
-      expect(company.reload.next_check_number).to eq(4000)
+      expect(company.reload.next_check_number).to eq(3002)
     end
 
-    it "rejects a value less than 1" do
-      patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 0 }
-      expect(response).to have_http_status(:unprocessable_entity)
+    [ "", "abc", "12.5", "1041abc", "-3", 0 ].each do |value|
+      it "rejects #{value.inspect} as the next check number" do
+        patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: value }
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(company.reload.next_check_number).to eq(3000)
+      end
     end
 
     it "rejects values above the integer safety bound" do
@@ -1382,6 +2377,29 @@ RSpec.describe "Api::V1::Admin::Checks", type: :request do
     it "advances company next_check_number" do
       post "/api/v1/admin/pay_periods/#{approved_period.id}/commit"
       expect(company.reload.next_check_number).to eq(7002)
+    end
+
+    it "refuses a typed number that is voided, repeated or already used, padded or not" do
+      item_a.mark_printed!(user: admin_user)
+      post "/api/v1/admin/payroll_items/#{item_a.id}/reprint", params: { reason: "Lost check, stop payment requested", replacement_check_number: "3789" }
+      expect(response).to have_http_status(:created)
+
+      [ [ "3000", nil, "Check number 3000 belongs to a check that was voided or replaced. Use a new number." ],
+        [ "03001", nil, "Check number 03001 is already used by another check. Change it before committing." ],
+        [ "7100", "07100", "Check number 7100 is on more than one paycheck in this payroll" ] ].each do |x_number, y_number, message|
+        item_x.update_columns(check_number: x_number)
+        item_y.update_columns(check_number: y_number)
+        post "/api/v1/admin/pay_periods/#{approved_period.id}/commit"
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["error"]).to eq(message)
+        expect(approved_period.reload.status).to eq("approved")
+      end
+
+      item_y.update_columns(check_number: nil)
+      item_x.update_columns(check_number: "07100")
+      post "/api/v1/admin/pay_periods/#{approved_period.id}/commit"
+      expect(response).to have_http_status(:ok)
+      expect(item_x.reload.check_number).to eq("07100")
     end
   end
 

@@ -12,6 +12,8 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.tax_audit_logs FROM payr
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.website_audit_logs FROM payroll_app;
 -- certified_payroll_rule_sets is read-only for the runtime role; new versions arrive by migration (CP-0.2).
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.certified_payroll_rule_sets FROM payroll_app;
+-- guam_ccpwr_schedules is read-only for the runtime role; new schedules arrive by migration (CP-4.1).
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.guam_ccpwr_schedules FROM payroll_app;
 -- tax_return_workflow_events is append-only for the runtime role: SELECT and INSERT only (#972).
 REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.tax_return_workflow_events FROM payroll_app;
 -- tax_return_consents are revoked, never deleted; payroll_app holds no DELETE (#974).
@@ -57,6 +59,9 @@ GRANT EXECUTE ON FUNCTION tax_portal_invite_by_digest(text) TO payroll_app;
 GRANT EXECUTE ON FUNCTION website_audit_log_append(bigint, text, text, text, text, bigint, bigint, text, text, text, text, text, jsonb) TO payroll_app;
 -- Read-only Website hostname resolver for verified custom domains and published platform site hosts (#986).
 GRANT EXECUTE ON FUNCTION tenant_domain_resolve(text) TO payroll_app;
+-- The public legacy Tax URL redirector reads only an organization's routing fields and
+-- one legacy-to-native ID, through the site's verified or published host (p4.06).
+GRANT EXECUTE ON FUNCTION legacy_tax_redirect_lookup(text, text, bigint) TO payroll_app;
 -- companies_organization_move_guard refuses payroll_app's direct companies.organization_id
 -- changes, so this function is its only way to move a company (#950). No DELETE either, so a
 -- company can't be deleted and re-inserted under another organization; no runtime path deletes one.

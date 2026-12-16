@@ -63,7 +63,7 @@ function IdentityFields({ draft, setDraft, problems, token }: { draft: IdentityD
       ) : (
         <Field
           label="Sign-up code"
-          hint="The 10-letter code on the sheet from your manager."
+          hint="Enter the 10 letters from your sheet, with or without the hyphen."
           autoComplete="off"
           autoCapitalize="characters"
           spellCheck={false}
@@ -122,9 +122,9 @@ export function TermsCheckbox({ terms, loadFailed, reload, checked, onChange, er
         <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} aria-invalid={error ? true : undefined} aria-describedby={error ? 'emp-terms-error' : undefined} />
         <span>
           I agree to the{' '}
-          <a className="emp-link-inline inline-flex min-h-11 items-center" href={terms.termsUrl} target="_blank" rel="noreferrer">{terms.title}</a>
+          <a className="emp-link-inline emp-link-tap" href={terms.termsUrl} target="_blank" rel="noreferrer">{terms.title}</a>
           {' '}and{' '}
-          <a className="emp-link-inline inline-flex min-h-11 items-center" href={terms.privacyUrl} target="_blank" rel="noreferrer">Privacy Notice</a>.
+          <a className="emp-link-inline emp-link-tap" href={terms.privacyUrl} target="_blank" rel="noreferrer">Privacy Notice</a>.
         </span>
       </label>
       {error && <p id="emp-terms-error" className="emp-field-error">{error}</p>}
@@ -467,7 +467,9 @@ export function ActivateScreen(): ReactElement {
           <FailureMessage failure={failure} retryAfterSeconds={retryAfterSeconds} onRetry={() => { void submitActivation(); }} />
           <EmpButton type="submit" block disabled={working || !terms} aria-busy={working}>{working ? 'Opening…' : 'Create account'}</EmpButton>
           <p className="emp-hint text-center">
-            {method === 'phone' ? "Next we'll text a code to this number." : "Next you'll choose a password, or use Google or an emailed code."}
+            {method === 'phone'
+              ? "Next we'll text a code to this number. Then you'll set up two-step sign-in with an authenticator app."
+              : "Next you'll choose a password, or use Google or an emailed code. Then you'll set up two-step sign-in with a text message code or an authenticator app."}
           </p>
           <Link to="/" className="emp-btn emp-btn-quiet emp-btn-block" onClick={forgetInviteToken}>Cancel setup</Link>
         </form>

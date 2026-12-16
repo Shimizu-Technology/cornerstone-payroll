@@ -4,10 +4,12 @@ import { ClientPayStubHistory } from '@/components/client-portal/ClientPayStubHi
 import { EmployeeContactCard } from '@/components/employees/EmployeeContactCard';
 import { EmployeeDocumentReadinessNotice } from '@/components/employees/EmployeeDocumentReadinessNotice';
 import { EmployeeDocumentsPanel } from '@/components/employees/EmployeeDocumentsPanel';
+import { EmployeeTimeClockCard } from '@/components/employees/EmployeeTimeClockCard';
+import { clientEmployeeTimeClockApi } from '@/components/employees/employee-time-clock-api';
 import { EmployeeW4SummaryPanel } from '@/components/employees/EmployeeW4SummaryPanel';
 import { AssistedW4Section } from '@/components/employees/AssistedW4Section';
 import { ContractorW9Section } from '@/components/employees/ContractorW9Section';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router';
 import { ArrowLeft, FileText, Pencil, UserRound } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -27,6 +29,7 @@ import { clientEmployeesApi, type EmployeeDocumentReadinessResponse } from '@/se
 import { ownEmployeeReviewNotice } from '@/services/clientEmployeeLifecycle';
 import type { Employee } from '@/types';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { useAuth } from '@/contexts/AuthContext';
 import { ClientEmployeeStatusActions } from './ClientEmployeeStatusActions';
 import { EmployeeReadinessCard } from './EmployeeReadinessCard';
 import { EmployeeReturnedItems } from './EmployeeReturnedItems';
@@ -37,6 +40,12 @@ export function ClientEmployeeOverview() {
   const [searchParams] = useSearchParams();
   const { activeCompanyId, activeCompany } = useCompany();
   const viewOnly = useClientViewOnly();
+  const { user } = useAuth();
+  const timeClockApi = useMemo(() => (
+    user?.client_access_level === 'manager' && activeCompany?.manage_client_timekeeping
+      ? clientEmployeeTimeClockApi(activeCompany)
+      : null
+  ), [activeCompany, user?.client_access_level]);
   const companyId = parsePositiveRouteId(companyIdParam);
   const employeeId = parsePositiveRouteId(idParam);
   const [employee, setEmployee] = useState<Employee | null>(null);
@@ -78,7 +87,7 @@ export function ClientEmployeeOverview() {
   if (!companyId || !employeeId) return <p role="alert" className="p-6">This employee link is invalid.</p>;
   const returnTo = safeInternalReturnPath(searchParams.get('return_to'), employeesPath(companyId));
   if (tab !== 'overview' && !documentsSelected) {
-    return <Navigate to={employeePath(companyId, employeeId, 'overview', { returnTo })} replace />;
+    return <Navigate to={`${employeePath(companyId, employeeId, 'overview', { returnTo })}${location.hash}`} replace />;
   }
   if (activeCompanyId !== companyId || loading) return <WorkspaceLoader label="Loading employee" />;
   if (error || !employee) return <p role="alert" className="p-6 text-danger-700">{error || 'Employee not found.'}</p>;
@@ -171,6 +180,16 @@ export function ClientEmployeeOverview() {
               canEditContact={canEditContact}
               onEditContact={() => setContactEditRequest((request) => request + 1)}
             />
+            {timeClockApi && (
+              <EmployeeTimeClockCard
+                key={`time-clock:${companyId}:${employeeId}`}
+                employee={employee}
+                audience="client"
+                api={timeClockApi}
+                enabled
+                canEdit={canWriteDocuments}
+              />
+            )}
             <Card>
               <CardHeader><CardTitle>How this employee is paid</CardTitle></CardHeader>
               <CardContent>

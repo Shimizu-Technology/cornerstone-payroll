@@ -234,6 +234,16 @@ RSpec.describe LocalDeployment do
       expect(described_class.outbound_allowed?("cornerstone-payroll.onrender.com", 443, true, env: local_env)).to be(false)
     end
 
+    it "refuses Clerk too in ops/local-prod's Clerk stub mode (LOCAL_CLERK_MODE=stub)" do
+      stub_env = local_env.merge("LOCAL_CLERK_MODE" => "stub")
+      expect(described_class.validate!(env: stub_env)).to be(true)
+      expect(described_class.outbound_allowed?("api.clerk.com", 443, true, env: stub_env)).to be(false)
+      expect(described_class.outbound_allowed?("example-local-1.clerk.accounts.dev", 443, true, env: stub_env)).to be(false)
+      expect(described_class.outbound_allowed?("employee-api.cornerstone.localhost", 8443, true, env: stub_env)).to be(true)
+      expect { described_class.validate!(env: local_env.merge("LOCAL_CLERK_MODE" => "off")) }
+        .to raise_error(described_class::ConfigurationError, /LOCAL_CLERK_MODE must be stub or unset/)
+    end
+
     it "blocks real Net::HTTP requests before opening a socket" do
       # WebMock replaces Net::HTTP after boot; exercise the guarded class.
       WebMock.disable!

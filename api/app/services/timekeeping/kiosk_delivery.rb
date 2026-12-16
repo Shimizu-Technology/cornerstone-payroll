@@ -122,7 +122,7 @@ module Timekeeping
       state == "handled" ? scope.reviewed : scope.unreviewed
     end
 
-    def serialize_unsaved(intent, worker_told_at: nil)
+    def serialize_unsaved(intent, worker_told_at: nil, audience: :staff)
       review = intent.review
       session = intent.kiosk_session
       {
@@ -139,7 +139,7 @@ module Timekeeping
         handled: review ? {
           by: { id: review.actor_user_id.to_s, name: review.actor_user&.name },
           at: review.created_at.iso8601,
-          note: review.note
+          note: (review.note unless audience == :client && !review.actor_user&.client?)
         } : nil
       }
     end

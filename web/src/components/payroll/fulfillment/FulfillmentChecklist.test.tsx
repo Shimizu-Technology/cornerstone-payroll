@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within, type RenderOptions } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
@@ -28,6 +28,15 @@ function renderChecklist(onChanged = vi.fn(), onOpenLink = vi.fn()) {
 
 async function card(stepKey: string): Promise<HTMLElement> {
   return screen.findByTestId(`fulfillment-step-${stepKey}`);
+}
+
+// Controls stay disabled until the last save settles; clicking one sooner does nothing.
+async function enabledButton(container: () => HTMLElement | Promise<HTMLElement>, name: string | RegExp): Promise<HTMLButtonElement> {
+  return waitFor(async () => {
+    const button = within(await container()).getByRole('button', { name }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    return button;
+  });
 }
 
 it('shows combined progress, owners, calendar warnings and live Payroll status for the run', async () => {
@@ -69,23 +78,21 @@ it('holds a dependent step until its prerequisite is done and blocks reopening a
 });
 
 it('requires proof or a receipt reference before a proof-required step can be marked done', async () => {
-  const next = fulfillmentView();
-  mocks.update.mockResolvedValue(next);
+  mocks.update.mockResolvedValue(fulfillmentView());
+  const initialLoad = Promise.resolve(fulfillmentView());
+  mocks.get.mockReturnValue(initialLoad);
   const { onChanged } = renderChecklist();
 
-  const drop = await card('drop_tax_checks');
+  // Flush the initial load and mount effects before interacting with the receipt field.
+  await act(async () => { await initialLoad; });
+  const drop = screen.getByTestId('fulfillment-step-drop_tax_checks');
   const markDone = within(drop).getByRole('button', { name: /Mark done/ }) as HTMLButtonElement;
   expect(markDone.disabled).toBe(true);
   expect(within(drop).getByText('Attach proof or enter a receipt reference to mark this step done.')).toBeTruthy();
 
   fireEvent.change(within(drop).getByLabelText('Receipt reference'), { target: { value: 'Treasurer receipt 4410' } });
-  // The card can re-render after typing; look the button up again rather than trusting the old node.
-  const enabledMarkDone = await waitFor(async () => {
-    const button = within(await card('drop_tax_checks')).getByRole('button', { name: /Mark done/ }) as HTMLButtonElement;
-    expect(button.disabled).toBe(false);
-    return button;
-  });
-  fireEvent.click(enabledMarkDone);
+  expect(markDone.disabled).toBe(false);
+  fireEvent.click(markDone);
 
   await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(7, 41, expect.objectContaining({ id: 2, lock_version: 0 }),
     { status: 'done', proof_note: 'Treasurer receipt 4410' }));
@@ -112,7 +119,7 @@ it('blocks a step with a reason, uploads proof, and links an existing staff-only
   fireEvent.change(screen.getByTestId('proof-file-deliver_payroll_checks'), { target: { files: [file] } });
   await waitFor(() => expect(mocks.uploadProof).toHaveBeenCalledWith(7, 41, expect.objectContaining({ id: 4 }), file));
 
-  fireEvent.click(within(await card('deliver_payroll_checks')).getByRole('button', { name: /Link staff file/ }));
+  fireEvent.click(await enabledButton(() => card('deliver_payroll_checks'), /Link staff file/));
   const select = await within(await card('deliver_payroll_checks')).findByLabelText('Staff-only file');
   await waitFor(() => expect(within(select).getByRole('option', { name: 'Signed delivery slip' })).toBeTruthy());
   fireEvent.change(select, { target: { value: '88' } });
@@ -143,7 +150,7 @@ it('offers close-out hints as suggestions with an explicit manual confirmation',
 
   fireEvent.click(within(unmet).getByRole('button', { name: 'Mark complete anyway' }));
   await waitFor(() => expect(mocks.updateCustomItem).toHaveBeenCalledWith(7, 41, 52, { status: 'completed' }));
-  fireEvent.click(within(met).getByRole('button', { name: 'Confirm complete' }));
+  fireEvent.click(await enabledButton(() => screen.getByTestId('custom-item-federal_deposit'), 'Confirm complete'));
   await waitFor(() => expect(mocks.updateCustomItem).toHaveBeenCalledWith(7, 41, 51, { status: 'completed' }));
 });
 
@@ -235,9 +242,7 @@ it('refuses proof that failed its safety check and shows a pending check plainly
   expect(within(drop).getByText(/failed its safety check. Attach a replacement/)).toBeTruthy();
   expect(within(drop).queryByRole('button', { name: /Download proof/ })).toBeNull();
   fireEvent.change(within(drop).getByLabelText('Receipt reference'), { target: { value: 'Treasurer receipt 7781' } });
-  await waitFor(async () => {
-    expect((within(await card('drop_tax_checks')).getByRole('button', { name: /Mark done/ }) as HTMLButtonElement).disabled).toBe(false);
-  });
+  await enabledButton(() => card('drop_tax_checks'), /Mark done/);
 
   const deliver = await card('deliver_payroll_checks');
   expect(within(deliver).getByTestId('proof-scan-deliver_payroll_checks').textContent).toBe('Safety check in progress');

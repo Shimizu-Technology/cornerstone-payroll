@@ -51,7 +51,8 @@ RSpec.describe "Employee terms acceptance at sign-in", :terms_gate, type: :reque
     expect(context_terms).to include("version" => EmployeeLinkHelpers::TEST_TERMS_VERSION, "accepted" => true)
 
     current = publish_terms!("## Terms\n\nUpdated wording.")
-    expect(context_terms).to include("version" => current.version, "accepted" => false, "terms_url" => "/legal/terms/1")
+    expect(context_terms).to include("version" => current.version, "accepted" => false, "terms_url" => "/legal/terms/1",
+      "changed_documents" => [ "terms" ])
 
     post "/api/v1/employee/terms_acceptance", params: { terms_version: current.version }, headers: employee_headers, as: :json
     expect(response).to have_http_status(:ok)
@@ -71,6 +72,33 @@ RSpec.describe "Employee terms acceptance at sign-in", :terms_gate, type: :reque
 
     row = TenantScope.with_company(company.id) { EmployeeAppStatusReport.new(company).send(:rows_for, [ employee ]).sole }
     expect(row[:terms]).to include(version: current.version, current: true)
+  end
+
+  it "reports privacy-only changes when a new version updates only the Privacy Notice URL" do
+    prior = EmployeeTermsVersion.create!(
+      version: "2026-12-13",
+      status: "approved",
+      terms_url: "/legal/employee-terms-2026-12-11.html",
+      privacy_url: "/legal/employee-privacy-2026-12-13.html",
+      published_at: 2.hours.ago
+    )
+    EmployeeLinks.audit!(link, EmployeeTermsAcceptance::ACTION, user: worker, metadata: { terms_version: prior.version })
+    expect(context_terms).to include("version" => "2026-12-13", "accepted" => true, "changed_documents" => [])
+
+    EmployeeTermsVersion.create!(
+      version: "2026-12-15",
+      status: "approved",
+      terms_url: "/legal/employee-terms-2026-12-11.html",
+      privacy_url: "/legal/employee-privacy-2026-12-15.html",
+      published_at: 1.hour.ago
+    )
+    expect(context_terms).to include(
+      "version" => "2026-12-15",
+      "accepted" => false,
+      "terms_url" => "/legal/employee-terms-2026-12-11.html",
+      "privacy_url" => "/legal/employee-privacy-2026-12-15.html",
+      "changed_documents" => [ "privacy" ]
+    )
   end
 
   describe "server-side gate" do

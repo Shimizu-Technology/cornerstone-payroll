@@ -50,12 +50,19 @@ class PayrollTimeAllocationService
     @regular = allocations.sum { |row| row[:regular_hours] }
     @overtime = @profile.nonexempt? ? unresolved_overtime : 0
     saved_source = HoursSources::Write.source_for(@payroll_item)
-    if HoursSources::Write.manual_change?(@payroll_item, regular: @regular, overtime: @overtime)
+    # Applied Payroll time (p2.11) is never replaced by a schedule, even when the
+    # schedule happens to give the same hours: the choice runs either way.
+    holds_payroll_time = saved_source == Timekeeping::NativePayApply::SOURCE_KEY
+    if holds_payroll_time || HoursSources::Write.manual_change?(@payroll_item, regular: @regular, overtime: @overtime)
       if @prefer_saved_hours && saved_source.present?
         HoursSources::Write.keep_for_schedule!(@payroll_item, saved_source)
         return
       end
       return if @hours_write && !@hours_write.accept?(@payroll_item, source: "schedule_allocation", remember_keep: true)
+      if holds_payroll_time && @hours_write.nil?
+        raise Error, "#{@employee.full_name}'s hours come from Payroll time, but they are now paid as salary. " \
+          "Switch them back to hourly pay, or remove them from this run, then calculate payroll again."
+      end
     end
 
     if @profile.overtime_status == "needs_review" && unresolved_overtime.positive?
@@ -98,6 +105,11 @@ class PayrollTimeAllocationService
   end
 
   def preserve_existing_hours!(profile)
+    # Applied Payroll time (p2.11) keeps the manifest evidence it was written
+    # with; calculating payroll must not replace it with a work-profile snapshot.
+    return @payroll_item if @payroll_item.hours_source_key == Timekeeping::NativePayApply::SOURCE_KEY ||
+      @payroll_item.timekeeping_source == Timekeeping::NativePayApply::TIMEKEEPING_SOURCE
+
     if profile
       @payroll_item.timekeeping_context_snapshot = profile_snapshot(profile)
       @payroll_item.timekeeping_source ||= "manual" if @payroll_item.hours_worked.to_d.positive?

@@ -6,6 +6,9 @@
 // API adds or renames later degrades to "hidden" instead of a broken screen.
 
 import { parseScheduleWindow, type ClockScheduleWindow } from './schedule-contracts';
+import {
+  parseClockRules, parseHoursAlerts, parseWorkCategory, type ClockHoursAlerts, type ClockRulesInfo, type ClockWorkCategory,
+} from './clock-rules-contracts';
 
 /** Money arrives as a decimal string ("1234.50"), as EmployeePayStatements::Presenter#money writes it. */
 export type Money = string;
@@ -105,6 +108,12 @@ export interface EmployeeContextInfo {
     withholding?: boolean;
     w4Drafts?: boolean;
     phoneClock?: boolean;
+    /** Email one of your own pay stubs to your verified address as a link (#880). */
+    statementEmail?: boolean;
+    /** Time off requests (#878): demo companies only, even where the phone clock is open. */
+    leaveRequests?: boolean;
+    /** Clock rules, hours alerts and work category switches (p3.02): demo companies only, like leaveRequests. */
+    clockRules?: boolean;
   };
   /** Present only for a time supervisor who also works here: their team review, same sign-in (#874). */
   supervisorWorkspaceUrl?: string;
@@ -112,7 +121,7 @@ export interface EmployeeContextInfo {
    * The Terms and Privacy Notice in effect, and whether this employee agreed to
    * them. Absent in a support view and before any terms are published.
    */
-  terms?: EmployeeTerms & { accepted: boolean };
+  terms?: EmployeeTerms & { accepted: boolean; changedDocuments?: ('terms' | 'privacy')[] };
 }
 
 export function parseContext(data: unknown): EmployeeContextInfo {
@@ -135,6 +144,9 @@ export function parseContext(data: unknown): EmployeeContextInfo {
       ...(features.withholding === true ? { withholding: true } : {}),
       ...(features.w4_drafts === true ? { w4Drafts: true } : {}),
       ...(features.phone_clock === true ? { phoneClock: true } : {}),
+      ...(features.statement_email === true ? { statementEmail: true } : {}),
+      ...(features.leave_requests === true ? { leaveRequests: true } : {}),
+      ...(features.clock_rules === true ? { clockRules: true } : {}),
       profileRequests: bool(features.profile_requests),
       deliveryConsent: bool(features.delivery_consent),
     },
@@ -168,7 +180,17 @@ export function parseEmployeeTerms(terms: unknown): EmployeeTerms | null {
 function termsStatus(value: unknown): { terms?: EmployeeContextInfo['terms'] } {
   const status = record(value);
   const terms = status && parseEmployeeTerms(status);
-  return terms ? { terms: { ...terms, accepted: status.accepted === true } } : {};
+  if (!terms) return {};
+  const changedDocuments = Array.isArray(status.changed_documents)
+    ? status.changed_documents.filter((item): item is 'terms' | 'privacy' => item === 'terms' || item === 'privacy')
+    : [];
+  return {
+    terms: {
+      ...terms,
+      accepted: status.accepted === true,
+      ...(changedDocuments.length > 0 ? { changedDocuments } : {}),
+    },
+  };
 }
 
 function httpsOrLocalUrl(value: unknown): string | null {
@@ -1044,6 +1066,7 @@ export interface ClockPunch {
 }
 
 export interface ClockBreak {
+  minimumUnpaidMealSeconds?: number;
   id: string;
   breakType: ClockBreakType;
   captureChannel: string;
@@ -1190,10 +1213,19 @@ export interface ClockWorkCategoryOption {
   code: string | null;
 }
 
+export interface ClockWorkChoiceSnapshot {
+  assignmentVersion: number;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  allowedSites: ClockSiteOption[];
+  allowedWorkCategories: ClockWorkCategoryOption[];
+}
+
 export interface ClockAvailableWorkChoices {
   assignmentVersion: number | null;
   allowedSites: ClockSiteOption[];
   allowedWorkCategories: ClockWorkCategoryOption[];
+  history?: ClockWorkChoiceSnapshot[];
 }
 
 /** A client, category or task Cornerstone Tax maintains, offered for new time. */
@@ -1260,8 +1292,13 @@ export interface ClockShift {
 }
 
 export interface PhoneClockState {
+  restBreakMinutes?: number;
+  minimumUnpaidMealMinutes?: number;
+  breakTypes?: ClockBreakType[];
   status: ClockStatusKind;
   canClock: boolean;
+  /** True only while timekeeping.cutoff_controls is enabled for this company; false/omitted skips GET /employee/clock/cutoff_notice. */
+  cutoffControlsEnabled?: boolean;
   timezone: string;
   serverNow: string;
   /** Browser time (ms) when this response was received; pairs with `serverNow` so a cached remount still reads the right offset. */
@@ -1273,6 +1310,12 @@ export interface PhoneClockState {
   scheduleWindow?: ClockScheduleWindow | null;
   practiceChoices?: ClockPracticeChoices | null;
   locationRules?: ClockLocationRules | null;
+  /** The company's scheduled clocking rules (p3.02). */
+  clockRules?: ClockRulesInfo;
+  /** Today's and this workweek's hours against the company's alerts; null when none is set. */
+  hoursAlerts?: ClockHoursAlerts | null;
+  /** The open shift's current work category and its switches. */
+  workCategory?: ClockWorkCategory | null;
 }
 
 export interface PhoneClockActionResult {
@@ -1373,6 +1416,7 @@ export function parseClockBreak(value: unknown): ClockBreak | null {
   if (!row || !breakId || !breakType || !status || !startedAt || !startWorkDate || !workweekStartedOn) return null;
   return {
     id: breakId,
+    minimumUnpaidMealSeconds: Math.max(1800, nonNegativeInt(row.minimum_unpaid_meal_seconds) ?? 1800),
     breakType,
     captureChannel: text(row.capture_channel) ?? 'phone',
     status,
@@ -1625,41 +1669,70 @@ function parseClockPracticeChoice(value: unknown): ClockPracticeChoice | null {
   };
 }
 
+function parseClockSiteOptions(value: unknown): ClockSiteOption[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const entry = record(item);
+    const siteId = id(entry?.id);
+    const name = text(entry?.name);
+    if (!entry || !siteId || !name) return [];
+    return [{
+      id: siteId,
+      name,
+      code: text(entry.code),
+      timezone: text(entry.timezone) ?? 'Pacific/Guam',
+      isPrimary: entry.is_primary === true,
+    }];
+  });
+}
+
+function parseClockWorkCategoryOptions(value: unknown): ClockWorkCategoryOption[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const entry = record(item);
+    const categoryId = id(entry?.id);
+    const name = text(entry?.name);
+    if (!entry || !categoryId || !name) return [];
+    return [{
+      id: categoryId,
+      name,
+      code: text(entry.code),
+    }];
+  });
+}
+
 function parseClockAvailableWorkChoices(value: unknown): ClockAvailableWorkChoices | undefined {
   const row = record(value);
   if (!row) return undefined;
   const assignmentVersion = typeof row.assignment_version === 'number' && Number.isInteger(row.assignment_version) && row.assignment_version >= 1
     ? row.assignment_version
     : null;
-  const allowedSites = Array.isArray(row.allowed_sites)
-    ? row.allowed_sites.flatMap((item) => {
-      const entry = record(item);
-      const siteId = id(entry?.id);
-      const name = text(entry?.name);
-      if (!entry || !siteId || !name) return [];
+  const allowedSites = parseClockSiteOptions(row.allowed_sites);
+  const allowedWorkCategories = parseClockWorkCategoryOptions(row.allowed_work_categories);
+  const history = Array.isArray(row.history)
+    ? row.history.flatMap((item): ClockWorkChoiceSnapshot[] => {
+      const snap = record(item);
+      const version = snap && typeof snap.assignment_version === 'number'
+        && Number.isInteger(snap.assignment_version) && snap.assignment_version >= 1
+        ? snap.assignment_version
+        : null;
+      const effectiveFrom = isoInstant(snap?.effective_from);
+      if (!snap || version === null || !effectiveFrom) return [];
       return [{
-        id: siteId,
-        name,
-        code: text(entry.code),
-        timezone: text(entry.timezone) ?? 'Pacific/Guam',
-        isPrimary: entry.is_primary === true,
+        assignmentVersion: version,
+        effectiveFrom,
+        effectiveTo: isoInstant(snap.effective_to),
+        allowedSites: parseClockSiteOptions(snap.allowed_sites),
+        allowedWorkCategories: parseClockWorkCategoryOptions(snap.allowed_work_categories),
       }];
     })
-    : [];
-  const allowedWorkCategories = Array.isArray(row.allowed_work_categories)
-    ? row.allowed_work_categories.flatMap((item) => {
-      const entry = record(item);
-      const categoryId = id(entry?.id);
-      const name = text(entry?.name);
-      if (!entry || !categoryId || !name) return [];
-      return [{
-        id: categoryId,
-        name,
-        code: text(entry.code),
-      }];
-    })
-    : [];
-  return { assignmentVersion, allowedSites, allowedWorkCategories };
+    : undefined;
+  return {
+    assignmentVersion,
+    allowedSites,
+    allowedWorkCategories,
+    ...(history ? { history } : {}),
+  };
 }
 
 export function parseClockShift(value: unknown): ClockShift | null {
@@ -1713,6 +1786,12 @@ export function parseClockState(data: unknown): PhoneClockState | null {
   return {
     status,
     canClock: bool(body.can_clock),
+    cutoffControlsEnabled: bool(body.cutoff_controls_enabled),
+    restBreakMinutes: nonNegativeInt(body.rest_break_minutes) || 15,
+    minimumUnpaidMealMinutes: Math.max(30, nonNegativeInt(body.minimum_unpaid_meal_minutes) ?? 30),
+    breakTypes: Array.isArray(body.break_types)
+      ? (['paid_rest', 'unpaid_meal', 'on_duty_meal'] as const).filter((type) => list(body.break_types, 'break_types').includes(type))
+      : ['paid_rest', 'unpaid_meal'],
     timezone: text(body.timezone) ?? 'Pacific/Guam',
     serverNow,
     observedAtMs: Date.now(),
@@ -1723,6 +1802,9 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     scheduleWindow: parseScheduleWindow(body.schedule_window),
     practiceChoices: parseClockPracticeChoices(body.practice_choices),
     locationRules: parseClockLocationRules(body.location_rules),
+    clockRules: parseClockRules(body.clock_rules),
+    hoursAlerts: parseHoursAlerts(body.hours_alerts),
+    workCategory: parseWorkCategory(body.work_category),
   };
 }
 

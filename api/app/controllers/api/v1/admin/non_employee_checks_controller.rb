@@ -97,8 +97,9 @@ module Api
 
           created = false
           ActiveRecord::Base.transaction(requires_new: true) do
-            check.company.lock!
-            if check.pay_period_id && PayPeriod.lock.find(check.pay_period_id).voided?
+            CheckWriteLock.lock!(company_id: check.company_id, pay_period_ids: [ check.pay_period_id ])
+            check.company.reload
+            if check.pay_period_id && PayPeriod.find(check.pay_period_id).voided?
               raise ArgumentError, "Cannot create a payment for a voided payroll"
             end
             needs_number = check.payment_method == "check" && check.check_number.blank?
@@ -167,7 +168,13 @@ module Api
           updated = false
           changed = []
           ActiveRecord::Base.transaction do
-            @check.company.lock!
+            # The company first, then the payment's current and target pay
+            # periods read under it, then the payment row.
+            CheckWriteLock.lock!(company_id: @check.company_id)
+            current_period_id = NonEmployeeCheck.where(id: @check.id).pick(:pay_period_id)
+            target_period_id = attrs.key?("pay_period_id") ? attrs["pay_period_id"] : current_period_id
+            CheckWriteLock.lock!(company_id: @check.company_id, pay_period_ids: [ current_period_id, target_period_id ])
+            @check.company.reload
             @check.lock!
             raise ArgumentError, "This software check is superseded by a payroll check" if @check.non_employee_check_supersession
             raise ArgumentError, "Cannot update a voided check" if @check.voided?
@@ -177,8 +184,7 @@ module Api
             if @check.payroll_liability_check_allocations.exists? && locked_field_change?(attrs, LIABILITY_LOCKED_FIELDS)
               raise ArgumentError, "Void and recreate a liability payment to change its recipient, amount, method, or reporting period"
             end
-            target_period_id = attrs.key?("pay_period_id") ? attrs["pay_period_id"] : @check.pay_period_id
-            if target_period_id && PayPeriod.lock.find(target_period_id).voided?
+            if target_period_id && PayPeriod.find(target_period_id).voided?
               raise ArgumentError, "Cannot attach or update a payment for a voided payroll"
             end
             before_snapshot = audit_snapshot(@check)
@@ -294,7 +300,7 @@ module Api
         # DELETE /api/v1/admin/non_employee_checks/:id
         def destroy
           NonEmployeeCheck.transaction do
-            Company.lock.find(@check.company_id)
+            @check.lock_check_write!
             @check.lock!
             if RemittanceSettlement.where(company_id: @check.company_id).naming_payments(@check.id).exists?
               return render json: { error: "This check is linked to recorded remittance proof and must remain in payment history" },
@@ -411,13 +417,7 @@ module Api
         def mark_all_printed
           checks = printable_batch_checks(include_printed: false)
           return if performed?
-          marked_count = 0
-          NonEmployeeCheck.transaction do
-            checks.each do |check|
-              check.mark_printed!
-              marked_count += 1
-            end
-          end
+          marked_count = NonEmployeeCheck.mark_all_printed!(checks)
 
           render json: { marked_printed: marked_count }
         rescue ArgumentError => e
@@ -683,15 +683,14 @@ module Api
           raise ArgumentError, "Check number must be greater than 0" if normalized.to_i < 1
           raise ArgumentError, "Check number cannot exceed 9,999,999" if normalized.to_i > 9_999_999
 
-          if PayrollItem.where(company_id: current_company_id, check_number: normalized).exists?
-            raise ArgumentError, "Check number #{normalized} is already used by a payroll check"
+          # By number identity (CheckNumberIdentity): a padded copy is the same number.
+          conflict = Company.find(current_company_id).check_number_conflicts([ normalized ],
+            excluding_non_employee_check_ids: Array(excluding_non_employee_check_id))[normalized]
+          case conflict
+          when :payroll then raise ArgumentError, "Check number #{normalized} is already used by a payroll check"
+          when :retired then raise ArgumentError, Company.retired_check_number_message(normalized)
+          when :standalone then raise ArgumentError, "Check number #{normalized} is already used by another non-employee check"
           end
-
-          duplicate_scope = NonEmployeeCheck.where(company_id: current_company_id, check_number: normalized)
-          duplicate_scope = duplicate_scope.where.not(id: excluding_non_employee_check_id) if excluding_non_employee_check_id
-          return unless duplicate_scope.exists?
-
-          raise ArgumentError, "Check number #{normalized} is already used by another non-employee check"
         end
 
         def advance_next_check_number!(company, check_number)

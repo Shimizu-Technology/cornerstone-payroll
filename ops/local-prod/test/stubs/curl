@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# curl stub: logs the call; never reaches the network.
+# clean_env drops the test's variables but keeps HOME (the test's $T/home).
+STUB_DIR="${STUB_DIR:-$HOME/../stub}" STUB_LOG="${STUB_LOG:-$HOME/../stub.log}"
+printf 'curl %s\n' "$*" >>"$STUB_LOG"
+exit "$(cat "$STUB_DIR/curl.exit" 2>/dev/null || echo 0)"

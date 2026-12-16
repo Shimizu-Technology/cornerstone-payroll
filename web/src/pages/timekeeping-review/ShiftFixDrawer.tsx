@@ -2,6 +2,7 @@ import { useId, type FormEvent, type RefObject } from 'react';
 import { ChevronDown, Clock, ShieldAlert, X } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
+import { HoursAlertSummary, WorkCategorySegments } from '@/components/timekeeping/ClockRulesReview';
 import { ShiftHistory } from '@/components/timekeeping/ShiftReviewExtras';
 import { formatGuamInstant } from '@/lib/guam-instant';
 import { Badge } from '@/components/ui/badge';
@@ -40,9 +41,11 @@ import {
   isShiftStillClockedIn,
   locationCheckText,
   OT_STATUS_LABEL,
-  REVIEW_STATUS_BADGE,
+  needsReapproval,
   reviewStatusLabel,
   shiftSourceLabel,
+  shiftStatusBadge,
+  shiftStatusLabel,
   WEEKDAY_NAMES,
   workerDisplayName,
 } from './review-formatters';
@@ -75,7 +78,7 @@ interface ShiftFixDrawerProps {
   open: boolean;
   onClose: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
-  audience: 'staff' | 'supervisor';
+  audience: 'staff' | 'supervisor' | 'client';
   canAttest: boolean;
   shift: TimekeepingShiftReviewItem | null;
   detailLoading: boolean;
@@ -363,13 +366,15 @@ export function ShiftFixDrawer({
               {/* Status & flag strip */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={REVIEW_STATUS_BADGE[shift.current_review_status] ?? 'default'}>
-                    {reviewStatusLabel(shift.current_review_status)}
+                  <Badge variant={shiftStatusBadge(shift)}>
+                    {shiftStatusLabel(shift)}
                   </Badge>
                   {stillClockedIn && <Badge variant="warning">Still clocked in</Badge>}
                   {shift.stuck && <Badge variant="danger">Stuck (12+ hrs)</Badge>}
                   {shift.auto_closure && <Badge variant="warning">Closed automatically</Badge>}
                   {shift.period_lock && <Badge variant="outline">Locked period</Badge>}
+                  {shift.hours_alert?.triggered && <Badge variant="warning">Hours alert</Badge>}
+                  {(shift.work_category?.switches.length ?? 0) > 0 && <Badge variant="outline">Switched work</Badge>}
                   {shift.effective.corrected && (
                     <Badge variant="outline">
                       Edited (revision {shift.source_revision.correction_revision})
@@ -403,6 +408,27 @@ export function ShiftFixDrawer({
                         : ''}
                   </span>
                 </div>
+              )}
+
+              {needsReapproval(shift) && shift.reapproval_reason && (
+                <Alert tone="warning">
+                  <div data-testid="shift-reapproval-callout" className="space-y-1">
+                    <p className="font-semibold">Needs re-approval</p>
+                    <p>{shift.reapproval_reason.summary}</p>
+                  </div>
+                </Alert>
+              )}
+
+              {shift.auto_approved && shift.current_decision && (
+                <Alert tone="info">
+                  <div data-testid="shift-auto-approved-callout" className="space-y-2">
+                    <p className="font-semibold">Auto-approved</p>
+                    <p>
+                      Approved automatically as an ordinary shift on {formatGuamDateTime(shift.current_decision.decided_at)}.
+                      {shift.current_decision.reason ? ` ${shift.current_decision.reason}` : ''}
+                    </p>
+                  </div>
+                </Alert>
               )}
 
               {error && <Alert tone="error">{error}</Alert>}
@@ -468,6 +494,11 @@ export function ShiftFixDrawer({
                     </p>
                   )}
                 </Alert>
+              )}
+
+              {shift.hours_alert && <HoursAlertSummary alert={shift.hours_alert} />}
+              {shift.work_category && shift.work_category.switches.length > 0 && (
+                <WorkCategorySegments workCategory={shift.work_category} />
               )}
 
               {shift.period_lock && (
@@ -1170,6 +1201,9 @@ export function ShiftFixDrawer({
                             <span className="font-semibold text-neutral-900">
                               {reviewStatusLabel(dec.review_status)}
                             </span>
+                            {dec.decision_source === 'auto_approval' && ' (auto-approved)'}
+                            {dec.decision_source === 'bulk_batch' && dec.review_batch_id && ` (batch #${dec.review_batch_id})`}
+                            {dec.decision_source === 'batch_undo' && dec.review_batch_id && ` (undo batch #${dec.review_batch_id})`}
                             {' · '}
                             {formatSecondsAsHours(dec.compensable_worked_seconds)}
                             {' · '}
@@ -1179,7 +1213,7 @@ export function ShiftFixDrawer({
                             )}
                             <span className="mt-0.5 block text-neutral-500">
                               {dec.reason ? `Note: ${dec.reason} · ` : ''}
-                              By {dec.actor_name || `User #${dec.actor_user_id}`} on {formatGuamDateTime(dec.decided_at)}
+                              By {dec.actor_name || (dec.decision_source === 'auto_approval' ? 'System (auto-approval)' : `User #${dec.actor_user_id}`)} on {formatGuamDateTime(dec.decided_at)}
                             </span>
                           </li>
                         ))}

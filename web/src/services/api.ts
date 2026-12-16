@@ -93,6 +93,9 @@ export function apiErrorMessage(
   if (status === 403 && isMfaRequiredCode(payload.code)) return message;
   if (status === 403 && payload.code === 'contained_company_restricted') return message;
   if (status === 409 && payload.code === 'sign_up_accepted') return message;
+  // Changed employee time (p2.10) carries its own next step; a reload would
+  // only show the same refusal again.
+  if (status === 409 && typeof payload.code === 'string' && SOURCE_TIME_CODES.has(payload.code)) return message;
   // These outcomes have a definite recovery step regardless of the endpoint.
   const recovery: Record<number, string> = {
     401: 'Sign in again, then retry.',
@@ -110,10 +113,17 @@ export function apiErrorMessage(
 
 import type { ConnectorHealth } from '@/lib/connector-health';
 import { WRITE_MAINTENANCE_EVENT } from './write-maintenance';
+import { isPayrollReleaseRefusal, notifyPayrollSourceFreshness } from '@/lib/payroll-source-freshness-event';
 import { requestHoursSourceChoice, type HoursSourceChoice, type HoursSourceConflict } from './hours-source-choice';
 import { requestWorksheetDraftConfirmation, type WorksheetDraftOverlapRow, type WorksheetDraftState } from './worksheet-draft-prompt';
 
 export const MFA_REQUIRED_EVENT = 'payroll:mfa-required';
+const SOURCE_TIME_CODES = new Set([
+  'payroll_time_changed', 'payroll_source_changed', 'payroll_source_unsealed', 'payroll_revision_changed',
+  // Apply Payroll time (p2.11) refusals carry their own next step.
+  'stale_manifest', 'already_on_another_run', 'projection_pending', 'payroll_approved', 'payroll_committed',
+  'payroll_time_stale', 'payroll_time_not_authorized',
+]);
 export const MFA_REQUIRED_CODES = new Set(['mfa_required', 'mfa_enrollment_required']);
 
 export function isMfaRequiredCode(code: unknown): code is 'mfa_required' | 'mfa_enrollment_required' {
@@ -242,6 +252,7 @@ async function readApiError(response: Response, options?: { readOnly?: boolean; 
     // A silent read leaves the second-step prompt to the request that reports it.
     if (options?.notifyMfa !== false) globalThis.window?.dispatchEvent(new CustomEvent(MFA_REQUIRED_EVENT, { detail: { code: payload.code, message } }));
   }
+  if (isPayrollReleaseRefusal(response.url, response.status)) notifyPayrollSourceFreshness();
   if (error.isWriteMaintenance) {
     const seconds = Number(response.headers.get('Retry-After'));
     error.retryAfterMs = Number.isSafeInteger(seconds) && seconds > 0 ? seconds * 1000 : 60_000;
@@ -261,6 +272,7 @@ class ApiClient {
   private activeOrganizationId: number | null = null;
   private activeFinanceBookId: number | null = null;
   private userId: number | null = null;
+  private clientPortal = false;
   private prefetchDepth = 0;
   private forgetDepth = 0;
 
@@ -274,9 +286,14 @@ class ApiClient {
   }
 
   /** The signed-in user /auth/me last answered with; part of every prefetch key. */
-  setUserId(userId: number | null) {
-    if (userId !== this.userId) forgetPrefetchedReads();
+  setUserId(userId: number | null, clientPortal = false) {
+    if (userId !== this.userId || clientPortal !== this.clientPortal) forgetPrefetchedReads();
+    this.clientPortal = clientPortal;
     this.userId = userId;
+  }
+
+  get isClientPortal() {
+    return this.clientPortal;
   }
 
   /**
@@ -783,6 +800,7 @@ import type {
   CheckItem,
   CheckLayoutResponse,
   CheckSettings,
+  NextCheckNumberAdvanceConfirmation,
   CheckRegister,
   CheckRegisterSourceType,
   CheckStockType,
@@ -1999,6 +2017,23 @@ export const payPeriodsApi = {
     api.get<{ receipt: PayrollRunReceipt }>(`/admin/pay_periods/${id}/receipt`, undefined, { companyId }),
   receiptPdf: (id: number, companyId?: number) =>
     api.getBlobWithParams(`/admin/pay_periods/${id}/receipt/pdf`, undefined, { companyId }),
+  sourceFreshness: (id: number, companyId?: number) =>
+    api.get<{ source_freshness: import('@/types').PayrollSourceFreshness }>(
+      `/admin/pay_periods/${id}/source_freshness`, undefined, { companyId }
+    ),
+  recordLateCorrection: (
+    id: number,
+    companyId: number,
+    body: { expected_source_digest: string; paying_path: string; deliver_by: string; reason: string; target_pay_period_id?: number }
+  ) =>
+    api.post<{ disposition_id: number; source_freshness: import('@/types').PayrollSourceFreshness }>(
+      `/admin/pay_periods/${id}/source_freshness/dispositions`, body, { companyId }
+    ),
+  linkLateCorrectionPayroll: (id: number, companyId: number, dispositionId: number, targetPayPeriodId: number) =>
+    api.post<{ delivery_id: number; source_freshness: import('@/types').PayrollSourceFreshness }>(
+      `/admin/pay_periods/${id}/source_freshness/dispositions/${dispositionId}/deliveries`,
+      { target_pay_period_id: targetPayPeriodId }, { companyId }
+    ),
   reviewWageWarning: (id: number, companyId: number, warningKey: string, reason: string) =>
     api.post<{ wage_warnings: import('@/types').PayrollWageWarning[] }>(
       `/admin/pay_periods/${id}/review_wage_warning`, { warning_key: warningKey, reason }, { companyId }
@@ -2039,9 +2074,11 @@ export const payPeriodsApi = {
       { reason },
       { companyId }
     ),
-  publishAireCalendar: (id: number) =>
+  publishAireCalendar: (id: number, companyId?: number) =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState; created: boolean }>(
-      `/admin/pay_periods/${id}/aire_payroll_calendar/publish`
+      `/admin/pay_periods/${id}/aire_payroll_calendar/publish`,
+      undefined,
+      companyId === undefined ? {} : { companyId }
     ),
   refreshAireCalendar: (id: number): Promise<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState }> =>
     api.post<{ aire_payroll_calendar: import('@/types').AirePayrollCalendarState }>(
@@ -3157,6 +3194,12 @@ export const payrollItemsApi = {
     api.delete<void>(`/admin/pay_periods/${payPeriodId}/payroll_items/${id}`),
   recalculate: (payPeriodId: number, id: number) =>
     api.post<{ payroll_item: PayrollItem }>(`/admin/pay_periods/${payPeriodId}/payroll_items/${id}/recalculate`),
+  /** Clears certified pay from a paycheck (audited, reason required); works with certified payroll on or off. */
+  resetCertifiedPay: (payPeriodId: number, id: number, reason: string, companyId?: number) =>
+    api.post<{ payroll_item: PayrollItem }>(`/admin/pay_periods/${payPeriodId}/payroll_items/${id}/reset_certified_pay`, { reason }, { companyId }),
+  /** Removes workers' certified hours from a draft or calculated run (audited, reason required). */
+  discardCertifiedHours: (payPeriodId: number, employeeIds: number[], reason: string, companyId?: number) =>
+    api.post<{ removed: number }>(`/admin/pay_periods/${payPeriodId}/discard_certified_hours`, { employee_ids: employeeIds, reason }, { companyId }),
   updatePaymentMethod: (payPeriodId: number, id: number, method: import('@/types').PaymentDeliveryMethod, options?: { reason?: string; confirm_not_paid?: boolean; update_employee_default?: boolean; retire_existing_check?: boolean; confirm_check_cancelled?: boolean; cancellation_evidence_reference?: string; expected_check_number?: string | null }, companyId?: number) =>
     api.patch<{ payroll_item: PayrollItem; pay_period_status: string; payment_method_review?: { reapproval_pay_period_ids: number[] } }>(
       `/admin/pay_periods/${payPeriodId}/payroll_items/${id}/payment_method`,
@@ -4778,6 +4821,19 @@ export const payStubsApi = {
 // ============================================================
 // CPR-66: Check Printing API
 // ============================================================
+/** One paycheck as "Record issued" reviews it. The fingerprint covers what is shown here and the check's issuance. */
+export interface CheckIssueReviewRow {
+  payroll_item_id: number;
+  check_number: string;
+  net_pay: string;
+  payee: string | null;
+  payee_address: string | null;
+  check_date: string | null;
+  fingerprint: string;
+}
+
+export type CheckDeliveryMethod = 'hand_delivery' | 'mail' | 'courier' | 'other';
+
 export const checksApi = {
   // List all checks for a committed pay period
   list: (payPeriodId: number) =>
@@ -4810,10 +4866,12 @@ export const checksApi = {
   updateCheckNumbers: (
     payPeriodId: number,
     changes: Array<{ source_type: 'payroll_item' | 'non_employee_check'; source_id: number; check_number: string | null }>,
-    reason?: string
+    reason?: string,
+    // Sent only after the person confirmed moving the next check number forward.
+    confirmation?: NextCheckNumberAdvanceConfirmation
   ) => api.patch<{ updated_count: number; check_print_queue: CheckPrintQueueResponse }>(
     `/admin/pay_periods/${payPeriodId}/check_numbers`,
-    { changes, reason }
+    { changes, reason, ...confirmation }
   ),
 
   createPrintGeneration: (
@@ -4859,14 +4917,40 @@ export const checksApi = {
   markPrinted: (payrollItemId: number) =>
     api.post<{ payroll_item: CheckItem; already_printed: boolean }>(`/admin/payroll_items/${payrollItemId}/check/mark_printed`),
 
+  // What "Record issued" shows for each paycheck, with the fingerprint that records it.
+  issueReview: (payPeriodId: number, payrollItemIds: number[]) => {
+    const params = new URLSearchParams();
+    payrollItemIds.forEach((id) => params.append('payroll_item_ids[]', String(id)));
+    return api.get<{ data: { checks: CheckIssueReviewRow[] } }>(`/admin/pay_periods/${payPeriodId}/checks/issue_review?${params.toString()}`);
+  },
+
   markDelivered: (payrollItemId: number, data: {
     delivered_on: string;
-    delivery_method: 'hand_delivery' | 'mail' | 'courier' | 'other';
+    delivery_method: CheckDeliveryMethod;
     attestation: boolean;
+    expected_check_number: string;
+    expected_net_pay: string;
+    expected_fingerprint: string;
+    year_change_confirmed?: boolean;
     evidence_reference?: string;
     note?: string;
   }): Promise<{ data: { payroll_item: CheckItem }; meta: { already_delivered: boolean } }> =>
     api.post<{ data: { payroll_item: CheckItem }; meta: { already_delivered: boolean } }>(`/admin/payroll_items/${payrollItemId}/check/mark_delivered`, data),
+
+  // Record one handoff for several prepared or printed paychecks. All or nothing.
+  // Each check carries the number and net amount the person reviewed; a changed check refuses the batch.
+  markAllDelivered: (payPeriodId: number, data: {
+    checks: Array<{ payroll_item_id: number; check_number: string; net_pay: string; fingerprint: string }>;
+    delivered_on: string;
+    delivery_method: CheckDeliveryMethod;
+    attestation: boolean;
+    year_change_confirmed?: boolean;
+    evidence_reference?: string;
+    note?: string;
+  }) =>
+    api.post<{ data: { payroll_items: CheckItem[] }; meta: { recorded_count: number; already_delivered_count: number } }>(
+      `/admin/pay_periods/${payPeriodId}/checks/mark_all_delivered`, data
+    ),
 
   confirmDirectDepositPayment: (payrollItemId: number, data: {
     settled_on: string; bank_reference: string; attestation: boolean; note?: string;
@@ -4875,10 +4959,11 @@ export const checksApi = {
   ),
 
   // Correct an assigned check number without changing payroll values
-  updateCheckNumber: (payrollItemId: number, checkNumber: string, reason?: string) =>
+  updateCheckNumber: (payrollItemId: number, checkNumber: string, reason?: string, confirmation?: NextCheckNumberAdvanceConfirmation) =>
     api.patch<{ payroll_item: CheckItem }>(`/admin/payroll_items/${payrollItemId}/check_number`, {
       check_number: checkNumber,
       reason,
+      ...confirmation,
     }),
 
   // Void a check
@@ -4931,8 +5016,12 @@ export const checksApi = {
   updateSettings: (settings: Partial<CheckSettings> & { printer_profile_lock_version?: number | null }) =>
     api.patch<{ check_settings: CheckSettings }>('/admin/companies/check_settings', settings),
 
-  updateNextCheckNumber: (next_check_number: number) =>
-    api.patch<{ check_settings: CheckSettings }>('/admin/companies/next_check_number', { next_check_number }),
+  // expected_next_check_number: the number this change starts from; if someone
+  // else changed it first, the server saves nothing and answers 409.
+  updateNextCheckNumber: (next_check_number: number, expected_next_check_number?: number) =>
+    api.patch<{ check_settings: CheckSettings; next_check_number_before: number; next_check_number_after: number }>(
+      '/admin/companies/next_check_number', { next_check_number, expected_next_check_number }
+    ),
 
   // Download alignment test PDF through authenticated API client
   alignmentTestPdf: (checkSettings: {
@@ -5060,6 +5149,17 @@ export interface CompanyListItem {
   hr_checklists_enabled?: boolean;
   form_941x_workspace_available?: boolean;
   firm_ops_enabled?: boolean;
+  /** Staff only: the phone clock has been on for this client at some point. */
+  timekeeping_used?: boolean;
+  /** Staff only: the phone clock is switched on for this client right now. */
+  phone_clock_on?: boolean;
+  /** Staff only: cutoff notices are on, which opens leave and pay stub requests for a real client. */
+  cutoff_controls_on?: boolean;
+  /** Staff only: this client is its organization's practice company, the only one with practice choices and Tax time history. */
+  timekeeping_practice_company?: boolean;
+  manage_client_timekeeping?: boolean;
+  /** Staff only: this client has an active AIRE connection. */
+  aire_source_active?: boolean;
   has_blocked_lifecycle_activation?: boolean;
   has_open_employee_verifications?: boolean;
   employee_lifecycle_mode?: import('@/services/clientEmployeeLifecycle').EmployeeLifecycleMode;
@@ -5089,6 +5189,10 @@ export interface CompanyListItem {
   practice_portal?: boolean;
   /** The employee app switch's company rule: an active live client or demo company. */
   employee_app_switch_eligible?: boolean;
+  /** Whether this company's employee app is switched on and open today. */
+  employee_portal_enabled?: boolean;
+  /** Whether this company passes the p3.11 final-pay rehearsal demo gate (excludes real companies, practice copies, and legacy demos). */
+  final_pay_rehearsal_enabled?: boolean;
   test_workspace_purpose?: 'sandbox' | 'migration_rehearsal' | 'training_replay' | 'backup_snapshot' | null;
   test_workspace_purpose_label?: string;
   test_workspace_manifest?: Record<string, unknown>;
@@ -7109,6 +7213,12 @@ export interface PayrollReminderLog {
   reminder_type: string;
   sent_at: string;
   recipients_snapshot: string[];
+  /** A "next pay period not ready" email is attempted once per recipient and never resent. */
+  not_delivered_recipients?: string[];
+  /** The send's answer was lost, so the email may or may not have arrived. */
+  delivery_unknown_recipients?: string[];
+  /** Not sent: the period became ready, or the address was removed, before its turn. */
+  skipped_recipients?: { not_needed?: string[]; removed?: string[] };
   expected_pay_date: string | null;
   /** Payday a files_due / approval_due reminder was sent for; kept if the pay period's payday changes later. */
   scheduled_pay_date?: string | null;
@@ -8193,8 +8303,8 @@ type AuthMeResponse =
 
 // Prefetched reads are keyed by the user /auth/me names, so a different person never receives them.
 function rememberSignedInUser(response: AuthMeResponse): AuthMeResponse {
-  const user = (response as { user?: { id?: number } | null } | null)?.user;
-  api.setUserId(typeof user?.id === 'number' ? user.id : null);
+  const user = response?.user;
+  api.setUserId(typeof user?.id === 'number' ? user.id : null, user?.role === 'client');
   return response;
 }
 

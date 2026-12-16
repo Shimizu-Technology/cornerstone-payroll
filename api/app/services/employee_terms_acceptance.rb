@@ -23,8 +23,23 @@ module EmployeeTermsAcceptance
     terms = EmployeeTermsVersion.current
     return nil unless terms
 
+    previous_version = accepted_version(link)
+    accepted = previous_version == terms.version
     { version: terms.version, title: EmployeeTermsVersion::TITLE, terms_url: terms.terms_url,
-      privacy_url: terms.privacy_url, accepted: accepted_version(link) == terms.version }
+      privacy_url: terms.privacy_url, accepted: accepted,
+      changed_documents: accepted ? [] : changed_documents(terms, previous_version) }
+  end
+
+  def changed_documents(current_terms, previous_version)
+    return [] if previous_version.blank?
+
+    previous = EmployeeTermsVersion.find_by(version: previous_version)
+    return [] unless previous
+
+    changed = []
+    changed << "terms" if previous.terms_url != current_terms.terms_url
+    changed << "privacy" if previous.privacy_url != current_terms.privacy_url
+    changed
   end
 
   # Returns :accepted, or :terms_updated when the version agreed to is no

@@ -57,9 +57,12 @@ describe('new terms at sign-in', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<EmployeeApp />);
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'We updated our terms' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Please review and accept again' })).toBeTruthy();
+    expect(screen.getByText(/An updated version of the Employee App Terms or Privacy Notice is now in effect, so we’re asking you to review and accept again\./)).toBeTruthy();
+    expect(screen.getByText(/Nothing is wrong with your account\./)).toBeTruthy();
     expect(screen.getByText('Harbor Finch Kitchen')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Employee App Terms' }).getAttribute('href')).toBe('/legal/terms/2');
+    expect(screen.getByRole('link', { name: 'Privacy Notice' }).getAttribute('href')).toBe('/privacy');
     expect(screen.queryByRole('navigation', { name: /main|tabs/i })).toBeNull();
 
     // Nothing is sent until the box is ticked.
@@ -69,9 +72,128 @@ describe('new terms at sign-in', () => {
 
     await userEvent.click(screen.getByRole('checkbox'));
     await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }));
-    await waitFor(() => expect(screen.queryByRole('heading', { name: 'We updated our terms' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Please review and accept again' })).toBeNull());
     const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({ terms_version: '2026-12-11.terms-v2.privacy-static' });
+  });
+
+  it('shows a privacy-only heading and copy when only the Privacy Notice changed and records re-acceptance', async () => {
+    signedIn();
+    let accepted = false;
+    const updatedPrivacy = () => ({
+      version: '2026-12-15',
+      title: 'Employee App Terms',
+      terms_url: '/legal/employee-terms-2026-12-11.html',
+      privacy_url: '/legal/employee-privacy-2026-12-15.html',
+      changed_documents: ['privacy'],
+      accepted,
+    });
+    const fetchMock = respond({
+      'GET /employee/links': () => Response.json([{ id: 3, company_name: 'Harbor Finch Kitchen', status: 'active' }]),
+      'GET /employee/context': () => Response.json({ first_name: 'Maya', features: { stubs: true }, terms: updatedPrivacy() }),
+      'POST /employee/terms_acceptance': () => {
+        accepted = true;
+        return Response.json({ terms: updatedPrivacy() });
+      },
+      'GET /employee/statements': () => Response.json({ statements: [], years: [], next_page: null }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Updated Privacy Notice' })).toBeTruthy();
+    expect(screen.getByText(/An updated Privacy Notice is now in effect.*phone clock-in location checks when enabled/i)).toBeTruthy();
+    expect(screen.getByText(/Nothing is wrong with your account\./)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Employee App Terms' }).getAttribute('href')).toBe('/legal/employee-terms-2026-12-11.html');
+    expect(screen.getByRole('link', { name: 'Privacy Notice' }).getAttribute('href')).toBe('/legal/employee-privacy-2026-12-15.html');
+
+    await userEvent.click(screen.getByRole('checkbox'));
+    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Updated Privacy Notice' })).toBeNull());
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST');
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ terms_version: '2026-12-15' });
+  });
+
+  it('recovers from a failed acceptance submission on retry', async () => {
+    signedIn();
+    let accepted = false;
+    let attempts = 0;
+    const fetchMock = respond({
+      'GET /employee/links': () => Response.json([{ id: 3, company_name: 'Harbor Finch Kitchen', status: 'active' }]),
+      'GET /employee/context': () => Response.json({ first_name: 'Maya', features: { stubs: true }, terms: { ...terms(accepted), changed_documents: ['terms', 'privacy'] } }),
+      'POST /employee/terms_acceptance': () => {
+        attempts += 1;
+        if (attempts === 1) return Response.json({ error: 'Temporary failure' }, { status: 500 });
+        accepted = true;
+        return Response.json({ terms: terms(true) });
+      },
+      'GET /employee/statements': () => Response.json({ statements: [], years: [], next_page: null }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Updated Terms and Privacy Notice' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('checkbox'));
+    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }));
+    expect(await screen.findByText('Couldn’t save your answer. Check your connection and try again.')).toBeTruthy();
+    expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(true);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Updated Terms and Privacy Notice' })).toBeNull());
+    expect(attempts).toBe(2);
+  });
+
+  it('reloads the newest version when submission hits a terms_updated conflict', async () => {
+    signedIn();
+    let accepted = false;
+    let version = '2026-12-13';
+    const currentTerms = () => ({
+      version,
+      title: 'Employee App Terms',
+      terms_url: '/legal/employee-terms-2026-12-11.html',
+      privacy_url: `/legal/employee-privacy-${version}.html`,
+      changed_documents: ['privacy'],
+      accepted,
+    });
+    const fetchMock = respond({
+      'GET /employee/links': () => Response.json([{ id: 3, company_name: 'Harbor Finch Kitchen', status: 'active' }]),
+      'GET /employee/context': () => Response.json({ first_name: 'Maya', features: { stubs: true }, terms: currentTerms() }),
+      'POST /employee/terms_acceptance': (init) => {
+        const sent = JSON.parse(String(init?.body)) as { terms_version: string };
+        if (sent.terms_version === '2026-12-13') {
+          version = '2026-12-15';
+          return Response.json({ error: 'The terms were updated. Please review them again.', code: 'terms_updated' }, { status: 409 });
+        }
+        accepted = true;
+        return Response.json({ terms: currentTerms() });
+      },
+      'GET /employee/statements': () => Response.json({ statements: [], years: [], next_page: null }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(<EmployeeApp />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Updated Privacy Notice' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Privacy Notice' }).getAttribute('href')).toBe('/legal/employee-privacy-2026-12-13.html');
+
+    await userEvent.click(screen.getByRole('checkbox'));
+    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }));
+
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Privacy Notice' }).getAttribute('href')).toBe('/legal/employee-privacy-2026-12-15.html'));
+    await userEvent.click(screen.getByRole('button', { name: 'Agree and continue' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Updated Privacy Notice' })).toBeNull());
+  });
+
+  it('lets the worker sign out from the re-acceptance screen', async () => {
+    signedIn();
+    vi.stubGlobal('fetch', respond({
+      'GET /employee/links': () => Response.json([{ id: 3, company_name: 'Harbor Finch Kitchen', status: 'active' }]),
+      'GET /employee/context': () => Response.json({ first_name: 'Maya', features: { stubs: true }, terms: { ...terms(false), changed_documents: ['privacy'] } }),
+    }));
+    render(<EmployeeApp />);
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Updated Privacy Notice' })).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    await waitFor(() => expect(sessionStorage.getItem('employee-dev-preview-signed-in')).toBeNull());
+    expect(await screen.findByRole('link', { name: 'Sign in' })).toBeTruthy();
   });
 
   it('never asks a former employee, who keeps read-only access to their documents', async () => {
@@ -84,7 +206,7 @@ describe('new terms at sign-in', () => {
     render(<EmployeeApp />);
 
     expect(await screen.findByText(/Jan 31, 2099/)).toBeTruthy();
-    expect(screen.queryByRole('heading', { name: 'We updated our terms' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Please review and accept again' })).toBeNull();
   });
 
   it('names the employer and offers the other employers to someone with more than one', async () => {
@@ -100,7 +222,7 @@ describe('new terms at sign-in', () => {
     render(<EmployeeApp />);
 
     await userEvent.click(await screen.findByRole('button', { name: /Harbor Finch Kitchen/ }));
-    expect(await screen.findByRole('heading', { name: 'We updated our terms' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Please review and accept again' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Switch to Reef Line Cafe' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Switch to Harbor Finch Kitchen' })).toBeNull();
   });
@@ -120,7 +242,7 @@ describe('switching employers from the terms screen', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: /Harbor Finch Kitchen/ }));
-    expect(await screen.findByRole('heading', { name: 'We updated our terms' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Please review and accept again' })).toBeTruthy();
     return fetchMock;
   }
 

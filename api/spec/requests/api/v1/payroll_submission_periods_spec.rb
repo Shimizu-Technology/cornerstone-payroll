@@ -94,6 +94,24 @@ RSpec.describe "Pay-period submissions", type: :request do
       expect(response.parsed_body.dig("meta", "derives_from_schedule")).to be(true)
     end
 
+    it "lists and accepts files for an unanchored weekly period without a pay run" do
+      schedule.update!(ends_on: Date.new(2026, 11, 8))
+      weekly_schedule = create(:company_pay_schedule, company: company, frequency: "weekly", period_rule: "weekly",
+        period_start_weekday: 1, period_anchor_date: nil, effective_on: Date.new(2026, 11, 9))
+
+      weekly_ref = "2026-11-09_2026-11-15"
+      get client_base
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("meta", "derives_from_schedule")).to be(true)
+      expect(data).to include(a_hash_including("ref" => weekly_ref, "pay_date" => "2026-11-20", "open_for_files" => true))
+
+      send_package(weekly_ref)
+      expect(response).to have_http_status(:created)
+      expect(PayrollSubmission.last.period).to have_attributes(
+        company_pay_schedule: weekly_schedule, source: "schedule", pay_period_id: nil
+      )
+    end
+
     it "refuses periods the schedule does not offer and other companies' periods" do
       get "#{client_base}/2026-11-03_2026-11-16"
       expect(response).to have_http_status(:not_found)

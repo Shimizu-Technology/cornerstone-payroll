@@ -624,7 +624,7 @@ class OperatingProfileCatalog
     ),
     Entry.new(
       id: "subdomain_enabled",
-      label: "Branded client subdomain enabled",
+      label: "Company web address for the employee app",
       section: "platform",
       storage: :option,
       type: "boolean",

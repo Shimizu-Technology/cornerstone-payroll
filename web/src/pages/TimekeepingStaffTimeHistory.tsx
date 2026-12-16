@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { type ReactElement, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { ArrowLeft, ExternalLink, Upload } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -13,6 +14,7 @@ import { safeExternalUrl } from '@/lib/safe-url';
 import { ApiError } from '@/services/api';
 import {
   timekeepingStaffTimeHistoryApi as historyApi,
+  type BulkAcceptUnassignedResponse,
   type HistoryEntry,
   type HistoryExportFile,
   type HistoryItem,
@@ -329,6 +331,156 @@ function parseExportFile(text: string): HistoryExportFile {
   return parsed as HistoryExportFile;
 }
 
+type ReloadResult = { ok: true } | { ok: false; error: string };
+
+function BulkAcceptUnassignedDialog({
+  open,
+  count,
+  filter,
+  countStale,
+  staleError,
+  onOpenChange,
+  onCountStale,
+  onCompleted,
+  onReload,
+}: {
+  open: boolean;
+  count: number;
+  filter: HistoryItemFilter;
+  countStale: boolean;
+  staleError: string;
+  onOpenChange: (open: boolean) => void;
+  onCountStale: (message: string) => void;
+  onCompleted: (result: BulkAcceptUnassignedResponse, submittedFilter: HistoryItemFilter) => void;
+  onReload: () => Promise<ReloadResult>;
+}): ReactElement {
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [reloading, setReloading] = useState(false);
+  const [error, setError] = useState('');
+  const reasonId = useId();
+
+  useEffect(() => {
+    if (open) {
+      setReason('');
+      setError('');
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (open && count === 0 && !saving) {
+      onOpenChange(false);
+    }
+  }, [open, count, saving, onOpenChange]);
+
+  const itemLabel = count === 1 ? 'item' : 'items';
+  const title = count === 1
+    ? "Accept 1 'Time with no client' item as recorded"
+    : `Accept all ${count} 'Time with no client' items as recorded`;
+  const displayedError = error || (countStale ? staleError : '');
+
+  async function submit(): Promise<void> {
+    const submittedFilter = filter;
+    setSaving(true);
+    setError('');
+    try {
+      const result = await historyApi.bulkAcceptUnassigned(count, reason, submittedFilter);
+      onCompleted(result, submittedFilter);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && errorCode(err) === 'unassigned_count_changed') {
+        const actual = (err.data as { details?: { actual_count?: number } } | undefined)?.details?.actual_count;
+        const message = typeof actual === 'number'
+          ? `The number of open 'Time with no client' items changed before this saved (now ${actual}). Reload the list to review the current count before trying again.`
+          : "The number of open 'Time with no client' items changed before this saved. Reload the list to review the current count before trying again.";
+        onCountStale(message);
+      } else {
+        setError(errorMessage(err, "Could not accept these 'Time with no client' items."));
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleReload(): Promise<void> {
+    setReloading(true);
+    setError('');
+    try {
+      const result = await onReload();
+      if (!result.ok) {
+        onCountStale(result.error || 'Could not reload Tax time history. Try reloading again before confirming.');
+      }
+    } catch (err) {
+      onCountStale(errorMessage(err, 'Could not reload Tax time history. Try reloading again before confirming.'));
+    } finally {
+      setReloading(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (!saving && !reloading) onOpenChange(next); }} dismissOnEscape={!saving && !reloading}>
+      <DialogContent className="space-y-4">
+        <DialogHeader>
+          <DialogTitle className="break-words">{title}</DialogTitle>
+          <DialogDescription className="break-words">
+            This marks {count === 1 ? "the 1 open 'Time with no client' item" : `all ${count} open 'Time with no client' items`} as
+            {' '}“Accept as recorded” with the reason below. Other reconciliation items stay open, and nothing here becomes approved, billed, or paid.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-2">
+          <label htmlFor={reasonId} className={FIELD_LABEL}>Why</label>
+          <Textarea
+            id={reasonId}
+            rows={3}
+            maxLength={500}
+            value={reason}
+            disabled={saving || reloading}
+            placeholder="Explain why these entries had no client (for example, legacy internal or admin time)."
+            onChange={(event) => setReason(event.target.value)}
+          />
+          <p className="text-xs text-neutral-600">{reason.trim().length} / 500 characters · Recorded in the audit log.</p>
+        </div>
+        <div className="space-y-2">
+          <p role={displayedError ? 'alert' : undefined} aria-live="polite" className="min-h-5 break-words text-sm text-red-700">{displayedError}</p>
+          {countStale && (
+            <Button
+              type="button"
+              variant="outline"
+              className="min-h-[44px] w-full sm:w-auto"
+              loading={reloading}
+              loadingLabel="Reloading…"
+              onClick={() => void handleReload()}
+            >
+              Reload list
+            </Button>
+          )}
+        </div>
+        <DialogFooter className="gap-2 sm:gap-0">
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-[44px]"
+            disabled={saving || reloading}
+            onClick={() => onOpenChange(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            wrap
+            className="min-h-[44px]"
+            loading={saving}
+            loadingLabel="Accepting…"
+            disabled={saving || reloading || countStale || !reason.trim()}
+            onClick={() => void submit()}
+          >
+            Accept {count} {itemLabel} as recorded
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export default function TimekeepingStaffTimeHistory() {
   const [searchParams, setSearchParams] = useSearchParams();
   const filter = (FILTERS.find((option) => option.value === searchParams.get('status'))?.value ?? 'open') as HistoryItemFilter;
@@ -348,38 +500,49 @@ export default function TimekeepingStaffTimeHistory() {
   const [blocked, setBlocked] = useState<{ file: File; importId: string; exportId: string } | null>(null);
   const [stopReason, setStopReason] = useState('');
   const [stopping, setStopping] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [unassignedCountStale, setUnassignedCountStale] = useState(false);
+  const [unassignedStaleError, setUnassignedStaleError] = useState('');
   const stopReasonId = useId();
   const fileInput = useRef<HTMLInputElement>(null);
   // Only the newest request may fill the page: a slow answer for an earlier
   // filter must not replace the list for the current one.
   const requestSeq = useRef(0);
+  const filterRef = useRef<HistoryItemFilter>(filter);
+  filterRef.current = filter;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (targetFilter: HistoryItemFilter = filterRef.current): Promise<ReloadResult> => {
     const seq = ++requestSeq.current;
     setLoading(true);
     setError('');
     try {
-      const fresh = await historyApi.getWorkspace(filter);
-      if (seq !== requestSeq.current) return;
+      const fresh = await historyApi.getWorkspace(targetFilter);
+      if (seq !== requestSeq.current) return { ok: false, error: 'A newer load replaced this request.' };
       setWorkspace(fresh);
       setUnavailable(null);
+      setUnassignedCountStale(false);
+      setUnassignedStaleError('');
+      return { ok: true };
     } catch (err) {
-      if (seq !== requestSeq.current) return;
+      if (seq !== requestSeq.current) return { ok: false, error: 'A newer load replaced this request.' };
       if (err instanceof ApiError && err.status === 404) {
-        setUnavailable((err.data as { code?: string } | undefined)?.code === 'practice_company_only'
+        const message = (err.data as { code?: string } | undefined)?.code === 'practice_company_only'
           ? "Tax time history is only available to the organization's practice company."
-          : 'Phone clock is switched off for this company. Turn on the demo Phone clock module switch to import Tax time history.');
-      } else {
-        setError(errorMessage(err, 'Could not load Tax time history.'));
+          : "Time tracking isn't turned on for this company yet. Ask an administrator to turn on the Phone clock to import Tax time history.";
+        setUnavailable(message);
+        return { ok: false, error: message };
       }
+      const message = errorMessage(err, 'Could not load Tax time history.');
+      setError(message);
+      return { ok: false, error: message };
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
-  }, [filter]);
+  }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void load(filter);
+  }, [filter, load]);
 
   function updateParams(changes: Record<string, string | null>) {
     const next = new URLSearchParams(searchParams);
@@ -467,11 +630,29 @@ export default function TimekeepingStaffTimeHistory() {
     setNotice("Someone else already decided that item. The list now shows what's current, including their decision.");
   }
 
+  function onBulkCompleted(result: BulkAcceptUnassignedResponse, submittedFilter: HistoryItemFilter): void {
+    setBulkOpen(false);
+    setNotice(
+      result.resolved_count === 1
+        ? "Accepted 1 'Time with no client' item as recorded."
+        : `Accepted ${result.resolved_count} 'Time with no client' items as recorded.`,
+    );
+    if (submittedFilter === filterRef.current) {
+      requestSeq.current += 1;
+      setWorkspace(result.workspace);
+      setUnassignedCountStale(false);
+      setUnassignedStaleError('');
+    } else {
+      void load(filterRef.current);
+    }
+  }
+
   if (loading && !workspace && !unavailable) return <div className="p-6 text-sm text-muted-foreground">Loading Tax time history…</div>;
   if (unavailable) return <div className="p-6"><Alert tone="warning">{unavailable}</Alert></div>;
   if (!workspace) return <div className="p-6"><Alert tone="error">{error || 'Could not load Tax time history.'}</Alert></div>;
 
   const { summary } = workspace;
+  const openUnassignedCount = summary.items.open_by_kind.unassigned_time ?? 0;
   const unfinished = workspace.imports.find((item) => item.status === 'in_progress');
   const labels = workspace.dispositions;
   const totals: Array<[string, string]> = [
@@ -657,6 +838,26 @@ export default function TimekeepingStaffTimeHistory() {
                   );
                 })}
               </div>
+              {openUnassignedCount > 0 && (
+                <div className="mb-4 flex flex-col gap-2 rounded-lg border border-neutral-200 bg-neutral-50 p-4 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="min-w-0 break-words text-sm text-neutral-700">
+                    {openUnassignedCount === 1
+                      ? "1 open 'Time with no client' item can be accepted as recorded."
+                      : `${openUnassignedCount} open 'Time with no client' items can be accepted as recorded together with one reason.`}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    wrap
+                    className="min-h-[44px] w-full shrink-0 sm:w-auto"
+                    onClick={() => setBulkOpen(true)}
+                  >
+                    {openUnassignedCount === 1
+                      ? "Accept 1 'Time with no client' item as recorded"
+                      : `Accept all ${openUnassignedCount} 'Time with no client' items as recorded`}
+                  </Button>
+                </div>
+              )}
               {workspace.items.length === 0 ? (
                 <p className="py-3 text-muted-foreground">{filter === 'open' ? 'Nothing needs a decision.' : 'Nothing here.'}</p>
               ) : (
@@ -672,6 +873,21 @@ export default function TimekeepingStaffTimeHistory() {
               )}
             </CardContent>
           </Card>
+
+          <BulkAcceptUnassignedDialog
+            open={bulkOpen}
+            count={openUnassignedCount}
+            filter={filter}
+            countStale={unassignedCountStale}
+            staleError={unassignedStaleError}
+            onOpenChange={setBulkOpen}
+            onCountStale={(message) => {
+              setUnassignedCountStale(true);
+              setUnassignedStaleError(message);
+            }}
+            onCompleted={onBulkCompleted}
+            onReload={load}
+          />
         </>
       )}
     </div>

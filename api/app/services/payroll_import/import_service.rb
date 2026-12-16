@@ -180,7 +180,7 @@ module PayrollImport
         # The paycheck is about to be built: recalculation rewrites scheduled
         # loan lines, which an approved run freezes. A refused restore keeps
         # the approval.
-        LoanSchedules.release_frozen_lines!(pay_period, reason: "A worker was added back from a payroll import after approval.")
+        PayrollFrozenLines.release!(pay_period, reason: "A worker was added back from a payroll import after approval.")
 
         payroll_item.company_id = pay_period.company_id
         apply_employment!(payroll_item, employee)
@@ -221,7 +221,7 @@ module PayrollImport
     # recalculation rewrites scheduled loan lines, which an approved run
     # freezes. An apply that skips or refuses every row keeps the approval.
     def release_frozen_lines!
-      LoanSchedules.release_frozen_lines!(pay_period, reason: "A payroll import was applied after approval.")
+      PayrollFrozenLines.release!(pay_period, reason: "A payroll import was applied after approval.")
     end
 
     # Only for an employee with a scheduled loan, or one that had a schedule

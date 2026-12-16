@@ -16,11 +16,13 @@ import {
 } from './time-only-contracts';
 import { parseWorkLinesState, parseWorkLog, type SavedWorkLog, type WorkLinesState } from './work-lines-contracts';
 import { parseWorkSummary, type WorkSummaryState } from './work-summary-contracts';
+import { parseClockCategorySwitchResult, type ClockCategorySwitchResult } from './clock-rules-contracts';
 import type { WorkLineInput } from '@/lib/work-lines';
 import {
   parseWorkerScheduleState,
   type WorkerScheduleState,
 } from './schedule-contracts';
+import { parseWorkerLeaveRequest, parseWorkerLeaveState, type LeaveRequestInput, type WorkerLeaveRequest, type WorkerLeaveState } from './leave-contracts';
 import {
   accessDay, addressBody, identityBody, isoDate, locationBody, parseActivation, parseClockActionResult, parseClockState, parseContext, parseDeliveryConsents, parseHelpContacts, parseJob,
   parseProfile, parseStatementDetail, parseStatementPage, parseTaxForms, parseW2GuAccessProof, verificationIdFrom,
@@ -49,6 +51,7 @@ export type EmployeeApiErrorKind =
   | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
   | 'already_on_break' | 'not_on_break' | 'break_mismatch' | 'overlapping_break'
   | 'active_break_end_required' | 'no_active_break' | 'inconsistent_active_break' | 'invalid_break_time'
+  | 'invalid_breaks' | 'invalid_break_type'
   | 'invalid_break_relief' | 'invalid_recovery_parameters'
   | 'shift_not_found' | 'shift_already_completed' | 'exception_already_recorded'
   | 'meal_waiver_ineligible_duration' | 'split_shift_required' | 'split_shift_not_completed' | 'ambiguous_split_shift_pair'
@@ -56,15 +59,18 @@ export type EmployeeApiErrorKind =
   | 'mutual_consent_required' | 'extraordinary_emergency_required' | 'future_recovery_time' | 'invalid_recovery_interval'
   | 'clock_action_key_reused' | 'invalid_action_key'
   | 'assignment_changed' | 'site_not_assigned' | 'site_archived'
-  | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment'
-  | 'incomplete_work_choice'
+  | 'work_category_not_assigned' | 'work_category_archived' | 'no_active_assignment' | 'no_assignment_at_time'
+  | 'incomplete_work_choice' | 'invalid_site' | 'invalid_work_category' | 'invalid_assignment_version'
   | 'clock_in_too_early' | 'scheduled_shift_ended'
+  | 'leave_overlap' | 'leave_request_changed' | 'leave_request_not_cancellable' | 'undo_cancel_unavailable'
+  | 'other_description_required' | 'leave_too_long' | 'employee_terminated'
   | 'work_choice_retired' | 'work_choice_merged' | 'work_choices_unavailable'
   | 'invalid_work_choice' | 'client_required' | 'category_required_for_task' | 'category_not_for_client'
   | 'invalid_minutes' | 'invalid_description' | 'time_entry_key_reused'
   | 'work_details_required' | 'invalid_service_period' | 'invalid_lines' | 'split_total_mismatch' | 'session_too_old'
   | 'session_too_short' | 'work_lines_unavailable' | 'shift_already_split' | 'shift_not_completed' | 'work_log_key_reused'
-  | 'location_outside_site' | 'location_refused' | 'location_unavailable' | 'invalid_location' | 'location_rules_off';
+  | 'location_outside_site' | 'location_refused' | 'location_unavailable' | 'invalid_location' | 'location_rules_off'
+  | 'schedule_required' | 'on_break' | 'segment_too_short' | 'same_work_category' | 'too_many_switches' | 'period_locked';
 
 /** Work line refusals whose body says which line and what it needs (p2.03). */
 const WORK_LINE_DETAIL_CODES = new Set(['work_details_required', 'invalid_service_period', 'invalid_minutes', 'invalid_description',
@@ -211,6 +217,10 @@ export function errorForStatus(
     || code === 'future_recovery_time'
     || code === 'invalid_recovery_interval'
     || code === 'invalid_break_relief'
+    || code === 'invalid_break_time'
+    || code === 'invalid_breaks'
+    || code === 'invalid_break_type'
+    || code === 'overlapping_break'
     || code === 'invalid_recovery_parameters'
     || code === 'invalid_work_date'
     || code === 'site_not_assigned'
@@ -218,7 +228,15 @@ export function errorForStatus(
     || code === 'work_category_not_assigned'
     || code === 'work_category_archived'
     || code === 'no_active_assignment'
+    || code === 'no_assignment_at_time'
     || code === 'incomplete_work_choice'
+    || code === 'invalid_site'
+    || code === 'invalid_work_category'
+    || code === 'invalid_assignment_version'
+    || code === 'undo_cancel_unavailable'
+    || code === 'other_description_required'
+    || code === 'leave_too_long'
+    || code === 'employee_terminated'
     || code === 'invalid_work_choice'
     || code === 'client_required'
     || code === 'category_required_for_task'
@@ -233,6 +251,9 @@ export function errorForStatus(
     || code === 'session_too_short'
     || code === 'invalid_location'
     || code === 'location_rules_off'
+    || code === 'segment_too_short'
+    || code === 'same_work_category'
+    || code === 'too_many_switches'
   )) {
     return new EmployeeApiError(code, status, null, null, WORK_LINE_DETAIL_CODES.has(code) ? record(body) : null);
   }
@@ -267,6 +288,9 @@ export function errorForStatus(
     || code === 'assignment_changed'
     || code === 'clock_in_too_early'
     || code === 'scheduled_shift_ended'
+    || code === 'leave_overlap'
+    || code === 'leave_request_changed'
+    || code === 'leave_request_not_cancellable'
     || code === 'work_choice_retired'
     || code === 'work_choice_merged'
     || code === 'work_choices_unavailable'
@@ -278,6 +302,9 @@ export function errorForStatus(
     || code === 'location_outside_site'
     || code === 'location_refused'
     || code === 'location_unavailable'
+    || code === 'schedule_required'
+    || code === 'on_break'
+    || code === 'period_locked'
   )) {
     return new EmployeeApiError(code, status, null, code === 'work_choice_merged' ? replacementName(body) : null,
       WORK_LINE_DETAIL_CODES.has(code) ? record(body) : null);
@@ -372,6 +399,12 @@ function statementsQuery(year: number | null, page: number): string {
   const query = new URLSearchParams({ page: String(page) });
   if (year) query.set('year', String(year));
   return query.toString();
+}
+
+function leaveResult(data: unknown): WorkerLeaveRequest {
+  const parsed = parseWorkerLeaveRequest(record(data)?.leave_request);
+  if (!parsed) throw new EmployeeApiError('server');
+  return parsed;
 }
 
 function pathId(value: string): string {
@@ -669,6 +702,17 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     timeOnlySummaryFile(grantId: string, period: string, format: WorkSummaryFormat): Promise<Blob> {
       return summaryFile(summaryPath(`/employee/time_only/summary/${format}`, period), format, { timeOnlyGrantId: grantId });
     },
+    /** #879: null while the employer's cutoff notices are off or nothing is due yet. */
+    async cutoffNotice(linkId: string, signal?: AbortSignal): Promise<PhoneCutoffNotice | null> {
+      const data = await request<{ cutoff_notice?: unknown }>('/employee/clock/cutoff_notice', { linkId, signal });
+      return parseCutoffNotice(data?.cutoff_notice);
+    },
+    async acknowledgeCutoffNotice(linkId: string, notice: Pick<PhoneCutoffNotice, 'noticeId' | 'stage'>): Promise<PhoneCutoffNotice | null> {
+      const data = await request<{ cutoff_notice?: unknown }>('/employee/clock/cutoff_notice/acknowledge', {
+        linkId, method: 'POST', body: { notice_id: notice.noticeId, stage: notice.stage },
+      });
+      return parseCutoffNotice(data?.cutoff_notice);
+    },
     async clockStatus(linkId: string, signal?: AbortSignal): Promise<PhoneClockState> {
       const parsed = parseClockState(await request<unknown>('/employee/clock', { linkId, signal }));
       if (!parsed) throw new EmployeeApiError('server');
@@ -702,6 +746,17 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       );
       const replayed = response.headers.get('X-Idempotent-Replay') === 'true';
       const parsed = parseClockActionResult(await readJson<unknown>(response), replayed);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    /** Switch work category without clocking out (p3.02); replaying the same key answers with the first result. */
+    async switchWorkCategory(linkId: string, actionKey: string, workCategoryId: string): Promise<ClockCategorySwitchResult> {
+      const response = await send(
+        employeeUrl(base, '/employee/clock/category_switches'),
+        { linkId, method: 'POST', body: { action_key: actionKey, work_category_id: workCategoryId } },
+        'application/json',
+      );
+      const parsed = parseClockCategorySwitchResult(await readJson<unknown>(response));
       if (!parsed) throw new EmployeeApiError('server');
       return parsed;
     },
@@ -808,6 +863,9 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
         activeBreakId?: string | null;
         activeBreakEndedAt?: string | null;
         activeBreakFullyRelieved?: boolean | null;
+        siteId?: string | null;
+        workCategoryId?: string | null;
+        assignmentVersion?: number | null;
         breaks?: Array<{
           breakType: ClockBreakType;
           startedAt: string;
@@ -836,6 +894,13 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       };
       if (payload.shiftId) body.shift_id = payload.shiftId;
       if (payload.clockedInAt) body.clocked_in_at = payload.clockedInAt;
+      if (payload.recoveryKind === 'outage_shift') {
+        if (payload.siteId) body.site_id = payload.siteId;
+        if (payload.workCategoryId) body.work_category_id = payload.workCategoryId;
+        if (payload.assignmentVersion !== undefined && payload.assignmentVersion !== null) {
+          body.assignment_version = payload.assignmentVersion;
+        }
+      }
       if (payload.recoveryKind === 'missed_clock_out') {
         if (payload.activeBreakId) body.active_break_id = payload.activeBreakId;
         if (payload.activeBreakEndedAt) body.active_break_ended_at = payload.activeBreakEndedAt;
@@ -890,6 +955,36 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       const parsed = parseWorkerScheduleState(await request<unknown>(`/employee/schedule${suffix}`, { linkId, signal }));
       if (!parsed) throw new EmployeeApiError('server');
       return parsed;
+    },
+    async leaveRequests(linkId: string, signal?: AbortSignal): Promise<WorkerLeaveState> {
+      const parsed = parseWorkerLeaveState(await request<unknown>('/employee/leave_requests', { linkId, signal }));
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async requestLeave(linkId: string, input: LeaveRequestInput): Promise<WorkerLeaveRequest> {
+      const body: Record<string, unknown> = {
+        leave_type: input.leaveType,
+        start_date: input.startDate,
+        end_date: input.endDate,
+        partial_day: input.partialDay,
+      };
+      if (input.leaveType === 'other') body.other_description = input.otherDescription.trim();
+      if (input.note.trim()) body.note = input.note.trim();
+      if (input.partialDay) {
+        body.start_time_minutes = input.startTimeMinutes;
+        body.end_time_minutes = input.endTimeMinutes;
+      }
+      return leaveResult(await request<unknown>('/employee/leave_requests', { linkId, method: 'POST', body }));
+    },
+    async cancelLeave(linkId: string, requestId: string, expectedVersion: number): Promise<WorkerLeaveRequest> {
+      return leaveResult(await request<unknown>('/employee/leave_requests/cancel', {
+        linkId, method: 'POST', body: { id: pathId(requestId), expected_version: expectedVersion },
+      }));
+    },
+    async undoCancelLeave(linkId: string, requestId: string, expectedVersion: number): Promise<WorkerLeaveRequest> {
+      return leaveResult(await request<unknown>('/employee/leave_requests/undo_cancel', {
+        linkId, method: 'POST', body: { id: pathId(requestId), expected_version: expectedVersion },
+      }));
     },
     async startW2GuAccessProof(linkId: string): Promise<W2GuAccessProofChallenge> {
       const challenge = parseW2GuAccessProof(await request<unknown>('/employee/delivery_consents/w2gu_access_proof/pdf', { linkId, method: 'POST' }));
@@ -1024,4 +1119,31 @@ export function chooseLink(links: EmployeeLink[], today: string, tenantSlug: str
   if (chosen) return chosen;
   if (!tenantSlug && usable.length > 1) return 'choose';
   return usable[0];
+}
+
+/** The employer's active timekeeping cutoff notice (#879). Dates only. */
+export interface PhoneCutoffNotice {
+  noticeId: string;
+  stage: '24h' | '4h' | 'locked';
+  cutoffAt: string;
+  timeZone: string;
+  period: { startDate: string; endDate: string };
+  acknowledged: boolean;
+}
+
+export function parseCutoffNotice(raw: unknown): PhoneCutoffNotice | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Record<string, unknown>;
+  const period = value.period && typeof value.period === 'object' ? value.period as Record<string, unknown> : null;
+  if (typeof value.notice_id !== 'string' || typeof value.cutoff_at !== 'string' || typeof value.time_zone !== 'string') return null;
+  if (value.stage !== '24h' && value.stage !== '4h' && value.stage !== 'locked') return null;
+  if (!period || typeof period.start_date !== 'string' || typeof period.end_date !== 'string') return null;
+  return {
+    noticeId: value.notice_id,
+    stage: value.stage,
+    cutoffAt: value.cutoff_at,
+    timeZone: value.time_zone,
+    period: { startDate: period.start_date, endDate: period.end_date },
+    acknowledged: value.acknowledged === true,
+  };
 }

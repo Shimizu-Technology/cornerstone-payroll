@@ -136,6 +136,56 @@ RSpec.describe "Schema database targeting" do
           expect(decide.call("public")).to eq("none")
           raise ActiveRecord::Rollback
         end
+
+        # The authorization insert guard lives in, pins search_path to, and reads
+        # companies only from this schema (never public.companies).
+        expect(connection.select_value(<<~SQL)).to be(true)
+          SELECT coalesce(p.proconfig, '{}') = ARRAY[#{connection.quote("search_path=pg_catalog, #{namespace}")}]::text[]
+          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          WHERE p.proname = #{connection.quote(NativeTimePayGuards::AUTHORIZATION_INSERT_FUNCTION_NAME)}
+            AND n.nspname = #{connection.quote(namespace)}
+        SQL
+        connection.transaction do
+          connection.execute(<<~SQL)
+            INSERT INTO #{namespace}.organizations (id, name, slug, created_at, updated_at)
+            VALUES (987654321, 'Isolated Org', 'isolated-org-987654321', now(), now());
+            INSERT INTO #{namespace}.companies (id, organization_id, name, payroll_environment, active, created_at, updated_at)
+            VALUES (987654321, 987654321, 'Isolated Live Co', 'live', TRUE, now(), now());
+            INSERT INTO #{namespace}.users (id, organization_id, company_id, name, email, created_at, updated_at)
+            VALUES (987654321, 987654321, 987654321, 'Isolated Admin', 'isolated-admin@example.test', now(), now());
+          SQL
+          # Company 987654321 exists only in #{namespace}, not in public.companies.
+          expect(connection.select_value("SELECT EXISTS (SELECT 1 FROM public.companies WHERE id = 987654321)")).to be(false)
+          expect {
+            connection.execute(<<~SQL)
+              INSERT INTO #{namespace}.native_time_pay_authorizations
+                (company_id, starts_on, ends_on, reason, authorized_by_id, authorized_at, created_at)
+              VALUES
+                (987654321, DATE '2027-01-01', DATE '2027-01-31', 'Isolated schema authorization', 987654321, now(), now())
+            SQL
+          }.not_to raise_error
+
+          # Even when public.companies holds an active live row with the same id,
+          # an inactive row in #{namespace}.companies must still be refused.
+          connection.execute(<<~SQL)
+            INSERT INTO public.organizations (id, name, slug, created_at, updated_at)
+            VALUES (987654321, 'Public Org', 'public-org-987654321', now(), now());
+            INSERT INTO public.companies (id, organization_id, name, payroll_environment, active, created_at, updated_at)
+            VALUES (987654321, 987654321, 'Public Active Co', 'live', TRUE, now(), now());
+            UPDATE #{namespace}.companies SET active = FALSE WHERE id = 987654321;
+          SQL
+          expect {
+            connection.transaction(requires_new: true) do
+              connection.execute(<<~SQL)
+                INSERT INTO #{namespace}.native_time_pay_authorizations
+                  (company_id, starts_on, ends_on, reason, authorized_by_id, authorized_at, created_at)
+                VALUES
+                  (987654321, DATE '2027-02-01', DATE '2027-02-28', 'Blocked inactive isolated company', 987654321, now(), now())
+              SQL
+            end
+          }.to raise_error(ActiveRecord::CheckViolation, /active operating company/)
+          raise ActiveRecord::Rollback
+        end
       end
     end
   ensure

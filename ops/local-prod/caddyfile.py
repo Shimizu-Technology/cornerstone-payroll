@@ -103,6 +103,11 @@ def site_body(dist, default_cache=None, proxy_upstreams=None):
                 continue
             lines.append(f"\t\t@r{index} {{\n\t\t\tpath {source}\n" + ("" if force else "\t\t\tnot file\n") + "\t\t}")
             lines.append(f"\t\trewrite @r{index} {target}")
+        elif not status.startswith("3"):
+            # A 4xx rule (e.g. "/assets/* /404.html 404") serves the target
+            # with that status instead of redirecting, as Netlify does.
+            lines.append(f"\t\t@r{index} {{\n\t\t\tpath {source}\n" + ("" if force else "\t\t\tnot file\n") + "\t\t}")
+            lines.append(f"\t\thandle @r{index} {{\n\t\t\trewrite * {target}\n\t\t\tfile_server {{\n\t\t\t\tstatus {status}\n\t\t\t}}\n\t\t}}")
         else:
             # Without "!", Netlify redirects only when no file matches.
             lines.append(f"\t\t@r{index} {{\n\t\t\tpath {source}\n" + ("" if force else "\t\t\tnot file\n") + "\t\t}")

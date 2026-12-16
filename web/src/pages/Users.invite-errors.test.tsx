@@ -150,4 +150,32 @@ describe('Invite email that never went out', () => {
       expect(badge.closest('tr, li, article, [data-user-row]')?.textContent ?? badge.parentElement?.parentElement?.textContent).toContain('Pending Person');
     }
   });
+
+  it('shows one status per login: Invited until they accept, then Active', async () => {
+    apiMocks.users.list.mockResolvedValue({ data: [
+      { id: 4, email: 'owner@example.test', name: 'Restaurant Owner', role: 'client', active: true, invitation_pending: true, invite_email_status: 'sent' },
+      { id: 5, email: 'admin@example.test', name: 'Payroll Admin', role: 'admin', active: true, invitation_pending: false },
+    ] });
+    render(<Users />);
+
+    const invited = await screen.findAllByText('Invited');
+    for (const badge of invited) {
+      const status = badge.parentElement?.parentElement as HTMLElement;
+      expect(status.textContent).not.toContain('Active');
+      expect(status.textContent).not.toContain('Pending invite');
+    }
+    expect(screen.getAllByText('Active').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Pending invite')).toBeNull();
+  });
+
+  it.each(['sent', 'failed'])('shows only Inactive for a turned-off login with an unaccepted invite (email %s)', async (status) => {
+    apiMocks.users.list.mockResolvedValue({ data: [
+      { id: 4, email: 'former@example.test', name: 'Former Manager', role: 'manager', active: false, invitation_pending: true, invite_email_status: status },
+    ] });
+    render(<Users />);
+
+    expect((await screen.findAllByText('Inactive')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Invited')).toBeNull();
+    expect(screen.queryByText('Invite email not sent')).toBeNull();
+  });
 });

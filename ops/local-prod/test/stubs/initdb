@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# initdb stub: logs the call and creates an empty-looking data directory.
+# clean_env drops the test's variables but keeps HOME (the test's $T/home).
+STUB_DIR="${STUB_DIR:-$HOME/../stub}" STUB_LOG="${STUB_LOG:-$HOME/../stub.log}"
+printf 'initdb %s\n' "$*" >>"$STUB_LOG"
+while [[ $# -gt 0 ]]; do [[ "$1" == -D ]] && data="$2"; shift; done
+mkdir -p "$data" && echo 16 >"$data/PG_VERSION" && : >"$data/postgresql.conf"

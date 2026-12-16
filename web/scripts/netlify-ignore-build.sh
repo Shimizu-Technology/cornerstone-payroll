@@ -39,11 +39,15 @@ if ! git -C "$repository_root" cat-file -e "${CACHED_COMMIT_REF}^{commit}" 2>/de
   exit 1
 fi
 
+# Test-only paths are not frontend inputs: Playwright specs under web/e2e/
+# (index.css keeps them out of Tailwind's scan) and the root scripts/ folder
+# (certification and finance tooling the web build never reads).
 git -C "$repository_root" diff --quiet \
   "$CACHED_COMMIT_REF" \
   "$COMMIT_REF" \
   -- \
   web/ \
+  ':(exclude)web/e2e/' \
   netlify.toml \
   .gitignore \
   .nvmrc \
@@ -59,7 +63,6 @@ git -C "$repository_root" diff --quiet \
   bun.lockb \
   packages \
   shared \
-  scripts \
   netlify
 
 diff_status=$?

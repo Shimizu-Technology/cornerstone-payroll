@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -46,7 +46,8 @@ describe('employee app shell', () => {
     render(<EmployeeApp />);
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Your pay, on your phone' })).toBeTruthy();
-    expect(document.title).toBe('Welcome · Cornerstone Payroll');
+    // The title is set in an effect, which can run after the screen's DOM commits.
+    await waitFor(() => expect(document.title).toBe('Welcome · Cornerstone Payroll'));
     expect(screen.getByRole('link', { name: 'Sign in' }).getAttribute('href')).toBe('/sign-in');
     expect(screen.getByText('See your pay stubs and tax forms any time.')).toBeTruthy();
   });
@@ -319,7 +320,8 @@ describe('employee app shell', () => {
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Sign-in & security' })).toBeTruthy();
     expect(window.location.pathname).toBe('/security');
-    expect(document.title).toBe('Sign-in & security · Cornerstone Payroll');
+    // The title is set in an effect, which can run after the screen's DOM commits.
+    await waitFor(() => expect(document.title).toBe('Sign-in & security · Cornerstone Payroll'));
     expect(screen.getByText(/When you finish, tap Done/i)).toBeTruthy();
     expect(screen.getByTestId('dev-preview-account-settings')).toBeTruthy();
     // The page opens without the employee session the API is refusing.
@@ -585,7 +587,8 @@ describe('employee app shell', () => {
     await userEvent.click(await within(await screen.findByRole('main')).findByRole('button', { name: 'Sign out' }));
     expect(await screen.findByRole('heading', { level: 1, name: 'Your pay, on your phone' })).toBeTruthy();
     expect(window.location.pathname).toBe('/');
-    expect(document.title).toBe('Welcome · Cornerstone Payroll');
+    // The title is set in an effect, which can run after the screen's DOM commits.
+    await waitFor(() => expect(document.title).toBe('Welcome · Cornerstone Payroll'));
   });
 
   it('shows the error screen and recovers on Try again', async () => {
@@ -672,7 +675,8 @@ describe('employee app shell', () => {
     render(<EmployeeApp />);
 
     expect(await screen.findByRole('button', { name: 'Continue as preview employee' })).toBeTruthy();
-    expect(document.title).toBe('Sign in · Cornerstone Payroll');
+    // The title is set in an effect, which can run after the screen's DOM commits.
+    await waitFor(() => expect(document.title).toBe('Sign in · Cornerstone Payroll'));
     await userEvent.click(screen.getByRole('button', { name: 'Continue as preview employee' }));
     expect(await screen.findByRole('heading', { level: 1, name: 'Tax forms' })).toBeTruthy();
     expect(window.location.pathname).toBe('/taxes');
@@ -839,7 +843,7 @@ describe('employee app shell', () => {
     expect(within(unadjusted).queryByText(/from before the recorded adjustment/)).toBeNull();
   });
 
-  it('sets honest Step 1 copy, hides internal terms version, and keeps Step 2 entries on mismatch', async () => {
+  it('accepts a hyphenated printed code on /activate and preserves entries after a mismatch', async () => {
     window.history.pushState({}, '', '/activate');
     let activationCalls = 0;
     let lastBody: Record<string, unknown> | null = null;
@@ -857,9 +861,17 @@ describe('employee app shell', () => {
     }));
     render(<EmployeeApp />);
 
-    // Honest Step 1 copy (E1).
+    // The printed sheet includes a hyphen.
     expect(await screen.findByText("First, tell us who you are. We'll check everything when you create your account.")).toBeTruthy();
-    await userEvent.type(screen.getByLabelText('Sign-up code'), 'ABCDEFGHJK');
+    const code = screen.getByLabelText('Sign-up code') as HTMLInputElement;
+    await userEvent.type(code, 'ABCDE-FGHJK');
+    expect(code.value).toBe('ABCDE-FGHJK');
+    code.setSelectionRange(5, 6);
+    await userEvent.keyboard(' ');
+    expect(code.value).toBe('ABCDE FGHJK');
+    expect(code.selectionStart).toBe(6);
+    await userEvent.keyboard('{Backspace}-');
+    expect(code.value).toBe('ABCDE-FGHJK');
     await userEvent.selectOptions(screen.getByLabelText('Month'), '4');
     await userEvent.type(screen.getByLabelText('Day'), '7');
     await userEvent.type(screen.getByLabelText('Year'), '1990');
@@ -870,6 +882,8 @@ describe('employee app shell', () => {
     const termsLink = await screen.findByRole('link', { name: 'Employee App Terms' });
     expect(termsLink.textContent).toBe('Employee App Terms');
     expect(screen.queryByText(/2026-11-25-draft-1/)).toBeNull();
+    // Two-step setup comes right after Create account, so Step 2 says so up front.
+    expect(screen.getByText(/Then you'll set up two-step sign-in with a text message code or an authenticator app\./)).toBeTruthy();
 
     await userEvent.type(screen.getByLabelText('Your email'), 'maren@harborfinch.test');
     await userEvent.click(screen.getByLabelText('Send my pay stub notices to this email'));
@@ -879,7 +893,7 @@ describe('employee app shell', () => {
     // Sent back to Step 1 with the mismatch message, and the version was still sent in the request.
     expect(await screen.findByText("We couldn't match those details")).toBeTruthy();
     expect(activationCalls).toBe(1);
-    expect(lastBody).toMatchObject({ terms_version: '2026-11-25-draft-1' });
+    expect(lastBody).toMatchObject({ code: 'ABCDEFGHJK', terms_version: '2026-11-25-draft-1' });
 
     // Continuing back to Step 2 preserves the email, notice preference, and agreement (E1).
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }));

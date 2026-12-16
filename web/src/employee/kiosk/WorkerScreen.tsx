@@ -5,7 +5,7 @@ import { t } from './i18n';
 import { Icon } from './icons';
 import { BottomRow, ExitButton, NoticePanel } from './parts';
 import type { WorkerState } from './state';
-import { breakTiles, sinceLine, tilesPerPage, useHeadingFocus, workerHoursTotals } from './view';
+import { breakPayLabel, breakTiles, sinceLine, tilesPerPage, useHeadingFocus, workerHoursTotals } from './view';
 
 const PHONE = '(max-width: 599px)';
 const SHORT_PHONE = '(max-width: 599px) and (max-height: 740px)';
@@ -129,6 +129,19 @@ function JobTiles({
   );
 }
 
+/** Quiet like Exit: it changes nothing about the shift, and its answer goes in the notice slot. */
+function PayStubButton({ busy, onClick }: { busy: boolean; onClick: () => void }): ReactElement {
+  return (
+    <button type="button" className="k-btn k-btn-exit" data-kiosk-action="payStub" disabled={busy} aria-busy={busy} onClick={onClick}>
+      <Icon name="info" />
+      <span className="k-btn-col">
+        {t('actions.payStub')}{' '}
+        <span className="k-sub">{t('actions.payStubSub')}</span>
+      </span>
+    </button>
+  );
+}
+
 /**
  * The worker screen (4.5 to 4.7): greeting, status chip and the notice slot in the information
  * column; band A holds the actions; band B holds Exit in its right half. Nothing on this screen
@@ -149,6 +162,9 @@ export function WorkerScreen({
   onLeaving,
   onPage,
   onExit,
+  onPayStub,
+  payStubBusy = false,
+  cutoffNotice = null,
 }: {
   state: WorkerState;
   serverNow: number | null;
@@ -165,6 +181,11 @@ export function WorkerScreen({
   onLeaving: () => void;
   onPage: (delta: 1 | -1) => void;
   onExit: () => void;
+  /** "Send me my pay stub" (#880), when the company offers it. */
+  onPayStub?: () => void;
+  payStubBusy?: boolean;
+  /** The cutoff notice (#879): in the information column where notices sit above band A, below it on portrait tablets, so it never moves band A. */
+  cutoffNotice?: ReactNode;
 }): ReactElement {
   const headingRef = useHeadingFocus(focusSeq);
   const phone = useMediaQuery(PHONE);
@@ -174,6 +195,11 @@ export function WorkerScreen({
   const shortLandscape = useMediaQuery(SHORT_LANDSCAPE);
   const worker = state.session.data.worker;
   const notice = state.notice ? <NoticePanel notice={state.notice} /> : null;
+  // With three options on a sideways phone, Clock out and Rest share
+  // the first row so the pay text and Exit both stay in view.
+  const allowedBreaks = breakTiles(breakTypes);
+  const threeBreaks = worker.status === 'working' && allowedBreaks.length === 3;
+  const splitRow = compact && threeBreaks;
   const busy = worker.status !== 'clocked_out';
   // Notices sit in the information column on landscape tablets and above band A on phones
   // (where margin-top: auto absorbs the notice height); under band A on portrait tablets (4.5).
@@ -197,7 +223,7 @@ export function WorkerScreen({
         shortPhone,
         compact: shortLandscape ? 'short' : compact,
         leaving,
-        notice: notice !== null,
+        notice: notice !== null || cutoffNotice !== null,
       });
       actions = <>{leave}<JobTiles categories={cats} page={state.page} size={size} onClockIn={onClockIn} onPage={onPage} /></>;
     } else {
@@ -222,7 +248,6 @@ export function WorkerScreen({
       );
     }
   } else if (worker.status === 'working') {
-    const allowedBreaks = breakTiles(breakTypes);
     const chooseBreak = (type: KioskBreakType) => {
       if (onStartBreakType) onStartBreakType(type);
       else onStartBreak?.();
@@ -233,22 +258,23 @@ export function WorkerScreen({
           <Icon name="left" /> {t('actions.clockOut')}
         </button>
         {allowedBreaks.length > 0 ? (
-          <div className={allowedBreaks.length > 1 ? 'k-break-row' : 'k-break-single'} data-kiosk-break-buttons="">
+          <div style={shortPhone && threeBreaks ? { gap: 4 } : undefined} className={allowedBreaks.length > 1 ? 'k-break-row' : 'k-break-single'} data-kiosk-break-buttons="">
             {allowedBreaks.map((type) => (
               <button
                 key={type}
                 type="button"
                 className="k-btn k-btn-brk"
                 data-lock="fwd"
-                data-kiosk-action={type === 'paid_rest' ? 'startRestBreak' : 'startMealBreak'}
+                data-kiosk-action={type === 'paid_rest' ? 'startRestBreak' : type === 'on_duty_meal' ? 'startOnDutyMeal' : 'startMealBreak'}
+                style={splitRow && type !== 'paid_rest' ? { gridColumn: '1 / -1' } : undefined}
                 data-kiosk-break-type={type}
                 onClick={() => chooseBreak(type)}
               >
                 <Icon name={type === 'paid_rest' ? 'cup' : 'meal'} />
                 <span className="k-btn-col">
-                  {type === 'paid_rest' ? t('actions.startRestBreak') : t('actions.startMealBreak')}
+                  {type === 'paid_rest' ? t('actions.startRestBreak') : type === 'on_duty_meal' ? t('actions.onDutyMeal') : t('actions.startMealBreak')}
                   <span className="k-sr">,</span>{' '}
-                  <span className="k-sub">{type === 'paid_rest' ? t('actions.restBreakSub') : t('actions.mealBreakSub')}</span>
+                  <span className="k-sub">{breakPayLabel(type, worker)}</span>
                 </span>
               </button>
             ))}
@@ -285,12 +311,15 @@ export function WorkerScreen({
         <StatusBlock worker={worker} serverNow={serverNow} timeZone={timeZone} />
         {!((!landscape || compact) && !busy && leaving) ? <HoursSummaryBlock worker={worker} serverNow={serverNow} /> : null}
         {notice && noticeAbove ? <div className="k-notice" data-kiosk-notice="">{notice}</div> : null}
+        {noticeAbove ? cutoffNotice : null}
       </section>
       <section className="k-act" aria-label={t('region.actions')} data-kiosk-zone="action">
-        <div className="k-band-a" data-band="A">{actions}</div>
+        <div className="k-band-a" data-band="A" style={splitRow ? { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' } : undefined}>{actions}</div>
         {notice && !noticeAbove ? <div className="k-notice k-notice-act" data-kiosk-notice="">{notice}</div> : null}
+        {!noticeAbove && cutoffNotice ? <div className="k-notice-act" data-kiosk-cutoff-zone="act">{cutoffNotice}</div> : null}
         <div className="k-a-lift" aria-hidden="true" />
-        <BottomRow right={<ExitButton onClick={onExit} />} />
+        {/* Band B's empty left half, so the actions above never move for it (4.22, UI-07). */}
+        <BottomRow left={onPayStub ? <PayStubButton busy={payStubBusy} onClick={onPayStub} /> : undefined} right={<ExitButton onClick={onExit} />} />
       </section>
     </main>
   );

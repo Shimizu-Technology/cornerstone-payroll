@@ -17,7 +17,7 @@ const CAPABILITIES: Record<Role, string[]> = {
 
 const CLIENTS = ['Harbor Finch Kitchen', 'Coral Path Bakery', 'Latte Stone Coffee', 'Reef Line Charters', 'Sunset Point Grill', 'Banyan Hardware'];
 
-async function mockApi(page: Page, role: Role) {
+async function mockApi(page: Page, role: Role, firstCompany: Record<string, unknown> = {}) {
   const isClient = role === 'client';
   const companies = CLIENTS.map((name, index) => ({
     id: 14 + index,
@@ -31,6 +31,7 @@ async function mockApi(page: Page, role: Role) {
     total_employees: 6 + index,
     payroll_environment: 'live',
     client_capabilities: isClient ? [] : ['manage_client_configuration', 'manage_client_administration'],
+    ...(index === 0 ? firstCompany : {}),
   }));
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -104,9 +105,12 @@ test.describe('Payroll menu on a computer', () => {
     await page.getByRole('button', { name: 'Latte Stone Coffee' }).click();
     await expect(nav.getByRole('region', { name: 'Working on Latte Stone Coffee' })).toBeVisible();
 
+    // Check printing setup sits with the client's payroll pages, where people print checks.
+    await expect(nav.getByRole('link', { name: /^Check printing setup/ })).toHaveAttribute('href', '/check-settings');
+
     // Personal pages live in the account menu.
     await page.getByRole('button', { name: 'Open account menu' }).click();
-    for (const name of ['Account & security', 'Notifications', 'My printer & checks', 'My time-clock login']) {
+    for (const name of ['Account & security', 'Notifications', 'My time-clock login']) {
       await expect(page.getByTestId('account-menu').getByRole('link', { name })).toBeVisible();
     }
   });
@@ -120,7 +124,7 @@ test.describe('Payroll menu on a computer', () => {
     const dialog = page.getByRole('dialog', { name: 'Find a page or client' });
     const input = dialog.getByRole('textbox', { name: 'Find a page or client' });
     await input.fill('printer');
-    await expect(dialog.getByRole('button', { name: /^My printer & checks/ })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: /^Check printing setup/ })).toBeVisible();
     await input.fill('Standing Changes');
     await expect(dialog.getByRole('button', { name: /^Recurring pay changes/ })).toContainText('Used to be called “Standing Changes”');
     await input.fill('reminder');
@@ -158,6 +162,45 @@ test.describe('Payroll menu on a computer', () => {
     await expect(page.getByRole('link', { name: 'Dashboard' })).toBeVisible();
     expect(await groupHeadings(page)).toEqual(['Payroll', 'Files & messages', 'People', 'Settings']);
     await expect(page.locator('[data-nav-fold]')).toHaveCount(0);
+  });
+});
+
+test.describe('Time & shifts for a client without time tracking', () => {
+  // A restaurant that sends hours in a file: no phone clock, no AIRE connection.
+  const noTimeTracking = { demo: true, timekeeping_used: false, aire_source_active: false };
+
+  test('staff see no Time & shifts section on a computer', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await mockApi(page, 'org_admin', noTimeTracking);
+    await page.goto('/app');
+    expect(await groupHeadings(page)).toEqual([
+      'All clients', 'Payroll', 'Client portal', 'People', 'Client setup', 'Your firm (all clients)', 'Firm finances (all clients)',
+    ]);
+    const nav = page.getByRole('navigation', { name: 'Main menu' });
+    await nav.getByRole('button', { name: /^Client setup/ }).click();
+    await expect(nav.getByRole('link', { name: 'Time-clock connections' })).toBeVisible();
+    await expect(nav.getByRole('link', { name: 'Time-clock kiosks' })).toHaveCount(0);
+    await expect(nav.getByRole('link', { name: 'Site location rules' })).toHaveCount(0);
+  });
+
+  test('staff see the timekeeping pages once the phone clock has been on', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await mockApi(page, 'org_admin', { ...noTimeTracking, timekeeping_used: true });
+    await page.goto('/app');
+    const time = page.getByRole('navigation', { name: 'Main menu' }).locator('[data-nav-group][aria-label="Time & shifts"]');
+    await expect(time.getByRole('link', { name: 'Time-clock kiosks' })).toBeVisible();
+    await expect(time.getByRole('link', { name: 'Review time history' })).toHaveCount(0);
+  });
+
+  test('the 390px drawer has no Time & shifts section either', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockApi(page, 'org_admin', noTimeTracking);
+    await page.goto('/app');
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+    const drawer = page.getByRole('dialog', { name: 'Navigation' });
+    await expect(drawer.getByRole('region', { name: 'Working on Harbor Finch Kitchen' })).toBeVisible();
+    await expect(drawer.locator('[data-nav-group][aria-label="Time & shifts"]')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
 });
 

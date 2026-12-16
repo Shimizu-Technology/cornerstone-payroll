@@ -8,13 +8,17 @@ module Api
       # entry's revisions and practice references, and record a disposition for
       # what didn't reconcile. Nothing here creates approved or payable time.
       class TimekeepingStaffTimeHistoryController < BaseController
+        include RecentVerification
+
+        prepend_before_action :no_store
+
         rescue_from ModuleSwitch::Off, with: :render_module_switched_off
         rescue_from Timekeeping::PracticeChoices::NotPracticeCompany, with: :render_not_practice_company
         rescue_from Timekeeping::StaffTimeHistory::Error, with: :render_history_error
 
-        before_action :no_store
         before_action :require_module_enabled!
         before_action :require_practice_company!
+        before_action :refuse_impersonated_write!, only: :bulk_accept_unassigned
 
         def show
           render json: presenter.workspace(status: params[:status].presence_in(%w[open cleared resolved all]) || "open")
@@ -51,7 +55,38 @@ module Api
           render json: { item: presenter.item_json(item) }
         end
 
+        def bulk_accept_unassigned
+          if params.key?(:item_ids) && params[:item_ids].nil?
+            raise Timekeeping::StaffTimeHistory::ValidationError.new(
+              "invalid_item_ids",
+              "Choose one or more open \"Time with no client\" items, or omit item_ids to accept all open items."
+            )
+          end
+
+          item_ids = params.key?(:item_ids) ? params[:item_ids] : nil
+          result = Timekeeping::StaffTimeHistory::Disposition.new(company: current_company, actor: current_user, authorize: authorize_write)
+                                                             .bulk_accept_unassigned!(
+                                                               reason: params[:reason],
+                                                               expected_count: params[:expected_count],
+                                                               item_ids: item_ids
+                                                             )
+          status = params[:status].presence_in(%w[open cleared resolved all]) || "open"
+          render json: {
+            resolved_count: result[:resolved_count],
+            disposition: result[:disposition],
+            kind: result[:kind],
+            item_ids_sha256: result[:item_ids_sha256],
+            workspace: presenter.workspace(status: status)
+          }
+        end
+
         private
+
+        def refuse_impersonated_write!
+          return unless impersonated_session?
+
+          render json: { code: "impersonated", error: "Exit Sign in as before bulk accepting historical time items." }, status: :forbidden
+        end
 
         def presenter
           Timekeeping::StaffTimeHistory::Presenter.new(company: current_company)

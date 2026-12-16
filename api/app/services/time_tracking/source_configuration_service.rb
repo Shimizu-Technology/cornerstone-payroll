@@ -14,8 +14,14 @@ module TimeTracking
 
       TimeTrackingSource.transaction do
         source.assign_attributes(source_attributes)
-        deactivate_other_sources! if source.active?
-        source.save!
+        if activating?
+          # Same lock order as ModuleSwitch.turn_on! (Organization -> Company -> the
+          # Phone clock advisory lock), so a source can't be connected while Phone
+          # clock is being turned on, and the other way around.
+          ModuleSwitch.with_phone_clock_family_lock(Company.find(company_id)) { persist! }
+        else
+          persist!
+        end
         save_delegation!(delegation_token) if delegation_token
       end
 
@@ -57,6 +63,15 @@ module TimeTracking
     private
 
     attr_reader :company_id, :actor, :source
+
+    def activating?
+      source.active? && (source.new_record? || source.active_changed?)
+    end
+
+    def persist!
+      deactivate_other_sources! if source.active?
+      source.save!
+    end
 
     def deactivate_other_sources!
       scope = TimeTrackingSource.where(company_id: company_id, active: true)

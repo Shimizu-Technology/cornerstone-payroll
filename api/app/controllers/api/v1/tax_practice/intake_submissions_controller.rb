@@ -114,6 +114,10 @@ module Api
           end
           return if performed?
 
+          # A new client, or the client an intake was merged into, reaches the
+          # practice company's choices once the Tax Practice timekeeping
+          # master is on (p4.05).
+          TimekeepingNativePracticeChoicesSyncJob.enqueue(tax_organization) unless outcome == :reject
           purged = outcome == :reject ? purge_discarded!(review.discarded_document_ids, review.discarded_keys) : nil
           render json: { submission: detail, storage_purged: purged }.compact
         rescue ActiveRecord::RecordInvalid => error

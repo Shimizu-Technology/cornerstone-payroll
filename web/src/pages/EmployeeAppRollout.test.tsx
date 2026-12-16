@@ -4,11 +4,16 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { EmployeeAppRollout as Rollout } from '@/services/employee-app-rollout-api';
+import type { InviteBatch, EmployeeAppRollout as Rollout, RolloutPerson } from '@/services/employee-app-rollout-api';
 import { EmployeeAppRollout } from './EmployeeAppRollout';
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
-vi.mock('@/services/api', () => ({ apiClient: mocks }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), clientUpdate: vi.fn(), adminUpdate: vi.fn() }));
+vi.mock('@/services/api', () => ({
+  apiClient: { get: mocks.get, post: mocks.post },
+  clientEmployeesApi: { update: mocks.clientUpdate },
+  employeesApi: { update: mocks.adminUpdate },
+  ApiError: class ApiError extends Error {},
+}));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany: { id: 7, name: 'Example Bakery' }, companies: [] }) }));
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => false }));
 const auth = vi.hoisted(() => ({ capabilities: [] as string[], isClientViewer: false }));
@@ -31,70 +36,168 @@ const rollout: Rollout = {
   ],
   todo: { locked: [], needs_contact_details: [], expiring: [], reset_pending: [], cleanup: [] },
   lock_alert: null,
+  people: [],
+  invite_batch: null,
 };
 
+const person = (id: number, name: string, overrides: Partial<RolloutPerson> = {}): RolloutPerson => ({
+  id, name, email: `${name.toLowerCase().replace(/\s+/g, '.')}@example.test`, contact_revision: '2026-12-01T00:00:00.000000Z',
+  state: 'not_invited', access_id: null, email_problem: null, email_review_required: false, invite_expires_at: null,
+  invite_expired: false, invite_delivery: null, reset_pending: false, can_invite: true, can_resend: false,
+  needs_attention: false, own_record: false, ...overrides,
+});
+
+const people: RolloutPerson[] = [
+  person(21, 'Sample One'),
+  person(22, 'Sample Two'),
+  person(23, 'Waiting Worker', { state: 'invited', access_id: 5, can_invite: false, can_resend: true, invite_delivery: 'email',
+    invite_expires_at: '2026-12-20T14:00:00Z' }),
+  person(24, 'No Email Worker', { email: null, state: 'missing_email', email_problem: 'missing', can_invite: false, needs_attention: true }),
+  person(25, 'Set Up Worker', { state: 'set_up', can_invite: false }),
+  person(26, 'Locked Worker', { state: 'locked', can_invite: false, needs_attention: true }),
+  person(27, 'Off Worker', { state: 'turned_off', can_invite: false }),
+];
+
+const batch = (overrides: Partial<InviteBatch> = {}): InviteBatch => ({
+  id: 90, operation: 'invite', state: 'running', total: 2, done: 0, sent: 0, problems: 0,
+  started_at: '2026-12-12T01:00:00Z', finished_at: null, started_by: 'Restaurant Owner', results: [], ...overrides,
+});
+
 describe('Employee app rollout', () => {
-  afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); auth.capabilities = []; auth.isClientViewer = false; });
+  afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); vi.useRealTimers(); auth.capabilities = []; auth.isClientViewer = false; });
 
-  it('gives a client manager email-only waves to the address on file, with no printed codes', async () => {
-    mocks.get.mockResolvedValue({ data: { ...rollout, can_print_codes: false } });
-    mocks.post.mockResolvedValue({ data: [{ id: 21, email_status: 'sent' }] });
+  it('shows everyone’s status in one-line filters and narrows to who needs attention', async () => {
+    mocks.get.mockResolvedValue({ data: { ...rollout, can_print_codes: false, people } });
     const user = userEvent.setup();
     render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
 
-    expect(await screen.findByText(/Each invite goes to the employee’s email on file/)).toBeTruthy();
+    const filters = within(await screen.findByRole('group', { name: 'Show only' }));
+    expect(filters.getAllByRole('button').map((chip) => chip.textContent)).toEqual([
+      'Everyone 7', 'Needs attention 2', 'Not invited 2', 'Invited, waiting 1', 'Set up 1', 'Missing email 1', 'Locked out 1', 'Turned off 1',
+    ]);
+    expect(screen.getByText(/Invite sent. Waiting for them to set up. Expires Dec 21, 2026/)).toBeTruthy();
+    expect(screen.getByText('No email on file. Add one to invite them. Or ask Cornerstone for a printed code.')).toBeTruthy();
+    expect(screen.getByText('Too many wrong sign-up tries. Open their record to unlock it.')).toBeTruthy();
+
+    await user.click(filters.getByRole('button', { name: /Needs attention/ }));
+    const list = within(screen.getByRole('list', { name: 'Employees' }));
+    expect(list.getAllByRole('listitem').map((row) => within(row).getAllByRole('link')[0].textContent)).toEqual(['No Email Worker', 'Locked Worker']);
     expect(screen.queryByRole('radio', { name: 'Printed code' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Create printed codes' })).toBeNull();
-    await user.click(screen.getByRole('checkbox', { name: /Sample One/ }));
-    // Clients get their own "Select all ready" control; the staff-only bulk controls stay hidden.
-    expect(screen.queryByRole('button', { name: /Select all matches|Select up to/ })).toBeNull();
-    expect(screen.getAllByRole('button', { name: 'Clear selection' })).toHaveLength(1);
-    await user.click(screen.getByRole('button', { name: 'Send email invites' }));
-    expect(mocks.post).toHaveBeenCalledWith('/client/employee_app_rollout/7/invite',
-      { employee_ids: [21], delivery: 'email' }, { companyId: 7 });
+    expect(screen.queryByText('Printed sign-up codes')).toBeNull();
   });
 
-  it('caps bulk selection, keeps it across searches, and clears hidden selections too', async () => {
-    mocks.get.mockResolvedValue({ data: { ...rollout, max_wave_size: 1 } });
+  it('invites everyone not yet invited after a confirm with the count, then shows live progress', async () => {
+    mocks.get.mockResolvedValue({ data: { ...rollout, people } });
+    mocks.post.mockResolvedValue({ data: batch() });
     const user = userEvent.setup();
-    render(<MemoryRouter><EmployeeAppRollout audience="admin" /></MemoryRouter>);
-
-    await user.click(await screen.findByRole('button', { name: 'Select up to 1' }));
-    expect(screen.getAllByRole('checkbox', { checked: true })).toHaveLength(1);
-    expect(screen.getByRole('checkbox', { name: /Sample Two/ })).toHaveProperty('disabled', true);
-
-    const search = screen.getByRole('searchbox', { name: 'Find employees' });
-    await user.type(search, 'Sample Two');
-    expect(screen.queryByRole('checkbox', { name: /Sample One/ })).toBeNull();
-    expect(screen.getByText('1 selected')).toBeTruthy();
-    expect(screen.getByRole('checkbox', { name: /Sample Two/ })).toHaveProperty('checked', false);
-
-    await user.click(screen.getByRole('button', { name: 'Clear selection' }));
-    expect(screen.getByText('0 selected')).toBeTruthy();
-    await user.clear(search);
-    expect(screen.getByRole('checkbox', { name: /Sample One/ })).toHaveProperty('checked', false);
-  });
-
-  it('shows a client viewer the rollout without invites or settings', async () => {
-    auth.isClientViewer = true;
-    mocks.get.mockResolvedValue({ data: { ...rollout, can_manage_invites: false, can_print_codes: false } });
     render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
 
-    expect(await screen.findByRole('heading', { name: 'Employee app' })).toBeTruthy();
-    expect(screen.getByText('Ready to invite by email').nextElementSibling?.textContent).toBe('2');
-    expect(screen.queryByRole('button', { name: 'Send email invites' })).toBeNull();
+    await user.click(await screen.findByRole('button', { name: 'Invite everyone not yet invited (2)' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Invite 2 people?' }));
+    expect(dialog.getByText(/2 people will get an email at the address on file/)).toBeTruthy();
+    expect(dialog.getByText('1 person without a usable email isn’t included. Add their email first.')).toBeTruthy();
+    await user.click(dialog.getByRole('button', { name: 'Send 2 invites' }));
+
+    expect(mocks.post).toHaveBeenCalledWith('/client/employee_app_rollout/7/invite',
+      { employee_ids: [21, 22], delivery: 'email', request_key: expect.stringMatching(/^[0-9a-f-]{32,36}$/) }, { companyId: 7 });
+    const progress = within(await screen.findByRole('region', { name: 'Invite progress' }));
+    expect(progress.getByRole('heading', { name: 'Sending invites' })).toBeTruthy();
+    expect(progress.getByRole('status').textContent).toBe('0 of 2 done · 0 sent');
+    expect(screen.getByRole('button', { name: 'Invite everyone not yet invited (2)' })).toHaveProperty('disabled', true);
+    expect(screen.getByText('Invites are going out now. These buttons come back when they finish.')).toBeTruthy();
+  });
+
+  it('polls a running group until it finishes, then reloads everyone’s status', async () => {
+    const running = batch({ done: 1, sent: 1, results: [{ id: 21, name: 'Sample One', outcome: 'sent' }] });
+    const finished = batch({ state: 'finished', total: 3, done: 3, sent: 1, problems: 1, already_sent: 1, finished_at: '2026-12-12T01:01:00Z', results: [
+      { id: 21, name: 'Sample One', outcome: 'sent' },
+      { id: 22, name: 'Sample Two', outcome: 'error', message: 'This employee already has an invite. Resend it instead.' },
+      { id: 23, name: 'Waiting Worker', outcome: 'already_sent', message: 'A new invite went out to this person in the last hour.' },
+    ] });
+    mocks.get.mockImplementation((path: string) => Promise.resolve({ data: path.includes('/batches/') ? finished : { ...rollout, people, invite_batch: running } }));
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+
+    const progress = await screen.findByRole('region', { name: 'Invite progress' });
+    expect(within(progress).getByRole('status').textContent).toBe('1 of 2 done · 1 sent');
+    await waitFor(() => expect(within(progress).getByRole('heading', { name: 'Invites finished' })).toBeTruthy(), { timeout: 5000 });
+    expect(mocks.get).toHaveBeenCalledWith('/client/employee_app_rollout/7/batches/90', undefined, expect.objectContaining({ companyId: 7 }));
+    expect(within(progress).getByText('This employee already has an invite. Resend it instead.')).toBeTruthy();
+    expect(within(progress).getByRole('status').textContent).toBe('3 of 3 done · 1 sent · 1 skipped · 1 need a look');
+    expect(within(progress).getByText('Skipped (1)')).toBeTruthy();
+    expect(within(progress).getByText('Sent (1)')).toBeTruthy();
+    await waitFor(() => expect(mocks.get.mock.calls.filter(([path]) => path === '/client/employee_app_rollout/7')).toHaveLength(2));
+  });
+
+  it('resends to everyone still pending, and lets people pick a few to invite', async () => {
+    mocks.get.mockResolvedValue({ data: { ...rollout, people } });
+    mocks.post.mockResolvedValue({ data: batch({ operation: 'resend', total: 1 }) });
+    const user = userEvent.setup();
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+
+    await user.click(await screen.findByRole('checkbox', { name: 'Select Sample Two' }));
+    expect(screen.getByRole('button', { name: 'Invite selected (1)' })).toHaveProperty('disabled', false);
+    await user.click(screen.getByRole('button', { name: 'Resend to everyone still pending (1)' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Resend the invite?' }));
+    expect(dialog.getByText(/Their earlier invite link stops working/)).toBeTruthy();
+    await user.click(dialog.getByRole('button', { name: 'Resend invite' }));
+    expect(mocks.post).toHaveBeenCalledWith('/client/employee_app_rollout/7/resend',
+      { employee_ids: [23], delivery: 'email', request_key: expect.any(String) }, { companyId: 7 });
+    expect(await screen.findByRole('heading', { name: 'Resending invites' })).toBeTruthy();
+  });
+
+  it('edits an email in place through the employee update, with the same stale-edit guard', async () => {
+    mocks.get.mockResolvedValue({ data: { ...rollout, people } });
+    mocks.clientUpdate.mockResolvedValue({ data: {}, change_request: null });
+    const user = userEvent.setup();
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+
+    await user.click(await screen.findByRole('button', { name: 'Add email for No Email Worker' }));
+    await user.type(screen.getByRole('textbox', { name: 'Email for No Email Worker' }), 'noemail.worker@example.test');
+    await user.click(screen.getByRole('button', { name: 'Save email' }));
+    expect(mocks.clientUpdate).toHaveBeenCalledWith(24, {
+      email: 'noemail.worker@example.test', row_revision: '2026-12-01T00:00:00.000000Z', baseline_values: { email: '' }, response_view: 'contact',
+    });
+    expect(await screen.findByText('Email saved.')).toBeTruthy();
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+  });
+
+  it('explains that a manager’s own email goes to Cornerstone, and says so after sending', async () => {
+    mocks.get.mockResolvedValue({ data: { ...rollout, people: [person(21, 'Restaurant Owner', { own_record: true })] } });
+    mocks.clientUpdate.mockResolvedValue({ data: {}, change_request: { id: 4 } });
+    const user = userEvent.setup();
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+
+    await user.click(await screen.findByRole('button', { name: 'Edit email for Restaurant Owner' }));
+    expect(screen.getByText(/This is your own employee record. Cornerstone reviews changes to your own email before they save/)).toBeTruthy();
+    const input = screen.getByRole('textbox', { name: 'Email for Restaurant Owner' });
+    await user.clear(input);
+    await user.type(input, 'owner.new@example.test');
+    await user.click(screen.getByRole('button', { name: 'Send to Cornerstone' }));
+    expect(await screen.findByText('Sent to Cornerstone to review. The current email stays until they approve it.')).toBeTruthy();
+  });
+
+  it('shows a client viewer everyone’s status without invites, edits or settings', async () => {
+    auth.isClientViewer = true;
+    mocks.get.mockResolvedValue({ data: { ...rollout, can_manage_invites: false, can_print_codes: false, people } });
+    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
+
+    expect(await screen.findByText('See where everyone is with the app. A manager on your team can send invites.')).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Show only' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Invite everyone|Resend to everyone|Invite selected|Edit email|Add email/ })).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByRole('link', { name: 'Branding and Help settings' })).toBeNull();
   });
 
   it('tells a client who turns the app on and what to do meanwhile', async () => {
-    mocks.get.mockResolvedValue({ data: { ...rollout, enabled: false } });
+    mocks.get.mockResolvedValue({ data: { ...rollout, enabled: false, people } });
     render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
 
     const notice = (await screen.findByText("The employee app isn't turned on for this company yet.")).closest('[role="status"]') as HTMLElement;
-    expect(notice.textContent).toContain("The employee app isn't turned on for this company yet.");
     expect(notice.textContent).toContain('Cornerstone turns the app on. You can add missing emails and mobile numbers now so invites are ready.');
     expect(within(notice).queryByRole('link')).toBeNull();
     expect(screen.getByText('You can invite employees once Cornerstone turns the app on.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Invite everyone/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Add email for No Email Worker' })).toBeTruthy();
   });
 
   it('links staff who can change the switch to it, and tells other staff who can', async () => {
@@ -109,29 +212,6 @@ describe('Employee app rollout', () => {
     render(<MemoryRouter><EmployeeAppRollout audience="admin" /></MemoryRouter>);
     expect(await screen.findByText('Ask an admin with access to the employee app switch to turn it on.')).toBeTruthy();
     expect(screen.queryByText(/Cornerstone turns the app on/)).toBeNull();
-  });
-
-  it('keeps selected employees across searches and shows the outcome for each employee', async () => {
-    mocks.get.mockResolvedValue({ data: rollout });
-    mocks.post.mockResolvedValue({ data: [
-      { id: 21, email_status: 'failed' },
-      { id: 22, error: 'This employee already has an invite. Resend it instead.' },
-    ] });
-    const user = userEvent.setup();
-    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
-
-    await user.click(await screen.findByRole('checkbox', { name: /Sample One/ }));
-    await user.type(screen.getByRole('searchbox', { name: 'Find employees' }), 'Sample Two');
-    await user.click(screen.getByRole('checkbox', { name: /Sample Two/ }));
-    expect(screen.getByText('2 selected')).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Send email invites' }));
-
-    const results = within(await screen.findByRole('region', { name: 'Invite results' }));
-    expect(results.getByText(/email could not be sent/)).toBeTruthy();
-    expect(results.getByText(/already has an invite/)).toBeTruthy();
-    expect(results.getByRole('link', { name: 'Sample One' }).getAttribute('href')).toContain('/companies/7/employees/21/overview');
-    expect(mocks.post).toHaveBeenCalledWith('/client/employee_app_rollout/7/invite',
-      { employee_ids: [21, 22], delivery: 'email' }, { companyId: 7 });
   });
 
   it.each(['admin', 'client'] as const)('labels expired invites and only shows reset tasks to staff (%s)', async (audience) => {
@@ -156,31 +236,29 @@ describe('Employee app rollout', () => {
     }
   });
 
-  it('keeps wave codes visible through a rollout refresh for an employee with a login to review', async () => {
+  it('keeps printed codes to a printable group and visible through a rollout refresh', async () => {
     let resolveRefresh!: (value: { data: Rollout }) => void;
     const refresh = new Promise<{ data: Rollout }>((resolve) => { resolveRefresh = resolve; });
     mocks.get.mockResolvedValueOnce({ data: {
       ...rollout,
+      max_wave_size: 2,
       candidates: [...rollout.candidates, {
         id: 23, name: 'Existing Login', email: 'login@example.test', email_ready: false, email_review_required: true,
       }],
     } }).mockReturnValueOnce(refresh);
     mocks.post.mockResolvedValueOnce({ data: [{
       id: 23,
-      print: {
-        name: 'Existing Login', code: 'ABCDEFGHJK', url: 'https://employees.example.test/activate',
-        expires_at: '2099-06-30T09:00:00Z',
-      },
+      print: { name: 'Existing Login', code: 'ABCDEFGHJK', url: 'https://employees.example.test/activate', expires_at: '2099-06-30T09:00:00Z' },
     }] });
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     const user = userEvent.setup();
     render(<MemoryRouter><EmployeeAppRollout audience="admin" /></MemoryRouter>);
 
-    const hint = await screen.findByText(/send the email invite from their employee record/);
-    expect(screen.queryByRole('checkbox', { name: /Existing Login/ })).toBeNull();
-    await user.click(screen.getByRole('radio', { name: 'Printed code' }));
-    expect(document.body.contains(hint)).toBe(false);
+    expect(await screen.findByText('3 employees are ready. Printed codes are made 2 at a time: create this group, then select the next.')).toBeTruthy();
     await user.click(screen.getByRole('checkbox', { name: /Existing Login/ }));
+    await user.click(screen.getByRole('button', { name: 'Select next 1' }));
+    expect(screen.getByRole('checkbox', { name: /Sample Two/ })).toHaveProperty('disabled', true);
+    await user.click(screen.getByRole('checkbox', { name: /Sample One/ }));
     await user.click(screen.getByRole('button', { name: 'Create printed codes' }));
     expect(mocks.post).toHaveBeenCalledWith('/admin/employee_app_rollout/7/invite',
       { employee_ids: [23], delivery: 'code' }, { companyId: 7 });
@@ -188,13 +266,9 @@ describe('Employee app rollout', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Print sign-up code' });
     expect(within(dialog).getByText('ABCDE-FGHJK')).toBeTruthy();
     await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
-    await act(async () => {
-      resolveRefresh({ data: { ...rollout, counts: { ...rollout.counts, invited: 1 } } });
-    });
-    expect(screen.getByText('Invited').nextElementSibling?.textContent).toBe('1');
+    await act(async () => { resolveRefresh({ data: rollout }); });
     expect(within(screen.getByRole('dialog', { name: 'Print sign-up code' })).getByText('ABCDE-FGHJK')).toBeTruthy();
     await user.click(within(dialog).getByRole('button', { name: 'Done' }));
-    expect(screen.queryByRole('dialog', { name: 'Print sign-up code' })).toBeNull();
     expect(screen.queryByText('ABCDE-FGHJK')).toBeNull();
   });
 
@@ -208,48 +282,5 @@ describe('Employee app rollout', () => {
     expect(summary?.className).toContain('min-h-11');
     expect(summary?.className.split(/\s+/)).not.toContain('flex');
     expect(label.className).toContain('inline-flex');
-  });
-
-  it('supports Select all ready and Clear selection in Invite a group for the client audience up to max_wave_size', async () => {
-    mocks.get.mockResolvedValue({ data: {
-      ...rollout,
-      max_wave_size: 2,
-      counts: { ...rollout.counts, ready_to_invite: 3 },
-      candidates: [
-        ...rollout.candidates,
-        { id: 23, name: 'Sample Three', email: 'three@example.test', email_ready: true, email_review_required: false },
-      ],
-    } });
-    const user = userEvent.setup();
-    render(<MemoryRouter><EmployeeAppRollout audience="client" /></MemoryRouter>);
-
-    const selectAll = await screen.findByRole('button', { name: 'Select all ready (2)' });
-    expect(screen.queryByRole('button', { name: /Select all matches|Select up to/ })).toBeNull();
-    await user.click(selectAll);
-    expect(screen.getByText('2 selected')).toBeTruthy();
-    expect(screen.getAllByRole('checkbox', { checked: true })).toHaveLength(2);
-    expect((screen.getByRole('checkbox', { name: /Sample One/ }) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByRole('checkbox', { name: /Sample Two/ }) as HTMLInputElement).checked).toBe(true);
-    const thirdCheckbox = screen.getByRole('checkbox', { name: /Sample Three/ }) as HTMLInputElement;
-    expect(thirdCheckbox.checked).toBe(false);
-    expect(thirdCheckbox.disabled).toBe(true);
-    expect(screen.getAllByRole('button', { name: 'Clear selection' })).toHaveLength(1);
-
-    await user.click(screen.getByRole('button', { name: 'Clear selection' }));
-    expect(screen.getByText('0 selected')).toBeTruthy();
-    expect(thirdCheckbox.disabled).toBe(false);
-  });
-
-  it('does not render client bulk-selection controls for the admin audience', async () => {
-    mocks.get.mockResolvedValue({ data: { ...rollout, max_wave_size: 2 } });
-    const user = userEvent.setup();
-    render(<MemoryRouter><EmployeeAppRollout audience="admin" /></MemoryRouter>);
-
-    await screen.findByRole('checkbox', { name: /Sample One/ });
-    expect(screen.queryByRole('button', { name: /Select all ready/ })).toBeNull();
-    await user.click(screen.getByRole('checkbox', { name: /Sample One/ }));
-    expect(screen.getByText('1 selected')).toBeTruthy();
-    // Staff keep their own bulk controls, so exactly one Clear selection shows.
-    expect(screen.getAllByRole('button', { name: 'Clear selection' })).toHaveLength(1);
   });
 });

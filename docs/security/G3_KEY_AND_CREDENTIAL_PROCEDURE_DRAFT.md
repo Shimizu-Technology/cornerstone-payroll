@@ -2,7 +2,7 @@
 
 **Status:** **DRAFT for Cornerstone's CPA / Qualified Individual and counsel review** (not yet adopted).
 **Date:** December 6, 2026.
-**Covers:** Cornerstone Payroll production encryption keys, signing secrets, and runtime provider credentials (`cornerstone-payroll`, `cornerstone-payroll-background-worker`, and `cornerstone-payroll-employee-api`).
+**Covers:** Cornerstone Payroll production encryption keys, signing secrets, and runtime provider credentials (`cornerstone-payroll-usw`, `cornerstone-payroll-usw-worker`, and `cornerstone-payroll-usw-employee-api`).
 **Related docs:** [WISP Platform Security Addendum](WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md) (§4.2, §12 G-3) · [Technical Recovery Drill Runbook](../runbooks/RECOVERY_DRILL.md) · [Payroll Write Maintenance](../runbooks/WRITE_MAINTENANCE.md) · [August 24, 2026 Encryption Incident](../PRODUCTION_ENCRYPTION_INCIDENT_2026-08-24.md) · [Provider Access Review (G-9)](G9_PROVIDER_ACCESS_REVIEW_DRAFT.md)
 
 This is an operational security procedure, not legal advice. Once Cornerstone's CPA / Qualified Individual and Shimizu Technology's Qualified Individual approve it, it attaches to the WISP platform addendum and closes Gap G-3.
@@ -64,7 +64,7 @@ Before any production key rotation that requires service restarts or database wr
 Applies to `DATABASE_URL` / `RLS_DATABASE_URL` / `MIGRATION_DATABASE_URL`, `CLERK_SECRET_KEY`, `R2_*`, `BACKUP_S3_*`, `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET`, `RACK_ATTACK_REDIS_URL`, `PAYROLL_SHARED_SECRET`, and `OPENROUTER_API_KEY` (if set):
 
 1. Create the replacement key/password in the provider console with least-privilege scope (for example, keep the S3 backup IAM key limited to `s3:ListBucket`, `s3:GetObject`, and `s3:PutObject` with no `s3:DeleteObject`; `docs/runbooks/BACKUPS_AND_ALERTS.md:27`).
-2. Update the variable on every affected Render service (`cornerstone-payroll`, `cornerstone-payroll-background-worker`, `cornerstone-payroll-employee-api`).
+2. Update the variable on every affected Render service (`cornerstone-payroll-usw`, `cornerstone-payroll-usw-worker`, `cornerstone-payroll-usw-employee-api`).
 3. Deploy the services and run `bundle exec rails production:readiness` (`api/app/services/production_readiness.rb`) to confirm live probes pass.
 4. Revoke or delete the old key in the provider console.
 5. Update the recovery binder entry (if backed up there) and record the rotation date, reason, and operator in private WISP records.
@@ -120,7 +120,7 @@ Full step-by-step restore instructions live in the [Technical Recovery Drill Run
 - **Neon PITR restore and decryption proof (Phase 1, lines 98–119):** The operator boots an isolated Rails instance against the restored Neon branch using `RAILS_MASTER_KEY` and `SECRET_KEY_BASE` **pulled from the offline recovery binder** (never copied from Render during a drill — pulling from Render fails Phase 1). The operator then runs:
   - `bundle exec rails runner 'puts EncryptedDataReadiness.verify!'` (`api/app/services/encrypted_data_readiness.rb:23`) and confirms all 10 encrypted models decrypt cleanly;
   - `TaxIdDigest` and `FilingFileDigest` continuity checks against stored rows using the binder's `SECRET_KEY_BASE`.
-- **Production cutover (§6, step 5):** When promoting a restored Neon branch during a real incident, update `DATABASE_URL`, `RLS_DATABASE_URL`, and `MIGRATION_DATABASE_URL` across all three Render services while preserving the matching `RAILS_MASTER_KEY` and `SECRET_KEY_BASE`, then verify `bundle exec rails production:readiness` before ending write maintenance.
+- **Production cutover (§6, step 5):** When promoting a restored Neon branch during a real incident, update `DATABASE_URL` and `RLS_DATABASE_URL` across all three Oregon services and `MIGRATION_DATABASE_URL` on web only while preserving the matching `RAILS_MASTER_KEY` and `SECRET_KEY_BASE`, then verify `bundle exec rails production:readiness` before ending write maintenance.
 
 ---
 

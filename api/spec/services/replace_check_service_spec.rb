@@ -2,7 +2,7 @@
 
 require "rails_helper"
 
-RSpec.describe ReplaceCheckService do
+RSpec.describe ReplaceCheckService, :check_write_guard do
   let!(:tax_table) { create(:tax_table) }
   let(:company)    { create(:company, auto_create_fit_check: false, next_check_number: 1001) }
   let(:department) { create(:department, company: company) }
@@ -43,6 +43,32 @@ RSpec.describe ReplaceCheckService do
   end
 
   describe ".preview" do
+    it "leaves the committed paycheck and its persisted children byte-identical" do
+      deduction_type = company.deduction_types.create!(name: "Union dues", category: "post_tax")
+      original_item.payroll_item_deductions.create!(deduction_type: deduction_type,
+        label: deduction_type.name, category: deduction_type.category, amount: 12)
+      field = create(:payroll_field_definition, company: company, kind: "deduction", tax_treatment: "post_tax_deduction")
+      create(:payroll_item_field_entry, payroll_item: original_item, payroll_field_definition: field)
+      expect(original_item.payroll_item_earnings).to be_present
+
+      row_bytes = ->(scope) { scope.order(:id).pluck(Arel.sql("#{scope.klass.quoted_table_name}::text")) }
+      snapshot = lambda do
+        children = PayrollItem.reflect_on_all_associations.select { |association| association.macro.in?(%i[has_one has_many]) }
+        children.to_h do |association|
+          [ association.name, row_bytes.call(association.klass.where(association.foreign_key => original_item.id)) ]
+        end.merge(
+          paycheck: row_bytes.call(PayrollItem.where(id: original_item.id)),
+          deduction_types: row_bytes.call(company.deduction_types)
+        )
+      end
+
+      before = snapshot.call
+      result = described_class.preview(payroll_item: original_item, corrected_inputs: { hours_worked: 80 })
+
+      expect(result.dig(:corrected, :hours_worked)).to eq(80)
+      expect(snapshot.call).to eq(before)
+    end
+
     it "returns a delta snapshot in :in_place mode for an unprinted item" do
       result = described_class.preview(
         payroll_item:    original_item,
@@ -318,14 +344,14 @@ RSpec.describe ReplaceCheckService do
     end
   end
 
-  # Regression for the date-cutoff bug in #ytd_excluding_self. The
+  # Regression for the date-cutoff bug in #cached_ytd_totals_excluding_self. The
   # PayrollCalculator uses this value as the "pre-period YTD" baseline
   # for SS-wage-base and FIT-bracket math. Without a `pay_date < ?`
   # filter, items from *later* committed periods in the same year would
   # leak in — distorting taxes on a mid-year replacement (e.g. zeroing
   # SS by falsely pushing the employee past the wage base, or bumping
   # them into a higher FIT bracket than was correct at the time).
-  describe "#ytd_excluding_self date-cutoff (CPR / Greptile P1 regression)" do
+  describe "#cached_ytd_totals_excluding_self date cutoff" do
     let!(:later_period) do
       create(:pay_period, :committed, company: company,
              start_date: Date.new(2024, 3, 1),
@@ -355,7 +381,7 @@ RSpec.describe ReplaceCheckService do
         payroll_item:    original_item,
         corrected_inputs: { hours_worked: 80 }
       )
-      excluded_gross = service.send(:ytd_excluding_self, :gross_pay)
+      excluded_gross = service.send(:cached_ytd_totals_excluding_self, excluding_item_id: original_item.id).fetch(:gross_pay)
 
       # The early period is the only one before itself in the year.
       # later_item must NOT be included.
@@ -381,7 +407,7 @@ RSpec.describe ReplaceCheckService do
         payroll_item:    original_item,
         corrected_inputs: { hours_worked: 80 }
       )
-      excluded_gross = service.send(:ytd_excluding_self, :gross_pay)
+      excluded_gross = service.send(:cached_ytd_totals_excluding_self, excluding_item_id: original_item.id).fetch(:gross_pay)
 
       # Includes the Jan 5 earlier period (300.00) but excludes both the
       # original (being replaced) and the March later_item.

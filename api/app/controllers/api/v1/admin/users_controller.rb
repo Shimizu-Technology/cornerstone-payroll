@@ -548,6 +548,10 @@ module Api
           unless @user.invitation_pending?
             return render json: { error: "User has already accepted their invitation" }, status: :unprocessable_entity
           end
+          # A turned-off login can't sign in, so a new invite would only lead to a dead end.
+          unless @user.active?
+            return render json: { error: "This login is turned off. Turn it on before resending the invite." }, status: :unprocessable_entity
+          end
           # An employee app sign-up binds only through its link (EmployeeLinks).
           if @user.portal_employee?
             return render json: { error: "Employee app sign-ups are resent from the employee's record" }, status: :unprocessable_entity

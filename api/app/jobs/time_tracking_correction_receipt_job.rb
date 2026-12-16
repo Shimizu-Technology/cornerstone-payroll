@@ -11,8 +11,8 @@ class TimeTrackingCorrectionReceiptJob < ConnectedPayrollJob
     receipt = TimeTrackingCorrectionReceipt.find(receipt_id)
     receipt.with_lock do
       return if receipt.delivered_at.present?
+      return if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(receipt)
       disposition = receipt.time_tracking_correction_disposition.verified!
-      raise TimeTracking::Client::Error, "Source is inactive; restore the verified connection before delivering its accounting receipt" unless disposition.time_tracking_source.active?
       raise TimeTracking::Client::Error, "Accounting receipt proof no longer matches the disposition" unless receipt.valid?
       TimeTracking::Client.new(disposition.time_tracking_source).record_accounting_correction_event(**receipt.payload.deep_symbolize_keys)
       receipt.update!(delivered_at: Time.current, last_error: nil)

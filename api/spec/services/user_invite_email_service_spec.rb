@@ -174,7 +174,8 @@ RSpec.describe UserInviteEmailService do
     sent = []
     allow(StagingMailTransport).to receive(:deliver) { |payload| sent << payload && { "id" => "em_tax_only" } }
 
-    tax_only_user = create(:user, role: "tax_only", email: "tax-invite@staff.example")
+    tax_only_user = create(:user, role: "tax_only", email: "tax-invite@staff.example",
+      company: create(:company, organization: create(:organization, tax_staff_shared_login_enabled: true)))
     TenantScope.as_system(reason: "Create active grant for tax_only invite email test") do
       TaxStaffAccessGrant.create!(
         organization: tax_only_user.organization,
@@ -202,5 +203,110 @@ RSpec.describe UserInviteEmailService do
     expect(sent.sole[:html]).not_to include("Cornerstone Tax staff entrance")
   ensure
     %w[TAX_STAFF_ENTRANCE_URL TAX_STAFF_ALLOWED_ORIGINS].each { |key| ENV[key] = saved_env[key] }
+  end
+
+  describe "Tax-only entrance copy across the move to native Tax" do
+    let(:sent) { [] }
+    let(:organization) { create(:organization, tax_staff_shared_login_enabled: true) }
+    let(:tax_only_user) do
+      create(:user, role: "tax_only", email: "tax-move@staff.example", company: create(:company, organization: organization))
+    end
+
+    around do |example|
+      saved = ENV.to_h.slice("TAX_STAFF_ENTRANCE_URL", "TAX_STAFF_ALLOWED_ORIGINS", "FRONTEND_URL")
+      ENV.delete("TAX_STAFF_ALLOWED_ORIGINS")
+      ENV["TAX_STAFF_ENTRANCE_URL"] = "https://tax.example.test/staff/sign-in"
+      ENV["FRONTEND_URL"] = "https://payroll.example.test/app"
+      example.run
+    ensure
+      %w[TAX_STAFF_ENTRANCE_URL TAX_STAFF_ALLOWED_ORIGINS FRONTEND_URL].each { |key| ENV[key] = saved[key] }
+    end
+
+    before do
+      allow(StagingMailTransport).to receive(:deliver) { |payload| sent << payload && { "id" => "em_tax_move" } }
+    end
+
+    def tax_workspace_on!
+      TenantScope.as_system(reason: "Spec Tax workspace switch") do
+        OrganizationModuleSwitch.create!(organization: organization, key: OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY,
+          turned_on_at: Time.current)
+      end
+    end
+
+    def invite_html
+      sent.clear
+      expect(described_class.send_invite(user: tax_only_user, invited_by: nil, invitation_url: invitation_url)).to be(true)
+      sent.sole.fetch(:html)
+    end
+
+    it "keeps the legacy staff entrance while shared login is on, even with the workspace open before the switchover" do
+      tax_workspace_on!
+      html = invite_html
+      expect(html).to include("Cornerstone Tax staff entrance</strong>:")
+      expect(html).to include("https://tax.example.test/staff/sign-in")
+      expect(html).to include("then sign in at the Cornerstone Tax staff entrance.")
+      expect(html).not_to include("https://payroll.example.test/tax")
+    end
+
+    it "points at Payroll's own Tax workspace once the native master and workspace are on" do
+      native_clock_master_on!(organization)
+      tax_workspace_on!
+      html = invite_html
+      expect(html).not_to include("https://tax.example.test")
+      expect(html).not_to include("Cornerstone Tax staff entrance")
+      expect(html).to include(%(and open <strong style="color: #111827;">Tax</strong>:))
+      expect(html).to include(%(href="https://payroll.example.test/tax"))
+      expect(html).to include("then sign in to Cornerstone Payroll and open Tax.")
+    end
+
+    it "uses administrator guidance when the native master is on but the workspace switch is closed" do
+      native_clock_master_on!(organization)
+      html = invite_html
+      expect(html).not_to include("https://tax.example.test")
+      expect(html).not_to include("https://payroll.example.test/tax")
+      expect(html).not_to include("Cornerstone Tax staff entrance")
+      expect(html).to include("firm administrator</strong> where to sign in for your approved Tax practice work.")
+      expect(html).to include("then ask your firm administrator where to sign in for Tax work.")
+    end
+
+    it "points at the Tax workspace after shared login is retired, in words when FRONTEND_URL isn't usable" do
+      TenantScope.as_system(reason: "Spec retire shared login") { organization.update!(tax_staff_shared_login_enabled: false) }
+      tax_workspace_on!
+      [ "", "https://payroll..example.test/app", "https://payroll.-invalid.example.test/app" ].each do |bad_origin|
+        ENV["FRONTEND_URL"] = bad_origin
+        html = invite_html
+        expect(html).not_to include("https://tax.example.test")
+        expect(html).not_to include("/tax\"")
+        expect(html).to include("open <strong style=\"color: #111827;\">Tax</strong> to access your approved Tax practice work.")
+      end
+    end
+
+    it "keeps the legacy no-link copy while shared login is on but no entrance URL is configured" do
+      ENV.delete("TAX_STAFF_ENTRANCE_URL")
+      html = invite_html
+      expect(html).to include("<strong style=\"color: #111827;\">Cornerstone Tax staff entrance</strong> to access your approved Tax practice work.")
+      expect(html).to include("then sign in at the Cornerstone Tax staff entrance.")
+      expect(html).not_to include("https://payroll.example.test/tax")
+    end
+
+    it "sends staff to their firm administrator, never the retired entrance, when shared login is retired and native Tax isn't on" do
+      TenantScope.as_system(reason: "Spec retire shared login") { organization.update!(tax_staff_shared_login_enabled: false) }
+      html = invite_html
+      expect(html).not_to include("https://tax.example.test")
+      expect(html).not_to include("https://payroll.example.test/tax")
+      expect(html).not_to include("Cornerstone Tax staff entrance")
+      expect(html).to include("firm administrator</strong> where to sign in for your approved Tax practice work.")
+      expect(html).to include("then ask your firm administrator where to sign in for Tax work.")
+    end
+
+    it "resolves the destination once per invitation" do
+      native_clock_master_on!(organization)
+      tax_workspace_on!
+      expect(TaxStaffAccess::EntranceUrl).to receive(:native_workspace_on?).once.and_call_original
+      expect(TaxStaffAccess::EntranceUrl).to receive(:legacy_entrance_open?).once.and_call_original
+      html = invite_html
+      expect(html).to include(%(href="https://payroll.example.test/tax"))
+      expect(html).to include("then sign in to Cornerstone Payroll and open Tax.")
+    end
   end
 end

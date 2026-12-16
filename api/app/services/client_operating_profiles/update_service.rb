@@ -215,8 +215,8 @@ module ClientOperatingProfiles
       after = base.merge(@changes)
       require_entitled!(before, after)
       provenance = next_provenance(previous)
-      materialize_coupled_partners!(previous, after)
-      apply_workbook_overtime_defaults(previous, after)
+      materialize_coupled_partners!(previous, after, provenance)
+      apply_workbook_overtime_defaults(previous, after, provenance)
       # A switch the Employee app switch turned on (M4-9d) may stay on through
       # an ordinary profile edit; every other forthcoming switch stays at its locked default.
       if PROFILE_SWITCH_IDS.any? { |key| after[key] != OperatingProfileCatalog.locked_default_for(key) && !switch_kept_on?(key, before, after) }
@@ -351,15 +351,24 @@ module ClientOperatingProfiles
     end
 
     # A coupled setting becoming an explicit override on an unpinned version
-    # takes its partner at the value it resolves to now, not a stale stored one.
-    def materialize_coupled_partners!(previous, after)
-      return if previous.legacy_pinned || previous.inherits_legacy_workbook_defaults?
+    # takes its partner at the value payroll resolves for it now, not a stale
+    # stored one: an intake setting through the version's intake format
+    # (PayrollIntake::EffectiveSettings), so an inherited workbook schedule
+    # (source_reports on semimonthly and monthly) isn't swapped for the
+    # platform default.
+    def materialize_coupled_partners!(previous, after, provenance)
+      return if provenance[:legacy_pinned]
 
       resolver = PlatformConfigResolver.new(company: @company, profile: previous, as_of: @effective_on)
+      format = previous.effective_intake_rules_format
+      intake = if format.present? && PayrollIntake::Registry.keys.include?(format)
+        PayrollIntake::EffectiveSettings.for(company: @company, source_type: format, on: @effective_on, preloaded_profile: previous)
+      end
       PlatformConfigCatalog.coupled_keys(@changes.keys & PlatformConfigCatalog::SETTING_KEYS).each do |key|
         next if @changes.key?(key) || resolver.explicit?(key)
 
-        after[key] = resolver.resolve(key).value
+        intake_field = ResolvedSettings::INTAKE_FIELDS[key]
+        after[key] = intake_field && intake ? intake.public_send(intake_field) : resolver.resolve(key).value
       end
     end
 
@@ -429,13 +438,17 @@ module ClientOperatingProfiles
       format == "inherit" ? values.fetch("intake_adapter") : format
     end
 
-    def apply_workbook_overtime_defaults(previous, after)
+    def apply_workbook_overtime_defaults(previous, after, provenance)
       adapter = intake_rules_format(after)
       return unless adapter == "cornerstone_workbook"
 
       # A mode saved for the previous hours source isn't a workbook choice.
       workbook_options = previous.effective_intake_rules_format == adapter ? previous.options : {}
       return if workbook_options.dig("overtime", "mode").present?
+      # An unpinned workbook version already resolves its current pair through
+      # materialize_coupled_partners!; don't rewrite an untouched alignment
+      # when only overtime.mode changes.
+      return if previous.effective_intake_rules_format == adapter && !provenance[:legacy_pinned]
 
       defaults = if previous.inherits_legacy_workbook_defaults?
         PayrollIntake::EffectiveSettings.legacy_workbook_defaults(company: @company, start_date: @effective_on)

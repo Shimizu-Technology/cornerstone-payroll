@@ -158,7 +158,7 @@ class AirePayrollEntryAcknowledgement < ApplicationRecord
     return unless ConnectedPayrollMode.enabled?
     scope = StagingQuarantine.excluding(due_for_dispatch)
     scope = scope.where(id: ids) if ids.present?
-    scope.find_each(&:dispatch!)
+    Timekeeping::Retirement::LegacyConnectionPolicy.dispatchable(scope).find_each(&:dispatch!)
   end
 
   def dispatch!
@@ -168,6 +168,7 @@ class AirePayrollEntryAcknowledgement < ApplicationRecord
       return false if delivered_at.present?
       return false if enqueued_at.present? && enqueued_at >= REDISPATCH_AFTER.ago
 
+      return false if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(self)
       AirePayrollEntryStatusSyncJob.perform_later(id)
       update!(enqueued_at: Time.current, last_error: nil)
     end
@@ -181,6 +182,7 @@ class AirePayrollEntryAcknowledgement < ApplicationRecord
     return false if StagingQuarantine.suppressed?(self.class.table_name, id)
     with_lock do
       return false unless financial_correction_link_id && last_error.present? && delivered_at.nil?
+      return false if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(self)
       AirePayrollEntryStatusSyncJob.perform_later(id)
       update!(enqueued_at: Time.current, last_error: nil)
     end

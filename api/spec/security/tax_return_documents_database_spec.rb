@@ -70,13 +70,13 @@ RSpec.describe "Tax return documents database guards", :rls do
 
   it "registers the table and its guards as isolated Tax objects, outside every Payroll set" do
     expect(RlsTables::RLS_TAX_PROTECTED_TABLES).to include("tax_return_documents")
-    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(25)
-    expect(RlsTables::PROTECTED_TABLES.size).to eq(272)
+    expect(RlsTables::RLS_TAX_PROTECTED_TABLES.size).to eq(26)
+    expect(RlsTables::PROTECTED_TABLES.size).to eq(312)
     expect(RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size).to eq(6)
     expect(RlsTables::PROTECTED_TABLES).not_to include("tax_return_documents")
     expect(RlsTables::RLS_ORG_PROTECTED_TABLES).not_to include("tax_return_documents")
     expect(RlsDatabase.table_status(connection).pluck("table")).not_to include("tax_return_documents")
-    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(10)
+    expect(RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.size).to eq(11)
     status = RlsDatabase.isolated_table_status(connection).find { |row| row["table"] == "tax_return_documents" }
     expect(status).to include("installed" => true, "enabled" => true, "forced" => true, "policy" => true,
       "policies" => %w[tax_intake_insert:a:permissive tax_intake_select:r:permissive tax_isolation:*:restrictive

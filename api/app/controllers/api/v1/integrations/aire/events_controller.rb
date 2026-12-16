@@ -6,6 +6,7 @@ module Api
       module Aire
         class EventsController < ActionController::API
           include ConnectedPayrollControl
+          include PeriodOwnershipFenceRefusals
           before_action :require_connected_payroll!
           wrap_parameters false
 

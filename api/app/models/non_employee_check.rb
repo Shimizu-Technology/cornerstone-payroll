@@ -103,29 +103,58 @@ class NonEmployeeCheck < ApplicationRecord
   def mark_package_prepared!
     return if prepared_at.present? && prepared_source_updated_at == updated_at
 
-    update_columns(prepared_at: Time.current, prepared_source_updated_at: updated_at)
+    self.class.transaction do
+      lock_check_write!
+      update_columns(prepared_at: Time.current, prepared_source_updated_at: updated_at)
+    end
+  end
+
+  # The check write protocol for this check's company and pay period, before
+  # its row lock.
+  def lock_check_write!
+    CheckWriteLock.lock!(company_id: company_id, pay_period_ids: [ pay_period_id ])
   end
 
   def voided?
     voided
   end
 
-  def mark_printed!
-    with_lock do
-      raise ArgumentError, "Cannot print a voided check" if voided?
-      raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
-      raise ArgumentError, "Only check payments can be printed" unless payment_method == "check"
+  # Marks these checks printed under the check write lock and in ascending id
+  # order, so bulk printing can't deadlock with a check delivery or a
+  # renumber. Returns how many.
+  def self.mark_all_printed!(checks)
+    checks = checks.sort_by(&:id)
+    return 0 if checks.empty?
 
-      update!(
-        printed_at: printed_at || Time.current,
-        print_count: print_count + 1
-      )
+    transaction do
+      checks.map(&:company_id).uniq.sort.each do |company_id|
+        CheckWriteLock.lock!(company_id: company_id,
+          pay_period_ids: checks.select { |check| check.company_id == company_id }.map(&:pay_period_id))
+      end
+      checks.each(&:mark_printed!)
+      checks.size
+    end
+  end
+
+  def mark_printed!
+    self.class.transaction do
+      lock_check_write!
+      with_lock do
+        raise ArgumentError, "Cannot print a voided check" if voided?
+        raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
+        raise ArgumentError, "Only check payments can be printed" unless payment_method == "check"
+
+        update!(
+          printed_at: printed_at || Time.current,
+          print_count: print_count + 1
+        )
+      end
     end
   end
 
   def mark_paid!(actor:, payment_date:, confirmation_number: nil, recording_remittance: false)
     Company.transaction do
-      Company.lock.find(company_id)
+      lock_check_write!
       with_lock do
         raise PaymentStateError, "Cannot mark a voided payment as paid" if voided?
         raise PaymentStateError, "This software check is superseded by a payroll check" if non_employee_check_supersession
@@ -156,27 +185,30 @@ class NonEmployeeCheck < ApplicationRecord
   def void!(reason:, confirmed_destroyed_or_unsent: false)
     raise PaymentStateError, "Void reason is required" if reason.blank?
 
-    with_lock do
-      raise PaymentStateError, "Already voided" if voided?
-      raise PaymentStateError, "This software check is superseded by a payroll check" if non_employee_check_supersession
-      if (settlement_id = remittance_settlement_applications.active.pick(:settlement_id))
-        raise PaymentStateError, "This payment is linked to recorded settlement ##{settlement_id}. Use Void payment record."
-      end
-      if issued_reservation_with_unresolved_proof?
-        if RemittanceSettlement.current.unapplied.exists?(company_id:, instrument_check_id: id)
-          raise PaymentStateError, "Resolve the remittance proof for this instrument before voiding it"
+    self.class.transaction do
+      lock_check_write!
+      with_lock do
+        raise PaymentStateError, "Already voided" if voided?
+        raise PaymentStateError, "This software check is superseded by a payroll check" if non_employee_check_supersession
+        if (settlement_id = remittance_settlement_applications.active.pick(:settlement_id))
+          raise PaymentStateError, "This payment is linked to recorded settlement ##{settlement_id}. Use Void payment record."
         end
-        unless confirmed_destroyed_or_unsent && !recorded_delivery_evidence? && !check_reconciliation_events.exists?
-          raise PaymentStateError, "Confirm the issued check was destroyed or never sent before voiding it"
+        if issued_reservation_with_unresolved_proof?
+          if RemittanceSettlement.current.unapplied.exists?(company_id:, instrument_check_id: id)
+            raise PaymentStateError, "Resolve the remittance proof for this instrument before voiding it"
+          end
+          unless confirmed_destroyed_or_unsent && !recorded_delivery_evidence? && !check_reconciliation_events.exists?
+            raise PaymentStateError, "Confirm the issued check was destroyed or never sent before voiding it"
+          end
         end
-      end
-      raise PaymentStateError, "Reverse the clearing evidence before voiding this check" if CheckReconciliationStatus.for(self) == "cleared"
+        raise PaymentStateError, "Reverse the clearing evidence before voiding this check" if CheckReconciliationStatus.for(self) == "cleared"
 
-      update!(
-        voided: true,
-        voided_at: Time.current,
-        void_reason: reason
-      )
+        update!(
+          voided: true,
+          voided_at: Time.current,
+          void_reason: reason
+        )
+      end
     end
   end
 

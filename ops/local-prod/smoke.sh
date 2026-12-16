@@ -39,6 +39,23 @@ expect_status "employee address serves the employee app" 200 "$tenant/"
 expect_header "employee address is never cached" "$tenant/" '^cache-control: no-store'
 expect_header "employee address sends the enforcing CSP" "$tenant/" "^content-security-policy: .*employee-api\\.cornerstone\\.localhost:8443"
 expect_body "employee address serves the draft terms page" "$tenant/terms" "<title>Employee App Terms of Use" 'id="root"'
+# /terms and /privacy serve exactly the pair fixtures.lock pins and bootstrap records.
+for legal in terms privacy; do
+  pinned_sha="" pinned=""
+  read -r pinned_sha pinned < <(awk -v name="employee-$legal-" '$1 == "terms" && index($3, name) {print $2, $3}' "$LP_DIR/fixtures.lock") || true
+  if [[ -z "$pinned_sha" ]]; then
+    fail "/$legal serves the pinned legal file" "fixtures.lock has no terms entry for employee-$legal-*.html"
+    continue
+  fi
+  served="$(fetch "$tenant/$legal" | shasum -a 256 | cut -d' ' -f1 || true)"
+  if [[ "$served" == "$pinned_sha" ]]; then
+    pass "/$legal serves the pinned $(basename "$pinned") (SHA-256 from fixtures.lock)"
+  else
+    fail "/$legal serves the pinned ${pinned:-legal file}" "the served page differs from fixtures.lock"
+  fi
+done
+expect_status "a missing build asset is a real 404 (staff)" 404 "$STAFF_ORIGIN/assets/local-prod-smoke-missing.js"
+expect_status "a missing build asset is a real 404 (employee)" 404 "$tenant/assets/local-prod-smoke-missing.js"
 expect_status "the build's _headers file is not served" 404 "$tenant/_headers"
 expect_status "the build stamp is not served" 404 "$STAFF_ORIGIN/.built-from"
 expect_status "staff API is up" 200 "$API_ORIGIN/up"
@@ -50,8 +67,21 @@ expect_status "employee API has no payroll routes" 404 "$EMPLOYEE_API_ORIGIN/api
 expect_status "employee API has no Cable" 404 "$EMPLOYEE_API_ORIGIN/cable"
 
 echo "== Database (rls:status as staff web)"
+# Nothing below runs Rails against the database unless staff.env and the
+# server it reaches are this mirror's own. rls:status and readiness both run
+# from one private snapshot of staff.env, validated again as each starts.
+staff_snapshot="$(mktemp "$ENVS/.smoke.XXXXXX")"
+trap 'rm -f "$staff_snapshot"' EXIT
+cat "$ENVS/staff.env" >"$staff_snapshot"
+if ! identity="$( (validate_db_settings "staff.env" "staff=$staff_snapshot" && verify_cluster_identity) 2>&1)"; then
+  fail "cluster identity" "$(tail -1 <<<"$identity")"
+  echo
+  echo "$failures smoke check(s) failed; stopped before rls:status and readiness."
+  exit 1
+fi
+pass "cluster identity: staff.env and 127.0.0.1:55432 are this mirror's own database"
 phase="$(cat "$STATE/phase" 2>/dev/null || echo unknown)"
-report="$(cd "$API_DIR" && with_env "$ENVS/staff.env" bundle exec rails rls:status 2>/dev/null | sed -n '/^{/,$p' || true)"
+report="$(cd "$API_DIR" && with_env staff "$staff_snapshot" bundle exec rails rls:status 2>/dev/null | sed -n '/^{/,$p' || true)"
 if verdicts="$(python3 -I - "$report" "$phase" <<'PY'
 import json, sys
 report, phase = sys.argv[1], sys.argv[2]
@@ -82,11 +112,13 @@ else
 fi
 
 echo "== Employee app switch readiness (computed by staff web)"
-if out="$(cd "$API_DIR" && with_env "$ENVS/staff.env" bundle exec rails runner "$LP_DIR/readiness.rb" 2>"$LOGS/smoke-readiness.err")"; then
-  pass "every readiness check passes for every demo company (only mfa may be waived)"
+if out="$(cd "$API_DIR" && with_env staff "$staff_snapshot" bundle exec rails runner "$LP_DIR/readiness.rb" 2>"$LOGS/smoke-readiness.err")"; then
+  pass "every readiness check passes for every employee-app employer in fixtures.lock, mfa included"
 else
   fail "readiness checks" "see below and $LOGS/smoke-readiness.err"
 fi
+demo_companies="$(sed -n 's/^DEMO_COMPANIES //p' <<<"$out")"
+echo "    demo companies: ${demo_companies:-none}"
 python3 -I - "$out" <<'PY' || true
 import json, sys
 for line in sys.argv[1].splitlines():
@@ -99,8 +131,42 @@ for line in sys.argv[1].splitlines():
             print("      ", c["key"] + ":", c["detail"])
 PY
 
-echo "== Browser (real Clerk sign-in)"
-clean_env node "$LP_DIR/smoke_browser.mjs" "$WEB_DIR" "$SECRETS" "$STATE/clerk.json" "$STAFF_ORIGIN" "$API_ORIGIN" "$tenant" || failures=$((failures + 1))
+echo "== Post-start activation (activate_tenants)"
+activation_skip=""
+[[ "$(cat "$STATE/clerk-mode" 2>/dev/null)" == stub ]] && activation_skip=stub
+[[ -z "$activation_skip" && "$(cat "$STATE/phase" 2>/dev/null)" == shadow ]] && activation_skip=shadow
+if activation="$(python3 -I - "$STATE/activation.json" "$activation_skip" <<'PY'
+import json, sys
+path, skip = sys.argv[1:3]
+data = json.load(open(path, encoding="utf-8"))
+if skip:
+    sys.exit(0 if data.get("mode") == skip and data.get("skipped") else f"{skip}, but activation.json is not a {skip} skip record")
+switches = {entry["fixture"]: entry["switches"] for entry in data.get("companies", {}).values()}
+kitchen, catering = switches.get("harbor-finch-kitchen", {}), switches.get("harbor-finch-catering", {})
+ok = data.get("passed") is True and kitchen.get("employee_portal_enabled") is True and catering.get("employee_portal_enabled") is False
+sys.exit(0 if ok else f"Kitchen {kitchen}, Catering {catering}")
+PY
+)"; then
+  if [[ "$activation_skip" == stub ]]; then echo "SKIP  activation (Clerk stub mode: no Clerk sign-in; recorded as skipped)"
+  elif [[ "$activation_skip" == shadow ]]; then echo "SKIP  activation (RLS shadow phase: the switch needs enforced RLS; recorded as skipped)"
+  else pass "Kitchen's employee app is on and Catering's is off (activation.json)"; fi
+else
+  fail "Kitchen's employee app is on and Catering's is off" "see $STATE/activation.json"
+fi
+
+if [[ "$(cat "$STATE/clerk-mode" 2>/dev/null)" == stub ]]; then
+  echo "== Clerk stub mode (LOCAL_PROD_CLERK_MODE=stub)"
+  if python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r.get("mode") == "stub" and r.get("clerk_requests") == [] else 1)' \
+      "$STATE/clerk-stub.json" 2>/dev/null; then
+    pass "the Clerk stub recorded zero Clerk requests"
+  else
+    fail "the Clerk stub recorded zero Clerk requests" "see $STATE/clerk-stub.json"
+  fi
+  echo "SKIP  browser sign-in (Clerk stub mode: no Clerk instance to sign in to)"
+else
+  echo "== Browser (real Clerk sign-in: 424242, then TOTP from Keychain)"
+  clean_env LOCAL_PROD_CLERK_TARGET="$STATE/clerk-target.json" node "$LP_DIR/smoke_browser.mjs" "$WEB_DIR" "$STAFF_ORIGIN" "$API_ORIGIN" "$tenant" || failures=$((failures + 1))
+fi
 
 echo
 if ((failures == 0)); then echo "All smoke checks passed."; else echo "$failures smoke check(s) failed."; exit 1; fi

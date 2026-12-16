@@ -19,6 +19,8 @@ import { Form500EditorModal } from '@/components/form500/Form500EditorModal';
 import { formatGuamDate, formatCurrency } from '@/lib/utils';
 import { InlineCheckNumberField } from './InlineCheckNumberField';
 import { checkNumberValidationError } from './checkNumberDrafts';
+import { NextCheckNumberAdvancePrompt } from './NextCheckNumberAdvancePrompt';
+import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
 
 interface NonEmployeeChecksPanelProps {
   payPeriodId: number;
@@ -102,11 +104,19 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const currentListScope = useRef<typeof listScope | null>(listScope);
   const listRequest = useRef(0);
   const [loadedScope, setLoadedScope] = useState<typeof listScope | null>(null);
+  const runGenerationRef = useRef(0);
+  const saveTokenRef = useRef(0);
+  const viewRevisionRef = useRef(0);
+  const invalidateRunGeneration = useCallback(() => { runGenerationRef.current += 1; }, []);
   useLayoutEffect(() => {
     currentListScope.current = listScope;
     listRequest.current++;
-    return () => { currentListScope.current = null; };
-  }, [listScope]);
+    invalidateRunGeneration();
+    return () => {
+      currentListScope.current = null;
+      invalidateRunGeneration();
+    };
+  }, [listScope, invalidateRunGeneration]);
   const listUnavailable = loading || Boolean(loadError) || loadedScope !== listScope;
   const [company, setCompany] = useState<CompanyDetail | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -145,7 +155,25 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const [startingSlot, setStartingSlot] = useState(1);
   const [checkNumberDrafts, setCheckNumberDrafts] = useState<Record<number, string>>({});
   const [savingCheckNumbers, setSavingCheckNumbers] = useState(false);
+  // The server asked to confirm moving the next check number forward, for
+  // these exact drafts; any edit makes new drafts and drops the question.
+  const [pendingAdvance, setPendingAdvance] = useState<{ advance: NextCheckNumberAdvance; drafts: Record<number, string> } | null>(null);
+  const activeAdvance = pendingAdvance && pendingAdvance.drafts === checkNumberDrafts ? pendingAdvance.advance : null;
+  const saveCheckNumbersButtonRef = useRef<HTMLButtonElement>(null);
+  // Set when Cancel answers the question, so focus goes back to Save check numbers.
+  const restoreSaveFocusRef = useRef(false);
+  useEffect(() => {
+    if (activeAdvance || !restoreSaveFocusRef.current) return;
+    restoreSaveFocusRef.current = false;
+    saveCheckNumbersButtonRef.current?.focus();
+  }, [activeAdvance]);
   const [checkNumberSaveError, setCheckNumberSaveError, checkNumberSaveErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  useEffect(() => {
+    // Switching pay runs or companies drops any pending save state from the previous run.
+    setSavingCheckNumbers(false);
+    setPendingAdvance(null);
+    setCheckNumberSaveError(null);
+  }, [listScope, setCheckNumberSaveError]);
 
   const toggleHistory = (id: number) => {
     setExpandedHistoryIds(prev => {
@@ -365,31 +393,55 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   }, [checkNumberDrafts, checks]);
 
   const discardCheckNumberChanges = () => {
+    viewRevisionRef.current += 1;
     setCheckNumberDrafts(Object.fromEntries(checks.map((check) => [check.id, check.check_number || ''])));
     setCheckNumberSaveError(null);
   };
 
-  const saveCheckNumberChanges = async () => {
+  const saveCheckNumberChanges = async (confirmed?: NextCheckNumberAdvance) => {
     if (checkNumberChanges.length === 0 || Object.keys(checkNumberErrors).length > 0) return;
     setSavingCheckNumbers(true);
     setCheckNumberSaveError(null);
+    // A save answered after the panel left this visit to the pay run belongs
+    // to that visit, and every step of it is ignored.
+    const generation = runGenerationRef.current;
+    const token = ++saveTokenRef.current;
+    const viewRevision = viewRevisionRef.current;
+    const active = () => generation === runGenerationRef.current && token === saveTokenRef.current;
     try {
-      await checksApi.updateCheckNumbers(
-        payPeriodId,
-        checkNumberChanges.map((check) => ({
-          source_type: 'non_employee_check',
-          source_id: check.id,
-          check_number: (checkNumberDrafts[check.id] || '').trim() || null,
-        })),
-        'Saved from the non-employee Checks worksheet'
-      );
-      notify({ tone: 'success', message: 'Check numbers saved.' });
-      onChecksChanged?.();
-      await loadChecks();
+      const changes = checkNumberChanges.map((check) => ({
+        source_type: 'non_employee_check' as const,
+        source_id: check.id,
+        check_number: (checkNumberDrafts[check.id] || '').trim() || null,
+      }));
+      const reason = 'Saved from the non-employee Checks worksheet';
+      // Only a confirmed save carries the counter change it agreed to.
+      if (confirmed) await checksApi.updateCheckNumbers(payPeriodId, changes, reason, advanceConfirmation(confirmed));
+      else await checksApi.updateCheckNumbers(payPeriodId, changes, reason);
     } catch (err) {
-      setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
-    } finally {
+      if (!active()) return;
+      // Nothing was saved. Ask again with the server's numbers (unless the
+      // drafts changed since), or say that someone else moved the next check
+      // number after it was confirmed.
+      const advance = nextCheckNumberAdvanceFromError(err);
+      const changed = advance ? null : nextCheckNumberChangedFromError(err);
+      if (advance) {
+        if (viewRevision === viewRevisionRef.current) setPendingAdvance({ advance, drafts: checkNumberDrafts });
+      } else if (changed) {
+        setPendingAdvance(null);
+        setCheckNumberSaveError(changed.message);
+      } else setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
       setSavingCheckNumbers(false);
+      return;
+    }
+    if (!active()) return;
+    setPendingAdvance(null);
+    notify({ tone: 'success', message: confirmed ? `Check numbers saved. The next check number is now ${confirmed.proposed}.` : 'Check numbers saved.' });
+    onChecksChanged?.();
+    try {
+      await loadChecks();
+    } finally {
+      if (active()) setSavingCheckNumbers(false);
     }
   };
 
@@ -489,12 +541,22 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
             </p>
             <p className="mt-0.5 text-xs text-amber-800">Review the highlighted fields. Nothing changes until you save.</p>
           </div>
-          <div className="flex gap-2">
+          {!activeAdvance && <div className="flex gap-2">
             <Button size="sm" variant="outline" onClick={discardCheckNumberChanges} disabled={savingCheckNumbers}>Discard</Button>
-            <Button size="sm" onClick={() => void saveCheckNumberChanges()} disabled={savingCheckNumbers || Object.keys(checkNumberErrors).length > 0}>
+            <Button ref={saveCheckNumbersButtonRef} size="sm" onClick={() => void saveCheckNumberChanges()} disabled={savingCheckNumbers || Object.keys(checkNumberErrors).length > 0}>
               {savingCheckNumbers ? 'Saving…' : 'Save check numbers'}
             </Button>
-          </div>
+          </div>}
+        </div>
+      )}
+      {!listUnavailable && checkNumberChanges.length > 0 && activeAdvance && (
+        <div className="mx-4 mt-3">
+          <NextCheckNumberAdvancePrompt
+            advance={activeAdvance}
+            saving={savingCheckNumbers}
+            onConfirm={() => void saveCheckNumberChanges(activeAdvance)}
+            onCancel={() => { restoreSaveFocusRef.current = true; setPendingAdvance(null); }}
+          />
         </div>
       )}
       {checkNumberSaveError && <ActionFeedback retryKey={checkNumberSaveErrorFeedbackAttempt} tone="error" message={checkNumberSaveError} />}
@@ -703,8 +765,14 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                               disabled={savingCheckNumbers}
                               dirty={checkNumberChanges.some((changed) => changed.id === check.id)}
                               error={checkNumberErrors[check.id]}
-                              onChange={(value) => setCheckNumberDrafts((current) => ({ ...current, [check.id]: value }))}
-                              onReset={() => setCheckNumberDrafts((current) => ({ ...current, [check.id]: check.check_number || '' }))}
+                              onChange={(value) => {
+                                viewRevisionRef.current += 1;
+                                setCheckNumberDrafts((current) => ({ ...current, [check.id]: value }));
+                              }}
+                              onReset={() => {
+                                viewRevisionRef.current += 1;
+                                setCheckNumberDrafts((current) => ({ ...current, [check.id]: check.check_number || '' }));
+                              }}
                             />
                           )}
                         </div>

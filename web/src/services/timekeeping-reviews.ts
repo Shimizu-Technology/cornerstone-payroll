@@ -42,6 +42,7 @@ export interface TimekeepingLocationBlockAttempt {
 }
 
 export interface TimekeepingShiftBreak {
+  minimum_unpaid_meal_seconds?: number;
   id: string;
   break_type: string;
   status: string;
@@ -93,7 +94,7 @@ export interface TimekeepingShiftCorrectionItem {
   shift_id: string;
   revision_number: number;
   supersedes_correction_id: string | null;
-  review_group_id: number;
+  review_group_id: number | null;
   actor_user_id: number;
   actor_name: string | null;
   corrected_clocked_in_at: string;
@@ -141,6 +142,8 @@ export interface TimekeepingLongBreakCorrectionSource {
   worker_said_relieved: boolean;
 }
 
+export type DecisionSource = 'manual' | 'bulk_batch' | 'batch_undo' | 'auto_approval';
+
 export interface TimekeepingShiftReviewDecisionItem {
   id: string;
   shift_id: string;
@@ -148,15 +151,23 @@ export interface TimekeepingShiftReviewDecisionItem {
   supersedes_decision_id: string | null;
   shift_correction_id: string | null;
   target_source_revision: number;
-  review_group_id: number;
-  actor_user_id: number;
+  review_group_id: number | null;
+  review_batch_id?: string | null;
+  decision_source?: DecisionSource;
+  actor_user_id: number | null;
   actor_name: string | null;
-  review_status: ShiftDecisionStatus;
+  review_status: ShiftReviewStatus;
   overtime_authorization_status: OvertimeAuthorizationStatus;
   compensable_worked_seconds: number;
   reason: string | null;
   decided_at: string;
   metadata: Record<string, unknown>;
+}
+
+export interface TimekeepingReapprovalReason {
+  summary: string;
+  changes: string[];
+  caused_by: string[];
 }
 
 export interface TimekeepingSourceRevision {
@@ -189,6 +200,58 @@ export interface TimekeepingShiftAutoClosure {
   missing_details: string[];
   period_locked: boolean;
   reason: string;
+  /** The reviewed outcome beside the system's close, which never changes (p3.02). */
+  review_outcome?: {
+    corrected: boolean;
+    corrected_clocked_in_at: string | null;
+    corrected_clocked_out_at: string | null;
+    corrected_worked_seconds: number | null;
+    corrected_by: string | null;
+    corrected_at: string | null;
+    review_status: string;
+  };
+}
+
+/** One hours alert threshold against the worker's time (p3.02). */
+export interface TimekeepingHoursAlertThreshold {
+  threshold_minutes: number;
+  worked_seconds: number;
+  exceeded: boolean;
+  /** `review_group_scoped`: the hours count only the review groups you are assigned to; whether it passed counts all of the worker's time. */
+  scope?: 'complete' | 'review_group_scoped';
+}
+
+/** The worker's day and workweek against the company's hours alerts; hours only, never pay. */
+export interface TimekeepingHoursAlert {
+  work_date: string;
+  workweek_started_on: string;
+  workweek_ends_on: string;
+  daily: TimekeepingHoursAlertThreshold | null;
+  weekly: TimekeepingHoursAlertThreshold | null;
+  triggered: boolean;
+}
+
+/** The shift's work category history: the clock-in choice, then each mid-shift switch (p3.02). */
+export interface TimekeepingShiftWorkCategory {
+  current_work_category: { id: string; name: string } | null;
+  switches: {
+    id: string;
+    sequence_number: number;
+    from_work_category_name: string;
+    to_work_category_name: string;
+    switched_at: string;
+    capture_channel: 'phone' | 'manual_recovery';
+    actor_name: string | null;
+    reason: string | null;
+  }[];
+  segments: {
+    work_category_id: string | null;
+    work_category_name: string;
+    started_at: string;
+    ended_at: string | null;
+    worked_seconds: number;
+  }[];
+  by_category: { work_category_id: string | null; work_category_name: string; worked_seconds: number }[];
 }
 
 export interface TimekeepingLockedPeriodRef {
@@ -199,7 +262,7 @@ export interface TimekeepingLockedPeriodRef {
 
 /** One entry in a shift's full history, oldest first (p2.09). */
 export interface TimekeepingShiftHistoryEvent {
-  kind: 'clock_in' | 'clock_out' | 'recovery' | 'auto_close' | 'correction' | 'decision';
+  kind: 'clock_in' | 'clock_out' | 'recovery' | 'auto_close' | 'correction' | 'decision' | 'work_category_switch';
   occurred_at: string | null;
   actor: string;
   channel: string;
@@ -208,7 +271,16 @@ export interface TimekeepingShiftHistoryEvent {
   locked_period_override?: boolean;
 }
 
-export type ReviewQueueFlag = 'all' | 'auto_closed' | 'stuck' | 'unscheduled' | 'staff_assisted' | 'exceptions' | 'overtime';
+export type ReviewQueueFlag =
+  | 'all'
+  | 'auto_closed'
+  | 'stuck'
+  | 'unscheduled'
+  | 'staff_assisted'
+  | 'exceptions'
+  | 'overtime'
+  | 'hours_alert'
+  | 'missing_category';
 export type ReviewQueueSort = 'newest' | 'oldest';
 
 export interface TimekeepingShiftReviewItem {
@@ -224,6 +296,7 @@ export interface TimekeepingShiftReviewItem {
   entry_source: 'phone' | 'kiosk' | 'manual_recovery';
   self_review_blocked: boolean;
   current_review_status: ShiftReviewStatus;
+  auto_approved?: boolean;
   has_exceptions: boolean;
   /** Attendance evidence from clock-in (p2.08); absent for older shifts. */
   attendance?: AttendanceSummary | null;
@@ -294,6 +367,11 @@ export interface TimekeepingShiftReviewItem {
   long_break_corrections?: TimekeepingLongBreakCorrectionSource[];
   decisions: TimekeepingShiftReviewDecisionItem[];
   current_decision: TimekeepingShiftReviewDecisionItem | null;
+  /**
+   * Set when an earlier approval no longer covers this shift: what changed,
+   * and which other shift caused it. Plain English, ready to show.
+   */
+  reapproval_reason?: TimekeepingReapprovalReason | null;
   source_revision: TimekeepingSourceRevision;
   auto_closure?: TimekeepingShiftAutoClosure | null;
   /** Still open past the 12-hour mark. */
@@ -301,6 +379,9 @@ export interface TimekeepingShiftReviewItem {
   period_lock?: TimekeepingLockedPeriodRef | null;
   /** Present on the shift detail only. */
   history?: TimekeepingShiftHistoryEvent[] | null;
+  /** Null when the company has no hours alert set. */
+  hours_alert?: TimekeepingHoursAlert | null;
+  work_category?: TimekeepingShiftWorkCategory | null;
 }
 
 export interface TimekeepingReviewWorkspace {
@@ -319,10 +400,13 @@ export interface TimekeepingReviewWorkspace {
     auto_closed_count?: number;
     stuck_count?: number;
     period_locked_count?: number;
+    hours_alert_count?: number;
   };
   filters?: { flag: ReviewQueueFlag; sort: ReviewQueueSort };
   /** The reviewer may change locked time with an acknowledged override (organization admins). */
   can_correct_locked_time?: boolean;
+  /** Reversible approval batches exist only in eligible demo companies (p3.09); absent means off. */
+  review_batches_available?: boolean;
   stuck_after_hours?: number;
   shifts: TimekeepingShiftReviewItem[];
   pagination?: { next_cursor: string | null };
@@ -340,10 +424,73 @@ export interface BulkDecisionResult {
   details?: Record<string, unknown>;
 }
 
+export interface TimekeepingReviewBatchItem {
+  id: string;
+  action_key: string;
+  review_status: 'approved' | 'needs_correction';
+  status: 'active' | 'undone';
+  reversible: boolean;
+  reason: string;
+  actor_user_id: number;
+  actor_name: string;
+  actor_role: string;
+  requested_count: number;
+  saved_count: number;
+  refused_count: number;
+  review_group_ids: number[];
+  created_at: string;
+  finalized_at: string | null;
+  undone_at: string | null;
+  undone_by_user_id: number | null;
+  undone_by_name: string | null;
+  undo_reason: string | null;
+  reverted_count: number;
+  preserved_count: number;
+}
+
+export interface UndoBatchResult {
+  shift_id: string;
+  outcome: 'reverted' | 'preserved';
+  decision_id?: string | null;
+  decision_number?: number | null;
+  review_status?: ShiftReviewStatus | null;
+  code?: string;
+  message?: string;
+  newer_decision?: {
+    id: string;
+    decision_number: number;
+    review_status: ShiftReviewStatus;
+    decision_source: DecisionSource;
+    actor_name: string;
+    decided_at: string;
+  };
+  newer_correction?: {
+    id: string;
+    revision_number: number;
+    actor_name: string;
+    recorded_at: string;
+  };
+}
+
+export interface UndoBatchResponse {
+  action: 'undo_batch';
+  batch: TimekeepingReviewBatchItem;
+  already_undone: boolean;
+  summary: {
+    total: number;
+    reverted: number;
+    preserved: number;
+    previously_reverted?: number;
+    previously_preserved?: number;
+  };
+  results: UndoBatchResult[];
+}
+
 export interface BulkDecisionResponse {
   action: 'bulk_decide';
   action_key: string;
   review_status: 'approved' | 'needs_correction';
+  batch?: TimekeepingReviewBatchItem;
   summary: { requested: number; saved: number; replayed: number; refused: number };
   results: BulkDecisionResult[];
 }
@@ -375,7 +522,7 @@ export function generateReviewActionKey(prefix: string): string {
 }
 
 /** Staff review lives under /admin; a company-scoped time supervisor's under /supervisor (#874). */
-export type TimekeepingReviewsBase = '/admin' | '/supervisor';
+export type TimekeepingReviewsBase = '/admin' | '/supervisor' | '/client';
 
 export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
   return {
@@ -414,6 +561,14 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
       reason: string;
       items: BulkDecisionItem[];
     }) => api.post<BulkDecisionResponse>(`${base}/timekeeping_reviews/bulk_decisions`, payload),
+
+    listBatches: (): Promise<{ batches: TimekeepingReviewBatchItem[] }> =>
+      api.get<{ batches: TimekeepingReviewBatchItem[] }>(`${base}/timekeeping_reviews/batches`),
+
+    undoBatch: (
+      batchId: string | number,
+      payload: { action_key: string; reason: string },
+    ): Promise<UndoBatchResponse> => api.post<UndoBatchResponse>(`${base}/timekeeping_reviews/batches/${batchId}/undo`, payload),
 
     createDecision: (
       shiftId: string | number,
@@ -480,4 +635,5 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
 }
 
 export const timekeepingReviewsApi = createTimekeepingReviewsApi('/admin');
+export const clientTimekeepingReviewsApi = createTimekeepingReviewsApi('/client');
 export type TimekeepingReviewsApi = ReturnType<typeof createTimekeepingReviewsApi>;

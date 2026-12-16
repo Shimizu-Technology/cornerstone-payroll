@@ -160,6 +160,8 @@ export function previewLongBreakCorrection({
     problems[source.source_break_id] = null;
     if (!draft?.enabled) continue;
 
+    const recorded = shift.breaks.find((brk) => brk.id === source.source_break_id);
+    const minimum = recorded?.minimum_unpaid_meal_seconds ?? QUALIFYING_MEAL_SECONDS;
     const breakStart = microsFromIso(source.started_at);
     const breakEnd = microsFromIso(source.ended_at);
     for (const row of candidateRows(shift, source, draft)) {
@@ -174,8 +176,8 @@ export function previewLongBreakCorrection({
         problem = 'Keep the real break inside the recorded break.';
       } else if (inMicros == null || outMicros == null || startMicros < inMicros || endMicros > outMicros) {
         problem = 'Keep the real break inside the corrected shift.';
-      } else if (Math.floor((endMicros - startMicros) / 1_000_000) < QUALIFYING_MEAL_SECONDS) {
-        problem = 'A meal under 30 minutes stays paid, so it can’t be taken off.';
+      } else if (Math.floor((endMicros - startMicros) / 1_000_000) < minimum) {
+        problem = `A meal under ${minimum / 60} minutes stays paid, so it can’t be taken off.`;
       } else if (row.reliefBasis === 'worker_answer_at_kiosk' && !source.worker_said_relieved) {
         problem = 'The worker didn’t say they did no work. Confirm it with them.';
       } else if (accepted.some((other) => startMicros < other.endMicros && other.startMicros < endMicros)) {

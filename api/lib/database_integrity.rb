@@ -21,7 +21,13 @@ require_relative "../db/migrate/support/timekeeping_staff_time_history_guards"
 require_relative "../db/migrate/support/timekeeping_time_authority_guards"
 require_relative "../db/migrate/support/timekeeping_schedule_board_guards"
 require_relative "../db/migrate/support/timekeeping_period_lock_guards"
+require_relative "../db/migrate/support/timekeeping_leave_request_guards"
+require_relative "../db/migrate/support/timekeeping_clock_rule_guards"
+require_relative "../db/migrate/support/timekeeping_review_batch_guards"
 require_relative "../db/migrate/support/audit_log_append_only_guards"
+require_relative "../db/migrate/support/payroll_source_seal_guards"
+require_relative "../db/migrate/support/native_time_pay_guards"
+require_relative "../db/migrate/support/final_pay_rehearsal_guards"
 require_relative "../db/migrate/support/company_organization_move_guard"
 require_relative "../db/migrate/support/loan_schedule_guards"
 require_relative "../db/migrate/support/isolated_tax_rls_runtime_functions"
@@ -39,7 +45,16 @@ require_relative "../db/migrate/support/tax_client_portal_guards"
 require_relative "../db/migrate/support/website_module_guards"
 require_relative "../db/migrate/support/tax_client_portal_core_guards"
 require_relative "../db/migrate/support/certified_payroll_guards"
+require_relative "../db/migrate/support/certified_payroll_line_guards"
 require_relative "../db/migrate/support/tax_intake_guards"
+require_relative "../db/migrate/support/legacy_tax_id_mapping_guards"
+require_relative "../db/migrate/support/legacy_tax_redirect_guards"
+require_relative "../db/migrate/support/external_workforce_history_guards"
+require_relative "../db/migrate/support/external_workforce_cutoff_carry_guards"
+require_relative "../db/migrate/support/external_workforce_statement_obligation_guards"
+require_relative "../db/migrate/support/timekeeping_period_ownership_fence_guards"
+require_relative "../db/migrate/support/external_workforce_conversion_guards"
+require_relative "../db/migrate/support/timekeeping_handoff_rehearsal_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -76,7 +91,15 @@ module DatabaseIntegrity
     WebsiteModuleGuards::DOMAIN_RESOLVE_NAME => WebsiteModuleGuards::SECURITY_DEFINER_ATTRIBUTES,
     TaxClientPortalCoreGuards::GUARD_FUNCTION_NAME => TaxClientPortalCoreGuards::TRIGGER_FUNCTION_ATTRIBUTES,
     CertifiedPayrollGuards::TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES,
-    TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES
+    **CertifiedPayrollGuards::PROJECT_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    **CertifiedPayrollGuards::WD_TRIGGER_FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    CertifiedPayrollGuards::TIME_ENTRY_TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    CertifiedPayrollGuards::CCPWR_TRIGGER_FUNCTION_NAME => CertifiedPayrollGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    **CertifiedPayrollLineGuards::FUNCTION_NAMES.to_h { |name| [ name, CertifiedPayrollLineGuards::TRIGGER_FUNCTION_ATTRIBUTES ] },
+    TaxIntakeGuards::GUARD_FUNCTION_NAME => TaxIntakeGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    LegacyTaxIdMappingGuards::GUARD_FUNCTION_NAME => LegacyTaxIdMappingGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    TimekeepingWorkLineGuards::NATIVE_ID_FUNCTION_NAME => TimekeepingWorkLineGuards::TRIGGER_FUNCTION_ATTRIBUTES,
+    LegacyTaxRedirectGuards::LOOKUP_NAME => LegacyTaxRedirectGuards::LOOKUP_ATTRIBUTES
   }.freeze
 
   def self.install!(connection = ActiveRecord::Base.connection)
@@ -129,7 +152,12 @@ module DatabaseIntegrity
     SQL
     altered = expected_functions.reject { |name, definition| functions[name] == definition }.keys
     raise "Payroll database integrity functions differ: #{altered.join(', ')}" if altered.any?
-    drifted = FUNCTION_ATTRIBUTES.reject do |name, attributes|
+    canonical_namespace = connection.select_value("SELECT quote_ident(current_schema())")
+    function_attributes = FUNCTION_ATTRIBUTES.merge(
+      NativeTimePayGuards::AUTHORIZATION_INSERT_FUNCTION_NAME =>
+        NativeTimePayGuards.authorization_insert_function_attributes(canonical_namespace)
+    )
+    drifted = function_attributes.reject do |name, attributes|
       config = attributes.fetch(:config).map { |setting| connection.quote(setting) }.join(", ")
       connection.select_value(<<~SQL) == true
         SELECT p.prosecdef = #{attributes.fetch(:security_definer)} AND coalesce(p.proconfig, '{}') = ARRAY[#{config}]::text[]
@@ -149,7 +177,7 @@ module DatabaseIntegrity
       DemoOrganizationEmailApprovalFunction.schema_sql(schema) +
       DemoShapeMigrationFunctions.schema_sql(schema, include_agency_notices: true, include_form_941x: true, include_w2c: true) +
       PayrollBridgeOverlapEvidenceGuards.schema_sql + TimekeepingPhoneClockGuards.schema_sql(include_worker_undo: true) +
-      TimekeepingBreaksAndRecoveryGuards.schema_sql(include_kiosk: true, include_worker_undo: true) +
+      TimekeepingBreaksAndRecoveryGuards.schema_sql(include_kiosk: true, include_worker_undo: true, include_meal_minimum: true) +
       TimekeepingAssignmentGuards.schema_sql +
       TimekeepingKioskGuards.schema_sql(include_lock_events: true, include_settings: true, include_session_extension: true,
         include_delivery: true, include_leaving_reports: true) +
@@ -157,12 +185,18 @@ module DatabaseIntegrity
       TimekeepingShiftReviewGuards.schema_sql +
       TimekeepingTimeOnlyGuards.schema_sql +
       TimekeepingPracticeChoiceGuards.schema_sql +
-      TimekeepingWorkLineGuards.schema_sql +
+      TimekeepingWorkLineGuards.schema_sql(include_native_ids: true) +
       TimekeepingHoursReportExportGuards.schema_sql +
       TimekeepingStaffTimeHistoryGuards.schema_sql +
       TimekeepingTimeAuthorityGuards.schema_sql +
       TimekeepingScheduleBoardGuards.schema_sql +
       TimekeepingPeriodLockGuards.schema_sql +
+      TimekeepingLeaveRequestGuards.schema_sql +
+      PayrollSourceSealGuards.schema_sql +
+      NativeTimePayGuards.schema_sql(allow_real_companies: true, schema: schema) +
+      FinalPayRehearsalGuards.schema_sql +
+      TimekeepingClockRuleGuards.schema_sql +
+      TimekeepingReviewBatchGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +
       CompanyOrganizationMoveGuard.schema_sql(schema) +
       LoanScheduleGuards.schema_sql +
@@ -170,8 +204,8 @@ module DatabaseIntegrity
       TaxAuditLogGuards.schema_sql(schema) +
       TaxPracticeAccessGuards.schema_sql(schema) +
       TaxClientMasterGuards.schema_sql(schema, include_website: true) +
-      TaxReturnWorkflowGuards.schema_sql(schema) +
-      TaxReturnDocumentGuards.schema_sql(schema, include_intake: true) +
+      TaxReturnWorkflowGuards.schema_sql(schema, include_legacy_source_id: true) +
+      TaxReturnDocumentGuards.schema_sql(schema, include_intake: true, include_legacy_source_id: true) +
       TaxReturnConsentGuards.schema_sql(schema, include_rendered_text: true) +
       InvoiceTaxPracticeOriginGuards.schema_sql(schema) +
       PracticeOperationsGuards.schema_sql(schema) +
@@ -181,7 +215,20 @@ module DatabaseIntegrity
       WebsiteModuleGuards.schema_sql(schema) +
       TaxClientPortalCoreGuards.schema_sql(schema) +
       CertifiedPayrollGuards.schema_sql(schema) +
-      TaxIntakeGuards.schema_sql(schema)
+      CertifiedPayrollGuards.project_schema_sql +
+      CertifiedPayrollGuards.wd_schema_sql(schema) +
+      CertifiedPayrollGuards.time_entry_schema_sql(schema) +
+      CertifiedPayrollGuards.ccpwr_schema_sql(schema) +
+      CertifiedPayrollLineGuards.schema_sql(schema) +
+      TaxIntakeGuards.schema_sql(schema, include_legacy_source_id: true) +
+      LegacyTaxIdMappingGuards.schema_sql(schema) +
+      LegacyTaxRedirectGuards.schema_sql(schema) +
+      ExternalWorkforceHistoryGuards.schema_sql +
+      ExternalWorkforceCutoffCarryGuards.schema_sql +
+      ExternalWorkforceStatementObligationGuards.schema_sql +
+      TimekeepingPeriodOwnershipFenceGuards.schema_sql +
+      ExternalWorkforceConversionGuards.schema_sql +
+      TimekeepingHandoffRehearsalGuards.schema_sql
   end
 
   def self.normalize_trigger(definition, namespace)

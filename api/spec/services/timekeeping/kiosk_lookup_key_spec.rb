@@ -34,6 +34,44 @@ RSpec.describe Timekeeping::KioskLookupKey do
       .to raise_error(described_class::KeyUnavailable, /version 1 is unavailable/)
   end
 
+  describe "under RAILS_ENV=production without the credential" do
+    # A validated local production copy (ops/local-prod), as up.sh writes it.
+    let(:mirror_env) do
+      {
+        "DEPLOYMENT_ENV" => "local", "RAILS_ENV" => "production", "AUTH_ENABLED" => "true",
+        "CLERK_SECRET_KEY" => "sk_test_local", "CLERK_PUBLISHABLE_KEY" => "pk_test_local",
+        "CLERK_ISSUER" => "https://example-local-1.clerk.accounts.dev", "ACTIVE_STORAGE_SERVICE" => "local",
+        "R2_STORAGE_BACKEND" => "local", "LOCAL_MAIL_CAPTURE_DIR" => "/tmp/local-prod/mail",
+        "TENANT_ROOT_DOMAIN" => "cornerstone.localhost", "LOCAL_HTTPS_PORT" => "8443",
+        "DATABASE_URL" => "postgres://payroll@127.0.0.1:55432/payroll", "FRONTEND_URL" => "https://payroll.cornerstone.localhost:8443"
+      }
+    end
+
+    before do
+      allow(Rails.application.credentials).to receive(:[]).and_call_original
+      allow(Rails.application.credentials).to receive(:[]).with(:TIMEKEEPING_KIOSK_PIN_LOOKUP_KEY_V1).and_return(nil)
+      allow(Rails).to receive(:env).and_return(ActiveSupport::EnvironmentInquirer.new("production"))
+    end
+
+    it "derives the key from secret_key_base for a validated local production copy" do
+      expect(LocalDeployment.validate!(env: mirror_env)).to be(true)
+      expect(described_class.key(1, env: mirror_env)).to eq(Rails.application.key_generator.generate_key("timekeeping-kiosk-lookup-v1", 32))
+      expect(described_class.configured?(1, credentials: credentials)).to be(false)
+    end
+
+    {
+      "hosted production" => { "DEPLOYMENT_ENV" => "production" },
+      "staging" => { "DEPLOYMENT_ENV" => "staging" },
+      "a missing deployment configuration" => { "DEPLOYMENT_ENV" => nil },
+      "DEPLOYMENT_ENV=local on a hosted platform" => { "RENDER" => "true" }
+    }.each do |name, change|
+      it "raises KeyUnavailable for #{name}" do
+        env = mirror_env.merge(change).compact
+        expect { described_class.key(1, env: env) }.to raise_error(described_class::KeyUnavailable, /version 1 is unavailable/)
+      end
+    end
+  end
+
   describe ".required_versions" do
     let(:organization) { create(:organization) }
     let(:company) do

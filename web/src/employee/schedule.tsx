@@ -1,5 +1,5 @@
 import { useCallback, useState, type ReactElement } from 'react';
-import { ArrowLeft, Briefcase, CalendarClock, Clock, History, MapPin, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Briefcase, CalendarClock, CalendarOff, Clock, History, MapPin, RefreshCw } from 'lucide-react';
 import { Link } from 'react-router';
 import type { EmployeeApi } from './api';
 import type { WorkerScheduleState } from './schedule-contracts';
@@ -42,6 +42,8 @@ function formatTimestamp(iso: string, timezone = 'Pacific/Guam'): string {
 }
 
 export function ScheduleHomeCard(): ReactElement {
+  const { state: session } = useReadySession();
+  const leaveOpen = session.info.features.leaveRequests === true;
   return (
     <Card title="Schedule & work choices" className="emp-home-schedule">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -49,12 +51,21 @@ export function ScheduleHomeCard(): ReactElement {
           <CalendarClock aria-hidden="true" className="mt-0.5 size-6 shrink-0 text-[var(--action)]" />
           <div className="min-w-0">
             <p className="font-semibold">View your schedule, sites, and work categories</p>
-            <p className="emp-muted text-sm">Check your assigned shift window and review recorded work choices.</p>
+            <p className="emp-muted text-sm">
+              {leaveOpen ? 'Check your shifts, ask for time off, and review recorded work choices.' : 'Check your shifts and review recorded work choices.'}
+            </p>
           </div>
         </div>
-        <Link to="/schedule" className="emp-btn emp-btn-primary" onClick={focusHeadingOnNextScreen}>
-          Open schedule
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link to="/schedule" className="emp-btn emp-btn-primary" onClick={focusHeadingOnNextScreen}>
+            Open schedule
+          </Link>
+          {leaveOpen && (
+            <Link to="/leave" className="emp-btn emp-btn-secondary" onClick={focusHeadingOnNextScreen}>
+              Time off
+            </Link>
+          )}
+        </div>
       </div>
     </Card>
   );
@@ -63,6 +74,7 @@ export function ScheduleHomeCard(): ReactElement {
 export function ScheduleScreen(): ReactElement {
   const { state: session } = useReadySession();
   const enabled = session.info.features.phoneClock === true;
+  const leaveOpen = session.info.features.leaveRequests === true;
   const [page, setPage] = useState(1);
   const [weekStart, setWeekStart] = useState<string | undefined>(undefined);
 
@@ -110,6 +122,12 @@ export function ScheduleScreen(): ReactElement {
             <Clock aria-hidden="true" className="size-4" />
             <span>Time clock</span>
           </Link>
+          {leaveOpen && (
+            <Link to="/leave" className="emp-btn emp-btn-secondary" onClick={focusHeadingOnNextScreen}>
+              <CalendarOff aria-hidden="true" className="size-4" />
+              <span>Time off</span>
+            </Link>
+          )}
           <EmpButton variant="quiet" onClick={retry}>
             <RefreshCw aria-hidden="true" className="size-4" />
             <span>Refresh</span>

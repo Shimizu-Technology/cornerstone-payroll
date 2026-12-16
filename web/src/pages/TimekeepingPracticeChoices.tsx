@@ -103,7 +103,7 @@ export default function TimekeepingPracticeChoices(): ReactElement {
         <Alert tone="warning">
           {notPracticeCompany
             ? "Client and task choices are only available to the organization's practice company."
-            : 'Phone clock is switched off for this company. Turn on the demo Phone clock module switch to see client and task choices.'}
+            : "Time tracking isn't turned on for this company yet. Ask an administrator to turn on the Phone clock to see client and task choices."}
         </Alert>
       </div>
     );

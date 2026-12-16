@@ -410,76 +410,114 @@ RSpec.describe "Staff module switches", type: :request do
     end
   end
 
-  describe "timekeeping.phone_clock Phase 1 demo-only gate" do
+  # docs/TIMEKEEPING_PHONE_CLOCK_GA.md: Phone clock is generally available, off
+  # by default, and a real company turns it on only once every gate holds.
+  describe "timekeeping.phone_clock go-live gates" do
+    let(:admin) { create(:user, company: company, role: "org_admin", clerk_id: "user_phone_clock_admin") }
     let(:key) { "timekeeping.phone_clock" }
+    let(:checks) { ModuleSwitch::CHECKS.fetch(key).transform_values { "Verified on a synthetic company" } }
 
-    it "blocks enabling Phone clock on a real company in both status and PATCH while allowing demo companies" do
+    def token_headers(**claims)
+      headers.merge(bearer(admin.clerk_id, **claims))
+    end
+
+    def approve!
+      Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: admin,
+        expected_version: Timekeeping::PolicySettings.for(company).version,
+        expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
+    end
+
+    it "lists Phone clock as default-off for a real company with its readiness checks and step-up flag, and no demo-only blocker" do
+      get path, headers: token_headers
+      expect(response).to have_http_status(:ok), response.body
+      expect(module_status).to include(
+        "key" => key,
+        "label" => "Phone clock",
+        "on" => false,
+        "required_checks" => ModuleSwitch::CHECKS.fetch(key),
+        "second_factor_required" => true,
+        "activation_blocker" => Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER
+      )
+      expect(ModuleSwitch::DEMO_ONLY_KEYS).not_to include(key)
+    end
+
+    it "blocks status and PATCH until the current wording revision is approved, and again when the revision changes" do
+      get path, headers: token_headers
+      expect(module_status).to include("activation_blocker" => Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+      expect { toggle_module(request_headers: token_headers(fva: [ 0, 0 ], two_factor_enabled: true), on: true, expected_id: nil, checks: checks) }
+        .not_to change(CompanyModuleSwitch, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq(Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+
+      approve!
+      get path, headers: token_headers
+      expect(module_status).to include("activation_blocker" => nil)
+
+      stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-7")
+      get path, headers: token_headers
+      expect(module_status).to include("activation_blocker" => Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
+      expect { toggle_module(request_headers: token_headers(fva: [ 0, 0 ], two_factor_enabled: true), on: true, expected_id: nil, checks: checks) }
+        .not_to change(CompanyModuleSwitch, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+
+    it "blocks status and PATCH with the single-clock blocker while an external time source is active, and clears it once that source is off" do
+      approve!
+      source = create(:time_tracking_source, company: company, source_type: "aire_services")
+
+      get path, headers: token_headers
+      expect(module_status).to include("on" => false, "activation_blocker" => ModuleSwitch::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
+      expect { toggle_module(request_headers: token_headers(fva: [ 0, 0 ], two_factor_enabled: true), on: true, expected_id: nil, checks: checks) }
+        .not_to change(CompanyModuleSwitch, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to eq(ModuleSwitch::PHONE_CLOCK_SINGLE_CLOCK_BLOCKER)
+
+      source.update!(active: false)
+      get path, headers: token_headers
+      expect(module_status).to include("activation_blocker" => nil)
+    end
+
+    it "asks for the readiness results, then a fresh second factor, and records the checks when it turns on" do
+      approve!
+
+      toggle_module(request_headers: token_headers(fva: [ 0, 0 ], two_factor_enabled: true), on: true, expected_id: nil, checks: {})
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("readiness check")
+
+      toggle_module(request_headers: token_headers(fva: [ 0, -1 ], two_factor_enabled: true), on: true, expected_id: nil, checks: checks)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body.dig("clerk_error", "metadata", "reverification", "level")).to eq("second_factor")
+      expect(CompanyModuleSwitch.where(company: company, key: key)).to be_empty
+
+      toggle_module(request_headers: token_headers(fva: [ 0, 0 ], two_factor_enabled: true), on: true, expected_id: nil, checks: checks)
+      expect(response).to have_http_status(:ok), response.body
+      expect(module_status).to include("on" => true)
+      expect(CompanyModuleSwitch.open.find_by!(company: company, key: key).checks.map { |check| check["key"] })
+        .to match_array(%w[workweek_and_breaks walkthrough])
+    end
+
+    it "lets a demo company turn it on without the wording approval" do
       demo = create(:company,
         organization: company.organization,
         name: "Phone Clock Demo Co",
         payroll_environment: "live",
         demo: true,
         test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "phone-clock-demo" })
-      sign_in(actor)
-
-      get path, headers: headers
-      expect(response).to have_http_status(:ok), response.body
-      expect(module_status).to include(
-        "key" => "timekeeping.phone_clock",
-        "on" => false,
-        "activation_blocker" => ModuleSwitch.demo_only_blocker("timekeeping.phone_clock")
-      )
-
-      expect do
-        toggle_module(on: true, expected_id: nil)
-      end.not_to change(CompanyModuleSwitch, :count)
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("error")).to eq(ModuleSwitch.demo_only_blocker("timekeeping.phone_clock"))
-
+      demo_admin = create(:user, company: demo, organization: company.organization, role: "org_admin", clerk_id: "user_phone_clock_demo_admin")
       demo_path = "/api/v1/admin/companies/#{demo.id}/module_switches"
       demo_headers = { "X-Company-Id" => demo.id.to_s }
+
+      demo_headers = demo_headers.merge(bearer(demo_admin.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true))
 
       get demo_path, headers: demo_headers
       expect(response).to have_http_status(:ok), response.body
       demo_item = response.parsed_body.fetch("modules").find { |item| item.fetch("key") == key }
       expect(demo_item).to include("on" => false, "activation_blocker" => nil)
 
-      patch demo_path, params: { key: key, on: true, expected_id: nil }, headers: demo_headers, as: :json
+      patch demo_path, params: { key: key, on: true, expected_id: nil, checks: checks }, headers: demo_headers, as: :json
       expect(response).to have_http_status(:ok), response.body
       demo_item = response.parsed_body.fetch("modules").find { |item| item.fetch("key") == key }
       expect(demo_item).to include("on" => true)
-    end
-  end
-
-  # p1.08 B5: once the Phase 1 demo-only gate lifts, a real company still
-  # needs the client's approval of the current wording revision.
-  describe "timekeeping.phone_clock wording approval" do
-    let(:key) { "timekeeping.phone_clock" }
-
-    before { stub_const("ModuleSwitch::DEMO_ONLY_KEYS", []) }
-
-    def approve!
-      Timekeeping::PolicySettings.record_wording_approval!(company: company, actor: actor,
-        expected_version: Timekeeping::PolicySettings.for(company).version)
-    end
-
-    it "blocks status and PATCH until the current revision is approved, and again when the revision changes" do
-      sign_in(actor)
-      get path, headers: headers
-      expect(module_status).to include("activation_blocker" => Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
-      expect { toggle_module(on: true, expected_id: nil) }.not_to change(CompanyModuleSwitch, :count)
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("error")).to eq(Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
-
-      approve!
-      get path, headers: headers
-      expect(module_status).to include("activation_blocker" => nil)
-
-      stub_const("Timekeeping::PolicySettings::KIOSK_WORDING_REVISION", "revision-6")
-      get path, headers: headers
-      expect(module_status).to include("activation_blocker" => Timekeeping::PolicySettings::KIOSK_WORDING_APPROVAL_BLOCKER)
-      expect { toggle_module(on: true, expected_id: nil) }.not_to change(CompanyModuleSwitch, :count)
-      expect(response).to have_http_status(:unprocessable_entity)
     end
   end
 

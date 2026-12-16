@@ -1,0 +1,48 @@
+{
+  "about": "The local mirror's managed identities and timekeeping fixtures (M1.2). Every address is +clerk_test@example.com. Hashed in fixtures.lock; read by clerk_guard.py, clerk_setup.py, clerk_stub.py and bootstrap.rb.",
+  "identities": [
+    { "key": "payroll-admin", "email": "payroll.admin+clerk_test@example.com", "first_name": "Payroll", "last_name": "Admin",
+      "role": "super_admin", "company": "cornerstone-office" },
+    { "key": "qa-superadmin", "email": "qa-superadmin+clerk_test@example.com", "first_name": "QA", "last_name": "Superadmin",
+      "role": "super_admin", "company": "cornerstone-office" },
+    { "key": "qa-admin", "email": "qa-admin+clerk_test@example.com", "first_name": "QA", "last_name": "Admin",
+      "role": "org_admin", "company": "cornerstone-office" },
+    { "key": "qa-accountant", "email": "qa-accountant+clerk_test@example.com", "first_name": "QA", "last_name": "Accountant",
+      "role": "accountant", "company": "cornerstone-office", "assigned": ["harbor-finch-kitchen", "harbor-finch-catering"] },
+    { "key": "qa-manager", "email": "qa-manager+clerk_test@example.com", "first_name": "QA", "last_name": "Manager",
+      "role": "manager", "company": "cornerstone-office", "assigned": ["harbor-finch-kitchen"] },
+    { "key": "qa-client-manager", "email": "qa-client-manager+clerk_test@example.com", "first_name": "QA", "last_name": "Client Manager",
+      "role": "client", "client_access_level": "manager", "company": "harbor-finch-kitchen", "assigned": ["harbor-finch-kitchen"] },
+    { "key": "qa-client-viewer", "email": "qa-client-viewer+clerk_test@example.com", "first_name": "QA", "last_name": "Client Viewer",
+      "role": "client", "client_access_level": "viewer", "company": "harbor-finch-kitchen", "assigned": ["harbor-finch-kitchen"] },
+    { "key": "qa-time-supervisor", "email": "qa-time-supervisor+clerk_test@example.com", "first_name": "QA", "last_name": "Time Supervisor",
+      "role": "time_supervisor", "company": "harbor-finch-kitchen", "assigned": ["harbor-finch-kitchen"], "review_group": "kitchen-floor" },
+    { "key": "qa-employee-kitchen", "email": "qa-employee-kitchen+clerk_test@example.com", "first_name": "Employee", "last_name": "01",
+      "role": "portal_employee", "company": "harbor-finch-kitchen", "employee": "employee-01" },
+    { "key": "qa-employee-catering", "email": "qa-employee-catering+clerk_test@example.com", "first_name": "Employee", "last_name": "11",
+      "role": "portal_employee", "company": "harbor-finch-catering", "employee": "employee-11" },
+    { "key": "qa-tax-client", "email": "qa-tax-client+clerk_test@example.com", "first_name": "QA", "last_name": "Tax Client",
+      "role": "tax_client" }
+  ],
+  "fixture_addresses": [
+    "qa-employee-07+clerk_test@example.com",
+    "demo.client+clerk_test@example.com",
+    "demo.employee+clerk_test@example.com",
+    "demo.manager+clerk_test@example.com",
+    "demo.viewer+clerk_test@example.com"
+  ],
+  "timekeeping": {
+    "company": "harbor-finch-kitchen",
+    "phone_clock_override": "Demo setup reserves timekeeping.phone_clock (DemoCompany::EnableFeatures); the local mirror turns it on for Harbor Finch Kitchen only, for the phone clock-in and kiosk journeys.",
+    "site": { "name": "Harbor Finch Kitchen", "code": "HFK-MAIN", "latitude": 13.4757, "longitude": 144.7489, "radius_meters": 150,
+      "label": "Fictional kitchen pin (local mirror)" },
+    "location_policy": { "enforcement": "require", "unavailable_action": "block" },
+    "review_group": { "name": "Kitchen floor", "code": "kitchen-floor" },
+    "workers": [
+      { "employee": "employee-01", "purpose": "phone clock-in (linked to qa-employee-kitchen)" },
+      { "employee": "employee-02", "purpose": "kiosk", "kiosk_pin": true }
+    ],
+    "kiosk_device": "Kitchen kiosk",
+    "unlinked_invitee": { "employee": "employee-07", "email": "qa-employee-07+clerk_test@example.com" }
+  }
+}
