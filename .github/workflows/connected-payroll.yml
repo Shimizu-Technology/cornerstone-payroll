@@ -44,6 +44,7 @@ jobs:
       - name: Check certification clock startup and guards
         run: |
           ruby scripts/local_certification/test_clock.rb
+          ruby scripts/local_certification/test_runtime.rb
           ruby scripts/local_certification/test_finalized_wage_mapping.rb
       - name: Check shell syntax and exact-pair gate behavior
         run: |

@@ -1,9 +1,8 @@
+import { useKiosksApi } from '@/components/timekeeping/useKiosksApi';
 import { useEffect, useRef, useState } from 'react';
 import { KeyRound, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
-  timekeepingKiosksApi,
-  type KioskBreakType,
   type KioskIdentificationMode,
   type KioskPairingDurationDays,
   type TimekeepingKiosksWorkspace,
@@ -51,20 +50,11 @@ const modes = (
   },
 ];
 
-const BREAKS: Array<{ value: KioskBreakType; label: string; help: string }> = [
-  { value: 'paid_rest', label: 'Rest break', help: 'A short break · paid' },
-  { value: 'unpaid_meal', label: 'Meal break', help: 'Paid if under 30 minutes or the worker does any work' },
-];
-
-function sameBreaks(a: KioskBreakType[], b: KioskBreakType[]): boolean {
-  return a.length === b.length && a.every((type) => b.includes(type));
-}
-
 export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange }: KioskSettingsCardProps) {
+  const timekeepingKiosksApi = useKiosksApi();
   const settings = workspace.settings;
   const moduleOpen = workspace.module_open;
   const [mode, setMode] = useState<KioskIdentificationMode>(settings?.identification_mode ?? 'pin_only');
-  const [breakTypes, setBreakTypes] = useState<KioskBreakType[]>(settings?.break_types ?? ['paid_rest', 'unpaid_meal']);
   const [pairingDuration, setPairingDuration] = useState<KioskPairingDurationDays>(pairingDurationDays(workspace));
   const [saving, setSaving] = useState(false);
   const [givingPins, setGivingPins] = useState(false);
@@ -75,23 +65,20 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
   // the values, not the object, so reloading unchanged settings (after Give PINs)
   // leaves the admin's pending choice alone.
   const savedMode = settings?.identification_mode;
-  const savedBreaks = settings?.break_types.join(',');
   const savedDuration = pairingDurationDays(workspace);
-  const prevSavedRef = useRef({ mode: savedMode, breaks: savedBreaks, duration: savedDuration });
+  const prevSavedRef = useRef({ mode: savedMode, duration: savedDuration });
   useEffect(() => {
-    if (savedMode === undefined || savedBreaks === undefined) return;
+    if (savedMode === undefined) return;
     if (
       prevSavedRef.current.mode === savedMode
-      && prevSavedRef.current.breaks === savedBreaks
       && prevSavedRef.current.duration === savedDuration
     ) {
       return;
     }
-    prevSavedRef.current = { mode: savedMode, breaks: savedBreaks, duration: savedDuration };
+    prevSavedRef.current = { mode: savedMode, duration: savedDuration };
     setMode(savedMode);
-    setBreakTypes(savedBreaks === '' ? [] : savedBreaks.split(',') as KioskBreakType[]);
     setPairingDuration(savedDuration);
-  }, [savedMode, savedBreaks, savedDuration]);
+  }, [savedMode, savedDuration]);
 
   const limit = pinOnlyLimit(workspace);
   const active = activeCredentialCount(workspace);
@@ -108,7 +95,6 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
   const dirty = settings
     ? (
       mode !== settings.identification_mode
-      || !sameBreaks(breakTypes, settings.break_types)
       || pairingDuration !== savedDuration
     )
     : false;
@@ -133,19 +119,13 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
     );
   }
 
-  function toggleBreak(type: KioskBreakType, checked: boolean) {
-    setBreakTypes((current) => (checked ? [...current.filter((value) => value !== type), type] : current.filter((value) => value !== type)));
-  }
-
   async function handleSave() {
     setSaving(true);
     setStatus(null);
     setBlocker(null);
     try {
-      const ordered = BREAKS.map((option) => option.value).filter((value) => breakTypes.includes(value));
       const response = await timekeepingKiosksApi.updateSettings({
         identification_mode: mode,
-        break_types: ordered,
         pairing_duration_days: pairingDuration,
       });
       setStatus({
@@ -192,7 +172,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
   return (
     <section aria-labelledby="kiosk-settings-heading" className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm">
       <h2 id="kiosk-settings-heading" className="text-lg font-semibold text-neutral-900">Sign-in settings</h2>
-      <p className="mt-1 text-sm text-neutral-600">How workers sign in at every time clock in this company, which breaks they can take there, and how long each setup stays connected.</p>
+      <p className="mt-1 text-sm text-neutral-600">How workers sign in at every time clock in this company and how long each setup stays connected.</p>
 
       <fieldset className="mt-4" disabled={!moduleOpen || saving}>
         <legend className="text-sm font-medium text-neutral-800">How workers sign in</legend>
@@ -221,7 +201,7 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
 
       <div className="mt-3 text-sm text-neutral-700">
         <p data-testid="pin-only-count">
-          {active} of {limit} workers allowed in PIN only are set up for the time clock.
+          PIN only setup: {active} of {limit} worker slots used.
         </p>
         {mode === 'pin_only' && nearLimit && (
           <p className="mt-1 flex items-start gap-2 text-amber-800">
@@ -257,32 +237,6 @@ export function KioskSettingsCard({ workspace, onSaved, onGivePins, onBusyChange
           )}
         </div>
       )}
-
-      <fieldset className="mt-5" disabled={!moduleOpen || saving}>
-        <legend className="text-sm font-medium text-neutral-800">Breaks at the time clock</legend>
-        <div className="mt-2 space-y-2">
-          {BREAKS.map((option) => (
-            <label key={option.value} className="flex items-start gap-3">
-              <input
-                type="checkbox"
-                checked={breakTypes.includes(option.value)}
-                onChange={(event) => toggleBreak(option.value, event.target.checked)}
-                className="mt-1"
-              />
-              <span>
-                <span className="block text-sm font-medium text-neutral-900">{option.label}</span>
-                <span className="block text-xs text-neutral-600">{option.help}</span>
-              </span>
-            </label>
-          ))}
-        </div>
-        <p className="mt-2 text-xs text-neutral-600">
-          On-duty meals aren’t offered at the time clock. A worker who did some work during a meal says so when ending it, and the meal stays paid.
-        </p>
-        {breakTypes.length === 0 && (
-          <p className="mt-1 text-xs text-neutral-700">Workers can’t start breaks at the time clock.</p>
-        )}
-      </fieldset>
 
       <fieldset className="mt-5" disabled={!moduleOpen || saving}>
         <legend className="text-sm font-medium text-neutral-800">How long a time clock stays connected</legend>

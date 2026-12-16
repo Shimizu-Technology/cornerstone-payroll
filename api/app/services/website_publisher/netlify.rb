@@ -3,6 +3,8 @@
 require "digest"
 require "json"
 require "net/http"
+require "timeout"
+require "timeout"
 
 module WebsitePublisher
   # Netlify static host (#989, design-phase-3 §1.2). One Netlify site per
@@ -12,27 +14,44 @@ module WebsitePublisher
   # so a deploy goes live atomically once every file is uploaded, and rollback
   # restores an earlier deploy by ID.
   #
+  # Every deploy spends shared host credits, so a publish creates at most one
+  # (#1332): once the host accepts it, uploads and status polls work on that
+  # same deploy ID, and a deploy that doesn't finish is reported, never
+  # replaced.
+  #
   # ENV:
   #   NETLIFY_API_URL            https:// base of the Netlify REST API (required)
   #   NETLIFY_API_TOKEN          personal or team access token (required)
   #   NETLIFY_ACCOUNT_SLUG       team to create sites under (optional)
-  #   NETLIFY_SITE_NAME_PREFIX   prefix keeping site names unique on Netlify (optional)
+  #   NETLIFY_SITE_NAME_PREFIX   prefix keeping site names unique on Netlify (required;
+  #                              starts with a lowercase letter or digit, up to 20)
   class Netlify
     OPEN_TIMEOUT = 5
     READ_TIMEOUT = 30
     DEPLOY_POLL_ATTEMPTS = 30
     DEPLOY_POLL_INTERVAL = 2
+    DEPLOY_POLL_MAX_INTERVAL = 10
+    # Wall-clock budget for status polls, slow requests included. It ends
+    # inside the admin page's 3-minute refresh window.
+    DEPLOY_POLL_BUDGET = 150
+    DEPLOY_POLL_MIN_REQUEST = 1
     SITE_NAME_MAX = 63
     TRANSIENT_NETWORK_ERRORS = [
       Timeout::Error, Net::OpenTimeout, Net::ReadTimeout, SocketError, EOFError, IOError,
       Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::EHOSTUNREACH, Errno::ETIMEDOUT, OpenSSL::SSL::SSLError
     ].freeze
-    PREFIX_PATTERN = /\A[a-z0-9-]{0,20}\z/
+    PREFIX_PATTERN = /\A[a-z0-9][a-z0-9-]{0,19}\z/
 
     def self.configuration_failure(env: ENV)
       return "The Netlify API URL isn't configured." unless api_uri(env)
       return "The Netlify API token isn't configured." if env["NETLIFY_API_TOKEN"].to_s.strip.empty?
-      return "The Netlify site name prefix must be lowercase letters, digits, or dashes." unless PREFIX_PATTERN.match?(site_name_prefix(env))
+      # A bare tenant label can collide with someone else's site on the host.
+      prefix = site_name_prefix(env)
+      return "The Netlify site name prefix isn't configured." if prefix.empty?
+      unless PREFIX_PATTERN.match?(prefix)
+        return "The Netlify site name prefix must start with a lowercase letter or digit and use only lowercase letters, digits, " \
+               "or dashes (up to 20)."
+      end
 
       nil
     end
@@ -50,10 +69,13 @@ module WebsitePublisher
     end
 
     def self.site_name_prefix(env)
-      env["NETLIFY_SITE_NAME_PREFIX"].to_s.strip.downcase
+      # Exactly as configured: an uppercase or look-alike Unicode prefix is
+      # refused, not folded into something else.
+      env["NETLIFY_SITE_NAME_PREFIX"].to_s.strip
     end
 
-    def initialize(env: ENV, sleeper: ->(seconds) { sleep(seconds) })
+    def initialize(env: ENV, sleeper: ->(seconds) { sleep(seconds) }, clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) },
+                   timer: ->(seconds, &call) { Timeout.timeout(seconds) { call.call } })
       failure = self.class.configuration_failure(env: env)
       raise NotConfigured, failure if failure
 
@@ -62,6 +84,8 @@ module WebsitePublisher
       @account_slug = env["NETLIFY_ACCOUNT_SLUG"].to_s.strip.presence
       @prefix = self.class.site_name_prefix(env)
       @sleeper = sleeper
+      @clock = clock
+      @timer = timer
     end
 
     # Never show the API token in logs, errors, or consoles.
@@ -69,20 +93,39 @@ module WebsitePublisher
       "#<#{self.class.name} api=#{@api} account=#{@account_slug.inspect} prefix=#{@prefix.inspect}>"
     end
 
-    def deploy(site_key:, primary_host:, files:)
+    # Creates exactly one deploy. Every step after the host accepts it works
+    # on that deploy ID, and a failure from then on names it.
+    def deploy(site_key:, primary_host:, files:, on_created: nil)
       site = find_site(site_key) || create_site(site_key, primary_host)
       ensure_primary_host!(site, primary_host)
       digests = files.to_h { |path, body| [ normalize_path(path), Digest::SHA1.hexdigest(body) ] }
-      created = request(:post, "#{site_path(site)}/deploys", { files: digests })
-      deploy_id = created.fetch("id").to_s
-      required = Array(created["required"]).to_set
-      files.each do |path, body|
-        normalized = normalize_path(path)
-        next unless required.include?(digests.fetch(normalized))
-
-        request(:put, "/deploys/#{escape_segment(deploy_id)}/files#{escape_path(normalized)}", body, content_type: "application/octet-stream")
+      created = begin
+        request(:post, "#{site_path(site)}/deploys", { files: digests })
+      rescue RateLimited
+        raise
+      rescue Transient => error
+        # A timeout or server error here leaves it unknown whether the host
+        # created the deploy.
+        raise DeployUnconfirmed.new(nil, error.message)
       end
-      ready = wait_until_ready(deploy_id)
+      deploy_id = created.is_a?(Hash) ? created["id"].to_s.strip : ""
+      raise DeployUnconfirmed.new(nil, "the host's answer had no deploy ID") if deploy_id.empty?
+
+      on_created&.call(deploy_id)
+      begin
+        required = Array(created["required"]).to_set
+        files.each do |path, body|
+          normalized = normalize_path(path)
+          next unless required.include?(digests.fetch(normalized))
+
+          request(:put, "/deploys/#{escape_segment(deploy_id)}/files#{escape_path(normalized)}", body, content_type: "application/octet-stream")
+        end
+        ready = wait_until_ready(deploy_id)
+      rescue Transient => error
+        raise DeployUnconfirmed.new(deploy_id, error.message)
+      rescue NotFound, DeployFailed => error
+        raise DeployFailed.new("#{error.message} (deploy #{deploy_id})", deploy_id: deploy_id)
+      end
       Deploy.new(deploy_id: deploy_id, deploy_url: ready["deploy_ssl_url"].presence || ready["ssl_url"])
     end
 
@@ -164,8 +207,13 @@ module WebsitePublisher
         .find { |site| site.is_a?(Hash) && site["name"] == name }
     end
 
+    # Site names are global on the host, so a refusal here usually means
+    # another account already holds the name. Nothing was deployed yet.
     def create_site(site_key, primary_host)
-      request(:post, sites_collection, { name: site_name(site_key), custom_domain: primary_host })
+      name = site_name(site_key)
+      request(:post, sites_collection, { name: name, custom_domain: primary_host })
+    rescue DeployFailed => error
+      raise DeployFailed, "The static host wouldn't create the site #{name}; that name may already be taken on the host (#{error.message})"
     end
 
     def ensure_primary_host!(site, primary_host)
@@ -195,16 +243,35 @@ module WebsitePublisher
       :pending
     end
 
+    # Polls the one deploy, waiting a little longer each time, until a
+    # monotonic deadline. Each status read as a whole (connect, write, read)
+    # must finish in the time left. A status read never starts another
+    # deploy, so a brief host hiccup just costs a poll; a "ready" answer
+    # counts even if it arrives as time runs out.
     def wait_until_ready(deploy_id)
-      DEPLOY_POLL_ATTEMPTS.times do
-        current = request(:get, "/deploys/#{escape_segment(deploy_id)}")
-        case current["state"].to_s
-        when "ready" then return current
-        when "error" then raise DeployFailed, "The static host rejected the deploy"
+      deadline = @clock.call + DEPLOY_POLL_BUDGET
+      last_seen = "no status yet"
+      DEPLOY_POLL_ATTEMPTS.times do |attempt|
+        if attempt.positive?
+          pause = [ DEPLOY_POLL_INTERVAL * attempt, DEPLOY_POLL_MAX_INTERVAL, deadline - @clock.call ].min
+          @sleeper.call(pause) if pause.positive?
         end
-        @sleeper.call(DEPLOY_POLL_INTERVAL)
+        remaining = deadline - @clock.call
+        break if remaining < DEPLOY_POLL_MIN_REQUEST
+
+        begin
+          current = request(:get, "/deploys/#{escape_segment(deploy_id)}", timeout: remaining)
+          case current["state"].to_s
+          when "ready" then return current
+          when "error" then raise DeployFailed, "The static host rejected the deploy"
+          end
+          last_seen = "last state: #{current['state'].to_s.truncate(40).presence || 'unknown'}"
+        rescue Transient => error
+          last_seen = error.message
+        end
+        break if @clock.call >= deadline
       end
-      raise Transient, "The static host is still processing the deploy"
+      raise DeployUnconfirmed.new(deploy_id, "still not ready after about #{DEPLOY_POLL_BUDGET} seconds of status checks, #{last_seen}")
     end
 
     def normalize_path(path)
@@ -224,7 +291,9 @@ module WebsitePublisher
       URI.encode_www_form_component(segment.to_s).gsub("+", "%20")
     end
 
-    def request(verb, path, body = nil, content_type: "application/json")
+    # timeout (seconds) caps the whole call as well as its connect, read,
+    # and write timeouts. Net::HTTP never retries a call on its own.
+    def request(verb, path, body = nil, content_type: "application/json", timeout: nil)
       uri = URI.parse("#{@api}#{path}")
       klass = { get: Net::HTTP::Get, post: Net::HTTP::Post, put: Net::HTTP::Put, patch: Net::HTTP::Patch, delete: Net::HTTP::Delete }.fetch(verb)
       req = klass.new(uri)
@@ -234,10 +303,14 @@ module WebsitePublisher
         req["Content-Type"] = content_type
         req.body = content_type == "application/json" ? JSON.generate(body) : body
       end
-      response = Net::HTTP.start(uri.host, uri.port, use_ssl: true, verify_mode: OpenSSL::SSL::VERIFY_PEER,
-        open_timeout: OPEN_TIMEOUT, read_timeout: READ_TIMEOUT, write_timeout: READ_TIMEOUT) do |http|
-        http.request(req)
+      open_timeout, read_timeout = [ OPEN_TIMEOUT, READ_TIMEOUT ].map { |limit| timeout ? [ limit, timeout ].min : limit }
+      call = lambda do
+        Net::HTTP.start(uri.host, uri.port, use_ssl: true, verify_mode: OpenSSL::SSL::VERIFY_PEER, max_retries: 0,
+          open_timeout: open_timeout, read_timeout: read_timeout, write_timeout: read_timeout) do |http|
+          http.request(req)
+        end
       end
+      response = timeout ? @timer.call(timeout, &call) : call.call
       handle(response)
     rescue *TRANSIENT_NETWORK_ERRORS => error
       raise Transient, "The static host couldn't be reached (#{error.class.name})"
@@ -249,7 +322,8 @@ module WebsitePublisher
       when 200..299
         response.body.to_s.strip.empty? ? {} : JSON.parse(response.body)
       when 404 then raise NotFound, "The static host has no such site or deploy"
-      when 429, 500..599 then raise Transient, "The static host is busy (HTTP #{code})"
+      when 429 then raise RateLimited, "The static host is rate limiting requests (HTTP 429)"
+      when 500..599 then raise Transient, "The static host is busy (HTTP #{code})"
       else raise DeployFailed, "The static host refused the request (HTTP #{code})"
       end
     rescue JSON::ParserError

@@ -94,8 +94,8 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   mocks.listCompanies.mockResolvedValue({
     companies: [
-      { id: 1, organization_id: 1, name: 'Base Co', active: true, payroll_environment: 'production' },
-      { id: 2, organization_id: 1, name: 'Portals Co', active: true, payroll_environment: 'production' },
+      { id: 1, organization_id: 1, name: 'Base Co', active: true, payroll_environment: 'production', employee_portal_enabled: true },
+      { id: 2, organization_id: 1, name: 'Portals Co', active: true, payroll_environment: 'production', employee_portal_enabled: true },
     ],
     current_company_id: 1,
     can_manage_clients: false,

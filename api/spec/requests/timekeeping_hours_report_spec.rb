@@ -558,6 +558,39 @@ RSpec.describe "Timekeeping staff hours report, exports and protected correction
       travel_to(guam.local(2026, 12, 5, 9, 0)) { export!(kind, user: user, **extra) }
     end
 
+    it "names covering group exports for client corrections without disclosing staff or time-only details" do
+      ENV[DemoOutbound::ENV_KEY] += ",client@demo-hours.example"
+      manager = create(:user, role: :client, client_access_level: "manager", company: company, organization: organization,
+        email: "client@demo-hours.example", clerk_id: "user_hr_client")
+      CompanyAssignment.create!(user: manager, company: company)
+      saved = save_export!
+      private_export = save_export!(user: owner, kind: "summary_csv")
+      travel_to(guam.local(2026, 12, 5, 9, 10)) do
+        path = "/api/v1/client/timekeeping_reviews/shifts/#{@bare_shift}"
+        get path, headers: staff_headers(manager)
+        source = response.parsed_body.fetch("shift").fetch("source_revision")
+        body = { action_key: "client-export-fix", reason: "Left early", corrected_clocked_in_at: guam.local(2026, 12, 3, 8).iso8601,
+          corrected_clocked_out_at: guam.local(2026, 12, 3, 10).iso8601, expected_correction_revision: source.fetch("correction_revision"),
+          expected_decision_number: source.fetch("decision_number"), expected_revision_token: source.fetch("revision_token") }
+        post "#{path}/corrections", params: body.to_json, headers: staff_headers(manager)
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body).to include("code" => "export_acknowledgement_required", "covered_export_count" => 1)
+        expect(response.parsed_body.fetch("covered_exports").sole).to eq(
+          saved.slice("reference", "kind", "kind_label").merge("period" => saved.fetch("period").slice("start_date", "end_date"))
+        )
+        expect(response.body).not_to include(private_export.fetch("reference"))
+
+        post "#{path}/corrections", params: body.merge(export_acknowledged: true).to_json, headers: staff_headers(manager)
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body.fetch("correction")).to include("review_group_id" => @group_id)
+        expect(response.body).not_to include(private_export.fetch("reference"))
+        in_company do
+          audit = AuditLog.find_by!(company: company, user: manager, action: "timekeeping_shift_review#correct")
+          expect(audit.metadata.fetch("covered_export_references")).to contain_exactly(saved["reference"], private_export["reference"])
+        end
+      end
+    end
+
     it "requires acknowledgement on the work details routes too, for a session and for a Log my day" do
       saved = save_export!
       travel_to(guam.local(2026, 12, 5, 9, 30)) do

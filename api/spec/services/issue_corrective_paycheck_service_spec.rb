@@ -2,7 +2,7 @@
 
 require "rails_helper"
 
-RSpec.describe IssueCorrectivePaycheckService do
+RSpec.describe IssueCorrectivePaycheckService, :check_write_guard do
   let!(:tax_table) { create(:tax_table) }
   let(:company) { create(:company, auto_create_fit_check: false) }
   let(:department) { create(:department, company: company) }

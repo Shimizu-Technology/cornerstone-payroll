@@ -127,34 +127,48 @@ class LocalCertificationClockTest < Minitest::Test
     refute run_shim("print Time.now").last.success?
   end
 
-  def test_policy_has_exact_fixed_paydays_and_guam_cutoff
+  def test_policy_has_supported_paydays_and_guam_cutoff
     fixture = LocalCertificationPolicyFixture.build(now: Time.iso8601("2026-10-04T10:00:00+10:00"))
-    assert_equal "2026-09-16", fixture.fetch("start_date")
-    assert_equal "2026-09-30", fixture.fetch("end_date")
-    assert_equal "2026-09-30", fixture.fetch("previous_regular_pay_date")
-    assert_equal "2026-10-15", fixture.fetch("pay_date")
-    assert_equal "2026-10-07T17:00:00+10:00", fixture.fetch("cutoff_at")
+    assert_equal "2026-10-01", fixture.fetch("start_date")
+    assert_equal "2026-10-15", fixture.fetch("end_date")
+    assert_equal "2026-10-07", fixture.fetch("previous_regular_pay_date")
+    assert_equal "2026-10-22", fixture.fetch("pay_date")
+    assert_equal 7, fixture.fetch("pay_date_offset_days")
+    assert_equal 11, fixture.fetch("cutoff_days")
+    assert_equal "2026-10-18T17:00:00+10:00", fixture.fetch("cutoff_at")
     cutoff = Time.iso8601(fixture.fetch("cutoff_at")).to_i
     assert_equal cutoff - 120, fixture.fetch("initial_epoch")
     assert_equal cutoff + 1, fixture.fetch("after_cutoff_epoch")
-    assert_equal "2026-10-07", fixture.fetch("delivery_date")
+    assert_equal "2026-10-18", fixture.fetch("delivery_date")
   end
 
   def test_leap_year_and_year_boundary_keep_calendar_dates
     {
-      "2028-02-23T00:00:00+10:00" => ["2028-02-16", "2028-02-29", "2028-03-15", "2028-03-07T17:00:00+10:00"],
-      "2026-12-23T00:00:00+10:00" => ["2026-12-16", "2026-12-31", "2027-01-15", "2027-01-07T17:00:00+10:00"]
+      "2028-02-23T00:00:00+10:00" => ["2028-02-16", "2028-02-29", "2028-02-22", "2028-03-07", "2028-03-04T17:00:00+10:00"],
+      "2026-12-23T00:00:00+10:00" => ["2026-12-16", "2026-12-31", "2026-12-22", "2027-01-07", "2027-01-02T17:00:00+10:00"]
     }.each do |now, expected|
       fixture = LocalCertificationPolicyFixture.build(now: Time.iso8601(now))
-      assert_equal expected, fixture.values_at("start_date", "end_date", "pay_date", "cutoff_at")
-      assert_equal fixture.fetch("end_date"), fixture.fetch("previous_regular_pay_date")
+      assert_equal expected, fixture.values_at("start_date", "end_date", "previous_regular_pay_date", "pay_date", "cutoff_at")
+    end
+  end
+
+  def test_every_day_locks_after_period_end_and_before_payday
+    first = Time.iso8601("2026-01-01T09:00:00+10:00")
+    (0...1_100).each do |day|
+      now = first + (day * 86_400)
+      fixture = LocalCertificationPolicyFixture.build(now: now)
+      end_date, pay_date = fixture.values_at("end_date", "pay_date").map { |value| Date.iso8601(value) }
+      cutoff = Time.iso8601(fixture.fetch("cutoff_at"))
+      assert_operator cutoff.to_date, :>, end_date, now.iso8601
+      assert_operator cutoff.to_date, :<, pay_date, now.iso8601
+      assert_operator cutoff, :>=, now + 86_400, now.iso8601
     end
   end
 
   def test_imminent_cutoff_is_skipped_to_leave_real_database_revision_margin
-    now = Time.iso8601("2026-10-21T18:00:00+10:00")
+    now = Time.iso8601("2026-10-17T18:00:00+10:00")
     fixture = LocalCertificationPolicyFixture.build(now: now)
-    assert_equal "2026-11-07T17:00:00+10:00", fixture.fetch("cutoff_at")
+    assert_equal "2026-11-02T17:00:00+10:00", fixture.fetch("cutoff_at")
     assert_operator Time.iso8601(fixture.fetch("cutoff_at")), :>=, now + 86_400
   end
 

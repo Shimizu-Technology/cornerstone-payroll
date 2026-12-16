@@ -50,6 +50,7 @@ const apiMocks = vi.hoisted(() => ({
   employeesList: vi.fn(),
   runPayroll: vi.fn(),
   commit: vi.fn(),
+  sourceFreshness: vi.fn().mockResolvedValue({ source_freshness: { applies: false, state: 'not_applicable' } }),
   unapprove: vi.fn(),
   restoreEmployee: vi.fn(),
   refreshSetup: vi.fn(),
@@ -69,6 +70,32 @@ const componentMocks = vi.hoisted(() => ({
 
 vi.mock('@/services/payroll-approval-api', () => ({ sendPayrollApprovalRequest: apiMocks.recordClientApproval }));
 
+// Signed-in authority and the active client, left empty unless a test sets them.
+const sessionMocks = vi.hoisted(() => ({
+  auth: null as null | { hasCapability: (capability: string) => boolean },
+  activeCompany: null as null | Record<string, unknown>,
+}));
+vi.mock('@/contexts/AuthContext', async importOriginal => ({
+  ...await importOriginal<typeof import('@/contexts/AuthContext')>(),
+  useOptionalAuth: () => sessionMocks.auth,
+}));
+vi.mock('@/contexts/CompanyContext', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/contexts/CompanyContext')>();
+  return { ...actual, useCompany: () => ({ ...actual.useCompany(), ...(sessionMocks.activeCompany ? { activeCompany: sessionMocks.activeCompany } : {}) }) };
+});
+vi.mock('./pay-periods/pay-run/PayRunSourceFreshness', async importOriginal => {
+  const { PayRunSourceFreshness: TimeCheck } = await importOriginal<typeof import('./pay-periods/pay-run/PayRunSourceFreshness')>();
+  return {
+    PayRunSourceFreshness: (props: ComponentProps<typeof TimeCheck>) => {
+      if (props.payPeriod.status === 'approved') return <TimeCheck {...props} />;
+      const { placement, canApprovePlan, refreshKey, onChanged } = props;
+      return <div data-testid={`source-freshness-${placement}`} data-can-approve={String(canApprovePlan)} data-refresh-key={refreshKey}>
+        <button type="button" onClick={onChanged}>Record plan from {placement}</button>
+      </div>;
+    },
+  };
+});
+
 vi.mock('@/services/api', () => ({
   default: { delete: apiMocks.delete },
   ApiError: class ApiError extends Error {},
@@ -79,6 +106,7 @@ vi.mock('@/services/api', () => ({
     payrollFieldInputs: apiMocks.payrollFieldInputs,
     runPayroll: apiMocks.runPayroll,
     commit: apiMocks.commit,
+    sourceFreshness: apiMocks.sourceFreshness,
     unapprove: apiMocks.unapprove,
     restoreEmployee: apiMocks.restoreEmployee,
     refreshSetup: apiMocks.refreshSetup,
@@ -240,6 +268,38 @@ function mockCommittedRunReads(): void {
   apiMocks.payrollFieldInputs.mockResolvedValue({ payroll_field_inputs: { fields: [], assignments: [] } });
 }
 
+it('lets only an admin on the writable active client approve a late-correction plan, and refreshes both time checks together', async (): Promise<void> => {
+  vi.clearAllMocks();
+  mockCommittedRunReads();
+  const user = userEvent.setup();
+  sessionMocks.auth = { hasCapability: capability => capability === 'approve_late_time_correction' };
+  sessionMocks.activeCompany = { id: 7, name: 'Native Client', workspace_can_write: true };
+  try {
+    const period = { ...initialPayPeriod, cycle: 'regular' } as PayPeriod;
+    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
+    const work = await screen.findByTestId('source-freshness-work');
+    expect(work.dataset.canApprove).toBe('true');
+    expect(work.dataset.refreshKey).toBe('0');
+
+    await user.click(screen.getByRole('link', { name: 'Go to checks' }));
+    const release = await screen.findByTestId('source-freshness-release');
+    expect(release.dataset.canApprove).toBe('true');
+    expect(release.dataset.refreshKey).toBe('1');
+
+    await user.click(within(release).getByRole('button', { name: 'Record plan from release' }));
+    await waitFor(() => expect(screen.getByTestId('source-freshness-work').dataset.refreshKey).toBe('2'));
+    expect(screen.getByTestId('source-freshness-release').dataset.refreshKey).toBe('2');
+
+    cleanup();
+    sessionMocks.auth = { hasCapability: capability => capability === 'payroll_operations' };
+    render(<MemoryRouter initialEntries={['/companies/7/pay-runs/12/work']}><Routes><Route path="/companies/:companyId/pay-runs/:id/:tab" element={<RoutedFeedbackPayRun period={period} />} /></Routes></MemoryRouter>);
+    expect((await screen.findByTestId('source-freshness-work')).dataset.canApprove).toBe('false');
+  } finally {
+    sessionMocks.auth = null;
+    sessionMocks.activeCompany = null;
+  }
+});
+
 it('mounts Checks, Reports and Activity only when first opened and keeps them after leaving', async (): Promise<void> => {
   vi.clearAllMocks();
   const user = userEvent.setup();
@@ -389,7 +449,9 @@ beforeAll(async () => {
 }, 30_000);
 
 afterEach(() => {
-  localStorage.clear(); cleanup(); componentMocks.finalRecordEnabled = false; });
+  localStorage.clear(); cleanup(); componentMocks.finalRecordEnabled = false;
+  apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: { applies: false, state: 'not_applicable' } });
+});
 
 it('lets an accountant explicitly include a fixed salary before calculating a fresh special run', async () => {
   vi.clearAllMocks();
@@ -844,6 +906,54 @@ function approvedCommitView(refreshToken = 0, withAire = false) {
     <Route path="/companies/:companyId/pay-runs/:id/:tab" element={<PayPeriodDetail initialPayPeriod={{ ...initialPayPeriod, status: 'approved', ...(withAire ? { time_tracking: { active_source_types: ['aire_services'], linked_aire_records: [], aire_calendar: sourceCalendar } } : {}) } as PayPeriod} refreshToken={refreshToken} />} />
   </Routes></MemoryRouter>;
 }
+it.each(['payroll_time_stale', 'payroll_time_not_authorized', 'payroll_source_changed'])('honors a Payroll time hold for %s on both Commit actions', async code => {
+  apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: {
+    applies: true, state: 'stale', code, commit_allowed: false, disposition_allowed: false,
+    message: 'Time changed. Record a late-correction plan.',
+  } });
+  render(approvedCommitView());
+  await screen.findByText('Commit is on hold');
+  expect(screen.queryByText("Approved. Commit when you're ready.")).toBeNull();
+  expect(screen.queryByText(/Ready to commit the approved payroll/)).toBeNull();
+  const link = screen.getByRole('link', { name: /Commit is on hold/i });
+  expect(link.getAttribute('href')).toContain('#payroll-source-freshness');
+  expect(document.getElementById('payroll-source-freshness')?.textContent).toContain('More payroll actions → Roll Back Approval');
+  expect(document.body.textContent).not.toMatch(/late-correction plan/i);
+  if (code === 'payroll_time_not_authorized') expect(document.body.textContent).toMatch(/restore the authorization first/i);
+  const buttons = screen.getAllByRole('button', { name: 'Commit' });
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) {
+    expect(button).toHaveProperty('disabled', true);
+    expect(button.title).toMatch(/on hold/i);
+    fireEvent.click(button);
+  }
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Roll Back Approval', hidden: true })).toHaveProperty('disabled', false);
+});
+
+it('keeps both Commit actions ready after a clean time check and blocks an open confirmation when time changes', async () => {
+  apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: {
+    applies: true, state: 'fresh', commit_allowed: true, disposition_allowed: false, message: 'No time changed.',
+  } });
+  apiMocks.get.mockResolvedValue({ pay_period: { ...initialPayPeriod, status: 'approved' } });
+  render(approvedCommitView());
+  await screen.findByText(/No time changed/);
+  expect(screen.getByText("Approved. Commit when you're ready.")).toBeTruthy();
+  expect(screen.getByText('Ready to commit the approved payroll')).toBeTruthy();
+  const buttons = screen.getAllByRole('button', { name: 'Commit' });
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) expect(button).toHaveProperty('disabled', false);
+  fireEvent.click(buttons[0]);
+  const confirm = await screen.findByRole('button', { name: 'Confirm commit' });
+  await waitFor(() => expect(confirm).toHaveProperty('disabled', false));
+  apiMocks.sourceFreshness.mockResolvedValue({ source_freshness: {
+    applies: true, state: 'stale', code: 'payroll_time_stale', commit_allowed: false, disposition_allowed: false,
+  } });
+  act(() => { window.dispatchEvent(new CustomEvent('payroll:source-freshness-changed')); });
+  await waitFor(() => expect(confirm).toHaveProperty('disabled', true));
+  expect(screen.getByRole('dialog').textContent).toContain('More payroll actions → Roll Back Approval');
+});
+
 it('leads the approved header with the commit step even when time tracking hours were never added', async () => {
   vi.clearAllMocks();
   apiMocks.get.mockResolvedValue({ pay_period: { ...initialPayPeriod, status: 'approved', time_tracking: { active_source_types: ['aire_services'], linked_aire_records: [], aire_calendar: sourceCalendar } } });

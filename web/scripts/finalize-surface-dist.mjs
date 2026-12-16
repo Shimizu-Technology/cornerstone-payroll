@@ -303,7 +303,7 @@ export function renderStaffHeaders(origins, assetFiles = []) {
     '  X-Frame-Options: DENY',
     '  X-Content-Type-Options: nosniff',
     '  Referrer-Policy: no-referrer',
-    '  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+    '  Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=(), usb=()',
     '  Cross-Origin-Opener-Policy: same-origin-allow-popups',
     ...staffAssetCacheRules(assetFiles),
     '',

@@ -37,7 +37,12 @@ export type KioskLock =
     requires_manager: boolean;
   };
 
-export interface KioskDeviceFields {
+export interface KioskBreakLengths {
+  rest_break_minutes?: number;
+  minimum_unpaid_meal_minutes?: number;
+}
+
+export interface KioskDeviceFields extends KioskBreakLengths {
   identification?: KioskIdentification;
   break_types?: KioskBreakType[];
   lock?: KioskLock;
@@ -98,6 +103,7 @@ export type KioskBreakOpenCheck =
 export interface KioskActiveBreak {
   id: string;
   break_type: KioskBreakType;
+  minimum_unpaid_meal_seconds?: number;
   started_at: string;
   open_check?: KioskBreakOpenCheck;
 }
@@ -121,7 +127,7 @@ export interface KioskWorkerHoursSummary {
   week_completed_seconds: number;
 }
 
-export interface KioskWorker {
+export interface KioskWorker extends KioskBreakLengths {
   /** Opaque worker id, when the server sends one. Two workers can share a display name; never match on it. */
   id?: string;
   display_name: string;
@@ -133,6 +139,8 @@ export interface KioskWorker {
   allowed_work_categories: KioskWorkCategoryOption[];
   break_types?: KioskBreakType[];
   hours_summary?: KioskWorkerHoursSummary | null;
+  /** "Send me my pay stub" is on for this company (#880). */
+  pay_stub_requests?: boolean;
 }
 
 export interface KioskUndoActionResponse {
@@ -140,7 +148,7 @@ export interface KioskUndoActionResponse {
   undone_action: KioskActionKind;
   original_action_key: string;
   server_now: string;
-  worker: {
+  worker: KioskBreakLengths & {
     status: KioskWorkerStatus;
     active_shift: KioskShiftSummary | null;
     active_break?: KioskActiveBreak | null;
@@ -154,6 +162,16 @@ export interface KioskUndoActionResponse {
 export interface KioskCommitGrant {
   token: string;
   expires_at: string;
+}
+
+/** The active cutoff notice (#879). Dates only; acknowledged holds across kiosks and the phone. */
+export interface KioskCutoffNotice {
+  notice_id: string;
+  stage: '24h' | '4h' | 'locked';
+  cutoff_at: string;
+  time_zone: string;
+  period: { start_date: string; end_date: string };
+  acknowledged: boolean;
 }
 
 export interface KioskSessionResponse {
@@ -173,6 +191,8 @@ export interface KioskSessionResponse {
   session_max_expires_at?: string;
   /** React memory only, like the session token (8.10, PR B4b). */
   commit_grant?: KioskCommitGrant;
+  /** Only while the company's cutoff switch is on (#879). */
+  cutoff_notice?: KioskCutoffNotice;
 }
 
 export interface KioskNextSession {
@@ -205,6 +225,8 @@ export interface KioskClockActionResponse {
   shift: KioskShiftSummary;
   session_expires_at?: string;
   review_exceptions?: KioskReviewException[];
+  /** False once an automatic approval recorded a review decision, which ends the worker's Undo window. */
+  undo_available?: boolean;
   /** Only after a live-session "No, I forgot to clock out" (8.10). */
   next_session?: KioskNextSession;
 }
@@ -212,6 +234,7 @@ export interface KioskClockActionResponse {
 export interface KioskBreakSummary {
   id: string;
   break_type: KioskBreakType;
+  minimum_unpaid_meal_seconds?: number;
   started_at: string;
   ended_at?: string | null;
   duration_seconds?: number | null;
@@ -405,6 +428,12 @@ async function kioskRequest<T>(
   }
 }
 
+/** "Send me my pay stub" (#880): only that the office got it, never a date or amount. */
+export interface KioskStatementRequestResponse {
+  status: 'requested' | 'already_requested';
+  message: string;
+}
+
 export type KioskActionKeyPrefix =
   | 'kiosk-in'
   | 'kiosk-out'
@@ -441,6 +470,14 @@ export const kioskApi = {
       method: 'POST',
       deviceToken,
       body: workerCode === null ? { pin } : { worker_code: workerCode, pin },
+      baseUrl,
+    }),
+
+  requestStatement: (deviceToken: string, sessionToken: string, baseUrl?: string) =>
+    kioskRequest<KioskStatementRequestResponse>('/statement_requests', {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
       baseUrl,
     }),
 
@@ -631,6 +668,21 @@ export const kioskApi = {
       sessionToken: auth.sessionToken,
       commitGrant: auth.commitGrant,
       body: { kind: params.kind, queued_ms: Math.max(0, Math.round(params.queuedMs)) },
+      baseUrl,
+    }),
+
+  /** #879: the worker saw the cutoff notice. Separate from every punch; a failure blocks nothing. */
+  acknowledgeCutoffNotice: (
+    deviceToken: string,
+    sessionToken: string,
+    notice: Pick<KioskCutoffNotice, 'notice_id' | 'stage'>,
+    baseUrl?: string,
+  ) =>
+    kioskRequest<{ cutoff_notice: KioskCutoffNotice }>('/cutoff_notice/acknowledge', {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
+      body: { notice_id: notice.notice_id, stage: notice.stage },
       baseUrl,
     }),
 

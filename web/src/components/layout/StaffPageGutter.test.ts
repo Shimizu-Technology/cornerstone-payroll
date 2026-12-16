@@ -8,7 +8,7 @@ const APP_TSX = readFileSync(path.join(SRC_ROOT, 'App.tsx'), 'utf8');
 
 const WRAPPER_COMPONENTS = new Set([
   'Route', 'ProtectedRoute', 'Layout', 'StaffOnlyRoute', 'ClientOnlyRoute', 'CapabilityRoute',
-  'LegacyCompanyRedirect', 'CompanyScopedRoute', 'AuditHistoryRoute', 'HistoricalPayrollRoute',
+  'LegacyCompanyRedirect', 'CompanyScopedRoute', 'CompanyTimeRoute', 'AuditHistoryRoute', 'HistoricalPayrollRoute',
   'PayrollFilesRoute', 'AdminOnlyRoute', 'SuperAdminOnlyRoute', 'OrganizationAdminRoute',
   'FinanceBookGate', 'Navigate', 'W4ExemptRenewalsRoute',
 ]);
@@ -44,7 +44,7 @@ function resolveRouteFiles(): {
   const end = APP_TSX.indexOf('Catch-all redirect', start);
   const layoutBlock = APP_TSX.slice(start, end);
   const routeCount = [...layoutBlock.matchAll(/<Route\b/g)].length;
-  const names = [...new Set([...layoutBlock.matchAll(/<([A-Z]\w+)\b/g)].map((m) => m[1]))]
+  const names = [...new Set([...layoutBlock.matchAll(/(?:<|\bpage=\{)([A-Z]\w+)\b/g)].map((m) => m[1]))]
     .filter((name) => !WRAPPER_COMPONENTS.has(name) && !DELEGATE_ONLY.has(name))
     .sort();
 

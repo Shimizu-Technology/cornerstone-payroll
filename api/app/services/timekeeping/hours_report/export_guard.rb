@@ -36,6 +36,7 @@ module Timekeeping
       # work dates for this review group and person, oldest first.
       def covering(company:, work_dates:, group_id:, person_key:)
         dates = Array(work_dates).compact.uniq
+        # Group-scoped exports never include unassigned shifts, whose group is nil.
         return [] if dates.empty? || group_id.nil?
 
         date_match = dates.map { "(period_start <= ? AND period_end >= ?)" }.join(" OR ")
@@ -56,15 +57,15 @@ module Timekeeping
       end
 
       # Whether the person may see the export (its scope is inside theirs).
-      def visible_to(exports, company:, actor:)
-        viewer = viewer_scope(company: company, actor: actor)
+      def visible_to(exports, company:, actor:, audience: :staff)
+        viewer = viewer_scope(company: company, actor: actor, audience: audience)
         exports.select { |row| Scope.from_h(row.scope).within?(viewer) }
       end
 
-      def viewer_scope(company:, actor:)
+      def viewer_scope(company:, actor:, audience: :staff)
         Scope.new(
-          group_ids: ShiftReview.assigned_review_group_ids_for(company: company, actor: actor).map(&:to_i).uniq.sort,
-          include_time_only: StaffRolePolicy.allowed?(actor, :view_client_profitability, company: company)
+          group_ids: ShiftReview.assigned_review_group_ids_for(company: company, actor: actor, audience: audience).map(&:to_i).uniq.sort,
+          include_time_only: audience == :staff && StaffRolePolicy.allowed?(actor, :view_client_profitability, company: company)
         )
       end
 
@@ -72,17 +73,25 @@ module Timekeeping
       # none), or raises 422 export_acknowledgement_required when there are
       # some and the reviewer has not confirmed. Runs after the replay and
       # authorization checks, under the company lock.
-      def require_acknowledged!(company:, actor:, work_dates:, group_id:, person_key:, acknowledged:)
+      def require_acknowledged!(company:, actor:, work_dates:, group_id:, person_key:, acknowledged:, audience: :staff)
         lock!(company)
         covered = covering(company: company, work_dates: work_dates, group_id: group_id, person_key: person_key)
         return covered if covered.empty? || acknowledged == true
 
-        visible = visible_to(covered, company: company, actor: actor)
+        visible = visible_to(covered, company: company, actor: actor, audience: audience)
         raise Error.new(
           "export_acknowledgement_required", ACKNOWLEDGEMENT_MESSAGE,
           details: { "covered_export_count" => visible.size,
-                     "covered_exports" => visible.map { |row| Workspace.serialize_export(row) } }
+                     "covered_exports" => visible.map { |row| acknowledgement_details(row, audience) } }
         )
+      end
+
+      def acknowledgement_details(row, audience)
+        return Workspace.serialize_export(row) unless audience == :client
+
+        # Identify the saved report without staff identities, fingerprints or totals.
+        { "reference" => row.reference, "kind" => row.export_kind, "kind_label" => row.kind_label,
+          "period" => { "start_date" => row.period_start.iso8601, "end_date" => row.period_end.iso8601 } }
       end
 
       # A worker's split of their own session. Never silent: it would move

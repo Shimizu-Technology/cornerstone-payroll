@@ -164,10 +164,16 @@ class Rack::Attack
 
   # Site pin place search (p3.03) proxies a public geocoder; keep each
   # administrator's browser well inside its usage policy.
-  PLACE_SEARCH_PATH = %r{\A/api/v1/admin/timekeeping_location_rules/place_search/?\z}
+  PLACE_SEARCH_PATH = %r{\A/api/v1/(?:admin|client)/timekeeping_location_rules/place_search/?\z}
 
   throttle("place_search/ip", limit: 20, period: 1.minute) do |request|
     throttle_ip(request) if PLACE_SEARCH_PATH.match?(throttle_path(request))
+  end
+
+  # Legacy Tax URL redirector (p4.06): a person follows a bookmark or two; a
+  # bot walking legacy IDs is held to this per-IP ceiling.
+  throttle("legacy_tax_redirect/ip", limit: ENV.fetch("LEGACY_TAX_REDIRECT_THROTTLE_LIMIT", 30).to_i, period: 1.minute) do |request|
+    throttle_ip(request) if TaxMigration::LegacyRedirect::PATH.match?(throttle_path(request))
   end
 
   # Public Website forms (#988): a person sends a handful of messages; a bot
@@ -341,6 +347,12 @@ class Rack::Attack
 
   throttle("kiosk/sessions/ip", limit: 30, period: 1.minute) do |request|
     throttle_ip(request) if kiosk_sign_in?(request)
+  end
+
+  # Emailed pay stub links (#880): the token is the only credential, so a
+  # caller gets a few tries a minute, not enough to guess one.
+  throttle("statement_links/ip", limit: 20, period: 1.minute) do |request|
+    throttle_ip(request) if TenantSubdomainRegistry::STATEMENT_LINK_PATH.match?(throttle_path(request))
   end
 
   # Staged Public Personal Tax Intake (#987): anonymous submissions per IP

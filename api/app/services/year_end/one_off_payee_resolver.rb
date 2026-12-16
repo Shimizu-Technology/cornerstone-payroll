@@ -8,8 +8,8 @@ module YearEnd
   # resolve a payee, "no 1099 is due", is an acknowledgement:
   # AcknowledgementRecorder.)
   #
-  # Every change runs under the company lock, which "mark 1099s ready" also
-  # takes, and is refused when the payee's checks changed since the reviewer
+  # Every change runs under the check write lock (organization, company),
+  # whose company lock "mark 1099s ready" also takes, and is refused when the payee's checks changed since the reviewer
   # saw them (the digest). Each linked or unlinked check gets an edit-history
   # row and the whole change one audit entry. No TIN is ever written to the
   # audit log: only its type and last four digits.
@@ -70,6 +70,7 @@ module YearEnd
         expected = Integer(employee_id.to_s, exception: false)
         raise Refused, "Choose the contractor the checks are linked to." unless expected
 
+        lock_check_periods!(ids)
         checks = NonEmployeeCheck.lock.where(company_id: company.id, id: ids).order(:id).to_a
         unless checks.length == ids.uniq.length && checks.all? { |check| check.payee_employee_id == expected }
           raise StalePayee, "These checks are no longer linked to that contractor. Reload the checklist."
@@ -100,11 +101,19 @@ module YearEnd
     def within_lock
       PayrollFilingResponsibilityPolicy.authorize_record!(actor: actor, company: company)
       NonEmployeeCheck.transaction do
-        company.lock!
+        # The check write lock (organization, then company), as every check
+        # writer takes it; checks' pay periods are locked before their rows.
+        CheckWriteLock.lock!(company_id: company.id)
+        company.reload
         @actor = User.lock.find_by(id: actor&.id)
         PayrollFilingResponsibilityPolicy.authorize_record!(actor: actor, company: company)
         yield
       end
+    end
+
+    def lock_check_periods!(check_ids)
+      CheckWriteLock.lock!(company_id: company.id,
+        pay_period_ids: NonEmployeeCheck.where(company_id: company.id, id: check_ids).distinct.pluck(:pay_period_id))
     end
 
     # The payee as the checklist shows it now. Its digest binds the decision
@@ -119,6 +128,7 @@ module YearEnd
       row = rows.find { |candidate| OneOffPayees.code_for(candidate[:payee_key]) == code.to_s }
       raise StalePayee, "This payee is no longer on the list. Reload the checklist." unless row
 
+      lock_check_periods!(row[:non_employee_check_ids])
       checks = NonEmployeeCheck.lock.where(company_id: company.id, id: row[:non_employee_check_ids]).includes(:pay_period).order(:id).to_a
       current = OneOffPayees.digest_for(code, checks: checks, name: row[:name])
       raise StalePayee, "This payee's checks changed. Reload the checklist and check them again." unless current == digest.to_s

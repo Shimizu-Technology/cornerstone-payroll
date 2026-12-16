@@ -22,6 +22,7 @@ require Rails.root.join("db/migrate/20261207140200_link_kiosk_intents_to_clock_a
 require Rails.root.join("db/migrate/20261207140300_create_timekeeping_kiosk_leaving_reports")
 require Rails.root.join("db/migrate/20261209153000_add_kiosk_pin_self_set_and_worker_undo")
 require Rails.root.join("db/migrate/20261211001000_add_pairing_duration_days_to_timekeeping_kiosk_settings")
+require Rails.root.join("db/migrate/20261213034339_configure_timekeeping_break_lengths")
 
 RSpec.describe "Timekeeping kiosk rollback" do
   let(:organization) { create(:organization) }
@@ -38,6 +39,7 @@ RSpec.describe "Timekeeping kiosk rollback" do
   # Newest first, the order a rollback runs them.
   let(:migrations) do
     [
+      ConfigureTimekeepingBreakLengths.new,
       AddPairingDurationDaysToTimekeepingKioskSettings.new,
       AddKioskPinSelfSetAndWorkerUndo.new,
       CreateTimekeepingKioskLeavingReports.new, LinkKioskIntentsToClockActions.new,
@@ -54,10 +56,11 @@ RSpec.describe "Timekeeping kiosk rollback" do
   let(:through_extend_clock) { migrations.first(migrations.index { |migration| migration.is_a?(ExtendTimekeepingClockForKiosk) } + 1) }
   # Validation migrations have nothing to undo, and the break device index,
   # the intent reference indexes and the intent-to-action key hold no rows,
-  # so their downs have no destructive step to guard.
+  # so their downs have no destructive step to guard. Break lengths
+  # restore the earlier checks independently of the kiosk history guard.
   let(:guarded_through_extend_clock) do
     unguarded = [
-      ValidateReviewExceptionConstraints, ValidateKioskBreakConstraints, IndexKioskBreaksDevice,
+      ConfigureTimekeepingBreakLengths, ValidateReviewExceptionConstraints, ValidateKioskBreakConstraints, IndexKioskBreaksDevice,
       IndexKioskIntentReferences, LinkKioskIntentsToClockActions
     ]
     through_extend_clock.reject { |migration| unguarded.any? { |klass| migration.is_a?(klass) } }

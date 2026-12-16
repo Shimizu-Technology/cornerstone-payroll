@@ -1,0 +1,9 @@
+# Hand-computed in expected_workings.md (CALCULATION_DESIGN.md §7.8).
+A:
+  gross_pay: "716.96"
+  hours_worked: "40.00"
+  overtime_hours: "0.00"
+  earnings:
+    - [regular, "PROJ-B Carpenter @ 17.50", "8.00", "17.5000", "140.00"]
+    - [regular, "PROJ-B Carpenter @ 18.03", "32.00", "18.0300", "576.96"]
+  approval: allowed

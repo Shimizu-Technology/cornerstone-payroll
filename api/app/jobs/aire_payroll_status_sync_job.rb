@@ -14,6 +14,7 @@ class AirePayrollStatusSyncJob < ConnectedPayrollJob
       time_tracking_import: [ :time_tracking_source, { pay_period: :company } ]
     ).find(acknowledgement_id)
     return if acknowledgement.delivered_at.present?
+    return if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(acknowledgement)
 
     import = acknowledgement.time_tracking_import
     status = acknowledgement.status

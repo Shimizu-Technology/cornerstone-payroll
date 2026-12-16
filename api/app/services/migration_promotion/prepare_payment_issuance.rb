@@ -28,8 +28,7 @@ module MigrationPromotion
       result = nil
 
       ApplicationRecord.transaction do
-        Company.lock.find(company.id)
-        pay_period.lock!
+        CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ pay_period.id ])
         company.reload
         pay_period.reload
 

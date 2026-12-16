@@ -437,7 +437,6 @@ RSpec.describe "Kiosk renewal", type: :request do
     end
 
     {
-      "a company that isn't a demo" => ->(_spec) { allow_any_instance_of(Company).to receive(:demo?).and_return(false) },
       "an inactive company" => ->(spec) { spec.company.update_columns(active: false) },
       "an inactive organization" => ->(spec) { spec.organization.update_columns(status: "suspended") },
       "a practice copy" => ->(spec) { allow_any_instance_of(Company).to receive(:practice_copy?).and_return(true) }
@@ -448,6 +447,14 @@ RSpec.describe "Kiosk renewal", type: :request do
         expect(renewal_events).to be_empty
         expect(device_row).to have_attributes(renewal_7d_reminded_at: nil, renewal_1d_reminded_at: nil)
       end
+    end
+
+    it "reminds a real (non-demo) company's tablets too, once its Phone clock is on" do
+      # The switch row carries go-live readiness results (demo setup records them), so it counts for a real company.
+      allow_any_instance_of(Company).to receive(:demo?).and_return(false)
+      travel_to(paired_at + 83.days) { described_class.perform_now }
+      expect(renewal_events.sole.metadata).to include("window" => "7d")
+      expect(device_row.renewal_7d_reminded_at).to be_present
     end
 
     it "is scheduled hourly in production" do

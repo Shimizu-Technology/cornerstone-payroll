@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
-import { ApiError } from '@/services/api';
+import api, { ApiError } from '@/services/api';
 import {
   timekeepingKiosksApi,
   type AdminKioskCredential,
@@ -834,8 +834,13 @@ describe('TimekeepingKiosks', () => {
       expect(getSpy).toHaveBeenCalledTimes(2);
 
       // Dirty settings form -> pauses live refresh
+      vi.spyOn(api, 'get').mockResolvedValue({
+        version: 4, break_types: ['paid_rest', 'unpaid_meal'],
+        settings: { rest_break_minutes: 10, minimum_unpaid_meal_minutes: 30,
+          long_rest_threshold_minutes: 20, long_meal_threshold_minutes: 60 },
+      });
       openTab(/Settings/);
-      const mealCheckbox = await screen.findByRole('checkbox', { name: /Meal break/ });
+      const mealCheckbox = await screen.findByRole('checkbox', { name: /Lunch break/ });
       fireEvent.click(mealCheckbox);
       await act(async () => {
         await vi.advanceTimersByTimeAsync(90_000);

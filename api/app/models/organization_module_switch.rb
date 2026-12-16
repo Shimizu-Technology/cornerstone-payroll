@@ -7,7 +7,13 @@ class OrganizationModuleSwitch < ApplicationRecord
   TAX_PRACTICE_WORKSPACE_KEY = "org.tax_practice.workspace"
   TAX_PRACTICE_CLIENT_PORTAL_KEY = "org.tax_practice.client_portal"
   TAX_PRACTICE_PUBLIC_INTAKE_KEY = "org.tax_practice.public_intake"
-  TAX_PRACTICE_KEYS = [ TAX_PRACTICE_WORKSPACE_KEY, TAX_PRACTICE_CLIENT_PORTAL_KEY, TAX_PRACTICE_PUBLIC_INTAKE_KEY ].freeze
+  # Payroll's profitability, work hours and practice timekeeping read the
+  # native Tax Practice records instead of the legacy Tax app (p4.05, #997).
+  # Off everywhere until the p4.08 cutover; TaxPracticeNativeMaster reads it.
+  TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY = "org.tax_practice.native_clock_master"
+  TAX_PRACTICE_KEYS = [
+    TAX_PRACTICE_WORKSPACE_KEY, TAX_PRACTICE_CLIENT_PORTAL_KEY, TAX_PRACTICE_PUBLIC_INTAKE_KEY, TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY
+  ].freeze
   WEBSITE_PUBLISHING_KEY = "org.website.publishing"
   KEYS = [ FIRM_OPS_KEY, TAX_STAFF_SHARED_LOGIN_KEY, *TAX_PRACTICE_KEYS, WEBSITE_PUBLISHING_KEY ].freeze
   REASON_MAX_LENGTH = 500

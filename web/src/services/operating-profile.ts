@@ -19,6 +19,8 @@ export interface CatalogEntry {
   requires: string[];
   deprecated?: boolean;
   locked_until_milestone?: number | null;
+  /** Turned on and off on the Turn employee app on or off page, not here. */
+  managed_by_employee_app_switch?: boolean;
 }
 
 export interface OperatingProfileVersion {
@@ -35,6 +37,10 @@ export interface OperatingProfileVersion {
   employee_portal_enabled: boolean;
   persisted: boolean;
   reason: string | null;
+  /** Kept on its values from before firm defaults; when false, firm-defaultable settings outside explicit_override_keys inherit. */
+  legacy_pinned?: boolean;
+  /** The firm-defaultable settings this version sets itself. A reset key may still have its old value in options. */
+  explicit_override_keys?: string[];
 }
 
 export interface OperatingProfileResponse {
@@ -60,6 +66,8 @@ export interface OperatingProfileResponse {
   employee_lifecycle_preflight?: LifecyclePreflight | null;
   /** The firm-defaultable settings as payroll resolves them today, with the layer each comes from. */
   layered_settings?: LayeredSettings;
+  /** The scheduled version (history[0], starting after as_of) as payroll will resolve it from its start; null with none scheduled. */
+  scheduled_layered_settings?: LayeredSettings | null;
 }
 
 export type ProvenanceKey = 'platform' | 'workbook' | 'adapter' | 'plan' | 'firm' | 'client' | 'legacy_pinned';

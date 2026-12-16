@@ -94,9 +94,10 @@ module Timekeeping
         }
       end
 
-      # Tax source ids of the categories that have an active task right now.
+      # Tax source ids of the categories that have an active task right now,
+      # in the list the company reads (Timekeeping::PracticeChoices.source_for).
       def categories_with_active_tasks(company)
-        TimekeepingPracticeChoice.active.where(company_id: company.id, source_instance: Timekeeping::PracticeChoices::SOURCE, kind: "task")
+        TimekeepingPracticeChoice.active.where(company_id: company.id, source_instance: Timekeeping::PracticeChoices.source_for(company), kind: "task")
           .distinct.pluck(:parent_source_id).to_set
       end
 
@@ -253,7 +254,9 @@ module Timekeeping
         end
       end
 
-      # Appends a revision with its lines and returns it.
+      # Appends a revision with its lines and returns it. A choice from the
+      # native Tax Practice records (p4.05) is its own native ID, recorded on
+      # the line when it is inserted; the line is never updated afterwards.
       def append_revision!(company:, work_log:, number:, author:, author_kind:, reason:, resolved:, work_date:, action_key:, fingerprint:, now:)
         revision = TimekeepingWorkLogRevision.create!(
           company: company, work_log: work_log, revision_number: number, author_user: author, author_kind: author_kind,
@@ -270,6 +273,8 @@ module Timekeeping
             task_name_snapshot: selection&.task&.name, client_source_id: selection&.client&.source_id,
             category_source_id: selection&.category&.source_id, task_source_id: selection&.task&.source_id,
             internal_client: selection&.client&.internal_client? || false, catalog_revision: selection&.catalog_revision,
+            native_tax_client_id: native_id(selection&.client), native_category_id: native_id(selection&.category),
+            native_task_id: native_id(selection&.task),
             period_type: line.period_type, period_start: line.period_start, description: line.description, created_at: now
           )
         end
@@ -294,6 +299,14 @@ module Timekeeping
           clocked_out_at: correction ? correction.corrected_clocked_out_at : shift.clocked_out_at,
           timezone: correction ? correction.timezone : shift.timezone
         }
+      end
+
+      # The dated period ownership fence (p3.16, #889) closes native time on
+      # dates native timekeeping doesn't own right now, for worker and
+      # reviewer writes alike. A company without a fence is untouched.
+      def refuse_fenced_dates!(company, work_dates)
+        block = Timekeeping::PeriodOwnershipFence.native_block(company: company.id, work_dates: work_dates.compact.uniq)
+        raise ConflictError.new(block.code, block.message, details: block.details) if block
       end
 
       # Every work date a session counts on: its raw dates and its effective
@@ -366,8 +379,12 @@ module Timekeeping
       # whose session has since been corrected to a different length (the
       # lines no longer add up) is one unresolved row for the whole session,
       # hold: "split_total_changed", never the stale split minutes.
+      #
+      # Each row also carries the line's native Tax IDs and the source of its
+      # client choice, so a line recorded against the native Tax Practice
+      # choices (p4.05) is never read as a legacy Tax client.
       def profitability_rows(company:, from:, to:, now: Time.current)
-        rows = current_lines_scope(company: company, from: from, to: to)
+        rows = current_lines_scope(company: company, from: from, to: to).left_joins(:client_choice)
           .order("timekeeping_work_lines.work_date", "timekeeping_work_lines.work_log_id", "timekeeping_work_lines.position")
           .pluck("timekeeping_work_logs.employee_id", "timekeeping_work_logs.kind", "timekeeping_work_lines.work_date",
             "timekeeping_work_lines.minutes", "timekeeping_work_lines.client_source_id", "timekeeping_work_lines.client_name_snapshot",
@@ -375,7 +392,9 @@ module Timekeeping
             "timekeeping_work_lines.period_type", "timekeeping_work_lines.period_start", "timekeeping_work_logs.id",
             "timekeeping_work_logs.shift_id", "timekeeping_work_logs.current_revision_number", "timekeeping_work_logs.review_status",
             "timekeeping_work_lines.category_name_snapshot", "timekeeping_work_lines.task_name_snapshot",
-            "timekeeping_work_logs.total_minutes")
+            "timekeeping_work_logs.total_minutes", "timekeeping_work_lines.native_tax_client_id",
+            "timekeeping_work_lines.native_category_id", "timekeeping_work_lines.native_task_id",
+            "timekeeping_practice_choices.source_instance")
         split_shifts = TimekeepingShift.where(company_id: company.id, id: rows.filter_map { |row| row[12] }.uniq)
           .preload(:corrections).index_by(&:id)
         unsplit = unsplit_shifts(company, from, to)
@@ -385,7 +404,8 @@ module Timekeeping
         changed = {}
         result = []
         rows.each do |employee_id, kind, work_date, minutes, client_source_id, client_name, internal, category_source_id, task_source_id,
-                      period_type, period_start, work_log_id, shift_id, revision_number, log_status, category_name, task_name, log_minutes|
+                      period_type, period_start, work_log_id, shift_id, revision_number, log_status, category_name, task_name, log_minutes,
+                      native_tax_client_id, native_category_id, native_task_id, client_source_instance|
           if kind == "shift_split" && sessions[shift_id] && sessions[shift_id][:minutes] != log_minutes
             changed[shift_id] ||= { employee_id: employee_id, work_log_id: work_log_id, revision_number: revision_number }
             next
@@ -394,7 +414,8 @@ module Timekeeping
           result << {
             employee_id: employee_id, source: kind, work_date: work_date, minutes: minutes, client_source_id: client_source_id,
             client_name: client_name, internal_client: internal, category_source_id: category_source_id, task_source_id: task_source_id,
-            category_name: category_name, task_name: task_name,
+            category_name: category_name, task_name: task_name, native_tax_client_id: native_tax_client_id,
+            native_category_id: native_category_id, native_task_id: native_task_id, client_source_instance: client_source_instance,
             period_type: period_type, period_start: period_start, work_log_id: work_log_id, shift_id: shift_id,
             revision_number: revision_number, review_status: kind == "shift_split" ? shift_status.fetch(shift_id, "pending") : log_status
           }
@@ -428,7 +449,7 @@ module Timekeeping
         TimekeepingShift.where(company_id: company.id, status: "completed", clock_in_work_date: (from - 1)..(to + 1))
           .where("NOT EXISTS (SELECT 1 FROM timekeeping_work_logs wl WHERE wl.company_id = timekeeping_shifts.company_id " \
                  "AND wl.shift_id = timekeeping_shifts.id)")
-          .preload(:corrections, :work_attribution, :clock_subject).order(:clock_in_work_date, :id).to_a
+          .preload(:corrections, { work_attribution: :client_choice }, :clock_subject).order(:clock_in_work_date, :id).to_a
       end
 
       # The review in force for each shift. A decision counts only while it
@@ -458,6 +479,10 @@ module Timekeeping
 
       private
 
+      def native_id(choice)
+        choice.source_id if choice&.source_instance == Timekeeping::PracticeChoices::NATIVE_SOURCE
+      end
+
       def review_decision_current?(company, shift, decision, now)
         correction = shift.corrections.max_by { |row| [ row.revision_number, row.id ] }
         return false unless decision.target_source_revision == (correction&.revision_number || 0) && decision.shift_correction_id == correction&.id
@@ -468,13 +493,17 @@ module Timekeeping
       end
 
       # One report row for a clock session, under its clock-in choice if any.
+      # A choice from the native Tax Practice records is its own native ID.
       def session_row(employee_id, source, session, attribution)
+        native = attribution&.client_choice&.source_instance == TaxPracticeNativeMaster::CHOICE_SOURCE
         {
           employee_id: employee_id, source: source, work_date: session[:work_date], minutes: session[:minutes],
           client_source_id: attribution&.client_source_id, client_name: attribution&.client_name_snapshot,
           internal_client: attribution&.internal_client || false, category_source_id: attribution&.category_source_id,
           task_source_id: attribution&.task_source_id, category_name: attribution&.category_name_snapshot,
-          task_name: attribution&.task_name_snapshot, period_type: nil, period_start: nil
+          task_name: attribution&.task_name_snapshot, period_type: nil, period_start: nil,
+          native_tax_client_id: native ? attribution.client_source_id : nil, native_category_id: native ? attribution.category_source_id : nil,
+          native_task_id: native ? attribution.task_source_id : nil, client_source_instance: attribution&.client_choice&.source_instance
         }
       end
 

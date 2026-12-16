@@ -45,8 +45,11 @@ export const COVER_MS = GRACE_MS + 15_000;
 export const COVER_MIN_MS = GRACE_MS + 3_000;
 /** Short-shift step (4.21) and the leaving offer (4.6) [J]. */
 export const SHORT_SHIFT_MS = 60 * 60_000;
-/** The meal question asks from 29:00 (4.9). */
-export const MEAL_QUESTION_MS = 29 * 60_000;
+/** Ask one minute early. The server still checks the exact, unrounded interval. */
+export function mealQuestionMs(worker: KioskWorker): number {
+  const seconds = worker.active_break?.minimum_unpaid_meal_seconds ?? (worker.minimum_unpaid_meal_minutes ?? 30) * 60;
+  return (Math.max(1800, seconds) - 60) * 1000;
+}
 /** Job tiles per page: tablet, phone, short phone (4.7). */
 export const PAGE_TILES = { tablet: 6, phone: 3, shortPhone: 2, compact: 4 } as const;
 export const OFFLINE_RETRY_STEPS_S = [5, 10, 20, 30] as const;
@@ -305,6 +308,8 @@ export type KioskEvent =
   | { type: 'SHOW_VIEW'; view: WorkerView; mealKind?: 'break_end' | 'break_end_clock_out' | null; over30?: boolean }
   | { type: 'BACK' }
   | { type: 'PAGE'; delta: 1 | -1 }
+  /** A worker-screen result that changes nothing else, such as a pay stub request (#880). */
+  | { type: 'NOTICE'; notice: WorkerNotice }
   | { type: 'CHECK_ANSWER'; answer: 'still_working' | 'still_on_break' | 'forgot_break_end' }
   | { type: 'START_COUNTDOWN'; pending: PendingAction; now: number }
   | { type: 'BEGIN_SAVE'; pending: PendingAction; now: number; atServerMs?: number | null }
@@ -738,6 +743,10 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
     case 'BACK':
       if (state.kind !== 'worker' || state.stillHere || state.view === 'actions') return model;
       return { ...model, state: { ...state, view: 'actions', notice: null, over30: false, chained: false, mealKind: null } };
+
+    case 'NOTICE':
+      if (state.kind !== 'worker' || state.view !== 'actions') return model;
+      return { ...model, state: { ...state, notice: event.notice } };
 
     // A page change is a screen change, so the forward lock covers it (4.7).
     case 'PAGE':

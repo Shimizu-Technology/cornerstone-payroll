@@ -40,12 +40,20 @@ module AirePayrollEvents
 
     def claim!
       AirePayrollEvent.transaction do
+        lock_company_for_fence!
         event = AirePayrollEvent.lock.includes(
           aire_payroll_calendar_period: [ :pay_period, :time_tracking_source ]
         ).find(@event_id)
         return { event_id: event.id, status: "verified" } if event.verified?
         return { event_id: event.id, status: "rejected" } if event.verification_status == "rejected"
+
+        if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(event)
+          next { event_id: event.id, status: "retired" }
+        end
         return { event_id: event.id, status: "skipped" } if event.next_verification_attempt_at&.>(@now)
+
+        fenced = fence_refusal(event)
+        next fenced if fenced
 
         event.update!(
           verification_attempts: event.verification_attempts + 1,
@@ -79,8 +87,19 @@ module AirePayrollEvents
     end
 
     def mark_verified!(event, payload)
+      AirePayrollEvent.transaction do
+        lock_company_for_fence!
+        verify_locked!(event, payload)
+      end
+    end
+
+    def verify_locked!(event, payload)
       event.with_lock do
-        return { event_id: event.id, status: "verified" } if event.verified?
+        next { event_id: event.id, status: "verified" } if event.verified?
+
+        # The fence may have closed while the batch was being fetched.
+        fenced = fence_refusal(event)
+        next fenced if fenced
 
         event.update!(
           verification_status: "verified",
@@ -98,8 +117,36 @@ module AirePayrollEvents
           }
         )
         event.aire_payroll_calendar_period.time_tracking_source.update!(last_synced_at: @now)
+        { event_id: event.id, status: "verified" }
       end
-      { event_id: event.id, status: "verified" }
+    end
+
+    # Organization and Company FOR SHARE before the event and fence locks, in
+    # both verification transactions, so verification serializes with a first
+    # begin_activation (Timekeeping::PeriodOwnershipFence.lock_company_for_external_write!).
+    def lock_company_for_fence!
+      company_id = AirePayrollEvent.joins(:aire_payroll_calendar_period).where(id: @event_id)
+        .pick("aire_payroll_calendar_periods.company_id")
+      Timekeeping::PeriodOwnershipFence.lock_company_for_external_write!(company_id) if company_id
+    end
+
+    # An event for a period native timekeeping now owns is stopped for good
+    # (rejected, never retried), like a delayed calendar delivery: the external
+    # source's finalized batch must not be verified against it (p3.16, #889).
+    # Events for legacy periods carry on. Takes the fence row FOR SHARE, so it
+    # must run inside the caller's transaction.
+    def fence_refusal(event)
+      pay_period = event.aire_payroll_calendar_period.pay_period
+      refusal = Timekeeping::PeriodOwnershipFence.external_block(pay_period: pay_period)
+      return unless refusal
+
+      event.update!(
+        verification_status: "rejected",
+        verification_enqueued_until: nil,
+        next_verification_attempt_at: nil,
+        last_error: "#{Timekeeping::PeriodOwnershipFence::NATIVE_OWNED_CODE}: #{refusal.fetch(:message)}".truncate(1_000)
+      )
+      { event_id: event.id, status: "fenced" }
     end
 
     def mark_retryable_failure!(error)

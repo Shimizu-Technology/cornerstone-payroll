@@ -64,6 +64,20 @@ export function reviewStatusLabel(status: string): string {
   return REVIEW_STATUS_LABEL[status as ShiftReviewStatus] ?? humanizeStatus(status);
 }
 
+/** The shift was approved, then something that counts toward it changed. */
+export function needsReapproval(shift: TimekeepingShiftReviewItem): boolean {
+  return shift.current_review_status === 'pending' && Boolean(shift.reapproval_reason);
+}
+
+/** Status words for a shift: "Needs re-approval" instead of a bare "Waiting" after a stale approval. */
+export function shiftStatusLabel(shift: TimekeepingShiftReviewItem): string {
+  return needsReapproval(shift) ? 'Needs re-approval' : reviewStatusLabel(shift.current_review_status);
+}
+
+export function shiftStatusBadge(shift: TimekeepingShiftReviewItem): 'info' | 'success' | 'warning' | 'danger' | 'default' {
+  return needsReapproval(shift) ? 'warning' : (REVIEW_STATUS_BADGE[shift.current_review_status] ?? 'default');
+}
+
 export function exceptionTypeLabel(type: TimekeepingShiftExceptionItem['exception_type']): string {
   return REVIEW_EXCEPTION_LABELS[type] ?? humanizeStatus(type);
 }
@@ -155,18 +169,19 @@ export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean 
 }
 
 /**
- * Plain-English break label (fixes p1.12 nit #4: short <30 min meal breaks
+ * Plain-English break label (fixes p1.12 nit #4: short meal breaks
  * never read as "Unpaid Meal · Paid", while preserving qualifying unpaid meal detail).
  */
 export function formatBreakLabel(
-  shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' | 'paid' | 'duration_seconds' | 'qualifying_unpaid_meal'>,
+  shiftBreak: Pick<TimekeepingShiftBreak, 'break_type' | 'paid' | 'duration_seconds' | 'qualifying_unpaid_meal' | 'minimum_unpaid_meal_seconds'>,
 ): string {
+  const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? QUALIFYING_UNPAID_MEAL_SECONDS;
   const type = shiftBreak.break_type;
   const isMeal = type === 'unpaid_meal' || type === 'meal';
   if (isMeal) {
     if (shiftBreak.paid) {
-      if (shiftBreak.duration_seconds !== null && shiftBreak.duration_seconds < QUALIFYING_UNPAID_MEAL_SECONDS) {
-        return 'Meal break · Paid (under 30 min)';
+      if (shiftBreak.duration_seconds !== null && shiftBreak.duration_seconds < minimum) {
+        return `Meal break · Paid (under ${minimum / 60} min)`;
       }
       return 'Meal break · Paid';
     }
@@ -196,9 +211,10 @@ export function formatShiftBreakSummary(shift: TimekeepingShiftReviewItem): stri
         return 'Break in progress';
       }
       const seconds = shiftBreak.duration_seconds ?? 0;
+      const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? QUALIFYING_UNPAID_MEAL_SECONDS;
       const isMeal = shiftBreak.break_type === 'unpaid_meal' || shiftBreak.break_type === 'meal';
-      if (isMeal && shiftBreak.paid && shiftBreak.duration_seconds !== null && seconds < QUALIFYING_UNPAID_MEAL_SECONDS) {
-        return `Meal break · Paid (under 30 min, ${formatShortMealDuration(seconds)})`;
+      if (isMeal && shiftBreak.paid && shiftBreak.duration_seconds !== null && seconds < minimum) {
+        return `Meal break · Paid (under ${minimum / 60} min, ${formatShortMealDuration(seconds)})`;
       }
       const mins = Math.round(seconds / 60);
       return mins > 0 ? `${formatBreakLabel(shiftBreak)} (${mins}m)` : formatBreakLabel(shiftBreak);

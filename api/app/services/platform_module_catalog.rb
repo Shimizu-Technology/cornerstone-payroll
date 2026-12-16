@@ -78,6 +78,7 @@ module PlatformModuleCatalog
     "timekeeping.phone_clock" => { registry: :module_switch, owning_module: "company.timekeeping" },
     "payroll.firm_ops" => { registry: :module_switch, owning_module: "org.firm_ops" },
     "payroll.loan_deduction_schedules" => { registry: :module_switch, owning_module: "core.payroll" },
+    "timekeeping.cutoff_controls" => { registry: :module_switch, owning_module: "company.timekeeping" },
     "payroll.register_import" => {
       registry: :module_switch, owning_module: "company.register_import", also_entitled_by: %w[org.firm_ops]
     },
@@ -90,6 +91,7 @@ module PlatformModuleCatalog
     "org.tax_practice.workspace" => { registry: :organization_module_switch, owning_module: "org.tax_practice" },
     "org.tax_practice.client_portal" => { registry: :organization_module_switch, owning_module: "org.tax_practice" },
     "org.tax_practice.public_intake" => { registry: :organization_module_switch, owning_module: "org.tax_practice" },
+    "org.tax_practice.native_clock_master" => { registry: :organization_module_switch, owning_module: "org.tax_practice" },
     "org.website.publishing" => { registry: :organization_module_switch, owning_module: "org.website" }
   }.transform_values { |definition| { also_entitled_by: [], forthcoming: false }.merge(definition).freeze }.freeze
 

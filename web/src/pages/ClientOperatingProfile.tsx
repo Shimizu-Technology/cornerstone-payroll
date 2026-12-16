@@ -27,7 +27,7 @@ import { ProvenanceBadge } from '@/components/platform/layered/ProvenanceBadge';
 import { ProvenanceChangeDialog } from '@/components/platform/layered/ProvenanceChangeDialog';
 import { settingsFor, type ProvenanceChange } from '@/components/platform/layered/provenanceChange';
 import { SETTING_VALUE_LABELS, provenanceLabel, settingValueLabel } from '@/components/platform/layered/settingLabels';
-import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, organizationPackagePath } from '@/lib/routes';
+import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, employeeAppSwitchPath, organizationPackagePath } from '@/lib/routes';
 
 const sectionLabels: Record<string, string> = {
   core: 'Payroll setup',
@@ -91,13 +91,19 @@ function draftFor(data: OperatingProfileResponse): Settings {
   const version = data.history[0] ?? data.effective;
   // Firm-defaultable settings start from what payroll resolves (layered_settings): a version that
   // inherits a value stores nothing for it, so its options alone would show the platform default and
-  // a save would turn the inherited value into an override. A scheduled version keeps its own values.
+  // a save would turn the inherited value into an override. A scheduled version keeps its own values,
+  // except a setting reset to inherited there, which still has its old value in options: it starts
+  // from what it inherits on the version's start date.
   const scheduled = version.effective_on > data.as_of;
   const layered = new Map((data.layered_settings?.settings ?? []).map((setting) => [setting.key, setting.value]));
+  const scheduledLayered = new Map((data.scheduled_layered_settings?.settings ?? []).map((setting) => [setting.key, setting.value]));
+  const inherits = (key: string) => version.legacy_pinned === false && Array.isArray(version.explicit_override_keys)
+    && scheduledLayered.has(key) && !version.explicit_override_keys.includes(key);
   return Object.fromEntries(data.catalog.map((field) => {
     const value: unknown = field.storage === 'column'
       ? version[field.id as keyof typeof version]
       : field.id.split('.').reduce<unknown>((node, key) => (node as Record<string, unknown> | null)?.[key], version.options);
+    if (scheduled && inherits(field.id)) return [field.id, scheduledLayered.get(field.id) as SettingValue];
     if (layered.has(field.id) && !(scheduled && value !== undefined)) return [field.id, layered.get(field.id) as SettingValue];
     return [field.id, (value === undefined ? field.default : value) as SettingValue];
   }));
@@ -274,14 +280,17 @@ function Help({ field }: { field: CatalogEntry }) {
   );
 }
 
-function SettingControl({ field, value, editable, locked, onChange }: {
+function SettingControl({ field, value, editable, locked, companyId, onChange }: {
   field: CatalogEntry;
   value: SettingValue;
   editable: boolean;
   locked: boolean;
+  companyId: number;
   onChange: (value: SettingValue) => void;
 }) {
   const id = useId();
+  // The switch page needs this capability (App.tsx); without it, say who can change it.
+  const canSwitch = useOptionalAuth()?.hasCapability('manage_employee_app_switch') === true;
   const props = { id, className: 'min-h-11 text-base sm:text-sm', disabled: !editable };
   const text = Array.isArray(value) ? value.join(', ') : field.type === 'uploaders' && value === 'all_client_users' ? '' : String(value ?? '');
   const allowed = field.allowed;
@@ -293,7 +302,14 @@ function SettingControl({ field, value, editable, locked, onChange }: {
         <Label htmlFor={locked ? undefined : id}>{field.label}{field.id === 'offering' ? ' preset' : ''}</Label>
         <Help field={field} />
       </div>
-      {locked ? (
+      {locked && field.managed_by_employee_app_switch ? (
+        <div className="flex min-h-11 flex-wrap items-center gap-x-2 text-sm text-neutral-600">
+          <span>{value === true ? 'On' : 'Off'} ·</span>
+          {canSwitch
+            ? <Link className={INLINE_LINK} to={employeeAppSwitchPath(companyId)}>Change on Turn employee app on or off</Link>
+            : <span>Ask an admin with access to the employee app switch to change it.</span>}
+        </div>
+      ) : locked ? (
         <div className="flex min-h-11 items-center gap-2 text-sm text-neutral-600">
           <LockKeyhole className="size-4 shrink-0" aria-hidden="true" />
           <span>{field.type === 'boolean' ? 'Off' : field.type === 'enum' ? settingLabel(text, field.id) : text} · Coming soon</span>
@@ -472,13 +488,20 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
     fields: visibleCatalog.filter((field) => field.section === section && (!(adapters.length && field.id === 'intake_adapter'))),
   })).filter((section) => section.fields.length > 0);
   const hasEdits = visibleCatalog.some((field) => editable(field.id));
+  // Changes start with a draft pay period. With none open, say so only once there's a change to save.
+  const dateHelp = earliestDate ? `Earliest available draft period starts ${formatDate(earliestDate)}.`
+    : Object.keys(changes).length ? 'These changes need a draft pay period to start in, and none is available yet. Create the next pay period, then save.' : '';
   const modeBlocked = changes[LIFECYCLE_MODE_KEY] === 'client_managed' && preflight?.ready !== true;
   const overtimeBlocked = formValues['workweek.alignment'] === 'warn_if_offset' && formValues['overtime.mode'] !== 'source_reports';
   const saveBlocked = modeBlocked || overtimeBlocked;
   const latest = profile.history[0];
   const correctionDate = latest?.version > 1 && latest.effective_on > profile.as_of ? latest.effective_on : null;
   const layered = profile.layered_settings;
-  const layeredByKey = new Map((layered?.settings ?? []).map((setting) => [setting.key, setting]));
+  // While a scheduled version is being edited, each setting's layer, inherited value and Reset describe that version
+  // from its start date; the firm defaults summary and Adopt stay on today's.
+  const editingScheduled = Boolean(latest) && latest.effective_on > profile.as_of;
+  const fieldLayered = (editingScheduled && profile.scheduled_layered_settings) || layered;
+  const layeredByKey = new Map((fieldLayered?.settings ?? []).map((setting) => [setting.key, setting]));
   const canAdopt = Boolean(layered?.settings.length) && layered!.settings.every((setting) => profile.editable_keys.includes(setting.key));
   const showModules = auth?.hasCapability('payroll_operations') === true;
   const jumpLinks = [
@@ -491,7 +514,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
 
   /** A reset or adoption saved: show the new profile, keeping any other unsaved edits in the form. */
   function provenanceSaved(updated: OperatingProfileResponse, message: string) {
-    const touched = new Set(provenanceChange && layered ? settingsFor(provenanceChange, layered.settings).map((setting) => setting.key) : []);
+    const touched = new Set(provenanceChange && fieldLayered ? settingsFor(provenanceChange, fieldLayered.settings).map((setting) => setting.key) : []);
     setProfile(updated);
     setDraft((current) => {
       const next = draftFor(updated);
@@ -559,6 +582,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
       setDraft(draftFor(response));
       setWorkbookOvertimeEdits({});
       setSaved(`Version ${response.saved.version} ${effectiveOn === correctionDate ? 'corrected' : 'saved'}, effective ${formatDate(response.saved.effective_on)}.`);
+      requestAnimationFrame(() => savedNotice.current?.focus());
       setEffectiveOn('');
       setReason('');
       setPresetNote('');
@@ -579,7 +603,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
         <p className="text-sm text-neutral-700">To enable file imports or change what the client uploads, use Payroll file formats in <Link className={INLINE_LINK} to={`/settings/clients?edit=${companyId}`}>Edit Client</Link>.</p>
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="info">{profile.effective.persisted ? `Active version ${profile.effective.version}` : 'Default payroll settings'}</Badge>
-          {(profile.history[0]?.effective_on ?? '') > profile.as_of && <Badge variant="outline">Editing scheduled version {profile.history[0].version}</Badge>}
+          {editingScheduled && <Badge variant="outline">Editing scheduled version {latest.version}</Badge>}
         </div>
         <BlockedLifecycleActivation profile={profile} companyId={companyId} disabled={saving} inboxReturn={params.get('inbox')} onUpdated={(updated) => {
           setProfile(updated);
@@ -613,7 +637,8 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
           </CardContent>
         </Card>
         {layered && <FirmDefaultsCard id="profile-firm-defaults" layered={layered} companyId={companyId} canAdopt={canAdopt} onAdopt={() => setProvenanceChange({ kind: 'adopt' })} />}
-        {provenanceChange && layered && <ProvenanceChangeDialog change={provenanceChange} profile={profile} companyId={companyId}
+        {provenanceChange && fieldLayered && <ProvenanceChangeDialog change={provenanceChange} profile={profile} companyId={companyId}
+          layered={provenanceChange.kind === 'reset' ? fieldLayered : layered}
           onClose={() => setProvenanceChange(null)} onDone={provenanceSaved} />}
         {profile.hours_sources && <PrimaryHoursSourceForm id="profile-hours-sources" sources={profile.hours_sources}
           editable={profile.editable_keys.includes('hours_source')} companyId={companyId}
@@ -638,13 +663,13 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                             }}
                             value={hoursSourceSelection}
                             editable={editable(field.id) && editable('intake_adapter')}
-                            locked={profile.locked_keys.includes(field.id)}
+                            locked={profile.locked_keys.includes(field.id)} companyId={companyId}
                             onChange={(value) => changeSetting(field, value)}
                           />
                         ) : <SettingControl field={field} value={field.id === rulesFormatKey ? rulesFormat(draft) : formValues[field.id]} editable={editable(field.id)}
-                          locked={profile.locked_keys.includes(field.id)} onChange={(value) => changeSetting(field, value)} />}
+                          locked={profile.locked_keys.includes(field.id)} companyId={companyId} onChange={(value) => changeSetting(field, value)} />}
                         {layeredByKey.has(field.id) && (
-                          <LayeredSettingMeta setting={layeredByKey.get(field.id)!} legacyPinned={layered?.legacy_pinned === true} canReset={editable(field.id)}
+                          <LayeredSettingMeta setting={layeredByKey.get(field.id)!} legacyPinned={fieldLayered?.legacy_pinned === true} canReset={editable(field.id)}
                             edited={settingEdited(field, formValues[field.id], baseline[field.id])}
                             portalOff={DORMANT_PORTAL[field.id] && !formValues[DORMANT_PORTAL[field.id].flag] ? DORMANT_PORTAL[field.id].portal : null}
                             onReset={() => setProvenanceChange({ kind: 'reset', key: field.id })} />
@@ -664,15 +689,13 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                 <CardHeader><CardTitle>Save operating profile</CardTitle></CardHeader>
                 <CardContent className="space-y-4">
                   <Select label="Effective date" required value={effectiveOn} className="min-h-11 text-base sm:max-w-xs sm:text-sm"
-                    disabled={!earliestDate} aria-describedby={dateHelpId}
+                    disabled={!earliestDate} aria-describedby={dateHelp ? dateHelpId : undefined}
                     placeholder="Select a draft pay period" onChange={(event) => setEffectiveOn(event.target.value)}>
                     {profile.available_effective_dates.map((date) => (
                       <option key={date} value={date}>{date}{date === correctionDate ? ' (correct scheduled version)' : ''}</option>
                     ))}
                   </Select>
-                  <p id={dateHelpId} className="text-sm text-neutral-600">
-                    {earliestDate ? `Earliest available draft period starts ${formatDate(earliestDate)}.` : 'No draft pay periods are available for a profile change.'}
-                  </p>
+                  {dateHelp && <p id={dateHelpId} className="text-sm text-neutral-600">{dateHelp}</p>}
                   <div className="space-y-1.5">
                     <Label htmlFor={reasonId}>Reason for change</Label>
                     <Textarea id={reasonId} className="text-base!" required value={reason} onChange={(event) => setReason(event.target.value)} />

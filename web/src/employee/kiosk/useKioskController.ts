@@ -32,7 +32,7 @@ import {
   IDLE_WARN_MS,
   initialModel,
   kioskReducer,
-  MEAL_QUESTION_MS,
+  mealQuestionMs,
   PARTIAL_CLEAR_MS,
   sessionOf,
   SHORT_SHIFT_MS,
@@ -276,9 +276,9 @@ function endBreakBody(s: WorkerOnly, worker: KioskWorker): ActionBody {
   };
 }
 
-/** The break types this worker may start here; on_duty_meal isn't offered at the kiosk in v1 (4.8). */
+/** Use the latest session, including an explicit empty list. */
 export function breakTypesFor(worker: KioskWorker, companyTypes: KioskBreakType[]): KioskBreakType[] {
-  return (worker.break_types ?? companyTypes).filter((type) => type !== 'on_duty_meal');
+  return worker.break_types ?? companyTypes;
 }
 
 export interface KioskController {
@@ -312,6 +312,10 @@ export interface KioskController {
   reportLeaving: () => void;
   back: () => void;
   page: (delta: 1 | -1) => void;
+  /** "Send me my pay stub" (#880): a request for the office; the answer is a notice. */
+  requestPayStub: () => void;
+  /** True while that request is on the wire. */
+  payStubBusy: boolean;
   /** Countdown (4.10). */
   cancelCountdown: () => void;
   commitNow: () => void;
@@ -738,6 +742,50 @@ export function useKioskController({
     endServerSession(s.session);
   }, [endServerSession, queue, send]);
 
+  // ----- Pay stub request (#880) -----
+  // Additive to the punch flow: no countdown and no delivery queue, and the
+  // answer only fills the notice slot. A lapsed session ends like a time-out.
+  const [payStubBusy, setPayStubBusy] = useState(false);
+  const payStubInFlightRef = useRef(false);
+  const requestPayStub = useCallback(() => {
+    const token = tokenRef.current;
+    const s = modelRef.current.state;
+    if (!token || s.kind !== 'worker' || s.view !== 'actions' || payStubInFlightRef.current) return;
+    const epoch = epochRef.current;
+    payStubInFlightRef.current = true;
+    setPayStubBusy(true);
+    kioskApi.requestStatement(token, s.session.token)
+      .then((res) => {
+        if (epochRef.current !== epoch) return;
+        send({
+          type: 'NOTICE',
+          notice: res.status === 'already_requested'
+            ? { tone: 'info', titleKey: 'notice.payStubAlready.t', bodyKey: 'notice.payStubAlready.b' }
+            : { tone: 'ok', titleKey: 'notice.payStubSent.t', bodyKey: 'notice.payStubSent.b' },
+        });
+      })
+      .catch((err: unknown) => {
+        if (epochRef.current !== epoch || handleDeviceError(err)) return;
+        // Read the code directly: a 429 limit is final here, not a retry.
+        const code = err instanceof KioskApiError ? err.code : null;
+        if (code && isSessionInvalidCode(code)) {
+          timeOut(false);
+          return;
+        }
+        // A dropped connection is not a refusal: the office may or may not have the request.
+        const notice = code === 'statement_send_limited'
+          ? { tone: 'info' as const, titleKey: 'notice.payStubLimited.t' as const, bodyKey: 'notice.payStubLimited.b' as const }
+          : err instanceof KioskNetworkError
+            ? { tone: 'info' as const, titleKey: 'notice.payStubUnconfirmed.t' as const, bodyKey: 'notice.payStubUnconfirmed.b' as const }
+            : { tone: 'err' as const, titleKey: 'notice.payStubFailed.t' as const, bodyKey: 'notice.generic.b' as const };
+        send({ type: 'NOTICE', notice });
+      })
+      .finally(() => {
+        payStubInFlightRef.current = false;
+        setPayStubBusy(false);
+      });
+  }, [handleDeviceError, send, timeOut]);
+
   // ----- Extend (4.13, 7.1, 8.5) -----
   const extendSession = useCallback((reason: 'stillHere' | 'background' | 'cover'): Promise<void> => {
     const token = tokenRef.current;
@@ -888,11 +936,11 @@ export function useKioskController({
     const kind: ActionKind = withClockOut ? 'break_end_clock_out' : 'break_end';
     const brk = w.worker.active_break;
     const startedMs = isoMs(brk?.started_at);
-    // The meal question: an unpaid meal of 29:00 or more, never after a long-break check answer (4.9, 4.19).
+    // The meal question: one minute before the recorded minimum, never after a long-break check answer (4.9, 4.19).
     const asks = !w.s.breakCheck
       && brk?.break_type === 'unpaid_meal'
       && brk.open_check?.state !== 'long'
-      && startedMs !== null && w.serverMs !== null && w.serverMs - startedMs >= MEAL_QUESTION_MS;
+      && startedMs !== null && w.serverMs !== null && w.serverMs - startedMs >= mealQuestionMs(w.worker);
     if (asks) {
       send({ type: 'SHOW_VIEW', view: 'mealQuestion', mealKind: kind });
       return;
@@ -1054,6 +1102,7 @@ export function useKioskController({
           && !forgotFlow
           && pending?.body.breakCheck !== 'still_on_break'
           && !hasReviewExceptions
+          && !('undo_available' in event.result && event.result.undo_available === false)
           && event.result.action !== 'leaving',
         );
         // Undo is offered only well inside the server's 15 s limit, counted from the tap.
@@ -1377,6 +1426,8 @@ export function useKioskController({
     reportLeaving,
     back,
     page,
+    requestPayStub,
+    payStubBusy,
     cancelCountdown,
     commitNow,
     retryNow,

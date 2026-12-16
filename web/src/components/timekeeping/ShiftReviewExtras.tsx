@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -9,6 +9,7 @@ import { formatGuamInstant, readableSummary } from '@/lib/guam-instant';
 import { ApiError } from '@/services/api';
 import {
   timekeepingPeriodLocksApi,
+  clientTimekeepingPeriodLocksApi,
   type TimekeepingPeriodLock,
   type TimekeepingPeriodLocksWorkspace,
 } from '@/services/timekeeping-period-locks';
@@ -17,17 +18,24 @@ import {
   timekeepingReviewsApi,
   type BulkDecisionItem,
   type BulkDecisionResponse,
+  type TimekeepingReviewBatchItem,
+  type TimekeepingReviewsApi,
   type TimekeepingShiftHistoryEvent,
+  type UndoBatchResponse,
 } from '@/services/timekeeping-reviews';
 
-// Stuck time, bulk review and period locks for Shift review (p2.09).
+// Stuck time, bulk review, reversible batches and period locks for Shift review (p2.09, p3.09).
 
 const OUTCOME_BADGE = { saved: 'success', replayed: 'default', refused: 'danger' } as const;
 const OUTCOME_LABEL = { saved: 'Saved', replayed: 'Already saved', refused: 'Not saved' } as const;
+const UNDO_OUTCOME_BADGE = { reverted: 'success', preserved: 'warning' } as const;
+const UNDO_OUTCOME_LABEL = { reverted: 'Returned to pending', preserved: 'Preserved newer evidence' } as const;
 const CHANNEL_LABEL: Record<string, string> = {
   staff_assisted: 'Staff',
   system: 'System',
+  auto_approval: 'Auto-approval',
   bulk_review: 'Bulk review',
+  batch_undo: 'Batch undo',
   review: 'Review',
   worker: 'Worker',
   phone: 'Phone',
@@ -191,14 +199,224 @@ export function BulkReviewDialog({ open, status, items, bulkDecide, onClose }: B
   );
 }
 
+interface ReviewBatchesPanelProps {
+  /** Batches exist only in eligible demo companies; the queue says so, and nothing is fetched otherwise. */
+  enabled: boolean;
+  reviewsApi: Partial<Pick<TimekeepingReviewsApi, 'listBatches' | 'undoBatch'>>;
+  refreshToken: number;
+  onUndone: () => void;
+}
+
+/** Keeps only well-formed batch rows, so one bad entry never breaks the panel. */
+function validBatches(raw: unknown): TimekeepingReviewBatchItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((row): row is TimekeepingReviewBatchItem => {
+    if (typeof row !== 'object' || row === null) return false;
+    const batch = row as Partial<TimekeepingReviewBatchItem>;
+    return (typeof batch.id === 'string' || typeof batch.id === 'number')
+      && typeof batch.saved_count === 'number'
+      && typeof batch.created_at === 'string'
+      && typeof batch.reason === 'string';
+  });
+}
+
+/** Recent bulk approval batches in the reviewer's scope, with reversible undo (p3.09). */
+export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone }: ReviewBatchesPanelProps): ReactElement | null {
+  const [batches, setBatches] = useState<TimekeepingReviewBatchItem[] | null>(null);
+  const [hidden, setHidden] = useState(false);
+  const [undoTarget, setUndoTarget] = useState<TimekeepingReviewBatchItem | null>(null);
+  const [undoReason, setUndoReason] = useState('');
+  const [undoSaving, setUndoSaving] = useState(false);
+  const [undoError, setUndoError] = useState('');
+  const [undoResult, setUndoResult] = useState<UndoBatchResponse | null>(null);
+  const undoKeyRef = useRef('');
+  const loadSeqRef = useRef(0);
+
+  const load = useCallback(async (): Promise<void> => {
+    if (!enabled || typeof reviewsApi.listBatches !== 'function') {
+      setBatches(null);
+      return;
+    }
+    const seq = ++loadSeqRef.current;
+    try {
+      const data = await reviewsApi.listBatches();
+      // An unexpected reply is treated as "no batches"; this panel never blocks the queue.
+      if (seq === loadSeqRef.current) {
+        setBatches(validBatches(data?.batches));
+        setHidden(false);
+      }
+    } catch (err) {
+      if (seq === loadSeqRef.current && err instanceof ApiError && (err.status === 403 || err.status === 404)) {
+        setHidden(true);
+      }
+    }
+  }, [enabled, reviewsApi]);
+
+  useEffect(() => {
+    void load();
+    return () => { loadSeqRef.current += 1; };
+  }, [load, refreshToken]);
+
+  if (hidden || batches === null || batches.length === 0) return null;
+
+  const openUndo = (batch: TimekeepingReviewBatchItem): void => {
+    undoKeyRef.current = generateReviewActionKey(`undo-batch-${batch.id}`);
+    setUndoReason('');
+    setUndoError('');
+    setUndoResult(null);
+    setUndoTarget(batch);
+  };
+
+  const closeUndo = (changed: boolean): void => {
+    setUndoTarget(null);
+    setUndoResult(null);
+    setUndoError('');
+    if (changed) {
+      void load();
+      onUndone();
+    }
+  };
+
+  const submitUndo = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (!undoTarget || !undoReason.trim() || typeof reviewsApi.undoBatch !== 'function') return;
+    setUndoSaving(true);
+    setUndoError('');
+    try {
+      const res = await reviewsApi.undoBatch(undoTarget.id, {
+        action_key: undoKeyRef.current,
+        reason: undoReason.trim(),
+      });
+      setUndoResult(res);
+    } catch (err) {
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        undoKeyRef.current = generateReviewActionKey(`undo-batch-${undoTarget.id}`);
+      }
+      setUndoError(err instanceof Error ? err.message : 'Could not undo this approval batch.');
+    } finally {
+      setUndoSaving(false);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Recent approval batches</CardTitle>
+        <p className="text-sm text-muted-foreground">
+          Undoing a batch returns untouched shifts to pending review. Any shift with a newer decision, correction, or locked period is preserved as recorded.
+        </p>
+      </CardHeader>
+      <CardContent>
+        <ul className="divide-y text-sm" aria-label="Recent approval batches">
+          {batches.map((batch) => (
+            <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">
+                    Batch #{batch.id} · {batch.saved_count} {batch.saved_count === 1 ? 'shift' : 'shifts'} approved
+                  </span>
+                  <Badge variant={batch.status === 'undone' ? 'default' : 'success'}>
+                    {batch.status === 'undone' ? 'Undone' : 'Active'}
+                  </Badge>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Approved by {batch.actor_name} on {formatGuamInstant(batch.finalized_at ?? batch.created_at)} · Reason: {batch.reason}
+                </p>
+                {batch.status === 'undone' && (
+                  <p className="text-xs text-muted-foreground">
+                    Undone by {batch.undone_by_name ?? 'a reviewer'}
+                    {batch.undone_at ? ` on ${formatGuamInstant(batch.undone_at)}` : ''}
+                    {` · ${batch.reverted_count} returned to pending, ${batch.preserved_count} preserved`}
+                    {batch.undo_reason ? ` · Reason: ${batch.undo_reason}` : ''}
+                  </p>
+                )}
+              </div>
+              {batch.reversible && typeof reviewsApi.undoBatch === 'function' && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 shrink-0 sm:min-h-9"
+                  onClick={() => openUndo(batch)}
+                >
+                  Undo batch
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+
+      <Dialog open={undoTarget !== null} onOpenChange={(next) => { if (!next && !undoSaving) closeUndo(undoResult !== null); }}>
+        <DialogContent className="w-full max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Undo approval batch #{undoTarget?.id}</DialogTitle>
+            <DialogDescription>
+              Untouched shifts from this batch return to pending review with an append-only audit entry. Shifts with a newer decision, correction, or locked period stay untouched.
+            </DialogDescription>
+          </DialogHeader>
+          {undoResult ? (
+            <div className="space-y-4">
+              <Alert tone={undoResult.summary.preserved > 0 ? 'warning' : 'success'}>
+                {undoResult.already_undone
+                  ? `Batch #${undoResult.batch.id} was already undone by ${undoResult.batch.undone_by_name ?? 'a reviewer'}. Newer evidence was preserved.`
+                  : `${undoResult.summary.reverted} returned to pending, ${undoResult.summary.preserved} preserved.`}
+              </Alert>
+              <ul className="max-h-72 divide-y overflow-y-auto text-sm" aria-label="Undo batch results">
+                {undoResult.results.map((row) => (
+                  <li key={row.shift_id} className="py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>Shift #{row.shift_id}</span>
+                      <Badge variant={UNDO_OUTCOME_BADGE[row.outcome]}>{UNDO_OUTCOME_LABEL[row.outcome]}</Badge>
+                    </div>
+                    {row.outcome === 'preserved' && row.message && (
+                      <p className="text-xs text-muted-foreground">{row.message}</p>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              <DialogFooter>
+                <Button type="button" onClick={() => closeUndo(true)}>Done</Button>
+              </DialogFooter>
+            </div>
+          ) : (
+            <form className="space-y-4" onSubmit={(event) => void submitUndo(event)}>
+              {undoError && <Alert tone="error">{undoError}</Alert>}
+              <label className="block space-y-2 text-sm">
+                <span className="font-medium">Undo reason (required)</span>
+                <Input
+                  aria-label="Undo batch reason"
+                  placeholder="Explain why this approval batch is being undone"
+                  value={undoReason}
+                  maxLength={1000}
+                  onChange={(event) => setUndoReason(event.target.value)}
+                />
+              </label>
+              <DialogFooter>
+                <Button type="button" variant="outline" disabled={undoSaving} onClick={() => closeUndo(false)}>Cancel</Button>
+                <Button type="submit" disabled={undoSaving || !undoReason.trim()}>
+                  {undoSaving ? 'Undoing…' : 'Confirm undo'}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+    </Card>
+  );
+}
+
 /** Locked periods, locking a reviewed range, and the audited unlock. */
 export function PeriodLocksPanel({
+  audience = 'staff',
   onChanged,
   onDialogOpenChange,
 }: {
+  audience?: 'staff' | 'client';
   onChanged: () => void;
   onDialogOpenChange?: (open: boolean) => void;
 }) {
+  const locks = audience === 'client' ? clientTimekeepingPeriodLocksApi : timekeepingPeriodLocksApi;
   const [workspace, setWorkspace] = useState<TimekeepingPeriodLocksWorkspace | null>(null);
   const [hidden, setHidden] = useState(false);
   const [startsOn, setStartsOn] = useState('');
@@ -217,12 +435,12 @@ export function PeriodLocksPanel({
   const load = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     try {
-      const next = await timekeepingPeriodLocksApi.list();
+      const next = await locks.list();
       if (seq === loadSeqRef.current) setWorkspace(next && Array.isArray(next.locks) ? next : null);
     } catch (err) {
       if (seq === loadSeqRef.current && err instanceof ApiError && (err.status === 403 || err.status === 404)) setHidden(true);
     }
-  }, []);
+  }, [locks]);
 
   useEffect(() => {
     void load();
@@ -242,7 +460,7 @@ export function PeriodLocksPanel({
     setSaving(true);
     setError('');
     try {
-      await timekeepingPeriodLocksApi.lock({ action_key: lockKeyRef.current, starts_on: startsOn, ends_on: endsOn, reason: reason.trim() });
+      await locks.lock({ action_key: lockKeyRef.current, starts_on: startsOn, ends_on: endsOn, reason: reason.trim() });
       lockKeyRef.current = generateReviewActionKey('lock');
       setStartsOn('');
       setEndsOn('');
@@ -263,7 +481,7 @@ export function PeriodLocksPanel({
     setSaving(true);
     setUnlockError('');
     try {
-      await timekeepingPeriodLocksApi.unlock(unlockTarget.id, { action_key: unlockKeyRef.current, reason: unlockReason.trim() });
+      await locks.unlock(unlockTarget.id, { action_key: unlockKeyRef.current, reason: unlockReason.trim() });
       setUnlockTarget(null);
       await load();
       onChanged();
@@ -281,7 +499,9 @@ export function PeriodLocksPanel({
       <CardHeader>
         <CardTitle>Locked periods</CardTitle>
         <p className="text-sm text-neutral-600">
-          Lock past dates once shifts are checked so routine edits stop. Only an organization admin can unlock a period or record an audited override inside it.
+          Lock past dates once shifts are checked so routine edits stop. {audience === 'client'
+            ? 'Give a reason to unlock a period or correct a locked shift. Both changes are recorded.'
+            : 'Only an organization admin can unlock a period or record an audited override inside it.'}
         </p>
       </CardHeader>
       <CardContent className="min-w-0 space-y-3">

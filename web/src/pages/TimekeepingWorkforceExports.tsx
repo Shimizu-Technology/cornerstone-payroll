@@ -1,3 +1,4 @@
+import { formatDateRange } from '@/lib/display-date';
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Download } from 'lucide-react';
 import { Alert } from '@/components/ui/alert';
@@ -19,6 +20,7 @@ import {
 import { useGuamToday } from '@/lib/useGuamToday';
 import {
   timekeepingWorkforceExportsApi,
+  clientTimekeepingWorkforceExportsApi,
   type TimekeepingWorkforceExportsApi,
   type WorkforceExportKind,
   type WorkforceHoursPreview,
@@ -43,7 +45,7 @@ type LoadState =
   | { status: 'error'; message: string };
 
 interface TimekeepingWorkforceExportsProps {
-  audience?: 'staff' | 'supervisor';
+  audience?: 'staff' | 'supervisor' | 'client';
   exportsApi?: TimekeepingWorkforceExportsApi;
   /** Render inside Review shifts (?tab=report) without a duplicate page <h1> or outer page padding. */
   embedded?: boolean;
@@ -98,7 +100,7 @@ export default function TimekeepingWorkforceExports(props: TimekeepingWorkforceE
 
 function WorkforceExportsPage({
   audience = 'staff',
-  exportsApi = timekeepingWorkforceExportsApi,
+  exportsApi = audience === 'client' ? clientTimekeepingWorkforceExportsApi : timekeepingWorkforceExportsApi,
   embedded = false,
 }: TimekeepingWorkforceExportsProps): ReactElement {
   const today = useGuamToday();
@@ -194,7 +196,7 @@ function WorkforceExportsPage({
   );
 
   const pageClass = (space: 'space-y-4' | 'space-y-6') =>
-    embedded ? space : audience === 'staff' ? `${space} p-4 sm:p-6 lg:p-8` : space;
+    embedded ? space : audience !== 'supervisor' ? `${space} p-4 sm:p-6 lg:p-8` : space;
 
   if (state.status === 'switched_off') {
     return (
@@ -246,11 +248,11 @@ function WorkforceExportsPage({
             })}
           </div>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {audience === 'staff' && (preview?.pay_periods.length ?? 0) > 0 && (
+            {audience !== 'supervisor' && (preview?.pay_periods.length ?? 0) > 0 && (
               <Select label="Pay period" value={payPeriodId} onChange={(event) => setPayPeriodId(event.target.value)}>
                 <option value="">Custom dates</option>
                 {preview?.pay_periods.map((period) => (
-                  <option key={period.id} value={period.id}>{period.start_date} to {period.end_date}</option>
+                  <option key={period.id} value={period.id}>{formatDateRange(period.start_date, period.end_date)}</option>
                 ))}
               </Select>
             )}
@@ -305,7 +307,7 @@ function WorkforceExportsPage({
               note={`${totals.shift_count} ${totals.shift_count === 1 ? 'shift' : 'shifts'} counted`}
             />
             <SummaryFigure label="Regular" value={totals.regular_hours} />
-            <SummaryFigure label="Overtime" value={totals.overtime_hours} />
+            <SummaryFigure label="Overtime" value={totals.overtime_hours} note="Denied shifts don’t count toward overtime here, even if they appear in the weekly total in Review shifts." />
             <SummaryFigure
               label="Approved"
               value={totals.approved_hours}

@@ -1001,6 +1001,21 @@ html:has(.emp-shell) {
   text-underline-offset: 3px;
 }
 
+/* A link inside a sentence that still needs a 44px tap target, such as the
+   terms links next to a checkbox. The text keeps its normal line height so the
+   checkbox lines up with the first line; an invisible box gives the height. */
+.emp-link-tap {
+  position: relative;
+}
+
+.emp-link-tap::after {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  height: 44px;
+  transform: translateY(-50%);
+}
+
 /* A link that stands on its own line (not inside a sentence): a full 44px tap target. */
 .emp-link-standalone {
   display: inline-flex;

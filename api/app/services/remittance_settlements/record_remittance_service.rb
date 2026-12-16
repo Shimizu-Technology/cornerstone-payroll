@@ -35,7 +35,10 @@ module RemittanceSettlements
     def call
       Current.prevent_view_as_side_effects!
       Company.transaction(requires_new: true) do
-        Company.lock.find(company.id)
+        # The check write lock (organization, then company) before any
+        # reservation: recording can void and pay standalone checks, and an
+        # organization transfer takes the organization before the company.
+        CheckWriteLock.lock!(company_id: company.id)
         ModuleSwitch.with_open!(company, RemittanceSettlement::SWITCH_KEY) do |activation|
           attributes = build_attributes
           existing = settlements.find_by(idempotency_key: attributes[:idempotency_key])

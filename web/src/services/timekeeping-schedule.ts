@@ -28,12 +28,32 @@ export interface BoardShift {
   clear_reason: string | null;
 }
 
+export interface BoardLeave {
+  id: number;
+  status: 'pending' | 'approved';
+  leave_type: string;
+  leave_type_label: string;
+  start_date: string;
+  end_date: string;
+  partial_day: boolean;
+  starts_at: string;
+  ends_at: string;
+}
+
 export interface BoardWorker {
   employee_id: number;
   full_name: string;
   status: string;
   flexible_hours: boolean;
   shifts: BoardShift[];
+  leave?: BoardLeave[];
+}
+
+export interface SuggestedPreset {
+  name: string;
+  start_time_minutes: number;
+  end_time_minutes: number;
+  crosses_midnight: boolean;
 }
 
 export interface ScheduleBoard {
@@ -47,6 +67,7 @@ export interface ScheduleBoard {
   workweek_starts_on_weekday: number;
   days: string[];
   presets: SchedulePreset[];
+  suggested_presets?: SuggestedPreset[];
   workers: BoardWorker[];
   summary: {
     scheduled_count: number;
@@ -85,11 +106,19 @@ export interface WorkingRow {
   shift_id: string;
   status: 'working' | 'on_break';
   clocked_in_at: string;
+  elapsed_seconds?: number;
   worked_seconds_so_far: number;
   on_break_since: string | null;
+  break_elapsed_seconds?: number | null;
   break_type: string | null;
+  /** The current category, after any mid-shift switch (p3.02). */
+  work_category_id?: string | null;
   work_category_name: string | null;
+  /** What the worker's assignment lets them switch to. */
+  allowed_work_categories?: { id: string; name: string }[];
   site_name: string | null;
+  stale?: boolean;
+  stale_reason?: string | null;
   attendance: AttendanceSummary | null;
 }
 
@@ -108,8 +137,10 @@ export interface WhosWorking {
   working: WorkingRow[];
   scheduled_not_clocked_in: NotClockedInRow[];
   summary: {
+    total_clocked_in?: number;
     working_count: number;
     on_break_count: number;
+    stale_count?: number;
     starting_count: number;
     late_count: number;
     missed_count: number;
@@ -137,18 +168,50 @@ export interface RefusedClockIn {
   employee_id: number;
   full_name: string | null;
   attempted_at: string;
-  code: 'clock_in_too_early' | 'scheduled_shift_ended';
+  code: 'clock_in_too_early' | 'scheduled_shift_ended' | 'schedule_required';
   message: string;
   scheduled_shift: ScheduledShiftSummary | null;
   work_recorded: boolean;
 }
 
+export type StaffAssistedBreakType = 'paid_rest' | 'unpaid_meal' | 'on_duty_meal';
+
+export interface WorkerWorkSiteChoice {
+  id: string;
+  name: string;
+  is_primary?: boolean;
+}
+
+export interface WorkerWorkCategoryChoice {
+  id: string;
+  name: string;
+}
+
+export interface WorkerWorkChoiceSnapshot {
+  assignment_version: number;
+  effective_from: string;
+  effective_to: string | null;
+  allowed_sites: WorkerWorkSiteChoice[];
+  allowed_work_categories: WorkerWorkCategoryChoice[];
+}
+
+export interface WorkerWorkChoices {
+  assignment_version: number | null;
+  allowed_sites: WorkerWorkSiteChoice[];
+  allowed_work_categories: WorkerWorkCategoryChoice[];
+  history?: WorkerWorkChoiceSnapshot[];
+}
+
 export interface RecordableWorker {
   employee_id: number;
   full_name: string;
+  work_choices?: WorkerWorkChoices;
 }
 
 export interface TeamActivity {
+  break_types?: StaffAssistedBreakType[];
+  rest_break_minutes?: number;
+  minimum_unpaid_meal_minutes?: number;
   company_id: number;
   timezone: string;
   week_start: string;
@@ -171,6 +234,13 @@ export interface TeamActivity {
 
 export type RecoverySource = 'outage' | 'missed_punch' | 'device_offline';
 
+export interface StaffAssistedBreakInput {
+  break_type: StaffAssistedBreakType;
+  started_at: string;
+  ended_at: string;
+  fully_relieved?: boolean;
+}
+
 export interface StaffAssistedEntryPayload {
   employee_id: number;
   action_key: string;
@@ -179,6 +249,10 @@ export interface StaffAssistedEntryPayload {
   reason: string;
   recovery_source: RecoverySource;
   refused_clock_action_id?: string;
+  site_id?: string;
+  work_category_id?: string;
+  assignment_version?: number;
+  breaks?: StaffAssistedBreakInput[];
 }
 
 export interface StaffAssistedEntryResult {
@@ -198,6 +272,15 @@ export interface StaffAssistedPunchResult {
   shift: { id: string; status: string; clocked_in_at: string; clocked_out_at: string | null; worked_seconds: number | null };
 }
 
+/** A reviewer records a work category switch the worker missed (p3.02). */
+export interface StaffAssistedCategorySwitchResult {
+  action: 'staff_assisted_switch_work_category';
+  saved: boolean;
+  employee_id: number;
+  actor_name: string;
+  switch: { id: string; to_work_category_name: string; switched_at: string; reason: string | null };
+}
+
 export interface PresetInput {
   name: string;
   start_time_minutes: number;
@@ -210,39 +293,81 @@ export interface ScheduleConflict {
   employee_id: number;
   full_name: string;
   work_date: string;
-  existing_scheduled_shift_id: number;
+  existing_scheduled_shift_id?: number;
+  leave_request_id?: number;
 }
 
-export const timekeepingScheduleApi = {
+export type CopyIssueReason = 'existing_shift' | 'approved_leave' | 'employee_terminated';
+
+export interface CopyIssue {
+  source_scheduled_shift_id: number;
+  employee_id: number;
+  full_name: string;
+  work_date: string;
+  reason: CopyIssueReason;
+}
+
+export const COPY_ISSUE_LABELS: Record<CopyIssueReason, string> = {
+  existing_shift: 'already has a shift then',
+  approved_leave: 'has approved leave',
+  employee_terminated: 'is no longer employed',
+};
+
+export interface ShiftTemplateInput {
+  preset_id?: number;
+  start_time_minutes?: number;
+  end_time_minutes?: number;
+  crosses_midnight?: boolean;
+  early_clock_in_minutes?: number;
+}
+
+const createTimekeepingScheduleApi = (base: '/admin' | '/client') => ({
   getBoard: (weekStart?: string) =>
-    api.get<ScheduleBoard>('/admin/timekeeping_schedule_board', weekStart ? { week_start: weekStart } : undefined),
-  createPreset: (payload: PresetInput) => api.post<{ preset: SchedulePreset }>('/admin/timekeeping_schedule_board/presets', payload),
+    api.get<ScheduleBoard>(`${base}/timekeeping_schedule_board`, weekStart ? { week_start: weekStart } : undefined),
+  createPreset: (payload: PresetInput) => api.post<{ preset: SchedulePreset }>(`${base}/timekeeping_schedule_board/presets`, payload),
   updatePreset: (id: number, payload: Partial<PresetInput>) =>
-    api.patch<{ preset: SchedulePreset }>(`/admin/timekeeping_schedule_board/presets/${id}`, payload),
+    api.patch<{ preset: SchedulePreset }>(`${base}/timekeeping_schedule_board/presets/${id}`, payload),
   archivePreset: (id: number) =>
-    api.post<{ preset: SchedulePreset }>(`/admin/timekeeping_schedule_board/presets/${id}/archive`, {}),
+    api.post<{ preset: SchedulePreset }>(`${base}/timekeeping_schedule_board/presets/${id}/archive`, {}),
   createShifts: (payload: { preset_id: number; employee_ids: number[]; work_dates: string[] }) =>
-    api.post<{ scheduled_shifts: BoardShift[] }>('/admin/timekeeping_schedule_board/shifts', payload),
+    api.post<{ scheduled_shifts: BoardShift[] }>(`${base}/timekeeping_schedule_board/shifts`, payload),
   clearShift: (id: number, reason: string) =>
-    api.post<{ scheduled_shift: BoardShift }>(`/admin/timekeeping_schedule_board/shifts/${id}/clear`, { reason }),
+    api.post<{ scheduled_shift: BoardShift }>(`${base}/timekeeping_schedule_board/shifts/${id}/clear`, { reason }),
   clearWeek: (payload: {
     week_start: string;
     reason: string;
     expected_count: number;
     expected_clearable_shift_ids: number[];
     employee_id?: number;
+    work_date?: string;
   }) =>
-    api.post<{ cleared_count: number; kept_worked_count: number }>('/admin/timekeeping_schedule_board/clear_week', payload),
-  getWhosWorking: () => api.get<WhosWorking>('/admin/timekeeping_team/whos_working'),
+    api.post<{ cleared_count: number; kept_worked_count: number }>(`${base}/timekeeping_schedule_board/clear_week`, payload),
+  addSuggestedPresets: () =>
+    api.post<{ presets: SchedulePreset[]; skipped_names: string[] }>(`${base}/timekeeping_schedule_board/presets/suggested`, {}),
+  copyWeek: (payload: { source_week_start: string; target_week_start: string; expected_count: number; skip_conflicts?: boolean }) =>
+    api.post<{ target_week_start: string; created_count: number; skipped: CopyIssue[]; scheduled_shifts: BoardShift[] }>(
+      `${base}/timekeeping_schedule_board/copy_week`,
+      payload,
+    ),
+  replaceShift: (id: number, payload: ShiftTemplateInput & { reason: string }) =>
+    api.post<{ cleared_scheduled_shift: BoardShift; scheduled_shift: BoardShift }>(`${base}/timekeeping_schedule_board/shifts/${id}/replace`, payload),
+  getWhosWorking: () => api.get<WhosWorking>(`${base}/timekeeping_team/whos_working`),
   getActivity: (weekStart?: string) =>
-    api.get<TeamActivity>('/admin/timekeeping_team/activity', weekStart ? { week_start: weekStart } : undefined),
+    api.get<TeamActivity>(`${base}/timekeeping_team/activity`, weekStart ? { week_start: weekStart } : undefined),
   createStaffAssistedEntry: (payload: StaffAssistedEntryPayload) =>
-    api.post<StaffAssistedEntryResult>('/admin/timekeeping_team/staff_assisted_entries', payload),
+    api.post<StaffAssistedEntryResult>(`${base}/timekeeping_team/staff_assisted_entries`, payload),
   staffClockIn: (payload: { employee_id: number; action_key: string; clocked_in_at: string; reason: string }) =>
-    api.post<StaffAssistedPunchResult>('/admin/timekeeping_team/staff_assisted_clock_ins', payload),
+    api.post<StaffAssistedPunchResult>(`${base}/timekeeping_team/staff_assisted_clock_ins`, payload),
   staffClockOut: (payload: { employee_id: number; shift_id: string; action_key: string; clocked_out_at: string; reason: string }) =>
-    api.post<StaffAssistedPunchResult>('/admin/timekeeping_team/staff_assisted_clock_outs', payload),
-};
+    api.post<StaffAssistedPunchResult>(`${base}/timekeeping_team/staff_assisted_clock_outs`, payload),
+  /** Staff only and demo-only (p3.02): the client portal has no such route. */
+  staffSwitchCategory: (payload: {
+    employee_id: number; shift_id: string; action_key: string; work_category_id: string; switched_at: string; reason: string;
+  }) => api.post<StaffAssistedCategorySwitchResult>(`${base}/timekeeping_team/staff_assisted_category_switches`, payload),
+});
+
+export const timekeepingScheduleApi = createTimekeepingScheduleApi('/admin');
+export const clientTimekeepingScheduleApi = createTimekeepingScheduleApi('/client');
 
 const GUAM_FORMAT = new Intl.DateTimeFormat('en-US', { timeZone: 'Pacific/Guam', hour: 'numeric', minute: '2-digit' });
 const GUAM_DAY_FORMAT = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' });

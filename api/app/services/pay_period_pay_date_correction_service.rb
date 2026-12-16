@@ -33,10 +33,11 @@ class PayPeriodPayDateCorrectionService
     result = nil
 
     ActiveRecord::Base.transaction do
-      # Company, then period, then paychecks, as every payroll change and the
-      # employee stub posting take them.
-      Company.lock.find(pay_period.company_id)
-      locked = PayPeriod.lock("FOR UPDATE").find(pay_period.id)
+      # The check write lock (organization, company, then this period), then
+      # paychecks, as every payroll change and the employee stub posting take
+      # them: the new date is printed on the run's checks.
+      CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
+      locked = PayPeriod.find(pay_period.id)
       old_pay_date = locked.pay_date
 
       validate!(locked, old_pay_date)

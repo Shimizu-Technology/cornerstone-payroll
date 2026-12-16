@@ -75,7 +75,7 @@ class PayrollRefreshQaFixture
           PayPeriodLifecycleService.new(pay_period: period, actor: actor).commit! if %w[committed delivered].include?(status)
           if status == "delivered"
             item.reload.mark_printed!(user: actor)
-            item.mark_delivered!(user: actor, delivered_on: Date.new(2026, 10, 10),
+            item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay, user: actor, delivered_on: Date.new(2026, 10, 10),
               delivery_method: "hand_delivery", attestation: true, note: "Synthetic local QA delivery")
           end
         end

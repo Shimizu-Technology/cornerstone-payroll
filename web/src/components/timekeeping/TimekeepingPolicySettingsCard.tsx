@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { BreakSettingsCard } from './BreakSettingsCard';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -103,7 +104,7 @@ export function TimekeepingPolicySettingsCard({ companyId, canApprove = true, on
   const [draft, setDraft] = useState<Draft | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [busy, setBusy] = useState<'save' | 'approve' | 'withdraw' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'saveBreaks' | 'approve' | 'withdraw' | null>(null);
   const [status, setStatus] = useState<Status>(null);
   const [serverErrors, setServerErrors] = useState<ServerErrors>({});
   const [note, setNote] = useState('');
@@ -111,6 +112,7 @@ export function TimekeepingPolicySettingsCard({ companyId, canApprove = true, on
   useEffect(() => {
     const controller = new AbortController();
     setLoadError(null);
+    setData(null);
     timekeepingPolicySettingsApi.get(companyId, controller.signal)
       .then((response) => {
         if (controller.signal.aborted) return;
@@ -134,6 +136,12 @@ export function TimekeepingPolicySettingsCard({ companyId, canApprove = true, on
       if (!/^\d+$/.test(raw) || value < bound.min || value > bound.max) {
         errors[field] = `Enter a whole number from ${bound.min} to ${bound.max}.`;
       }
+    }
+    if (!errors.long_rest_threshold_minutes && Number(draft.long_rest_threshold_minutes) < (data.settings.rest_break_minutes ?? 15)) {
+      errors.long_rest_threshold_minutes = 'The limit must be at least the paid rest length in Break settings.';
+    }
+    if (!errors.long_meal_threshold_minutes && Number(draft.long_meal_threshold_minutes) < (data.settings.minimum_unpaid_meal_minutes ?? 30)) {
+      errors.long_meal_threshold_minutes = 'The limit must be at least the minimum unpaid lunch in Break settings.';
     }
     if (!errors.unscheduled_long_shift_hours && !errors.stale_shift_hours &&
         Number(draft.unscheduled_long_shift_hours) >= Number(draft.stale_shift_hours)) {
@@ -202,7 +210,12 @@ export function TimekeepingPolicySettingsCard({ companyId, canApprove = true, on
     setBusy(approved ? 'approve' : 'withdraw');
     try {
       const response = await timekeepingPolicySettingsApi.recordWordingApproval(
-        { approved, note: approved ? note.trim() || undefined : undefined, expectedVersion: data.version },
+        {
+          approved,
+          note: approved ? note.trim() || undefined : undefined,
+          expectedVersion: data.version,
+          expectedWordingRevision: approved ? data.kiosk_wording.revision : undefined,
+        },
         companyId,
       );
       setData(response);
@@ -228,7 +241,7 @@ export function TimekeepingPolicySettingsCard({ companyId, canApprove = true, on
       <CardHeader>
         <CardTitle id={headingId}>Timekeeping policy</CardTitle>
         <p className="text-sm text-neutral-600">
-          Applies to the kiosk and the phone clock. Changes apply from the next break end or clock-out; finished shifts aren’t recalculated.
+          Applies to the kiosk and phone clock. Finished shifts keep their recorded pay.
         </p>
       </CardHeader>
       <CardContent className="space-y-6">
@@ -242,6 +255,29 @@ export function TimekeepingPolicySettingsCard({ companyId, canApprove = true, on
 
         {data && draft && wording && (
           <>
+            {data.break_types && data.settings.rest_break_minutes && data.settings.minimum_unpaid_meal_minutes && (
+              <BreakSettingsCard
+                key={`${companyId}-${attempt}`}
+                audience="staff"
+                disabled={disabled || !!loadError}
+                value={{
+                  ...data.settings,
+                  rest_break_minutes: data.settings.rest_break_minutes,
+                  minimum_unpaid_meal_minutes: data.settings.minimum_unpaid_meal_minutes,
+                  break_types: data.break_types,
+                  version: data.version,
+                }}
+                save={async (updates, version) => {
+                  setBusy('saveBreaks');
+                  try {
+                    setData(await timekeepingPolicySettingsApi.update(updates, version, companyId));
+                  } finally {
+                    setBusy(null);
+                  }
+                }}
+                reload={() => setAttempt((value) => value + 1)}
+              />
+            )}
             <section aria-labelledby={`${headingId}-wording`} className="space-y-3 rounded-xl border border-neutral-200 p-4">
               <div className="flex items-start justify-between gap-3">
                 <h3 id={`${headingId}-wording`} className="text-sm font-semibold text-neutral-900">Client approval of these rules and the worker wording</h3>
@@ -379,10 +415,6 @@ export function TimekeepingPolicySettingsCard({ companyId, canApprove = true, on
                 <p role="alert" className="text-sm text-danger-600">{serverErrors.meal_pay_reporting_mode}</p>
               )}
             </fieldset>
-
-            <p className="rounded-xl bg-neutral-50 p-3 text-sm text-neutral-700">
-              Fixed by Guam law (22 GCA § 3107(c)) and not adjustable: a meal must be at least 30 minutes to be unpaid, and the worker is asked whether they did any work on it. If they did, or don’t answer, the meal is paid.
-            </p>
 
             <div className="flex flex-col gap-2 sm:flex-row">
               <Button

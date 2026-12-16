@@ -21,6 +21,10 @@ TESTED_DOC_EXACT_PATHS = frozenset({
 # Paths under web/ that are read directly by backend RSpec specs.
 BACKEND_TESTED_WEB_PATHS = frozenset({
     "web/src/lib/__fixtures__/draft-gross.json",
+    # Hashed in ops/local-prod/fixtures.lock (api/spec/lib/local_prod/fixture_manifest_spec.rb).
+    "web/deploy/employee/legal/employee-terms-2026-12-11.html",
+    "web/deploy/employee/legal/employee-privacy-2026-12-15.html",
+    "web/deploy/employee/_redirects",
 })
 
 # Dependency manifests, lockfiles, and audit configuration that gate blocking
@@ -73,6 +77,9 @@ KIOSK_EXACT_PATHS = frozenset({
     ".github/workflows/quality.yml",
     ".github/scripts/quality_changes.py",
     ".github/scripts/check-playwright-container-version.sh",
+    ".github/scripts/pull-playwright-image.sh",
+    ".github/scripts/save-playwright-image.sh",
+    ".github/scripts/run-in-playwright-container.sh",
     ".node-version",
     "web/playwright.config.ts",
     "web/e2e/helpers/google-fonts.ts",
@@ -104,6 +111,7 @@ KIOSK_EXACT_PATHS = frozenset({
     "web/src/lib/error-recovery.ts",
     "web/src/lib/legalText.tsx",
     "web/src/lib/legalTextParse.ts",
+    "web/src/lib/payroll-source-freshness-event.ts",
     "web/src/lib/payrollBusinessDate.ts",
     "web/src/lib/public-routes.ts",
     "web/src/lib/reload-page.ts",
@@ -116,6 +124,8 @@ KIOSK_EXACT_PATHS = frozenset({
     "web/src/lib/stale-chunk-reload.ts",
     "web/src/lib/staging.ts",
     "web/src/lib/tenant-subdomain.ts",
+    "web/src/lib/timekeeping-live-refresh.ts",
+    "web/src/lib/timekeeping-work-choices.ts",
     "web/src/lib/tracked-fetch.ts",
     "web/src/lib/utils.ts",
     "web/src/lib/work-lines.ts",

@@ -524,6 +524,7 @@ test.describe('signing up on a phone', () => {
     // Step 2 is still on the phone: nothing has gone to the API yet.
     await expect(page.getByRole('heading', { level: 1, name: 'Your email' })).toBeVisible();
     expect(log.requests.filter((r) => r.path === '/employee/activation')).toHaveLength(0);
+    await expect(page.getByText(/Then you'll set up two-step sign-in with a text message code or an authenticator app\./)).toBeVisible();
     await page.getByLabel('Your email').fill('tala.reyes@example.com');
     await page.getByLabel('Send my pay stub notices to this email').check();
     await expectPhoneBasics(page);
@@ -540,6 +541,34 @@ test.describe('signing up on a phone', () => {
     await page.getByRole('button', { name: 'Finish preview sign-up' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Hi, Tala' })).toBeVisible();
     expect(log.requests.some((r) => r.path === '/employee/links')).toBe(true);
+  });
+
+  test('the terms checkbox lines up with its first line, like the notices checkbox, at 320, 375 and 390px', async ({ page }) => {
+    await mockEmployeeApi(page);
+    await page.goto(`/activate?${tenantQuery}#token=${TOKEN}`);
+    await fillDetails(page);
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Your email' })).toBeVisible();
+    for (const width of [320, 375, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      const rows = await page.evaluate(() => [...document.querySelectorAll<HTMLLabelElement>('label.emp-check')].map((label) => {
+        const box = label.querySelector('input')!.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(label.querySelector('span')!);
+        const lines = [...range.getClientRects()];
+        // Normal text lines: no box in the sentence is taller than a line of text.
+        return { text: label.textContent?.trim(), offset: Math.round(box.top - lines[0].top), tallest: Math.round(Math.max(...lines.map((line) => line.height))) };
+      }));
+      expect(rows.map((row) => row.text)).toEqual(['Send my pay stub notices to this email', expect.stringMatching(/^I agree to the Employee App Terms/)]);
+      expect(rows[1].offset, `terms checkbox offset at ${width}px`).toBe(rows[0].offset);
+      expect(rows[1].tallest, `terms line height at ${width}px`).toBeLessThanOrEqual(rows[0].tallest);
+      for (const name of ['Employee App Terms', 'Privacy Notice']) {
+        const link = page.getByRole('link', { name, exact: true });
+        expect(await link.evaluate((node) => getComputedStyle(node, '::after').height), `${name} tap target`).toBe('44px');
+      }
+      await expectPhoneBasics(page);
+      if (screenshotDir) await page.locator('label.emp-check').last().screenshot({ path: `${screenshotDir}/${width}-sign-up-terms-checkbox.png` });
+    }
   });
 
   test('an invite link fills in the token, and takes it out of the address bar', async ({ page }) => {

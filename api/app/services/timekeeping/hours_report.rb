@@ -52,6 +52,10 @@ module Timekeeping
       "overlapping" => "Time that overlaps other time recorded for the same person, including a session running past midnight.",
       "unresolved" => "Open sessions, time waiting for review or a correction, and time missing required details."
     }.freeze
+    # The practice company's internal client is a firm detail; client
+    # companies get the plain definition.
+    CLIENT_LESS_NOTE = "Clock or Log my day time with no client."
+
     REASON_LABELS = {
       "pending_review" => "Waiting for shift review",
       "needs_correction" => "Shift review asked for a correction",
@@ -150,7 +154,7 @@ module Timekeeping
         "person" => person,
         "statuses" => STATUSES.map { |key| { "key" => key, "label" => STATUS_LABELS.fetch(key) } },
         "sources" => SOURCES.map { |key| { "key" => key, "label" => SOURCE_LABELS.fetch(key) } },
-        "flags" => FLAGS.map { |key| { "key" => key, "label" => FLAG_LABELS.fetch(key), "note" => FLAG_NOTES.fetch(key) } },
+        "flags" => FLAGS.map { |key| { "key" => key, "label" => FLAG_LABELS.fetch(key), "note" => flag_note(key) } },
         "totals" => totals(rows, open_sessions),
         "readiness" => rows.any? { |row| row["flags"].include?("unresolved") } || open_sessions.any? ? "draft" : "complete",
         "people" => people(rows, open_sessions),
@@ -179,6 +183,12 @@ module Timekeeping
     end
 
     private
+
+    def flag_note(key)
+      return CLIENT_LESS_NOTE if key == "client_less" && !Timekeeping::PracticeChoices.practice_company?(@company)
+
+      FLAG_NOTES.fetch(key)
+    end
 
     def build!
       return if @rows

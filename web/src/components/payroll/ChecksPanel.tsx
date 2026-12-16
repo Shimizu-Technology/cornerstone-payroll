@@ -19,10 +19,14 @@ import { VoidCheckModal } from './VoidCheckModal';
 import { ReprintCheckModal } from './ReprintCheckModal';
 import { InlineCheckNumberField } from '@/components/checks/InlineCheckNumberField';
 import { checkNumberValidationError } from '@/components/checks/checkNumberDrafts';
+import { NextCheckNumberAdvancePrompt } from '@/components/checks/NextCheckNumberAdvancePrompt';
+import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, type NextCheckNumberAdvance } from '@/components/checks/nextCheckNumberAdvance';
 import { canEditPayrollCheckNumber } from '@/components/checks/checkNumberEditability';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany, companyReadOnlyMessage, isTestWorkspaceCompany } from '@/lib/company-write-access';
 import { RecordCheckDeliveryDialog } from './RecordCheckDeliveryDialog';
+import { RecordChecksIssuedDialog } from './RecordChecksIssuedDialog';
+import { CheckPrintingSetupLink } from '@/components/checks/CheckPrintingSetupLink';
 
 interface ChecksPanelProps {
   payPeriod: PayPeriod;
@@ -34,6 +38,9 @@ interface ChecksPanelProps {
 }
 
 type CheckAction = 'preview' | 'stub';
+
+// The server records at most this many checks in one request (CheckDeliveryBatch::MAX_CHECKS).
+const MAX_CHECKS_PER_ISSUE = 100;
 
 function checkStatusBadge(item: CheckItem): ReactElement {
   if (item.payroll_included === false) return <Badge variant="danger">Paycheck reversed</Badge>;
@@ -119,6 +126,34 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const [selectedStubIds, setSelectedStubIds] = useState<number[]>([]);
   const [checkNumberDrafts, setCheckNumberDrafts] = useState<Record<number, string>>({});
   const [savingCheckNumbers, setSavingCheckNumbers] = useState(false);
+  // The server asked to confirm moving the next check number forward, for
+  // these exact drafts; any edit makes new drafts and drops the question.
+  const [pendingAdvance, setPendingAdvance] = useState<{ advance: NextCheckNumberAdvance; drafts: Record<number, string> } | null>(null);
+  const activeAdvance = pendingAdvance && pendingAdvance.drafts === checkNumberDrafts ? pendingAdvance.advance : null;
+  const saveCheckNumbersButtonRef = useRef<HTMLButtonElement>(null);
+  // Set when Cancel answers the question, so focus goes back to Save check numbers.
+  const restoreSaveFocusRef = useRef(false);
+  useEffect(() => {
+    if (activeAdvance || !restoreSaveFocusRef.current) return;
+    restoreSaveFocusRef.current = false;
+    saveCheckNumbersButtonRef.current?.focus();
+  }, [activeAdvance]);
+  // Bumped by a new payroll search. A save's answer that comes back after one
+  // may not open a question about checks the person has searched away from.
+  const viewRevisionRef = useRef(0);
+  // A new payroll search changes which checks show, so it drops the question.
+  const [pendingAdvanceSearch, setPendingAdvanceSearch] = useState(searchTerm);
+  if (pendingAdvanceSearch !== searchTerm) {
+    viewRevisionRef.current += 1;
+    setPendingAdvanceSearch(searchTerm);
+    setPendingAdvance(null);
+  }
+  // Each visit to a pay run is its own generation, so going A → B → A never
+  // lets the first visit's save or refresh land on the second. Each save has
+  // its own token too; only the latest save of the current visit may finish.
+  const runGenerationRef = useRef(0);
+  const saveTokenRef = useRef(0);
+  useEffect(() => () => { runGenerationRef.current += 1; }, [runScope]);
   const [checkNumberSaveError, setCheckNumberSaveError, checkNumberSaveErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
 
   // Modal state
@@ -127,6 +162,11 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   const [reprintTarget, setReprintTarget] = useState<CheckItem | null>(null);
   const [depositTarget, setDepositTarget] = useState<DirectDepositItem | null>(null);
   const [deliveryTarget, setDeliveryTarget] = useState<CheckItem | null>(null);
+  const [batchIssueOpen, setBatchIssueOpen] = useState(false);
+  // After a refused issue, the list is reloaded when the issue dialog closes:
+  // reloading it while the dialog is open would replace the dialog and lose
+  // what was typed.
+  const listStaleAfterIssue = useRef(false);
   const [checkPreview, setCheckPreview] = useState<PdfArtifact | null>(null);
   const previewRequest = useRef(0);
   const invalidatePreview = useCallback(() => { previewRequest.current++; }, []);
@@ -162,8 +202,12 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     setCheckPreview(null);
     setPreviewItem(null);
     setActionLoading(null);
+    // A save still in flight for the previous run no longer holds this one.
+    setSavingCheckNumbers(false);
+    setPendingAdvance(null);
+    setCheckNumberSaveError(null);
     return invalidatePreview;
-  }, [runScope, invalidatePreview]);
+  }, [runScope, invalidatePreview, setCheckNumberSaveError]);
 
   const invalidateLoad = useCallback(() => { loadRequest.current++; }, []);
 
@@ -306,6 +350,13 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     }
   };
 
+  // Prepared or printed paychecks that can be recorded as issued now, and those held back with a reason.
+  const readyToIssue = useMemo(() => checks.filter((item) => !item.voided && item.payroll_included !== false
+    && (item.check_status === 'prepared' || item.check_status === 'printed')), [checks]);
+  const issuableChecks = readyToIssue.filter((item) => !item.source_payment_blocker);
+  const heldChecks = readyToIssue.filter((item) => Boolean(item.source_payment_blocker));
+  const batchToIssue = issuableChecks.slice(0, MAX_CHECKS_PER_ISSUE);
+
   const checkNumberChanges = useMemo(() => checks.filter((item) =>
     !item.voided && (checkNumberDrafts[item.id] ?? item.check_number ?? '').trim() !== (item.check_number || '').trim()
   ), [checkNumberDrafts, checks]);
@@ -329,26 +380,53 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     setCheckNumberSaveError(null);
   };
 
-  const saveCheckNumberChanges = async () => {
+  const saveCheckNumberChanges = async (confirmed?: NextCheckNumberAdvance) => {
     if (readOnly || checkNumberChanges.length === 0 || Object.keys(checkNumberErrors).length > 0) return;
     setSavingCheckNumbers(true);
     setCheckNumberSaveError(null);
+    // A save answered after the panel left this visit to the pay run belongs
+    // to that visit, and every step of it is ignored.
+    const generation = runGenerationRef.current;
+    const token = ++saveTokenRef.current;
+    const viewRevision = viewRevisionRef.current;
+    const active = () => generation === runGenerationRef.current && token === saveTokenRef.current;
     try {
-      await checksApi.updateCheckNumbers(
-        payPeriod.id,
-        checkNumberChanges.map((item) => ({
-          source_type: 'payroll_item',
-          source_id: item.id,
-          check_number: (checkNumberDrafts[item.id] || '').trim(),
-        })),
-        'Saved from the pay period Checks worksheet'
-      );
-      await load();
-      await onChecksChanged?.();
+      const changes = checkNumberChanges.map((item) => ({
+        source_type: 'payroll_item' as const,
+        source_id: item.id,
+        check_number: (checkNumberDrafts[item.id] || '').trim(),
+      }));
+      const reason = 'Saved from the pay period Checks worksheet';
+      // Only a confirmed save carries the counter change it agreed to.
+      if (confirmed) await checksApi.updateCheckNumbers(payPeriod.id, changes, reason, advanceConfirmation(confirmed));
+      else await checksApi.updateCheckNumbers(payPeriod.id, changes, reason);
     } catch (err) {
-      setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
-    } finally {
+      if (!active()) return;
+      // Nothing was saved. Ask again with the server's numbers (unless the
+      // person has searched since), or say that someone else moved the next
+      // check number after it was confirmed.
+      const advance = nextCheckNumberAdvanceFromError(err);
+      const changed = advance ? null : nextCheckNumberChangedFromError(err);
+      if (advance) {
+        if (viewRevision === viewRevisionRef.current) setPendingAdvance({ advance, drafts: checkNumberDrafts });
+      } else if (changed) {
+        setPendingAdvance(null);
+        setCheckNumberSaveError(changed.message);
+      } else setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
       setSavingCheckNumbers(false);
+      return;
+    }
+    if (!active()) return;
+    setPendingAdvance(null);
+    // Saved. A failed reload must not read as a failed save.
+    try {
+      await load();
+      if (!active()) return;
+      await onChecksChanged?.();
+    } catch {
+      if (active()) notify({ tone: 'warning', message: "Check numbers saved, but the list didn't refresh. Reload the page to see them." });
+    } finally {
+      if (active()) setSavingCheckNumbers(false);
     }
   };
 
@@ -518,10 +596,39 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
         </div>
       )}
 
-      {hasPhysicalChecks && <div className="rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-900">
-        Saving a check package prepares the selected checks. Record a check as issued when it is released to the business or employee. The business&apos;s later distribution does not change the issue date.
-        {checks.some((item) => item.aire_linked && !item.voided) && ' Linked time tracking hours are not marked paid until then.'}
-      </div>}
+      {hasPhysicalChecks && <section aria-label="Paying by check: what to do" className="rounded-xl border border-blue-100 bg-blue-50 px-4 py-3 text-sm text-blue-950">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <p className="font-semibold">Paying by check, step by step</p>
+            <ol className="mt-1 list-decimal space-y-1 pl-5 leading-6">
+              <li>Choose <strong>Print checks</strong>, check the numbers, and save a package. That prepares the checks.</li>
+              <li>Open the saved PDF and print it on your check paper.</li>
+              <li>Once a check is handed to the business or the employee, choose <strong>Record Issued</strong> for it below, or <strong>Record all as issued</strong> when they all went out the same day.</li>
+            </ol>
+            <p className="mt-1 text-xs leading-5 text-blue-900">
+              The business&apos;s later handout does not change the issue date.
+              {checks.some((item) => item.aire_linked && !item.voided) && ' Linked time tracking hours are marked paid only when a check is recorded as issued.'}
+            </p>
+          </div>
+          <CheckPrintingSetupLink />
+        </div>
+        {!readOnly && readyToIssue.length > 0 && (
+          <div className="mt-3 flex flex-col gap-2 border-t border-blue-100 pt-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="text-sm leading-5">
+              <p>{issuableChecks.length} printed check{issuableChecks.length === 1 ? ' is' : 's are'} ready to record as issued.</p>
+              {issuableChecks.length > MAX_CHECKS_PER_ISSUE && <p className="text-xs text-blue-900">Up to {MAX_CHECKS_PER_ISSUE} are recorded at a time; record the rest after.</p>}
+              {heldChecks.length > 0 && (
+                <p className="text-xs text-amber-900">
+                  Not included: {heldChecks.map((item) => `#${item.check_number} ${item.employee_name} (${item.source_payment_blocker})`).join('; ')}.
+                </p>
+              )}
+            </div>
+            <Button className="shrink-0 max-sm:min-h-[44px]" disabled={batchToIssue.length === 0} onClick={() => setBatchIssueOpen(true)}>
+              Record all as issued ({batchToIssue.length})
+            </Button>
+          </div>
+        )}
+      </section>}
 
       <section aria-label="Earnings statements" className="rounded-2xl border border-neutral-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -599,13 +706,21 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
             </p>
             <p className="mt-0.5 text-xs text-amber-800">Review the highlighted fields. Nothing changes until you save.</p>
           </div>
-          <div className="flex gap-2">
+          {!activeAdvance && <div className="flex gap-2">
             <Button size="sm" variant="outline" onClick={discardCheckNumberChanges} disabled={savingCheckNumbers}>Discard</Button>
-            <Button size="sm" onClick={() => void saveCheckNumberChanges()} disabled={readOnly || savingCheckNumbers || Object.keys(checkNumberErrors).length > 0}>
+            <Button ref={saveCheckNumbersButtonRef} size="sm" onClick={() => void saveCheckNumberChanges()} disabled={readOnly || savingCheckNumbers || Object.keys(checkNumberErrors).length > 0}>
               {savingCheckNumbers ? 'Saving…' : 'Save check numbers'}
             </Button>
-          </div>
+          </div>}
         </div>
+      )}
+      {checkNumberChanges.length > 0 && activeAdvance && (
+        <NextCheckNumberAdvancePrompt
+          advance={activeAdvance}
+          saving={savingCheckNumbers}
+          onConfirm={() => void saveCheckNumberChanges(activeAdvance)}
+          onCancel={() => { restoreSaveFocusRef.current = true; setPendingAdvance(null); }}
+        />
       )}
       {checkNumberSaveError && <ActionFeedback retryKey={checkNumberSaveErrorFeedbackAttempt} tone="error" message={checkNumberSaveError} />}
 
@@ -898,16 +1013,45 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
           }}
         />
       )}
+      {batchIssueOpen && (
+        <RecordChecksIssuedDialog
+          readOnly={readOnly}
+          payPeriodId={payPeriod.id}
+          payDate={payPeriod.pay_date}
+          checks={batchToIssue}
+          onClose={() => {
+            setBatchIssueOpen(false);
+            if (!listStaleAfterIssue.current) return;
+            listStaleAfterIssue.current = false;
+            void load();
+          }}
+          onComplete={async () => {
+            if (currentRunScope.current !== runScope) return;
+            listStaleAfterIssue.current = false;
+            setBatchIssueOpen(false);
+            await Promise.all([load(), onChecksChanged?.()]);
+          }}
+          onStale={() => { listStaleAfterIssue.current = true; }}
+        />
+      )}
       {deliveryTarget && (
         <RecordCheckDeliveryDialog
           readOnly={readOnly}
+          payDate={payPeriod.pay_date}
           item={deliveryTarget}
-          onClose={() => setDeliveryTarget(null)}
+          onClose={() => {
+            setDeliveryTarget(null);
+            if (!listStaleAfterIssue.current) return;
+            listStaleAfterIssue.current = false;
+            void load();
+          }}
           onComplete={async () => {
             if (currentRunScope.current !== runScope) return;
+            listStaleAfterIssue.current = false;
             setDeliveryTarget(null);
             await Promise.all([load(), onChecksChanged?.()]);
           }}
+          onStale={() => { listStaleAfterIssue.current = true; }}
         />
       )}
 

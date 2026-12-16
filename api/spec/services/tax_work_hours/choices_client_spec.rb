@@ -184,7 +184,7 @@ RSpec.describe TaxWorkHours::ChoicesClient do
         block.call('{"schema_version":"1.0",')
         block.call('"catalog_revision":"rev-slow"}')
       end
-      allow_any_instance_of(Net::HTTP).to receive(:request) do |_http, _req, &block|
+      stub_net_http_request do |_original, _http, _req, &block|
         block.call(streamed_response)
         streamed_response
       end

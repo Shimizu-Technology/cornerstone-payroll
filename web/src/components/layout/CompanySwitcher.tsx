@@ -156,7 +156,7 @@ export function CompanySwitcher({ label = 'Working on' }: CompanySwitcherProps) 
             <p className="px-4 py-4 text-sm text-neutral-700">No clients match “{query.trim()}”.</p>
           )}
           {[
-            { label: 'Production clients', items: productionCompanies },
+            { label: productionCompanies.every(company => company.demo) ? 'Companies' : 'Production clients', items: productionCompanies },
             { label: 'Test workspaces', items: testWorkspaces },
           ].filter(group => group.items.length > 0).map(group => (
             <div key={group.label}>

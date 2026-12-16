@@ -1,6 +1,6 @@
 # Region move: Singapore to US West (Oregon) — cutover plan
 
-**Status:** Plan, corrected after a staging rehearsal on Dec 11, 2026 (§10). Leon approved the move on Dec 12, 2026, for **Sat Dec 19, 18:00–20:00 ChST** (or earlier if ready). The Oregon services, Key Value and Neon project were created empty and suspended on Dec 12 (§11). No existing production service, env var, DNS record or database has been changed. The rehearsal used only the Oregon staging copy, plus the Singapore staging web for speed measurements.
+**Status:** **Done Dec 12, 2026, 20:13–21:06 ChST (§10.10): production runs in Oregon.** Plan, corrected after a staging rehearsal on Dec 11, 2026 (§10). Leon approved the move on Dec 12, 2026, for **Sat Dec 19, 18:00–20:00 ChST** (or earlier if ready). The Oregon services, Key Value and Neon project were created empty and suspended on Dec 12 (§11). No existing production service, env var, DNS record or database has been changed. The rehearsal used only the Oregon staging copy, plus the Singapore staging web for speed measurements.
 **Approved by Leon:** Dec 11, 2026: move the whole stack to US West (Oregon, `us-west-2`) before any real tax-return data lands.
 **Why:** IRS §7216 rules restrict hosting tax return information outside the United States. Tax tables share the Payroll Neon database, so the database, the app servers and every bucket that holds payroll or tax files move together.
 **Related docs:** [Write maintenance](WRITE_MAINTENANCE.md) · [Backups and alerts](BACKUPS_AND_ALERTS.md) · [Recovery drill](RECOVERY_DRILL.md) · [Tax storage and malware scanning](TAX_STORAGE_AND_MALWARE_SCANNING.md) · [Staging environment](../STAGING_ENVIRONMENT.md) · local deploy kit `tmp/deploy/README.md` (git-ignored)
@@ -165,6 +165,25 @@ for B in <old> <new>; do echo "== $B"; aws s3api get-bucket-location --bucket $B
   aws s3api get-bucket-lifecycle-configuration --bucket $B --output json 2>&1; done   # rules must be identical
 aws guardduty list-malware-protection-plans --region us-west-2   # status ACTIVE
 ```
+
+Two more checks before C13 (added Dec 12 after a second read):
+
+```bash
+# 1. The Payroll backup bucket must have its 90-day noncurrent expiry; a silent "no lifecycle" skip fails here
+aws s3api get-bucket-lifecycle-configuration --bucket cornerstone-payroll-backups-usw2 --region us-west-2 --output json \
+  | python3 -c 'import json,sys; r=json.load(sys.stdin)["Rules"]; d=[x.get("NoncurrentVersionExpiration",{}).get("NoncurrentDays") for x in r if x.get("Status")=="Enabled"]; print("noncurrent_days",d); assert 90 in d'
+# 2. Compare Rules only, normalized, so extra response fields don't cause a false difference
+norm(){ aws s3api get-bucket-lifecycle-configuration --bucket "$1" --region "$2" --output json 2>/dev/null \
+  | python3 -c 'import json,sys; print(json.dumps(sorted(json.load(sys.stdin)["Rules"], key=lambda r: r.get("ID","")), sort_keys=True))' || echo NO_RULES; }
+while read -r OLD NEW; do [ "$(norm "$OLD" ap-southeast-1)" = "$(norm "$NEW" us-west-2)" ] && echo "rules match $NEW" || echo "RULES DIFFER $NEW"; done <<'PAIRS'
+cornerstone-tax-documents-prod-sg1 cornerstone-tax-documents-prod-usw2
+cornerstone-tax-backups-prod-sg1 cornerstone-tax-backups-prod-usw2
+cornerstone-tax-upload-scan-prod-sg1 cornerstone-tax-upload-scan-prod-usw2
+cornerstone-payroll-backups cornerstone-payroll-backups-usw2
+PAIRS
+```
+
+The scan pair can differ only by the 1-day `scan/` fallback rule, when the source had none.
 
 ### 2.2 IAM changes
 
@@ -430,11 +449,11 @@ Pass: `job succeeded`, the log ends with `POSTCHECK_EMP_DONE`, `role=employee_we
 
 Expected on both:
 
-- `rls:status` `enforced_tables` = **EXPECT_RLS**. That value is `RLS_PROTECTED_TABLES + RLS_PARENT_PROTECTED_TABLES` at the deployed SHA, which was 251 at `78df1e56d`. Recompute it with `cd api && ruby -e 'require "./lib/rls_tables"; puts RlsTables::RLS_PROTECTED_TABLES.size + RlsTables::RLS_PARENT_PROTECTED_TABLES.size'`.
+- `rls:status` `enforced_tables` = **EXPECT_RLS**. That value is `RLS_PROTECTED_TABLES + RLS_PARENT_PROTECTED_TABLES` at the deployed SHA, which was 251 at `78df1e56d` and is **272** at `e180f7b64`, the pin for the Dec 12 window. Recompute it with `cd api && ruby -e 'require "./lib/rls_tables"; puts RlsTables::RLS_PROTECTED_TABLES.size + RlsTables::RLS_PARENT_PROTECTED_TABLES.size'`.
 - `not_enforced: []` and kill switch false.
 - **`isolated_runtime` with `"ready":true` and `"failures":[]`.** This line covers the 22 Tax-protected tables and the Tax SECURITY DEFINER functions. It is the same `EXPECT_ISOLATED` check that `deploy_and_record.sh` applies. Required, not optional, for a §7216 move.
 - `db:integrity` passing on both. On NEW_WEB only, where the owner-SQL block runs: `invalid_idx=0`, `open_switches=none`, and the same `latest_migrations` as the source.
-- `production:readiness`: FAIL lines only on the 2027 tables (same as today) **plus one expected FAIL, `a Solid Queue worker has a recent heartbeat`.** No worker runs between C2 and C13, so that check cannot pass yet. Every other FAIL stops the window. Rerun readiness on both services after the worker starts at C13; it must then show only the 2027-table FAILs.
+- `production:readiness`: FAIL lines only on the **allowed set**, which the old web shows too: `2025 payroll tax tables are verified`, `2027 payroll tax tables are verified`, `Clerk session token includes the MFA enrollment claim` and `Pre-flip MFA check: Clerk session token includes boolean two_factor_enabled claim`. The tax-year checks come from the code and the date; the two MFA checks need `CLERK_MFA_SAMPLE_TOKEN_FILE`, which neither the old web nor NEW_WEB sets. **Plus one expected FAIL, `a Solid Queue worker has a recent heartbeat`.** No worker runs between C2 and C13, so that check cannot pass yet. Every other FAIL stops the window. Rerun readiness on both services after the worker starts at C13; it must then show only the allowed set.
 - NEW_EMP must also pass its `employee_web` checks in readiness: `DB_POOL_MAX` ≤ 3, the Oregon Key Value round trip, and surface isolation.
 
 Then run `bundle exec rails runner 'puts EncryptedDataReadiness.verify!'` on NEW_WEB, which must print `true`. (On the Dec 11 staging copy it raised `PlaintextValue: 230 contractor EIN(s) are not encrypted`. Production already ran `employees:encrypt_contractor_eins`; that staging clone is older. See §10.4.) `SECRET_KEY_BASE`, which the `TaxIdDigest` and `FilingFileDigest` digests depend on, is proven by the env-copy parity line (§2.3).
@@ -642,7 +661,7 @@ Moto 5.2.7 has two bugs that the test harness works around. It returns HTTP 500 
 | D-14 | **Leon's decisions** in §8.3. **Done Dec 12:** move approved; Q2 = R2 `wnam`, no code change; backups to AWS `us-west-2`. |
 | D-14 | **Done Dec 12 (§11).** **Reserve the Oregon services** (§2.1 rows 1–3): create them in Oregon with auto-deploy off, suspend them, and give them no database env. Record the exact `onrender.com` hostnames, since Render adds a suffix if a name is taken. The prep PR needs these. |
 | D-14 | **Prep PR**, written with the hostnames just recorded and merged and deployed through the normal `deploy_and_record.sh` flow. Changes: add both new hosts **and the current `cornerstone-payroll-employee-api.onrender.com`** (missing today) to `StagingOutboundPolicy::KNOWN_PRODUCTION_HOSTS` (`api/lib/staging_outbound_policy.rb:20`). Add the new hosts to `EmployeeEmails::Brand::HOSTED_API_HOSTS` (`api/app/services/employee_emails/brand.rb:30`), or email logos fall back to initials. Set `DEFAULT_STAFF_API_ORIGIN` (`web/scripts/finalize-surface-dist.mjs:13`), a single fallback constant, to the new web host. Builds normally take the host from `VITE_API_URL`; this is only the fallback. Add the new host to the report-only CSP in `web/public/_headers` and keep the old one there until decommission, and set `region: oregon` in `ops/render/employee-web.render.yaml`. Fix the probe base URL in `WRITE_MAINTENANCE.md`, which says `cornerstone-payroll-api.onrender.com` while the real host is `cornerstone-payroll.onrender.com`. |
-| D-14 | **Privacy policy PR, user-facing, merged at cutover (#1228, step C16):** `web/src/pages/legal/PrivacyPolicy.tsx` says the servers and database are in Singapore. Change it to the United States (Oregon), and update `docs/legal` and `docs/security` drafts that name Singapore. Dated documents get new `2026-12-19` versions and the `2026-12-11` files stay as they are, because recorded Terms versions and signatures point at them: the employee privacy notice (`web/deploy/employee/legal/employee-privacy-2026-12-19.html`, served at `/privacy`), the pilot agreement and the WISP addendum. The release note goes to Leon. |
+| D-14 | **Privacy policy PR, user-facing, merged at cutover (#1228, step C16):** `web/src/pages/legal/PrivacyPolicy.tsx` says the servers and database are in Singapore. Change it to the United States (Oregon), and update `docs/legal` and `docs/security` drafts that name Singapore. Dated documents get new `2026-12-13` versions and the `2026-12-11` files stay as they are, because recorded Terms versions and signatures point at them: the employee privacy notice (`web/deploy/employee/legal/employee-privacy-2026-12-13.html`, served at `/privacy`), the pilot agreement and the WISP addendum. The release note goes to Leon. |
 | D-10 | Create the Neon project (with `default_endpoint_settings`), the Oregon Key Value (Starter), the S3 buckets with copied lifecycle rules, the GuardDuty plan, the R2 bucket and the IAM stage 1 changes (§2). Build and smoke-test the runner image (§3.1). Create `tmp/deploy/postcheck_emp.sh` (§3.2). Add the new prod hosts to the **staging** deny-lists (§2.3). Ask Cornerstone whether any outside party (bank, agency portal, client firewall) allowlists Render Singapore's outbound IPs; Oregon's are different. |
 | D-7 | **Staging rehearsal** end to end (§9). Measure latency from the Cornerstone office. |
 | D-3 | Create `region-move/pinned` at the production SHA and point the three Oregon services at it (§2.1 note). Bring up the runner. **First**, run the dry-run restore into the new project and verify it (§3.1–3.2), recording the timings. **Then** set the Oregon services' env (§2.3) and deploy NEW_WEB and NEW_EMP for the first time, with `WRITE_MAINTENANCE=true`. **Build the worker too**: set its start command to the hold command `echo "Payroll worker held on revision ${RENDER_GIT_COMMIT:-unknown}"; exec sleep infinity`, deploy it on the production SHA, and confirm it goes Live and logs that line. It runs no jobs. Then suspend it. Bulk-copy S3 and R2 (§3.3) and run `verify_copy.py`. Prove the NEW_EMP one-off-job check (§3.2 OOM warning) and record the open-writes code of the kiosk probe on NEW_EMP (C13). **Done Dec 12 (§10.7), with changes:** the dry-run copy, `FINGERPRINT_MATCH`, `isolated_runtime` and the NEW_EMP one-off job are done. No Oregon web or worker ran against the copy: NEW_EMP got a hold build and its env, and the copy was then wiped. Still open: NEW_WEB and NEW_WORKER env and hold builds (with pinning at D-1, §10.7), the S3 bulk copy (lead, CloudShell, §3.3), R2, and the kiosk probe code on NEW_EMP, which needs a running service and so moves to C13. |
@@ -666,12 +685,24 @@ R=/Users/leonshimizu/Desktop/ShimizuTechnology/cornerstone-payroll; SHA=<product
 NEW_WEB_HOST=cornerstone-payroll-usw.onrender.com; NEW_EMP_HOST=cornerstone-payroll-usw-employee-api.onrender.com
 RM=/private/tmp/cornerstone-region-move; WT=/private/tmp/cornerstone-region-move-wt
 umask 077; mkdir -p "$RM" && chmod 700 "$RM"; rm -rf "$RM/site1" "$RM/site2"; mkdir -p "$RM/site1" "$RM/site2" "$RM/secrets"; chmod 700 "$RM/secrets"
-ENVF="$RM/secrets/site2.env"; trap 'rm -f "$ENVF"; git -C "$R" worktree remove --force "$WT" 2>/dev/null || true' EXIT
+ENVF="$RM/secrets/site2.env"; ENV1="$RM/secrets/site1.env"; trap 'rm -f "$ENVF" "$ENV1"; git -C "$R" worktree remove --force "$WT" 2>/dev/null || true' EXIT
 git -C "$R" worktree remove --force "$WT" 2>/dev/null || true; rm -rf "$WT"
 git -C "$R" worktree add -q --detach "$WT" "$SHA"; (cd "$WT/web" && npm ci --silent)
 # site1 (staff): the shell env overrides the site env during netlify build
 (cd "$WT" && VITE_API_URL="https://$NEW_WEB_HOST/api/v1" NETLIFY_SITE_ID=1b8a6258-1c42-4257-aed5-84616b44b504 \
   npx -y netlify-cli@27.16.2 build --context production > "$RM/site1-build.log" 2>&1)
+# netlify build lets the site's VITE_API_URL (all contexts) win over the shell, so it still bakes in the old host (Dec 12).
+# Keep its edge bundle (host-independent), but rebuild dist with npm and the site's build-scoped vars, VITE_API_URL last.
+npx -y netlify-cli@27.16.2 api getEnvVars --data '{"account_id":"<Netlify account ID>","site_id":"1b8a6258-1c42-4257-aed5-84616b44b504"}' \
+  | python3 -c 'import json,sys,shlex
+for v in json.load(sys.stdin):
+    if v.get("is_secret") or "builds" not in (v.get("scopes") or []): continue
+    vals={x.get("context"):x.get("value") for x in v.get("values",[])}
+    val=vals.get("production", vals.get("all"))
+    if val is not None: print("export "+v["key"]+"="+shlex.quote(str(val)))' > "$ENV1"
+[ "$(grep -c ^export "$ENV1")" -ge 5 ] || { echo "site1 env list came back short; rerun"; exit 1; }
+echo "export VITE_API_URL=https://$NEW_WEB_HOST/api/v1" >> "$ENV1"
+rm -rf "$WT/web/dist"; (cd "$WT/web" && source "$ENV1" && npm run build > "$RM/site1-npm-build.log" 2>&1); rm -f "$ENV1"
 mkdir -p "$RM/site1/web" "$RM/site1/.netlify"; cp -R "$WT/web/dist" "$RM/site1/web/"
 cp -R "$WT/web/.netlify/edge-functions-dist" "$RM/site1/.netlify/"; cp "$WT/web/.netlify/edge-functions-import-map.json" "$RM/site1/.netlify/"
 # site2 (employee): production env from Netlify, then VITE_API_URL overridden last
@@ -699,7 +730,7 @@ DRAFT=$(cd "$RM/site1" && NETLIFY_SITE_ID=1b8a6258-1c42-4257-aed5-84616b44b504 n
 echo PREBUILD_OK
 ```
 
-If the site1 JS assertion fails, `netlify build` didn't honor the shell override. In that case, set `VITE_API_URL` on the staff site in Netlify first and run the script again. That is safe: the env var only takes effect on the next deploy, and nothing auto-publishes, because deploys run only through `deploy.sh`. The draft deploy is never published. Its context is `draft`, so the edge function skips signing there (it requires `production`); the check only proves the bundle shipped.
+`netlify build` does **not** honor the shell override: on Dec 12 the site's `VITE_API_URL` (set for all contexts) won, and the JS, `_headers` and `_redirects` named the old host. The script therefore rebuilds site1's `dist` with `npm run build` and the site's build-scoped variables (from `getEnvVars`, secrets and function-only variables skipped), with `VITE_API_URL` last, the same way site2 is built. The edge bundle from `netlify build` is kept, since the edge function names no API host. Don't set `VITE_API_URL` on the staff site before C10 instead: any production deploy before the window would then publish a staff site pointing at Oregon. The draft deploy is never published. Its context is `draft`, so the edge function skips signing there (it requires `production`); the check only proves the bundle shipped.
 
 ### 4.2 The window (every step names its owner: **L** = Leon at the keyboard, **V** = an independent verifier, Benjo or Mark)
 
@@ -795,7 +826,7 @@ Gate, as defined in §3.2:
 - `enforced_tables` = EXPECT_RLS and `not_enforced: []`.
 - **`isolated_runtime` `"ready":true` with `"failures":[]`.**
 - Integrity ok on both. On NEW_WEB only, where the owner-SQL block runs: `invalid_idx=0`, `open_switches=none`, and the same `latest_migrations` as the source.
-- Readiness FAIL lines limited to the 2027 tables **plus the expected worker-heartbeat FAIL**. On NEW_WEB, `Tax hosting regions match compliance policy` must pass, which needs the §2.3 region vars (`TAX_DATABASE_REGION=aws-us-west-2`).
+- Readiness FAIL lines limited to the allowed set in §3.2 (2025 and 2027 tax tables, the two Clerk MFA sample-token checks) **plus the expected worker-heartbeat FAIL**. On NEW_WEB, `Tax hosting regions match compliance policy` must pass, which needs the §2.3 region vars (`TAX_DATABASE_REGION=aws-us-west-2`).
 - `EncryptedDataReadiness` prints `true`.
 
 V independently checks one committed pay period's item count and gross/net totals against the C1 pre-freeze values, through a read-only session on the new database. Any mismatch stops the window and triggers rollback R1.
@@ -843,7 +874,7 @@ aws route53 update-health-check --health-check-id <web check> --fully-qualified-
 aws route53 update-health-check --health-check-id <employee check> --fully-qualified-domain-name $NEW_EMP_HOST
 ```
 
-The checks stay **unhealthy** until the worker heartbeats at C13, because `/health/dependencies` returns 503 `"queue_worker":false` with no worker running. They must turn healthy within about 5 minutes after C13. The CloudWatch alarms in `us-east-1` keep their SNS targets; if their actions were disabled at C2, re-enable them at C14.
+The production checks use `/up` (Dec 12), so they stay unhealthy only while the Oregon services are suspended and turn healthy as soon as C13 makes them Live. A check on `/health/dependencies` would also wait for the worker heartbeat. The CloudWatch alarms in `us-east-1` keep their SNS targets; if their actions were disabled at C2, re-enable them at C14.
 
 **C13. Start the worker and reopen writes: POINT OF NO RETURN (L, with V's sign-off).** Proceed only if C8, C10, C11 and C12 all passed. In this order:
 
@@ -903,12 +934,14 @@ The employee API doesn't mount admin routes (`APP_PROCESS_ROLE=employee_web`), s
 
 **C16. Publish the Oregon privacy wording (L does it; V checks), after C15.** Skip this step if the window rolled back: until the move holds, the privacy texts must keep saying Singapore.
 
-1. Mark PR #1228 ready, merge it, and deploy it with `deploy_and_record.sh` (now pointed at Oregon by C15; set the Oregon services back to `main` first, per the §2.1 note). This ships the staff Privacy Policy and the employee site file `/legal/employee-privacy-2026-12-19.html`, and points `/privacy` at it. The `2026-12-11` files stay live at their own URLs.
+**Dec 12 note:** `main` also carries #1246 and #1255, which were held for the move. Deploying #1228 deploys them too. Decided: C16 runs in the first post-move deploy on the morning of Dec 13, after the verifier's checks, with the legal versions dated 2026-12-13.
+
+1. Mark PR #1228 ready, merge it, and deploy it with `deploy_and_record.sh` (now pointed at Oregon by C15; set the Oregon services back to `main` first, per the §2.1 note). This ships the staff Privacy Policy and the employee site file `/legal/employee-privacy-2026-12-13.html`, and points `/privacy` at it. The `2026-12-11` files stay live at their own URLs.
 2. Check the live employee legal pages against the merged repo. Each line must print `match`:
 
 ```bash
 R=/Users/leonshimizu/Desktop/ShimizuTechnology/cornerstone-payroll; git -C "$R" fetch -q origin
-for f in employee-privacy-2026-12-19.html employee-terms-2026-12-11.html; do
+for f in employee-privacy-2026-12-13.html employee-terms-2026-12-11.html; do
   live=$(curl -fsS "$EMP_SITE/legal/$f" | shasum -a 256 | cut -d' ' -f1)
   repo=$(git -C "$R" show "origin/main:web/deploy/employee/legal/$f" | shasum -a 256 | cut -d' ' -f1)
   [ "$live" = "$repo" ] && echo "$f match" || echo "$f MISMATCH"
@@ -921,17 +954,17 @@ curl -fsS https://payroll.shimizu-technology.com/privacy -o /dev/null -w "staff 
 
 ```bash
 ssh -o BatchMode=yes $NEW_WEB@ssh.oregon.render.com 'cd /opt/render/project/src/api && \
-  VERSION=2026-12-19 STATUS=approved \
+  VERSION=2026-12-13 STATUS=approved \
   TERMS_URL=/legal/employee-terms-2026-12-11.html \
-  PRIVACY_URL=/legal/employee-privacy-2026-12-19.html \
+  PRIVACY_URL=/legal/employee-privacy-2026-12-13.html \
   TERMS_FILE=../web/deploy/employee/legal/employee-terms-2026-12-11.html \
   bundle exec rails employee_terms:publish && \
   bundle exec rails runner "v = EmployeeTermsVersion.current; puts [v.version, v.status, v.terms_url, v.privacy_url].join(%q( ))"'
 ```
 
-   Expect `Recorded Employee App Terms 2026-12-19 (approved).`, then `2026-12-19 approved /legal/employee-terms-2026-12-11.html /legal/employee-privacy-2026-12-19.html`.
-4. **Every employee is asked to accept again.** A new row replaces the live one at once, so each signed-in employee sees the Terms prompt at their next sign-in. Sign in as the test employee: the prompt appears, Help → Privacy Notice opens the `2026-12-19` notice, and accepting it works.
-5. Send the pilot client the `2026-12-19` pilot agreement (`docs/legal/final/pilot-carve-out-first-admin-2026-12-19.md`) and tell Cornerstone. Its §4.2 requires notice to the employer and pilot users when a new Privacy Notice version is published.
+   Expect `Recorded Employee App Terms 2026-12-13 (approved).`, then `2026-12-13 approved /legal/employee-terms-2026-12-11.html /legal/employee-privacy-2026-12-13.html`. (#1228 is re-dated from 2026-12-12 to 2026-12-13 before merging.)
+4. **Every employee is asked to accept again.** A new row replaces the live one at once, so each signed-in employee sees the Terms prompt at their next sign-in. Sign in as the test employee: the prompt appears, Help → Privacy Notice opens the `2026-12-13` notice, and accepting it works.
+5. Send the pilot client the `2026-12-13` pilot agreement (`docs/legal/final/pilot-carve-out-first-admin-2026-12-13.md`) and tell Cornerstone. Its §4.2 requires notice to the employer and pilot users when a new Privacy Notice version is published.
 
 ### 4.3 Downtime estimate
 
@@ -942,8 +975,8 @@ Re-estimated from the Dec 11 staging rehearsal (§10.1). "Measured" means timed 
 | C2–C3 read-only (staff can still look things up) | 10 min | 15 min | env deploy to Live 93 s, then the drain wait |
 | C4–C13 **full outage** | | | |
 | C4 maintenance page + C5 lock | 1 | 3 | measured: PATCH takes effect in ≤ 1 s; lock and terminate are instant |
-| C6 suspend new services, recreate target, dump/restore | 4 | 7 | measured: suspend ≤ 1 s, recreate 6–8 s, **Singapore → Oregon copy 213 s** (159 MB, rehearsal 2). The 118 s list step moves to C3; if it can't, add 2 min |
-| C7 object delta + verify | 3 | 6 | not rehearsed (no staging buckets) |
+| C6 suspend new services, recreate target, dump/restore | 5 | 7 | measured: suspend ≤ 1 s, recreate 6–8 s, **Singapore → Oregon copy 272 s** (160 MB, Dec 12 evening; 207–213 s earlier). The list step (181 s) runs at C3 |
+| C7 object delta + verify | 2 | 6 | R2 measured: 83 s job (copy 15 s, byte check 34 s). S3: bulk copy 1,965 s done; the delta re-runs the same scripts |
 | C8 fingerprint, resume new services, checks on both, V's totals check | 8 | 12 | measured: fingerprint ≈ 10 s, resume deploy 79–102 s, readiness 6–10 s per run |
 | C10–C12 frontends (pre-built), integrations, monitoring (in parallel) | 6 | 12 | measured: Netlify publish 70 s per site |
 | C13 start worker, reopen (env deploys in parallel), probes, readiness rerun | 5 | 8 | measured: worker deploy 37 s, heartbeat +1 min, reopen 100 s |
@@ -953,6 +986,49 @@ Re-estimated from the Dec 11 staging rehearsal (§10.1). "Measured" means timed 
 
 Book 2 hours. Rehearsal 2 measured the cross-region copy at 213 s. The D-3 dry run repeats it from a production snapshot branch into the new project. If it exceeds 8 minutes, put the difference into the C6 row before Leon approves the date.
 
+
+### 4.4 Tonight's window: who does what (Dec 12, from about 21:00 ChST)
+
+Plain list for the first window. **L** = Leon at the keyboard (his logins or his go), **V** = the verifier, **A** = an agent working through the Render, Neon and Netlify APIs and Render one-off jobs, on L's go for every production change. The lead's AWS work is "A (lead, CloudShell)". Scripts are in `tmp/deploy/region-move/` on Leon's Mac (git-ignored): `c5_lock.sh`, `c6_copy.sh`, `r1_unlock.sh` and `r2_copy.sh` run on the runner `cornerstone-region-move-runner` (`srv-dced9349v7es73amd330`). `c8_web.sh`, `c8_emp.sh` and `c13_heartbeat.sh` run as one-off jobs on NEW_WEB and NEW_EMP.
+
+**Changes from §4.2 for tonight:**
+- **No Oregon service runs before C13.** All three Oregon services stay suspended on their hold builds of the pinned SHA. The C8 checks run as one-off jobs on those builds, the way the D-3 dry run did (§10.7). At C13, `WRITE_MAINTENANCE` is removed and the worker command is set while they are suspended, then all three resume together.
+- **C6 needs no suspend and no recreate.** The Oregon database is empty and nothing can connect to it. The C6 job starts at C3: it builds the restore list during the drain, waits until it sees the C5 lock, then copies and fingerprints.
+- **S3 copy and delta:** A (lead, CloudShell), with the manifests in `$HOME`. The bulk copy is done (below), so C7 copies about one night of new backup versions. **R2 delta:** A, with `r2_copy.sh` on the runner; the bulk copy is done.
+
+**Bulk object copies, done Dec 12 before the window:**
+
+| Pair | Who | Copied | Verify | Time |
+|---|---|---|---|---|
+| Tax documents `-sg1` → `-usw2` | A (lead, admin CloudShell) | 2 objects (`aws s3 sync`) | `verify_copy.py` `problems=0` | |
+| Tax backups `-sg1` → `-usw2` | A (lead, admin CloudShell) | 2 versions (`copy_versions.py`) | `--versions --lock` `problems=0` | |
+| Payroll backups → `-usw2` | A (lead, admin CloudShell) | 924 versions | `--versions --lock` `problems=0` | 1,500 s |
+| S3 total | | | | **1,965 s**, done 05:41Z |
+| R2 `cornerstone-payroll` → `cornerstone-payroll-wnam` | A (runner) | 924 objects, 143,480,130 bytes, server-side | `rclone check --download --one-way`: 0 differences, 924 matching | copy 56 s, check 45 s |
+
+The manifests (`$HOME/m_tax_backups.json`, `$HOME/m_payroll_backups.json`) and both scripts stay in that CloudShell for C7. No copy-user access key was created.
+
+| Step | What happens | Who | Leon at keyboard? | Expected time |
+|---|---|---|---|---|
+| C1 | Quiet gate (`deploycheck.sh` over SSH to the old web, read-only), plus `open_shifts` (§10.9); record `inflight_by_company` and one committed pay period's totals for V (the agent verifier tonight, §10.9) | A runs, **L decides go** | **yes**, go/no-go | 2 min |
+| C2 | Old web, employee API and worker pointed at `region-move/pinned`. `WRITE_MAINTENANCE=true` + message on the old web and employee API, deployed with `commitId`. Old worker suspended. Probe until `503 write_maintenance`. Optional: CloudWatch alarm actions off (A, lead, CloudShell) | A | **yes**, go for the first production change | 3 min (deploy 93–100 s) |
+| C3 | Drain until `jobs_running=0`. **Start the C6 job on the runner now** (builds the list, 117 s, then waits) | A | no | 3–5 min |
+| C4 | Render maintenance mode on the old web and employee API. **Outage starts (T0)** | A | **yes**, go | under 1 min |
+| C5 | `c5_lock.sh` on the runner: source database read-only, app sessions ended | A | no | under 1 min |
+| C6 | The waiting C6 job sees the lock, copies, fingerprints: needs `FINGERPRINT_MATCH` | A | no | 5 min (copy 272 s, fingerprint 9 s) |
+| C7 | S3: Tax documents sync, `copy_versions.py` with the same manifests, `verify_copy.py` × 3. R2: `r2_copy.sh` (copy + byte check). Runs in parallel with C6 | A (lead, CloudShell) for S3; A for R2 | no | S3 about 2 min, R2 about 2 min, in parallel |
+| C8 | `c8_web.sh` job on NEW_WEB and `c8_emp.sh` job on NEW_EMP (suspended services, pinned build). Gate per §4.2 C8. V compares the C1 pay period totals with the copy | A runs, **V reads** | **yes**, with V: pass or R1 | 5–8 min |
+| C10 | Set `VITE_API_URL` on both Netlify sites, publish the D-1 pre-builds, check bundle, CSP and edge function | A | **yes**, go | 3–4 min |
+| C11 | `aire-services` and `cornerstone-tax` env + deploy (A). Resend webhook URL change and Clerk check (dashboards) | A + **L** | **yes**, Resend and Clerk dashboards | 3–5 min, parallel with C10 |
+| C12 | Route 53 health checks → new hosts | A (lead, CloudShell) | no | 2 min |
+| C13 | **Point of no return.** NEW_WORKER real start command; remove `WRITE_MAINTENANCE` on NEW_WEB and NEW_EMP; resume all three (one deploy each, pinned SHA); heartbeat job; probes (web `401`, employee kiosk `401 kiosk_device_unauthorized`, `/health/dependencies` ok on both); readiness rerun | A runs, **L and V sign off** | **yes**, go | 5–7 min. **Outage ends** |
+| C14 | Staff sign-in, pay period totals, one pay stub PDF, demo write (L). Employee sign-in (L, test employee). Tax demo EICAR (L). Worker ops tasks as NEW_WORKER jobs and the deploy record (A). Resend test event (L) | **L**, V watches, A | **yes** | 10–15 min |
+| C15 | T+30: suspend the old web and employee API (A). Message the kiosk sites (L). Repoint the deploy kit (A) | A + L | **yes**, kiosk messages | 10 min |
+| C16 | Privacy wording and Terms publish (#1228), only if the window held | L or the lead (workers never merge) | **yes** | 15 min |
+
+Expected outage, C4 to the end of C13: **about 30–40 minutes** (C4–C6 7 min; C8 5–8; C10–C12 5–8, parallel; C13 5–7; handoffs 5–8). The whole evening, C1 to C16, is about 1.5–2 hours.
+
+**R1 before C13:** A runs `r1_unlock.sh` on the runner and the §5 R1 steps; L decides.
 ---
 
 ## 5. Rollback
@@ -1229,9 +1305,9 @@ Answer each before approving a date. Any "no" moves the date.
 | 6 | Home dashboard report cost understood: fix before the move, or accept it | Leon | measured, not fixed |
 | 7 | D-3 dry run: production copy into Oregon, `FINGERPRINT_MATCH`, RLS `isolated_runtime` ready, cross-region copy time recorded (≤ 8 min, or §4.3 updated) | Lead | **done Dec 12** (§10.7): `FINGERPRINT_MATCH` with no exceptions; RLS 270 enforced, `isolated_runtime` ready (Tax 25, Website 6); copy 207 s + list 117 s, so C6 ≈ 4 min with the list at C3. §4.3 stands |
 | 8 | NEW_EMP checks proven without SSH Rails (one-off job or Standard plan) | Lead | **done Dec 12** (§10.7): one-off job on NEW_EMP itself (Starter, `employee_web`, production env, `673d53315`) ran `rls:status`, `isolated_runtime`, `db:integrity` and the encrypted-data check against the Oregon copy in 61 s. Kiosk probe code moves to C13 |
-| 9 | `region-move/pinned` branch on the production SHA; all Oregon services on it | Lead | not started |
+| 9 | `region-move/pinned` branch on the production SHA; all Oregon services on it | Lead | **done Dec 12 06:05Z** (§10.8): `region-move/pinned` = `673d53315`, read from the live puma environ; all three Oregon services on it with hold builds. **Re-pinned 09:00Z** to `e180f7b64` after production's 19:00 ChST deploy: hold builds, Netlify pre-build and rollback IDs redone (§10.8). Re-pin if production deploys again before the window |
 | 10 | Verifier (Benjo or Mark) booked; staff, MoSa's, JMC and AIRE told; no payday, deposit or filing deadline within 48 h | Leon | open |
-| 11 | New paid resources approved: Oregon Key Value Starter (+$10/mo), four `us-west-2` buckets, GuardDuty plan, runner | Leon | approved Dec 12. Render services, Key Value and Neon project created (§11.1). AWS step 2 done Dec 12: GuardDuty `us-west-2` plan, bucket policies, IAM stage 1 and the copy user (§11.3). R2 `wnam` bucket is with the lead |
+| 11 | New paid resources approved: Oregon Key Value Starter (+$10/mo), four `us-west-2` buckets, GuardDuty plan, runner | Leon | approved Dec 12. Render services, Key Value and Neon project created (§11.1). AWS step 2 done Dec 12: GuardDuty `us-west-2` plan, bucket policies, IAM stage 1 and the copy user (§11.3). R2 `wnam` bucket is with the lead. Runner `cornerstone-region-move-runner` created Dec 12 (§10.8) |
 
 ### 10.6 Rehearsal 2 (refreshed copy, Dec 12)
 
@@ -1309,6 +1385,131 @@ The count is 270, not 272, because the snapshot is the `673d53315` schema. #1081
 3. **NEW_WEB and NEW_WORKER env.** Copy from their Singapore twins per §2.3, including the region vars. Take the `payroll_app` password from NEW_EMP's `RLS_DATABASE_URL`.
 4. **Kiosk probe code on NEW_EMP** needs a running service, so it moves to C13 (expect `401 kiosk_device_unauthorized`, as on staging).
 
+
+### 10.8 D-1 and D-0 prep (Dec 12)
+
+Done Dec 12, 04:55–06:30 UTC, for a window the same evening. Nothing changed on the Singapore services, production env vars or DNS; production was read (env vars, live commit, the read-only deploy check) only.
+
+| Item | What was done | Result |
+|---|---|---|
+| Pin | `region-move/pinned` created at `673d53315cfc1692c7bb528b614828fbf9cf1228`, the `RENDER_GIT_COMMIT` of the live puma processes on the old web (read over SSH). Production's 16:00 ChST deploy was refused by the quiet gate, so production stayed on that SHA. | NEW_WEB, NEW_WORKER and NEW_EMP point at the branch. If production deploys again before the window, re-pin and repeat the hold builds and the Netlify pre-build. |
+| NEW_WEB and NEW_WORKER env | Copied from the old web (72 vars) and old worker (62) with every §2.3 override: database URLs to `autumn-mouse` (owner pooled and direct; `payroll_app` with the password NEW_EMP holds), Oregon Key Value (web), `EMPLOYEE_API_URL`, `R2_BUCKET_NAME=cornerstone-payroll-wnam`, the four `usw2` buckets with `*_REGION=us-west-2`, `TAX_DATABASE_REGION=aws-us-west-2`, `RENDER_REGION=oregon`, and `WRITE_MAINTENANCE=true` on the web. | Parity: web 58 and worker 50 vars copied verbatim, all `match`, `RAILS_MASTER_KEY` and `SECRET_KEY_BASE` included. No value names a Singapore host, bucket or region. `SOLID_QUEUE_IN_PUMA=false` and `DB_PREPARED_STATEMENTS=false` where set; no `TZ`. |
+| Hold builds | Web and employee API: the hold responder as start command; web pre-deploy set to a no-op `echo` (the API sets it at `serviceDetails.preDeployCommand`; an empty string is ignored). Worker: the plan's hold command. All three resumed together, then suspended. | Live on the pinned SHA: web 147 s, worker 119 s, employee API 38 s, each logging its `held on revision 673d53315…` line. No Rails process ran. Web and employee API start commands and the web pre-deploy restored. |
+| Runner | `cornerstone-region-move-runner`, a Background Worker on the public `postgres:17-bookworm` image (no Dockerfile repo needed). Jobs install `awscli`, `rclone` and `boto3` in 50 s. An image service runs a job's command without a shell, so the job command uses `bash -c echo${IFS}<base64>\|base64${IFS}-d\|bash`. | `pg_dump` 17.12, `aws-cli` 2.43, `rclone` 1.60, `boto3` 1.26. |
+| Window scripts | `c5_lock.sh`, `c6_copy.sh` (started at C3: builds the list, waits for the lock, copies, fingerprints), `r1_unlock.sh`, `r2_copy.sh`, `c8_web.sh`, `c8_emp.sh`, `c13_heartbeat.sh` in `tmp/deploy/region-move/`. | Rehearsed together on staging through the runner: list in 3 s, `LOCK_SEEN` within 1 s of the lock, copy exit 0/0, `FINGERPRINT_MATCH`, then the unlock `read_only=off`. |
+| S3 bulk copy | A (lead, admin CloudShell); no copy-user keys exist. | See §4.4: all three pairs `problems=0`, 1,965 s. |
+| R2 bulk copy | `rclone copy` + `rclone check --download --one-way` from the runner, with the existing R2 credentials. | 924 objects, 143,480,130 bytes, 0 differences. Copy 56 s, check 45 s. |
+| `postcheck_emp.sh` | Created in `tmp/deploy/` from the first six lines of `postcheck.sh` (§3.2). | No `MIGRATION_DATABASE_URL` line. |
+| Netlify D-1 pre-build | `tmp/deploy/region-move/prebuild.sh 673d53315…` (the §4.1 script) into `/private/tmp/cornerstone-region-move/site1` and `site2`. First run: `FAIL site1 JS has new host`, because `netlify build` kept the site's own `VITE_API_URL`. Fixed in §4.1 by rebuilding site1's `dist` with `npm run build` and the site's build-scoped vars. No Netlify setting changed and nothing was published. | Second run `PREBUILD_OK` in 550 s: all 7 assertions `OK`, draft deploy `edge_functions_present=True`. Neither build names a Singapore host. Don't reboot the Mac before the window. |
+| Netlify rollback IDs | Published deploys before the window: staff site `6b1cbc8ec985247e1bfec348`, employee site `6b1cbd0a13be074690a53b47`. | Superseded by the re-pin below. |
+
+**Re-pin to `e180f7b64` (Dec 12, 08:57–09:12 UTC).** Production deployed `e180f7b64fe93b97229d9df57df0e1cd55c0d4b7` at about 19:00 ChST, on all three Singapore services (Render deploy list, read only). It adds migration `20261211080000`: two timekeeping tables (`timekeeping_period_locks`, `timekeeping_shift_auto_closures`), their guard functions and triggers, and FORCE RLS on both. Production now has 581 migrations, still with max `20261212100100`. Everything that depends on the commit or the schema was redone:
+
+| Item | What was done | Result |
+|---|---|---|
+| Pin | `region-move/pinned` fast-forwarded `673d53315` → `e180f7b64` (`--force-with-lease` on the old SHA). | The three Oregon services follow the branch; nothing else changed on them. |
+| Hold builds | Web and employee API start command set to the hold responder while suspended (the API takes it at `serviceDetails.envSpecificDetails.startCommand`; a top-level `envSpecificDetails` is accepted with `200` and ignored). Web pre-deploy set to the no-op `echo`. Worker kept its hold command. All three resumed, which deployed the branch head, then suspended. | Live on `e180f7b64`: web `dep-dcegpcs9v7es73b1g7lg` 61 s, worker `dep-dcegpd49v7es73b1g9qg` 36 s, employee API `dep-dcegpdc9v7es73b1gbtg` 40 s (build cache warm). Each logged its `held on revision e180f7b64…` line. No Rails process ran. Web `bundle exec puma` + `bundle exec rails db:safe_prepare` and employee API `bundle exec puma` restored; worker keeps its hold command until C13. |
+| Netlify pre-build | Old `site1` and `site2` folders deleted first: `prebuild.sh` copies `dist` into an existing folder, so stale `673d53315` assets would have stayed. Then `prebuild.sh e180f7b64…`. | `PREBUILD_OK` in 314 s: all 7 assertions `OK`, draft deploy `edge_functions_present=True`. Neither build names `cornerstone-payroll.onrender.com` or `cornerstone-payroll-employee-api.onrender.com`. Log: `tmp/deploy/region-move/prebuild-e180.log`. |
+| Netlify rollback IDs | Read the published deploys after production's deploy. | **Staff site `6b1d0ac341bbdac8676556ad`, employee site `6b1d0b784036d59f304b0593`.** Use these for C10 rollback. |
+| C8 gate | `EXPECT_RLS` recomputed from `api/lib/rls_tables.rb` at `e180f7b64`. | **272** (was 270 at `673d53315`). Expect 581 migrations, max `20261212100100`, at C6 and C8. |
+| C6 restore | Checked the new migration for anything the C6 restore handles differently. | Nothing new: the check constraints use built-in functions only, and the triggers and policies restore after the data, like the existing guards. The C6 fingerprint covers them. No restore rehearsal was re-run. |
+| Window scripts | `c5_lock.sh`, `c6_copy.sh`, `c8_*.sh`, `r1_unlock.sh`, `r2_copy.sh`, `c13_heartbeat.sh` checked for SHA or schema values. | None hard-coded; no change. |
+
+Re-pin again, and repeat this table, if production deploys before C2.
+
+### 10.9 Gaps closed before the window (Dec 12, 19:40–20:05 ChST)
+
+Leon asked to close every open item before tonight's window rather than list them. Nothing in Singapore changed. Production was only read: Render deploy lists and env var names, two read-only SQL sessions over SSH (audit and kiosk activity), and a child branch as the copy source.
+
+| Gap | What ran | Time | Result |
+|---|---|---|---|
+| R2 delta (C7) | `r2_copy.sh` on the runner, as at C7 | 83 s job: copy 15 s, byte check 34 s | 3 new objects copied. Both buckets 927 objects, 143,684,320 bytes; `rclone check`: 0 differences. |
+| C3 → C5 → C6 → R1 at production size, Singapore → Oregon | Source: child branch `window-rehearsal-20261212` of production (snapshot 09:40:04Z, 0.25–8 CU endpoint). The runner ran the window scripts with the source host swapped to the branch and `EXPECT_SRC_EP` set to it, so a slip could not reach production. Target: the real, empty Oregon database, as at C6. | 512 s end to end (second run) | First run: **C6 aborted** (below). Second run, with the lock landing at 60 s, in the middle of the list: list 181 s, `LOCK_SEEN` 2 s after `LIST_READY`, copy **272 s** (exit 0 0), fingerprint 9 s, **`FINGERPRINT_MATCH`** (2,632 lines, 373 tables, 581 migrations, max `20261212100100`, `invalid_idx=0`). R1 unlock 18 s, `read_only=off`. |
+| C8 at `e180f7b64` | `c8_web.sh` on NEW_WEB and `c8_emp.sh` on NEW_EMP, one-off jobs on the hold builds, against that copy | 44 s and 55 s | Both: RLS `enforced`, **272** tables, `not_enforced: []`, guard `raise`; `isolated_runtime` ready (Tax 25, Website 6, no failures); integrity verified. Web: same latest migrations as the source, `forced_tables=303`, `one_flag_tables=0`, `open_switches=none`, encrypted data `true`, tax storage, backup and GuardDuty scanner `configured`, `[WriteMaintenance] enabled=true`. Readiness: only the allowed set (§3.2) plus the heartbeat. |
+| Clean up | Neon delete and create `neondb` on `autumn-mouse`; empty check on the runner; child branch deleted | 6 s + 11 s | `tables=0`, `payroll_app` login, no bypass, no database settings. `window-rehearsal-20261212` no longer listed. |
+
+**Fixed: C5 killed C6's list.** C5 terminates every session of the owner role and `payroll_app`. The C6 job's list `pg_dump` runs as the owner and was still running at 150 s, so C5 killed it, and C6 stopped with `ABORT_CLOUD_ADMIN_NOT_2`. On staging the list took 3 s, so the two never overlapped; cross-region it takes 117–181 s. In the window this would have failed C6 after the outage started. Now `c6_copy.sh` sets `PGAPPNAME=region-move-c6`, and both C5's terminate and C6's `src_app_sessions` count skip that application name (the old scripts are kept as `*.bak-pre-appname`). The second run above proves the fix.
+
+**Readiness allowed set (corrected in §3.2 and C8).** The plan allowed only the 2027 tax tables, but NEW_WEB and NEW_EMP also fail `2025 payroll tax tables are verified` and both Clerk MFA sample-token checks. Those come from the code and the date and from `CLERK_MFA_SAMPLE_TOKEN_FILE`, which is unset on the old web too, so they are not move regressions.
+
+**Kiosk punches.** The production audit log had 45 rows in the 19:00 ChST hour: kiosk clock events up to 19:09, shift review decisions, and the 19:00 deploy's release notes. `open_shifts=0` at 19:36. In the last 14 days, kiosk punches also happened between 22:00 and 00:59. Any punch between C2 and C13 gets `503`. At C1, add `select count(*) from timekeeping_shifts where clocked_out_at is null` to the gate. If it isn't 0, note which companies; the verifier fixes those shifts the next day.
+
+**Not rehearsable before the window:**
+- **S3 delta (C7):** needs the admin AWS session (CloudShell, A lead). The bulk copy ran the same scripts at full size (1,965 s, `problems=0`). The delta can be timed now, because it writes only to `usw2` buckets nothing reads yet.
+- **C13 kiosk probe and C14 sign-ins** need live Oregon services. Covered by the agent verifier below and Leon's own sign-ins.
+
+**Sign-ins on Leon's Mac (checked read-only, 20:00 ChST):**
+
+| Tool | Check | Result |
+|---|---|---|
+| Render | `render whoami`; API key in `~/.render/cli.yaml`; SSH to the old web (C1 gate) | OK |
+| Neon | API key file; `GET` the Oregon project | OK (200). `neonctl` isn't installed and isn't needed. |
+| Netlify | `netlify status`; D-1 draft deploy | OK |
+| GitHub | `gh auth status` | OK |
+| AWS | `aws sts get-caller-identity` | The Mac's default profile is the limited `rails-dentist-uploader` user, in the same account. Window AWS steps (C7 S3, C12 Route 53, alarm actions) run in the lead's admin CloudShell, which needs Leon's console sign-in to stay active. |
+| Resend, Clerk | dashboards (C11) | Browser sign-ins only Leon can check: open both before C1. |
+
+**Verifier without a live person (V steps tonight):** a second agent session, separate from the operator, with T3's preview tools.
+- **C1:** record `inflight_by_company` and one committed pay period's item count and gross and net totals (read-only).
+- **C8:** the same query on the new database through the C8 job; the agent compares line by line and reports match or mismatch to Leon. A mismatch means R1.
+- **C10:** open both sites in a preview tab. API calls go to the Oregon hosts, there are no CSP errors, the edge function answers, and `/privacy` loads.
+- **C13:** the probes and the readiness rerun.
+- **C14:** Leon signs in himself, in the preview tab or his own browser: staff sign-in, pay period totals, one pay stub PDF, and the test employee's sign-in. The agent reads the pages and the console and records the results.
+
+**What the verifier checks on Dec 13:**
+1. Sign in to the staff site. The last committed pay period for two or three clients shows the totals you expect.
+2. Open one pay stub PDF and one check PDF: both download.
+3. Timekeeping: shift review shows Saturday's punches. Fix any shift opened or closed during the window (about 21:30–22:30). Ask one kiosk site to clock in once.
+4. One export or report downloads.
+5. An email arrives: an invitation or notification to yourself.
+6. One employee signs in to the employee app and sees their stubs.
+7. Anything that looks different from Friday: write it down and tell the lead. The agent checks the 03:30 backup into `cornerstone-payroll-backups-usw2` and the overnight jobs.
+
+**S3 lifecycle rules (recommendation):** copy, don't author. Run `copy_lifecycle.sh` (§2.1) in the admin CloudShell **before C13**, so the rules exist before the app writes its first Oregon object, then run the posture check and diff the rules for each pair. If the scan bucket has no source rule, add the 1-day `scan/` expiry. Add nothing the source doesn't have. Copied versions start their 30-day Object Lock and the 90-day noncurrent clock at copy time, so old backups can live up to about 90 days longer in Oregon. That only lengthens retention, and the Singapore buckets keep their own rules until decommission. A Gemini second read agreed, and added two checks, now in §2.1: assert the 90-day rule on `cornerstone-payroll-backups-usw2`, and compare normalized `Rules` only.
+
+
+### 10.10 The move (Dec 12, 2026, 20:13–21:06 ChST)
+
+Run from one operator session with Leon's go at every L step, relayed by the lead. The lead read the C1, C3, C6 and C8 logs independently before relaying "pass" at C8. Operator scripts and logs: `tmp/deploy/region-move/window/` (`c1.sh` … `c15.sh`, `CLOUDSHELL.md`, `logs/`), git-ignored on Leon's Mac.
+
+| Step | UTC | Measured | Result |
+|---|---|---|---|
+| C1 quiet gate | 10:13 | 41 s | `jobs_running=0`, `jobs_ready=0`, no open shifts, live `e180f7b64` on all three. The 2-hour rule failed only because of the agent-run Harbor Finch #14 demo audit (last row 19:17 ChST); quiet override recorded with Leon's approval. Verifier baseline: 109 committed periods, 1,489 items, gross 1,107,102.90, net 882,375.89. |
+| C2 read-only | 10:19–10:22 | web deploy 94 s | Old services pinned to `region-move/pinned`, old worker suspended, `WRITE_MAINTENANCE` + message deployed with `commitId`. 12 consecutive probes `503 write_maintenance` on both hosts. |
+| C3 drain, start C6 job | 10:22–10:23 | 1 min | `jobs_running=0` twice; frozen totals identical to C1. C6 job started. |
+| C4 maintenance page, **T0** | 10:27:48 | < 1 s | `/up` 503 on both old hosts. |
+| C5 lock | 10:28:05 | 18 s job | `read_only=on`, 5 app sessions ended; the C6 job's session kept (fix below). |
+| C6 copy | 10:28–10:32:45 | list 182 s (at C3), copy **271 s**, fingerprint 7 s | **`FINGERPRINT_MATCH`**: 2,632 lines, 373 tables, 581 migrations. |
+| C7 R2 / S3 | 10:29 / 10:37–11:13 | R2 44 s; S3 copies + two verifies a few minutes; payroll-backups content check 264 s | R2 0 differences (927 objects). S3: `copied_now=0` on both backup buckets, `problems=0` on Tax documents and Tax backups. Payroll backups: 924/924 content match, accepted as the close-out (lesson 3). |
+| C8 checks | 10:33–10:35 | web 61 s, employee API 44 s, totals 35 s | RLS 272, `not_enforced: []`, `isolated_runtime` ready, integrity verified, readiness only the allowed set, **`V_TOTALS_MATCH`** (C3 vs Oregon byte-identical). |
+| C10 frontends | 10:38–10:40 | about 2 min | Pre-builds published (staff `6b1d244263ad669f1ef9db02`, employee `6b1d244e0fc0805d7d0be296`), edge function `True production`, 6/6 bundle and CSP checks on the staff site, `mosas` and `harborfinch`. |
+| C11 integrations | 10:38–10:41 | 55 s and 66 s | `aire-services` and `cornerstone-tax` env changed and redeployed on their own live commits. Resend webhook endpoint moved through the API (same events, signing-secret fingerprint unchanged). Clerk: no `onrender.com` URL anywhere. |
+| C12 Route 53 | about 10:42 | | Both checks (`/up`) now name the Oregon hosts. |
+| C13 reopen | 10:48:01–10:52:07 | worker 39 s, web 45 s to Live | Writes reopened at **10:48:46**. 2 workers with a heartbeat at +2 min; web `401`, kiosk `401 kiosk_device_unauthorized`, `/health/dependencies` ok on both; readiness only the allowed set. |
+| C14 checks | 10:52–10:57 | ops job 39 s | Assisted W-4 `401` JSON, deep link 200; storage backup copied 3, skipped 924; Tax backup 0 copied; queue probe passed in 1 s; error alert sent, and its Resend events reached Oregon (`204` ×2). Staff `/app` 11 API calls all 2xx. Leon's sign-in checks: "It all seems good". |
+| C15 retire | 11:06:32 | < 1 min | Singapore web and employee API suspended (worker since C2). Deploy kit repointed to Oregon (`*.bak-20261212-singapore` kept; isolated-runtime check on by default). |
+
+**Full outage (T0 to writes reopened): 21 minutes.** Read-only before it: about 8 minutes. C1 to C15: 53 minutes. §4.3's estimate was 35–60 minutes.
+
+**What we learned:**
+
+1. **C5 would have killed C6 (found and fixed before the window, §10.9).** The lock ends every owner-role session, including C6's list dump when the list is still running. The window scripts now tag C6's sessions (`PGAPPNAME=region-move-c6`) and C5 skips them. Tonight the list finished first anyway.
+2. **`netlify env:set` failed on the staff site** with `Missing required path variable 'account_id'`, while the employee site's call worked. The live bundle was right (the pre-build), but the site setting kept the old host. Fixed with `netlify api updateEnvVar` and the account ID. Check `getEnvVars` after any env change.
+3. **CloudShell's idle timeout killed a long verify.** The payroll-backups `verify_copy.py --versions --lock` streams every version and ran past the session's idle limit; the session ended before it printed a result. Run long copies and verifies on the runner, not in CloudShell. That needs the copy user's access key on the runner, which tonight's keyless setup didn't have. As a substitute, a read-only current-version check ran as a one-off job on the Oregon worker with the backup writer's credentials: 924 of 924 matched by size and SHA-256, `extra_in_dst=3` (the C14 backup's new keys), `problems=0`. Each source key has one version, so that covers every version's content. The writer user can't list versions on the old bucket (`AccessDenied` on `s3:ListBucketVersions`), so the full rerun wasn't possible. **The lead accepted this as the C7 close-out:** 924 of 924 versions match in content, with one version per key; the afternoon bulk verify (`--versions --lock`, `problems=0`) covered the same versions and `copied_now=0` since; and GOVERNANCE retention can't be shortened without a bypass permission that no app user has.
+4. **Resend can be moved through its API** with the app's own `RESEND_API_KEY`. The endpoint update keeps the events and signing secret. There is no test-event API; the `operations:error_alert:test` email's delivery events served as the C14 test.
+5. **CloudShell ran as the account root user** (Leon's console session). It worked, but use an admin IAM user next time and sign the root session out afterwards.
+6. **macOS `bash` is 3.2**: no associative arrays. Two operator scripts had to be rewritten before the window.
+7. **Route 53 checks use `/up`**, not `/health/dependencies` as §4.2 C12 says, so they turn healthy as soon as the services are Live.
+
+**Read-only walkthrough after C15 (about 21:25 ChST).** The agent walked the staff site in Leon's session: home, employees for three clients, an employee detail, a committed pay run, its register and register PDF, a pay stub PDF, the 941-GU preview, Reports, Client inbox, Users & access, Activity and What's new. 74 API calls, all to the Oregon web, none to an old host, no 5xx, no console or CSP errors; the slowest page call was 1.3 s and the register PDF 5.1 s. Expected non-2xx only: the pay-run receipt 404 for a run committed before receipts existed, and `/tax` 403 `tax_grant_required` because Leon's login has no Tax grant. Opening What's new marks release notes read, the only data the walk changed.
+
+**Still open:**
+- Dafne's checks on Dec 13 (§10.9 list), plus: confirm the MoSa's employee app is still off as intended, and fix any kiosk punches that failed between 20:20 and 20:49 ChST.
+- The first Oregon run of the 03:15 and 03:30 ChST jobs, checked read-only in the morning.
+- C16 (#1228, re-dated to 2026-12-13) in the first post-move deploy, after the lead sets the Oregon services back to `main`.
+- Delete `cornerstone-region-move-runner` after Dafne's checks; it holds both owner URLs and the R2 keys. The copy user `cornerstone-region-move` stays keyless until decommission.
+- The Singapore database stays read-only and nothing is deleted until D+14.
+
 ---
 
 ## 11. Resources created (Dec 12)
@@ -1319,11 +1520,12 @@ Created Dec 12, 2026 (ChST) through the Render and Neon APIs. All are empty: no 
 
 | Resource | ID | Region | Plan | State | Notes |
 |---|---|---|---|---|---|
-| Render web `cornerstone-payroll-usw` | `srv-dce6fot6e07s73dkclig` | oregon | Standard, 1 instance | **suspended** | `https://cornerstone-payroll-usw.onrender.com`. Branch `main` (moves to `region-move/pinned` at D-3), auto-deploy off, `rootDir: api`, `bundle install` / `bundle exec puma`, pre-deploy `bundle exec rails db:safe_prepare`, health `/up`. 0 env vars. First deploy `dep-dce6fp56e07s73dkcn1g` canceled before build. |
-| Render worker `cornerstone-payroll-usw-worker` | `srv-dce6fpo473hc73brjpeg` | oregon | Standard | **suspended** | `bundle exec ruby bin/jobs`, auto-deploy off. 0 env vars. First deploy `dep-dce6fq0473hc73brjq80` canceled. |
-| Render employee API `cornerstone-payroll-usw-employee-api` | `srv-dce6fql6e07s73dkcs6g` | oregon | Starter | **suspended** | `https://cornerstone-payroll-usw-employee-api.onrender.com`. No pre-deploy (same as Singapore), build filter `api/**`, auto-deploy off, health `/up`. First deploy `dep-dce6fr56e07s73dkctig` canceled. **Dec 12 (§10.7):** live build `dep-dcecq16k1f9s739rsjog` on `673d53315`, made with a hold responder start command, never ran Rails as a server. 55 env vars per §2.3, including `WRITE_MAINTENANCE=true`, so it holds production secrets. Start command restored to `bundle exec puma`. Suspended; resume only at C8. |
+| Render web `cornerstone-payroll-usw` | `srv-dce6fot6e07s73dkclig` | oregon | Standard, 1 instance | **suspended** | `https://cornerstone-payroll-usw.onrender.com`. Branch `main` (moves to `region-move/pinned` at D-3), auto-deploy off, `rootDir: api`, `bundle install` / `bundle exec puma`, pre-deploy `bundle exec rails db:safe_prepare`, health `/up`. 0 env vars. First deploy `dep-dce6fp56e07s73dkcn1g` canceled before build. **Dec 12 (§10.8):** 75 env vars per §2.3 (incl. `WRITE_MAINTENANCE=true`); branch `region-move/pinned`; hold build `dep-dceecfnf3r2c73ceqee0` on `673d53315`, re-done as `dep-dcegpcs9v7es73b1g7lg` on `e180f7b64` (hold responder, pre-deploy no-op); start command `bundle exec puma` and pre-deploy `bundle exec rails db:safe_prepare` restored; suspended. |
+| Render worker `cornerstone-payroll-usw-worker` | `srv-dce6fpo473hc73brjpeg` | oregon | Standard | **suspended** | `bundle exec ruby bin/jobs`, auto-deploy off. 0 env vars. First deploy `dep-dce6fq0473hc73brjq80` canceled. **Dec 12 (§10.8):** 64 env vars per §2.3; branch `region-move/pinned`; hold build `dep-dceecfqfngtc73cqm52g` on `673d53315`, re-done as `dep-dcegpd49v7es73b1g9qg` on `e180f7b64`; start command is the hold command until C13; suspended. |
+| Render employee API `cornerstone-payroll-usw-employee-api` | `srv-dce6fql6e07s73dkcs6g` | oregon | Starter | **suspended** | `https://cornerstone-payroll-usw-employee-api.onrender.com`. No pre-deploy (same as Singapore), build filter `api/**`, auto-deploy off, health `/up`. First deploy `dep-dce6fr56e07s73dkctig` canceled. **Dec 12 (§10.7):** live build `dep-dcecq16k1f9s739rsjog` on `673d53315`, made with a hold responder start command, never ran Rails as a server. 55 env vars per §2.3, including `WRITE_MAINTENANCE=true`, so it holds production secrets. Start command restored to `bundle exec puma`. Suspended; resume only at C8. **Dec 12 (§10.8):** branch `region-move/pinned`; hold build `dep-dceecg49v7es73apt81g` on `673d53315`, re-done as `dep-dcegpdc9v7es73b1gbtg` on `e180f7b64`; start command `bundle exec puma`; suspended. |
 | Render Key Value `cornerstone-payroll-usw-ratelimit` | not recorded here; see the Render dashboard | oregon | Starter ($10/mo) | available | `maxmemoryPolicy` `volatile_lru` (same as Singapore). External access off (empty IP allow list). Nothing points at it yet. Read its internal URL from Render at D-3 (§2.1 row 6); never commit it. |
 | Neon project "Cornerstone Payroll (us-west-2)" | `autumn-mouse-51694980` | aws-us-west-2 | org `org-solitary-king-39142378` | empty | PG 17, 7-day history, logical replication off, maintenance window Fri 19:00–20:00 UTC (production's). Branch `production` `br-fragrant-dawn-bf2ii4c6`. Endpoint `ep-wandering-surf-bftjy256` (0.25–8 CU, `suspend_timeout_seconds` 0, same as `ep-bold-lab`). Owner `neondb_owner`, database `neondb`. **Dec 12 (§10.7):** `payroll_app` created (LOGIN, NOBYPASSRLS). The dry-run copy was wiped, so `neondb` is empty again, but the 7-day history keeps it restorable until about Dec 19 04:39 UTC. |
+| Render runner `cornerstone-region-move-runner` | `srv-dced9349v7es73amd330` | oregon | Starter | running (`sleep infinity`) | Created Dec 12. Image `docker.io/library/postgres:17-bookworm`, no repo; jobs install `awscli`, `rclone` and `python3-boto3` in about 50 s. Env: `SRC_DIRECT_URL` (Singapore owner, from the old web), `DST_DIRECT_URL` (Oregon owner, from NEW_WEB), `EXPECT_SRC_EP`, `EXPECT_DST_EP`, `RCLONE_CONFIG_R2_*` (the existing R2 credentials), `SRC_REGION`, `DST_REGION`. No AWS keys. **Delete it after cutover** (§3.1); it holds production database credentials. |
 
 Changed (staging only): `PRODUCTION_DATABASE_HOSTS` and `PRODUCTION_INTEGRATION_HOSTS` on `cornerstone-payroll-staging-usw` (`srv-dcdnkua9lscs73fhs7u0`), `cornerstone-payroll-staging-usw-worker` (`srv-dcdnmgq9lscs73fi1e40`), `cornerstone-payroll-staging` (`srv-dbemoodg1s2s7383eea0`) and `cornerstone-payroll-staging-worker` (`srv-dbemopdg1s2s7383egog`), all still suspended (§2.3). One-off jobs `job-dce6jpo473hc73bs3mhg`, `job-dce6nirncjis73b90djg` (log fetch failed on `date -v`, fixed) and `job-dce6o48u01pc73eb57g0` ran on `cornerstone-payroll-staging-usw` against the Oregon staging copy (`ep-soft-dream-are1lh2g`), not production (§3.2).
 
@@ -1344,7 +1546,7 @@ The Render service `srv-d5nle894tr6s73da0450` uses Neon project `summer-breeze-5
 
 A second, older Neon project `aged-grass-61147453` "cornerstone-tax" (`aws-ap-southeast-1`, Singapore) was last active Apr 9, 2026, the day the Sydney project was created. It still holds an older copy: 5 `tax_returns`, 6 `dependents`, 8 `income_sources`, 5 `clients`, 0 `documents`. A third, `orange-smoke-24424899` "cornerstone-payroll" (`aws-us-east-1`), was last active Aug 23, 2026 and reports 0 bytes.
 
-**Answer:** yes. The legacy app holds tax return records, tax intake data (dependents, income sources) and metadata for 8 tax documents stored in the Sydney bucket. These rows may be test entries; telling would mean reading row contents, which this check did not do. Either way, it needs its own move or deletion plan before Tax season, and so does the stale Singapore copy. The S3 bucket check (object count and total size, no file contents) is still open.
+**Answer:** yes. The legacy app holds tax return records, tax intake data (dependents, income sources) and metadata for 8 tax documents stored in the Sydney bucket. These rows may be test entries; telling would mean reading row contents, which this check did not do. Either way, it needs its own move or deletion plan before Tax season, and so does the stale Singapore copy. **S3 bucket check (Dec 12, read-only, metadata only):** `cornerstone-accounting-documents` is in `ap-southeast-2` (Sydney) and holds 16 objects, 99,981,595 bytes, written Jan 20 – May 6, 2026. Versioning was never enabled. It was read with the legacy service's own IAM user (`cornerstone-s3-api`); no file was opened. **Decision: it stays tonight.** It belongs to the legacy `cornerstone-tax` app, isn't in Singapore, and isn't touched by the Payroll move. Move or delete it together with the legacy Neon data before the 2027 filing season opens, when the legacy app is retired.
 
 ### 11.3 AWS step 2 (Dec 12, CloudShell)
 

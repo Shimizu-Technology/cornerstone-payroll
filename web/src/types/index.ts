@@ -1903,6 +1903,7 @@ export interface PayPeriod {
   worksheet_draft?: PayRunWorksheetDraft | null;
   hours_sources?: import('@/services/hours-source-choice').HoursSources | null;
   native_hours_preview_available?: boolean;
+  native_time_pay_available?: boolean;
   rollback_review_required?: boolean;
   rollback_review_id?: string | null;
   can_retry_payroll_job?: boolean;
@@ -2227,6 +2228,10 @@ export interface PayrollRateExplanation {
 
 export interface PayrollItem {
   hours_source_label?: string | null;
+  /** Regular and overtime hours came from certified hours; they change on the certified hours grid or after Reset. */
+  certified_hours?: boolean;
+  /** The worker has certified hours entered on this run (detail view only). */
+  certified_hours_entered?: boolean;
   pay_stub_available?: boolean;
   draft_earning_sources?: {
     custom_earnings?: string | null;
@@ -2796,6 +2801,8 @@ export interface CheckPrintQueueResponse {
     printed: number;
     voided: number;
     check_stock_type: CheckStockType;
+    /** The client's next automatic check number; saving a number at or past it moves it forward, once confirmed. */
+    next_check_number: number;
     slot_count: number;
     printer_profile: {
       id: number;
@@ -2881,6 +2888,13 @@ export interface CheckSettings {
   active_printer_profile_id: number | null;
   active_printer_profile_name: string | null;
   active_printer_profile_lock_version: number | null;
+}
+
+/** Confirms that saving check numbers may move the next check number from expected to confirmed. */
+export interface NextCheckNumberAdvanceConfirmation {
+  confirm_next_check_number_advance: true;
+  expected_next_check_number: number;
+  confirmed_next_check_number: number;
 }
 
 export type CheckRegisterSourceType = 'payroll_item' | 'non_employee_check';
@@ -3465,4 +3479,96 @@ export interface AirePaymentEvidenceReview {
   source_error?: string;
   resolution_access?: boolean;
   payment_resolutions?: ReportedPaymentResolution[];
+}
+
+// p2.10: whether a pay run's native time still matches what was approved or committed.
+export type PayrollSourceFreshnessState =
+  | 'not_applicable'
+  | 'awaiting_approval'
+  | 'awaiting_client_approval'
+  | 'fresh'
+  | 'covered'
+  | 'stale'
+  | 'unsealed';
+
+export interface PayrollSourceChange {
+  key: string;
+  kind: 'shift' | 'break' | 'correction' | 'review' | 'daily_record' | 'exception' | 'workweek';
+  label: string;
+  change: 'added' | 'changed' | 'removed';
+  employee_id: number | null;
+  employee_name: string | null;
+  work_date: string | null;
+}
+
+// A payroll that pays a late-correction plan: a later regular payroll, or a
+// corrective paycheck issued for this run.
+export interface PayrollLateCorrectionTarget {
+  id: number;
+  paying_path: 'next_regular_payroll' | 'corrective_paycheck';
+  start_date: string | null;
+  end_date: string | null;
+  pay_date: string | null;
+  status: string;
+  committed: boolean;
+  voided: boolean;
+}
+
+export interface PayrollLateCorrectionDisposition {
+  id: number;
+  paying_path: 'next_regular_payroll' | 'corrective_paycheck';
+  paying_path_label: string;
+  deliver_by: string;
+  reason: string;
+  approved_by_name: string | null;
+  approved_at: string;
+  target_pay_period_id: number | null;
+  target_pay_period?: PayrollLateCorrectionTarget | null;
+  delivered: boolean;
+  overdue?: boolean;
+  superseded?: boolean;
+  changes: PayrollSourceChange[];
+}
+
+export interface PayrollCorrectionAwaitingDelivery {
+  source: 'native_late_correction' | 'connected_time_tracking';
+  id: number;
+  disposition_id?: number;
+  label: string;
+  paying_path?: PayrollLateCorrectionDisposition['paying_path'];
+  paying_path_label?: string;
+  deliver_by?: string;
+  overdue?: boolean;
+  target_pay_period?: PayrollLateCorrectionTarget | null;
+  change_count?: number;
+  status?: 'pending' | 'error' | 'confirmed' | string;
+  employee_names: string[];
+}
+
+export interface PayrollSourceFreshness {
+  applies: boolean;
+  state: PayrollSourceFreshnessState;
+  code?: string | null;
+  message?: string;
+  stage?: 'staff_approval' | 'client_approval' | 'commit';
+  stage_label?: string;
+  commit_allowed?: boolean;
+  release_allowed?: boolean;
+  disposition_allowed?: boolean;
+  sealed_at?: string | null;
+  sealed_by_name?: string | null;
+  sealed_watermark_at?: string | null;
+  current_watermark_at?: string | null;
+  spanning_started_on?: string;
+  spanning_ended_on?: string;
+  material_ended_on?: string;
+  expected_source_digest?: string;
+  today?: string;
+  latest_deliver_by?: string;
+  paying_paths?: { key: PayrollLateCorrectionDisposition['paying_path']; label: string }[];
+  eligible_target_pay_periods?: PayrollLateCorrectionTarget[];
+  changes?: PayrollSourceChange[];
+  dispositions?: PayrollLateCorrectionDisposition[];
+  accepted_corrections_awaiting_delivery?: PayrollCorrectionAwaitingDelivery[];
+  awaiting_delivery_count?: number;
 }

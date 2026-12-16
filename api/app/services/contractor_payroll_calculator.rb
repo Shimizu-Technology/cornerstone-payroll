@@ -56,6 +56,8 @@ class ContractorPayrollCalculator < PayrollCalculator
       if payroll_item.wage_rate_hours.present?
         calculate_multi_rate_gross_pay
       else
+        # Hours Payroll time priced by rate bucket can't fall back to one rate.
+        Timekeeping::NativeExactPay.honored(payroll_item)
         rate = BigDecimal(payroll_item.pay_rate.to_s)
         @base_pay = wage_earning_amount(contract_hours(payroll_item.hours_worked, payroll_item.overtime_hours) * rate).to_f
         @overtime_pay = 0.0
@@ -179,6 +181,8 @@ class ContractorPayrollCalculator < PayrollCalculator
 
   def build_multi_rate_earning(category, label, hours, rate, amount)
     raw_amount = BigDecimal(hours.to_s) * BigDecimal(rate.to_s)
+    # Exact Payroll time cents can outlast hours that round to zero.
+    raw_amount = BigDecimal(amount.to_s) if raw_amount.zero?
     return if raw_amount.zero?
 
     if raw_amount.positive?
@@ -189,13 +193,23 @@ class ContractorPayrollCalculator < PayrollCalculator
   end
 
   def calculate_multi_rate_gross_pay
-    @multi_rate_entries = payroll_item.wage_rate_hours.map do |entry|
+    honored = Timekeeping::NativeExactPay.honored(payroll_item)
+    @multi_rate_entries = payroll_item.wage_rate_hours.each_with_index.map do |entry, index|
       rate = BigDecimal(entry["rate"].to_s)
       regular_hours = BigDecimal(entry["regular_hours"].to_s)
       overtime_hours = BigDecimal(entry["overtime_hours"].to_s)
       holiday_hours = BigDecimal(entry["holiday_hours"].to_s)
       pto_hours = BigDecimal(entry["pto_hours"].to_s)
       worked_hours = contract_hours(regular_hours, overtime_hours)
+      # Payroll time saves each rate's worked pay in exact cents from the
+      # reviewed seconds (straight time at the rate); hours rounded to
+      # hundredths would drift from the preview. NativeExactPay decides which
+      # paychecks may use them; any other paycheck prices hours x rate.
+      contract_pay = if honored[index]
+        BigDecimal(entry["regular_pay"].to_s) + BigDecimal(entry["overtime_pay"].to_s)
+      else
+        wage_earning_amount(worked_hours * rate)
+      end
 
       {
         label: entry["label"],
@@ -205,7 +219,7 @@ class ContractorPayrollCalculator < PayrollCalculator
         holiday_hours: holiday_hours.to_f,
         pto_hours: pto_hours.to_f,
         contract_hours: worked_hours.to_f,
-        contract_pay: wage_earning_amount(worked_hours * rate),
+        contract_pay: contract_pay,
         holiday_pay: wage_earning_amount(holiday_hours * rate),
         pto_pay: wage_earning_amount(pto_hours * rate)
       }

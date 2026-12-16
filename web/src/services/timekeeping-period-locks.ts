@@ -22,12 +22,15 @@ export interface TimekeepingPeriodLocksWorkspace {
 }
 
 /** Timekeeping period locks (p2.09): lock reviewed dates, audited unlock. */
-export const timekeepingPeriodLocksApi = {
-  list: () => api.get<TimekeepingPeriodLocksWorkspace>('/admin/timekeeping_period_locks'),
+const createTimekeepingPeriodLocksApi = (base: '/admin' | '/client') => ({
+  list: () => api.get<TimekeepingPeriodLocksWorkspace>(`${base}/timekeeping_period_locks`),
 
   lock: (payload: { action_key: string; starts_on: string; ends_on: string; reason: string }) =>
-    api.post<{ lock: TimekeepingPeriodLock }>('/admin/timekeeping_period_locks', payload),
+    api.post<{ lock: TimekeepingPeriodLock }>(`${base}/timekeeping_period_locks`, payload),
 
   unlock: (lockId: string, payload: { action_key: string; reason: string }) =>
-    api.post<{ lock: TimekeepingPeriodLock }>(`/admin/timekeeping_period_locks/${lockId}/unlock`, payload),
-};
+    api.post<{ lock: TimekeepingPeriodLock }>(`${base}/timekeeping_period_locks/${lockId}/unlock`, payload),
+});
+
+export const timekeepingPeriodLocksApi = createTimekeepingPeriodLocksApi('/admin');
+export const clientTimekeepingPeriodLocksApi = createTimekeepingPeriodLocksApi('/client');

@@ -32,6 +32,14 @@ class InvoiceRecipient < ApplicationRecord
   # hidden from every Payroll, AI and finance API surface. Invoice.payroll_visible
   # applies it to invoices.
   scope :payroll_visible, -> { where(tax_practice_origin: false) }
+  # Customers a client profitability link may count under: eligible for firm
+  # reports and in the book the report reads fees from. Links are found by a
+  # Tax client's legacy ID, or its native ID once the organization's Tax
+  # Practice timekeeping master is on (p4.05); a Tax Practice recipient never
+  # qualifies either way.
+  scope :linkable_for_profitability, lambda { |organization, finance_book|
+    eligible_for_firm_reports(organization).where(finance_book_id: finance_book&.id)
+  }
   scope :active, -> { where(active: true) }
   scope :alphabetical, -> { order(:name, :id) }
 

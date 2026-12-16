@@ -18,12 +18,12 @@ Each step has a ✅ check. Do the check before the next step. If a check fails, 
   `bundle exec rails runner 'puts ActiveRecord::Base.connection.select_value("SHOW max_connections")'`
   Write the number down. Part 1 uses it.
 
-Names used below. Change them only if the name is taken.
+Production already uses the Oregon employee API. Verify its settings and skip creation for existing resources.
 
 | Thing | Value |
 |---|---|
-| Render service | `cornerstone-payroll-employee-api` |
-| Employee API URL | `https://cornerstone-payroll-employee-api.onrender.com` |
+| Render service | `cornerstone-payroll-usw-employee-api` |
+| Employee API URL | `https://cornerstone-payroll-usw-employee-api.onrender.com` |
 | Netlify site | `cornerstone-payroll-employee` |
 | Employee site URL | `https://cornerstone-payroll-employee.netlify.app` |
 | MoSa's address | `mosas.shimizu-technology.com` (company 6) |
@@ -41,8 +41,8 @@ Render → New → Web Service → the `cornerstone-payroll` repo.
 
 | Field | Value |
 |---|---|
-| Name | `cornerstone-payroll-employee-api` |
-| Region | Same region as the database: Singapore until the Dec 19, 2026 [region move](../runbooks/REGION_MOVE_US_WEST_PLAN.md), Oregon after it |
+| Name | `cornerstone-payroll-usw-employee-api` |
+| Region | Oregon, alongside Neon (`aws-us-west-2`) since the [Dec 12, 2026 region move](../runbooks/REGION_MOVE_US_WEST_PLAN.md) |
 | Branch | `main` |
 | Root directory | `api` |
 | Language | Ruby |
@@ -74,7 +74,7 @@ Don't change anything on the Payroll services.
 Wait for the first deploy to go live, then:
 
 ```bash
-API=https://cornerstone-payroll-employee-api.onrender.com
+API=https://cornerstone-payroll-usw-employee-api.onrender.com
 curl -si $API/up | head -1                                    # HTTP/2 200
 curl -s  $API/health/dependencies                             # {"status":"ok"}
 curl -s -o /dev/null -w '%{http_code}\n' $API/api/v1/admin/companies   # 404
@@ -143,7 +143,7 @@ Both Netlify sites read the same `web/netlify.toml`. What makes this one the emp
 | Variable | Value |
 |---|---|
 | `VITE_APP_SURFACE` | `employee` |
-| `VITE_API_URL` | `https://cornerstone-payroll-employee-api.onrender.com/api/v1` |
+| `VITE_API_URL` | `https://cornerstone-payroll-usw-employee-api.onrender.com/api/v1` |
 | `VITE_CLERK_PUBLISHABLE_KEY` | The production `pk_live_` key |
 | `VITE_AUTH_ENABLED` | `true` |
 | `DEPLOYMENT_ENV` and `VITE_DEPLOYMENT_ENV` | `production` (both) |
@@ -235,7 +235,7 @@ Wait until Netlify shows the certificate as issued (a few minutes).
 
 ```bash
 HOST=mosas.shimizu-technology.com
-API=https://cornerstone-payroll-employee-api.onrender.com
+API=https://cornerstone-payroll-usw-employee-api.onrender.com
 
 # TLS: certificate is valid for the host
 curl -sv https://$HOST/ -o /dev/null 2>&1 | grep -E 'subject:|expire date|SSL certificate verify ok'

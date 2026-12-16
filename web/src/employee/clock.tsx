@@ -13,6 +13,7 @@ import {
   MapPin,
   Plus,
   RefreshCw,
+  Repeat,
   ShieldAlert,
   Trash2,
   Utensils,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import { Link, useSearchParams } from 'react-router';
 import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, type EmployeeApi } from './api';
+import { notifyTimekeepingLiveChange } from '../lib/timekeeping-live-refresh';
 import type {
   ClockBreak,
   ClockBreakType,
@@ -39,13 +41,16 @@ import type {
 } from './contracts';
 import { isClockReviewException } from './contracts';
 import { useReadySession } from './contexts';
+import { PhoneCutoffNoticeBlock } from './cutoffNotice';
 import { focusHeadingOnNextScreen } from './focus';
 import { shortDate } from './format';
 import { ScheduleWindowNote } from './schedule-shifts';
+import { hoursLabel, type ClockHoursAlerts, type ClockWorkCategory, type HoursAlertThreshold } from './clock-rules-contracts';
 import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { WORK_LINES_PATH } from './work-lines';
 import { WORK_SUMMARY_PATH } from './work-summary';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
+import { resolveWorkChoicesAt, singleChoiceDefaults } from '@/lib/timekeeping-work-choices';
 
 interface PendingClockAttempt {
   action: 'clock_in' | 'clock_out' | 'break_start' | 'break_end';
@@ -60,25 +65,13 @@ interface PendingClockAttempt {
   practiceClientId?: string | null;
   practiceCategoryId?: string | null;
   practiceTaskId?: string | null;
-  /** The one reading taken for this clock-in, so Retry resends the same punch. */
+  /**
+   * The one reading taken for this clock-in, kept in memory only so Retry
+   * within this tab can resend while fresh. Never written to sessionStorage.
+   */
   location?: ClockLocationReading | null;
   /** When that reading was taken (epoch ms). A stale one is re-read on Retry. */
   locationCapturedAt?: number | null;
-}
-
-function storedLocation(value: unknown): ClockLocationReading | null {
-  if (!value || typeof value !== 'object') return null;
-  const reading = value as Record<string, unknown>;
-  if (reading.status === 'refused') return { status: 'refused' };
-  if (reading.status === 'unavailable') {
-    const reason = reading.reason === 'timeout' || reading.reason === 'unsupported' ? reading.reason : 'position_unavailable';
-    return { status: 'unavailable', reason };
-  }
-  if (reading.status === 'captured' && typeof reading.latitude === 'number' && typeof reading.longitude === 'number'
-    && typeof reading.accuracyMeters === 'number') {
-    return { status: 'captured', latitude: reading.latitude, longitude: reading.longitude, accuracyMeters: reading.accuracyMeters };
-  }
-  return null;
 }
 
 const LOCATION_TIMEOUT_MS = 15_000;
@@ -159,7 +152,7 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
     const parsed = JSON.parse(raw) as Partial<PendingClockAttempt>;
     const { action } = parsed;
     if ((action === 'clock_in' || action === 'clock_out' || action === 'break_start' || action === 'break_end') && typeof parsed.actionKey === 'string' && parsed.actionKey.trim() !== '') {
-      return {
+      const attempt: PendingClockAttempt = {
         action,
         actionKey: parsed.actionKey,
         shiftId: parsed.shiftId ?? null,
@@ -172,11 +165,14 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
         practiceClientId: typeof parsed.practiceClientId === 'string' && parsed.practiceClientId.trim() !== '' ? parsed.practiceClientId : null,
         practiceCategoryId: typeof parsed.practiceCategoryId === 'string' && parsed.practiceCategoryId.trim() !== '' ? parsed.practiceCategoryId : null,
         practiceTaskId: typeof parsed.practiceTaskId === 'string' && parsed.practiceTaskId.trim() !== '' ? parsed.practiceTaskId : null,
-        location: storedLocation(parsed.location),
-        locationCapturedAt: typeof parsed.locationCapturedAt === 'number' && Number.isFinite(parsed.locationCapturedAt)
-          ? parsed.locationCapturedAt
-          : null,
+        // Never restore coordinates from browser storage; Retry reacquires location after a reload.
+        location: null,
+        locationCapturedAt: null,
       };
+      if ('location' in parsed || 'locationCapturedAt' in parsed) {
+        writePendingAttempt(linkId, attempt);
+      }
+      return attempt;
     }
     return null;
   } catch {
@@ -186,8 +182,27 @@ function readPendingAttempt(linkId: string): PendingClockAttempt | null {
 
 function writePendingAttempt(linkId: string, attempt: PendingClockAttempt | null): void {
   try {
-    if (attempt) sessionStorage.setItem(pendingStorageKey(linkId), JSON.stringify(attempt));
-    else sessionStorage.removeItem(pendingStorageKey(linkId));
+    if (attempt) {
+      // Strip precise coordinates before writing to sessionStorage so only the
+      // duplicate-safe retry key and punch choices survive a reload.
+      const storable: Omit<PendingClockAttempt, 'location' | 'locationCapturedAt'> = {
+        action: attempt.action,
+        actionKey: attempt.actionKey,
+        shiftId: attempt.shiftId,
+        breakId: attempt.breakId,
+        breakType: attempt.breakType,
+        ...(typeof attempt.fullyRelieved === 'boolean' ? { fullyRelieved: attempt.fullyRelieved } : {}),
+        siteId: attempt.siteId,
+        workCategoryId: attempt.workCategoryId,
+        assignmentVersion: attempt.assignmentVersion,
+        practiceClientId: attempt.practiceClientId,
+        practiceCategoryId: attempt.practiceCategoryId,
+        practiceTaskId: attempt.practiceTaskId,
+      };
+      sessionStorage.setItem(pendingStorageKey(linkId), JSON.stringify(storable));
+    } else {
+      sessionStorage.removeItem(pendingStorageKey(linkId));
+    }
   } catch {
     // Ignore storage quota or privacy-mode errors; in-memory state still tracks the retry key.
   }
@@ -316,7 +331,7 @@ function formatDuration(seconds: number | null): string | null {
 function breakTypeLabel(breakType: ClockBreakType): string {
   switch (breakType) {
     case 'paid_rest': return 'Paid rest';
-    case 'unpaid_meal': return 'Unpaid meal';
+    case 'unpaid_meal': return 'Lunch break';
     case 'on_duty_meal': return 'On-duty meal';
   }
 }
@@ -378,6 +393,10 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'Your active break state needs a refresh before recovering clock-out.';
     case 'invalid_break_time':
       return 'Check the break start and end times (breaks must fall within the shift and cannot end before they start).';
+    case 'invalid_breaks':
+      return 'Check the break entries (up to 10 breaks per shift) and try again.';
+    case 'invalid_break_type':
+      return 'Choose a valid break type offered by your employer.';
     case 'invalid_break_relief':
       return 'Check the meal relief selection (an on-duty or interrupted meal stays paid).';
     case 'invalid_recovery_parameters':
@@ -394,6 +413,18 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'It is too early to clock in for your shift. Check when you can clock in under your next shift.';
     case 'scheduled_shift_ended':
       return 'Your shift has already ended, so the clock cannot start a new one. Ask your manager to record any time you worked after it.';
+    case 'schedule_required':
+      return 'You have no shift scheduled today, and this company needs one to clock in. Ask your manager to clock you in if you need to work.';
+    case 'period_locked':
+      return 'That pay period is locked, so the change could not be saved. Ask your manager for help.';
+    case 'on_break':
+      return 'End your break before switching work category.';
+    case 'segment_too_short':
+      return 'That was less than a minute after your last change, so nothing was switched. Wait a minute, then switch.';
+    case 'same_work_category':
+      return "You're already working under that category.";
+    case 'too_many_switches':
+      return 'This shift has reached the most work category switches allowed. Ask your manager for help.';
     case 'exception_already_recorded':
       return 'That exception is already recorded for this shift.';
     case 'meal_waiver_ineligible_duration':
@@ -432,8 +463,16 @@ function conflictMessage(error: EmployeeApiError): string {
       return 'That work category has been archived and cannot be selected for new work.';
     case 'no_active_assignment':
       return 'You do not have an active work choice assignment. You can still clock in without selecting a site or category.';
+    case 'no_assignment_at_time':
+      return 'You did not have a work site or category assigned when that shift started. Leave work site and work category blank, or ask your manager for help.';
     case 'incomplete_work_choice':
-      return 'Select both a site and a work category, or leave both blank to clock in.';
+      return 'Select both a work site and a work category, or leave both blank.';
+    case 'invalid_site':
+      return 'Choose a valid work site from your assigned list.';
+    case 'invalid_work_category':
+      return 'Choose a valid work category from your assigned list.';
+    case 'invalid_assignment_version':
+      return 'Your assigned schedule or work choices changed. We refreshed your current choices below.';
     case 'work_choice_retired':
       return 'That client, category or task is no longer available. Your time was not started. Choose from the updated list below.';
     case 'work_choice_merged':
@@ -640,6 +679,26 @@ function usePhoneClock(refreshOnEntry = false) {
     }
   }, [api, linkId, reportError, update]);
 
+  // A category switch (p3.02): the confirmed category shows at once, then the
+  // clock is read again to reconcile the rest. Resolves false when that read
+  // failed, so the switcher can say what's shown may be out of date.
+  const reconcileSwitch = useCallback(async (workCategory: ClockWorkCategory | null): Promise<boolean> => {
+    if (workCategory && state.status === 'ready') update({ ...state.data, workCategory });
+    const refreshSeq = ++refreshSeqRef.current;
+    try {
+      const fresh = await api.clockStatus(linkId);
+      if (activeLinkRef.current === linkId && refreshSeqRef.current === refreshSeq) update(fresh);
+      return true;
+    } catch (refreshError: unknown) {
+      if (activeLinkRef.current !== linkId || refreshSeqRef.current !== refreshSeq) return true;
+      if (isSessionError(refreshError)) {
+        reportError(refreshError);
+        return true;
+      }
+      return false;
+    }
+  }, [api, linkId, reportError, state, update]);
+
   const applyOrRefresh = useCallback(async (
     result: PhoneClockActionResult,
     isStillCurrent: () => boolean,
@@ -700,6 +759,7 @@ function usePhoneClock(refreshOnEntry = false) {
 
       if (!completionIsCurrent()) return;
       clearPending();
+      notifyTimekeepingLiveChange(attempt.action);
       await applyOrRefresh(result, () => activeLinkRef.current === linkId);
     } catch (error: unknown) {
       if (!completionIsCurrent()) return;
@@ -892,7 +952,11 @@ function usePhoneClock(refreshOnEntry = false) {
       if (attempt.action === 'recovery' && error instanceof EmployeeApiError &&
         (error.kind === 'break_mismatch' || error.kind === 'no_active_break' ||
           error.kind === 'active_break_end_required' || error.kind === 'shift_already_completed' ||
-          error.kind === 'shift_mismatch' || error.kind === 'inconsistent_active_break')) {
+          error.kind === 'shift_mismatch' || error.kind === 'inconsistent_active_break' ||
+          error.kind === 'assignment_changed' || error.kind === 'site_not_assigned' ||
+          error.kind === 'site_archived' || error.kind === 'work_category_not_assigned' ||
+          error.kind === 'work_category_archived' || error.kind === 'no_active_assignment' ||
+          error.kind === 'no_assignment_at_time' || error.kind === 'invalid_assignment_version')) {
         await refreshClock(isCurrent);
       }
       return { ok: false, error: error instanceof EmployeeApiError ? conflictMessage(error) : 'Could not save this time record.' };
@@ -921,6 +985,7 @@ function usePhoneClock(refreshOnEntry = false) {
     state,
     reload,
     reloadChoices,
+    reconcileSwitch,
     choicesNotice,
     reloadingChoices,
     pending,
@@ -1062,6 +1127,8 @@ function ClockActionControls({
         <LiveClockTime timezone={data.timezone} serverNow={data.serverNow} observedAtMs={data.observedAtMs} />
       </div>
 
+      {data.hoursAlerts && <HoursAlertLine alerts={data.hoursAlerts} />}
+
       {active ? (
         <div className="space-y-1">
           <p className="font-semibold text-neutral-900">
@@ -1073,14 +1140,17 @@ function ClockActionControls({
           </p>
           {active.workChoice && (
             <p className="text-sm text-neutral-700">
-              {active.workChoice.siteName} · {active.workChoice.workCategoryName}
+              {active.workChoice.siteName} · {data.workCategory?.current?.name ?? active.workChoice.workCategoryName}
             </p>
+          )}
+          {!active.workChoice && data.workCategory?.current && (
+            <p className="text-sm text-neutral-700">{data.workCategory.current.name}</p>
           )}
           {active.practiceChoice && <PracticeChoiceLine choice={active.practiceChoice} />}
           {activeBreak && (
             <p className="text-sm font-medium text-amber-800">
               {breakTypeLabel(activeBreak.breakType)} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}
-              {activeBreak.breakType === 'unpaid_meal' ? ' (30m+ qualifies as unpaid meal)' : ' (paid)'}
+              {activeBreak.breakType === 'unpaid_meal' ? ` · Unpaid only if you do no work for the entire break and it lasts at least ${(activeBreak.minimumUnpaidMealSeconds ?? 1800) / 60} min.` : ' (paid)'}
             </p>
           )}
           <BreakTotalsLine shift={active} />
@@ -1238,32 +1308,22 @@ function ClockActionControls({
           )}
           {data.status === 'working' && active && (
             <>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <EmpButton
-                  variant="secondary"
-                  disabled={submitting}
-                  onClick={() => startBreak('paid_rest', active.id)}
-                >
-                  <Coffee aria-hidden="true" className="size-4" />
-                  Paid rest
-                </EmpButton>
-                <EmpButton
-                  variant="secondary"
-                  disabled={submitting}
-                  onClick={() => startBreak('unpaid_meal', active.id)}
-                >
-                  <Utensils aria-hidden="true" className="size-4" />
-                  Unpaid meal
-                </EmpButton>
-                <EmpButton
-                  variant="secondary"
-                  disabled={submitting}
-                  onClick={() => startBreak('on_duty_meal', active.id)}
-                >
-                  <Utensils aria-hidden="true" className="size-4" />
-                  On-duty meal
-                </EmpButton>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(data.breakTypes ?? ['paid_rest', 'unpaid_meal'] as const).map((type) => (
+                  <EmpButton key={type} variant="secondary" disabled={submitting} onClick={() => startBreak(type, active.id)}>
+                    {type === 'paid_rest' ? <Coffee aria-hidden="true" className="size-4 shrink-0" /> : <Utensils aria-hidden="true" className="size-4 shrink-0" />}
+                    <span className="min-w-0 whitespace-normal text-left">
+                      {type === 'paid_rest' ? 'Rest break' : type === 'unpaid_meal' ? 'Lunch break' : 'On-duty meal'}{' '}
+                      <span className="block text-sm font-medium">
+                        {type === 'paid_rest' ? `${data.restBreakMinutes ?? 15} min · Paid`
+                          : type === 'unpaid_meal' ? `Unpaid if ${data.minimumUnpaidMealMinutes ?? 30}+ min off duty · Shorter counts as paid`
+                            : 'Paid · Staying on duty'}
+                      </span>
+                    </span>
+                  </EmpButton>
+                ))}
               </div>
+              <WorkCategorySwitcher clock={clock} disabled={submitting} />
               <EmpButton variant="secondary" block disabled={submitting} onClick={() => clockOut(active.id)}>
                 <LogOut aria-hidden="true" className="size-5" />
                 Clock out
@@ -1280,7 +1340,7 @@ function ClockActionControls({
                     checked={mealFullyRelieved}
                     onChange={(e) => setMealFullyRelieved(e.target.checked)}
                   />
-                  <span>I was fully relieved of all duty for the entire meal period (uninterrupted)</span>
+                  <span>I was completely off duty and did no work for the entire lunch break.</span>
                 </label>
               )}
               <EmpButton
@@ -1352,14 +1412,148 @@ function ClockActionControls({
   );
 }
 
+function thresholdText(label: string, threshold: HoursAlertThreshold): string {
+  return `${label} ${hoursLabel(threshold.workedSeconds)} of ${hoursLabel(threshold.thresholdMinutes * 60)}`;
+}
+
+/**
+ * Today's and this workweek's hours against the company's alerts (p3.02). Always
+ * the same two lines while an alert is set, so passing one changes the tone,
+ * never the layout (UI-07). It's a heads-up only; pay doesn't change.
+ */
+function HoursAlertLine({ alerts }: { alerts: ClockHoursAlerts }): ReactElement {
+  const parts = [
+    alerts.daily && thresholdText('Today', alerts.daily),
+    alerts.weekly && thresholdText('This week', alerts.weekly),
+  ].filter((part): part is string => Boolean(part));
+  const passed = [
+    alerts.daily?.exceeded && "today's",
+    alerts.weekly?.exceeded && "this week's",
+  ].filter((part): part is string => Boolean(part));
+  return (
+    <div
+      className={`rounded-lg border p-2.5 text-sm ${alerts.triggered ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-neutral-200 bg-neutral-50 text-neutral-700'}`}
+      role="status"
+      data-testid="hours-alert"
+    >
+      <p className="font-semibold">
+        {alerts.triggered ? `Hours alert: you passed ${passed.join(' and ')} hours alert` : 'Hours so far'}
+      </p>
+      <p>{parts.join(' · ')}. Alerts are a heads-up for you and your manager; they don't change your pay.</p>
+    </div>
+  );
+}
+
+/**
+ * Switch what you're working on without clocking out (p3.02). The shift stays
+ * one shift; the switch is saved under its own action key, so tapping again
+ * after a lost connection never saves it twice.
+ */
+function WorkCategorySwitcher({
+  clock,
+  disabled,
+}: {
+  clock: ReturnType<typeof usePhoneClock>;
+  disabled: boolean;
+}): ReactElement | null {
+  const { api, state: session, reportError } = useReadySession();
+  // Demo companies only (p3.02), even where the phone clock is open.
+  const enabled = session.info.features.clockRules === true;
+  const [targetId, setTargetId] = useState('');
+  const [attempt, setAttempt] = useState<{ categoryId: string; actionKey: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
+  const [refreshWarning, setRefreshWarning] = useState(false);
+
+  const data = clock.state.status === 'ready' ? clock.state.data : null;
+  const currentId = data?.workCategory?.current?.id ?? null;
+  const allowed = data?.workChoices?.allowedWorkCategories;
+  const options = useMemo(() => (allowed ?? []).filter((category) => category.id !== currentId), [allowed, currentId]);
+  useEffect(() => {
+    if (targetId && !options.some((category) => category.id === targetId)) setTargetId('');
+  }, [options, targetId]);
+
+  // With nothing left to switch to, the picker goes but a switch's
+  // confirmation and any refresh warning stay.
+  const canSwitch = options.length > 0;
+  if (!enabled || !data || clock.isViewOnly || (!canSwitch && !notice && !refreshWarning)) return null;
+
+  const submit = async () => {
+    if (!targetId) return;
+    const next = attempt?.categoryId === targetId ? attempt : { categoryId: targetId, actionKey: createActionKey() };
+    setAttempt(next);
+    setSaving(true);
+    setNotice(null);
+    setRefreshWarning(false);
+    try {
+      const result = await api.switchWorkCategory(clock.linkId, next.actionKey, next.categoryId);
+      setAttempt(null);
+      setTargetId('');
+      setNotice({ tone: 'good', text: `Switched to ${result.entry.toWorkCategoryName}.` });
+      notifyTimekeepingLiveChange('category_switch');
+      if (!(await clock.reconcileSwitch(result.workCategory))) setRefreshWarning(true);
+    } catch (error: unknown) {
+      if (isSessionError(error)) {
+        reportError(error);
+        return;
+      }
+      if (isRetryableClockError(error)) {
+        setNotice({ tone: 'bad', text: "We couldn't confirm the switch. Tap Switch work again to finish it safely." });
+        return;
+      }
+      setAttempt(null);
+      setNotice({ tone: 'bad', text: error instanceof EmployeeApiError ? conflictMessage(error) : 'We could not switch your work. Try again.' });
+      if (!(await clock.reconcileSwitch(null))) setRefreshWarning(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2 rounded-lg border border-neutral-200 p-2.5" data-testid="work-category-switch">
+      {canSwitch && (
+        <>
+          <label className="block text-sm">
+            <span className="emp-label-quiet mb-1 block">Switch work category</span>
+            <select
+              aria-label="Switch to work category"
+              className="emp-input w-full"
+              disabled={disabled || saving}
+              value={targetId}
+              onChange={(event) => setTargetId(event.target.value)}
+            >
+              <option value="">Choose what you're working on now</option>
+              {options.map((category) => (
+                <option key={category.id} value={category.id}>{category.name}</option>
+              ))}
+            </select>
+          </label>
+          <EmpButton variant="secondary" block disabled={disabled || saving || !targetId} onClick={() => { void submit(); }}>
+            <Repeat aria-hidden="true" className="size-4" />
+            {saving ? 'Switching…' : 'Switch work'}
+          </EmpButton>
+        </>
+      )}
+      {notice && <FormMessage tone={notice.tone}>{notice.text}</FormMessage>}
+      {refreshWarning && (
+        <FormMessage tone="bad">
+          Your time clock couldn&apos;t be refreshed just now, so other details here may be out of date. Reopen Time to see the latest.
+        </FormMessage>
+      )}
+    </div>
+  );
+}
+
 /** Compact clock card shown on the Home screen only when timekeeping.phone_clock is on. */
 export function ClockHomeCard(): ReactElement | null {
   const clock = usePhoneClock();
   if (!clock.enabled) return null;
+  const cutoffAvailable = clock.state.status === 'ready' && clock.state.data.cutoffControlsEnabled === true;
 
   return (
     <Card title="Time clock">
       <ClockActionControls clock={clock} showHistoryLink />
+      <PhoneCutoffNoticeBlock available={cutoffAvailable} />
     </Card>
   );
 }
@@ -1396,9 +1590,9 @@ function BreakEvidenceList({ breaks }: { breaks: ClockBreak[] }): ReactElement |
           const tag = brk.status === 'active'
             ? 'In progress'
             : brk.qualifyingUnpaidMeal
-              ? 'Unpaid · qualifying 30m+'
+              ? `Unpaid · qualifying ${(brk.minimumUnpaidMealSeconds ?? 1800) / 60}m+`
               : brk.breakType === 'unpaid_meal'
-                ? (brk.fullyRelieved === false ? 'Paid · interrupted' : brk.fullyRelieved === null ? 'Paid · relief unconfirmed' : 'Paid · under 30m')
+                ? (brk.fullyRelieved === false ? 'Paid · interrupted' : brk.fullyRelieved === null ? 'Paid · relief unconfirmed' : `Paid · under ${(brk.minimumUnpaidMealSeconds ?? 1800) / 60}m`)
                 : 'Paid';
           return (
             <li key={brk.id} className="flex flex-wrap items-center justify-between gap-2">
@@ -1737,6 +1931,9 @@ interface RecoveryBreakDraft {
   fullyRelieved: boolean;
 }
 
+const MAX_RECOVERY_BREAKS = 10;
+const MAX_RECOVERY_SHIFT_MS = 24 * 3600 * 1000;
+
 function ManualRecoveryCard({
   clock,
   presetLocationBlocked = false,
@@ -1756,6 +1953,8 @@ function ManualRecoveryCard({
   const [startTime, setStartTime] = useState('08:00');
   const [endDate, setEndDate] = useState(presetLocation && state.status === 'ready' ? state.data.localDate : '');
   const [endTime, setEndTime] = useState('17:00');
+  const [selectedSiteId, setSelectedSiteId] = useState('');
+  const [selectedWorkCategoryId, setSelectedWorkCategoryId] = useState('');
   const [target, setTarget] = useState<{ shiftId: string | null; breakId: string | null } | null>(null);
   const [activeBreakEndDate, setActiveBreakEndDate] = useState('');
   const [activeBreakEndTime, setActiveBreakEndTime] = useState('');
@@ -1764,6 +1963,19 @@ function ManualRecoveryCard({
   const [breaks, setBreaks] = useState<RecoveryBreakDraft[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [choicesRefreshWarning, setChoicesRefreshWarning] = useState<string | null>(null);
+  const [unconfirmedRefresh, setUnconfirmedRefresh] = useState(false);
+  const lastChoiceContextRef = useRef<{ shiftStartIso: string | null; windowKey: string } | null>(null);
+
+  const readyWorkChoices = state.status === 'ready' ? state.data.workChoices : undefined;
+  const recoveryShiftStartIso = recoveryKind === 'outage_shift'
+    ? guamLocalToIso(startDate, startTime)
+    : null;
+  const resolvedChoices = useMemo(
+    () => resolveWorkChoicesAt(readyWorkChoices, recoveryShiftStartIso),
+    [readyWorkChoices, recoveryShiftStartIso],
+  );
+  const hasChoices = resolvedChoices.status === 'matched';
 
   useEffect(() => {
     if (state.status !== 'ready' || presetChecked) return;
@@ -1775,6 +1987,74 @@ function ManualRecoveryCard({
       setEndDate((prev) => prev || state.data.localDate);
     }
   }, [open, presetChecked, presetLocationBlocked, state]);
+
+  useEffect(() => {
+    if (!open) {
+      lastChoiceContextRef.current = null;
+      setChoicesRefreshWarning(null);
+      setUnconfirmedRefresh(false);
+      return;
+    }
+    if (state.status !== 'ready') return;
+
+    const prev = lastChoiceContextRef.current;
+    if (!prev) {
+      lastChoiceContextRef.current = { shiftStartIso: recoveryShiftStartIso, windowKey: resolvedChoices.windowKey };
+      const defaults = singleChoiceDefaults(resolvedChoices);
+      setSelectedSiteId(defaults.siteId);
+      setSelectedWorkCategoryId(defaults.workCategoryId);
+      setChoicesRefreshWarning(null);
+      setUnconfirmedRefresh(false);
+      return;
+    }
+
+    if (recoveryKind === 'outage_shift' && recoveryShiftStartIso === null) {
+      // Start date/time is temporarily blank/incomplete while retyping: keep
+      // prior windowKey and pending refresh confirmation intact until valid again.
+      return;
+    }
+
+    const shiftStartChanged = prev.shiftStartIso !== recoveryShiftStartIso;
+    const windowChanged = prev.windowKey !== resolvedChoices.windowKey;
+    lastChoiceContextRef.current = { shiftStartIso: recoveryShiftStartIso, windowKey: resolvedChoices.windowKey };
+
+    // Only reset refresh confirmation / re-seed single choices when the user
+    // moved the shift start into a different assignment window.
+    if (shiftStartChanged && windowChanged) {
+      setChoicesRefreshWarning(null);
+      setUnconfirmedRefresh(false);
+      if (resolvedChoices.status !== 'matched') {
+        setSelectedSiteId('');
+        setSelectedWorkCategoryId('');
+        return;
+      }
+      const nextSite = selectedSiteId && resolvedChoices.allowedSites.some((site) => site.id === selectedSiteId)
+        ? selectedSiteId
+        : (selectedSiteId === '' && resolvedChoices.allowedSites.length === 1 ? resolvedChoices.allowedSites[0].id : '');
+      const nextCategory = selectedWorkCategoryId && resolvedChoices.allowedWorkCategories.some((cat) => cat.id === selectedWorkCategoryId)
+        ? selectedWorkCategoryId
+        : (selectedWorkCategoryId === '' && resolvedChoices.allowedWorkCategories.length === 1 ? resolvedChoices.allowedWorkCategories[0].id : '');
+      if (nextSite !== selectedSiteId) setSelectedSiteId(nextSite);
+      if (nextCategory !== selectedWorkCategoryId) setSelectedWorkCategoryId(nextCategory);
+      return;
+    }
+
+    // Either start time moved within the same assignment window (preserve any
+    // pending refresh warning and never auto-substitute), or a background
+    // refresh changed available choices without moving windows.
+    const siteInvalid = selectedSiteId !== ''
+      && (resolvedChoices.status !== 'matched' || !resolvedChoices.allowedSites.some((site) => site.id === selectedSiteId));
+    const categoryInvalid = selectedWorkCategoryId !== ''
+      && (resolvedChoices.status !== 'matched' || !resolvedChoices.allowedWorkCategories.some((cat) => cat.id === selectedWorkCategoryId));
+    if (siteInvalid || categoryInvalid) {
+      if (siteInvalid) setSelectedSiteId('');
+      if (categoryInvalid) setSelectedWorkCategoryId('');
+      setChoicesRefreshWarning(
+        'Available work sites or categories changed while you were editing. Select a current option below, or confirm submitting without a work site and category.',
+      );
+      setUnconfirmedRefresh(true);
+    }
+  }, [open, state.status, recoveryKind, recoveryShiftStartIso, resolvedChoices, selectedSiteId, selectedWorkCategoryId]);
 
   if (state.status !== 'ready') return null;
   const data = state.data;
@@ -1788,8 +2068,17 @@ function ManualRecoveryCard({
   const hasDifferentShift = target !== null && target.shiftId !== activeShiftId;
   const targetChanged = target === null || hasDifferentShift || target.breakId !== activeBreakId;
   const missedClockOut = recoveryKind === 'missed_clock_out';
+  const allowedSites = resolvedChoices.status === 'matched' ? resolvedChoices.allowedSites : [];
+  const allowedCategories = resolvedChoices.status === 'matched' ? resolvedChoices.allowedWorkCategories : [];
+  const offeredBreakTypes: readonly ClockBreakType[] = data.breakTypes && data.breakTypes.length > 0
+    ? data.breakTypes
+    : ['paid_rest', 'unpaid_meal'];
+  const minUnpaidMealMinutes = data.minimumUnpaidMealMinutes ?? 30;
+  const siteAutoOnly = !unconfirmedRefresh && allowedSites.length === 1 && selectedSiteId === allowedSites[0].id && selectedWorkCategoryId === '';
+  const categoryAutoOnly = !unconfirmedRefresh && allowedCategories.length === 1 && selectedWorkCategoryId === allowedCategories[0].id && selectedSiteId === '';
+  const partialChoice = !missedClockOut && hasChoices && ((selectedSiteId !== '') !== (selectedWorkCategoryId !== '')) && !siteAutoOnly && !categoryAutoOnly;
 
-  const bindCurrentTarget = () => {
+  const bindCurrentTarget = (): void => {
     if (hasDifferentShift) {
       setEndDate(defaultDate);
       setEndTime('');
@@ -1804,7 +2093,7 @@ function ManualRecoveryCard({
     setError(null);
   };
 
-  const openForm = () => {
+  const openForm = (): void => {
     setStartDate((prev) => prev || defaultDate);
     setEndDate((prev) => prev || defaultDate);
     if (missedClockOut && !target) bindCurrentTarget();
@@ -1812,13 +2101,16 @@ function ManualRecoveryCard({
     setError(null);
   };
 
-  const addBreakDraft = () => {
+  const addBreakDraft = (): void => {
+    if (breaks.length >= MAX_RECOVERY_BREAKS) return;
     const baseDate = startDate || defaultDate;
+    const defaultType: ClockBreakType = offeredBreakTypes.includes('unpaid_meal') ? 'unpaid_meal' : offeredBreakTypes[0];
+    setError(null);
     setBreaks((current) => [
       ...current,
       {
         id: createActionKey(),
-        breakType: 'unpaid_meal',
+        breakType: defaultType,
         startDate: baseDate,
         startTime: '12:00',
         endDate: baseDate,
@@ -1848,22 +2140,71 @@ function ManualRecoveryCard({
       setError('Enter a valid Guam clock-in date and time.');
       return;
     }
+    if (!missedClockOut && inIso) {
+      const inMs = Date.parse(inIso);
+      const outMs = Date.parse(outIso);
+      if (outMs <= inMs) {
+        setError('Clock-out time must be after clock-in time.');
+        return;
+      }
+      if (outMs - inMs > MAX_RECOVERY_SHIFT_MS) {
+        setError('Recovered shift cannot exceed 24 hours.');
+        return;
+      }
+    }
+    if (!missedClockOut && unconfirmedRefresh) {
+      setError('Available work sites or categories changed while you were editing. Select a current option or click Continue without site & category before saving.');
+      return;
+    }
+    if (partialChoice) {
+      setError('Choose both a work site and a work category, or leave both blank.');
+      return;
+    }
+
     const breakToClose = missedClockOut ? activeBreak : null;
     const activeBreakEndIso = breakToClose ? guamLocalToIso(activeBreakEndDate, activeBreakEndTime) : null;
     if (breakToClose && !activeBreakEndIso) {
       setError('Enter the actual Guam date and time your active break ended.');
       return;
     }
+    if (breakToClose && activeBreakEndIso) {
+      const breakStartMs = Date.parse(breakToClose.startedAt);
+      const breakEndMs = Date.parse(activeBreakEndIso);
+      const shiftOutMs = Date.parse(outIso);
+      if (!Number.isNaN(breakStartMs) && breakEndMs <= breakStartMs) {
+        setError('Active break end time must be after the break started.');
+        return;
+      }
+      if (breakEndMs > shiftOutMs) {
+        setError('Active break end time cannot be after clock-out time.');
+        return;
+      }
+    }
 
-    const formattedBreaks: RecoveryInput['breaks'] = [];
-    if (!missedClockOut) {
-      for (const item of breaks) {
+    const formattedBreaks: NonNullable<RecoveryInput['breaks']> = [];
+    if (!missedClockOut && inIso) {
+      const inMs = Date.parse(inIso);
+      const outMs = Date.parse(outIso);
+      const validatedIntervals: Array<{ startMs: number; endMs: number }> = [];
+      for (let idx = 0; idx < breaks.length; idx += 1) {
+        const item = breaks[idx];
         const bStart = guamLocalToIso(item.startDate, item.startTime);
         const bEnd = guamLocalToIso(item.endDate, item.endTime);
         if (!bStart || !bEnd) {
           setError('Enter valid Guam dates and times for each break.');
           return;
         }
+        const bStartMs = Date.parse(bStart);
+        const bEndMs = Date.parse(bEnd);
+        if (bEndMs <= bStartMs) {
+          setError(`Break ${idx + 1} must end after it starts.`);
+          return;
+        }
+        if (bStartMs < inMs || bEndMs > outMs) {
+          setError(`Break ${idx + 1} must fall within the shift window.`);
+          return;
+        }
+        validatedIntervals.push({ startMs: bStartMs, endMs: bEndMs });
         formattedBreaks.push({
           breakType: item.breakType,
           startedAt: bStart,
@@ -1871,7 +2212,16 @@ function ManualRecoveryCard({
           ...(item.breakType === 'unpaid_meal' ? { fullyRelieved: item.fullyRelieved } : {}),
         });
       }
+      validatedIntervals.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+      for (let idx = 1; idx < validatedIntervals.length; idx += 1) {
+        if (validatedIntervals[idx].startMs < validatedIntervals[idx - 1].endMs) {
+          setError('Breaks cannot overlap each other.');
+          return;
+        }
+      }
     }
+
+    const includeWorkChoice = !missedClockOut && resolvedChoices.status === 'matched' && selectedSiteId !== '' && selectedWorkCategoryId !== '';
 
     setSubmitting(true);
     const result = await recoverTime({
@@ -1881,6 +2231,11 @@ function ManualRecoveryCard({
       shiftId: missedClockOut ? target?.shiftId : null,
       clockedInAt: inIso,
       clockedOutAt: outIso,
+      ...(includeWorkChoice ? {
+        siteId: selectedSiteId,
+        workCategoryId: selectedWorkCategoryId,
+        assignmentVersion: resolvedChoices.assignmentVersion,
+      } : {}),
       ...(breakToClose ? {
         activeBreakId: target?.breakId,
         activeBreakEndedAt: activeBreakEndIso,
@@ -1896,25 +2251,26 @@ function ManualRecoveryCard({
   return (
     <Card title="Manual time recovery">
       {!open ? (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           <p className="text-sm text-neutral-700">
             Missed a punch or had an outage? Record recovered worked time in Pacific/Guam (ChST) with a source and reason.
           </p>
-          <EmpButton variant="secondary" className="emp-btn-small" onClick={openForm}>
+          <EmpButton variant="secondary" className="emp-btn-small min-h-[44px]" onClick={openForm}>
             <Wrench aria-hidden="true" className="size-4" />
             Recover missed punch or outage
           </EmpButton>
         </div>
       ) : (
-        <form onSubmit={handleSubmit} className="space-y-3">
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block text-xs font-medium text-neutral-700">
               Recovery type
               <select
-                className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                 value={recoveryKind}
                 onChange={(e) => {
                   const nextKind = e.target.value as ClockRecoveryKind;
+                  setError(null);
                   setRecoveryKind(nextKind);
                   if (nextKind !== 'outage_shift' && recoverySource === 'location_blocked') setRecoverySource('missed_punch');
                   if (nextKind === 'missed_clock_out' && target === null) bindCurrentTarget();
@@ -1928,9 +2284,12 @@ function ManualRecoveryCard({
             <label className="block text-xs font-medium text-neutral-700">
               Source
               <select
-                className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                 value={recoverySource}
-                onChange={(e) => setRecoverySource(e.target.value as ClockRecoverySource)}
+                onChange={(e) => {
+                  setError(null);
+                  setRecoverySource(e.target.value as ClockRecoverySource);
+                }}
               >
                 <option value="outage">System outage</option>
                 <option value="missed_punch">Missed punch</option>
@@ -1951,14 +2310,19 @@ function ManualRecoveryCard({
                 {hasDifferentShift ? 'The active shift changed.' : 'The active break changed.'} Confirm the shift that started at{' '}
                 {formatClockDateTime(activeShift.clockedInAt, activeShift.timezone)} before saving.
               </FormMessage>
-              <EmpButton variant="secondary" type="button" className="emp-btn-small" onClick={bindCurrentTarget}>
+              <EmpButton variant="secondary" type="button" className="emp-btn-small min-h-[44px]" onClick={bindCurrentTarget}>
                 Use current shift
               </EmpButton>
             </div>
           )}
+          {missedClockOut && activeShift?.workChoice && !targetChanged && (
+            <p className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-700">
+              Recorded at clock-in: {activeShift.workChoice.siteName} · {activeShift.workChoice.workCategoryName}
+            </p>
+          )}
 
           {missedClockOut && activeBreak && !targetChanged && (
-            <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-2.5">
+            <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
               <p className="text-xs font-medium text-amber-900">
                 Active {breakTypeLabel(activeBreak.breakType).toLowerCase()} started at {formatClockTime(activeBreak.startedAt, activeBreak.timezone)}. Enter when it actually ended:
               </p>
@@ -1968,9 +2332,12 @@ function ManualRecoveryCard({
                   <input
                     type="date"
                     required
-                    className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                     value={activeBreakEndDate}
-                    onChange={(e) => setActiveBreakEndDate(e.target.value)}
+                    onChange={(e) => {
+                      setError(null);
+                      setActiveBreakEndDate(e.target.value);
+                    }}
                   />
                 </label>
                 <label className="block text-xs font-medium text-neutral-700">
@@ -1978,18 +2345,24 @@ function ManualRecoveryCard({
                   <input
                     type="time"
                     required
-                    className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                     value={activeBreakEndTime}
-                    onChange={(e) => setActiveBreakEndTime(e.target.value)}
+                    onChange={(e) => {
+                      setError(null);
+                      setActiveBreakEndTime(e.target.value);
+                    }}
                   />
                 </label>
               </div>
               {activeBreak.breakType === 'unpaid_meal' && (
-                <label className="flex items-center gap-2 text-xs text-neutral-800">
+                <label className="flex min-h-[44px] items-center gap-2 text-xs text-neutral-800">
                   <input
                     type="checkbox"
                     checked={activeBreakFullyRelieved}
-                    onChange={(e) => setActiveBreakFullyRelieved(e.target.checked)}
+                    onChange={(e) => {
+                      setError(null);
+                      setActiveBreakFullyRelieved(e.target.checked);
+                    }}
                   />
                   <span>Fully relieved of all duty for the entire meal period (uninterrupted)</span>
                 </label>
@@ -1998,15 +2371,18 @@ function ManualRecoveryCard({
           )}
 
           {recoveryKind === 'outage_shift' && (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block text-xs font-medium text-neutral-700">
                 Clock-in date (ChST)
                 <input
                   type="date"
                   required
-                  className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                  className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                   value={startDate}
-                  onChange={(e) => setStartDate(e.target.value)}
+                  onChange={(e) => {
+                    setError(null);
+                    setStartDate(e.target.value);
+                  }}
                 />
               </label>
               <label className="block text-xs font-medium text-neutral-700">
@@ -2014,23 +2390,29 @@ function ManualRecoveryCard({
                 <input
                   type="time"
                   required
-                  className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                  className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                   value={startTime}
-                  onChange={(e) => setStartTime(e.target.value)}
+                  onChange={(e) => {
+                    setError(null);
+                    setStartTime(e.target.value);
+                  }}
                 />
               </label>
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block text-xs font-medium text-neutral-700">
               Clock-out date (ChST)
               <input
                 type="date"
                 required
-                className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                 value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
+                onChange={(e) => {
+                  setError(null);
+                  setEndDate(e.target.value);
+                }}
               />
             </label>
             <label className="block text-xs font-medium text-neutral-700">
@@ -2038,87 +2420,214 @@ function ManualRecoveryCard({
               <input
                 type="time"
                 required
-                className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+                className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                 value={endTime}
-                onChange={(e) => setEndTime(e.target.value)}
+                onChange={(e) => {
+                  setError(null);
+                  setEndTime(e.target.value);
+                }}
               />
             </label>
           </div>
 
+          {recoveryKind === 'outage_shift' && choicesRefreshWarning && (
+            <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3" role="alert" data-testid="recovery-choices-refresh-warning">
+              <p className="text-xs font-medium text-amber-900">{choicesRefreshWarning}</p>
+              <EmpButton
+                type="button"
+                variant="secondary"
+                className="emp-btn-small min-h-[44px]"
+                onClick={() => {
+                  setError(null);
+                  setSelectedSiteId('');
+                  setSelectedWorkCategoryId('');
+                  setUnconfirmedRefresh(false);
+                  setChoicesRefreshWarning(null);
+                }}
+              >
+                Continue without site &amp; category
+              </EmpButton>
+            </div>
+          )}
+
+          {recoveryKind === 'outage_shift' && resolvedChoices.status === 'no_assignment_for_date' && (
+            <p
+              className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-700"
+              data-testid="recovery-no-assignment-for-date"
+            >
+              Assignment details for that shift date aren&apos;t available here — you can still submit this shift untagged.
+            </p>
+          )}
+
+          {recoveryKind === 'outage_shift' && hasChoices && (
+            <div className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50/70 p-3" data-testid="recovery-work-choices">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block text-xs font-medium text-neutral-700">
+                  Work site (optional)
+                  <select
+                    aria-label="Recovery work site"
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
+                    disabled={submitting}
+                    value={selectedSiteId}
+                    onChange={(e) => {
+                      const nextSite = e.target.value;
+                      setError(null);
+                      setSelectedSiteId(nextSite);
+                      if (unconfirmedRefresh && nextSite !== '' && selectedWorkCategoryId !== '') {
+                        setUnconfirmedRefresh(false);
+                        setChoicesRefreshWarning(null);
+                      }
+                    }}
+                  >
+                    <option value="">No site selected</option>
+                    {allowedSites.map((site) => (
+                      <option key={site.id} value={site.id}>
+                        {site.name}{site.isPrimary ? ' (Primary)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block text-xs font-medium text-neutral-700">
+                  Work category / job (optional)
+                  <select
+                    aria-label="Recovery work category"
+                    className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
+                    disabled={submitting}
+                    value={selectedWorkCategoryId}
+                    onChange={(e) => {
+                      const nextCategory = e.target.value;
+                      setError(null);
+                      setSelectedWorkCategoryId(nextCategory);
+                      if (unconfirmedRefresh && selectedSiteId !== '' && nextCategory !== '') {
+                        setUnconfirmedRefresh(false);
+                        setChoicesRefreshWarning(null);
+                      }
+                    }}
+                  >
+                    <option value="">No work category selected</option>
+                    {allowedCategories.map((category) => (
+                      <option key={category.id} value={category.id}>
+                        {category.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              {partialChoice && (
+                <p className="text-xs text-amber-800">Choose both a work site and a work category, or leave both blank.</p>
+              )}
+              {siteAutoOnly && (
+                <p className="text-xs text-neutral-600">
+                  Choose a work category to tag this shift at {allowedSites[0].name}, or leave it blank.
+                </p>
+              )}
+              {categoryAutoOnly && (
+                <p className="text-xs text-neutral-600">
+                  Choose a work site to tag this shift under {allowedCategories[0].name}, or leave it blank.
+                </p>
+              )}
+            </div>
+          )}
+
           {recoveryKind === 'outage_shift' && (
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-neutral-700">Breaks during recovered shift (optional)</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-neutral-700">Breaks (optional)</span>
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1 text-xs font-medium text-neutral-700 underline"
+                  disabled={submitting || breaks.length >= MAX_RECOVERY_BREAKS}
+                  className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 text-xs font-medium text-neutral-800 underline disabled:opacity-50"
                   onClick={addBreakDraft}
                 >
                   <Plus aria-hidden="true" className="size-3.5" />
                   Add break
                 </button>
               </div>
+              {breaks.length >= MAX_RECOVERY_BREAKS && (
+                <p className="text-xs text-neutral-600">You can record up to {MAX_RECOVERY_BREAKS} breaks per shift.</p>
+              )}
               {breaks.map((item, idx) => (
-                <div key={item.id} className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50 p-2.5">
+                <div key={item.id} className="space-y-2 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
                   <div className="flex items-center justify-between gap-2">
                     <select
                       aria-label={`Break ${idx + 1} type`}
-                      className="rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs"
+                      className="min-h-[44px] rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                       value={item.breakType}
                       onChange={(e) => {
                         const next = e.target.value as ClockBreakType;
+                        setError(null);
                         setBreaks((curr) => curr.map((row) => row.id === item.id ? { ...row, breakType: next } : row));
                       }}
                     >
-                      <option value="paid_rest">Paid rest</option>
-                      <option value="unpaid_meal">Unpaid meal</option>
-                      <option value="on_duty_meal">On-duty meal</option>
+                      {offeredBreakTypes.map((type) => (
+                        <option key={type} value={type}>
+                          {type === 'paid_rest' ? 'Paid rest' : type === 'unpaid_meal' ? 'Unpaid meal' : 'On-duty meal'}
+                        </option>
+                      ))}
                     </select>
                     <button
                       type="button"
-                      className="text-xs text-red-700"
+                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-xs text-red-700 hover:bg-red-50"
                       aria-label={`Remove break ${idx + 1}`}
-                      onClick={() => setBreaks((curr) => curr.filter((row) => row.id !== item.id))}
+                      onClick={() => {
+                        setError(null);
+                        setBreaks((curr) => curr.filter((row) => row.id !== item.id));
+                      }}
                     >
-                      <Trash2 aria-hidden="true" className="size-3.5" />
+                      <Trash2 aria-hidden="true" className="size-4" />
                     </button>
                   </div>
                   <div className="grid gap-2 sm:grid-cols-2">
                     {(['start', 'end'] as const).map((endpoint) => (
-                      <div key={endpoint} className="space-y-1">
+                      <div key={endpoint} className="space-y-1.5">
                         <p className="text-xs font-medium text-neutral-700">{endpoint === 'start' ? 'Start' : 'End'} (ChST)</p>
                         <input
                           type="date"
                           required
                           aria-label={`Break ${idx + 1} ${endpoint} date`}
-                          className="w-full rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs"
+                          className="min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                           value={endpoint === 'start' ? item.startDate : item.endDate}
-                          onChange={(e) => setBreaks((curr) => curr.map((row) => row.id === item.id
-                            ? { ...row, [`${endpoint}Date`]: e.target.value }
-                            : row))}
+                          onChange={(e) => {
+                            setError(null);
+                            setBreaks((curr) => curr.map((row) => row.id === item.id
+                              ? { ...row, [`${endpoint}Date`]: e.target.value }
+                              : row));
+                          }}
                         />
                         <input
                           type="time"
                           required
                           aria-label={`Break ${idx + 1} ${endpoint} time`}
-                          className="w-full rounded-lg border border-neutral-300 bg-white px-2 py-1 text-xs"
+                          className="min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                           value={endpoint === 'start' ? item.startTime : item.endTime}
-                          onChange={(e) => setBreaks((curr) => curr.map((row) => row.id === item.id
-                            ? { ...row, [`${endpoint}Time`]: e.target.value }
-                            : row))}
+                          onChange={(e) => {
+                            setError(null);
+                            setBreaks((curr) => curr.map((row) => row.id === item.id
+                              ? { ...row, [`${endpoint}Time`]: e.target.value }
+                              : row));
+                          }}
                         />
                       </div>
                     ))}
                   </div>
                   {item.breakType === 'unpaid_meal' && (
-                    <label className="flex items-center gap-2 text-xs text-neutral-700">
-                      <input
-                        type="checkbox"
-                        checked={item.fullyRelieved}
-                        onChange={(e) => setBreaks((curr) => curr.map((row) => row.id === item.id ? { ...row, fullyRelieved: e.target.checked } : row))}
-                      />
-                      <span>Fully relieved of all duty (uninterrupted)</span>
-                    </label>
+                    <div className="space-y-1">
+                      <label className="flex min-h-[44px] items-center gap-2 text-xs text-neutral-700">
+                        <input
+                          type="checkbox"
+                          checked={item.fullyRelieved}
+                          onChange={(e) => {
+                            setError(null);
+                            setBreaks((curr) => curr.map((row) => row.id === item.id ? { ...row, fullyRelieved: e.target.checked } : row));
+                          }}
+                        />
+                        <span>Fully relieved of all duty (uninterrupted)</span>
+                      </label>
+                      <p className="text-xs text-neutral-600">
+                        Unpaid only if off duty for at least {minUnpaidMealMinutes} min; shorter or interrupted meals stay paid.
+                      </p>
+                    </div>
                   )}
                 </div>
               ))}
@@ -2130,10 +2639,13 @@ function ManualRecoveryCard({
             <textarea
               required
               rows={2}
-              className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
+              className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
               placeholder={recoverySource === 'location_blocked' ? 'Where you worked and why the phone placed you off site' : 'Describe the outage or missed punch'}
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => {
+                setError(null);
+                setReason(e.target.value);
+              }}
             />
           </label>
 
@@ -2142,13 +2654,13 @@ function ManualRecoveryCard({
           <div className="flex flex-wrap gap-2">
             <EmpButton
               type="submit"
-              className="emp-btn-small"
+              className="emp-btn-small min-h-[44px]"
               disabled={submitting || clock.recordSubmitting || !!clock.pendingRecord || (missedClockOut && (!activeShift || targetChanged))}
             >
               <Wrench aria-hidden="true" className="size-4" />
               {submitting ? 'Saving recovery…' : 'Save recovered time'}
             </EmpButton>
-            <EmpButton variant="secondary" type="button" className="emp-btn-small" disabled={submitting} onClick={() => setOpen(false)}>
+            <EmpButton variant="secondary" type="button" className="emp-btn-small min-h-[44px]" disabled={submitting} onClick={() => setOpen(false)}>
               Cancel
             </EmpButton>
           </div>
@@ -2194,11 +2706,13 @@ export function ClockScreen(): ReactElement {
   }
 
   const canEdit = clock.state.status === 'ready' && clock.state.data.canClock && !clock.isViewOnly;
+  const cutoffAvailable = clock.state.status === 'ready' && clock.state.data.cutoffControlsEnabled === true;
 
   return (
     <Page title="Time clock" before={back}>
       <Card title="Current status">
         <ClockActionControls clock={clock} showHistoryLink={false} onRecoverLocation={recoverLocation} />
+        <PhoneCutoffNoticeBlock available={cutoffAvailable} />
       </Card>
 
       {canEdit && (clock.pendingRecord || clock.recordRetryError) && (
