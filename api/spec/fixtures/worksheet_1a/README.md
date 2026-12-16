@@ -4,10 +4,12 @@
 | --- | --- |
 | `projected_2027.json` | Test-only 2027 manifest built from Rev. Proc. 2026-35 projections. Its source says `"status": "projection"`, so the production importer rejects it. |
 | `projected_2027_golden.json` | 30 independent golden cases for the projected manifest. |
-| `final_2027.json` | **Placeholder.** The reviewed final 2027 manifest goes here. |
-| `final_2027_golden.json` | **Placeholder.** The independently checked final 2027 golden cases go here. |
+| `final_2027.json` | Final 2027 manifest from IRS Pub 15-T (2027), posted Dec 9, 2026 (`irs-prior/p15t--2027.pdf`, SHA-256 `5479773e…d58`). Written by `scripts/tax/diff_final_pub15t.rb` and passed by `scripts/tax/audit_worksheet_1a_manifest.rb`. Benjo's row check is still to come. |
+| `final_2027_golden.json` | 30 golden cases for the final manifest. The auditor recomputed every case from the final rows and got the same cents as the projected cases. Benjo's spreadsheet check is still to come. |
 
 ## Filling the final 2027 slot
+
+Both files were filled on Dec 16, 2026. The final 2027 tables match the Dec 2 early-release draft and the projection in every cell. If Benjo's audit or an IRS correction changes a value, replace both files again as below.
 
 Fill both final files on the day the IRS publishes the final 2027 Publication 15-T, after Benjo's audit (`docs/tax/2027_FINAL_TABLES_DAY_OF.md`, Steps 1–4). Never fill them from the Nov 12 early-release draft or from the Rev. Proc. 2026-35 projections.
 
