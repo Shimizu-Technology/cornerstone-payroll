@@ -37,6 +37,27 @@ module Timekeeping
         external_workforce_history#snapshot_started external_workforce_history#snapshot_completed
       ].freeze
 
+      # Converted rows tied to a snapshot: as their latest observation, by
+      # their original record, or as the snapshot that conflicted with them.
+      # One fixed statement per model (statements keep their evidence in
+      # summary_evidence, obligations in evidence_summary).
+      TIED_TO_SNAPSHOT = {
+        "ExternalWorkforceStatementRecord" => <<~SQL.squish,
+          external_workforce_statement_records.external_workforce_snapshot_id = :snapshot
+          OR external_workforce_statement_records.snapshot_record_id IN
+            (SELECT id FROM external_workforce_snapshot_records WHERE company_id = :company AND snapshot_id = :snapshot)
+          OR external_workforce_statement_records.summary_evidence #>> '{checksum_conflict,conflicting_snapshot_id}' = :snapshot_text
+          OR external_workforce_statement_records.summary_evidence #>> '{reconciliation_metadata,latest_snapshot_id}' = :snapshot_text
+        SQL
+        "ExternalWorkforcePayrollObligation" => <<~SQL.squish
+          external_workforce_payroll_obligations.external_workforce_snapshot_id = :snapshot
+          OR external_workforce_payroll_obligations.snapshot_record_id IN
+            (SELECT id FROM external_workforce_snapshot_records WHERE company_id = :company AND snapshot_id = :snapshot)
+          OR external_workforce_payroll_obligations.evidence_summary #>> '{checksum_conflict,conflicting_snapshot_id}' = :snapshot_text
+          OR external_workforce_payroll_obligations.evidence_summary #>> '{reconciliation_metadata,latest_snapshot_id}' = :snapshot_text
+        SQL
+      }.freeze
+
       Error = ExternalWorkforceHistory::Error
 
       attr_reader :company
@@ -208,15 +229,8 @@ module Timekeeping
       # snapshot too, so its restore fails. Workers and pay periods must be
       # this company's.
       def converted(model, snapshot)
-        table = model.table_name
-        summary = "#{table}.#{summary_column(model)}"
-        rows = model.where(company_id: company.id).where(
-          "#{table}.external_workforce_snapshot_id = :snapshot OR #{table}.snapshot_record_id IN " \
-          "(SELECT id FROM external_workforce_snapshot_records WHERE company_id = :company AND snapshot_id = :snapshot) " \
-          "OR #{summary} #>> '{checksum_conflict,conflicting_snapshot_id}' = :snapshot_text " \
-          "OR #{summary} #>> '{reconciliation_metadata,latest_snapshot_id}' = :snapshot_text",
-          snapshot: snapshot.id, company: company.id, snapshot_text: snapshot.id.to_s
-        )
+        rows = model.where(company_id: company.id).where(TIED_TO_SNAPSHOT.fetch(model.name),
+          snapshot: snapshot.id, company: company.id, snapshot_text: snapshot.id.to_s)
         finished = ExternalWorkforceSnapshot.where(company_id: company.id, status: %w[completed verified]).pluck(:id).to_set
         tally = Hash.new(0)
         failures = []
@@ -289,12 +303,14 @@ module Timekeeping
       #   with (PayrollBatchPayloadValidator and OriginalAllocationProof's rule);
       # - the payable lines an applied finalized import must have are read
       #   from its stored payload (each employee's adjustments), not from the
-      #   rows that survive: each needs its allocation and at least one line
-      #   acknowledgement in any lifecycle status (imported at apply,
-      #   committed at reconciliation, then payment), and an allocation the
-      #   payload doesn't name is a stray; every line acknowledgement must
-      #   match its line's hours; a non-supplemental batch needs its batch
-      #   acknowledgement;
+      #   rows that survive. Each is either an ordinary line, needing its
+      #   allocation and at least one line acknowledgement in any lifecycle
+      #   status (imported at apply, committed at reconciliation, then
+      #   payment), or an accounting correction (TimeTracking::CorrectionCoverage),
+      #   needing a disposition that still verifies against the frozen line
+      #   and its exact receipt; never both. An allocation the payload doesn't
+      #   name is a stray; every line acknowledgement must match its line's
+      #   hours; a non-supplemental batch needs its batch acknowledgement;
       # - every receipt resolves to this company's source, items and periods.
       def receipts
         items = PayrollItem.where(company_id: company.id).select(:id)
@@ -314,7 +330,9 @@ module Timekeeping
             .where.not("external_batch_checksum ~ '^[0-9a-f]{64}$'").count
         }
         detail.merge!(import_checksums(imports), acknowledgement_reconciliation(imports, acknowledgements))
-        broken = detail.select { |name, _count| name.end_with?("_unresolved", "_malformed", "_mismatch", "_missing", "_unreconciled", "_unallocated") }
+        broken = detail.select do |name, _count|
+          name.end_with?("_unresolved", "_malformed", "_mismatch", "_missing", "_unreconciled", "_unallocated", "_unverified")
+        end
         detail.merge("intact" => broken.values.all?(&:zero?))
       end
 
@@ -341,6 +359,9 @@ module Timekeeping
           payload_lines(import).map { |entry_id, line_key| [ import.id.to_s, entry_id, line_key ] }
         end
         applied_ids = applied.map { |import| import.id.to_s }.to_set
+        corrections = correction_coverage(imports)
+        corrected = corrections.delete(:covered)
+        ordinary = expected.reject { |key| corrected.include?(key) }
         lines = TimeTrackingEntryAllocation.where(company_id: company.id, time_tracking_import_id: imports.select(:id))
           .pluck(:time_tracking_import_id, :payroll_item_id, :source_time_entry_id, :line_key, :total_hours, :regular_hours, :overtime_hours)
         allocated = lines.to_set { |line| [ line[0], line[2], line[3] ].map(&:to_s) }
@@ -352,12 +373,58 @@ module Timekeeping
         batch_acked = AirePayrollAcknowledgement.where(time_tracking_import_id: batches).distinct.pluck(:time_tracking_import_id)
         {
           "payable_lines_expected" => expected.size,
-          "payable_lines_unallocated" => expected.count { |key| !allocated.include?(key) },
+          "payable_lines_corrected" => expected.size - ordinary.size,
+          "payable_lines_unallocated" => ordinary.count { |key| !allocated.include?(key) },
           "payable_lines_unreconciled" => stray,
-          "entry_acknowledgements_missing" => expected.count { |key| !acked.include?(key) },
+          "correction_lines_unreconciled" => (corrected - expected_set).size + allocated.count { |key| corrected.include?(key) },
+          "entry_acknowledgements_missing" => ordinary.count { |key| !acked.include?(key) },
           "entry_acknowledgements_unreconciled" => unreconciled_acknowledgements(line_acks, lines),
           "batch_acknowledgements_missing" => (batches - batch_acked).size
+        }.merge(corrections)
+      end
+
+      # Accounting corrections in place of ordinary lines, as
+      # TimeTracking::CorrectionCoverage reads them: a disposition must still
+      # verify against its frozen line, original allocation and corrective
+      # item, and carry its receipt, whose payload must prove that exact
+      # disposition. Only a verified disposition with a verified receipt
+      # covers its line; any other fails, and so does a verification that
+      # raises.
+      def correction_coverage(imports)
+        covered = Set.new
+        tally = Hash.new(0)
+        ids = TimeTrackingCorrectionDisposition.where(company_id: company.id, time_tracking_import_id: imports.select(:id))
+          .distinct.pluck(:time_tracking_import_id)
+        imports.where(id: ids).find_each(batch_size: 100) do |import|
+          TimeTracking::CorrectionCoverage.new(import).disposition_states.each do |state|
+            row = state[:record]
+            tally["dispositions"] += 1
+            outcome = correction_outcome(row, state[:verification_error])
+            next tally[outcome] += 1 unless outcome == "verified"
+
+            covered << [ row.time_tracking_import_id, row.source_time_entry_id, row.line_key ].map(&:to_s)
+          end
+        rescue StandardError
+          tally["correction_dispositions_unverified"] += 1
+        end
+        {
+          covered: covered,
+          "correction_dispositions" => tally["dispositions"],
+          "correction_dispositions_unverified" => tally["correction_dispositions_unverified"],
+          "correction_receipts_missing" => tally["correction_receipts_missing"],
+          "correction_receipts_unverified" => tally["correction_receipts_unverified"]
         }
+      end
+
+      def correction_outcome(row, verification_error)
+        return "correction_dispositions_unverified" if verification_error
+
+        receipt = row.time_tracking_correction_receipt
+        return "correction_receipts_missing" unless receipt
+
+        receipt.valid? ? "verified" : "correction_receipts_unverified"
+      rescue StandardError
+        "correction_dispositions_unverified"
       end
 
       # The [time entry ID, line key] of every adjustment line the stored
