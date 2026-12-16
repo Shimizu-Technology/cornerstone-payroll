@@ -1153,30 +1153,22 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       ]))
     end
 
-    it "needs an in-person check" do
-      reset(phone_login, identity_check_method: "phone_call_on_file")
+    it "is refused for a phone login, which staff recover in person with Replace phone login" do
+      %w[phone_call_on_file in_person].each do |method|
+        reset(phone_login, identity_check_method: method)
 
-      expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body).to include("code" => "identity_check_in_person_required", "nothing_changed" => true)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body).to include("code" => "phone_login_use_replace", "nothing_changed" => true)
+      end
       expect(clerk).not_to have_received(:disable_mfa)
+      expect(clerk).not_to have_received(:delete_phone_number)
     end
 
-    it "keeps the sign-in phone even when Clerk has it (wrongly) reserved for the second step" do
-      accounts["user_phone"]["phone_numbers"].first["reserved_for_second_factor"] = true
-      reset(phone_login, identity_check_method: "in_person")
-
-      expect(response).to have_http_status(:ok), response.body
-      expect(clerk).not_to have_received(:delete_phone_number).with("idn_sign_in")
-    end
-
-    it "never removes the sign-in phone, only the second steps" do
-      reset(phone_login, identity_check_method: "in_person")
-
-      expect(response).to have_http_status(:ok), response.body
-      expect(response.parsed_body.dig("data", "phone_numbers_removed")).to eq(1)
-      expect(clerk).to have_received(:delete_phone_number).with("idn_second")
-      expect(clerk).not_to have_received(:delete_phone_number).with("idn_sign_in")
-      expect(accounts["user_phone"]["phone_numbers"].map { |phone| phone["id"] }).to eq([ "idn_sign_in" ])
+    it "would still never list the sign-in phone for removal, even reserved" do
+      account = accounts["user_phone"].deep_dup
+      account["phone_numbers"].first["reserved_for_second_factor"] = true
+      inventory = TwoStepSignInReset.inventory(account, keep_phone: "+16715550123")
+      expect(inventory["phone_numbers"]).to eq([ "idn_second" ])
     end
   end
 end

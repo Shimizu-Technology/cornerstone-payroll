@@ -169,6 +169,19 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(invite.link.reload).to be_invited
     end
 
+    it "renews the window but never changes the password of a sign-up someone already signed in with" do
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      allow(clerk).to receive(:lookup_user).with("user_phone_1")
+        .and_return(user: { "id" => "user_phone_1", "last_sign_in_at" => 1.minute.ago.to_i * 1000 })
+
+      phone_activation(employee, code: invite.code, password: "Attacker-Chosen-2026")
+
+      expect_sign_in_phone
+      expect(clerk).not_to have_received(:update_user_password)
+      expect(clerk).to have_received(:update_public_metadata).with("user_phone_1", hash_including(:payroll_invite_nonce))
+    end
+
     it "never replaces a phone sign-up someone already signed in with; it finishes by signing in or a staff reset" do
       invite = printed_code!(employee)
       phone_activation(employee, code: invite.code)
@@ -711,6 +724,10 @@ RSpec.describe "Employee app phone sign-in", type: :request do
         phone_clerk_user!("user_phone_1", "phone_numbers" => [ { "phone_number" => PHONE, "reserved_for_second_factor" => false,
                                                                 "verification" => { "status" => "verified" } } ])
         get "/api/v1/employee/links", headers: bearer("user_phone_1", fva: [ 0, 0 ], two_factor_enabled: true, sid: "sess_newer")
+        expect(response).to have_http_status(:forbidden)
+
+        phone_clerk_user!("user_phone_1", "email_addresses" => [ { "email_address" => "added.later@example.net" } ])
+        get "/api/v1/employee/links", headers: bearer("user_phone_1", fva: [ 0, 0 ], two_factor_enabled: true, sid: "sess_email")
         expect(response).to have_http_status(:forbidden)
 
         allow(clerk).to receive(:fetch_user).with("user_phone_1").and_return(nil)

@@ -4,6 +4,7 @@ import { ClerkProvider, SignIn, SignUp, useAuth, useClerk, useUser, useReverific
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { beginStepUpOverlay } from '@/components/ui/dialog-overlay';
 import { duplicatePhoneClerkErrors, reverificationCopy } from '@/lib/clerkReverificationCopy';
+import { isPhoneLogin, PHONE_LOGIN_HIDDEN_SECTIONS } from '@/lib/phoneLoginSections';
 // Pinned so a Clerk CDN update can't change the sign-in markup our styles target.
 import { ui as clerkUi } from '@clerk/ui';
 import type { EmployeeBrand } from './brand';
@@ -151,6 +152,8 @@ export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactEle
       state.releaseOverlay = null;
     }
   }, [reverify]);
+  // A phone sign-in login keeps the account it was linked with (lib/phoneLoginSections).
+  const phoneLogin = isPhoneLogin(user);
   const value = useMemo<EmployeeAuthValue>(() => ({
     isSignedIn: Boolean(isSignedIn),
     email,
@@ -160,9 +163,9 @@ export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactEle
     SignInForm: ClerkSignInForm,
     SignUpForm: ClerkSignUpForm,
     stepUp,
-    openAccountSettings: () => openUserProfile(),
+    openAccountSettings: () => openUserProfile(phoneLogin ? { appearance: { elements: PHONE_LOGIN_HIDDEN_SECTIONS } } : undefined),
     AccountSecurityPanel: AccountSecurityProfile,
-  }), [isSignedIn, email, secondStepSetUp, getToken, signOut, stepUp, openUserProfile]);
+  }), [isSignedIn, email, secondStepSetUp, getToken, signOut, stepUp, openUserProfile, phoneLogin]);
   return <EmployeeAuthContext.Provider value={value}>{children}</EmployeeAuthContext.Provider>;
 }
 

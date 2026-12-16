@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
 import { useUser, UserProfile } from '@clerk/react';
+import { isPhoneLogin, PHONE_LOGIN_HIDDEN_SECTIONS } from '@/lib/phoneLoginSections';
 import { TwoStepSignInStatus, type SignInSetting } from './TwoStepSignInStatus';
 
 const SECURITY_HASH = '#/security';
@@ -105,6 +106,7 @@ export function AccountSecurityProfile({ recovery }: { recovery: string }) {
               // sign-in, not a second step. Text codes for two-step sign-in are set
               // up under Two-step verification instead (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
               profileSection__phoneNumbers: { display: 'none' },
+              ...(isPhoneLogin(user) ? PHONE_LOGIN_HIDDEN_SECTIONS : {}),
               // Override Clerk's mobile breakpoint, which sets this row to flex.
               navbarMobileMenuRow: { display: 'none !important' },
               profileSectionPrimaryButton: { minHeight: '44px' },

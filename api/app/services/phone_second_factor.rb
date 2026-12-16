@@ -59,9 +59,15 @@ module PhoneSecondFactor
     Current.clerk_user_snapshots&.dig(subject)
   end
 
-  def acceptable?(_user, summary)
+  # Also the shape the account was bound with, on every check: its one
+  # verified phone is the login's, and nothing else could sign it in or reset
+  # its password (no email, social, web3 or username login). An email added
+  # later would bring a password reset by email that skips the phone.
+  def acceptable?(user, summary)
     return false unless summary.is_a?(Hash) && summary[:password_enabled] == true
     return false unless summary[:totp_enabled] == true || Array(summary[:second_factor_phones]).any?
+    return false unless user.respond_to?(:sign_in_phone_e164) && summary[:verified_phones] == [ user.sign_in_phone_e164 ]
+    return false unless summary[:email_count].to_i.zero? && !summary[:other_logins]
 
     ClerkPhoneSignInGuard.safe?
   end

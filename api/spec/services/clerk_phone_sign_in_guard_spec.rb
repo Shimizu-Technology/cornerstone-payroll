@@ -10,8 +10,8 @@ RSpec.describe ClerkPhoneSignInGuard do
 
   # The shape Clerk's Frontend API environment returned on the development
   # instance with the §8 settings applied (Dec 17, 2026).
-  def settings(phone_first: [], phone_second: [ "phone_code" ], identifier: true, password: true)
-    { "attributes" => {
+  def settings(phone_first: [], phone_second: [ "phone_code" ], identifier: true, password: true, mode: "restricted")
+    { "sign_up" => { "mode" => mode }, "attributes" => {
       "phone_number" => { "enabled" => true, "used_for_first_factor" => identifier, "first_factors" => phone_first,
                           "used_for_second_factor" => phone_second.any?, "second_factors" => phone_second },
       "password" => { "enabled" => password }
@@ -28,6 +28,15 @@ RSpec.describe ClerkPhoneSignInGuard do
     expect(described_class.settings_safe?(settings(identifier: false))).to be(false)
     expect(described_class.settings_safe?(settings(password: false))).to be(false)
     expect(described_class.settings_safe?(nil)).to be(false)
+  end
+
+  it "needs production to stay invite-only, but lets a development instance (staging, local) be open" do
+    expect(described_class.settings_safe?(settings(mode: "public"))).to be(false)
+    expect(described_class.settings_safe?(settings(mode: "public"), restricted: false)).to be(true)
+    expect(described_class.safe?(issuer: issuer, cache: cache, fetch: ->(_) { settings(mode: "public") })).to be(false)
+    Current.reset
+    expect(described_class.safe?(issuer: "https://viable-wombat-55.clerk.accounts.dev", cache: cache,
+      fetch: ->(_) { settings(mode: "public") })).to be(true)
   end
 
   it "remembers a pass, never a refusal or a failure, and refuses when it can't read Clerk" do

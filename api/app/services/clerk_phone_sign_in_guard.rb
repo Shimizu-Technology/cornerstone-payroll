@@ -16,7 +16,7 @@ require "net/http"
 # (Current), so callers warm it before taking row locks. It guards phone
 # sign-ups and phone logins only.
 module ClerkPhoneSignInGuard
-  CACHE_TTL = 10.minutes
+  CACHE_TTL = 2.minutes
   CACHE_KEY = "clerk_phone_sign_in_guard"
   TIMEOUT = 5
   USER_AGENT = "cornerstone-payroll-phone-sign-in-guard"
@@ -36,7 +36,7 @@ module ClerkPhoneSignInGuard
     key = "#{CACHE_KEY}:#{Digest::SHA256.hexdigest(issuer)}"
     return true if read(cache, key)
 
-    result = settings_safe?(fetch.call(issuer))
+    result = settings_safe?(fetch.call(issuer), restricted: !development_instance?(issuer))
     write(cache, key) if result
     result
   rescue StandardError => e
@@ -44,8 +44,12 @@ module ClerkPhoneSignInGuard
     false
   end
 
-  def settings_safe?(user_settings)
+  # restricted: production must stay invite-only, so phone sign-up only ever
+  # happens through Payroll; a development instance (staging and local) may
+  # be open.
+  def settings_safe?(user_settings, restricted: true)
     return false unless user_settings.is_a?(Hash)
+    return false if restricted && user_settings.dig("sign_up", "mode") != "restricted"
 
     phone = user_settings.dig("attributes", "phone_number")
     password = user_settings.dig("attributes", "password")
@@ -53,6 +57,12 @@ module ClerkPhoneSignInGuard
       phone["enabled"] == true && phone["used_for_first_factor"] == true &&
       phone["first_factors"].is_a?(Array) && phone["first_factors"].empty? &&
       phone["used_for_second_factor"] == true && Array(phone["second_factors"]).include?("phone_code")
+  end
+
+  def development_instance?(issuer)
+    URI(issuer).host.to_s.end_with?(".clerk.accounts.dev")
+  rescue URI::InvalidURIError
+    false
   end
 
   # The Frontend API origin, as token verification uses it (CLERK_ISSUER).
@@ -63,7 +73,7 @@ module ClerkPhoneSignInGuard
   # A development instance's Frontend API needs a dev browser token first.
   def fetch_user_settings(issuer)
     query = ""
-    if URI(issuer).host.to_s.end_with?(".clerk.accounts.dev")
+    if development_instance?(issuer)
       dev = request(Net::HTTP::Post, "#{issuer}/v1/dev_browser")
       token = dev["token"] || dev["id"] if dev.is_a?(Hash)
       query = "?#{URI.encode_www_form(__clerk_db_jwt: token)}" if token.is_a?(String)

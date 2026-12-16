@@ -40,6 +40,14 @@ RSpec.describe PhoneSecondFactor do
       expect(described_class.acceptable?(phone_login, summary(totp: true, phones: [ [ "+16715550123", false ] ]))).to be(true)
     end
 
+    it "refuses an account that gained an email, a social login or another sign-in phone after it was linked" do
+      with_email = clerk_user.merge("email_addresses" => [ { "email_address" => "someone@example.net" } ])
+      expect(described_class.acceptable?(phone_login, ClerkInvitationService.phone_summary(with_email))).to be(false)
+      social = clerk_user.merge("external_accounts" => [ { "provider" => "oauth_google" } ])
+      expect(described_class.acceptable?(phone_login, ClerkInvitationService.phone_summary(social))).to be(false)
+      expect(described_class.acceptable?(phone_login, summary(phones: [ [ "+16715550123", true ], [ "+16715550777", false ] ]))).to be(false)
+    end
+
     it "refuses no password, no second step, and any account while Clerk would take a text code first" do
       expect(described_class.acceptable?(phone_login, summary(password: false))).to be(false)
       expect(described_class.acceptable?(phone_login, summary(phones: [ [ "+16715550123", false ] ]))).to be(false)

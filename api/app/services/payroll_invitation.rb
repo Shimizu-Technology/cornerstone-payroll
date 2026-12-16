@@ -170,9 +170,13 @@ class PayrollInvitation
         if previous && !attach && user.email.blank? && user.sign_in_phone_e164 == phone
           # Clerk first, so the link's lock (taken by the block) is never
           # held across the call. A refused block leaves Clerk with a nonce
-          # nobody saved, which only makes the person retry.
-          password_set = @clerk.update_user_password(previous_id, password)
-          return password_set unless password_set[:success]
+          # nobody saved, which only makes the person retry. Once someone
+          # has signed in with it, the password stays theirs: only the
+          # binding window is renewed.
+          unless previous["last_sign_in_at"].present?
+            password_set = @clerk.update_user_password(previous_id, password)
+            return password_set unless password_set[:success]
+          end
 
           nonce = SecureRandom.hex(32)
           unless @clerk.update_public_metadata(previous_id, payroll_invite_nonce: nonce)[:success]

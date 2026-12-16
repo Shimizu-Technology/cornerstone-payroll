@@ -732,12 +732,14 @@ module Api
             }, status: :unprocessable_entity
           end
 
-          # A phone-only employee's number is their sign-in, so a call to it
-          # proves nothing a swapped SIM couldn't (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
-          if identity_check == "phone_call_on_file" && @user.phone_sign_in?
+          # A phone-only employee's text code is their second step: resetting
+          # it would leave the password alone guarding the account until
+          # someone enrolls a new one. They are recovered in person with
+          # Replace phone login instead (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md §5).
+          if @user.phone_sign_in?
             return render json: {
-              error: "This person signs in with their phone, so check who they are in person before resetting two-step sign-in.",
-              code: "identity_check_in_person_required", nothing_changed: true
+              error: "This person signs in with their phone. Check who they are in person, then use Replace phone login on their Employee app panel.",
+              code: "phone_login_use_replace", nothing_changed: true
             }, status: :unprocessable_entity
           end
 
