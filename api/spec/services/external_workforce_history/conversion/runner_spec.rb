@@ -421,6 +421,119 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Runner do
       expect(in_company.call { [ TimekeepingSite.count, TimekeepingLocationPolicy.count ] }).to eq([ 0, 0 ])
     end
 
+    describe "AIRE's live clock_in_location_* keys" do
+      def live_location(enforced: "true")
+        settings([ 91, "clock_in_location_name", "AIRE Services Guam" ], [ 92, "clock_in_location_latitude", "13.4787886" ],
+          [ 93, "clock_in_location_longitude", "144.79611939999998" ], [ 94, "clock_in_location_radius_meters", "75" ],
+          [ 95, "clock_in_location_enforced", enforced ])
+      end
+
+      it "converts all five into the site, its pin and a required location rule, and reconciles every one" do
+        snapshot, result = convert_ready!(worker_rows + live_location + settings([ 96, "default_pay_period", "semimonthly" ]))
+        expect(result[:status]).to eq("completed")
+        items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+        expect(items.keys).to match_array(%w[91 92 93 94 95])
+        expect(items.values.map(&:disposition).uniq).to eq(%w[converted])
+        expect(items.slice("91", "92", "93", "94").values.map(&:target_type).uniq).to eq(%w[TimekeepingSite])
+        expect(items["95"]).to have_attributes(target_type: "TimekeepingLocationPolicy")
+        expect(items["95"].facts).to include("key" => "clock_in_location_enforced", "canonical_key" => "location_enforcement")
+        in_company.call do
+          site = TimekeepingSite.sole
+          expect(site).to have_attributes(name: "AIRE Services Guam", geofence_radius_meters: 75, location_label: "Location from AIRE")
+          # The native pin keeps six decimal places (about 10 cm).
+          expect([ site.latitude, site.longitude ]).to eq([ BigDecimal("13.478789"), BigDecimal("144.796119") ])
+          expect(TimekeepingLocationPolicy.sole).to have_attributes(enforcement: "require", unavailable_action: "block")
+          # A worker converted after the site is assigned to it (Ana has an approval group, so she gets an assignment).
+          assignment = TimekeepingWorkerAssignment.active.sole
+          expect(assignment.employee_id).to eq(ana.id)
+          expect(assignment.assignment_sites.sole).to have_attributes(site_id: site.id, is_primary: true)
+        end
+
+        report = reconcile(company, snapshot)
+        expect(report[:entities].find { |row| row[:entity] == "sites_and_location_rules" }).to include(source_count: 5, converted: 5, unmatched: 0, unexplained_difference: 0)
+        expect(report[:out_of_scope][:record_counts]).to include("setting_not_location" => 1)
+        expect(report).to include(reconciled: true, unexplained_difference_total: 0)
+      end
+
+      it "reads clock_in_location_enforced false as location rules that are off" do
+        convert_ready!(worker_rows + live_location(enforced: "false"))
+        expect(in_company.call { TimekeepingLocationPolicy.sole.enforcement }).to eq("off")
+      end
+
+      it "refuses an enforced value that is not true or false" do
+        snapshot, = convert_ready!(worker_rows + live_location(enforced: "sometimes"))
+        items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+        expect(items["95"]).to have_attributes(disposition: "unmatched", reason_code: "location_enforcement_invalid", owner: "source_data")
+        expect(items["91"]).to have_attributes(disposition: "converted", target_type: "TimekeepingSite")
+      end
+
+      # AIRE stores the text "true" or "false"; anything else is refused rather than guessed at.
+      [ "TRUE", true, " true" ].each do |enforced|
+        it "refuses clock_in_location_enforced #{enforced.inspect}" do
+          snapshot, = convert_ready!(worker_rows + live_location(enforced: enforced))
+          item = conversion_items(company, snapshot).find { |row| row.record_type == "setting" && row.source_id == "95" }
+          expect(item).to have_attributes(disposition: "unmatched", reason_code: "location_enforcement_invalid", owner: "source_data")
+          expect(in_company.call { TimekeepingLocationPolicy.count }).to eq(0)
+        end
+      end
+
+      it "refuses a native enforcement word on clock_in_location_enforced, which only carries true or false" do
+        snapshot, = convert_ready!(worker_rows + live_location(enforced: "flag"))
+        items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+        expect(items["95"]).to have_attributes(disposition: "unmatched", reason_code: "location_enforcement_invalid", owner: "source_data")
+        expect(items["91"]).to have_attributes(disposition: "converted", target_type: "TimekeepingSite")
+        expect(in_company.call { TimekeepingLocationPolicy.count }).to eq(0)
+      end
+
+      it "refuses an out-of-range pin as a site problem and still converts the location rule" do
+        records = worker_rows + settings([ 91, "clock_in_location_name", "AIRE Services Guam" ], [ 92, "clock_in_location_latitude", "91" ],
+          [ 93, "clock_in_location_longitude", "144.79611939999998" ], [ 94, "clock_in_location_radius_meters", "75" ], [ 95, "clock_in_location_enforced", "true" ])
+        snapshot, result = convert_ready!(records)
+        expect(result[:status]).to eq("completed_with_exceptions")
+        items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+        %w[91 92 93 94].each do |id|
+          expect(items[id]).to have_attributes(disposition: "unmatched", reason_code: "site_invalid", owner: "source_data")
+        end
+        expect(items["92"].reason).to include("Latitude must be between -90 and 90")
+        expect(items["95"]).to have_attributes(disposition: "converted", target_type: "TimekeepingLocationPolicy")
+        expect(in_company.call { [ TimekeepingSite.count, TimekeepingLocationPolicy.sole.enforcement ] }).to eq([ 0, "require" ])
+      end
+
+      it "compares names as text, so \"01\" and \"1\" are two different site names" do
+        snapshot, = convert_ready!(worker_rows + settings([ 91, "clock_in_location_name", "01" ], [ 97, "site_name", "1" ], [ 95, "clock_in_location_enforced", "true" ]))
+        items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+        expect(items["91"]).to have_attributes(disposition: "unmatched", reason_code: "location_setting_conflict")
+        expect(items["97"]).to have_attributes(disposition: "unmatched", reason_code: "location_setting_conflict")
+        expect(in_company.call { TimekeepingSite.count }).to eq(0)
+      end
+
+      it "uses the canonical key when both names carry the same value" do
+        snapshot, result = convert_ready!(worker_rows + live_location + settings([ 97, "site_name", "AIRE Services Guam" ], [ 98, "location_radius_meters", "75.0" ]))
+        expect(result[:status]).to eq("completed")
+        expect(conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.map(&:disposition).uniq).to eq(%w[converted])
+        expect(in_company.call { TimekeepingSite.sole.name }).to eq("AIRE Services Guam")
+      end
+
+      it "fails closed on the site when the two names disagree, and still converts the location rule" do
+        snapshot, = convert_ready!(worker_rows + live_location + settings([ 97, "site_name", "Harbor Finch Cafe" ]))
+        items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+        %w[91 92 93 94 97].each do |id|
+          expect(items[id]).to have_attributes(disposition: "unmatched", reason_code: "location_setting_conflict", owner: "source_data")
+        end
+        expect(items["95"]).to have_attributes(disposition: "converted", target_type: "TimekeepingLocationPolicy")
+        expect(in_company.call { [ TimekeepingSite.count, TimekeepingLocationPolicy.sole.enforcement ] }).to eq([ 0, "require" ])
+      end
+
+      it "fails closed on the rule when clock_in_location_enforced disagrees with location_enforcement" do
+        snapshot, = convert_ready!(worker_rows + live_location + settings([ 97, "location_enforcement", "flag" ]))
+        items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+        expect(items["95"]).to have_attributes(disposition: "unmatched", reason_code: "location_setting_conflict")
+        expect(items["97"]).to have_attributes(disposition: "unmatched", reason_code: "location_setting_conflict")
+        expect(items["91"]).to have_attributes(disposition: "converted", target_type: "TimekeepingSite")
+        expect(in_company.call { TimekeepingLocationPolicy.count }).to eq(0)
+      end
+    end
+
     it "names an unavailable action that is not block or flag instead of failing the record" do
       records = worker_rows + settings([ 81, "site_name", "Harbor Finch Cafe" ], [ 82, "location_enforcement", "flag" ], [ 83, "location_unavailable_action", "ignore" ])
       snapshot, = convert_ready!(records)
