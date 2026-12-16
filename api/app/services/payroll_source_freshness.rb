@@ -430,17 +430,28 @@ class PayrollSourceFreshness
     [ "payroll_time_stale", APPLIED_TIME_REAUTHORIZED_MESSAGE, nil ]
   end
 
-  # Calculate Payroll prices an hourly paycheck from today's pay setup. The
-  # hours were reviewed at the rate the application recorded, so a changed
-  # rate or pay basis needs a new review and apply.
+  # Calculate Payroll prices an hourly (or hourly contractor) paycheck from
+  # today's pay setup. The hours were reviewed at the rate and pay basis the
+  # application recorded, so a changed rate or pay basis (on the paycheck or
+  # the worker's period-end compensation) needs a new review and apply.
   # A multi-rate paycheck must also still hold each rate bucket the
   # application recorded: the same rate, hours and exact pay, so hours moved
   # between rates (same totals) still need a new review.
   def pay_changed_since_apply?(items, application)
     lines = application.lines.select { |line| line["outcome"].in?(%w[applied unchanged]) }.index_by { |line| line["employee_id"] }
+    employees = Employee.where(company_id: pay_period.company_id, id: items.select(:employee_id))
+      .preload(:employee_compensation_changes).index_by(&:id)
     items.any? do |item|
       line = lines[item.employee_id]
-      line.nil? || item.employment_type != "hourly" || item.pay_rate.to_d != line["pay_rate"].to_d ||
+      # Applications before contractor support recorded no pay basis: hourly.
+      recorded_basis = line&.fetch("employment_type", "hourly")
+      # The calculator follows the worker's period-end pay basis, which can
+      # change without the paycheck's own employment_type moving with it. A
+      # contractor is paid from the applied hours only while paid by the hour.
+      current = employees[item.employee_id]&.payroll_compensation_on(pay_period.end_date)
+      line.nil? || item.employment_type != recorded_basis || current&.employment_type != recorded_basis ||
+        (recorded_basis == "contractor" && current.contractor_pay_type != "hourly") ||
+        item.pay_rate.to_d != line["pay_rate"].to_d ||
         Timekeeping::NativePayApply.saved_buckets(item.wage_rate_hours) !=
           Timekeeping::NativePayApply.saved_buckets(line["wage_rate_hours"])
     end

@@ -294,8 +294,11 @@ module Timekeeping
         all_profiles_confirmed = ww_entries.all? { |_date, entry| entry[:work_profile_confirmed] == true }
         ww_profile_exempt_flags = (ww_start..ww_end).filter_map { |d| employee_work_profile_for(employee.id, d) }
           .select { |p| p.confirmed? && p.overtime_status != "needs_review" }
-          .map(&:exempt?)
-        entry_exempt_flags = ww_entries.map { |_date, entry| entry[:work_profile_exempt] == true }
+          .map { |p| straight_time_profile?(p) }
+        straight_time_by_date = ww_entries.to_h do |work_date, entry|
+          [ work_date, entry[:work_profile_exempt] == true || contractor_profile?(employee_work_profile_for(employee.id, work_date)) ]
+        end
+        entry_exempt_flags = straight_time_by_date.values
         has_mixed_exemption = entry_exempt_flags.uniq.size > 1 || ww_profile_exempt_flags.uniq.size > 1
         has_held_or_inaccessible = held_dates_by_ww[ww_start].any? || inaccessible_dates_by_ww[ww_start].any?
 
@@ -318,7 +321,7 @@ module Timekeeping
                 work_date: work_date,
                 exact_seconds: entry[:exact_seconds],
                 reported_seconds: entry[:reported_seconds],
-                exempt: entry[:work_profile_exempt] == true
+                exempt: straight_time_by_date.fetch(work_date)
               }
             end,
             weekly_threshold_seconds: weekly_threshold_hours.to_r * 3600,
@@ -649,6 +652,7 @@ module Timekeeping
       business_today = PayrollBusinessClock.date_for(now)
       resolved_by_ww = {}
       priced_by_category = false
+      pay_bases = Set.new
 
       period_workweek_starts.each do |ww_start|
         ww_entries = projected_by_ww[ww_start].sort_by(&:first)
@@ -664,10 +668,20 @@ module Timekeeping
           end
 
           comp = employee.payroll_compensation_on(work_date)
-          if comp.employment_type != "hourly" || work_profile.pay_basis != "hourly" || work_profile.exempt?
+          unless hourly_pay_basis?(comp, work_profile)
             return suppressed_pay_preview(
               "unsupported_pay_basis",
-              "Preview pay estimate is only available for nonexempt hourly workers with verified rate profiles."
+              "Preview pay estimate is only available for nonexempt hourly workers and hourly contractors with verified rate profiles."
+            )
+          end
+
+          # One paycheck has one pay basis: a contractor's straight time and an
+          # employee's overtime can't be priced together.
+          pay_bases << work_profile.pay_basis
+          if pay_bases.size > 1
+            return suppressed_pay_preview(
+              "unsupported_pay_basis",
+              "Pay basis changed between hourly and contractor inside this preview; preview pay is suppressed while worked hours remain preserved."
             )
           end
 
@@ -691,6 +705,15 @@ module Timekeeping
             return suppressed_pay_preview(
               "missing_hourly_rate",
               "No verified hourly rate is configured for preview pay calculation."
+            )
+          end
+
+          # A contractor's paycheck is priced from the exact cents Payroll time
+          # saves per wage rate, so every rate must be a wage rate row.
+          if contractor_profile?(work_profile) && day_rates.any? { |_rate, _label, wage_rate_id, _weight| wage_rate_id.nil? }
+            return suppressed_pay_preview(
+              "missing_hourly_rate",
+              "Add this contractor's hourly rate as a pay rate so preview pay can be priced to the cent."
             )
           end
 
@@ -725,8 +748,14 @@ module Timekeeping
         (worked.any? ? worked : entries).map { |entry| entry[:rate] }.uniq.size > 1
       end
 
+      # A contractor is paid every hour at its own rate (ContractorPayrollCalculator):
+      # straight time only, so no weighted regular rate and no overtime premium.
+      contractor = pay_bases.include?("contractor")
+
       # Fail closed for any mixed-rate workweek lacking explicit verified weighted-average eligibility.
       mixed_workweek_starts.each do |ww_start|
+        next if contractor
+
         unless resolved_by_ww[ww_start].all? { |entry| entry[:work_profile].verified_weighted_mixed_rate? }
           return suppressed_pay_preview(
             "unsupported_mixed_rate",
@@ -739,6 +768,7 @@ module Timekeeping
       # past pay_period.end_date is not yet complete/final, preventing partial-week drift.
       resolved_by_ww.each do |ww_start, entries|
         ww_end = ww_start + 6.days
+        next if contractor
         next unless ww_end > pay_period.end_date && business_today <= ww_end
 
         if mixed_workweek_starts.include?(ww_start) || entries.any? { |entry| entry[:work_profile].verified_weighted_mixed_rate? }
@@ -753,7 +783,8 @@ module Timekeeping
       workweek_calcs, totals = build_workweek_rate_calculations(
         resolved_by_ww: resolved_by_ww,
         pay_period: pay_period,
-        mixed_workweek_starts: mixed_workweek_starts
+        mixed_workweek_starts: mixed_workweek_starts,
+        contractor: contractor
       )
 
       distinct_ww_effective_rates = workweek_calcs.filter_map { |calc| calc["effective_regular_rate"] }.uniq
@@ -762,6 +793,7 @@ module Timekeeping
       if mixed_workweek_starts.empty?
         return {
           "supported" => true,
+          "pay_basis" => pay_bases.first,
           "rate_profile_status" => "verified_single_rate",
           "calculation_method" => "single_rate",
           "rate_source" => priced_by_category ? "work_category" : "wage_rate",
@@ -778,10 +810,31 @@ module Timekeeping
         }
       end
 
+      if contractor
+        return {
+          "supported" => true,
+          "pay_basis" => pay_bases.first,
+          "rate_profile_status" => "verified_contractor_straight_time",
+          "calculation_method" => "contractor_straight_time",
+          "rate_source" => priced_by_category ? "work_category" : "wage_rate",
+          "suppression_reason" => nil,
+          "pay_rate" => nil,
+          "effective_regular_rate" => period_effective_rate,
+          "estimated_straight_time_pay" => totals[:straight_time_pay].to_f,
+          "estimated_overtime_premium_pay" => totals[:overtime_premium_pay].to_f,
+          "estimated_regular_pay" => totals[:regular_pay].to_f,
+          "estimated_overtime_pay" => totals[:overtime_pay].to_f,
+          "estimated_gross_pay" => totals[:gross_pay].to_f,
+          "rate_segments" => rate_segments,
+          "workweek_rate_calculations" => workweek_calcs
+        }
+      end
+
       # Verified mixed-rate profile: 29 CFR §778.115 weighted average weekly regular rate
       # calculated strictly per workweek (never blended across workweeks per §778.104).
       {
         "supported" => true,
+        "pay_basis" => pay_bases.first,
         "rate_profile_status" => "verified_mixed_rate_weighted",
         "calculation_method" => "weighted_average_29_cfr_778_115",
         "rate_source" => priced_by_category ? "work_category" : "wage_rate",
@@ -832,7 +885,7 @@ module Timekeeping
       segments
     end
 
-    def build_workweek_rate_calculations(resolved_by_ww:, pay_period:, mixed_workweek_starts:)
+    def build_workweek_rate_calculations(resolved_by_ww:, pay_period:, mixed_workweek_starts:, contractor: false)
       calculations = []
       total_straight_d = 0.to_d
       total_ot_premium_d = 0.to_d
@@ -911,10 +964,17 @@ module Timekeeping
         total_overtime_d += period_ww_ot_pay_d
         total_gross_d += period_ww_gross_d
 
+        calculation_method = if !is_mixed_ww
+          "single_rate"
+        elsif contractor
+          "contractor_straight_time"
+        else
+          "weighted_average_29_cfr_778_115"
+        end
         calc = {
           "workweek_started_on" => ww_start.iso8601,
           "workweek_ended_on" => (ww_start + 6.days).iso8601,
-          "calculation_method" => is_mixed_ww ? "weighted_average_29_cfr_778_115" : "single_rate",
+          "calculation_method" => calculation_method,
           "workweek_worked_seconds" => ww_worked_sec,
           "workweek_worked_hours" => seconds_to_hours(ww_worked_sec),
           "workweek_overtime_seconds" => ww_ot_sec,
@@ -1443,6 +1503,25 @@ module Timekeeping
         "rate_segments" => [],
         "workweek_rate_calculations" => []
       }
+    end
+
+    # Hourly employees (nonexempt) and hourly 1099 contractors, each on a
+    # matching work profile.
+    def hourly_pay_basis?(comp, work_profile)
+      return false if work_profile.exempt?
+
+      (comp.employment_type == "hourly" && work_profile.pay_basis == "hourly") ||
+        (comp.employment_type == "contractor" && comp.contractor_pay_type == "hourly" && contractor_profile?(work_profile))
+    end
+
+    # A contractor earns the contract rate for every hour (ContractorPayrollCalculator),
+    # so their time allocates like exempt time: all regular, no overtime.
+    def straight_time_profile?(profile)
+      profile.exempt? || contractor_profile?(profile)
+    end
+
+    def contractor_profile?(profile)
+      profile&.pay_basis == "contractor"
     end
 
     def company_workweek_for(company_id, date)
