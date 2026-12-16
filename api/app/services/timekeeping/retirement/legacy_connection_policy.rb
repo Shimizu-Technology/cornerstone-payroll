@@ -50,8 +50,14 @@ module Timekeeping
         return due unless retired.exists?
 
         inactive = PendingWork.for_sources(due.model, retired)
-        logged = AuditLog.where(action: JOB_ACTION, record_type: due.model.name).where.not(record_id: nil)
-        due.merge(inactive).where.not(id: logged.select(:record_id)).limit(100).each { |row| stop?(row) }
+        logged = AuditLog.where(company_id: retired.select(:company_id), action: JOB_ACTION, record_type: due.model.name)
+          .where.not(record_id: nil)
+        due.merge(inactive).where.not(id: logged.select(:record_id)).limit(100).each do |row|
+          # A failed write must not poison a caller's transaction. The next sweep retries the missing audit.
+          AuditLog.transaction(requires_new: true) { stop?(row) }
+        rescue StandardError => e
+          Rails.logger.error("Retirement audit failed: #{e.class.name}")
+        end
         due.where.not(id: inactive.select(:id))
       end
 

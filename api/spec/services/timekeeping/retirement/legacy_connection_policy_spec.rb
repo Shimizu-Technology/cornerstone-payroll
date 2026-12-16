@@ -81,6 +81,25 @@ RSpec.describe Timekeeping::Retirement::LegacyConnectionPolicy do
     expect(audits.count).to eq(1)
   end
 
+  it "dispatches another company's live calendar in the same tick when a retired row's audit fails" do
+    retired = publication
+    source.update!(active: false)
+    live = create(:aire_payroll_calendar_publication)
+    allow(described_class).to receive(:stop?).and_call_original
+    allow(described_class).to receive(:stop?).with(retired).and_raise(StandardError, "private detail")
+    expect(Rails.logger).to receive(:error).once.with("Retirement audit failed: StandardError")
+
+    AirePayrollCalendarDispatchJob.perform_now
+
+    expect(enqueued_jobs).to contain_exactly(hash_including(job: AirePayrollCalendarDeliveryJob, args: [ live.id ]))
+    expect(live.reload.delivery_enqueued_until).to be_present
+    expect(retired.reload.delivery_enqueued_until).to be_nil
+    expect(audits).to be_empty
+    allow(described_class).to receive(:stop?).with(retired).and_call_original
+    AirePayrollCalendarDispatchJob.perform_now
+    expect(audits.pluck(:record_id)).to eq([ retired.id ])
+  end
+
   it "keeps the active connection eligible even when a retired backlog fills a batch and the company has a native fence" do
     stub_const("AirePayrollCalendarPublication::BATCH_SIZE", 1)
     stub_const("AirePayrollEvent::BATCH_SIZE", 1)
