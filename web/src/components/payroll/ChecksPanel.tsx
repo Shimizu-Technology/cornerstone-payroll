@@ -205,8 +205,9 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     // A save still in flight for the previous run no longer holds this one.
     setSavingCheckNumbers(false);
     setPendingAdvance(null);
+    setCheckNumberSaveError(null);
     return invalidatePreview;
-  }, [runScope, invalidatePreview]);
+  }, [runScope, invalidatePreview, setCheckNumberSaveError]);
 
   const invalidateLoad = useCallback(() => { loadRequest.current++; }, []);
 

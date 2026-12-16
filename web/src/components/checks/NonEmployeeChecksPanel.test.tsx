@@ -399,4 +399,114 @@ describe('NonEmployeeChecksPanel next check number confirmation', () => {
     expect(screen.queryByText(/Next check number will change/)).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Save check numbers' })));
   });
+
+  describe('when the worksheet switches pay runs while a save is in flight', () => {
+    const checkB: NonEmployeeCheck = { ...check, id: 77, pay_period_id: 9, payable_to: 'Other run vendor', check_number: '7001' };
+    const panel = (props: Partial<Parameters<typeof NonEmployeeChecksPanel>[0]> = {}) => (
+      <NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" {...props} />
+    );
+
+    it('ignores a stale 409 from run A after switching to run B', async () => {
+      const saveA = deferred<{ updated_count: number }>();
+      api.list.mockImplementation(async ({ pay_period_id }: { pay_period_id: number }) => ({
+        non_employee_checks: [pay_period_id === 9 ? checkB : check],
+      }));
+      api.updateCheckNumbers.mockReturnValueOnce(saveA.promise);
+
+      const view = render(panel({ payPeriodId: 8 }));
+      const fieldA = await screen.findByRole('textbox', { name: 'Check number for Synthetic vendor' });
+      fireEvent.change(fieldA, { target: { value: '9000' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await waitFor(() => expect(api.updateCheckNumbers).toHaveBeenCalledOnce());
+
+      view.rerender(panel({ payPeriodId: 9 }));
+      expect(await screen.findByRole('textbox', { name: 'Check number for Other run vendor' })).toBeTruthy();
+
+      await act(async () => { saveA.reject(askFirst()); });
+      expect(screen.queryByText(/Next check number will change/)).toBeNull();
+      expect(screen.queryByText('Saving…')).toBeNull();
+    });
+
+    it('ignores a late save success from visit 1 after A → B → A without erasing newly typed numbers or calling A callback', async () => {
+      const saveA = deferred<{ updated_count: number }>();
+      api.list.mockImplementation(async ({ pay_period_id }: { pay_period_id: number }) => ({
+        non_employee_checks: [pay_period_id === 9 ? checkB : check],
+      }));
+      api.updateCheckNumbers.mockReturnValueOnce(saveA.promise);
+      const onA = vi.fn();
+
+      const view = render(panel({ payPeriodId: 8, onChecksChanged: onA }));
+      const fieldA = await screen.findByRole('textbox', { name: 'Check number for Synthetic vendor' });
+      fireEvent.change(fieldA, { target: { value: '9000' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await waitFor(() => expect(api.updateCheckNumbers).toHaveBeenCalledOnce());
+
+      view.rerender(panel({ payPeriodId: 9, onChecksChanged: onA }));
+      expect(await screen.findByRole('textbox', { name: 'Check number for Other run vendor' })).toBeTruthy();
+
+      view.rerender(panel({ payPeriodId: 8, onChecksChanged: onA }));
+      const fieldA2 = (await screen.findByRole('textbox', { name: 'Check number for Synthetic vendor' })) as HTMLInputElement;
+      await waitFor(() => expect(fieldA2.disabled).toBe(false));
+      fireEvent.change(fieldA2, { target: { value: '9444' } });
+
+      const listCalls = api.list.mock.calls.length;
+      await act(async () => { saveA.resolve({ updated_count: 1 }); });
+      expect((screen.getByRole('textbox', { name: 'Check number for Synthetic vendor' }) as HTMLInputElement).value).toBe('9444');
+      expect(api.list.mock.calls.length).toBe(listCalls);
+      expect(onA).not.toHaveBeenCalled();
+    });
+
+    it("ignores A's late refresh after switching to B: B's pending save stays pending", async () => {
+      const refreshA = deferred<{ non_employee_checks: NonEmployeeCheck[] }>();
+      let listCallsForA = 0;
+      api.list.mockImplementation(({ pay_period_id }: { pay_period_id: number }) => {
+        if (pay_period_id === 9) return Promise.resolve({ non_employee_checks: [checkB] });
+        listCallsForA += 1;
+        if (listCallsForA === 1) return Promise.resolve({ non_employee_checks: [check] });
+        return refreshA.promise;
+      });
+      api.updateCheckNumbers
+        .mockResolvedValueOnce({ updated_count: 1 })
+        .mockImplementationOnce(() => new Promise(() => {}));
+      const onA = vi.fn();
+      const onB = vi.fn();
+
+      const view = render(panel({ payPeriodId: 8, onChecksChanged: onA }));
+      fireEvent.change(await screen.findByRole('textbox', { name: 'Check number for Synthetic vendor' }), { target: { value: '9000' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await waitFor(() => expect(listCallsForA).toBe(2));
+      expect(onA).toHaveBeenCalledOnce();
+
+      view.rerender(panel({ payPeriodId: 9, onChecksChanged: onB }));
+      const fieldB = (await screen.findByRole('textbox', { name: 'Check number for Other run vendor' })) as HTMLInputElement;
+      await waitFor(() => expect(fieldB.disabled).toBe(false));
+      fireEvent.change(fieldB, { target: { value: '7002' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await waitFor(() => expect(api.updateCheckNumbers).toHaveBeenCalledTimes(2));
+      expect((screen.getByRole('textbox', { name: 'Check number for Other run vendor' }) as HTMLInputElement).disabled).toBe(true);
+
+      await act(async () => { refreshA.resolve({ non_employee_checks: [{ ...check, check_number: '9000' }] }); });
+      expect((screen.getByRole('textbox', { name: 'Check number for Other run vendor' }) as HTMLInputElement).disabled).toBe(true);
+      expect(screen.getByText('Saving…')).toBeTruthy();
+      expect(onA).toHaveBeenCalledOnce();
+      expect(onB).not.toHaveBeenCalled();
+    });
+
+    it('clears a check-number refusal when switching to another pay run', async () => {
+      const refusal = 'Check number 9000 is already used by another non-employee check';
+      api.list.mockImplementation(async ({ pay_period_id }: { pay_period_id: number }) => ({
+        non_employee_checks: [pay_period_id === 9 ? checkB : check],
+      }));
+      api.updateCheckNumbers.mockRejectedValueOnce(new Error(refusal));
+
+      const view = render(panel({ payPeriodId: 8 }));
+      fireEvent.change(await screen.findByRole('textbox', { name: 'Check number for Synthetic vendor' }), { target: { value: '9000' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      expect(await screen.findByText(refusal)).toBeTruthy();
+
+      view.rerender(panel({ payPeriodId: 9 }));
+      expect(await screen.findByRole('textbox', { name: 'Check number for Other run vendor' })).toBeTruthy();
+      expect(screen.queryByText(refusal)).toBeNull();
+    });
+  });
 });

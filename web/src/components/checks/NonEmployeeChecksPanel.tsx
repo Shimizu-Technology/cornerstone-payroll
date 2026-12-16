@@ -104,11 +104,19 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const currentListScope = useRef<typeof listScope | null>(listScope);
   const listRequest = useRef(0);
   const [loadedScope, setLoadedScope] = useState<typeof listScope | null>(null);
+  const runGenerationRef = useRef(0);
+  const saveTokenRef = useRef(0);
+  const viewRevisionRef = useRef(0);
+  const invalidateRunGeneration = useCallback(() => { runGenerationRef.current += 1; }, []);
   useLayoutEffect(() => {
     currentListScope.current = listScope;
     listRequest.current++;
-    return () => { currentListScope.current = null; };
-  }, [listScope]);
+    invalidateRunGeneration();
+    return () => {
+      currentListScope.current = null;
+      invalidateRunGeneration();
+    };
+  }, [listScope, invalidateRunGeneration]);
   const listUnavailable = loading || Boolean(loadError) || loadedScope !== listScope;
   const [company, setCompany] = useState<CompanyDetail | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -160,6 +168,12 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     saveCheckNumbersButtonRef.current?.focus();
   }, [activeAdvance]);
   const [checkNumberSaveError, setCheckNumberSaveError, checkNumberSaveErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  useEffect(() => {
+    // Switching pay runs or companies drops any pending save state from the previous run.
+    setSavingCheckNumbers(false);
+    setPendingAdvance(null);
+    setCheckNumberSaveError(null);
+  }, [listScope, setCheckNumberSaveError]);
 
   const toggleHistory = (id: number) => {
     setExpandedHistoryIds(prev => {
@@ -379,6 +393,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   }, [checkNumberDrafts, checks]);
 
   const discardCheckNumberChanges = () => {
+    viewRevisionRef.current += 1;
     setCheckNumberDrafts(Object.fromEntries(checks.map((check) => [check.id, check.check_number || ''])));
     setCheckNumberSaveError(null);
   };
@@ -387,6 +402,12 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     if (checkNumberChanges.length === 0 || Object.keys(checkNumberErrors).length > 0) return;
     setSavingCheckNumbers(true);
     setCheckNumberSaveError(null);
+    // A save answered after the panel left this visit to the pay run belongs
+    // to that visit, and every step of it is ignored.
+    const generation = runGenerationRef.current;
+    const token = ++saveTokenRef.current;
+    const viewRevision = viewRevisionRef.current;
+    const active = () => generation === runGenerationRef.current && token === saveTokenRef.current;
     try {
       const changes = checkNumberChanges.map((check) => ({
         source_type: 'non_employee_check' as const,
@@ -397,22 +418,30 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       // Only a confirmed save carries the counter change it agreed to.
       if (confirmed) await checksApi.updateCheckNumbers(payPeriodId, changes, reason, advanceConfirmation(confirmed));
       else await checksApi.updateCheckNumbers(payPeriodId, changes, reason);
-      setPendingAdvance(null);
-      notify({ tone: 'success', message: confirmed ? `Check numbers saved. The next check number is now ${confirmed.proposed}.` : 'Check numbers saved.' });
-      onChecksChanged?.();
-      await loadChecks();
     } catch (err) {
-      // Nothing was saved. Ask again with the server's numbers, or say that
-      // someone else moved the next check number after it was confirmed.
+      if (!active()) return;
+      // Nothing was saved. Ask again with the server's numbers (unless the
+      // drafts changed since), or say that someone else moved the next check
+      // number after it was confirmed.
       const advance = nextCheckNumberAdvanceFromError(err);
       const changed = advance ? null : nextCheckNumberChangedFromError(err);
-      if (advance) setPendingAdvance({ advance, drafts: checkNumberDrafts });
-      else if (changed) {
+      if (advance) {
+        if (viewRevision === viewRevisionRef.current) setPendingAdvance({ advance, drafts: checkNumberDrafts });
+      } else if (changed) {
         setPendingAdvance(null);
         setCheckNumberSaveError(changed.message);
       } else setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
-    } finally {
       setSavingCheckNumbers(false);
+      return;
+    }
+    if (!active()) return;
+    setPendingAdvance(null);
+    notify({ tone: 'success', message: confirmed ? `Check numbers saved. The next check number is now ${confirmed.proposed}.` : 'Check numbers saved.' });
+    onChecksChanged?.();
+    try {
+      await loadChecks();
+    } finally {
+      if (active()) setSavingCheckNumbers(false);
     }
   };
 
@@ -736,8 +765,14 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                               disabled={savingCheckNumbers}
                               dirty={checkNumberChanges.some((changed) => changed.id === check.id)}
                               error={checkNumberErrors[check.id]}
-                              onChange={(value) => setCheckNumberDrafts((current) => ({ ...current, [check.id]: value }))}
-                              onReset={() => setCheckNumberDrafts((current) => ({ ...current, [check.id]: check.check_number || '' }))}
+                              onChange={(value) => {
+                                viewRevisionRef.current += 1;
+                                setCheckNumberDrafts((current) => ({ ...current, [check.id]: value }));
+                              }}
+                              onReset={() => {
+                                viewRevisionRef.current += 1;
+                                setCheckNumberDrafts((current) => ({ ...current, [check.id]: check.check_number || '' }));
+                              }}
                             />
                           )}
                         </div>

@@ -806,5 +806,19 @@ describe('ChecksPanel next check number confirmation', () => {
       expect(onA).not.toHaveBeenCalled();
       expect(onB).not.toHaveBeenCalled();
     });
+
+    it('clears a check-number refusal when switching to another pay run', async () => {
+      const refusal = 'Check number 9000 is already used by another payroll check';
+      apiMocks.list.mockImplementation(async (id: number) => ({ checks: [id === 9 ? checkB : check], direct_deposit_items: [], meta }));
+      apiMocks.updateCheckNumbers.mockRejectedValueOnce(new Error(refusal));
+      const view = render(panel({ payPeriod: runA }));
+      fireEvent.change(await fieldFor('Avery Example'), { target: { value: '9000' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      expect(await screen.findByText(refusal)).toBeTruthy();
+
+      view.rerender(panel({ payPeriod: runB }));
+      expect(await fieldFor('Bea Other')).toBeTruthy();
+      expect(screen.queryByText(refusal)).toBeNull();
+    });
   });
 });
