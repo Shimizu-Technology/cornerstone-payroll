@@ -410,7 +410,8 @@ export function KioskWorkersPanel({ api, workspace, notify, reload, showSlips, s
     );
     const actions = (
       <>
-        <div className="flex flex-wrap items-start gap-2 md:flex-nowrap">
+        {/* 44px tap targets in the desktop table too, not only on the phone cards. */}
+        <div className="flex flex-wrap items-start gap-2 md:flex-nowrap [&_button]:min-h-11">
           {moduleOpen && pinOnly && (
             <Button
               type="button"
