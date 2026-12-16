@@ -161,7 +161,7 @@ if [[ "$(cat "$STATE/clerk-mode" 2>/dev/null)" == stub ]]; then
   echo "SKIP  browser sign-in (Clerk stub mode: no Clerk instance to sign in to)"
 else
   echo "== Browser (real Clerk sign-in: 424242, then TOTP from Keychain)"
-  clean_env node "$LP_DIR/smoke_browser.mjs" "$WEB_DIR" "$STAFF_ORIGIN" "$API_ORIGIN" "$tenant" || failures=$((failures + 1))
+  clean_env LOCAL_PROD_CLERK_TARGET="$STATE/clerk-target.json" node "$LP_DIR/smoke_browser.mjs" "$WEB_DIR" "$STAFF_ORIGIN" "$API_ORIGIN" "$tenant" || failures=$((failures + 1))
 fi
 
 echo

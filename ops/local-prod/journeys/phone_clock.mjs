@@ -1,9 +1,12 @@
 // Phone clock-in journey (M1.2, B5): headless Playwright, because T3's preview
 // tools have no geolocation override. The browser grants geolocation and
 // places itself inside the Kitchen site's radius (fixtures.json), qa-employee-
-// kitchen signs in on the Kitchen address with 424242 and TOTP, and the page
-// clocks in through the employee API with the position the browser reports,
-// as the employee app does. punches.rb then reads the persisted row.
+// kitchen signs in on the Kitchen address with 424242 and TOTP, agrees to the
+// current Employee App Terms first (the employee API refuses everything else
+// until then: EmployeePortal::BaseController#require_current_terms_acceptance!),
+// and the page clocks in through the employee API with the position the
+// browser reports, as the employee app does. It prints its action key, which
+// punches.rb matches to the persisted row.
 //
 //   node journeys/phone_clock.mjs WEB_DIR TENANT_ORIGIN EMPLOYEE_API_ORIGIN
 import { apiCall, fixtures, playwright, reporter, signIn } from '../qa_browser.mjs'
@@ -24,6 +27,17 @@ try {
   const links = await apiCall(page, `${employeeApiOrigin}/api/v1/employee/links`)
   const link = (links.body?.links ?? []).find((entry) => entry.subdomain_slug === 'harborfinch') ?? links.body?.links?.[0]
   record('the employee API lists the Kitchen employee link', links.status === 200 && Boolean(link?.id), `HTTP ${links.status}`)
+
+  const context = await apiCall(page, `${employeeApiOrigin}/api/v1/employee/context`, { linkId: link?.id })
+  const terms = context.body?.terms
+  if (terms && terms.accepted === false) {
+    const accepted = await apiCall(page, `${employeeApiOrigin}/api/v1/employee/terms_acceptance`,
+      { method: 'POST', linkId: link?.id, body: { terms_version: terms.version } })
+    record('qa-employee-kitchen agrees to the current Employee App Terms', accepted.status === 200 && accepted.body?.terms?.accepted === true,
+      `HTTP ${accepted.status}`)
+  } else {
+    record('the Employee App Terms are already agreed (or none apply)', context.status === 200, `HTTP ${context.status}`)
+  }
 
   const reading = await page.evaluate(() => new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(
     (position) => resolve({ status: 'captured', latitude: position.coords.latitude, longitude: position.coords.longitude,

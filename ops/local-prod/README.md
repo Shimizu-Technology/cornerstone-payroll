@@ -45,10 +45,15 @@ Clerk keys are read from `~/.config/shimizu/clerk-payroll-local.env` and are nev
 - **No overrides in audit mode.** With `LOCAL_PROD_AUDIT_RUN` set, `LOCAL_PROD_CLERK_ENV` and `CLERK_ENV_FILE` are refused, and the keys come only from the default file.
 - **The credential is the pinned instance's.** `sk_test_` only. `GET /v1/instance` must report the pinned id and `environment_type` `development`.
 - **The frontend host is the pinned instance's.** Both publishable keys decode to one `*.clerk.accounts.dev` host, and `CLERK_ISSUER` is that host. The host's public JWKS and the Backend API's `GET /v1/jwks` must hold the same key ids and key material.
+- **One verified snapshot.** `up.sh` reads the keys file once, with a strict grammar that refuses repeated keys. It verifies that exact set and writes it to the home's `clerk-target.env` (mode 600), with the non-secret target in `clerk-target.json`. Everything downstream reads only the snapshot:
+  - Rails' env files;
+  - both web builds' `VITE_CLERK_PUBLISHABLE_KEY`, which must decode to the verified host;
+  - `clerk_setup.py`, which verifies again and must find the recorded target.
+- **The browser checks what it loaded.** Before any sign-in, `qa_browser.mjs` compares the page's loaded Clerk host (`Clerk.frontendApi` and its publishable key) with the verified host. It refuses on a mismatch, with an empty pin, or with no verification.
 - **The outgoing key is the verified one.** In `DEPLOYMENT_ENV=local`, every non-GET request to a Clerk host is refused unless its bearer token hashes to the verified secret key. That covers `PayrollInvitation`, `RevokeEmployeeAppClerkJob`, `ClerkInvitationService` and any later writer.
-- **No unknown users.** Before provisioning or reconciling, the guard reads every page of `GET /users`. Each user must be either:
+- **No unknown users.** Before provisioning or reconciling, the guard reads every page of `GET /users`. The count must agree with `GET /users/count` before and after, and invitation pages must agree with their `total_count`. A short or inconsistent listing refuses before any write. Each user must be one of the spec's two categories:
   - a managed identity: in `~/.cplp/clerk-inventory.json` with `external_id` `cplp:<key>`; or
-  - a mirror-owned surplus user: primary address is one of `fixtures.json`'s other fixture addresses.
+  - a mirror-owned surplus user: its primary address exactly (case included) matches a `fixtures.json` address, and its `external_id` is unset or `cplp:`.
   Anything else stops the run with nothing changed.
 
 ### Managed identities (`fixtures.json`)
@@ -70,14 +75,14 @@ Clerk keys are read from `~/.config/shimizu/clerk-payroll-local.env` and are nev
 
 Employee 07 on Kitchen keeps an unlinked address (`qa-employee-07+clerk_test@example.com`) for invitation tests.
 
-`up.sh` runs `clerk_setup.py provision`: it creates what's missing and adopts an identity's own user whose inventory entry is gone. An audit run (start and reset) runs `clerk_setup.py reconcile`, with a re-read after each step:
+`up.sh` runs `clerk_setup.py provision`: it creates what's missing and deletes nothing. So it refuses, before any write, while a surplus user holds an identity's address (an audit reset replaces that user). An audit run (start and reset) runs `clerk_setup.py reconcile`, with a re-read after each step:
 1. delete mirror-owned surplus users (each re-read first);
 2. revoke pending invitations;
 3. remove extra addresses and phone numbers, and reset names, the primary address and `external_id`;
 4. revoke all sessions;
 5. provision, then compare every user and invitation with the manifest.
 
-A reset refuses to finish while an identity the inventory recorded with TOTP has lost it.
+Provision and reset both refuse to finish while an identity that ever had TOTP lacks it, including one whose user was replaced: the requirement is kept per identity in the inventory. An operator clears it deliberately with `python3 -I ops/local-prod/qa_secrets.py totp-forget <key>`, and the next sign-in enrolls again.
 
 **TOTP.** Each identity enrolls on its first sign-in, through its own session (`qa_browser.mjs`). The seed goes straight into Keychain item `cornerstone-local-qa-<role>` (for example `cornerstone-local-qa-admin`) through `qa_secrets.py`, which never prints it. The enrollment is recorded in the inventory. `qa_secrets.py totp-code <key>` prints a current code.
 
@@ -216,7 +221,14 @@ Headless Playwright runs both journeys, because T3's preview tools can't emulate
 - **Phone clock-in** (`journeys/phone_clock.mjs`). The browser grants geolocation inside the Kitchen site's radius, and `qa-employee-kitchen` clocks in.
 - **Kiosk** (`journeys/kiosk.mjs`). `qa-admin` creates a time clock for the Kitchen site, the kiosk pairs, and Employee 02 clocks in with the PIN from Keychain.
 
-`journeys/punches.rb` then reads `timekeeping_punches` as `payroll_app` in Kitchen's context. It requires a `phone` row for Employee 01 with location result `inside`, and a `kiosk` row for Employee 02 carrying the paired device's id.
+The phone journey agrees to the current Employee App Terms first; the employee API refuses everything else until then. `journeys/punches.rb` then reads `timekeeping_punches` as `payroll_app` in Kitchen's context and matches this run's own actions:
+- a `phone` row for Employee 01, with the phone journey's action key and location result `inside`;
+- a `kiosk` row for Employee 02, with the kiosk journey's action key, on the device that journey created and paired.
+
+These scripts call Clerk's frontend API and the app's APIs directly. These stay with the operator, and with M1.4's independent journey run, to accept by hand:
+- the rendered sign-in forms and factor selection;
+- the enrollment prompts and redirects;
+- role navigation through the UI.
 - **`production:readiness` fails these lines on purpose:**
   - "this is a hosted deployment, not a local production copy";
   - live Clerk keys (`pk_live_`);

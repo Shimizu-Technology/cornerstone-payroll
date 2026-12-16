@@ -8,6 +8,9 @@
       cornerstone-local-qa-<role> and records the enrollment in ~/.cplp/clerk-inventory.json
   qa_secrets.py totp-code KEY                       the current 6-digit code (never the seed),
       waiting for a time step no earlier call used, since Clerk refuses a code twice
+  qa_secrets.py totp-forget KEY                     an operator's deliberate confirmation that KEY's
+      TOTP is gone: clears its requirement in the inventory (and the Keychain seed), so a
+      reset can finish and the next sign-in enrolls again
 
 Values reach `security` on its stdin (security -i), never on a command line, and
 are never printed except the PINs and codes the pipe asks for.
@@ -107,13 +110,32 @@ def fresh_counter(key):
     return counter
 
 
-def record_enrollment(key):
+def load_inventory():
     if not INVENTORY.exists():
         refuse(f"{INVENTORY} is missing: provision the identities first (up.sh)")
-    inventory = json.loads(INVENTORY.read_text(encoding="utf-8"))
+    return json.loads(INVENTORY.read_text(encoding="utf-8"))
+
+
+def record_enrollment(key):
+    inventory = load_inventory()
     entry = inventory.get("identities", {}).get(key) or refuse(f"{key} is not in {INVENTORY}")
     entry["totp_enrolled_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entry["totp_item"] = totp_item(key)
+    # Kept per identity, not per user: a replaced user must enroll again before a reset finishes.
+    inventory.setdefault("totp_required", {})[key] = entry["totp_enrolled_at"]
+    save_inventory(inventory)
+
+
+def forget_totp(key):
+    inventory = load_inventory()
+    inventory.setdefault("totp_required", {}).pop(checked(key), None)
+    inventory.get("identities", {}).get(key, {}).pop("totp_enrolled_at", None)
+    inventory.setdefault("totp_forgotten", {})[key] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    save_inventory(inventory)
+    subprocess.run(["security", "delete-generic-password", "-a", ACCOUNT, "-s", totp_item(key)], capture_output=True)
+
+
+def save_inventory(inventory):
     tmp = INVENTORY.with_name(INVENTORY.name + ".tmp")
     tmp.write_text(json.dumps(inventory, indent=2, sort_keys=True), encoding="utf-8")
     os.chmod(tmp, 0o600)
@@ -139,6 +161,8 @@ def main(argv):
             refuse("the TOTP seed on stdin is not base32")
         keychain_store(totp_item(args[0]), seed)
         record_enrollment(args[0])
+    elif command == "totp-forget" and len(args) == 1:
+        forget_totp(args[0])
     elif command == "totp-code" and len(args) == 1:
         print(totp(keychain_read(totp_item(args[0])), fresh_counter(args[0])))
     else:

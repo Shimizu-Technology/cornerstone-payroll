@@ -1,16 +1,20 @@
 """Provision and reconcile the mirror's identities in the "Cornerstone Payroll Local"
 Clerk development instance, only through clerk_guard.py.
 
-  clerk_setup.py provision KEYS_FILE OUTPUT.json ORIGIN [ORIGIN ...]
-  clerk_setup.py reconcile KEYS_FILE OUTPUT.json ORIGIN [ORIGIN ...]
+  clerk_setup.py provision SNAPSHOT.env SNAPSHOT.json OUTPUT.json ORIGIN [ORIGIN ...]
+  clerk_setup.py reconcile SNAPSHOT.env SNAPSHOT.json OUTPUT.json ORIGIN [ORIGIN ...]
 
-Both verify the target (clerk_guard.verify) and read every page of users first;
-an unknown user anywhere stops the run before anything is changed. Then:
+SNAPSHOT.env and .json are what `clerk_guard.py snapshot` wrote for this home;
+the keys file itself is never read here. Both modes verify the target again
+(it must be the one the snapshot recorded) and read every page of users,
+consistently with Clerk's total; an unknown user anywhere stops the run before
+anything is changed. Then:
 
 provision (a plain up.sh): set the allowed origins to the local HTTPS hosts,
-adopt an identity's own user whose inventory entry is gone, create the
-identities fixtures.json lists that don't exist yet (external_id
-cplp:<key>), record each in ~/.cplp/clerk-inventory.json.
+create the identities fixtures.json lists that don't exist yet (external_id
+cplp:<key>), record each in ~/.cplp/clerk-inventory.json. It deletes nothing,
+so it refuses while a surplus user holds an identity's address (an audit
+reset replaces it).
 
 reconcile (every audit run's start and reset), each step followed by a re-read:
   1. delete mirror-owned surplus fixture users, each re-read first to confirm it
@@ -20,8 +24,10 @@ reconcile (every audit run's start and reset), each step followed by a re-read:
      address and external_id to the manifest;
   4. revoke all sessions;
   5. then provision as above, re-read every user and invitation and compare them
-     with the manifest, and refuse to finish while an identity the inventory
-     recorded with TOTP has lost it (re-enroll: README).
+     with the manifest, and refuse to finish while an identity that ever had
+     TOTP lacks it, including one replaced by a new user (the requirement is
+     kept per identity in the inventory; `qa_secrets.py totp-forget KEY`
+     clears it deliberately, and the next sign-in enrolls again).
 
 OUTPUT.json gets non-secret ids only: the instance, each identity's user id and
 the staff login. Keys never leave the keys file.
@@ -90,8 +96,7 @@ def revoke_invitations(client):
 def reset_identity(client, identity, user_id):
     """Only the manifest address (primary), no phone, the manifest names and external_id."""
     user = client.get(f"/users/{user_id}")
-    want = identity["email"].lower()
-    mine = next((a for a in user.get("email_addresses") or [] if (a.get("email_address") or "").lower() == want), None)
+    mine = next((a for a in user.get("email_addresses") or [] if a.get("email_address") == identity["email"]), None)
     if mine is None:
         _, mine = client.call("POST", "/email_addresses",
                               {"user_id": user_id, "email_address": identity["email"], "verified": True, "primary": True})
@@ -112,7 +117,7 @@ def reset_identity(client, identity, user_id):
 
 def identity_problems(user, identity):
     problems = []
-    if guard.primary_email(user) != identity["email"].lower():
+    if guard.primary_email(user) != identity["email"]:
         problems.append("its primary address differs")
     if len(user.get("email_addresses") or []) != 1:
         problems.append("it has extra addresses")
@@ -136,12 +141,6 @@ def revoke_sessions(client, user_id):
         raise Refused(f"user {user_id} still has active sessions after revocation")
 
 
-def adopt(client, identity, user_id, inventory):
-    client.call("PATCH", f"/users/{user_id}", {"external_id": guard.EXTERNAL_PREFIX + identity["key"]})
-    inventory["identities"][identity["key"]] = {"user_id": user_id, "email": identity["email"], "adopted_at": now()}
-    guard.save_inventory(inventory)
-
-
 def create(client, identity, inventory):
     _, user = client.call("POST", "/users", {
         "email_address": [identity["email"]], "first_name": identity["first_name"], "last_name": identity["last_name"],
@@ -151,18 +150,21 @@ def create(client, identity, inventory):
     guard.save_inventory(inventory)
 
 
+def missing_identities(identities, classified):
+    """The identities to create; refuses (before any write) when a surplus user holds one's address."""
+    present = {key for _, kind, key in classified if kind == "managed"}
+    held = {guard.primary_email(user) for user, kind, _ in classified if kind == "surplus"}
+    missing = [identity for identity in identities["identities"] if identity["key"] not in present]
+    blocked = [identity["key"] for identity in missing if identity["email"] in held]
+    if blocked:
+        raise Refused(f"a mirror-owned surplus user holds the address of {', '.join(blocked)}; "
+                      "an audit reset (audit.sh) replaces it, or delete it in the dashboard")
+    return missing
+
+
 def provision(client, identities, inventory, classified):
-    for user, kind, key in classified:
-        if kind == "adoptable":
-            adopt(client, by_key(identities, key), user["id"], inventory)
-    present = {key for _, kind, key in classified if kind in ("managed", "adoptable")}
-    for identity in identities["identities"]:
-        if identity["key"] not in present:
-            create(client, identity, inventory)
-
-
-def by_key(identities, key):
-    return next(identity for identity in identities["identities"] if identity["key"] == key)
+    for identity in missing_identities(identities, classified):
+        create(client, identity, inventory)
 
 
 def final_check(client, identities, inventory, full):
@@ -186,18 +188,21 @@ def final_check(client, identities, inventory, full):
 
 
 def lost_totp(managed, inventory):
-    return [key for key, user in managed.items()
-            if inventory["identities"].get(key, {}).get("totp_enrolled_at") and not user.get("totp_enabled")]
+    """Identities that ever enrolled TOTP (kept per key, across a replaced user) without it now."""
+    required = inventory.get("totp_required", {})
+    return sorted(key for key, user in managed.items() if key in required and not user.get("totp_enabled"))
 
 
-def run(mode, keys_file, output, origins, transport=None, pin_file=None, env=os.environ):
-    pin, client = guard.connect(keys_file, transport, pin_file, env)
+def run(mode, snapshot_env, snapshot_record, output, origins, transport=None, pin_file=None, env=os.environ):
+    pin, client = guard.connect(snapshot_env, transport, pin_file, env, snapshot_record=snapshot_record)
     identities = guard.load_identities()
     inventory = guard.load_inventory(pin["instance_id"])
     if mode == "reconcile":
         # Read before anything changes, so an unreadable list changes nothing.
         pending_invitations(client)
     classified = client.scan_users(identities, inventory)
+    if mode == "provision":
+        missing_identities(identities, classified)
 
     set_origins(client, origins)
     if mode == "reconcile":
@@ -214,9 +219,10 @@ def run(mode, keys_file, output, origins, transport=None, pin_file=None, env=os.
             revoke_sessions(client, user_id)
     managed = final_check(client, identities, inventory, full=mode == "reconcile")
     lost = lost_totp(managed, inventory)
-    if lost and mode == "reconcile":
-        raise Refused(f"TOTP was removed from {', '.join(lost)}; re-enroll before this reset can finish "
-                      "(ops/local-prod/qa_signin.mjs enroll <key>, README)")
+    if lost:
+        raise Refused(f"{', '.join(lost)} had TOTP and no longer has it (removed, or the user was replaced); this reset "
+                      "won't finish until an operator confirms with `qa_secrets.py totp-forget <key>` (README), "
+                      "after which the next sign-in enrolls again")
     write_output(output, pin, inventory, identities)
     unenrolled = [key for key in managed if not managed[key].get("totp_enabled")]
     if unenrolled:
@@ -224,13 +230,13 @@ def run(mode, keys_file, output, origins, transport=None, pin_file=None, env=os.
 
 
 def main():
-    if len(sys.argv) < 5 or sys.argv[1] not in ("provision", "reconcile"):
-        sys.exit("usage: clerk_setup.py provision|reconcile KEYS_FILE OUTPUT.json ORIGIN [ORIGIN ...]")
-    origins = sys.argv[4:]
+    if len(sys.argv) < 6 or sys.argv[1] not in ("provision", "reconcile"):
+        sys.exit("usage: clerk_setup.py provision|reconcile SNAPSHOT.env SNAPSHOT.json OUTPUT.json ORIGIN [ORIGIN ...]")
+    origins = sys.argv[5:]
     if any(not urllib.parse.urlsplit(origin).hostname.endswith(".localhost") for origin in origins):
         sys.exit("[local-prod] FAIL allowed origins must be local .localhost origins")
     try:
-        run(sys.argv[1], sys.argv[2], sys.argv[3], origins)
+        run(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], origins)
     except Refused as error:
         sys.exit(f"[local-prod] FAIL Clerk {sys.argv[1]}: {error}")
 

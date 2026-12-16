@@ -131,6 +131,32 @@ check_clerk_pin() {
     die "real Clerk mode needs the operator-approved clerk-instance.pin and its MFA evidence (README, Operator setup); or use LOCAL_PROD_CLERK_MODE=stub"
 }
 
+# Real Clerk mode: read the keys file once (strict grammar), verify that exact
+# set (read-only requests) and keep it as this home's snapshot. Rails' env
+# files, both web builds and clerk_setup.py read only the snapshot, so nothing
+# re-reads the keys file after it was verified.
+CLERK_SNAPSHOT_ENV="" CLERK_SNAPSHOT_RECORD=""
+snapshot_clerk_target() {
+  [[ "$CLERK_MODE" != stub ]] || return 0
+  CLERK_SNAPSHOT_ENV="$STATE/clerk-target.env" CLERK_SNAPSHOT_RECORD="$STATE/clerk-target.json"
+  log "verifying the pinned Clerk instance (read-only) and snapshotting its keys"
+  clean_env ${AUDIT_RUN:+LOCAL_PROD_AUDIT_RUN="$AUDIT_RUN"} python3 -I "$LP_DIR/clerk_guard.py" snapshot \
+    "$CLERK_ENV_FILE" "$CLERK_SNAPSHOT_ENV" "$CLERK_SNAPSHOT_RECORD" || die "the Clerk target guard refused (nothing was changed)"
+}
+
+# One value from the verified snapshot, read with the same strict grammar.
+snapshot_value() {
+  clean_env python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import clerk_guard as g; print(g.load_env_file(sys.argv[2])[sys.argv[3]])' \
+    "$LP_DIR" "$CLERK_SNAPSHOT_ENV" "$1"
+}
+
+# The verified frontend host (clerk-target.json), which a publishable key must decode to.
+check_publishable_host() {
+  clean_env python3 -I -c 'import json, sys; sys.path.insert(0, sys.argv[1]); import clerk_guard as g
+sys.exit(0 if g.publishable_host(sys.argv[3]) == json.load(open(sys.argv[2]))["frontend_host"] else 1)' \
+    "$LP_DIR" "$CLERK_SNAPSHOT_RECORD" "$1" 2>/dev/null
+}
+
 refuse_dotenv_files() {
   # The API skips api/.env in local mode; a web .env would still reach Vite.
   local found
@@ -164,7 +190,7 @@ write_envs() {
       echo "CLERK_ISSUER='$STUB_CLERK_ISSUER'"
       echo "LOCAL_CLERK_MODE='stub'"
     else
-      grep -E '^(CLERK_SECRET_KEY|CLERK_PUBLISHABLE_KEY|CLERK_ISSUER)=' "$CLERK_ENV_FILE"
+      grep -E '^(CLERK_SECRET_KEY|CLERK_PUBLISHABLE_KEY|CLERK_ISSUER)=' "$CLERK_SNAPSHOT_ENV"
     fi
     echo "CLERK_AUTHORIZED_PARTIES='$STAFF_ORIGIN'"
     echo "CORS_ORIGINS='$STAFF_ORIGIN'"
@@ -411,7 +437,7 @@ configure_clerk() {
   fi
   [[ -z "$AUDIT_RUN" ]] || mode=reconcile
   log "Clerk ($mode): verifying the pinned instance, then the managed identities in fixtures.json"
-  clean_env ${AUDIT_RUN:+LOCAL_PROD_AUDIT_RUN="$AUDIT_RUN"} python3 -I "$LP_DIR/clerk_setup.py" "$mode" "$CLERK_ENV_FILE" "$STATE/clerk.json" "${origins[@]}" ||
+  clean_env python3 -I "$LP_DIR/clerk_setup.py" "$mode" "$CLERK_SNAPSHOT_ENV" "$CLERK_SNAPSHOT_RECORD" "$STATE/clerk.json" "${origins[@]}" ||
     die "Clerk $mode failed (nothing past the refusal was changed)"
 }
 
@@ -445,14 +471,15 @@ enforce_rls() {
 }
 
 build_web() {
+  local publishable="$STUB_CLERK_PUBLISHABLE_KEY"
+  if [[ "$CLERK_MODE" != stub ]]; then
+    # From the verified snapshot only, and it must name the verified frontend host.
+    publishable="$(snapshot_value VITE_CLERK_PUBLISHABLE_KEY)" || die "the Clerk snapshot has no VITE_CLERK_PUBLISHABLE_KEY"
+    check_publishable_host "$publishable" || die "the staff and employee builds' publishable key doesn't name the verified Clerk frontend host"
+  fi
   if [[ ! -x "$WEB_DIR/node_modules/.bin/vite" ]]; then
     log "installing web dependencies (npm ci)"
     (cd "$WEB_DIR" && clean_env npm ci --no-audit --no-fund) >"$LOGS/npm-ci.log" 2>&1 || die "npm ci failed (see $LOGS/npm-ci.log)"
-  fi
-  local publishable="$STUB_CLERK_PUBLISHABLE_KEY"
-  if [[ "$CLERK_MODE" != stub ]]; then
-    publishable="$(grep -E '^VITE_CLERK_PUBLISHABLE_KEY=' "$CLERK_ENV_FILE" | cut -d= -f2- | tr -d "'\"" || true)"
-    [[ "$publishable" == pk_test_* ]] || die "VITE_CLERK_PUBLISHABLE_KEY (pk_test_) is missing from $CLERK_ENV_FILE"
   fi
 
   # The source fingerprint covers commits, staged and unstaged edits and
@@ -578,7 +605,8 @@ activate_tenants() {
     return
   fi
   log "activate_tenants: qa-admin turns Kitchen's employee app on through the staff app; Catering stays off"
-  clean_env node "$LP_DIR/activate_tenants.mjs" "$WEB_DIR" "$STAFF_ORIGIN" "$API_ORIGIN" "$STATE/activation.json" >"$LOGS/activate_tenants.log" 2>&1 ||
+  clean_env LOCAL_PROD_CLERK_TARGET="$CLERK_SNAPSHOT_RECORD" node "$LP_DIR/activate_tenants.mjs" "$WEB_DIR" "$STAFF_ORIGIN" "$API_ORIGIN" \
+    "$STATE/activation.json" >"$LOGS/activate_tenants.log" 2>&1 ||
     die "activate_tenants failed (see $LOGS/activate_tenants.log and $STATE/activation.json)"
 }
 
@@ -614,6 +642,7 @@ main() {
   ensure_secrets
   refuse_dotenv_files
   ensure_certs
+  snapshot_clerk_target
   write_envs
   preflight_target
   start_postgres

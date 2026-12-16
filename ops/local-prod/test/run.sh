@@ -744,6 +744,36 @@ test_clerk_guard_python_suite() {
   assert_contains "$out" "OK"
 }
 
+test_qa_browser_refuses_an_empty_pin_or_another_loaded_host() {
+  local out
+  out="$(node "$TEST_DIR/test_qa_browser.mjs" 2>&1)" || fail "qa_browser tests failed: $(tail -20 <<<"$out")"
+  assert_contains "$out" "qa_browser: all passed"
+}
+
+# The builds take the publishable key from the verified snapshot only, and
+# refuse one that doesn't decode to the verified host (before npm runs).
+test_the_builds_refuse_a_publishable_key_for_another_host_than_verified() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  CLERK_MODE=""
+  local verified=pinned-local-1.clerk.accounts.dev other=other-dev-2.clerk.accounts.dev
+  local pk_verified pk_other
+  pk_verified="pk_test_$(printf '%s$' "$verified" | base64 | tr -d '=')"
+  pk_other="pk_test_$(printf '%s$' "$other" | base64 | tr -d '=')"
+  CLERK_SNAPSHOT_ENV="$T/clerk-target.env" CLERK_SNAPSHOT_RECORD="$T/clerk-target.json"
+  printf '{"instance_id": "ins_pinnedlocal", "frontend_host": "%s", "secret_sha256": "x"}\n' "$verified" >"$CLERK_SNAPSHOT_RECORD"
+  printf "VITE_CLERK_PUBLISHABLE_KEY='%s'\n" "$pk_other" >"$CLERK_SNAPSHOT_ENV"
+  # The keys file says the verified host; the build must not go back to it.
+  printf "VITE_CLERK_PUBLISHABLE_KEY='%s'\n" "$pk_verified" >"$T/keys.env"
+  CLERK_ENV_FILE="$T/keys.env"
+  expect_refusal "doesn't name the verified Clerk frontend host" build_web
+  printf "VITE_CLERK_PUBLISHABLE_KEY='%s'\n" "$pk_verified" >"$CLERK_SNAPSHOT_ENV"
+  [[ "$(snapshot_value VITE_CLERK_PUBLISHABLE_KEY)" == "$pk_verified" ]] || fail "the snapshot value did not read back"
+  check_publishable_host "$pk_verified" || fail "the verified host was refused"
+  printf "VITE_CLERK_PUBLISHABLE_KEY='%s'\nVITE_CLERK_PUBLISHABLE_KEY='%s'\n" "$pk_verified" "$pk_other" >"$CLERK_SNAPSHOT_ENV"
+  expect_refusal "the Clerk snapshot has no VITE_CLERK_PUBLISHABLE_KEY" build_web
+}
+
 test_real_clerk_mode_refuses_an_unapproved_pin_before_anything_starts() {
   load_up "$HOME/.cplp/abcdef01"
   CLERK_MODE=""
@@ -765,8 +795,12 @@ test_mfa_is_enforced_in_both_service_environments() {
   # Real mode writes the pin's attestation, from clerk_guard.py mfa-env.
   CLERK_MODE="" MFA_ENV="CLERK_MFA_ATTESTED_INSTANCE_ID='ins_pinned'
 CLERK_MFA_EVIDENCE_REF='/x/clerk-payroll-local-mfa-2026-12-16.png sha256:abc'"
-  printf "CLERK_SECRET_KEY='sk_test_x'\nCLERK_PUBLISHABLE_KEY='pk_test_x'\nCLERK_ISSUER='https://x.clerk.accounts.dev'\n" >"$T/keys.env"
-  CLERK_ENV_FILE="$T/keys.env" write_envs
+  printf "CLERK_SECRET_KEY='sk_test_x'\nCLERK_PUBLISHABLE_KEY='pk_test_x'\nCLERK_ISSUER='https://x.clerk.accounts.dev'\n" >"$T/snapshot.env"
+  # Rails' Clerk settings come from the verified snapshot, never the keys file.
+  printf "CLERK_SECRET_KEY='sk_test_unverified'\n" >"$T/keys.env"
+  CLERK_ENV_FILE="$T/keys.env" CLERK_SNAPSHOT_ENV="$T/snapshot.env" write_envs
+  assert_contains "$(cat "$ENVS/common.env")" "CLERK_SECRET_KEY='sk_test_x'"
+  assert_not_contains "$(cat "$ENVS/common.env")" "sk_test_unverified"
   assert_contains "$(cat "$ENVS/common.env")" "CLERK_MFA_ATTESTED_INSTANCE_ID='ins_pinned'"
   assert_not_contains "$(cat "$ENVS/common.env")" "ins_localprodstub"
   validate_db_settings "common.env" "common=$ENVS/common.env" >/dev/null || fail "the MFA settings broke the env grammar"

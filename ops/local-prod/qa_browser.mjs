@@ -6,6 +6,11 @@
 // (user.createTOTP / verifyTOTP), its seed goes straight into Keychain through
 // qa_secrets.py (never printed), and it signs in again with the second factor.
 //
+// Before anything that changes Clerk state, the page's loaded Clerk frontend
+// host (Clerk.frontendApi and its publishable key) must be the host up.sh's
+// Clerk target guard verified for the pinned instance (clerk-target.json, named
+// by LOCAL_PROD_CLERK_TARGET); with no pin or no verification, nothing runs.
+//
 // Chromium trusts the mirror's certificate here without the keychain step
 // (ignoreHTTPSErrors). Everything else is the production path.
 import { createRequire } from 'node:module'
@@ -39,6 +44,35 @@ export function qaSecret(args, input) {
 }
 
 export const totpCode = (key) => qaSecret(['totp-code', key])
+
+// The verified target: the pin's instance id must name the instance the
+// snapshot verified. Refuses an unapproved (empty) pin or a missing verification.
+export function loadVerifiedTarget({ pinFile = path.join(LP_DIR, 'clerk-instance.pin'), targetFile = process.env.LOCAL_PROD_CLERK_TARGET } = {}) {
+  const pin = Object.fromEntries(readFileSync(pinFile, 'utf8').split('\n').map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#')).map((line) => line.split('=', 2).map((part) => part.trim())))
+  if (!/^ins_[A-Za-z0-9]+$/.test(pin.instance_id ?? '')) throw new Error('clerk-instance.pin names no approved instance; refusing any Clerk sign-in')
+  if (!targetFile) throw new Error('no verified Clerk target (LOCAL_PROD_CLERK_TARGET); refusing any Clerk sign-in')
+  const target = JSON.parse(readFileSync(targetFile, 'utf8'))
+  if (target.instance_id !== pin.instance_id || !target.frontend_host) {
+    throw new Error('the verified Clerk target is not the pinned instance; refusing any Clerk sign-in')
+  }
+  return target
+}
+
+export function publishableHost(key) {
+  if (typeof key !== 'string' || !key.startsWith('pk_test_')) return null
+  const decoded = Buffer.from(key.slice('pk_test_'.length), 'base64').toString('utf8')
+  return decoded.endsWith('$') ? decoded.slice(0, -1) : null
+}
+
+// The Clerk frontend host this page actually loaded must be the verified one.
+export async function assertLoadedTarget(page, target) {
+  const loaded = await page.evaluate(() => ({ frontendApi: window.Clerk?.frontendApi ?? null, publishableKey: window.Clerk?.publishableKey ?? null }))
+  const hosts = [...new Set([loaded.frontendApi, publishableHost(loaded.publishableKey)].filter((host) => host !== null))]
+  if (hosts.length === 0 || hosts.some((host) => host !== target.frontend_host)) {
+    throw new Error(`the page loaded Clerk for ${hosts.join(', ') || 'an unknown host'}, not the verified ${target.frontend_host}; refusing to sign in`)
+  }
+}
 
 // The session token's claims, decoded in the page (the token itself stays there).
 export async function sessionClaims(page) {
@@ -81,17 +115,18 @@ async function enrollTotp(page, key) {
 
 // Signs `key` in on `origin` (its sign-in page at `signInPath`) and returns the
 // session's claims, which must carry two_factor_enabled: true.
-export async function signIn(page, origin, key, { signInPath = '/login', enrolled = false } = {}) {
+export async function signIn(page, origin, key, { signInPath = '/login', enrolled = false, target = loadVerifiedTarget() } = {}) {
   const { email } = identity(key)
   await page.goto(`${origin}${signInPath}`, { waitUntil: 'domcontentloaded' })
   await page.waitForFunction(() => Boolean(window.Clerk?.loaded), null, { timeout: 60_000 })
+  await assertLoadedTarget(page, target)
   const status = await firstFactor(page, email)
   if (status === 'needs_second_factor') {
     await secondFactor(page, totpCode(key))
   } else if (status === 'complete') {
     if (enrolled) throw new Error(`${key} signed in without a second factor after enrolling TOTP`)
     await enrollTotp(page, key)
-    return signIn(page, origin, key, { signInPath, enrolled: true })
+    return signIn(page, origin, key, { signInPath, enrolled: true, target })
   } else {
     throw new Error(`${key}'s email code left the sign-in ${status}`)
   }

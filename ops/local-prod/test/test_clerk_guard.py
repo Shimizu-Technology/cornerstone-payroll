@@ -62,7 +62,7 @@ class FakeClerk:
     """The Backend API and one frontend JWKS, in memory; records every request."""
 
     def __init__(self, instance_id=PINNED, environment="development", secret=SECRET, frontend_host=HOST,
-                 backend_jwks=JWKS, frontend_jwks=JWKS, users=(), invitations=(), sessions=()):
+                 backend_jwks=JWKS, frontend_jwks=JWKS, users=(), invitations=(), sessions=(), extra_total=0):
         self.instance = {"id": instance_id, "environment_type": environment, "allowed_origins": []}
         self.secret, self.frontend_host = secret, frontend_host
         self.backend_jwks, self.frontend_jwks = backend_jwks, frontend_jwks
@@ -71,6 +71,8 @@ class FakeClerk:
         self.sessions = [dict(entry) for entry in sessions]
         self.calls = []
         self.created = 0
+        # Clerk claiming more items than its pages return (a short or shifting read).
+        self.extra_total = extra_total
 
     def mutations(self):
         return [call for call in self.calls if call[0] != "GET"]
@@ -94,6 +96,8 @@ class FakeClerk:
             return 204, {}
         if route == ("GET", "/jwks"):
             return 200, self.backend_jwks
+        if route == ("GET", "/users/count"):
+            return 200, {"object": "total_count", "total_count": len(self.users) + self.extra_total}
         if route == ("GET", "/users"):
             offset, limit = int(query.get("offset", 0)), int(query.get("limit", 10))
             return 200, list(self.users.values())[offset:offset + limit]
@@ -128,7 +132,7 @@ class FakeClerk:
         if route == ("GET", "/invitations"):
             pending = [entry for entry in self.invitations if entry["status"] == query.get("status", entry["status"])]
             offset, limit = int(query.get("offset", 0)), int(query.get("limit", 10))
-            return 200, {"data": pending[offset:offset + limit], "total_count": len(pending)}
+            return 200, {"data": pending[offset:offset + limit], "total_count": len(pending) + self.extra_total}
         if method == "POST" and path.startswith("/invitations/") and path.endswith("/revoke"):
             for entry in self.invitations:
                 if entry["id"] == path.split("/")[2]:
@@ -169,10 +173,18 @@ class GuardTest(unittest.TestCase):
     def connect(self, fake, env=None):
         return guard.connect(self.keys, fake, self.pin, env or {})
 
+    def snapshot(self, fake, env=None):
+        self.snap_env, self.snap_record = self.dir / "clerk-target.env", self.dir / "clerk-target.json"
+        return guard.snapshot(self.keys, self.snap_env, self.snap_record, fake, self.pin, env or {})
+
+    def run_setup(self, mode, fake, env=None):
+        self.snapshot(fake, env)
+        clerk_setup.run(mode, self.snap_env, self.snap_record, self.output, ["https://payroll.cornerstone.localhost:8443"], fake, self.pin, env or {})
+
     def assert_refused(self, fake, pattern, env=None, mode=None):
         with self.assertRaisesRegex(guard.Refused, pattern):
             if mode:
-                clerk_setup.run(mode, self.keys, self.output, ["https://payroll.cornerstone.localhost:8443"], fake, self.pin, env or {})
+                self.run_setup(mode, fake, env)
             else:
                 self.connect(fake, env)
         self.assertEqual(fake.mutations(), [], "a refusal made a mutating request")
@@ -297,7 +309,7 @@ class ReconcileTest(GuardTest):
         fake = FakeClerk(users=users + [surplus],
                          invitations=[{"id": "inv_1", "status": "pending", "email_address": "qa-employee-07+clerk_test@example.com"}],
                          sessions=[{"id": "sess_1", "user_id": admin["id"], "status": "active"}])
-        clerk_setup.run("reconcile", self.keys, self.output, ["https://payroll.cornerstone.localhost:8443"], fake, self.pin, {})
+        self.run_setup("reconcile", fake)
 
         self.assertNotIn("user_surplus", fake.users)
         self.assertEqual(fake.calls.count(("GET", "api.clerk.com/v1/users/user_surplus")), 2, "re-read before and after the delete")
@@ -315,23 +327,88 @@ class ReconcileTest(GuardTest):
         self.assertEqual(set(output["identities"]), set(recorded))
         self.assertEqual(fake.instance["allowed_origins"], ["https://payroll.cornerstone.localhost:8443"])
 
-    def test_provision_adopts_an_identitys_own_user_and_deletes_nothing(self):
+    def test_provision_deletes_nothing_and_refuses_while_a_surplus_user_holds_an_identity_address(self):
         staff = next(identity for identity in IDENTITIES if identity["key"] == "payroll-admin")
-        existing = user("user_oldstaff", staff["email"])
-        surplus = user("user_surplus", "demo.viewer+clerk_test@example.com")
-        fake = FakeClerk(users=[existing, surplus])
-        clerk_setup.run("provision", self.keys, self.output, ["https://payroll.cornerstone.localhost:8443"], fake, self.pin, {})
-        self.assertEqual(fake.users["user_oldstaff"]["external_id"], "cplp:payroll-admin")
+        # An identity's old user with no inventory entry is surplus (no third "adopt" category).
+        fake = FakeClerk(users=[user("user_oldstaff", staff["email"]), user("user_surplus", "demo.viewer+clerk_test@example.com")])
+        self.assert_refused(fake, "surplus user holds the address of payroll-admin", mode="provision")
+        self.assertEqual(set(fake.users), {"user_oldstaff", "user_surplus"})
+        # Without the collision, provision creates the identities and still deletes nothing.
+        fake = FakeClerk(users=[user("user_surplus", "demo.viewer+clerk_test@example.com")])
+        self.run_setup("provision", fake)
         self.assertIn("user_surplus", fake.users)
         self.assertFalse(any(method == "DELETE" for method, _ in fake.calls))
-        self.assertEqual(json.loads(self.output.read_text())["staff_user_id"], "user_oldstaff")
+        self.assertEqual(len(json.loads(self.output.read_text())["identities"]), len(IDENTITIES))
+
+    def test_reconcile_replaces_an_identitys_unmanaged_user(self):
+        staff = next(identity for identity in IDENTITIES if identity["key"] == "payroll-admin")
+        fake = FakeClerk(users=[user("user_oldstaff", staff["email"])])
+        self.run_setup("reconcile", fake)
+        self.assertNotIn("user_oldstaff", fake.users)
+        self.assertNotEqual(json.loads(self.output.read_text())["staff_user_id"], "user_oldstaff")
+
+    def test_addresses_match_exactly(self):
+        # Case differs from the manifest's address: not a fixture address, so unknown.
+        self.assert_refused(FakeClerk(users=[user("user_case", "QA-Admin+clerk_test@example.com")]), "neither managed", mode="reconcile")
+        self.assert_refused(FakeClerk(users=[user("user_case", "demo.viewer+clerk_test@example.com ")]), "neither managed", mode="reconcile")
+
+    def test_an_incomplete_listing_refuses_before_any_write(self):
+        inventory, users = self.inventory_with()
+        guard.save_inventory(inventory)
+        # Clerk's total says one more user than its pages return (a short page).
+        self.assert_refused(FakeClerk(users=users, extra_total=1), "disagrees with Clerk's total", mode="provision")
+        # Invitations: a page whose total_count exceeds what was listed.
+        fake = FakeClerk(users=users, invitations=[{"id": "inv_1", "status": "pending"}], extra_total=0)
+        fake.request_original = fake.request
+
+        def short_invitations(method, url, headers=None, body=None):
+            status, data = fake.request_original(method, url, headers, body)
+            if "/v1/invitations" in url and method == "GET":
+                data = {**data, "total_count": data["total_count"] + 5}
+            return status, data
+        fake.request = short_invitations
+        self.assert_refused(fake, "disagrees with Clerk's total", mode="reconcile")
+
+    def test_a_replaced_identity_that_had_totp_refuses_until_forgotten(self):
+        inventory, users = self.inventory_with()
+        inventory["totp_required"] = {"qa-admin": "2026-12-16T00:00:00Z"}
+        guard.save_inventory(inventory)
+        # qa-admin's user is gone; provision recreates it without TOTP.
+        users = [entry for entry in users if entry["external_id"] != "cplp:qa-admin"]
+        for mode in ("provision", "reconcile"):
+            with self.assertRaisesRegex(guard.Refused, "qa-admin had TOTP and no longer has it"):
+                self.run_setup(mode, FakeClerk(users=copy.deepcopy(users)))
+        self.assertEqual(json.loads(self.inventory.read_text())["totp_required"], {"qa-admin": "2026-12-16T00:00:00Z"})
+
+    def test_the_snapshot_holds_exactly_what_was_verified(self):
+        fake = FakeClerk()
+        self.snapshot(fake)
+        self.assertEqual(guard.load_env_file(self.snap_env), {name: keys()[name] for name in guard.SNAPSHOT_KEYS})
+        self.assertEqual(oct(self.snap_env.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(json.loads(self.snap_record.read_text())["frontend_host"], HOST)
+        # A changed keys file afterwards changes nothing downstream: the snapshot stands.
+        self.write_keys(keys(VITE_CLERK_PUBLISHABLE_KEY=publishable(OTHER_HOST)))
+        self.assertEqual(guard.load_env_file(self.snap_env)["VITE_CLERK_PUBLISHABLE_KEY"], publishable(HOST))
+        # A snapshot edited after verification no longer matches its record.
+        self.snap_env.write_text(self.snap_env.read_text().replace(publishable(HOST), publishable(OTHER_HOST)))
+        with self.assertRaisesRegex(guard.Refused, "CLERK_ISSUER is not|different frontend API hosts|no longer matches"):
+            guard.connect(self.snap_env, fake, self.pin, {}, snapshot_record=self.snap_record)
+        self.assertEqual(fake.mutations(), [])
+
+    def test_the_keys_file_is_parsed_strictly(self):
+        # Two VITE lines: a lenient reader could verify one host and build with the other.
+        self.keys.write_text(self.keys.read_text() + f"VITE_CLERK_PUBLISHABLE_KEY={publishable(OTHER_HOST)}\n")
+        self.assert_refused(FakeClerk(), "sets VITE_CLERK_PUBLISHABLE_KEY a second time")
+        self.write_keys(keys())
+        self.keys.write_text(self.keys.read_text() + "export CLERK_ISSUER=https://x\n")
+        self.assert_refused(FakeClerk(), "is not KEY=value")
 
     def test_a_lost_totp_stops_the_reset(self):
         inventory, users = self.inventory_with()
-        inventory["identities"]["qa-admin"]["totp_enrolled_at"] = "2026-12-16T00:00:00Z"
+        inventory["totp_required"] = {"qa-admin": "2026-12-16T00:00:00Z"}
         guard.save_inventory(inventory)
-        with self.assertRaisesRegex(guard.Refused, "TOTP was removed from qa-admin"):
-            clerk_setup.run("reconcile", self.keys, self.output, ["https://payroll.cornerstone.localhost:8443"], FakeClerk(users=users), self.pin, {})
+        with self.assertRaisesRegex(guard.Refused, "qa-admin had TOTP and no longer has it"):
+            self.run_setup("reconcile", FakeClerk(users=users))
         self.assertFalse(self.output.exists())
 
     def test_the_inventory_of_another_instance_is_refused(self):

@@ -18,10 +18,16 @@ hold, checked in this order (everything local first, then read-only requests):
    key ids with the same key material, which ties the frontend host to the
    instance whose secret key was just verified.
 
+The keys file is read once, with a strict grammar (repeated keys refused), and
+snapshot() writes exactly the values it verified to a mode-600 snapshot in the
+home, with a non-secret record of the target. Everything after that (Rails'
+env files, both web builds' publishable key, clerk_setup.py, the browser
+scripts' loaded-host check) reads the snapshot, never the keys file again.
+
 The Client it returns sends only the verified secret key, and refuses every
-mutating request until scan_users has read every page of users and found no
-unknown user (managed identities and mirror-owned surplus fixture users only;
-see classify). Keys are read from files and never printed.
+mutating request until scan_users has read every page of users, consistently
+with Clerk's total, and found no unknown user (managed identities and
+mirror-owned surplus fixture users only; see classify). Keys are never printed.
 """
 
 import base64
@@ -55,13 +61,24 @@ class Refused(Exception):
     """A reason to stop before (or instead of) touching Clerk."""
 
 
+# validated_env.py's grammar: KEY=value, KEY='value' or KEY="value", nothing else.
+ENV_LINE = re.compile(r"""\A([A-Z_][A-Z0-9_]*)=(?:'([^']*)'|"([^"$`\\]*)"|([^\s'"$`\\]*))\Z""")
+SNAPSHOT_KEYS = ("CLERK_SECRET_KEY", "CLERK_PUBLISHABLE_KEY", "VITE_CLERK_PUBLISHABLE_KEY", "CLERK_ISSUER")
+
+
 def load_env_file(path):
+    """Strict: blank lines, # comments and KEY=value lines only; a repeated key is refused."""
     values = {}
     with open(path, encoding="utf-8") as handle:
-        for line in handle:
-            name, sep, value = line.strip().partition("=")
-            if sep and not name.startswith("#"):
-                values[name.strip()] = value.strip().strip("'\"")
+        for number, line in enumerate(handle.read().split("\n"), 1):
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            match = ENV_LINE.match(line)
+            if not match:
+                raise Refused(f"{Path(path).name}:{number} is not KEY=value, KEY='value' or KEY=\"value\"")
+            if match.group(1) in values:
+                raise Refused(f"{Path(path).name}:{number} sets {match.group(1)} a second time")
+            values[match.group(1)] = next(group for group in match.groups()[1:] if group is not None)
     return values
 
 
@@ -228,18 +245,23 @@ def primary_email(user):
     primary = user.get("primary_email_address_id")
     for address in user.get("email_addresses") or []:
         if address.get("id") == primary:
-            return (address.get("email_address") or "").lower()
+            return address.get("email_address") or ""
     return ""
 
 
+def fixture_addresses(identities):
+    """Every address the manifest lists: the identities' and the other fixture addresses."""
+    return {identity["email"] for identity in identities["identities"]} | set(identities.get("fixture_addresses", []))
+
+
 def classify(user, identities, inventory):
-    """("managed", key), ("adoptable", key), ("surplus", None) or ("unknown", None).
+    """("managed", key), ("surplus", None) or ("unknown", None): the spec's two categories.
 
     managed: the inventory lists this user id for key, and its external_id is cplp:<key>.
-    adoptable: not in the inventory, its primary address is identity key's, and its
-      external_id is unset or cplp:<key> (a mirror user whose inventory entry is gone).
-    surplus: not managed, its primary address is one of the manifest's other fixture
-      addresses (an invited fixture employee who signed up), external_id unset or cplp:.
+    surplus (mirror-owned): not managed, its primary address is exactly (case and
+      all) one of the manifest's fixture addresses, and its external_id is unset or
+      cplp:..., e.g. an invited fixture employee who signed up, or an identity's old
+      user whose inventory entry is gone.
     Anything else is unknown.
     """
     by_id = {entry["user_id"]: key for key, entry in inventory.get("identities", {}).items()}
@@ -247,14 +269,7 @@ def classify(user, identities, inventory):
     key = by_id.get(user.get("id"))
     if key:
         return ("managed", key) if external == EXTERNAL_PREFIX + key else ("unknown", None)
-    email = primary_email(user)
-    for identity in identities["identities"]:
-        if email == identity["email"].lower():
-            if external in ("", EXTERNAL_PREFIX + identity["key"]) and identity["key"] not in inventory.get("identities", {}):
-                return ("adoptable", identity["key"])
-            return ("unknown", None)
-    fixtures = {address.lower() for address in identities.get("fixture_addresses", [])}
-    if email in fixtures and (external == "" or external.startswith(EXTERNAL_PREFIX)):
+    if primary_email(user) in fixture_addresses(identities) and (external == "" or external.startswith(EXTERNAL_PREFIX)):
         return ("surplus", None)
     return ("unknown", None)
 
@@ -301,21 +316,50 @@ class Client:
     def get(self, path, allow=(200,)):
         return self.call("GET", path, allow=allow)[1]
 
-    def pages(self, path, **query):
-        """Every item of a paginated list, offset by offset."""
-        items, offset = [], 0
+    def pages(self, path, total=None, **query):
+        """Every item of a paginated list, offset by offset, checked for completeness.
+
+        The count must agree with Clerk's own total: a list response's
+        total_count on every page, or `total` (a callable, read before and after
+        paging). Repeated ids, a changing total or a short read refuse.
+        """
+        items, offset, totals = [], 0, set()
+        if total:
+            totals.add(total())
         while True:
             params = urllib.parse.urlencode({**query, "limit": PAGE, "offset": offset})
             page = self.get(f"{path}?{params}")
-            batch = page.get("data", []) if isinstance(page, dict) else page
+            if isinstance(page, dict):
+                if not isinstance(page.get("total_count"), int):
+                    raise Refused(f"{path} answered a page without total_count")
+                totals.add(page["total_count"])
+                batch = page.get("data")
+            else:
+                batch = page
+            if not isinstance(batch, list):
+                raise Refused(f"{path} answered something other than a list")
             items.extend(batch)
             if len(batch) < PAGE:
-                return items
+                break
             offset += PAGE
+        if total:
+            totals.add(total())
+        ids = [item.get("id") for item in items]
+        if len(set(ids)) != len(ids) or None in ids:
+            raise Refused(f"{path} listed an item twice or without an id; the list is inconsistent")
+        if len(totals) > 1 or (totals and totals.pop() != len(items)):
+            raise Refused(f"{path} listed {len(items)} item(s), which disagrees with Clerk's total; the list is incomplete")
+        return items
+
+    def user_count(self):
+        count = self.get("/users/count").get("total_count")
+        if not isinstance(count, int):
+            raise Refused("GET /users/count answered no total_count")
+        return count
 
     def scan_users(self, identities, inventory):
         """Every page of users, classified; any unknown user stops everything."""
-        users = self.pages("/users", order_by="created_at")
+        users = self.pages("/users", total=self.user_count, order_by="created_at")
         classified = [(user, *classify(user, identities, inventory)) for user in users]
         unknown = [user["id"] for user, kind, _ in classified if kind == "unknown"]
         if unknown:
@@ -325,12 +369,48 @@ class Client:
         return classified
 
 
-def connect(keys_file, transport=None, pin_file=None, env=os.environ):
-    """Pin, keys and every check; returns a Client bound to the verified target."""
+def connect(keys_file, transport=None, pin_file=None, env=os.environ, snapshot_record=None):
+    """Pin, keys and every check; returns a Client bound to the verified target.
+
+    With snapshot_record (clerk_setup.py reading the home's snapshot), the
+    target verified again must be the one the snapshot recorded.
+    """
+    pin = load_pin(pin_file or PIN_FILE)
+    keys = load_env_file(keys_file if snapshot_record else keys_path(keys_file, env))
+    transport = transport or Transport()
+    target = verify(keys, pin, transport)
+    if snapshot_record is not None:
+        recorded = json.loads(Path(snapshot_record).read_text(encoding="utf-8"))
+        if recorded != target.record():
+            raise Refused("the Clerk snapshot no longer matches the target it recorded; rerun up.sh")
+    return pin, Client(target, transport)
+
+
+def write_private(path, text):
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def snapshot(keys_file, env_out, record_out, transport=None, pin_file=None, env=os.environ):
+    """Read the keys once, verify them, and write exactly the verified values.
+
+    env_out (mode 600) holds the four settings the mirror uses, in the
+    validated_env.py grammar; record_out holds the non-secret target. Nothing
+    downstream reads the keys file again.
+    """
     pin = load_pin(pin_file or PIN_FILE)
     keys = load_env_file(keys_path(keys_file, env))
-    transport = transport or Transport()
-    return pin, Client(verify(keys, pin, transport), transport)
+    target = verify(keys, pin, transport or Transport())
+    for name in SNAPSHOT_KEYS:
+        if not re.match(r"\A[A-Za-z0-9_:/.$-]+\Z", keys[name]):
+            raise Refused(f"{name} has characters the env grammar can't carry")
+    write_private(env_out, "".join(f"{name}='{keys[name]}'\n" for name in SNAPSHOT_KEYS))
+    write_private(record_out, json.dumps(target.record(), indent=2) + "\n")
+    return target
 
 
 EVIDENCE_DIR = DEFAULT_KEYS_FILE.parent
@@ -358,15 +438,18 @@ def mfa_env(pin_file=None, evidence_dir=None):
 
 
 if __name__ == "__main__":
-    # clerk_guard.py verify KEYS_FILE   every check (read-only requests); prints the non-secret record
-    # clerk_guard.py mfa-env            the MFA attestation settings, as KEY='value' lines (no request)
+    # clerk_guard.py verify KEYS_FILE                       every check (read-only requests); prints the record
+    # clerk_guard.py snapshot KEYS_FILE ENV_OUT RECORD_OUT   verify, then write the verified snapshot
+    # clerk_guard.py mfa-env                                 the MFA attestation settings (no request)
     try:
         if sys.argv[1:2] == ["verify"] and len(sys.argv) == 3:
             print(json.dumps(connect(sys.argv[2])[1].target.record(), indent=2))
+        elif sys.argv[1:2] == ["snapshot"] and len(sys.argv) == 5:
+            snapshot(sys.argv[2], sys.argv[3], sys.argv[4])
         elif sys.argv[1:] == ["mfa-env"]:
             for name, value in mfa_env().items():
                 print(f"{name}='{value}'")
         else:
-            sys.exit("usage: clerk_guard.py verify KEYS_FILE | mfa-env")
+            sys.exit("usage: clerk_guard.py verify KEYS_FILE | snapshot KEYS_FILE ENV_OUT RECORD_OUT | mfa-env")
     except Refused as error:
         sys.exit(f"[local-prod] FAIL Clerk target guard: {error}")

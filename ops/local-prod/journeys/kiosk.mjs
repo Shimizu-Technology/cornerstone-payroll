@@ -2,7 +2,8 @@
 // Kitchen site through the staff API; the kiosk pairs with its one-time code
 // and Employee 02 starts a session with the PIN read from Keychain
 // (qa_secrets.py kiosk-pin, never printed) and clocks in, through the kiosk
-// API the kiosk page calls. punches.rb then reads the persisted row.
+// API the kiosk page calls. It prints its action key and the device's id,
+// which punches.rb matches to the persisted row.
 //
 //   node journeys/kiosk.mjs WEB_DIR STAFF_ORIGIN API_ORIGIN EMPLOYEE_API_ORIGIN
 import { apiCall, findCompany, fixtures, playwright, qaSecret, reporter, signIn } from '../qa_browser.mjs'
@@ -47,6 +48,7 @@ try {
   const punch = await kiosk(kioskPage, '/clock/in', { deviceToken: paired.body?.device_token, sessionToken: session.body?.session_token,
     idempotencyKey: actionKey, body: { action_key: actionKey } })
   record('the kiosk clock-in is accepted', [200, 201].includes(punch.status), `HTTP ${punch.status} ${punch.body?.code ?? ''}`)
+  console.log(`ACTION_KEY kiosk ${actionKey}`)
   console.log(`DEVICE kiosk ${created.body?.device?.id ?? ''}`)
 } catch (error) {
   record('kiosk journey', false, error.message)
