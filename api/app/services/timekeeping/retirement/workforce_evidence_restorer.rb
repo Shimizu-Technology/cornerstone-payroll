@@ -360,7 +360,10 @@ module Timekeeping
         end
         applied_ids = applied.map { |import| import.id.to_s }.to_set
         corrections = correction_coverage(imports)
-        corrected = corrections.delete(:covered)
+        # A correction confirmed on an import not yet applied was verified
+        # against that import's own payload; only applied imports' lines are
+        # reconciled here.
+        corrected = corrections.delete(:covered).select { |key| applied_ids.include?(key.first) }.to_set
         ordinary = expected.reject { |key| corrected.include?(key) }
         lines = TimeTrackingEntryAllocation.where(company_id: company.id, time_tracking_import_id: imports.select(:id))
           .pluck(:time_tracking_import_id, :payroll_item_id, :source_time_entry_id, :line_key, :total_hours, :regular_hours, :overtime_hours)
@@ -421,6 +424,10 @@ module Timekeeping
 
         receipt = row.time_tracking_correction_receipt
         return "correction_receipts_missing" unless receipt
+
+        # The model checks a payload's fields only when it is an object, so
+        # anything else (an array, an empty object) never proves a correction.
+        return "correction_receipts_unverified" unless receipt.payload.is_a?(Hash) && receipt.payload.present?
 
         receipt.valid? ? "verified" : "correction_receipts_unverified"
       rescue StandardError

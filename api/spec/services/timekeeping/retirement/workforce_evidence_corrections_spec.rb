@@ -14,6 +14,7 @@ RSpec.describe "Retained workforce evidence with accounting corrections (p5.01)"
   let(:next_import) { make_import(next_period, -1, "correction", "NEXT", mixed: true) }
   let(:owner) { create(:user, role: :org_admin, organization: company.organization, company: company, clerk_id: "user_p501x_owner") }
   let(:restorer) { Timekeeping::Retirement::WorkforceEvidenceRestorer.new(company: company) }
+  let(:apply_mixed_batch) { true }
 
   # The original batch was applied (its acknowledgements recorded), the
   # correction confirmed, and the mixed batch applied: two ordinary lines
@@ -22,9 +23,11 @@ RSpec.describe "Retained workforce evidence with accounting corrections (p5.01)"
     AirePayrollAcknowledgement.record!(time_tracking_import: original_import, status: "imported", occurred_at: Time.current)
     AirePayrollEntryAcknowledgement.record_for_import!(time_tracking_import: original_import, status: "imported", occurred_at: Time.current)
     confirm
-    applied = TimeTracking::ApplyImportService.new(import: next_import, mappings: [], applied_by: actor).call
-    expect(applied[:errors]).to eq([])
-    expect(TimeTracking::CorrectionCoverage.new(next_import).verify_complete!).to be(true)
+    if apply_mixed_batch
+      applied = TimeTracking::ApplyImportService.new(import: next_import, mappings: [], applied_by: actor).call
+      expect(applied[:errors]).to eq([])
+      expect(TimeTracking::CorrectionCoverage.new(next_import).verify_complete!).to be(true)
+    end
 
     # The retained AIRE snapshot this company restores. A company has one
     # active source, so the correction's source steps aside while an AIRE
@@ -74,6 +77,16 @@ RSpec.describe "Retained workforce evidence with accounting corrections (p5.01)"
       "entry_acknowledgements_missing" => 1, "intact" => false)
   end
 
+  it "fails when the correction's receipt payload is a non-empty array, which the model never checks field by field" do
+    tamper! do
+      TimeTrackingCorrectionReceipt.where(time_tracking_correction_disposition_id: disposition.id).update_all(payload: [ { "status" => "committed" } ])
+    end
+    expect(disposition.time_tracking_correction_receipt.reload).to be_valid
+
+    expect(receipts).to include("correction_receipts_unverified" => 1, "payable_lines_corrected" => 0, "payable_lines_unallocated" => 1,
+      "intact" => false)
+  end
+
   it "fails when the correction's receipt is missing" do
     tamper! { TimeTrackingCorrectionReceipt.where(time_tracking_correction_disposition_id: disposition.id).delete_all }
 
@@ -84,5 +97,29 @@ RSpec.describe "Retained workforce evidence with accounting corrections (p5.01)"
     tamper! { TimeTrackingCorrectionDisposition.where(id: disposition.id).update_all(total_hours: -2, regular_hours: -2) }
 
     expect(receipts).to include("correction_dispositions_unverified" => 1, "payable_lines_unallocated" => 1, "intact" => false)
+  end
+
+  # The correction is confirmed before the batch is applied: the batch stays
+  # previewed, so none of its lines are owed yet, and its correction is still
+  # verified against its own payload and receipt.
+  context "with the correction confirmed on a batch not yet applied" do
+    let(:apply_mixed_batch) { false }
+
+    it "passes, verifying the correction without treating it as a stray line of an applied batch" do
+      expect(next_import.reload.status).to eq("previewed")
+      report = restorer.restore(snapshot_id: snapshot.id)
+      expect(report.dig("sections", "receipts")).to include(
+        "payable_lines_expected" => 1, "payable_lines_corrected" => 0, "correction_dispositions" => 1,
+        "correction_dispositions_unverified" => 0, "correction_receipts_missing" => 0, "correction_receipts_unverified" => 0,
+        "correction_lines_unreconciled" => 0, "intact" => true
+      )
+      expect(report).to include("intact" => true), report["failed_sections"].inspect
+    end
+
+    it "still fails when that correction's receipt no longer proves it" do
+      receipt = disposition.time_tracking_correction_receipt
+      tamper! { receipt.update_columns(payload: receipt.payload.merge("total_hours" => "-2.0", "regular_hours" => "-2.0")) }
+      expect(receipts).to include("correction_receipts_unverified" => 1, "intact" => false)
+    end
   end
 end
