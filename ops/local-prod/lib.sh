@@ -21,6 +21,7 @@ die() { printf '[local-prod] FAIL %s\n' "$*" >&2; exit 1; }
 normalize_state() {
   local raw="${LOCAL_PROD_HOME:-$HOME/.local/share/cornerstone-local-prod}" parent
   [[ "$raw" == /* ]] || die "LOCAL_PROD_HOME must be an absolute path"
+  [[ "/$raw/" != */./* && "/$raw/" != */../* ]] || die "LOCAL_PROD_HOME must not contain . or .. segments"
   while [[ "$raw" == */ && "$raw" != / ]]; do raw="${raw%/}"; done
   [[ "$raw" != / ]] || die "refusing / as the local-prod data directory"
   parent="$(dirname "$raw")"
@@ -30,16 +31,39 @@ normalize_state() {
 normalize_state
 STATE_MARKER=".cornerstone-local-prod"
 CLERK_ENV_FILE="${LOCAL_PROD_CLERK_ENV:-$HOME/.config/shimizu/clerk-payroll-local.env}"
+# LOCAL_PROD_CLERK_MODE=stub swaps clerk_setup.py for clerk_stub.py, which
+# makes no Clerk request; unset keeps the real Clerk development instance.
+CLERK_MODE="${LOCAL_PROD_CLERK_MODE:-}"
+# Audit runs (ops/local-prod/audit.sh) set LOCAL_PROD_AUDIT_RUN to the run id
+# in the home's run.json, and live in short homes under ~/.cplp/<8 hex>.
+AUDIT_RUN="${LOCAL_PROD_AUDIT_RUN:-}"
+CPLP_ROOT="$(cd "$HOME" && pwd -P)/.cplp"
+# An audit run takes every path from its home and the repo, in every script.
+if [[ -n "$AUDIT_RUN" ]]; then
+  for _override in LOCAL_PROD_CLERK_ENV LOCAL_PROD_PG_BIN LOCAL_PROD_RUBY_BIN; do
+    [[ -z "${!_override:-}" ]] || die "$_override is refused in audit mode (LOCAL_PROD_AUDIT_RUN is set)"
+  done
+  unset _override
+fi
+# macOS's sun_path holds 104 bytes with its terminator; keep a margin.
+SOCKET_PATH_LIMIT=100
 
 ROOT_DOMAIN="cornerstone.localhost"
 HTTPS_PORT=8443
 PG_PORT=55432
+# What preflight and cluster identity require, whatever PG_PORT and DB_NAME say.
+MIRROR_PG_HOST=127.0.0.1
+MIRROR_PG_PORT=55432
+MIRROR_DB_NAME=cornerstone_payroll
 REDIS_PORT=56379
 STAFF_PORT=3110
 EMPLOYEE_PORT=3111
 CADDY_ADMIN_PORT=2099
 CADDY_ADMIN="127.0.0.1:$CADDY_ADMIN_PORT"
 PG_BIN="${LOCAL_PROD_PG_BIN:-/opt/homebrew/opt/postgresql@16/bin}"
+# Where Rails processes find ruby and bundle; empty means rbenv's shims under
+# the account's home (validated_env.py). Refused in audit mode.
+RUBY_BIN="${LOCAL_PROD_RUBY_BIN:-}"
 DB_NAME="cornerstone_payroll"
 DB_OWNER="cornerstone_owner"
 
@@ -60,7 +84,92 @@ require_tools() {
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
   done
   ((${#missing[@]} == 0)) || die "missing tools: ${missing[*]} (brew install postgresql@16 redis caddy mkcert node)"
-  [[ -r "$CLERK_ENV_FILE" ]] || die "missing Clerk development keys file $CLERK_ENV_FILE"
+  [[ "$CLERK_MODE" == stub || -r "$CLERK_ENV_FILE" ]] || die "missing Clerk development keys file $CLERK_ENV_FILE"
+}
+
+check_clerk_mode() {
+  [[ -z "$CLERK_MODE" || "$CLERK_MODE" == stub ]] || die "LOCAL_PROD_CLERK_MODE must be stub or unset"
+}
+
+# An audit run takes every path from its home and the repo (no overrides),
+# uses Clerk stub mode until the Clerk guard exists (M1.2), and claims what it
+# starts under a dev-lifecycle session.
+refuse_audit_overrides() {
+  [[ -n "$AUDIT_RUN" ]] || return 0
+  local name
+  for name in LOCAL_PROD_CLERK_ENV LOCAL_PROD_PG_BIN LOCAL_PROD_RUBY_BIN; do
+    [[ -z "${!name:-}" ]] || die "$name is refused in audit mode (LOCAL_PROD_AUDIT_RUN is set)"
+  done
+  [[ -n "${LOCAL_PROD_HOME:-}" ]] || die "audit mode needs LOCAL_PROD_HOME=~/.cplp/<id> (audit.sh sets it)"
+  [[ "$CLERK_MODE" == stub ]] || die "audit mode requires LOCAL_PROD_CLERK_MODE=stub until the Clerk guard arrives (M1.2)"
+  [[ -n "${DEV_LIFECYCLE_SESSION:-}" ]] || die "audit mode requires DEV_LIFECYCLE_SESSION (every process it starts is claimed)"
+  command -v dev-lifecycle >/dev/null 2>&1 || die "audit mode requires the dev-lifecycle command"
+}
+
+# Database routing comes only from the generated env files. A caller's
+# *DATABASE_URL, PGSERVICE, PGHOSTADDR or non-local PGHOST stops the run.
+refuse_inherited_routing() {
+  local name bad=()
+  while IFS= read -r name; do
+    case "$name" in
+      *DATABASE_URL | PGSERVICE | PGSERVICEFILE | PGHOSTADDR) [[ -z "${!name}" ]] || bad+=("$name") ;;
+      PGHOST) case "${!name}" in "" | 127.0.0.1 | localhost | ::1 | /*) ;; *) bad+=("$name") ;; esac ;;
+    esac
+  done < <(compgen -e)
+  ((${#bad[@]} == 0)) || die "refusing to run with ${bad[*]} set: the mirror's database settings come only from $ENVS"
+}
+
+# The full path of the PostgreSQL socket must fit macOS's sun_path.
+check_socket_path() {
+  local socket="$STATE/pg/run/.s.PGSQL.$PG_PORT" bytes
+  bytes="$(printf '%s' "$socket" | LC_ALL=C wc -c | tr -d ' ')"
+  ((bytes < SOCKET_PATH_LIMIT)) ||
+    die "the PostgreSQL socket path would be $bytes bytes (limit $((SOCKET_PATH_LIMIT - 1))): use a short LOCAL_PROD_HOME such as ~/.cplp/<8 hex>"
+}
+
+# Homes under ~/.cplp are named by 8 lowercase hex characters; audit runs use
+# nothing else.
+check_home_layout() {
+  if [[ "$STATE" == "$CPLP_ROOT"/* ]]; then
+    [[ "$(dirname "$STATE")" == "$CPLP_ROOT" && "$(basename "$STATE")" =~ ^[0-9a-f]{8}$ ]] ||
+      die "refusing $STATE: homes under $CPLP_ROOT are $CPLP_ROOT/<8 lowercase hex>"
+  elif [[ -n "$AUDIT_RUN" ]]; then
+    die "refusing $STATE: an audit run's home is $CPLP_ROOT/<8 lowercase hex>"
+  fi
+}
+
+# An audit home is a real directory (not a symlink), a direct child of
+# ~/.cplp named by 8 lowercase hex, with the marker and a run.json naming
+# this run. Checked before anything in it is stopped or deleted.
+require_audit_home() {
+  local home="$1" run="$2"
+  [[ "$home" == /* && "/$home/" != */./* && "/$home/" != */../* ]] || die "refusing audit home $home: not a plain absolute path"
+  [[ "$(dirname "$home")" == "$CPLP_ROOT" && "$(basename "$home")" =~ ^[0-9a-f]{8}$ ]] ||
+    die "refusing audit home $home: not $CPLP_ROOT/<8 lowercase hex>"
+  [[ -d "$home" && ! -L "$home" && "$(cd "$home" && pwd -P)" == "$home" ]] || die "refusing audit home $home: not a canonical directory"
+  [[ -f "$home/$STATE_MARKER" && ! -L "$home/$STATE_MARKER" ]] || die "refusing audit home $home: no $STATE_MARKER marker"
+  [[ -f "$home/run.json" && ! -L "$home/run.json" ]] || die "refusing audit home $home: no run.json"
+  python3 -I - "$home/run.json" "$run" "$home" <<'PY' || die "refusing audit home $home: its run.json does not name run $run and this home"
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+sys.exit(0 if data.get("run_id") == sys.argv[2] and data.get("home") == sys.argv[3] else 1)
+PY
+}
+
+# The home's run.json must name this audit run, this home and this checkout.
+check_run_json() {
+  [[ -n "$AUDIT_RUN" ]] || return 0
+  local file="$STATE/run.json" sha
+  [[ -f "$file" && ! -L "$file" ]] || die "audit run $AUDIT_RUN: $file is missing (audit.sh writes it before up.sh)"
+  sha="$(git -C "$REPO_DIR" rev-parse HEAD)"
+  python3 -I - "$file" "$AUDIT_RUN" "$STATE" "$sha" <<'PY' || die "audit run $AUDIT_RUN: $file does not name this run, home and SHA"
+import json, sys
+path, run, home, sha = sys.argv[1:5]
+data = json.load(open(path, encoding="utf-8"))
+problems = [name for name, want in (("run_id", run), ("home", home), ("sha", sha)) if data.get(name) != want]
+if problems:
+    sys.exit("run.json: " + ", ".join(f"{name} differs" for name in problems))
+PY
 }
 
 real_dir() { [[ -d "$1" ]] && (cd "$1" && pwd -P) || printf '%s' "$1"; }
@@ -74,7 +183,7 @@ check_state_path() {
   [[ ! -L "$target/$STATE_MARKER" ]] || die "refusing $target: its marker is a symlink"
   [[ -e "$target" ]] && target="$(real_dir "$target")"
   for bad in / /Users /tmp /private/tmp /var /private/var "${TMPDIR:-/tmp}" "$HOME" "$HOME/.local" "$HOME/.local/share" \
-      "$HOME/.config" "$HOME/Desktop" "$HOME/Documents" "$HOME/Downloads" "$HOME/Library"; do
+      "$HOME/.config" "$HOME/Desktop" "$HOME/Documents" "$HOME/Downloads" "$HOME/Library" "$HOME/.cplp"; do
     [[ "$target" != "$(real_dir "${bad%/}")" ]] || die "refusing $target as the local-prod data directory"
   done
   repo="$REPO_DIR"
@@ -105,10 +214,15 @@ clean_env() {
     ${RBENV_VERSION:+RBENV_VERSION="$RBENV_VERSION"} "$@"
 }
 
-# Run a command with one generated env file loaded (values never on argv).
+# Run a command with exactly one generated env file's settings, for a process
+# profile (maint, staff, worker, employee): validated_env.py reads the file
+# once, checks it against the profile, asks Rails what it would connect to
+# under exactly that environment, then execs the command with it. Never
+# sourced, never re-read; values never on argv. with_env PROFILE FILE COMMAND...
 with_env() {
-  local file="$1"; shift
-  clean_env bash -c 'set -a; . "$1"; set +a; shift; exec "$@"' _ "$file" "$@"
+  local profile="$1" file="$2"; shift 2
+  clean_env python3 -I "$LP_DIR/validated_env.py" --profile "$profile" ${RUBY_BIN:+--ruby-bin "$RUBY_BIN"} \
+    --cache "$RUN/probe" --supervisor "$$" "$file" -- "$@"
 }
 
 pid_file() {
@@ -173,6 +287,11 @@ port_holder() {
   lsof -nP -t "-iTCP@127.0.0.1:$1" "-iTCP@[::1]:$1" -sTCP:LISTEN 2>/dev/null | head -1 || true
 }
 
+# A UDP socket bound to the port on loopback (Caddy's HTTP/3 uses UDP 8443).
+udp_port_holder() {
+  lsof -nP -t "-iUDP@127.0.0.1:$1" "-iUDP@[::1]:$1" 2>/dev/null | head -1 || true
+}
+
 # Fails when anything else already listens on a loopback port we need.
 require_free_port() {
   local holder; holder="$(port_holder "$1")"
@@ -180,14 +299,19 @@ require_free_port() {
 }
 
 claim() {
-  # Register a started process with dev-lifecycle when an agent session is set.
-  # It declines postgres and redis-server by design; their validated pid files
-  # and down.sh cover those two.
-  local pid="$1" reason="$2"
-  if [[ -n "${DEV_LIFECYCLE_SESSION:-}" ]] && command -v dev-lifecycle >/dev/null 2>&1; then
-    dev-lifecycle claim --session "$DEV_LIFECYCLE_SESSION" --owner local-prod --reason "$reason" process "$pid" >/dev/null 2>&1 && return 0
-    [[ "$reason" == *postgres* || "$reason" == *redis* ]] || warn "dev-lifecycle did not claim pid $pid ($reason); claim it by hand"
+  # Register a started process with dev-lifecycle when an agent session is set,
+  # under the session's own owner (DEV_LIFECYCLE_OWNER for a subagent, else the
+  # session's). It declines postgres and redis-server by design; their validated
+  # pid files and down.sh cover those two. Any other refusal stops the run.
+  local pid="$1" reason="$2" owner=()
+  [[ -n "${DEV_LIFECYCLE_SESSION:-}" ]] || return 0
+  [[ -z "${DEV_LIFECYCLE_OWNER:-}" ]] || owner=(--owner "$DEV_LIFECYCLE_OWNER")
+  if command -v dev-lifecycle >/dev/null 2>&1 &&
+    dev-lifecycle claim --session "$DEV_LIFECYCLE_SESSION" ${owner[@]+"${owner[@]}"} --reason "$reason" process "$pid" >/dev/null 2>&1; then
+    return 0
   fi
+  [[ "$reason" == *postgres* || "$reason" == *redis* ]] && return 0
+  die "dev-lifecycle did not claim pid $pid ($reason) for session $DEV_LIFECYCLE_SESSION; stop it with down.sh"
 }
 
 release() {
@@ -205,6 +329,91 @@ psql_super() {
 owner_psql() {
   clean_env PGPASSFILE="$PGPASS" "$PG_BIN/psql" -X -q -v ON_ERROR_STOP=1 -v VERBOSITY=terse \
     -h 127.0.0.1 -p "$PG_PORT" -U "$DB_OWNER" -d "$DB_NAME" "$@"
+}
+
+# The last port setting in a postgresql.conf (up.sh appends port = 55432).
+conf_port() {
+  [[ -f "$1" ]] || return 0
+  sed -nE 's/^[[:space:]]*port[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$1" | tail -1
+}
+
+# The filesystem half of cluster identity, also run before initdb and pg_ctl:
+# the home and its pg directories are real, canonical directories.
+verify_cluster_paths() {
+  local dir
+  [[ -d "$STATE" && ! -L "$STATE" && "$(real_dir "$STATE")" == "$STATE" ]] || die "cluster identity: $STATE is not a canonical directory"
+  [[ -f "$STATE/$STATE_MARKER" && ! -L "$STATE/$STATE_MARKER" ]] || die "cluster identity: $STATE has no $STATE_MARKER marker"
+  for dir in "$STATE/pg" "$STATE/pg/run" "$STATE/pg/data"; do
+    [[ ! -L "$dir" ]] || die "cluster identity: $dir is a symlink, not the canonical data directory"
+    [[ ! -e "$dir" || ( -d "$dir" && "$(real_dir "$dir")" == "$dir" ) ]] || die "cluster identity: $dir is not the canonical data directory"
+  done
+}
+
+# Cluster identity, stage 1: before any bootstrap DDL, prove the server on the
+# private socket is this home's own cluster. Reads files and asks the server
+# itself; never trusts a port or path from the environment.
+verify_cluster_stage1() {
+  local data="$STATE/pg/data" pidfile pid pid_data pid_port command settings auto_port
+  verify_cluster_paths
+  check_home_layout
+  [[ -z "$AUDIT_RUN" ]] || require_audit_home "$STATE" "$AUDIT_RUN"
+  [[ ! -L "$STATE/pg" && ! -L "$data" && -d "$data" && "$(real_dir "$data")" == "$data" ]] ||
+    die "cluster identity: $data is not the canonical data directory (reached through a symlink?)"
+  pidfile="$data/postmaster.pid"
+  [[ -f "$pidfile" && ! -L "$pidfile" ]] || die "cluster identity: $pidfile is missing"
+  pid="$(sed -n 1p "$pidfile" | tr -d '[:space:]')"
+  pid_data="$(sed -n 2p "$pidfile")"
+  pid_port="$(sed -n 4p "$pidfile" | tr -d '[:space:]')"
+  [[ "$pid_data" == "$data" ]] || die "cluster identity: postmaster.pid names another data directory"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null || die "cluster identity: postmaster.pid names no running process"
+  command="$(ps -ww -p "$pid" -o command= 2>/dev/null || true)"
+  [[ "$command" == *postgres* && "$command" == *"-D $data"* ]] || die "cluster identity: pid $pid is not postgres -D $data"
+  [[ "$(conf_port "$data/postgresql.conf")" == "$MIRROR_PG_PORT" ]] || die "cluster identity: $data/postgresql.conf does not set port = $MIRROR_PG_PORT"
+  auto_port="$(conf_port "$data/postgresql.auto.conf")"
+  [[ -z "$auto_port" || "$auto_port" == "$MIRROR_PG_PORT" ]] || die "cluster identity: postgresql.auto.conf overrides the port"
+  [[ "$pid_port" == "$MIRROR_PG_PORT" ]] || die "cluster identity: postmaster.pid says port ${pid_port:-unset}, not $MIRROR_PG_PORT"
+  settings="$(psql_super -tA -F '|' -c "SELECT current_setting('data_directory'), current_setting('port'), current_setting('unix_socket_directories')")" ||
+    die "cluster identity: no answer on the private socket $STATE/pg/run"
+  [[ "$settings" == "$data|$MIRROR_PG_PORT|$STATE/pg/run" ]] || die "cluster identity: the server on $STATE/pg/run is another cluster"
+}
+
+# Stage 2: before schema load and before every later mutation. Stage 1, plus
+# a live TCP connection to 127.0.0.1:55432 as the owner, to the mirror database.
+verify_cluster_stage2() {
+  verify_cluster_stage1
+  local row want="$MIRROR_DB_NAME|$MIRROR_PG_HOST|$MIRROR_PG_PORT|$DB_OWNER|$DB_OWNER|$STATE/pg/data"
+  row="$(owner_psql -tA -F '|' -c "SELECT current_database(), host(inet_server_addr()), inet_server_port(), current_user,
+    (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()), current_setting('data_directory')")" ||
+    die "cluster identity: can't reach $DB_NAME on $MIRROR_PG_HOST:$MIRROR_PG_PORT as $DB_OWNER"
+  [[ "$row" == "$want" ]] || die "cluster identity: $MIRROR_PG_HOST:$MIRROR_PG_PORT is not this mirror's $DB_NAME owned by $DB_OWNER"
+}
+
+verify_cluster_identity() { verify_cluster_stage2; }
+
+# The mirror database has nothing in it: no relations, sequences, functions or
+# types outside the system schemas, no schema but public, no extension but
+# plpgsql. A missing schema_migrations table alone isn't enough.
+check_empty_database() {
+  local counts
+  counts="$(owner_psql -tA -F '|' -c "SELECT
+    (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname !~ '^pg_(toast_)?temp_'),
+    (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')),
+    (SELECT count(*) FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')),
+    (SELECT count(*) FROM pg_namespace WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'public')
+      AND nspname !~ '^pg_(toast_)?temp_'),
+    (SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql')")" || die "can't inspect $DB_NAME"
+  [[ "$counts" == "0|0|0|0|0" ]] ||
+    die "refusing to load the schema: $DB_NAME is not empty (relations|functions|types|schemas|extensions = $counts)"
+}
+
+# Generated env files, each read with validated_env.py's strict grammar and
+# checked against its process profile and the mirror's own cluster.
+# validate_db_settings LABEL PROFILE=FILE [PROFILE=FILE ...]; prints the target once.
+validate_db_settings() {
+  clean_env python3 -I "$LP_DIR/validated_env.py" --check "$@" || exit 1
 }
 
 # Polls a check; with a service name, also fails as soon as that service dies.

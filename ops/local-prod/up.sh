@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Bring up the local production copy: one command, safe to rerun.
+# Bring up the local production copy: one command, safe to rerun once it has
+# been built. A fresh build that fails marks its home FAILED: purge it.
 #
 #   ops/local-prod/up.sh                 # RLS enforced (the default)
 #   LOCAL_PROD_RLS_PHASE=shadow ops/local-prod/up.sh   # fresh data only
+#   LOCAL_PROD_CLERK_MODE=stub LOCAL_PROD_HOME=~/.cplp/<8 hex> ops/local-prod/up.sh   # no Clerk requests
 #
 # See ops/local-prod/README.md for what runs and how to reach it.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -15,14 +17,62 @@ VIEW_AS_READY_VALUE="${LOCAL_PROD_VIEW_AS_READY:-true}"
 [[ "$VIEW_AS_READY_VALUE" == true || "$VIEW_AS_READY_VALUE" == false ]] || die "LOCAL_PROD_VIEW_AS_READY must be true or false"
 DEMO_EMAIL_ALLOWLIST_VALUE="${LOCAL_PROD_DEMO_EMAIL_ALLOWLIST:-demo.client+clerk_test@example.com,demo.employee+clerk_test@example.com,demo.manager+clerk_test@example.com,demo.viewer+clerk_test@example.com}"
 [[ "$DEMO_EMAIL_ALLOWLIST_VALUE" != *"'"* && "$DEMO_EMAIL_ALLOWLIST_VALUE" != *$'\n'* ]] || die "LOCAL_PROD_DEMO_EMAIL_ALLOWLIST must not contain single quotes or newlines"
-[[ $# -eq 0 ]] || die "up.sh takes no arguments (see README.md)"
+
+# Inert Clerk settings for LOCAL_PROD_CLERK_MODE=stub. The publishable key
+# names clerk-stub.cornerstone.localhost (loopback, nothing listens there), so a
+# browser opening the stubbed sites never reaches Clerk. The issuer only passes
+# local mode's format check: LOCAL_CLERK_MODE=stub makes the API refuse every
+# Clerk host (LocalDeployment.outbound_allowed?).
+STUB_CLERK_ISSUER="https://local-prod-stub.clerk.accounts.dev"
+STUB_CLERK_PUBLISHABLE_KEY="pk_test_Y2xlcmstc3R1Yi5jb3JuZXJzdG9uZS5sb2NhbGhvc3Qk"
+STUB_CLERK_SECRET_KEY="sk_test_localprodstubnotakey"
+# validated_env.py's Rails probe gives up after PROBE_TIMEOUT; a server's
+# launcher is waited for longer than that.
+PROBE_TIMEOUT=120
+LAUNCH_WAIT=$((PROBE_TIMEOUT + 60))
+
+# A server launch still being validated (validated_env.py and its Rails probe):
+# stopped and reaped before up.sh reports anything, so nothing starts after.
+PENDING_LAUNCHER=""
+stop_launcher() {
+  local pid="$PENDING_LAUNCHER"
+  PENDING_LAUNCHER=""
+  [[ -n "$pid" ]] || return 0
+  kill -TERM "$pid" 2>/dev/null || true
+  for _ in {1..20}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
+  kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
 
 on_exit() {
   local status=$?
+  stop_launcher
   ((status == 0)) && return
+  if [[ -f "$STATE/building" && ! -L "$STATE/building" ]]; then
+    mv "$STATE/building" "$STATE/FAILED"
+    printf '[local-prod] the fresh build of %s failed and the home is marked FAILED. Logs: %s. Purge it with down.sh --purge (audit.sh does this itself) and start again.\n' "$STATE" "$LOGS" >&2
+    return
+  fi
   printf '[local-prod] up.sh stopped early. Logs: %s. Fix the cause and rerun up.sh (it resumes), or run down.sh to stop what started.\n' "$LOGS" >&2
 }
-trap on_exit EXIT
+
+# A home whose fresh build failed is never reused, and a home keeps the Clerk
+# mode it was built with.
+check_home_state() {
+  [[ ! -e "$STATE/FAILED" ]] || die "refusing $STATE: its fresh build failed (FAILED); purge it with down.sh --purge"
+  local recorded mode="${CLERK_MODE:-real}"
+  recorded="$(cat "$STATE/clerk-mode" 2>/dev/null || true)"
+  [[ -z "$recorded" || "$recorded" == "$mode" ]] || die "refusing $STATE: it was built with Clerk mode $recorded, not $mode"
+}
+
+begin_build() {
+  echo "${CLERK_MODE:-real}" >"$STATE/clerk-mode"
+  FRESH=false
+  if [[ ! -f "$STATE/seeded" ]]; then
+    FRESH=true
+    date -u +%Y-%m-%dT%H:%M:%SZ >"$STATE/building"
+  fi
+}
 
 ensure_secrets() {
   if [[ ! -f "$SECRETS" ]]; then
@@ -86,7 +136,14 @@ write_envs() {
     echo "USE_SOLID_CACHE='true'"
     echo "USE_SOLID_QUEUE='true'"
     echo "USE_SOLID_CABLE='true'"
-    grep -E '^(CLERK_SECRET_KEY|CLERK_PUBLISHABLE_KEY|CLERK_ISSUER)=' "$CLERK_ENV_FILE"
+    if [[ "$CLERK_MODE" == stub ]]; then
+      echo "CLERK_SECRET_KEY='$STUB_CLERK_SECRET_KEY'"
+      echo "CLERK_PUBLISHABLE_KEY='$STUB_CLERK_PUBLISHABLE_KEY'"
+      echo "CLERK_ISSUER='$STUB_CLERK_ISSUER'"
+      echo "LOCAL_CLERK_MODE='stub'"
+    else
+      grep -E '^(CLERK_SECRET_KEY|CLERK_PUBLISHABLE_KEY|CLERK_ISSUER)=' "$CLERK_ENV_FILE"
+    fi
     echo "CLERK_AUTHORIZED_PARTIES='$STAFF_ORIGIN'"
     echo "CORS_ORIGINS='$STAFF_ORIGIN'"
     echo "FRONTEND_URL='$STAFF_ORIGIN'"
@@ -121,6 +178,30 @@ write_envs() {
   chmod 600 "$ENVS"/*.env
 }
 
+# Prints the database, host and port maint.env targets (no credentials) and
+# refuses anything but the mirror's own cluster, before PostgreSQL starts.
+preflight_target() {
+  refuse_inherited_routing
+  check_socket_path
+  validate_db_settings "maint.env, owner" "maint=$ENVS/maint.env" "common=$ENVS/common.env"
+  preflight_ports
+}
+
+# Every mirror port is free on loopback, or held by this home's own service:
+# TCP for all six, and UDP 8443 (Caddy's HTTP/3).
+preflight_ports() {
+  local entry port service holder
+  for entry in "$PG_PORT:postgres" "$REDIS_PORT:redis" "$HTTPS_PORT:caddy" "$CADDY_ADMIN_PORT:caddy" "$STAFF_PORT:staff" "$EMPLOYEE_PORT:employee"; do
+    port="${entry%%:*}" service="${entry#*:}"
+    holder="$(port_holder "$port")"
+    [[ -z "$holder" || "$holder" == "$(service_pid "$service")" ]] ||
+      die "port $port ($service) is in use by pid $holder, not this mirror's $service: another local-prod may be running; stop it or wait"
+  done
+  holder="$(udp_port_holder "$HTTPS_PORT")"
+  [[ -z "$holder" || "$holder" == "$(service_pid caddy)" ]] ||
+    die "UDP port $HTTPS_PORT (caddy HTTP/3) is in use by pid $holder: another local-prod may be running; stop it or wait"
+}
+
 # The running processes' settings depend on the RLS phase, so these are
 # written only after prepare_database has checked the live database.
 write_process_envs() {
@@ -149,8 +230,10 @@ write_process_envs() {
   chmod 600 "$ENVS"/*.env
 }
 
+# Starts the private cluster only. Roles and the database come after stage 1.
 start_postgres() {
   local data="$STATE/pg/data"
+  verify_cluster_paths
   if [[ ! -f "$data/PG_VERSION" ]]; then
     log "creating the private PostgreSQL 16 cluster in $data (port $PG_PORT)"
     # The bootstrap superuser reaches the cluster only through the private
@@ -168,15 +251,39 @@ CONF
     clean_env "$PG_BIN/pg_ctl" -D "$data" -l "$LOGS/postgres.log" -w start >/dev/null
     claim "$(service_pid postgres)" "local-prod postgres :$PG_PORT"
   fi
+}
+
+# Bootstrap DDL, only after stage 1 has proved the cluster is this home's.
+bootstrap_cluster() {
   # Neon's owner bypasses RLS and can create roles; payroll_app is created
   # by the repo's role script below, through the owner, as the runbook does.
   if [[ "$(psql_super -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$DB_OWNER'")" != 1 ]]; then
     printf "CREATE ROLE %s LOGIN CREATEDB CREATEROLE BYPASSRLS PASSWORD '%s';\n" "$DB_OWNER" "$LP_OWNER_PASSWORD" | psql_super -f -
   fi
+  # Lets stage 2 read data_directory over the owner's own connection.
+  psql_super -c "GRANT pg_read_all_settings TO $DB_OWNER" >/dev/null 2>&1 || die "granting pg_read_all_settings to $DB_OWNER failed"
   if [[ "$(psql_super -tAc "SELECT 1 FROM pg_database WHERE datname = '$DB_NAME'")" != 1 ]]; then
     psql_super -c "CREATE DATABASE $DB_NAME OWNER $DB_OWNER"
     psql_super -d "$DB_NAME" -c "ALTER SCHEMA public OWNER TO $DB_OWNER"
   fi
+}
+
+# Owner maintenance that writes to the database: stage 2 first, every time,
+# with the target printed. mutate LABEL LOG_FILE COMMAND...
+mutate() {
+  local label="$1" logfile="$2"
+  shift 2
+  verify_cluster_stage2
+  log "target: database $DB_NAME on $MIRROR_PG_HOST port $MIRROR_PG_PORT ($label)"
+  "$@" >"$logfile" 2>&1
+}
+
+load_schema() {
+  [[ "$FRESH" == true ]] || return 0
+  verify_cluster_stage2
+  check_empty_database
+  log "loading db/schema.rb into the empty $DB_NAME (db:schema:load, owner connection)"
+  mutate "db:schema:load" "$LOGS/schema_load.log" rails_maint db:schema:load || die "db:schema:load failed (see $LOGS/schema_load.log)"
 }
 
 start_redis() {
@@ -184,11 +291,13 @@ start_redis() {
   require_free_port "$REDIS_PORT" redis
   clean_env redis-server --bind 127.0.0.1 --port "$REDIS_PORT" --dir "$STATE/redis" --daemonize yes \
     --pidfile "$RUN/redis.pid" --logfile "$LOGS/redis.log" --save "" --appendonly no
+  # The daemon writes its pid file just after redis-server returns.
+  for _ in {1..40}; do [[ -s "$RUN/redis.pid" ]] && break; sleep 0.25; done
   wait_for redis 20 redis clean_env redis-cli -p "$REDIS_PORT" ping
   claim "$(service_pid redis)" "local-prod redis :$REDIS_PORT"
 }
 
-rails_maint() { (cd "$API_DIR" && with_env "$ENVS/maint.env" bundle exec rails "$@"); }
+rails_maint() { (cd "$API_DIR" && with_env maint "$ENVS/maint.env" bundle exec rails "$@"); }
 
 # The RLS phase as rls:status reports it (enforced, shadow, partial, not_installed).
 rls_phase() {
@@ -237,11 +346,13 @@ ensure_auxiliary_schemas() {
 
 prepare_database() {
   log "migrating with db:safe_prepare (owner connection)"
-  rails_maint db:safe_prepare >"$LOGS/prepare.log" 2>&1 || die "db:safe_prepare failed (see $LOGS/prepare.log)"
+  mutate "db:safe_prepare" "$LOGS/prepare.log" rails_maint db:safe_prepare || die "db:safe_prepare failed (see $LOGS/prepare.log)"
+  verify_cluster_stage2
   ensure_auxiliary_schemas
 
   if [[ "$(owner_psql -tAc "SELECT 1 FROM pg_roles WHERE rolname = 'payroll_app'")" != 1 ]]; then
     log "creating payroll_app with db/rls_runtime_role.sql"
+    verify_cluster_stage2
     runtime_role_sql | owner_psql -1 -f - >"$LOGS/rls_role.log" 2>&1 || die "rls_runtime_role.sql failed (see $LOGS/rls_role.log)"
   fi
 
@@ -254,18 +365,26 @@ prepare_database() {
     *) die "can't read the database's RLS phase (rls:status said ${current}); see $LOGS" ;;
   esac
   log "staging RLS policies (rls:install; the database is $current)"
-  rails_maint rls:install >"$LOGS/rls_install.log" 2>&1 || die "rls:install failed (see $LOGS/rls_install.log)"
+  mutate "rls:install" "$LOGS/rls_install.log" rails_maint rls:install || die "rls:install failed (see $LOGS/rls_install.log)"
 
+  # Never db:seed: db/seeds.rb refuses DEPLOYMENT_ENV=local. Only the files
+  # ops/local-prod/fixtures.lock pins, after every hash is verified.
   if [[ ! -f "$STATE/seeded" ]]; then
-    log "seeding tax tables and consent wording (db:seed)"
-    rails_maint db:seed >"$LOGS/seed.log" 2>&1 || die "db:seed failed (see $LOGS/seed.log)"
+    log "seeding tax tables and consent wording from ops/local-prod/fixtures.lock (local_prod:synthetic:seed)"
+    mutate "local_prod:synthetic:seed" "$LOGS/seed.log" rails_maint local_prod:synthetic:seed ||
+      die "local_prod:synthetic:seed failed (see $LOGS/seed.log)"
   fi
 }
 
 configure_clerk() {
-  log "configuring the Clerk development instance (allowed origins, staff user)"
   local origins=("$STAFF_ORIGIN")
   for slug in "${TENANT_HOSTS[@]}"; do origins+=("https://$slug.$ROOT_DOMAIN:$HTTPS_PORT"); done
+  if [[ "$CLERK_MODE" == stub ]]; then
+    log "Clerk stub mode: recording the Clerk setup instead of running it (no Clerk requests)"
+    clean_env python3 -I "$LP_DIR/clerk_stub.py" "$STATE/clerk.json" "$STATE/clerk-stub.json" "${origins[@]}" || die "Clerk stub failed"
+    return
+  fi
+  log "configuring the Clerk development instance (allowed origins, staff user)"
   clean_env python3 -I "$LP_DIR/clerk_setup.py" "$CLERK_ENV_FILE" "$SECRETS" "$STATE/clerk.json" "${origins[@]}" || die "Clerk setup failed"
 }
 
@@ -274,8 +393,10 @@ bootstrap_data() {
   log "creating the organization, the staff login and the Harbor Finch demo companies"
   local staff_id
   staff_id="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["staff_user_id"])' "$STATE/clerk.json")"
-  (cd "$API_DIR" && with_env "$ENVS/maint.env" env LP_CLERK_STAFF_USER_ID="$staff_id" LP_LEGAL_DIR="$WEB_DIR/deploy/employee/legal" \
-    LP_TENANT_ORIGIN_SUFFIX=".$ROOT_DOMAIN:$HTTPS_PORT" bundle exec rails runner "$LP_DIR/bootstrap.rb") >"$LOGS/bootstrap.log" 2>&1 ||
+  verify_cluster_stage2
+  log "target: database $DB_NAME on $MIRROR_PG_HOST port $MIRROR_PG_PORT (local_prod:synthetic:bootstrap)"
+  (cd "$API_DIR" && with_env maint "$ENVS/maint.env" env LP_CLERK_STAFF_USER_ID="$staff_id" \
+    LP_TENANT_ORIGIN_SUFFIX=".$ROOT_DOMAIN:$HTTPS_PORT" bundle exec rails local_prod:synthetic:bootstrap) >"$LOGS/bootstrap.log" 2>&1 ||
     die "bootstrap failed (see $LOGS/bootstrap.log)"
   touch "$STATE/seeded"
 }
@@ -283,7 +404,7 @@ bootstrap_data() {
 enforce_rls() {
   if [[ "$PHASE" == enforced ]]; then
     log "enforcing RLS on every protected table (rls:enforce)"
-    rails_maint rls:enforce BATCH_PAUSE=0 >"$LOGS/rls_enforce.log" 2>&1 || die "rls:enforce failed (see $LOGS/rls_enforce.log)"
+    mutate "rls:enforce" "$LOGS/rls_enforce.log" rails_maint rls:enforce BATCH_PAUSE=0 || die "rls:enforce failed (see $LOGS/rls_enforce.log)"
   fi
 }
 
@@ -292,9 +413,11 @@ build_web() {
     log "installing web dependencies (npm ci)"
     (cd "$WEB_DIR" && clean_env npm ci --no-audit --no-fund) >"$LOGS/npm-ci.log" 2>&1 || die "npm ci failed (see $LOGS/npm-ci.log)"
   fi
-  local publishable
-  publishable="$(grep -E '^VITE_CLERK_PUBLISHABLE_KEY=' "$CLERK_ENV_FILE" | cut -d= -f2- | tr -d "'\"" || true)"
-  [[ "$publishable" == pk_test_* ]] || die "VITE_CLERK_PUBLISHABLE_KEY (pk_test_) is missing from $CLERK_ENV_FILE"
+  local publishable="$STUB_CLERK_PUBLISHABLE_KEY"
+  if [[ "$CLERK_MODE" != stub ]]; then
+    publishable="$(grep -E '^VITE_CLERK_PUBLISHABLE_KEY=' "$CLERK_ENV_FILE" | cut -d= -f2- | tr -d "'\"" || true)"
+    [[ "$publishable" == pk_test_* ]] || die "VITE_CLERK_PUBLISHABLE_KEY (pk_test_) is missing from $CLERK_ENV_FILE"
+  fi
 
   # The source fingerprint covers commits, staged and unstaged edits and
   # untracked files under web/.
@@ -338,6 +461,28 @@ start_caddy() {
   claim "$(service_pid caddy)" "local-prod caddy :$HTTPS_PORT"
 }
 
+# Caddy's own listeners are loopback only: TCP 8443 and 2099, plus UDP 8443
+# when HTTP/3 is on (recorded). Tailscale's separate tailnet listener on 8443
+# belongs to another process and is left alone.
+check_caddy_listeners() {
+  local pid tcp udp address http3=off
+  pid="$(service_pid caddy)"
+  [[ -n "$pid" ]] || die "caddy is not running"
+  tcp="$(lsof -nP -a -p "$pid" -iTCP -sTCP:LISTEN -Fn 2>/dev/null | sed -n 's/^n//p' | sort -u || true)"
+  udp="$(lsof -nP -a -p "$pid" -iUDP -Fn 2>/dev/null | sed -n 's/^n//p' | sort -u || true)"
+  for address in $tcp; do
+    [[ "$address" =~ ^(127\.0\.0\.1|\[::1\]):($HTTPS_PORT|$CADDY_ADMIN_PORT)$ ]] || die "caddy listens on $address (TCP), not loopback $HTTPS_PORT/$CADDY_ADMIN_PORT only"
+  done
+  for address in $udp; do
+    [[ "$address" =~ ^(127\.0\.0\.1|\[::1\]):$HTTPS_PORT$ ]] || die "caddy listens on $address (UDP), not loopback $HTTPS_PORT only"
+    http3=on
+  done
+  grep -qx "127.0.0.1:$HTTPS_PORT" <<<"$tcp" && grep -qx "127.0.0.1:$CADDY_ADMIN_PORT" <<<"$tcp" ||
+    die "caddy is not listening on 127.0.0.1:$HTTPS_PORT and 127.0.0.1:$CADDY_ADMIN_PORT"
+  { echo "http3=$http3"; sed 's/^/tcp /' <<<"$tcp"; [[ -z "$udp" ]] || sed 's/^/udp /' <<<"$udp"; } >"$STATE/caddy-listeners"
+  log "caddy listens on loopback only (HTTP/3 $http3): $(echo $tcp $udp)"
+}
+
 start_rails() {
   local name="$1" port="$2" envfile="$ENVS/$1.env" pidfile="$RUN/$1.pid"; shift 2
   local old; old="$(service_pid "$name")"
@@ -349,13 +494,28 @@ start_rails() {
   fi
   rm -f "$pidfile"
   [[ -z "$port" ]] || require_free_port "$port" "$name"
-  # One process per service: the shell records its own pid and execs the
-  # app, and nothing holds this script's output open after it exits.
+  # One process per service: validated_env.py records its own pid, checks
+  # the env file and execs the app with exactly its settings, and nothing
+  # holds this script's output open after it exits.
   (cd "$API_DIR" && exec env -i HOME="$HOME" USER="${USER:-}" PATH="$PATH" LANG="${LANG:-en_US.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" \
     ${RBENV_VERSION:+RBENV_VERSION="$RBENV_VERSION"} \
-    nohup bash -c 'echo $$ >"$1"; set -a; . "$2"; set +a; shift 2; exec "$@"' _ "$pidfile" "$envfile" "$@") \
+    nohup python3 -I "$LP_DIR/validated_env.py" --profile "$name" ${RUBY_BIN:+--ruby-bin "$RUBY_BIN"} --cache "$RUN/probe" \
+      --probe-timeout "$PROBE_TIMEOUT" --supervisor "$$" --pidfile "$pidfile" "$envfile" -- "$@") \
     >>"$LOGS/$name.log" 2>&1 </dev/null &
-  for _ in {1..30}; do [[ -s "$pidfile" ]] && break; sleep 1; done
+  # The launcher's pid is the eventual server's (exec all the way down). Wait
+  # longer than its probe may take; give up only after stopping it.
+  PENDING_LAUNCHER=$!
+  for ((waited = 0; waited < LAUNCH_WAIT; waited++)); do
+    [[ -s "$pidfile" ]] && break
+    kill -0 "$PENDING_LAUNCHER" 2>/dev/null || break
+    sleep 1
+  done
+  if [[ ! -s "$pidfile" ]]; then
+    stop_launcher
+    rm -f "$pidfile"
+    die "$name did not start within ${LAUNCH_WAIT}s, or its settings were refused (see $LOGS/$name.log)"
+  fi
+  PENDING_LAUNCHER=""
   service_alive "$name" || die "$name did not start (see $LOGS/$name.log)"
   if [[ "$name" == worker ]]; then
     # dev-lifecycle ties a claim to the exact command line, and Solid Queue
@@ -386,22 +546,44 @@ start_processes() {
   wait_for "worker heartbeat" 180 worker dependencies_ok
 }
 
-require_tools
-ensure_dirs
-ensure_secrets
-refuse_dotenv_files
-ensure_certs
-write_envs
-start_postgres
-start_redis
-prepare_database
-write_process_envs
-configure_clerk
-bootstrap_data
-enforce_rls
-build_web
-start_caddy
-start_processes
-echo "$PHASE" >"$STATE/phase"
-log "up. Smoke checks: ops/local-prod/smoke.sh   Stop: ops/local-prod/down.sh"
-log "staff: $STAFF_ORIGIN   employee app: https://harborfinch.$ROOT_DOMAIN:$HTTPS_PORT"
+main() {
+  [[ $# -eq 0 ]] || die "up.sh takes no arguments (see README.md)"
+  check_clerk_mode
+  refuse_audit_overrides
+  # Before anything is created: the home's name and socket length.
+  check_home_layout
+  check_socket_path
+  trap on_exit EXIT
+  require_tools
+  ensure_dirs
+  check_run_json
+  check_home_state
+  begin_build
+  ensure_secrets
+  refuse_dotenv_files
+  ensure_certs
+  write_envs
+  preflight_target
+  start_postgres
+  verify_cluster_stage1
+  bootstrap_cluster
+  verify_cluster_stage2
+  load_schema
+  start_redis
+  prepare_database
+  write_process_envs
+  configure_clerk
+  bootstrap_data
+  enforce_rls
+  build_web
+  start_caddy
+  check_caddy_listeners
+  start_processes
+  echo "$PHASE" >"$STATE/phase"
+  rm -f "$STATE/building"
+  log "up. Smoke checks: ops/local-prod/smoke.sh   Stop: ops/local-prod/down.sh"
+  log "staff: $STAFF_ORIGIN   employee app: https://harborfinch.$ROOT_DOMAIN:$HTTPS_PORT"
+}
+
+# Sourced by ops/local-prod/test/run.sh for its function tests.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

@@ -1,0 +1,987 @@
+#!/usr/bin/env bash
+# Tests for ops/local-prod's shell scripts. pg_ctl, psql, initdb, curl,
+# dev-lifecycle, lsof and bundle are stubs (test/stubs) that log their calls;
+# nothing here starts PostgreSQL, Redis, Caddy or Rails, or reaches a network.
+# Each test runs in its own subshell with a temporary HOME. Fake background
+# processes (a "postgres", a "caddy", a lock holder) never hold the test's
+# output open and are killed when the test ends.
+#
+#   ops/local-prod/test/run.sh            # all tests
+#   ops/local-prod/test/run.sh stage1     # tests whose name contains "stage1"
+set -uo pipefail
+
+TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+LP_SRC="$(cd "$TEST_DIR/.." && pwd -P)"
+REAL_PATH="$PATH"
+
+# -- harness -----------------------------------------------------------------
+
+fail() { printf 'assertion failed: %s\n' "$*" >&2; exit 1; }
+assert_contains() { [[ "$1" == *"$2"* ]] || fail "expected to find [$2] in [$1]"; }
+assert_not_contains() { [[ "$1" != *"$2"* ]] || fail "did not expect [$2] in [$1]"; }
+assert_file() { [[ -e "$1" ]] || fail "expected $1 to exist"; }
+assert_no_file() { [[ ! -e "$1" ]] || fail "expected $1 not to exist"; }
+
+# Runs a command that must fail with a message containing the pattern.
+expect_refusal() {
+  local pattern="$1" out status
+  shift
+  out="$( ("$@") 2>&1)"
+  status=$?
+  ((status != 0)) || fail "expected a refusal ($pattern) from: $*; got success: $out"
+  assert_contains "$out" "$pattern"
+}
+
+stub_log() { cat "$STUB_LOG" 2>/dev/null || true; }
+
+# A fresh HOME, stub state and PATH; no database routing or mirror settings.
+setup_env() {
+  T="$1"
+  export HOME="$T/home" STUB_DIR="$T/stub" STUB_LOG="$T/stub.log" PATH="$TEST_DIR/stubs:$REAL_PATH"
+  mkdir -p "$HOME" "$STUB_DIR" "$T/bin"
+  : >"$STUB_LOG"
+  # validated_env.py runs Rails processes with a fixed PATH and HOME; this
+  # test's Ruby bin directory holds a bundle stub that knows the test's files.
+  printf '#!/usr/bin/env bash\nSTUB_DIR=%q STUB_LOG=%q STUB_LP_DIR=%q exec %q "$@"\n' \
+    "$STUB_DIR" "$STUB_LOG" "$LP_SRC" "$TEST_DIR/stubs/bundle" >"$T/bin/bundle"
+  chmod +x "$T/bin/bundle"
+  local name
+  for name in $(compgen -e); do
+    case "$name" in
+      *DATABASE_URL | PG* | LOCAL_PROD_* | DEV_LIFECYCLE_* | CI) unset "$name" ;;
+    esac
+  done
+  export LOCAL_PROD_RUBY_BIN="$T/bin"
+}
+
+# Sources up.sh (which sources lib.sh) for a home, with the stubbed PG_BIN.
+load_up() {
+  export LOCAL_PROD_HOME="$1"
+  # shellcheck disable=SC1091
+  source "$LP_SRC/up.sh"
+  set +e
+  PG_BIN="$TEST_DIR/stubs"
+}
+
+# A built-looking home: dirs, secrets and generated env files (Clerk stub mode).
+prepare_home() {
+  CLERK_MODE=stub
+  ensure_dirs
+  ensure_secrets >/dev/null
+  write_envs
+}
+
+# A data directory, postgresql.conf, postmaster.pid and a live process whose
+# command line is postgres -D <data>, plus the answers stage 1 expects.
+fake_cluster() {
+  local data="$STATE/pg/data"
+  mkdir -p "$data" "$STATE/pg/run"
+  printf "port = %s\nunix_socket_directories = '%s'\n" "${1:-55432}" "$STATE/pg/run" >"$data/postgresql.conf"
+  bash -c "exec -a 'postgres -D $data' sleep 600" </dev/null >/dev/null 2>&1 &
+  local pid=$!
+  echo "$pid" >>"$T/pids"
+  printf '%s\n%s\n%s\n%s\n' "$pid" "$data" "$(date +%s)" "55432" >"$data/postmaster.pid"
+  echo "$data|55432|$STATE/pg/run" >"$STUB_DIR/super.settings"
+  echo "cornerstone_payroll|127.0.0.1|55432|cornerstone_owner|cornerstone_owner|$data" >"$STUB_DIR/owner.row"
+  echo "0|0|0|0|0" >"$STUB_DIR/owner.empty"
+}
+
+write_run_json() {
+  python3 -I - "$STATE/run.json" "$1" "$STATE" "${2:-$(git -C "$LP_SRC" rev-parse HEAD)}" <<'PY'
+import json, sys
+path, run_id, home, sha = sys.argv[1:5]
+json.dump({"run_id": run_id, "home": home, "sha": sha, "started_at": "2026-12-16T00:00:00+00:00"}, open(path, "w"))
+PY
+}
+
+# A throwaway repository holding this directory's real lib.sh, audit.sh and
+# down.sh, and a fake up.sh that records how audit.sh called it.
+fake_repo() {
+  local repo="$T/repo" lp="$T/repo/ops/local-prod"
+  mkdir -p "$lp"
+  cp "$LP_SRC/lib.sh" "$LP_SRC/audit.sh" "$LP_SRC/down.sh" "$lp/"
+  cat >"$lp/up.sh" <<'UP'
+#!/usr/bin/env bash
+source "$(dirname "$0")/lib.sh"
+printf 'home=%s run=%s clerk=%s fd9=%s current=%s\n' "$LOCAL_PROD_HOME" "$LOCAL_PROD_AUDIT_RUN" "$LOCAL_PROD_CLERK_MODE" \
+  "$([[ -e /dev/fd/9 ]] && echo open || echo closed)" "$(grep -o '"status": "[a-z]*"' "$CPLP_ROOT/current.json")" >>"$FAKE_UP_LOG"
+check_run_json
+if [[ -n "${FAKE_UP_SLEEP:-}" ]]; then
+  echo $$ >"$FAKE_UP_LOG.pid"
+  sleep "$FAKE_UP_SLEEP" &
+  trap 'kill $! 2>/dev/null; exit 143' TERM
+  wait $!
+fi
+mkdir -p "$STATE/pg"
+if [[ "${FAKE_UP_FAIL:-}" == 1 ]]; then date >"$STATE/FAILED"; exit 1; fi
+UP
+  chmod +x "$lp/up.sh" "$lp/audit.sh" "$lp/down.sh"
+  git -C "$repo" init -q
+  git -C "$repo" -c user.email=test@example.com -c user.name=test add -A
+  git -C "$repo" -c user.email=test@example.com -c user.name=test commit -qm fixture
+  export FAKE_UP_LOG="$T/up.log" DEV_LIFECYCLE_SESSION=test-session
+  # audit.sh refuses path overrides; its fake up.sh runs no Rails.
+  unset LOCAL_PROD_RUBY_BIN
+  AUDIT="$lp/audit.sh"
+}
+
+# Holds the audit lock from another process, recording pid=$2 in the file.
+hold_lock() {
+  local lock="$HOME/.cplp/audit.lock" recorded="$1"
+  mkdir -p "$HOME/.cplp"
+  bash -c 'exec 9>>"$1"; python3 -I -c "import fcntl; fcntl.flock(9, fcntl.LOCK_EX)"; printf "pid=%s\ncommand=start\n" "${2:-$$}" >"$1"; exec sleep 600' \
+    _ "$lock" "$recorded" 9>&- </dev/null >/dev/null 2>&1 &
+  echo $! >>"$T/pids"
+  for _ in {1..50}; do grep -q '^pid=' "$lock" 2>/dev/null && return; sleep 0.1; done
+  fail "the lock holder did not start"
+}
+
+# -- short homes and preflight ------------------------------------------------
+
+test_socket_path_refuses_long_home_accepts_short() {
+  load_up "$HOME/.cplp/abcdef01"
+  check_socket_path
+  load_up "$HOME/$(printf 'x%.0s' {1..90})"
+  expect_refusal "bytes (limit 99)" check_socket_path
+}
+
+test_home_layout_under_cplp() {
+  load_up "$HOME/.cplp/not-hex"
+  expect_refusal "<8 lowercase hex>" check_home_layout
+  load_up "$HOME/.cplp/abcdef01"
+  check_home_layout
+  load_up "$HOME/lp-home"
+  AUDIT_RUN=run-1
+  expect_refusal "an audit run's home is" check_home_layout
+}
+
+test_preflight_prints_target_and_accepts_the_mirror() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  local out
+  out="$(preflight_target 2>&1)" || fail "preflight refused: $out"
+  assert_contains "$out" "target: database cornerstone_payroll on 127.0.0.1 port 55432"
+  assert_not_contains "$out" "$LP_OWNER_PASSWORD"
+}
+
+test_preflight_refuses_planted_routing() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  local planted
+  for planted in DATABASE_URL=postgres://db.example.com/x QUEUE_DATABASE_URL=postgres://x/y PGSERVICE=prod PGHOSTADDR=10.0.0.5 PGHOST=db.example.com; do
+    expect_refusal "refusing to run with ${planted%%=*} set" env "$planted" bash -c 'source "$1/up.sh"; PG_BIN="$2"; preflight_target' _ "$LP_SRC" "$TEST_DIR/stubs"
+  done
+  env PGHOST=127.0.0.1 bash -c 'source "$1/up.sh"; PG_BIN="$2"; preflight_target' _ "$LP_SRC" "$TEST_DIR/stubs" >/dev/null 2>&1 ||
+    fail "a loopback PGHOST should be accepted"
+}
+
+test_preflight_refuses_wrong_port_and_database() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  PG_PORT=55433
+  write_envs
+  expect_refusal "targets port 55433, not 55432" preflight_target
+  PG_PORT=55432 DB_NAME=postgres
+  write_envs
+  expect_refusal "targets database path /postgres" preflight_target
+}
+
+test_preflight_refuses_a_busy_port() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  echo 4242 >"$STUB_DIR/port.55432"
+  expect_refusal "port 55432 (postgres) is in use by pid 4242" preflight_target
+  rm "$STUB_DIR/port.55432"
+  echo 4343 >"$STUB_DIR/port.2099"
+  expect_refusal "port 2099 (caddy) is in use by pid 4343" preflight_target
+}
+
+# -- cluster identity -----------------------------------------------------------
+
+test_stage1_accepts_its_own_cluster() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  verify_cluster_stage1 || fail "stage 1 refused its own cluster"
+  AUDIT_RUN=run-1
+  write_run_json run-1
+  verify_cluster_stage1 || fail "stage 1 refused its own cluster in audit mode"
+}
+
+# Stage 1 runs before bootstrap DDL; a refusal means no CREATE ROLE/DATABASE.
+stage1_then_ddl() { verify_cluster_stage1 && bootstrap_cluster; }
+
+assert_no_ddl() {
+  local log
+  log="$(stub_log)"
+  assert_not_contains "$log" "CREATE ROLE"
+  assert_not_contains "$log" "CREATE DATABASE"
+  assert_not_contains "$log" "GRANT"
+}
+
+test_stage1_refuses_missing_and_mismatched_run_json() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  AUDIT_RUN=run-1
+  expect_refusal "no run.json" stage1_then_ddl
+  write_run_json run-2
+  expect_refusal "does not name run run-1" stage1_then_ddl
+  assert_no_ddl
+  # up.sh also requires run.json's SHA to be this checkout's.
+  write_run_json run-1 0000000000000000000000000000000000000000
+  expect_refusal "does not name this run, home and SHA" check_run_json
+}
+
+test_stage1_refuses_a_data_directory_through_a_symlink() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  mkdir -p "$T/elsewhere/data"
+  rm -rf "$STATE/pg"
+  ln -s "$T/elsewhere" "$STATE/pg"
+  expect_refusal "not the canonical data directory" stage1_then_ddl
+  assert_no_ddl
+}
+
+test_stage1_refuses_a_postmaster_pid_for_another_directory() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  local pid
+  pid="$(head -1 "$STATE/pg/data/postmaster.pid")"
+  printf '%s\n%s\n0\n55432\n' "$pid" "/opt/other/pg/data" >"$STATE/pg/data/postmaster.pid"
+  expect_refusal "postmaster.pid names another data directory" stage1_then_ddl
+  printf '%s\n%s\n0\n55432\n' "$$" "$STATE/pg/data" >"$STATE/pg/data/postmaster.pid"
+  expect_refusal "is not postgres -D" stage1_then_ddl
+  assert_no_ddl
+}
+
+test_stage1_refuses_another_port() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster 55433
+  expect_refusal "does not set port = 55432" stage1_then_ddl
+  fake_cluster
+  sed -i.bak '4s/.*/5432/' "$STATE/pg/data/postmaster.pid"
+  expect_refusal "postmaster.pid says port 5432" stage1_then_ddl
+  fake_cluster
+  echo "$STATE/pg/data|5432|$STATE/pg/run" >"$STUB_DIR/super.settings"
+  expect_refusal "is another cluster" stage1_then_ddl
+  assert_no_ddl
+}
+
+# Stage 2 and the emptiness check run before db:schema:load.
+stage2_then_schema_load() { verify_cluster_stage2 && check_empty_database && rails_maint db:schema:load; }
+
+test_stage2_refuses_another_database_owner_or_a_non_empty_database() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  local data="$STATE/pg/data"
+  echo "postgres|127.0.0.1|55432|cornerstone_owner|postgres|$data" >"$STUB_DIR/owner.row"
+  expect_refusal "is not this mirror's cornerstone_payroll" stage2_then_schema_load
+  echo "cornerstone_payroll|127.0.0.1|55432|cornerstone_owner|someone_else|$data" >"$STUB_DIR/owner.row"
+  expect_refusal "is not this mirror's cornerstone_payroll" stage2_then_schema_load
+  echo "cornerstone_payroll|127.0.0.1|55432|cornerstone_owner|cornerstone_owner|/other/data" >"$STUB_DIR/owner.row"
+  expect_refusal "is not this mirror's cornerstone_payroll" stage2_then_schema_load
+  echo "cornerstone_payroll|127.0.0.1|55432|cornerstone_owner|cornerstone_owner|$data" >"$STUB_DIR/owner.row"
+  echo "1|0|0|0|0" >"$STUB_DIR/owner.empty"
+  expect_refusal "is not empty" stage2_then_schema_load
+  assert_not_contains "$(stub_log)" "bundle"
+  echo "0|0|0|0|0" >"$STUB_DIR/owner.empty"
+  stage2_then_schema_load || fail "stage 2 refused its own empty database"
+  assert_contains "$(stub_log)" "bundle exec rails db:schema:load"
+}
+
+# -- maint.sh and smoke.sh: the settings Rails gets are the mirror's ------------
+
+run_maint() { env LOCAL_PROD_HOME="$STATE" LOCAL_PROD_PG_BIN="$TEST_DIR/stubs" "$LP_SRC/maint.sh" "$@"; }
+
+test_maint_runs_rails_only_with_validated_settings() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  local out
+  out="$(run_maint rls:status 2>&1)" || fail "maint.sh refused its own mirror: $out"
+  assert_contains "$out" "target: database cornerstone_payroll on 127.0.0.1 port 55432 (maint.env: rls:status)"
+  assert_contains "$(stub_log)" "bundle exec rails rls:status"
+  assert_no_file "$(ls "$ENVS"/.maint.* 2>/dev/null | head -1)"
+}
+
+test_maint_refuses_a_mismatched_maint_env_before_rails() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  # Identity would pass (the server on 55432 is ours), but Rails would use 55433.
+  sed -i.bak "s/^DATABASE_URL='\(.*\):55432\//DATABASE_URL='\1:55433\//" "$ENVS/maint.env"
+  expect_refusal "targets port 55433, not 55432" run_maint rls:status
+  cp "$ENVS/maint.env.bak" "$ENVS/maint.env"
+  sed -i.bak "s/^RLS_DATABASE_URL='\(.*\)\/cornerstone_payroll'/RLS_DATABASE_URL='\1\/postgres'/" "$ENVS/maint.env"
+  expect_refusal "targets database path /postgres, not /cornerstone_payroll" run_maint rls:status
+  cp "$ENVS/maint.env.bak" "$ENVS/maint.env"
+  echo "PGHOST='db.example.com'" >>"$ENVS/maint.env"
+  expect_refusal "sets PGHOST, a database setting local-prod doesn't generate" run_maint rls:status
+  assert_not_contains "$(stub_log)" "bundle exec"
+}
+
+test_maint_runs_only_listed_tasks_without_arguments() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  expect_refusal "usage: maint.sh <task>" run_maint rls:status RAILS_ENV=test
+  expect_refusal "usage: maint.sh <task>" run_maint runner -e test 'puts 1'
+  expect_refusal "maint.sh runs only these tasks" run_maint RAILS_ENV=test
+  expect_refusal "maint.sh runs only these tasks" run_maint runner
+  expect_refusal "maint.sh runs only these tasks" run_maint --environment=test
+  assert_not_contains "$(stub_log)" "bundle exec"
+  # A schema load only into an empty database.
+  echo "3|0|0|0|0" >"$STUB_DIR/owner.empty"
+  expect_refusal "is not empty" run_maint db:schema:load
+  assert_not_contains "$(stub_log)" "bundle exec"
+}
+
+test_commands_cannot_retarget_rails_after_the_probe() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  expect_refusal "the command sets RAILS_ENV" with_env maint "$ENVS/maint.env" bundle exec rails rls:status RAILS_ENV=test
+  expect_refusal "the command sets DATABASE_URL" with_env maint "$ENVS/maint.env" bundle exec rails rls:status "DATABASE_URL=postgres://x@db.example.com/x"
+  expect_refusal "passes -e to Rails" with_env maint "$ENVS/maint.env" bundle exec rails runner -e test 'puts 1'
+  expect_refusal "passes -etest to Rails" with_env maint "$ENVS/maint.env" bundle exec rails runner -etest 'puts 1'
+  expect_refusal "passes --environment to Rails" with_env maint "$ENVS/maint.env" bundle exec rails runner --environment=test 'puts 1'
+  expect_refusal "the command sets RAILS_ENV" with_env maint "$ENVS/maint.env" env RAILS_ENV=test bundle exec rails rls:status
+  assert_not_contains "$(stub_log)" "bundle exec"
+  # What up.sh itself passes is allowed.
+  with_env maint "$ENVS/maint.env" bundle exec rails rls:enforce BATCH_PAUSE=0 >/dev/null || fail "BATCH_PAUSE=0 refused"
+  with_env maint "$ENVS/maint.env" env LP_CLERK_STAFF_USER_ID=user_x LP_TENANT_ORIGIN_SUFFIX=.cornerstone.localhost:8443 \
+    bundle exec rails local_prod:synthetic:bootstrap >/dev/null || fail "bootstrap's settings refused"
+  assert_contains "$(stub_log)" "bundle exec rails rls:enforce BATCH_PAUSE=0 db=127.0.0.1:55432/cornerstone_payroll"
+}
+
+test_a_slow_probe_never_launches_after_startup_reports_failure() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo 5 >"$STUB_DIR/probe.delay"
+  LAUNCH_WAIT=2
+  local started=$SECONDS
+  expect_refusal "staff did not start within 2s" start_rails staff 3110 bundle exec puma -C config/puma.rb
+  ((SECONDS - started < 5)) || fail "start_rails waited for the slow probe"
+  # The launcher and its probe were stopped before the failure was reported.
+  [[ -z "$(ps -axo pid=,command= | grep -F "$LP_SRC/rails_probe.rb" | grep -v grep)" ]] || fail "the probe kept running"
+  # Well past the probe's delay: nothing was launched after the failure.
+  sleep 6
+  assert_not_contains "$(stub_log)" "bundle exec puma"
+  assert_no_file "$RUN/staff.pid"
+}
+
+# -- forced termination: nothing orphaned, nothing launched --------------------
+
+# Starts start_rails for staff in a background shell with a slow probe, and
+# waits for the probe to run. Sets SHELL_PID, PROBE_PID and LAUNCHER_PID.
+launch_with_slow_probe() {
+  echo 8 >"$STUB_DIR/probe.delay"
+  bash -c 'source "$1/up.sh"; set +e; PG_BIN="$2"; LAUNCH_WAIT=30; start_rails staff 3110 bundle exec puma -C config/puma.rb' \
+    _ "$LP_SRC" "$TEST_DIR/stubs" >"$T/launch.out" 2>&1 &
+  SHELL_PID=$!
+  echo "$SHELL_PID" >>"$T/pids"
+  for _ in {1..40}; do [[ -s "$STUB_DIR/probe.pid" ]] && break; sleep 0.25; done
+  PROBE_PID="$(cat "$STUB_DIR/probe.pid" 2>/dev/null)"
+  [[ -n "$PROBE_PID" ]] && kill -0 "$PROBE_PID" 2>/dev/null || fail "the probe never started: $(cat "$T/launch.out")"
+  LAUNCHER_PID="$(ps -o ppid= -p "$PROBE_PID" | tr -d ' ')"
+  [[ "$(ps -o command= -p "$LAUNCHER_PID")" == *validated_env.py* ]] || fail "unexpected launcher $LAUNCHER_PID"
+}
+
+# Within about a second, every listed pid is gone.
+assert_gone_within_a_second() {
+  local pid
+  for _ in {1..6}; do
+    local alive=""
+    for pid in "$@"; do kill -0 "$pid" 2>/dev/null && alive+=" $pid"; done
+    [[ -z "$alive" ]] && return 0
+    sleep 0.25
+  done
+  fail "still running after ~1.5s:$alive ($(ps -o pid=,command= -p "${alive// /,}" 2>/dev/null))"
+}
+
+assert_nothing_launched() {
+  sleep 3
+  assert_not_contains "$(stub_log)" "bundle exec puma"
+  assert_no_file "$RUN/staff.pid"
+}
+
+test_sigkill_of_up_sh_during_validation_launches_nothing() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  launch_with_slow_probe
+  kill -KILL "$SHELL_PID"
+  # The launcher's watchdog sees its parent go, stops the probe and exits.
+  assert_gone_within_a_second "$LAUNCHER_PID" "$PROBE_PID"
+  assert_nothing_launched
+}
+
+test_sigkill_of_the_launcher_leaves_no_probe() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  launch_with_slow_probe
+  kill -KILL "$LAUNCHER_PID"
+  # The probe sees its launcher go and exits.
+  assert_gone_within_a_second "$PROBE_PID"
+  wait "$SHELL_PID" 2>/dev/null
+  assert_contains "$(cat "$T/launch.out")" "staff did not start"
+  assert_nothing_launched
+}
+
+test_a_suspended_launcher_escalated_to_sigkill_leaves_no_descendants() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  launch_with_slow_probe
+  kill -STOP "$LAUNCHER_PID"
+  sleep 0.5
+  kill -KILL "$LAUNCHER_PID"
+  assert_gone_within_a_second "$LAUNCHER_PID" "$PROBE_PID"
+  wait "$SHELL_PID" 2>/dev/null
+  assert_nothing_launched
+}
+
+test_maint_and_smoke_refuse_path_overrides_in_audit_mode() {
+  local script
+  for script in maint.sh smoke.sh; do
+    expect_refusal "LOCAL_PROD_RUBY_BIN is refused in audit mode" env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" \
+      LOCAL_PROD_RUBY_BIN=/tmp/bin "$LP_SRC/$script" rls:status
+  done
+}
+
+test_smoke_stops_before_rls_status_when_identity_fails() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  fake_cluster
+  echo "postgres|127.0.0.1|55432|cornerstone_owner|postgres|$STATE/pg/data" >"$STUB_DIR/owner.row"
+  local out
+  out="$(env LOCAL_PROD_HOME="$STATE" LOCAL_PROD_PG_BIN="$TEST_DIR/stubs" "$LP_SRC/smoke.sh" 2>&1)" && fail "smoke passed with a foreign database"
+  assert_contains "$out" "stopped before rls:status and readiness"
+  assert_not_contains "$(stub_log)" "bundle exec"
+}
+
+# -- validated_env.py: one strict reading, checked by profile and by Rails -------
+
+GOOD_URL="postgres://cornerstone_owner:pw@127.0.0.1:55432/cornerstone_payroll"
+
+# A copy of the home's maint.env (or another profile's file) with one line
+# replaced or added, run through with_env; prints the DATABASE_URL and PATH
+# the command received.
+run_profile() {
+  local profile="$1" key="$2" line="$3"
+  grep -v "^$key=" "$ENVS/$profile.env" >"$T/test.env"
+  [[ -z "$line" ]] || echo "$line" >>"$T/test.env"
+  with_env "$profile" "$T/test.env" python3 -I -c 'import os; print(os.environ.get("DATABASE_URL", "unset")); print(os.environ["PATH"])'
+}
+
+test_validated_env_reads_every_quoting_form_the_way_it_validates() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  local form out
+  for form in "\"$GOOD_URL\"" "'$GOOD_URL'" "$GOOD_URL"; do
+    out="$(run_profile maint DATABASE_URL "DATABASE_URL=$form")" || fail "DATABASE_URL=$form refused: $out"
+    [[ "$(head -1 <<<"$out")" == "$GOOD_URL" ]] || fail "the command got $out"
+  done
+  expect_refusal "targets port 55433" run_profile maint DATABASE_URL "DATABASE_URL=\"${GOOD_URL/55432/55433}\""
+}
+
+test_validated_env_refuses_other_forms_duplicates_and_unknown_database_keys() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  expect_refusal "is not KEY=value" run_profile maint DATABASE_URL "export DATABASE_URL='$GOOD_URL'"
+  expect_refusal "is not KEY=value" run_profile maint DATABASE_URL "DATABASE_URL=\$(cat /tmp/other)"
+  expect_refusal "is not KEY=value" run_profile maint DATABASE_URL "DATABASE_URL=\"\${OTHER_URL}\""
+  expect_refusal "is not KEY=value" run_profile maint DATABASE_URL "DATABASE_URL='$GOOD_URL'x"
+  expect_refusal "is not KEY=value" run_profile maint DATABASE_URL "DATABASE_URL = '$GOOD_URL'"
+  expect_refusal "sets DATABASE_URL a second time" run_profile maint NONE "DATABASE_URL='${GOOD_URL/55432/55433}'"
+  expect_refusal "sets PRIMARY_DATABASE_HOST, a database setting" run_profile maint NONE "PRIMARY_DATABASE_HOST=db.example.com"
+  expect_refusal "sets PGHOSTADDR, a database setting" run_profile maint NONE "PGHOSTADDR=10.0.0.5"
+  expect_refusal "connects as postgres" run_profile maint DATABASE_URL "DATABASE_URL='${GOOD_URL/cornerstone_owner/postgres}'"
+  expect_refusal "is missing DATABASE_URL" run_profile maint DATABASE_URL ""
+}
+
+# Codex's three cases where Rails resolved something else, and the reserved keys.
+test_validated_env_refuses_what_rails_would_resolve_differently() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  expect_refusal "sets RAILS_ENV=test, not production" run_profile maint RAILS_ENV "RAILS_ENV=test"
+  expect_refusal "is missing RLS_CONTEXT_GUARD_MODE (required for staff)" run_profile staff RLS_CONTEXT_GUARD_MODE ""
+  expect_refusal "sets RLS_CONTEXT_GUARD_MODE=off, not log or raise" run_profile staff RLS_CONTEXT_GUARD_MODE "RLS_CONTEXT_GUARD_MODE='off'"
+  expect_refusal "targets database path //cornerstone_payroll" run_profile maint DATABASE_URL \
+    "DATABASE_URL='postgres://cornerstone_owner:pw@127.0.0.1:55432//cornerstone_payroll'"
+  expect_refusal "is not a valid URL" run_profile maint DATABASE_URL "DATABASE_URL='postgres://cornerstone_owner:pw@127.0.0.1:5x/cornerstone_payroll'"
+  expect_refusal "sets PATH, which only validated_env.py sets" run_profile maint NONE "PATH='/tmp/evil:/usr/bin'"
+  expect_refusal "sets RBENV_VERSION, which only validated_env.py sets" run_profile maint NONE "RBENV_VERSION='2.7.0'"
+  expect_refusal "sets RUBYOPT, which only validated_env.py sets" run_profile maint NONE "RUBYOPT='-r/tmp/evil'"
+  expect_refusal "sets APP_PROCESS_ROLE, which the staff profile must not have" run_profile staff NONE "APP_PROCESS_ROLE='employee_web'"
+  assert_not_contains "$(stub_log)" "bundle exec"
+}
+
+test_validated_env_refuses_when_rails_resolves_another_target() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  # Settings that pass every file check, but Rails reports another database.
+  python3 -I - "$LP_SRC" >"$STUB_DIR/probe.json" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import validated_env as v
+want = v.expected("maint", {"RLS_CONTEXT_GUARD_MODE": "off"})
+want["connections"][2]["database"] = "cornerstone_payroll_test"
+print(json.dumps(want))
+PY
+  expect_refusal "Rails resolves the maint settings to" run_profile maint NONE ""
+}
+
+test_validated_env_builds_the_environment_itself() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  local out
+  out="$(CALLER_SECRET=leak RBENV_VERSION=9.9.9 with_env maint "$ENVS/maint.env" python3 -I -c 'import os; print(" ".join(sorted(os.environ))); print(os.environ["PATH"]); print(os.environ["HOME"])')"
+  assert_not_contains "$out" "CALLER_SECRET"
+  assert_not_contains "$out" "RBENV_VERSION"
+  assert_contains "$out" "$T/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  [[ "$(tail -1 <<<"$out")" == "$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')" ]] || fail "HOME came from the caller: $out"
+  # The probe ran once for these settings; the second launch used the cache.
+  with_env maint "$ENVS/maint.env" true
+  [[ "$(grep -c '^bundle probe' "$STUB_LOG")" == 1 ]] || fail "the probe ran $(grep -c '^bundle probe' "$STUB_LOG") times"
+}
+
+# A file replaced while identity is being verified: each path either keeps the
+# validated target or refuses; Rails never gets the replacement.
+swap_during_identity() { cp "$2" "$STUB_DIR/swap.from"; echo "$1" >"$STUB_DIR/swap.to"; }
+
+foreign_copy() { sed "s/127.0.0.1:55432\/cornerstone_payroll/127.0.0.1:55433\/cornerstone_payroll/" "$1" >"$2"; }
+
+test_startup_refuses_a_maint_env_replaced_during_verification() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  foreign_copy "$ENVS/maint.env" "$T/foreign.env"
+  swap_during_identity "$ENVS/maint.env" "$T/foreign.env"
+  (mutate "db:schema:load" "$T/schema.log" rails_maint db:schema:load) >/dev/null 2>&1 && fail "the schema load ran with a replaced maint.env"
+  assert_contains "$(cat "$T/schema.log")" "targets port 55433"
+  assert_not_contains "$(stub_log)" "bundle exec"
+}
+
+test_maint_keeps_the_validated_target_when_maint_env_is_replaced() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  foreign_copy "$ENVS/maint.env" "$T/foreign.env"
+  swap_during_identity "$ENVS/maint.env" "$T/foreign.env"
+  run_maint rls:status >/dev/null 2>&1 || fail "maint.sh failed"
+  assert_contains "$(stub_log)" "bundle exec rails rls:status db=127.0.0.1:55432/cornerstone_payroll"
+  assert_not_contains "$(stub_log)" "55433"
+}
+
+test_smoke_keeps_the_validated_target_when_staff_env_is_replaced() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  fake_cluster
+  foreign_copy "$ENVS/staff.env" "$T/foreign.env"
+  swap_during_identity "$ENVS/staff.env" "$T/foreign.env"
+  env LOCAL_PROD_HOME="$STATE" LOCAL_PROD_PG_BIN="$TEST_DIR/stubs" "$LP_SRC/smoke.sh" >/dev/null 2>&1
+  local runs
+  runs="$(stub_log | grep -c "^bundle exec rails .* db=127.0.0.1:55432/cornerstone_payroll$" || true)"
+  [[ "$runs" == 2 ]] || fail "expected rls:status and readiness on the validated target: $(stub_log | grep '^bundle')"
+  assert_not_contains "$(stub_log)" "55433"
+}
+
+test_smoke_reports_a_missing_legal_entry() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  fake_cluster
+  local lp="$T/copy/ops/local-prod" out
+  mkdir -p "$lp"
+  cp -R "$LP_SRC/." "$lp/"
+  grep -v "employee-privacy-" "$LP_SRC/fixtures.lock" >"$lp/fixtures.lock"
+  out="$(env LOCAL_PROD_HOME="$STATE" LOCAL_PROD_PG_BIN="$TEST_DIR/stubs" "$lp/smoke.sh" 2>&1 || true)"
+  assert_contains "$out" "fixtures.lock has no terms entry for employee-privacy-*.html"
+}
+
+# -- fresh builds, Clerk stub mode, audit overrides ------------------------------
+
+test_failed_fresh_build_marks_the_home_and_is_never_reused() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  begin_build
+  assert_file "$STATE/building"
+  (trap on_exit EXIT; exit 3) 2>/dev/null
+  assert_file "$STATE/FAILED"
+  assert_no_file "$STATE/building"
+  expect_refusal "its fresh build failed" check_home_state
+}
+
+test_a_built_home_is_not_fresh() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  touch "$STATE/seeded"
+  begin_build
+  [[ "$FRESH" == false ]] || fail "a seeded home was treated as fresh"
+  assert_no_file "$STATE/building"
+}
+
+test_clerk_stub_records_zero_requests_and_keeps_its_user() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  configure_clerk >/dev/null
+  python3 -I - "$STATE/clerk-stub.json" "$STATE/clerk.json" <<'PY' || fail "unexpected Clerk stub record"
+import json, sys
+record, clerk = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+assert record["mode"] == "stub" and record["clerk_requests"] == [], record
+assert clerk["staff_user_id"].startswith("user_stub") and clerk["mode"] == "stub", clerk
+PY
+  local first
+  first="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["staff_user_id"])' "$STATE/clerk.json")"
+  configure_clerk >/dev/null
+  assert_contains "$(cat "$STATE/clerk.json")" "$first"
+  assert_contains "$(cat "$ENVS/common.env")" "CLERK_ISSUER='https://local-prod-stub.clerk.accounts.dev'"
+}
+
+test_clerk_stub_refuses_and_records_any_connection() {
+  local out
+  out="$(python3 -I - "$LP_SRC/clerk_stub.py" <<'PY'
+import runpy, socket, sys
+stub = runpy.run_path(sys.argv[1], run_name="clerk_stub")
+try:
+    socket.create_connection(("api.clerk.com", 443))
+except OSError as error:
+    print("refused:", error)
+print("recorded:", len(stub["ATTEMPTS"]))
+PY
+)"
+  assert_contains "$out" "refused: Clerk stub mode"
+  assert_contains "$out" "recorded: 1"
+}
+
+test_a_home_keeps_its_clerk_mode() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  begin_build
+  CLERK_MODE=""
+  expect_refusal "built with Clerk mode stub, not real" check_home_state
+}
+
+test_audit_mode_refuses_path_overrides() {
+  expect_refusal "LOCAL_PROD_CLERK_ENV is refused in audit mode" \
+    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" LOCAL_PROD_CLERK_ENV=/tmp/other.env bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
+  expect_refusal "LOCAL_PROD_RUBY_BIN is refused in audit mode" \
+    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" LOCAL_PROD_RUBY_BIN=/tmp/bin bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
+  expect_refusal "LOCAL_PROD_PG_BIN is refused in audit mode" \
+    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" LOCAL_PROD_PG_BIN=/tmp/bin bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
+  expect_refusal "LOCAL_PROD_CLERK_MODE must be stub or unset" env LOCAL_PROD_CLERK_MODE=live bash -c 'source "$1/lib.sh"; check_clerk_mode' _ "$LP_SRC"
+}
+
+# -- lifecycle and listeners ---------------------------------------------------
+
+test_claim_uses_the_sessions_owner_and_a_refusal_stops_the_run() {
+  load_up "$HOME/.cplp/abcdef01"
+  export DEV_LIFECYCLE_SESSION=session-1
+  claim 111 "local-prod caddy :8443"
+  assert_contains "$(stub_log)" "dev-lifecycle claim --session session-1 --reason local-prod caddy :8443 process 111"
+  assert_not_contains "$(stub_log)" "--owner"
+  export DEV_LIFECYCLE_OWNER=agent-7
+  claim 112 "local-prod staff"
+  assert_contains "$(stub_log)" "--owner agent-7"
+  echo 1 >"$STUB_DIR/dev-lifecycle.exit"
+  claim 113 "local-prod postgres :55432" || fail "a refused postgres claim should not stop the run"
+  claim 114 "local-prod redis :56379" || fail "a refused redis claim should not stop the run"
+  expect_refusal "dev-lifecycle did not claim pid 115" claim 115 "local-prod caddy :8443"
+}
+
+fake_caddy() {
+  mkdir -p "$RUN"
+  bash -c "exec -a 'caddy run --config $STATE/Caddyfile' sleep 600" </dev/null >/dev/null 2>&1 &
+  echo $! >>"$T/pids"
+  echo $! >"$RUN/caddy.pid"
+}
+
+test_caddy_listeners_are_loopback_only() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_caddy
+  printf '127.0.0.1:8443\n[::1]:8443\n127.0.0.1:2099\n' >"$STUB_DIR/caddy.tcp"
+  printf '127.0.0.1:8443\n[::1]:8443\n' >"$STUB_DIR/caddy.udp"
+  check_caddy_listeners >/dev/null || fail "loopback listeners refused"
+  assert_contains "$(cat "$STATE/caddy-listeners")" "http3=on"
+  rm "$STUB_DIR/caddy.udp"
+  check_caddy_listeners >/dev/null
+  assert_contains "$(cat "$STATE/caddy-listeners")" "http3=off"
+  printf '0.0.0.0:8443\n127.0.0.1:2099\n' >"$STUB_DIR/caddy.tcp"
+  expect_refusal "caddy listens on 0.0.0.0:8443 (TCP)" check_caddy_listeners
+  printf '127.0.0.1:8443\n127.0.0.1:2099\n' >"$STUB_DIR/caddy.tcp"
+  printf '100.94.1.2:8443\n' >"$STUB_DIR/caddy.udp"
+  expect_refusal "caddy listens on 100.94.1.2:8443 (UDP)" check_caddy_listeners
+}
+
+test_audit_mode_requires_clerk_stub_and_a_lifecycle_session() {
+  unset LOCAL_PROD_RUBY_BIN
+  expect_refusal "audit mode requires LOCAL_PROD_CLERK_MODE=stub" \
+    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" DEV_LIFECYCLE_SESSION=s bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
+  expect_refusal "audit mode requires DEV_LIFECYCLE_SESSION" \
+    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" LOCAL_PROD_CLERK_MODE=stub bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
+}
+
+test_symlinked_data_directory_is_refused_before_initdb_or_pg_ctl() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  mkdir -p "$T/elsewhere"
+  rm -rf "$STATE/pg"
+  ln -s "$T/elsewhere" "$STATE/pg"
+  expect_refusal "is a symlink, not the canonical data directory" start_postgres
+  assert_not_contains "$(stub_log)" "initdb"
+  assert_not_contains "$(stub_log)" "pg_ctl"
+}
+
+test_preflight_refuses_a_udp_8443_listener() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  echo 5151 >"$STUB_DIR/udp.8443"
+  expect_refusal "UDP port 8443 (caddy HTTP/3) is in use by pid 5151" preflight_target
+}
+
+test_clerk_stub_settings_keep_browsers_and_the_api_off_clerk() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  local env_file key host
+  env_file="$(cat "$ENVS/common.env")"
+  assert_contains "$env_file" "LOCAL_CLERK_MODE='stub'"
+  key="$(sed -n "s/^CLERK_PUBLISHABLE_KEY='pk_test_\(.*\)'$/\1/p" "$ENVS/common.env")"
+  host="$(python3 -I -c 'import base64,sys; s=sys.argv[1]; print(base64.b64decode(s + "=" * (-len(s) % 4)).decode())' "$key")"
+  [[ "$host" == *.localhost\$ ]] || fail "the stub publishable key names $host, not a .localhost host"
+}
+
+# -- audit.sh ------------------------------------------------------------------
+
+test_audit_start_reset_abort() {
+  fake_repo
+  "$AUDIT" start >/dev/null 2>&1 || fail "start failed: $("$AUDIT" start 2>&1)"
+  local current="$HOME/.cplp/current.json" home sha run_id
+  assert_file "$current"
+  home="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["home"])' "$current")"
+  run_id="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$current")"
+  sha="$(git -C "$T/repo" rev-parse HEAD)"
+  [[ "$(basename "$home")" =~ ^[0-9a-f]{8}$ && "$(dirname "$home")" == "$HOME/.cplp" ]] || fail "unexpected home $home"
+  assert_contains "$(cat "$home/run.json")" "\"sha\": \"$sha\""
+  assert_contains "$(cat "$FAKE_UP_LOG")" "home=$home run=$run_id clerk=stub fd9=closed current=\"status\": \"starting\""
+  assert_contains "$(cat "$current")" '"status": "up"'
+  expect_refusal "is in progress" "$AUDIT" start
+
+  "$AUDIT" reset >/dev/null 2>&1 || fail "reset failed"
+  assert_no_file "$home"
+  local new_home
+  new_home="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["home"])' "$current")"
+  [[ "$new_home" != "$home" ]] || fail "reset reused the home"
+  assert_contains "$(cat "$new_home/run.json")" "\"sha\": \"$sha\""
+
+  "$AUDIT" abort >/dev/null 2>&1 || fail "abort failed"
+  assert_no_file "$new_home"
+  assert_no_file "$current"
+  local verb
+  for verb in checkpoint finish verify; do expect_refusal "not implemented (M1.4)" "$AUDIT" "$verb"; done
+}
+
+test_audit_start_purges_a_failed_build() {
+  fake_repo
+  export FAKE_UP_FAIL=1
+  expect_refusal "did not start" "$AUDIT" start
+  assert_no_file "$HOME/.cplp/current.json"
+  [[ -z "$(find "$HOME/.cplp" -mindepth 1 -maxdepth 1 -type d)" ]] || fail "the failed home was not purged: $(ls "$HOME/.cplp")"
+}
+
+test_audit_two_starts_one_refuses() {
+  fake_repo
+  hold_lock ""
+  expect_refusal "holds $HOME/.cplp/audit.lock" "$AUDIT" start
+  assert_no_file "$HOME/.cplp/current.json"
+}
+
+test_audit_never_breaks_a_held_lock_with_an_unwritten_record() {
+  fake_repo
+  # Another process holds the lock but hasn't written its pid yet.
+  hold_lock 999999
+  : >"$HOME/.cplp/audit.lock"
+  local inode
+  inode="$(ls -i "$HOME/.cplp/audit.lock" | awk '{print $1}')"
+  expect_refusal "does not confirm; refusing rather than breaking it" "$AUDIT" abort
+  expect_refusal "does not confirm; refusing rather than breaking it" "$AUDIT" start
+  [[ "$(ls -i "$HOME/.cplp/audit.lock" | awk '{print $1}')" == "$inode" ]] || fail "the lock file was replaced"
+  assert_no_file "$HOME/.cplp/current.json"
+}
+
+test_audit_takes_over_a_stale_lock_only_when_no_mirror_runs() {
+  fake_repo
+  # An audit.sh that died: its record remains, nobody holds the lock.
+  mkdir -p "$HOME/.cplp"
+  printf 'pid=999999\ncommand=start\n' >"$HOME/.cplp/audit.lock"
+  local inode
+  inode="$(ls -i "$HOME/.cplp/audit.lock" | awk '{print $1}')"
+  echo 4242 >"$STUB_DIR/port.55432"
+  expect_refusal "stale lock (pid 999999 is gone) and a mirror is still running" "$AUDIT" start
+  rm "$STUB_DIR/port.55432"
+  local out
+  out="$("$AUDIT" start 2>&1)" || fail "stale-lock takeover failed: $out"
+  assert_contains "$out" "taking over a stale lock (pid 999999 is gone)"
+  assert_file "$HOME/.cplp/current.json"
+  [[ "$(ls -i "$HOME/.cplp/audit.lock" | awk '{print $1}')" == "$inode" ]] || fail "the lock file was replaced"
+}
+
+test_audit_overlapping_starts_one_wins() {
+  fake_repo
+  export FAKE_UP_SLEEP=2
+  "$AUDIT" start >"$T/first.out" 2>&1 &
+  local first=$!
+  "$AUDIT" start >"$T/second.out" 2>&1 &
+  local second=$!
+  local first_status=0 second_status=0
+  wait "$first" || first_status=$?
+  wait "$second" || second_status=$?
+  ((first_status == 0 && second_status != 0 || first_status != 0 && second_status == 0)) ||
+    fail "expected exactly one start to succeed ($first_status, $second_status): $(cat "$T/first.out" "$T/second.out")"
+  assert_contains "$(cat "$T/first.out" "$T/second.out")" "holds $HOME/.cplp/audit.lock"
+  [[ "$(grep -c '^home=' "$FAKE_UP_LOG")" == 1 ]] || fail "up.sh ran more than once"
+}
+
+# current.json naming a home that isn't a verified ~/.cplp/<8 hex> with a
+# matching run.json: abort refuses and deletes nothing.
+plant_current() {
+  local home="$1" run="20261216T000000Z-abcdef01"
+  mkdir -p "$HOME/.cplp"
+  python3 -I -c 'import json,sys; json.dump({"run_id": sys.argv[2], "home": sys.argv[3], "sha": "x", "status": "up"}, open(sys.argv[1], "w"))' \
+    "$HOME/.cplp/current.json" "$run" "$home"
+  echo "$run"
+}
+
+marked_dir() {
+  mkdir -p "$1"
+  echo marker >"$1/.cornerstone-local-prod"
+  [[ -z "${2:-}" ]] || python3 -I -c 'import json,sys; json.dump({"run_id": sys.argv[2], "home": sys.argv[3]}, open(sys.argv[1] + "/run.json", "w"))' "$1" "$2" "$1"
+}
+
+test_audit_abort_refuses_anything_but_a_verified_audit_home() {
+  fake_repo
+  local run victim
+  # A marked sibling outside ~/.cplp.
+  victim="$HOME/other/abcdef01"
+  run="$(plant_current "$victim")"
+  marked_dir "$victim" "$run"
+  expect_refusal "not $HOME/.cplp/<8 lowercase hex>" "$AUDIT" abort
+  assert_file "$victim/.cornerstone-local-prod"
+  # A path through ..
+  run="$(plant_current "$HOME/.cplp/../other/abcdef01")"
+  expect_refusal "not a plain absolute path" "$AUDIT" abort
+  assert_file "$victim/.cornerstone-local-prod"
+  # A symlinked home pointing at the sibling.
+  ln -s "$victim" "$HOME/.cplp/abcdef01"
+  run="$(plant_current "$HOME/.cplp/abcdef01")"
+  expect_refusal "not a canonical directory" "$AUDIT" abort
+  assert_file "$victim/.cornerstone-local-prod"
+  rm "$HOME/.cplp/abcdef01"
+  # A real ~/.cplp home without run.json, and one whose run.json names another run.
+  marked_dir "$HOME/.cplp/abcdef01"
+  run="$(plant_current "$HOME/.cplp/abcdef01")"
+  expect_refusal "no run.json" "$AUDIT" abort
+  marked_dir "$HOME/.cplp/abcdef01" "20261216T000000Z-00000000"
+  expect_refusal "does not name run $run" "$AUDIT" abort
+  assert_file "$HOME/.cplp/abcdef01/.cornerstone-local-prod"
+  assert_file "$HOME/.cplp/current.json"
+}
+
+test_down_in_audit_mode_refuses_a_home_outside_cplp() {
+  fake_repo
+  marked_dir "$HOME/other/abcdef01" "run-1"
+  expect_refusal "an audit run's home is" env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/other/abcdef01" "$T/repo/ops/local-prod/down.sh" --purge
+  expect_refusal "an audit run's home is" env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/other/abcdef01" "$T/repo/ops/local-prod/down.sh"
+  expect_refusal "must not contain . or .. segments" env LOCAL_PROD_HOME="$HOME/.cplp/../other/abcdef01" "$T/repo/ops/local-prod/down.sh" --purge
+  assert_file "$HOME/other/abcdef01/.cornerstone-local-prod"
+}
+
+test_audit_reset_validates_before_purging() {
+  fake_repo
+  "$AUDIT" start >/dev/null 2>&1 || fail "start failed"
+  local home
+  home="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["home"])' "$HOME/.cplp/current.json")"
+  echo "# change" >>"$T/repo/ops/local-prod/down.sh"
+  expect_refusal "uncommitted changes" "$AUDIT" reset
+  assert_file "$home/run.json"
+  git -C "$T/repo" checkout -q -- ops/local-prod/down.sh
+  expect_refusal "LOCAL_PROD_PG_BIN is refused for audit runs" env LOCAL_PROD_PG_BIN=/tmp/bin "$AUDIT" reset
+  expect_refusal "need DEV_LIFECYCLE_SESSION" env -u DEV_LIFECYCLE_SESSION "$AUDIT" reset
+  assert_file "$home/run.json"
+}
+
+test_audit_start_needs_a_lifecycle_session() {
+  fake_repo
+  unset DEV_LIFECYCLE_SESSION
+  expect_refusal "need DEV_LIFECYCLE_SESSION" "$AUDIT" start
+}
+
+test_an_interrupted_start_can_still_be_aborted() {
+  fake_repo
+  export FAKE_UP_SLEEP=30
+  "$AUDIT" start >/dev/null 2>&1 &
+  local runner=$!
+  # Signal only once up.sh is really running.
+  local up_pid=""
+  for _ in {1..100}; do
+    up_pid="$(cat "$FAKE_UP_LOG.pid" 2>/dev/null || true)"
+    [[ -n "$up_pid" ]] && kill -0 "$up_pid" 2>/dev/null && break
+    sleep 0.1
+  done
+  [[ -n "$up_pid" ]] && kill -0 "$up_pid" 2>/dev/null || fail "up.sh never started"
+  assert_contains "$(cat "$HOME/.cplp/current.json")" '"status": "starting"'
+  kill "$runner" 2>/dev/null
+  wait "$runner" 2>/dev/null
+  # audit.sh stopped its up.sh before exiting.
+  ! kill -0 "$up_pid" 2>/dev/null || fail "up.sh ($up_pid) kept running after audit.sh was stopped"
+  unset FAKE_UP_SLEEP
+  local home
+  home="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["home"])' "$HOME/.cplp/current.json")"
+  # A command the killed audit.sh had just started may hold the lock for a
+  # moment; abort refuses until it exits, so retry briefly.
+  local aborted=false
+  for _ in {1..20}; do "$AUDIT" abort >/dev/null 2>&1 && { aborted=true; break; }; sleep 0.25; done
+  $aborted || fail "abort after an interrupted start failed: $("$AUDIT" abort 2>&1)"
+  assert_no_file "$home"
+  assert_no_file "$HOME/.cplp/current.json"
+}
+
+test_audit_refuses_an_uncommitted_checkout() {
+  fake_repo
+  echo "# change" >>"$T/repo/ops/local-prod/down.sh"
+  expect_refusal "uncommitted changes" "$AUDIT" start
+}
+
+# -- runner --------------------------------------------------------------------
+
+passed=0 failed=0
+for test_name in $(compgen -A function test_ | sort); do
+  [[ -z "${1:-}" || "$test_name" == *"$1"* ]] || continue
+  # Short paths: a temporary HOME under macOS's long TMPDIR would fail the
+  # PostgreSQL socket-length check every test relies on.
+  T="$(mktemp -d /tmp/lpt.XXXXXX)"
+  T="$(cd "$T" && pwd -P)"
+  if output="$( (setup_env "$T" && "$test_name") 2>&1)"; then
+    passed=$((passed + 1))
+    printf 'ok    %s\n' "$test_name"
+  else
+    failed=$((failed + 1))
+    printf 'FAIL  %s\n' "$test_name"
+    printf '%s\n' "$output" | tail -15 | sed 's/^/      /'
+  fi
+  if [[ -f "$T/pids" ]]; then
+    while read -r pid; do kill "$pid" 2>/dev/null || true; done <"$T/pids"
+  fi
+  rm -rf "$T"
+done
+printf '\n%d passed, %d failed\n' "$passed" "$failed"
+((failed == 0))
