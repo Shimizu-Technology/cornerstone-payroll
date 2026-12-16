@@ -49,7 +49,6 @@ EMPLOYEE_API = f"https://employee-api.{ROOT}:{PORT}/api/v1"
 KITCHEN_TENANT = f"https://harborfinch.{ROOT}:{PORT}"
 CPLP = Path.home().resolve() / ".cplp"
 HARNESS = "lp-acceptance"
-READ_ONLY = re.compile(r"^\s*(select|show|with\s+\w+\s+as\s*\(\s*select)\b", re.I)
 
 
 class Phase:
@@ -75,7 +74,7 @@ class Phase:
 
     def env(self, **extra):
         keep = {name: os.environ[name] for name in ("HOME", "USER", "PATH", "LANG", "TMPDIR", "RBENV_VERSION", "DEV_LIFECYCLE_SESSION",
-                                                     "DEV_LIFECYCLE_OWNER", "LOCAL_PROD_AUDIT_RUN") if name in os.environ}
+                                                     "DEV_LIFECYCLE_OWNER", "LOCAL_PROD_AUDIT_RUN", "LOCAL_PROD_CLERK_MODE") if name in os.environ}
         keep["LOCAL_PROD_HOME"] = str(self.state)
         keep.update(extra)
         return {name: value for name, value in keep.items() if value is not None}
@@ -324,13 +323,14 @@ def phase_capture(p):
 
 CHECKSUM_SQL = r"""
 SELECT format('SELECT %L, md5(coalesce(string_agg(t::text, %L ORDER BY t::text), %L)) FROM %I.%I t', schemaname || '.' || tablename, '|', '', schemaname, tablename)
-FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1
+FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') AND tablename !~ '^solid_(queue|cache|cable)_' ORDER BY 1
 \gexec
 SELECT 'catalog', md5(string_agg(x, '|' ORDER BY x)) FROM (
-  SELECT 'trigger ' || tgname || ' ' || tgrelid::regclass || ' ' || tgenabled || ' ' || tgfoid::regprocedure AS x FROM pg_trigger WHERE NOT tgisinternal
-  UNION ALL SELECT 'function ' || p.oid::regprocedure || ' ' || md5(p.prosrc) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  SELECT 'trigger ' || tgname || ' ' || tgrelid::regclass::text || ' ' || tgenabled::text || ' ' || tgfoid::regprocedure::text AS x
+    FROM pg_trigger WHERE NOT tgisinternal
+  UNION ALL SELECT 'function ' || p.oid::regprocedure::text || ' ' || md5(p.prosrc) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-  UNION ALL SELECT 'relation ' || c.oid::regclass || ' ' || c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  UNION ALL SELECT 'relation ' || c.oid::regclass::text || ' ' || c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND n.nspname !~ '^pg_temp'
   UNION ALL SELECT 'schema ' || nspname FROM pg_namespace) catalog;
 """
@@ -340,15 +340,30 @@ def checksum(p, database, socket=None, port=55432):
     return hashlib.sha256(p.psql_super(CHECKSUM_SQL, database, socket, port).encode()).hexdigest()
 
 
+# The mirror's own running services (Puma, Solid Queue) keep polling and
+# heartbeating while a case runs; the installer connects as psql and Rails.
+SERVICE_APPS = re.compile(r"puma|bin/jobs|solid-queue")
+WRITES = re.compile(r"\b(create|alter|drop|insert|update|delete|grant|revoke|truncate|comment|copy|vacuum|reindex|cluster)\b", re.I)
+LOG_LINE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+
+
 def statements_since(log, offset):
-    """Statements the server logged after offset, from anything but this harness."""
+    """Whole statements the server logged after offset, from anything but this
+    harness: [{app, db, user, statement}], continuation lines included."""
     text = Path(log).read_bytes()[offset:].decode(errors="replace")
     found = []
     for line in text.splitlines():
-        match = re.search(r"app=(\S*) db=(\S*) user=(\S*) LOG:\s+statement: (.*)$", line)
-        if match and match.group(1) != HARNESS:
-            found.append({"app": match.group(1), "db": match.group(2), "user": match.group(3), "statement": match.group(4)[:200]})
-    return found
+        if LOG_LINE.match(line):
+            match = re.search(r"app=(.*?) db=(\S*) user=(\S*) LOG:\s+statement: (.*)$", line)
+            found.append({"app": match.group(1), "db": match.group(2), "user": match.group(3), "statement": match.group(4)} if match else None)
+        elif found and found[-1] is not None:
+            found[-1]["statement"] += "\n" + line
+    return [entry for entry in found if entry and entry["app"] != HARNESS]
+
+
+def installer_writes(statements):
+    """The installer's statements (not the running services') that could change anything."""
+    return [s for s in statements if not SERVICE_APPS.search(s["app"]) and WRITES.search(s["statement"])]
 
 
 def run_installer(p, home, *overrides, env_extra=None):
@@ -383,20 +398,23 @@ def phase_wrong_target(p):
         data = decoy_home / "pg/data"
         (decoy_home / "pg/run").mkdir(parents=True)
         (decoy_home / ".cornerstone-local-prod").write_text("decoy cluster for acceptance.py wrong-target\n")
+        # macOS's postmaster needs a valid locale in its environment.
+        pg_env = {"HOME": os.environ["HOME"], "PATH": os.environ["PATH"], "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
         subprocess.run(["/opt/homebrew/opt/postgresql@16/bin/initdb", "-D", str(data), "-U", "postgres", "--auth-local=trust", "-E", "UTF8",
-                        "--locale=C"], capture_output=True, check=True)
+                        "--locale=C"], capture_output=True, check=True, env=pg_env)
         with open(data / "postgresql.conf", "a", encoding="utf-8") as conf:
             conf.write(f"listen_addresses = ''\nport = 55433\nunix_socket_directories = '{decoy_home}/pg/run'\nlog_statement = 'all'\n"
                        "log_line_prefix = '%m [%p] app=%a db=%d user=%u '\n")
         subprocess.run(["/opt/homebrew/opt/postgresql@16/bin/pg_ctl", "-D", str(data), "-l", str(decoy_home / "postgres.log"), "-w", "start"],
-                       capture_output=True, check=True)
+                       capture_output=True, check=True, env=pg_env)
         p.psql_super("CREATE TABLE decoy_rows (id integer PRIMARY KEY, note text);\nINSERT INTO decoy_rows VALUES (1, 'one');",
                      "postgres", decoy_home / "pg/run", 55433)
 
         mirror_before = checksum(p, "cornerstone_payroll")
         cases = [
-            ("a second local cluster on port 55433", decoy_home, [], {}, "does not set port = 55432"),
-            ("a different database on port 55432", p.state, [f"DB_NAME={decoy_db}"], {}, "is not this mirror's cornerstone_payroll"),
+            # Not an audit run, so the port check itself is what refuses.
+            ("a second local cluster on port 55433", decoy_home, [], {"LOCAL_PROD_AUDIT_RUN": None}, "does not set port = 55432"),
+            ("a different database on port 55432", p.state, [f"DB_NAME={decoy_db}"], {}, "127.0.0.1:55432 is not this mirror's"),
             ("a missing marker", p.state, [], {}, "has no .cornerstone-local-prod marker"),
             ("a mismatched run.json", p.state, [], {"LOCAL_PROD_AUDIT_RUN": "20000101T000000Z-00000000"}, "run.json"),
             ("DEPLOYMENT_ENV other than local (maint.env says staging)", p.state, [], {}, "DEPLOYMENT_ENV=staging"),
@@ -427,11 +445,13 @@ def phase_wrong_target(p):
                     shutil.rmtree(tmp_envs, ignore_errors=True)
             install_log = (p.state / "logs/install_guards.log")
             refused = "INSTALL_STATUS=0" not in output and (expect in output or (install_log.exists() and expect in install_log.read_text()))
-            statements = statements_since(log, offsets["mirror"]) + statements_since(decoy_log, offsets["decoy"])
-            writes = [s for s in statements if not READ_ONLY.match(s["statement"])]
+            logged = statements_since(log, offsets["mirror"]) + statements_since(decoy_log, offsets["decoy"])
+            statements = [s for s in logged if not SERVICE_APPS.search(s["app"])]
+            writes = installer_writes(statements)
             after = {"mirror": checksum(p, "cornerstone_payroll"), "decoy_db": checksum(p, decoy_db),
                      "decoy_cluster": checksum(p, "postgres", decoy_home / "pg/run", 55433)}
-            evidence.append({"case": label, "refused": refused, "statements": statements, "checksums_before": before, "checksums_after": after,
+            evidence.append({"case": label, "refused": refused, "installer_statements": statements,
+                             "service_statements": len(logged) - len(statements), "checksums_before": before, "checksums_after": after,
                              "output_tail": output.strip().splitlines()[-3:]})
             p.check(f"{label}: refused before any DDL ({len(statements)} statement(s) logged, all read-only), checksums unchanged",
                     refused and not writes and before == after, writes or output.strip().splitlines()[-2:])
@@ -440,8 +460,7 @@ def phase_wrong_target(p):
         # Positive control: the same installer on the right target runs its DDL, and the log shows it.
         offset = log.stat().st_size
         output = run_installer(p, p.state)
-        ddl = [s for s in statements_since(log, offset) if "CREATE TRIGGER" in s["statement"] or "CREATE OR REPLACE FUNCTION" in s["statement"]
-               or "TRIGGER" in s["statement"]]
+        ddl = [s for s in installer_writes(statements_since(log, offset)) if "CREATE TRIGGER" in s["statement"]]
         p.check(f"positive control: the right target installs, and the statement log records its DDL ({len(ddl)} statement(s))",
                 "INSTALL_STATUS=0" in output and ddl, output.strip().splitlines()[-2:])
     finally:
