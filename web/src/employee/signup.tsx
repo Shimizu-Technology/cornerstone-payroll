@@ -343,7 +343,7 @@ export function ActivateScreen(): ReactElement {
     const phoneNumber = method === 'phone' ? signInPhone(phone) : null;
     if (method === 'email' && !EMAIL.test(email.trim())) found.email = 'Enter an email address like name@example.com.';
     if (method === 'phone' && !phoneNumber) found.phone = 'Enter your mobile number, like 671 555 0123. Outside +1, start with + and the country code.';
-    if (method === 'phone' && password.length < 8) found.password = 'Choose a password of at least 8 characters.';
+    if (method === 'phone' && (password.trim().length === 0 || password.length < 8)) found.password = 'Choose a password of at least 8 characters.';
     else if (method === 'phone' && password !== passwordAgain) found.passwordAgain = "The passwords don't match.";
     if (!agreed) found.terms = 'To create your account, agree to the Terms and Privacy Notice.';
     setEmailProblems(found);
@@ -416,7 +416,7 @@ export function ActivateScreen(): ReactElement {
 
   if (step === 'email' && check) {
     return (
-      <AuthFrame onBack={() => { setStep('details'); setFailure(null); }}>
+      <AuthFrame onBack={() => { setStep('details'); setPassword(''); setPasswordAgain(''); setFailure(null); }}>
         <form className="emp-form emp-auth-form" onSubmit={(event) => { void submit(event); }} noValidate>
           <div className="space-y-2">
             <p className="emp-step">Step 2 of 2</p>
@@ -490,7 +490,14 @@ export function ActivateScreen(): ReactElement {
             <EmpButton
               variant="quiet"
               block
-              onClick={() => { setMethod(method === 'phone' ? 'email' : 'phone'); setEmailProblems({}); setFailure(null); }}
+              onClick={() => {
+                setMethod(method === 'phone' ? 'email' : 'phone');
+                // A password typed for the phone never lingers once the person moves away from it.
+                setPassword('');
+                setPasswordAgain('');
+                setEmailProblems({});
+                setFailure(null);
+              }}
             >
               {method === 'phone' ? 'Use my email instead' : 'Use my phone number instead'}
             </EmpButton>

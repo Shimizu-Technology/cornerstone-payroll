@@ -108,10 +108,26 @@ try:
             st, a2 = call("POST", f"https://{fapi}/v1/client/sign_ins/{sid}/attempt_second_factor{q}", {"strategy": "phone_code", "code": "424242"}, form=True)
             r2 = a2.get("response", a2)
             print("text-code second step:", st, (a2.get("errors") or [{}])[0].get("code") if st >= 300 else {"status": r2.get("status")})
-    # A fresh sign-in, to see every first-factor and reset strategy offered for the phone.
-    st, si2 = call("POST", f"https://{fapi}/v1/client/sign_ins{q}", {"identifier": phone}, form=True)
-    rr = si2.get("response", si2)
-    print("all first-factor strategies (incl. reset):", st, [f.get("strategy") for f in rr.get("supported_first_factors") or []])
+    # Requirement (4): try a password reset by text code, and by email code
+    # as the control, each from a fresh client (cookies cleared). Clerk's test
+    # number and test email are never texted or mailed.
+    for strategy, extra in (("reset_password_phone_code", {}), ("reset_password_email_code", {})):
+        JAR.clear()
+        CLIENT.clear()
+        # A development instance ties the client to its dev browser token, so each try gets a new one.
+        _, fresh = call("POST", f"https://{fapi}/v1/dev_browser")
+        ftok = fresh.get("token") or fresh.get("id")
+        rq = f"?__clerk_db_jwt={ftok}" if ftok else ""
+        ident = phone if strategy == "reset_password_phone_code" else "phone-probe+clerk_test@example.com"
+        st, rs = call("POST", f"https://{fapi}/v1/client/sign_ins{rq}", {"identifier": ident, "strategy": strategy, **extra}, form=True)
+        rr = rs.get("response", rs)
+        code = (rs.get("errors") or [{}])[0].get("code") if st >= 300 else None
+        print(f"reset start ({strategy}):", st, code or {"status": rr.get("status"),
+              "first_factors": [f.get("strategy") for f in rr.get("supported_first_factors") or []]})
+        if st < 300 and rr.get("id"):
+            st, pr = call("POST", f"https://{fapi}/v1/client/sign_ins/{rr['id']}/prepare_first_factor{rq}", {"strategy": strategy,
+                **({"phone_number_id": pid} if strategy == "reset_password_phone_code" else {"email_address_id": (u.get("email_addresses") or [{}])[0].get("id", "")})}, form=True)
+            print(f"reset prepare ({strategy}):", st, (pr.get("errors") or [{}])[0].get("code") if st >= 300 else "code sent (would allow a reset)")
 finally:
     # 5. Clean up.
     st, _ = call("DELETE", f"{api}/users/{uid}", None, B)

@@ -218,6 +218,16 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(TenantSubdomainRegistry.send(:phone_sign_in_for, company)).to be(false)
     end
 
+    it "refuses, after the check passed, while Clerk would take a text code as the first step" do
+      allow(ClerkPhoneSignInGuard).to receive(:safe?).and_return(false)
+      invite = printed_code!(employee)
+
+      phone_activation(employee, code: invite.code)
+
+      expect(response.parsed_body).to include("code" => "phone_sign_in_off")
+      expect(clerk).not_to have_received(:create_phone_user)
+    end
+
     it "refuses when the company hasn't turned phone sign-in on, after the check passed" do
       allow_phone_sign_in!(company, allowed: false)
       invite = printed_code!(employee)

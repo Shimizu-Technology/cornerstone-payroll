@@ -29,6 +29,11 @@ module PhoneSecondFactor
     return false unless subject.is_a?(String) && ClerkInvitationService::SUBJECT_PATTERN.match?(subject)
     return false if user.clerk_id.present? && user.clerk_id != subject
 
+    # Checked before the per-session pass, so a dashboard change that makes a
+    # text code a first factor shuts phone logins out within the guard's
+    # own short cache.
+    return false unless ClerkPhoneSignInGuard.safe?
+
     sid = payload["sid"]
     key = [ "phone_second_factor", user.id, subject, Digest::SHA256.hexdigest(sid) ].join(":") if sid.is_a?(String) && sid.present?
     cached = read(cache, key)

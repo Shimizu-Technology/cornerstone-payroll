@@ -64,7 +64,7 @@ module EmployeeLinks
 
     def replace!
       ApplicationRecord.transaction do
-        EmployeeLinks.lock_company!(@link.company)
+        EmployeeLinks.lock_for_issuance!(@link.company)
         @link.employee.lock!
         raise Error, CHANGED unless Close.lock_link_and_login!(@link)
 
@@ -79,8 +79,8 @@ module EmployeeLinks
           pending_clerk_user_id: nil, invite_nonce_digest: nil, invite_nonce_expires_at: nil)
         Close.revoke!(@link, reason: "Phone login replaced: #{@reason}", actor: @actor, request: @request)
         audit!(login, subject, phone_last4)
-        Current.domain_audit_recorded = true
         result = Invite.call(employee: @link.employee, actor: @actor, delivery: "code", request: @request)
+        Current.domain_audit_recorded = true
         [ subject, result ]
       end
     end

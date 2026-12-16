@@ -47,6 +47,22 @@ RSpec.describe ClerkInvitationService do
       expect(service.create_phone_user(phone_number: "+16715550123", password: "", public_metadata: {})).to include(password_rejected: true)
     end
 
+    it "reads every error: a taken phone wins over a refused password, and only password messages pass on" do
+      stub_request(:post, users_url).to_return(
+        { status: 422, body: { errors: [ { code: "form_password_pwned", long_message: "Breached password." },
+                                         { code: "form_identifier_exists", long_message: "That phone number is taken." } ] }.to_json },
+        { status: 422, body: { errors: [ { code: "form_password_length_too_short", long_message: "Too short." },
+                                         { code: "form_param_format_invalid", long_message: "Something about the phone." } ] }.to_json }
+      )
+      service = described_class.new
+      create = -> { service.create_phone_user(phone_number: "+16715550123", password: "x-password", public_metadata: {}) }
+
+      taken = create.call
+      expect(taken).to include(conflict: :phone_taken)
+      expect(taken).not_to have_key(:password_rejected)
+      expect(create.call).to include(password_rejected: true, error: "Too short.")
+    end
+
     it "reserves the phone as the second step, and sets a new password ending other sessions" do
       reserve = stub_request(:patch, "https://api.clerk.com/v1/phone_numbers/idn_phone")
         .with(body: { reserved_for_second_factor: true }.to_json)

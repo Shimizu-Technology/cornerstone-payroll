@@ -117,6 +117,9 @@ module EmployeeLinks
       phone_user_id = pending&.pending_clerk_user_id
       return if phone_user_id.blank?
 
+      # bindable? below reads Clerk's settings; asked before the lock.
+      ClerkPhoneSignInGuard.safe?
+
       pending.with_lock(PayrollInvitation::LOGIN_LOCK) do
         raise Error, CHANGED unless pending.awaiting_clerk_binding? && pending.pending_clerk_user_id == phone_user_id
 

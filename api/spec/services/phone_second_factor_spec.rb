@@ -72,6 +72,15 @@ RSpec.describe PhoneSecondFactor do
       expect(clerk).to have_received(:fetch_user).twice
     end
 
+    it "checks Clerk's settings even for a session whose pass is cached" do
+      allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user)
+      expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(true)
+
+      Current.reset
+      allow(ClerkPhoneSignInGuard).to receive(:safe?).and_return(false)
+      expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(false)
+    end
+
     it "never remembers a refusal, so setting up the second step counts at once" do
       allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user(phones: [ [ "+16715550123", false ] ]), clerk_user)
 

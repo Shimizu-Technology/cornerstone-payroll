@@ -19,6 +19,7 @@ module ClerkPhoneSignInGuard
   CACHE_TTL = 2.minutes
   CACHE_KEY = "clerk_phone_sign_in_guard"
   TIMEOUT = 5
+  MAX_BYTES = 512.kilobytes
   USER_AGENT = "cornerstone-payroll-phone-sign-in-guard"
 
   module_function
@@ -65,9 +66,10 @@ module ClerkPhoneSignInGuard
     false
   end
 
-  # The Frontend API origin, as token verification uses it (CLERK_ISSUER).
+  # The Frontend API origin, resolved exactly as token verification resolves it
+  # (CLERK_ISSUER, else the publishable key or instance id).
   def default_issuer
-    ClerkTokenVerifier.normalize_origin(ENV["CLERK_ISSUER"])
+    ClerkTokenVerifier.new.send(:clerk_issuer)
   end
 
   # A development instance's Frontend API needs a dev browser token first.
@@ -82,15 +84,27 @@ module ClerkPhoneSignInGuard
     environment["user_settings"] if environment.is_a?(Hash)
   end
 
+  # HTTPS only, bounded in time and size, like token verification's own
+  # Clerk reads.
   def request(method, url)
     uri = URI(url)
+    raise ArgumentError, "Clerk's Frontend API must be HTTPS" unless uri.is_a?(URI::HTTPS)
+
     http = Net::HTTP.new(uri.host, uri.port)
-    http.use_ssl = uri.scheme == "https"
+    http.use_ssl = true
     http.open_timeout = http.read_timeout = http.write_timeout = TIMEOUT
     req = method.new(uri)
     req["User-Agent"] = USER_AGENT
-    response = http.request(req)
-    JSON.parse(response.body) if response.is_a?(Net::HTTPSuccess)
+    body = +""
+    response = Timeout.timeout(TIMEOUT * 2) do
+      http.request(req) do |res|
+        res.read_body do |chunk|
+          body << chunk
+          raise IOError, "Clerk's answer is too large" if body.bytesize > MAX_BYTES
+        end
+      end
+    end
+    JSON.parse(body) if response.is_a?(Net::HTTPSuccess)
   end
 
   def read(cache, key)

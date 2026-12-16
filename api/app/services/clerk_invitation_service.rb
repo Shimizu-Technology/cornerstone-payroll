@@ -671,15 +671,21 @@ class ClerkInvitationService
   end
 
   # A refused phone sign-up call, logged by code only (never the password).
+  #
+  # Every error in the answer counts. A taken phone wins over a refused
+  # password (orphan cleanup runs, and the person hears only "sign in"), and
+  # only the password errors' own messages are passed on.
   def clerk_failure(response, what, phone_number)
-    error_code = extract_error_code(response)
+    errors = Array(parse_body(response)["errors"]).select { |error| error.is_a?(Hash) }
+    codes = errors.filter_map { |error| error["code"] if error["code"].is_a?(String) && error["code"].match?(/\A[a-z0-9_]{1,64}\z/) }
     ending = phone_number ? " for phone ending #{phone_number[-4..]}" : ""
-    Rails.logger.error("[ClerkInvitation] #{what} failed#{ending}: status=#{response.code} code=#{error_code || 'none'}")
-    result = { success: false, error: "Clerk refused the phone sign-up", status_code: response.code.to_i, error_code: error_code }
-    result[:conflict] = :phone_taken if error_code == "form_identifier_exists"
-    if error_code&.match?(PASSWORD_ERROR)
+    Rails.logger.error("[ClerkInvitation] #{what} failed#{ending}: status=#{response.code} codes=#{codes.join(',').presence || 'none'}")
+    result = { success: false, error: "Clerk refused the phone sign-up", status_code: response.code.to_i, error_code: codes.first }
+    if codes.include?("form_identifier_exists")
+      result[:conflict] = :phone_taken
+    elsif (password_errors = errors.select { |error| error["code"].to_s.match?(PASSWORD_ERROR) }).any?
       result[:password_rejected] = true
-      result[:error] = extract_error_message(response)
+      result[:error] = password_errors.map { |error| error["long_message"] || error["message"] }.compact.join(" ")
     end
     result
   end

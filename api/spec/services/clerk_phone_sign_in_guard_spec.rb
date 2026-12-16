@@ -58,6 +58,11 @@ RSpec.describe ClerkPhoneSignInGuard do
     expect(described_class.safe?(issuer: nil, cache: cache, fetch: ->(_) { settings })).to be(false)
   end
 
+  it "reads only an HTTPS Frontend API" do
+    expect { described_class.fetch_user_settings("http://clerk.example.test") }.to raise_error(ArgumentError, /HTTPS/)
+    expect(described_class.safe?(issuer: "http://clerk.example.test", cache: cache)).to be(false)
+  end
+
   it "answers once per request" do
     calls = 0
     fetch = ->(_issuer) { calls += 1; nil }

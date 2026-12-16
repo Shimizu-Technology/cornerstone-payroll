@@ -43,13 +43,12 @@ module EmployeeLinks
       # About the number and password alone, before the invite check, so they reveal nothing.
       return Result.new(outcome: :phone_unsupported) unless @phone && PhoneSignInRegions.allowed?(@phone)
       return Result.new(outcome: :password_required) if @password.blank?
+      # Staging Clerk changes go only to named testers, who are email addresses.
+      return Result.new(outcome: :unavailable) if StagingOutboundPolicy.staging?
 
       # Asked once here, before any lock; the phone rule under the locks
       # reads the same answer (EmployeeLinks.phone_sign_up_ready?).
       ClerkPhoneSignInGuard.safe?
-      # Staging Clerk changes go only to named testers, who are email addresses.
-      return Result.new(outcome: :unavailable) if StagingOutboundPolicy.staging?
-
       origin = @request&.headers&.[]("Origin")
       admit = lambda do |link|
         EmployeeAppSwitch::Enforcement.demo_sign_up_admitted?(link.company) &&

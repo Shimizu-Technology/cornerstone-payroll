@@ -38,6 +38,9 @@ module EmployeeLinks
     def call
       return unless user_allowed?
 
+      # A phone login's rule reads Clerk's settings under the locks below;
+      # asked here first, so that read never reaches Clerk there.
+      ClerkPhoneSignInGuard.safe? if @user.phone_sign_in?
       @identity = clerk_identity
       replaced_invitation = nil
       # The claimant (and an abandoned pending sign-up on the link) are locked
