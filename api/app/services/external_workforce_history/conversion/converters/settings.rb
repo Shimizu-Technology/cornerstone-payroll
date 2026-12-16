@@ -113,12 +113,12 @@ module ExternalWorkforceHistory
           [ values, problems ]
         end
 
-        # The canonical value for an alias, or nil when clock_in_location_enforced is not a boolean.
+        # The canonical value for an alias, or nil when clock_in_location_enforced is not exactly
+        # the text "true" or "false" (what AIRE stores).
         def alias_value(alias_key, value)
           return value unless alias_key == "clock_in_location_enforced"
-          return ENFORCED_FOR[value.to_s] if value == true || value == false
 
-          ENFORCED_FOR[Parsing.text(value)&.downcase]
+          ENFORCED_FOR[value] if value.is_a?(String)
         end
 
         # Pin numbers compare as numbers ("75" and "75.0" are one radius); names and codes compare as text.

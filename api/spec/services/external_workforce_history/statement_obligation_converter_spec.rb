@@ -514,6 +514,38 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
       end
     end
 
+    it "refuses an integer beyond 2^53 that only matches the genuine Float approximately, and a lossy literal in JSON text" do
+      expect(9_007_199_254_740_993.to_f).to eq(9_007_199_254_740_992.0)
+      inner = aire_inner.merge("late_hours" => 9_007_199_254_740_992.0)
+      checksum = TimeTracking::CanonicalPayload.checksum(inner)
+      stored = instance_double(TimeTrackingImport, external_batch_id: "b_big_import", external_batch_checksum: checksum, raw_payload: inner.merge("export" => { "checksum" => checksum }))
+      chain = double("TimeTrackingImportChain")
+      allow(TimeTrackingImport).to receive(:where).with(company_id: company.id).and_return(chain)
+      allow(chain).to receive_message_chain(:where, :not, :select, :index_by).and_return("b_big_import" => stored)
+      big_known = aire_inner.deep_dup.tap { |copy| copy["summary"]["total_hours"] = 9_007_199_254_740_992.0 }
+      big_known_checksum = TimeTracking::CanonicalPayload.checksum(big_known)
+      lossy_text = JSON.generate(aire_inner.deep_dup.tap { |copy| copy["summary"]["total_hours"] = "__LOSSY__" }).sub('"__LOSSY__"', "37.50000000000000001")
+      expect(JSON.parse(lossy_text).dig("summary", "total_hours")).to eq(37.5)
+
+      rows = batch_rows("aire-batch-big-integers") do
+        [
+          bundle_record("payroll_batch", aire_payroll_batch(601, public_id: "b_big_import", inner_payload: rendered(inner, &:to_s).merge("late_hours" => 9_007_199_254_740_993), checksum: checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(602, public_id: "b_big_known_key",
+            inner_payload: rendered(big_known, &:to_s).tap { |copy| copy["summary"]["total_hours"] = 9_007_199_254_740_993 }, checksum: big_known_checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(603, public_id: "b_lossy_json_text", inner_payload: lossy_text, checksum: aire_checksum)),
+          # Control: the exact integer still verifies at a known float key.
+          bundle_record("payroll_batch", aire_payroll_batch(604, public_id: "b_big_known_exact",
+            inner_payload: rendered(big_known, &:to_s).tap { |copy| copy["summary"]["total_hours"] = 9_007_199_254_740_992 }, checksum: big_known_checksum))
+        ]
+      end
+
+      %w[601 602 603].each do |id|
+        expect(rows["payroll_batch:#{id}"]).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+        expect(rows["payroll_batch:#{id}"].summary_evidence["checksum_mismatch_reasons"]).to include("batch_payload_checksum_mismatch")
+      end
+      expect(rows["payroll_batch:604"]).to have_attributes(checksum_status: "verified", disposition: "converted")
+    end
+
     it "refuses a supplied payload that is not a JSON object, even with a matching import or canonical JSON" do
       canonical_text = JSON.generate(TimeTracking::CanonicalPayload.canonicalize(aire_inner))
       imported = ->(public_id) { instance_double(TimeTrackingImport, external_batch_id: public_id, external_batch_checksum: aire_checksum, raw_payload: aire_inner.merge("export" => { "checksum" => aire_checksum })) }

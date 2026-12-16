@@ -467,6 +467,16 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Runner do
         expect(items["91"]).to have_attributes(disposition: "converted", target_type: "TimekeepingSite")
       end
 
+      # AIRE stores the text "true" or "false"; anything else is refused rather than guessed at.
+      [ "TRUE", true, " true" ].each do |enforced|
+        it "refuses clock_in_location_enforced #{enforced.inspect}" do
+          snapshot, = convert_ready!(worker_rows + live_location(enforced: enforced))
+          item = conversion_items(company, snapshot).find { |row| row.record_type == "setting" && row.source_id == "95" }
+          expect(item).to have_attributes(disposition: "unmatched", reason_code: "location_enforcement_invalid", owner: "source_data")
+          expect(in_company.call { TimekeepingLocationPolicy.count }).to eq(0)
+        end
+      end
+
       it "refuses a native enforcement word on clock_in_location_enforced, which only carries true or false" do
         snapshot, = convert_ready!(worker_rows + live_location(enforced: "flag"))
         items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)

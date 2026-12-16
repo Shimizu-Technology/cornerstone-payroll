@@ -26,6 +26,7 @@ module ExternalWorkforceHistory
     AIRE_NUMERIC_TEXT_REGEX = /\A-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\z/
     AIRE_DECIMAL_TEXT_REGEX = /\A-?\d+\.\d+(?:[eE][+-]?\d+)?\z/
     INVALID_BATCH_PAYLOAD = Object.new.freeze
+    class LossyNumber < StandardError; end
 
     # Keys serialized as Ruby Floats by AIRE's Payroll::BatchBuilder +
     # Payroll::CanonicalPayload (via BigDecimal#to_f), which p3.12 exports
@@ -2133,10 +2134,21 @@ module ExternalWorkforceHistory
       return value if value.nil? || value.is_a?(Hash)
       return INVALID_BATCH_PAYLOAD unless value.is_a?(String)
 
-      parsed = JSON.parse(value)
-      parsed.is_a?(Hash) ? parsed : INVALID_BATCH_PAYLOAD
-    rescue JSON::ParserError
+      parsed = JSON.parse(value, decimal_class: BigDecimal)
+      parsed.is_a?(Hash) ? exact_floats(parsed) : INVALID_BATCH_PAYLOAD
+    rescue JSON::ParserError, LossyNumber
       INVALID_BATCH_PAYLOAD
+    end
+
+    # Each decimal literal read from JSON text as the Float it denotes, refusing (LossyNumber)
+    # any literal no Float holds exactly, so text precision is never dropped unseen.
+    def exact_floats(value)
+      case value
+      when Hash then value.transform_values { |child| exact_floats(child) }
+      when Array then value.map { |child| exact_floats(child) }
+      when BigDecimal then exact_float(value) || raise(LossyNumber)
+      else value
+      end
     end
 
     def canonical_sha256_or_nil(inner)
@@ -2208,7 +2220,7 @@ module ExternalWorkforceHistory
         # AIRE hashed every hours value as a Float, so a whole number exported as 8 was 8.0.
         mode == :known_float_keys && key_name.in?(AIRE_BATCH_FLOAT_KEYS) ? (exact_float(BigDecimal(value)) || value) : value
       when BigDecimal
-        value.to_f
+        exact_float(value) || value
       else
         value
       end
@@ -2235,12 +2247,17 @@ module ExternalWorkforceHistory
       elsif canonical_val.is_a?(String) && snapshot_val.is_a?(Float)
         numeric_string_matches_float?(canonical_val, snapshot_val)
       elsif canonical_val.is_a?(Float) && snapshot_val.is_a?(Integer)
-        canonical_val.finite? && canonical_val == snapshot_val.to_f
+        integer_matches_float?(snapshot_val, canonical_val)
       elsif canonical_val.is_a?(Integer) && snapshot_val.is_a?(Float)
-        snapshot_val.finite? && snapshot_val == canonical_val.to_f
+        integer_matches_float?(canonical_val, snapshot_val)
       else
         canonical_val.instance_of?(snapshot_val.class) && canonical_val == snapshot_val
       end
+    end
+
+    # Exact, so 9007199254740993 never matches 9007199254740992.0 (the nearest Float).
+    def integer_matches_float?(integer, float_val)
+      float_val.finite? && BigDecimal(float_val.to_s) == BigDecimal(integer)
     end
 
     def numeric_string_matches_float?(text, float_val)
