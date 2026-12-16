@@ -261,11 +261,13 @@ RSpec.describe UserInviteEmailService do
     it "points at the Tax workspace after shared login is retired, in words when FRONTEND_URL isn't usable" do
       TenantScope.as_system(reason: "Spec retire shared login") { organization.update!(tax_staff_shared_login_enabled: false) }
       tax_workspace_on!
-      ENV["FRONTEND_URL"] = ""
-      html = invite_html
-      expect(html).not_to include("https://tax.example.test")
-      expect(html).not_to include("/tax\"")
-      expect(html).to include("open <strong style=\"color: #111827;\">Tax</strong> to access your approved Tax practice work.")
+      [ "", "https://payroll..example.test/app", "https://payroll.-invalid.example.test/app" ].each do |bad_origin|
+        ENV["FRONTEND_URL"] = bad_origin
+        html = invite_html
+        expect(html).not_to include("https://tax.example.test")
+        expect(html).not_to include("/tax\"")
+        expect(html).to include("open <strong style=\"color: #111827;\">Tax</strong> to access your approved Tax practice work.")
+      end
     end
 
     it "keeps the legacy no-link copy while shared login is on but no entrance URL is configured" do

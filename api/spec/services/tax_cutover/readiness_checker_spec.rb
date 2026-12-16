@@ -102,6 +102,10 @@ RSpec.describe TaxCutover::ReadinessChecker do
       expect { described_class.from_env(env: base.merge("MODE" => "  ")) }.to raise_error(ArgumentError, "invalid_mode")
       expect { described_class.from_env(env: base.merge("ALLOW_DEMO" => "yes")) }
         .to raise_error(described_class::InvalidArguments, "invalid_allow_demo")
+      expect { described_class.from_env(env: base.merge("ALLOW_DEMO" => "")) }
+        .to raise_error(described_class::InvalidArguments, "invalid_allow_demo")
+      expect { described_class.from_env(env: base.merge("ALLOW_DEMO" => "   ")) }
+        .to raise_error(described_class::InvalidArguments, "invalid_allow_demo")
       expect(described_class.from_env(env: base.merge("ALLOW_DEMO" => "0"))).to be_a(described_class)
 
       [ "yes", 1, nil, "true" ].each do |value|
@@ -287,6 +291,12 @@ RSpec.describe TaxCutover::ReadinessChecker do
       json = JSON.generate(result)
       sensitive.each { |value| expect(json).not_to include(value) }
       expect(json).not_to include("123-45-6789")
+
+      TenantScope.with_company(company.id) do
+        setting = TimekeepingPolicySetting.find_by!(company_id: company.id)
+        setting.update_columns(kiosk_wording_approved_revision: "revision-1234567", version: setting.version + 1)
+      end
+      expect(check(checker.call, "kiosk_wording_approval")).to include(approved_revision: "revision-1234567", revision_current: false)
     end
 
     it "blocks on an invalid hold list, no Tax admin, missing staff links and unfinished history" do

@@ -157,7 +157,7 @@ RSpec.describe TaxStaffAccess::EntranceUrl do
       end
     end
 
-    it "requires HTTPS outside development and test" do
+    it "requires HTTPS outside development and test and rejects malformed host labels" do
       ENV["FRONTEND_URL"] = "http://payroll.example.test/app"
       expect(described_class.native_workspace_url).to eq("http://payroll.example.test/tax")
 
@@ -165,6 +165,11 @@ RSpec.describe TaxStaffAccess::EntranceUrl do
       expect(described_class.native_workspace_url).to be_nil
       ENV["FRONTEND_URL"] = "https://payroll.example.test/app"
       expect(described_class.native_workspace_url).to eq("https://payroll.example.test/tax")
+
+      [ "https://payroll..example.test/app", "https://payroll.-invalid.example.test/app", "https://payroll.invalid-.example.test/app" ].each do |bad|
+        ENV["FRONTEND_URL"] = bad
+        expect(described_class.native_workspace_url).to be_nil
+      end
     end
   end
 end

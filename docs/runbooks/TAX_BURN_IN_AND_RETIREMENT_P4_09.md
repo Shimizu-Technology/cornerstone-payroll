@@ -102,7 +102,8 @@ IDs of any new issue.
    catch-up only. `bundle exec rails operations:tax_document_backup:readiness`
    must report `backup_ready: true`, and the latest
    `tax_document_backup.completed` log event must show `status: "succeeded"`
-   and `failed_count: 0`. A `"partial"` run stopped at its per-run object
+   and `failed: 0` (the manual `operations:tax_document_backup:run` catch-up
+   task prints `failed_count` in its own JSON summary). A `"partial"` run stopped at its per-run object
    limit: wait for the next run (or a manual catch-up run) to report
    `"succeeded"` before passing this check. `"failed"` fails it. Log the
    copied, skipped and failed counts only.

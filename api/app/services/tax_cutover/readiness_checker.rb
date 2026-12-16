@@ -41,7 +41,7 @@ module TaxCutover
     ].freeze
     # Stored strings are reported only when they match a known shape.
     KNOWN_CHOICE_SOURCES = [ Timekeeping::PracticeChoices::SOURCE, Timekeeping::PracticeChoices::NATIVE_SOURCE ].freeze
-    WORDING_REVISION_FORMAT = /\Arevision-\d{1,6}\z/
+    WORDING_REVISION_FORMAT = /\Arevision-\d+\z/
     UNRECOGNIZED = "[unrecognized]"
 
     class InvalidArguments < ArgumentError
@@ -59,10 +59,14 @@ module TaxCutover
       mode = env.key?("MODE") ? env["MODE"].to_s.strip : "pre_cutover"
       raise InvalidArguments, "invalid_mode" unless MODES.map(&:to_s).include?(mode)
 
-      allow_demo = case env["ALLOW_DEMO"].to_s.strip
-      when "1" then true
-      when "", "0" then false
-      else raise InvalidArguments, "invalid_allow_demo"
+      allow_demo = if !env.key?("ALLOW_DEMO")
+        false
+      else
+        case env["ALLOW_DEMO"].to_s.strip
+        when "1" then true
+        when "0" then false
+        else raise InvalidArguments, "invalid_allow_demo"
+        end
       end
       new(organization_id: env["ORGANIZATION_ID"], practice_company_id: env["PRACTICE_COMPANY_ID"],
         mode: mode.to_sym, allow_demo: allow_demo, env: env)

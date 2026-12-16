@@ -17,7 +17,8 @@ module TaxStaffAccess
     NATIVE_WORKSPACE_PATH = "/tax"
     RUNTIME_STATE_SQL = "SELECT ? = ANY (active_switch_keys) FROM organization_module_runtime_state(?)"
     LOCAL_DEV_HOSTS = %w[localhost 127.0.0.1].freeze
-    VALID_HOST_PATTERN = /\A[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\z/
+    VALID_HOST_LABEL = /\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
+    MAX_HOST_LENGTH = 253
     VALID_PORT_RANGE = (1..65_535)
 
     module_function
@@ -85,7 +86,8 @@ module TaxStaffAccess
       return false unless VALID_PORT_RANGE.cover?(uri.port)
 
       host = uri.host.downcase
-      return false if host.include?("%") || !host.match?(VALID_HOST_PATTERN)
+      return false if host.length > MAX_HOST_LENGTH || host.include?("%") || host.start_with?(".") || host.end_with?(".")
+      return false if host.split(".", -1).any? { |label| !label.match?(VALID_HOST_LABEL) }
 
       uri.scheme.downcase == "https" || Rails.env.local?
     end
@@ -132,7 +134,8 @@ module TaxStaffAccess
       return false unless VALID_PORT_RANGE.cover?(uri.port)
 
       host = uri.host.downcase
-      return false if host.include?("%") || !host.match?(VALID_HOST_PATTERN)
+      return false if host.length > MAX_HOST_LENGTH || host.include?("%") || host.start_with?(".") || host.end_with?(".")
+      return false if host.split(".", -1).any? { |label| !label.match?(VALID_HOST_LABEL) }
 
       scheme = uri.scheme.downcase
       return true if scheme == "https"
