@@ -268,12 +268,31 @@ RSpec.describe UserInviteEmailService do
       expect(html).to include("open <strong style=\"color: #111827;\">Tax</strong> to access your approved Tax practice work.")
     end
 
-    it "keeps the plain no-link copy when shared login is retired and native Tax isn't on yet" do
+    it "keeps the legacy no-link copy while shared login is on but no entrance URL is configured" do
+      ENV.delete("TAX_STAFF_ENTRANCE_URL")
+      html = invite_html
+      expect(html).to include("<strong style=\"color: #111827;\">Cornerstone Tax staff entrance</strong> to access your approved Tax practice work.")
+      expect(html).to include("then sign in at the Cornerstone Tax staff entrance.")
+      expect(html).not_to include("https://payroll.example.test/tax")
+    end
+
+    it "sends staff to their firm administrator, never the retired entrance, when shared login is retired and native Tax isn't on" do
       TenantScope.as_system(reason: "Spec retire shared login") { organization.update!(tax_staff_shared_login_enabled: false) }
       html = invite_html
       expect(html).not_to include("https://tax.example.test")
       expect(html).not_to include("https://payroll.example.test/tax")
-      expect(html).to include("<strong style=\"color: #111827;\">Cornerstone Tax staff entrance</strong> to access your approved Tax practice work.")
+      expect(html).not_to include("Cornerstone Tax staff entrance")
+      expect(html).to include("firm administrator</strong> where to sign in for your approved Tax practice work.")
+      expect(html).to include("then ask your firm administrator where to sign in for Tax work.")
+    end
+
+    it "resolves the destination once per invitation" do
+      native_clock_master_on!(organization)
+      expect(TaxStaffAccess::EntranceUrl).to receive(:native_workspace_on?).once.and_call_original
+      expect(TaxStaffAccess::EntranceUrl).to receive(:legacy_entrance_open?).once.and_call_original
+      html = invite_html
+      expect(html).to include(%(href="https://payroll.example.test/tax"))
+      expect(html).to include("then sign in to Cornerstone Payroll and open Tax.")
     end
   end
 end

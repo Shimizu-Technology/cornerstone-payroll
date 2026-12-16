@@ -46,6 +46,16 @@ RSpec.describe "operations:tax_cutover:preflight" do
     ENV["ORGANIZATION_ID"] = organization.id.to_s
     ENV["PRACTICE_COMPANY_ID"] = "12; DROP"
     expect(run_task).to eq([ { "ok" => false, "error" => "invalid_practice_company_id" }, true ])
+
+    task.reenable
+    ENV["PRACTICE_COMPANY_ID"] = company.id.to_s
+    ENV["MODE"] = ""
+    expect(run_task).to eq([ { "ok" => false, "error" => "invalid_mode" }, true ])
+
+    task.reenable
+    ENV.delete("MODE")
+    ENV["ALLOW_DEMO"] = "yes"
+    expect(run_task).to eq([ { "ok" => false, "error" => "invalid_allow_demo" }, true ])
   end
 
   it "exits non-zero for a demo organization unless ALLOW_DEMO=1" do

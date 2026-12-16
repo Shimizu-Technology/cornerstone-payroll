@@ -47,13 +47,16 @@ RSpec.describe TaxCutover::ReadinessChecker do
     TenantScope.as_system(reason: "Spec tax cutover preflight", &)
   end
 
-  def ready_for_cutover!(wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
+  def ready_for_cutover!(wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION, org_modules: %w[org.tax_practice],
+                         org_enforcement: "enforced")
     system do
       OrganizationEntitlement.create!(organization: organization, effective_on: PayrollBusinessClock.today, version: 1,
-        enforcement_mode: "enforced", enabled_module_keys: %w[org.tax_practice], limits: {}, reason: "Spec preflight entitlement")
+        enforcement_mode: org_enforcement, enabled_module_keys: org_modules, limits: {}, reason: "Spec preflight entitlement")
       ClientProfitabilitySetting.create!(organization: organization, practice_company: company)
       TaxStaffAccessGrant.create!(organization: organization, user: admin, tax_role: "admin", status: "active", granted_at: Time.current)
       organization.update!(portal_host_label: "preflightfirm")
+      CompanyEntitlement.create!(company: company, organization: organization, effective_on: Date.current, version: 1,
+        plan_key: "workforce_suite", payer_type: "client", enforcement_mode: "enforced", reason: "Spec preflight plan")
     end
     TenantScope.with_company(company.id) do
       TimekeepingPolicySetting.create!(company: company, kiosk_wording_approved_at: Time.current, kiosk_wording_approved_by_user_id: admin.id,
@@ -92,6 +95,30 @@ RSpec.describe TaxCutover::ReadinessChecker do
       expect { checker.call }.to raise_error(described_class::InvalidArguments, "organization_not_active")
     end
 
+    it "refuses a blank MODE, a non-boolean allow_demo and IDs beyond the bigint range" do
+      base = { "ORGANIZATION_ID" => "1", "PRACTICE_COMPANY_ID" => "1" }
+      expect(described_class.from_env(env: base)).to be_a(described_class)
+      expect { described_class.from_env(env: base.merge("MODE" => "")) }.to raise_error(described_class::InvalidArguments, "invalid_mode")
+      expect { described_class.from_env(env: base.merge("MODE" => "  ")) }.to raise_error(ArgumentError, "invalid_mode")
+      expect { described_class.from_env(env: base.merge("ALLOW_DEMO" => "yes")) }
+        .to raise_error(described_class::InvalidArguments, "invalid_allow_demo")
+      expect(described_class.from_env(env: base.merge("ALLOW_DEMO" => "0"))).to be_a(described_class)
+
+      [ "yes", 1, nil, "true" ].each do |value|
+        expect { described_class.new(organization_id: 1, practice_company_id: 1, allow_demo: value) }
+          .to raise_error(described_class::InvalidArguments, "invalid_allow_demo")
+      end
+      expect { described_class.new(organization_id: 1, practice_company_id: 1, mode: "") }
+        .to raise_error(described_class::InvalidArguments, "invalid_mode")
+
+      expect { described_class.new(organization_id: "9223372036854775808", practice_company_id: 1) }
+        .to raise_error(described_class::InvalidArguments, "invalid_organization_id")
+      expect { described_class.new(organization_id: 1, practice_company_id: "9999999999999999999") }
+        .to raise_error(described_class::InvalidArguments, "invalid_practice_company_id")
+      expect { described_class.new(organization_id: "9223372036854775807", practice_company_id: company.id).call }
+        .to raise_error(described_class::InvalidArguments, "organization_not_found")
+    end
+
     it "refuses a demo organization unless ALLOW_DEMO=1" do
       demo = create(:organization, demo: true)
       demo_company = create(:company, organization: demo)
@@ -119,6 +146,10 @@ RSpec.describe TaxCutover::ReadinessChecker do
       expect(check(result, "tax_portal_email_hold")).to include(status: "pass", held: true, reason: "env_unset")
       expect(check(result, "native_master_off")).to include(status: "pass", native_master_enabled: false)
       expect(check(result, "tax_staff_shared_login")).to include(flag_enabled: true, switch_on: false)
+      expect(check(result, "tax_practice_entitled")).to include(status: "pass", entitled: true)
+      expect(check(result, "website_entitled")).to include(status: "pass", entitled: true)
+      expect(check(result, "staging_switches_listed")).to include(status: "pass", missing_keys: [])
+      expect(check(result, "dark_switches_off")).to include(status: "pass", on_keys: [])
       expect(check(result, "phone_clock")).to include(status: "pass", on: false, ready: true, blocking_checks: [])
       expect(check(result, "kiosk_wording_approval")).to include(
         status: "pass", approved: true, revision_current: true,
@@ -185,11 +216,77 @@ RSpec.describe TaxCutover::ReadinessChecker do
       expect(result[:blockers]).to include("tax_portal_email_hold", "native_master_off", "dark_switches_off", "phone_clock",
         "kiosk_wording_approval", "website_publisher", "netlify_site_name_prefix", "netlify_api_token")
       expect(check(result, "tax_portal_email_hold")).to include(held: false, reason: "released")
-      expect(check(result, "dark_switches_off")).to include(on_keys: [ OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY ])
+      expect(check(result, "dark_switches_off")).to include(
+        on_keys: [ OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY, OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY ]
+      )
       expect(check(result, "phone_clock")).to include(blocking_checks: [ "kiosk_wording_not_approved" ])
       expect(check(result, "kiosk_wording_approval")).to include(approved: true, approved_revision: "revision-5", revision_current: false)
       expect(check(result, "netlify_site_name_prefix")).to eq(key: "netlify_site_name_prefix", status: "fail", valid: false)
       expect(JSON.generate(result)).not_to include("Bad_Prefix")
+    end
+
+    it "blocks an advisory organization without the Tax or Website entitlement, whose Tax switches aren't listed" do
+      ready_for_cutover!(org_modules: [], org_enforcement: "advisory")
+
+      result = checker.call
+
+      expect(check(result, "tax_practice_entitled")).to include(status: "fail", entitled: false, permitted: true)
+      expect(check(result, "website_entitled")).to include(status: "fail", entitled: false, permitted: true)
+      expect(check(result, "staging_switches_listed")).to include(
+        status: "fail",
+        missing_keys: [ OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY, OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY,
+                        OrganizationModuleSwitch::TAX_PRACTICE_PUBLIC_INTAKE_KEY ]
+      )
+      expect(result[:ok]).to be(false)
+    end
+
+    [ OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY, OrganizationModuleSwitch::TAX_PRACTICE_CLIENT_PORTAL_KEY,
+      OrganizationModuleSwitch::TAX_PRACTICE_PUBLIC_INTAKE_KEY ].each do |key|
+      it "blocks dark staging while #{key} is on" do
+        ready_for_cutover!
+        switch_on!(key)
+
+        result = checker.call
+
+        expect(result[:blockers]).to eq([ "dark_switches_off" ])
+        expect(check(result, "dark_switches_off")).to include(on_keys: [ key ])
+      end
+    end
+
+    it "blocks Phone clock conflicts even while it is on, and without the timekeeping entitlement or a live company" do
+      ready_for_cutover!(wording_revision: "revision-5")
+      allow(ModuleSwitch).to receive(:on?).and_call_original
+      allow(ModuleSwitch).to receive(:on?).with(an_instance_of(Company), ModuleSwitch::PHONE_CLOCK_KEY).and_return(true)
+      system { CompanyEntitlement.where(company_id: company.id).delete_all }
+      allow_any_instance_of(Company).to receive(:operating?).and_return(false)
+
+      result = checker.call
+
+      expect(check(result, "phone_clock")).to include(
+        status: "fail", on: true, ready: false,
+        blocking_checks: %w[timekeeping_not_entitled company_not_live kiosk_wording_not_approved]
+      )
+    end
+
+    it "never reports stored revision or source strings it doesn't recognize" do
+      sensitive = [ "SSN 123-45-6789 for Preflight Client", "feed of Preflight Client Sensitive" ]
+      ready_for_cutover!(wording_revision: sensitive[0])
+      TenantScope.with_company(company.id) do
+        TimekeepingPracticeChoice.create!(company: company, source_instance: sensitive[1], kind: "category", source_id: 8,
+          name: "Category", first_seen_revision: "r1", last_seen_revision: "r1", last_synced_at: Time.current)
+        TimekeepingPracticeChoice.create!(company: company, source_instance: TaxPracticeNativeMaster::CHOICE_SOURCE, kind: "client",
+          source_id: 9, name: "Native", first_seen_revision: "r1", last_seen_revision: "r1", last_synced_at: Time.current)
+      end
+
+      result = checker.call
+
+      expect(check(result, "kiosk_wording_approval")).to include(approved_revision: "[unrecognized]", revision_current: false)
+      expect(check(result, "practice_choices")).to include(
+        active_by_source: { "cornerstone_tax" => { "client" => 1 }, "other" => { "category" => 1 }, "tax_practice" => { "client" => 1 } }
+      )
+      json = JSON.generate(result)
+      sensitive.each { |value| expect(json).not_to include(value) }
+      expect(json).not_to include("123-45-6789")
     end
 
     it "blocks on an invalid hold list, no Tax admin, missing staff links and unfinished history" do
@@ -237,7 +334,10 @@ RSpec.describe TaxCutover::ReadinessChecker do
         "TAX_STAFF_AUTH_SHARED_SECRET" => true, "TAX_STAFF_ENTRANCE_URL" => false, "TAX_STAFF_ALLOWED_ORIGINS" => false,
         "CORNERSTONE_TAX_API_URL" => true, "PAYROLL_WORK_HOURS_SECRET" => false, "LEGACY_TAX_DATABASE_URL" => false
       )
-      expect(result[:blockers]).to eq(%w[legacy_feed_organizations tax_staff_shared_login_retired legacy_env_retired])
+      expect(check(result, "shared_login_dependent_organizations")).to include(status: "fail", count: 1, organization_ids: [ organization.id ])
+      expect(result[:blockers]).to eq(
+        %w[legacy_feed_organizations tax_staff_shared_login_retired shared_login_dependent_organizations legacy_env_retired]
+      )
       json = JSON.generate(result)
       expect(json).not_to include("legacy-shared-secret-value")
       expect(json).not_to include("legacy-tax.example.test")
@@ -254,6 +354,27 @@ RSpec.describe TaxCutover::ReadinessChecker do
 
       expect(result).to include(ok: true, blockers: [])
       expect(check(result, "tax_staff_shared_login_retired")).to include(switch_on: false, flag_enabled: false)
+    end
+
+    it "blocks while any other organization still uses shared login, by flag or by open switch, without a profitability setting" do
+      system { TaxStaffAccessGrant.create!(organization: organization, user: admin, tax_role: "employee", status: "active", granted_at: Time.current) }
+      native_clock_master_on!(organization)
+      system { organization.update!(tax_staff_shared_login_enabled: false) }
+      flagged = create(:organization, tax_staff_shared_login_enabled: true)
+      switched = create(:organization)
+      system do
+        OrganizationModuleSwitch.create!(organization: switched, key: OrganizationModuleSwitch::TAX_STAFF_SHARED_LOGIN_KEY,
+          turned_on_at: Time.current, checks: {})
+      end
+      env.clear
+
+      result = checker(mode: :post_cutover_retirement).call
+
+      expect(result[:blockers]).to eq(%w[shared_login_dependent_organizations])
+      expect(check(result, "shared_login_dependent_organizations")).to include(
+        count: 2, organization_ids: [ flagged.id, switched.id ].sort
+      )
+      expect(check(result, "legacy_feed_organizations")).to include(status: "pass")
     end
 
     it "blocks when the native master is off or no Tax staff grant remains" do

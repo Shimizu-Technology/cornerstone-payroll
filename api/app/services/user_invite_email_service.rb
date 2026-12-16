@@ -18,6 +18,11 @@ class UserInviteEmailService
     "tax_only" => "Cornerstone Tax Staff"
   }.freeze
   EMAIL_STATUSES = %w[queued sent captured refused skipped failed].freeze
+  # Where a Tax-only invite sends staff after setup: :legacy (the shared-login
+  # staff entrance, url when configured), :native (Payroll's own Tax
+  # workspace, url when FRONTEND_URL is usable) or :unavailable (shared login
+  # retired and native Tax not on yet).
+  TaxOnlyDestination = Data.define(:kind, :url)
 
   class << self
     # Returns true, :captured, :refused (a demo login's address is not on the
@@ -186,6 +191,7 @@ class UserInviteEmailService
 
     def invite_html(user:, invited_by:, button_link:, display_url:)
       if user.tax_only?
+        destination = tax_only_destination(user)
         render_invite_template(
           user: user,
           invited_by: invited_by,
@@ -196,8 +202,8 @@ class UserInviteEmailService
           brand_heading: "#{TAX_STAFF_BRAND_NAME} Staff",
           eyebrow: "Tax Staff Invitation",
           heading_html: "Set up your sign-in for<br>#{h(TAX_STAFF_BRAND_NAME)}",
-          info_body_html: tax_only_info_body_html(user),
-          footer_first_line: tax_only_footer_first_line(user)
+          info_body_html: tax_only_info_body_html(user, destination),
+          footer_first_line: tax_only_footer_first_line(destination)
         )
       else
         render_invite_template(
@@ -226,30 +232,44 @@ class UserInviteEmailService
       SNIPPET
     end
 
-    # The legacy staff entrance while the organization still uses shared
-    # login; Payroll's own Tax workspace once it has moved to native Tax;
-    # otherwise copy with no link.
-    def tax_only_info_body_html(user)
-      entrance_url = TaxStaffAccess::EntranceUrl.resolve_for(user.organization)
-      native = entrance_url.blank? && native_tax_workspace?(user)
-      native_url = TaxStaffAccess::EntranceUrl.native_workspace_url if native
-      entrance_block = if entrance_url.present?
+    # Resolved once per invite, so the body and footer always agree.
+    def tax_only_destination(user)
+      organization = user.organization
+      if TaxStaffAccess::EntranceUrl.legacy_entrance_open?(organization)
+        TaxOnlyDestination.new(kind: :legacy, url: TaxStaffAccess::EntranceUrl.resolve)
+      elsif TaxStaffAccess::EntranceUrl.native_workspace_on?(organization)
+        TaxOnlyDestination.new(kind: :native, url: TaxStaffAccess::EntranceUrl.native_workspace_url)
+      else
+        TaxOnlyDestination.new(kind: :unavailable, url: nil)
+      end
+    end
+
+    def tax_only_info_body_html(user, destination)
+      entrance_block = case [ destination.kind, destination.url.present? ]
+      when [ :legacy, true ]
         <<~SNIPPET
           <p style="margin: 10px 0 0 0; font-size: 13px; line-height: 1.7; color: #374151;">
             After completing account and two-step sign-in setup, sign in at the
             <strong style="color: #111827;">Cornerstone Tax staff entrance</strong>:
-            <a href="#{h(entrance_url)}" target="_blank" style="color: #2563eb; text-decoration: none; word-break: break-all;">#{h(entrance_url)}</a>
+            <a href="#{h(destination.url)}" target="_blank" style="color: #2563eb; text-decoration: none; word-break: break-all;">#{h(destination.url)}</a>
           </p>
         SNIPPET
-      elsif native_url.present?
+      when [ :legacy, false ]
+        <<~SNIPPET
+          <p style="margin: 10px 0 0 0; font-size: 13px; line-height: 1.7; color: #374151;">
+            After completing account and two-step sign-in setup, sign in at the
+            <strong style="color: #111827;">Cornerstone Tax staff entrance</strong> to access your approved Tax practice work.
+          </p>
+        SNIPPET
+      when [ :native, true ]
         <<~SNIPPET
           <p style="margin: 10px 0 0 0; font-size: 13px; line-height: 1.7; color: #374151;">
             After completing account and two-step sign-in setup, sign in to
             <strong style="color: #111827;">#{h(BRAND_NAME)}</strong> and open <strong style="color: #111827;">Tax</strong>:
-            <a href="#{h(native_url)}" target="_blank" style="color: #2563eb; text-decoration: none; word-break: break-all;">#{h(native_url)}</a>
+            <a href="#{h(destination.url)}" target="_blank" style="color: #2563eb; text-decoration: none; word-break: break-all;">#{h(destination.url)}</a>
           </p>
         SNIPPET
-      elsif native
+      when [ :native, false ]
         <<~SNIPPET
           <p style="margin: 10px 0 0 0; font-size: 13px; line-height: 1.7; color: #374151;">
             After completing account and two-step sign-in setup, sign in to
@@ -259,8 +279,8 @@ class UserInviteEmailService
       else
         <<~SNIPPET
           <p style="margin: 10px 0 0 0; font-size: 13px; line-height: 1.7; color: #374151;">
-            After completing account and two-step sign-in setup, sign in at the
-            <strong style="color: #111827;">Cornerstone Tax staff entrance</strong> to access your approved Tax practice work.
+            After completing account and two-step sign-in setup, ask your
+            <strong style="color: #111827;">firm administrator</strong> where to sign in for your approved Tax practice work.
           </p>
         SNIPPET
       end
@@ -278,16 +298,15 @@ class UserInviteEmailService
       SNIPPET
     end
 
-    def tax_only_footer_first_line(user)
-      if TaxStaffAccess::EntranceUrl.resolve_for(user.organization).blank? && native_tax_workspace?(user)
+    def tax_only_footer_first_line(destination)
+      case destination.kind
+      when :native
         "Complete account and two-step sign-in setup first, then sign in to #{BRAND_NAME} and open Tax."
+      when :unavailable
+        "Complete account and two-step sign-in setup first, then ask your firm administrator where to sign in for Tax work."
       else
         "Complete account and two-step sign-in setup first, then sign in at the Cornerstone Tax staff entrance."
       end
-    end
-
-    def native_tax_workspace?(user)
-      TaxStaffAccess::EntranceUrl.native_workspace_on?(user.organization)
     end
 
     def render_invite_template(

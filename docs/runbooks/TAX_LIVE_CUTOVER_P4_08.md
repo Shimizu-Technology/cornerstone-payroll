@@ -776,9 +776,11 @@ ORGANIZATION_ID=<org_id> PRACTICE_COMPANY_ID=<practice_company_id> \
   MODE=post_cutover_retirement bundle exec rails operations:tax_cutover:preflight
 ```
 
-Until shared login is retired in p4.09, `tax_staff_shared_login_retired` and
-`legacy_env_retired` are the only expected blockers, plus
-`legacy_feed_organizations` while another organization still reads the legacy
-feed (it lists their IDs). Before the window, the
-same task with `MODE=pre_cutover` (the default) checks Steps 1–8 and the
-Step 11D publishing settings.
+Until shared login is retired in p4.09, `tax_staff_shared_login_retired`,
+`shared_login_dependent_organizations` and `legacy_env_retired` are the only
+expected blockers, plus `legacy_feed_organizations` while another
+organization still reads the legacy feed (it lists their IDs). Before the
+window, the same task with `MODE=pre_cutover` (used when `MODE` is unset)
+checks dark staging: Steps 1–8 and the Step 11D publishing settings, with
+every Tax Practice switch still off. Run it before Step 5; once Step 9 opens
+the workspace, `dark_switches_off` is expected to fail.

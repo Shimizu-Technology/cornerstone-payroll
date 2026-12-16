@@ -145,9 +145,26 @@ RSpec.describe TaxStaffAccess::EntranceUrl do
     it "is /tax on the staff console origin, or nil without a usable FRONTEND_URL" do
       ENV["FRONTEND_URL"] = "https://payroll.example.test/app"
       expect(described_class.native_workspace_url).to eq("https://payroll.example.test/tax")
+      ENV["FRONTEND_URL"] = "https://payroll.example.test:8443/app"
+      expect(described_class.native_workspace_url).to eq("https://payroll.example.test:8443/tax")
 
-      ENV["FRONTEND_URL"] = "not a url"
+      [
+        "not a url", "", "https://payroll.example.test:0/app", "https://payroll.example.test:70000/app",
+        "https://user:secret@payroll.example.test/app", "https://payroll_example.test/app", "ftp://payroll.example.test/app"
+      ].each do |value|
+        ENV["FRONTEND_URL"] = value
+        expect(described_class.native_workspace_url).to be_nil, "expected nil for #{value.inspect}"
+      end
+    end
+
+    it "requires HTTPS outside development and test" do
+      ENV["FRONTEND_URL"] = "http://payroll.example.test/app"
+      expect(described_class.native_workspace_url).to eq("http://payroll.example.test/tax")
+
+      allow(Rails).to receive(:env).and_return(ActiveSupport::EnvironmentInquirer.new("production"))
       expect(described_class.native_workspace_url).to be_nil
+      ENV["FRONTEND_URL"] = "https://payroll.example.test/app"
+      expect(described_class.native_workspace_url).to eq("https://payroll.example.test/tax")
     end
   end
 end

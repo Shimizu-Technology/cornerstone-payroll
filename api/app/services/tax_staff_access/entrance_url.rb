@@ -69,11 +69,27 @@ module TaxStaffAccess
     end
 
     # Payroll's native Tax workspace on the staff console origin, or nil when
-    # FRONTEND_URL isn't a usable origin.
+    # FRONTEND_URL isn't a valid origin: a well-formed host and port, no
+    # userinfo, and HTTPS outside development and test.
     def native_workspace_url
       origin = WorkspaceDestinations.staff_origin
-      "#{origin}#{NATIVE_WORKSPACE_PATH}" if origin
+      return nil unless origin && native_origin_allowed?(URI.parse(origin))
+
+      "#{origin}#{NATIVE_WORKSPACE_PATH}"
+    rescue URI::InvalidURIError
+      nil
     end
+
+    def native_origin_allowed?(uri)
+      return false unless uri.is_a?(URI::HTTP) && uri.host.present? && uri.userinfo.blank?
+      return false unless VALID_PORT_RANGE.cover?(uri.port)
+
+      host = uri.host.downcase
+      return false if host.include?("%") || !host.match?(VALID_HOST_PATTERN)
+
+      uri.scheme.downcase == "https" || Rails.env.local?
+    end
+    private_class_method :native_origin_allowed?
 
     def sanitize_url(raw, allowed_origins: nil)
       return nil unless raw.is_a?(String)
