@@ -283,6 +283,7 @@ code - api/app/services/payroll_source_freshness.rb
 code - api/app/services/payroll_submissions/link_pay_period.rb
 code - api/app/services/payroll_wage_warnings.rb
 code - api/app/services/payroll_ytd_snapshot_refresh.rb
+code - api/app/services/phone_sign_in_regions.rb
 code - api/app/services/platform_entitlements/company_view.rb
 code - api/app/services/platform_entitlements/firm_operations.rb
 code - api/app/services/platform_entitlements/organization_view.rb
