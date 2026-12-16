@@ -43,3 +43,36 @@ certification_claim_server() {
   [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]] || return 0
   dev-lifecycle claim process "$pid" --session "$DEV_LIFECYCLE_SESSION_ID" --reason "$reason"
 }
+
+# Claim each started server the moment its own PID listens on its port: after
+# the launcher has exec'd (its command line no longer carries the database URL,
+# which dev-lifecycle's protected postgres pattern refuses) and before the app
+# answers health checks. Polls every server together, so one slow boot never
+# leaves another unclaimed. Arguments: repeated "PID PORT REASON" triples.
+# Without a session (CI) there is nothing to record.
+certification_claim_listening_servers() {
+  [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]] || return 0
+  local pending=("$@") still index pid port reason attempt
+  for ((attempt = 0; attempt < ${CERTIFICATION_LISTEN_ATTEMPTS:-480}; attempt++)); do
+    still=()
+    for ((index = 0; index < ${#pending[@]}; index += 3)); do
+      pid="${pending[index]}" port="${pending[index + 1]}" reason="${pending[index + 2]}"
+      if lsof -nP -a -p "$pid" -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
+        certification_claim_server "$pid" "$reason" || {
+          echo "dev-lifecycle refused to record PID $pid on port $port ($reason)" >&2
+          return 1
+        }
+      elif ! kill -0 "$pid" 2>/dev/null; then
+        echo "PID $pid exited before listening on port $port ($reason)" >&2
+        return 1
+      else
+        still+=("$pid" "$port" "$reason")
+      fi
+    done
+    (( ${#still[@]} )) || return 0
+    pending=("${still[@]}")
+    sleep 0.25
+  done
+  echo "PID ${pending[0]} did not listen on port ${pending[1]} in time (${pending[2]})" >&2
+  return 1
+}

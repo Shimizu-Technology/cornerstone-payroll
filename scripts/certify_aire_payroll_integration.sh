@@ -181,6 +181,14 @@ AIRE_PID=$!
 ) >"$CORNERSTONE_LOG" 2>&1 &
 CORNERSTONE_PID=$!
 echo "Owned server PIDs: AIRE=$AIRE_PID Cornerstone=$CORNERSTONE_PID"
+# With a dev-lifecycle session, each server is recorded as soon as it listens; a
+# refused claim stops the run, and the exit trap stops both servers.
+certification_claim_listening_servers \
+  "$AIRE_PID" "$AIRE_PORT" "Stage 2 synthetic AIRE HTTP certificate" \
+  "$CORNERSTONE_PID" "$CORNERSTONE_PORT" "Stage 2 synthetic Payroll HTTP certificate" || {
+  tail -40 "$AIRE_LOG" "$CORNERSTONE_LOG" >&2 || true
+  fail "could not record the servers this run started"
+}
 
 wait_for_health() {
   local url=$1
@@ -197,13 +205,6 @@ wait_for_health() {
 }
 wait_for_health "$AIRE_BASE_URL" AIRE "$AIRE_LOG"
 wait_for_health "$CORNERSTONE_BASE_URL" Cornerstone "$CORNERSTONE_LOG"
-# Claim once each PID is the running server: before its exec, the launcher's
-# command line carries the database URL and matches dev-lifecycle's protected
-# postgres pattern. A refused claim stops the run; the exit trap stops both.
-certification_claim_server "$AIRE_PID" "Stage 2 synthetic AIRE HTTP certificate" \
-  || fail "dev-lifecycle refused to record the AIRE server (PID $AIRE_PID)"
-certification_claim_server "$CORNERSTONE_PID" "Stage 2 synthetic Payroll HTTP certificate" \
-  || fail "dev-lifecycle refused to record the Cornerstone server (PID $CORNERSTONE_PID)"
 
 api_call() {
   local expected=$1

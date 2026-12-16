@@ -49,7 +49,7 @@ ruby scripts/local_certification/test_clock.rb
 ruby scripts/local_certification/test_runtime.rb
 ```
 
-When `DEV_LIFECYCLE_SESSION_ID` is set, the drill records both API servers in that session once they are healthy. If `dev-lifecycle` refuses either claim, the run stops, and its exit trap stops both servers and drops both databases. Without a session (CI), nothing is claimed.
+When `DEV_LIFECYCLE_SESSION_ID` is set, the drill records each API server in that session as soon as that server's own process listens on its port, before the health checks. By then Puma has set its final process title, which is the command line `dev-lifecycle` matches at cleanup; the launcher's earlier command line carries the database URL, which `dev-lifecycle` refuses. If either claim is refused, or a server exits before listening, the run stops, and its exit trap stops both servers and drops both databases. Without a session (CI), nothing is claimed.
 
 ## Browser review
 
