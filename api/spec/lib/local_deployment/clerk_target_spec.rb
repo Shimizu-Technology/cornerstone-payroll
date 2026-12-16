@@ -148,8 +148,8 @@ RSpec.describe LocalDeployment::ClerkTarget do
       stub_jwks(frontend_host: other_host, key: "sk_test_othersecret")
       # WebMock replaces Net::HTTP after boot, past StagingHttpGuard; make the
       # same guard call it makes on every request.
-      allow_any_instance_of(Net::HTTP).to receive(:request).and_wrap_original do |original, request, *args, &block|
-        StagingOutboundPolicy.http_request!(original.receiver, request, body: args.first)
+      stub_net_http_request do |original, http, request, *args, &block|
+        StagingOutboundPolicy.http_request!(http, request, body: args.first)
         original.call(request, *args, &block)
       end
     end

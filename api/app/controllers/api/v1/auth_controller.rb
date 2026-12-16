@@ -84,7 +84,7 @@ module Api
         # Tax client logins and portal-origin sessions stay strictly isolated
         # to the Tax Client Portal.
         if current_user.tax_only? && !Current.view_as_grant && !tax_portal_only_session
-          url = TaxStaffAccess::EntranceUrl.resolve
+          url = TaxStaffAccess::EntranceUrl.resolve_for(current_user.organization)
           payload[:user][:tax_staff_entrance_url] = url if url
           unless impersonated
             employee_url = WorkspaceDestinations.employee_app_url(current_user)

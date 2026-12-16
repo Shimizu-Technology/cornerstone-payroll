@@ -27,7 +27,8 @@ reconcile (every audit run's start and reset), each step followed by a re-read:
      with the manifest, and refuse to finish while an identity that ever had
      TOTP lacks it, including one replaced by a new user (the requirement is
      kept per identity in the inventory; `qa_secrets.py totp-forget KEY`
-     clears it deliberately, and the next sign-in enrolls again).
+     clears it deliberately, and the next sign-in enrolls again). A pending enrollment
+     (marked before Clerk verified it) counts once its user has TOTP or was replaced.
 
 OUTPUT.json gets non-secret ids only: the instance, each identity's user id and
 the staff login. Keys never leave the keys file.
@@ -198,8 +199,22 @@ def final_check(client, identities, inventory, full):
     return managed
 
 
+def settle_pending_totp(managed, inventory):
+    """An enrollment qa_secrets.py marked pending but never finished becomes a requirement
+    when its user has TOTP now (Clerk verified it), or when that user was replaced (it may
+    have). One whose same user still lacks TOTP never finished: the next sign-in enrolls."""
+    pending = inventory.get("totp_pending", {})
+    settled = [key for key, entry in pending.items() if key in managed
+               and (managed[key].get("totp_enabled") or managed[key]["id"] != entry.get("user_id"))]
+    for key in settled:
+        inventory.setdefault("totp_required", {}).setdefault(key, pending.pop(key)["started_at"])
+    if settled:
+        guard.save_inventory(inventory)
+
+
 def lost_totp(managed, inventory):
     """Identities that ever enrolled TOTP (kept per key, across a replaced user) without it now."""
+    settle_pending_totp(managed, inventory)
     required = inventory.get("totp_required", {})
     return sorted(key for key, user in managed.items() if key in required and not user.get("totp_enabled"))
 

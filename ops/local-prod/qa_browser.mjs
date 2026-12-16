@@ -119,10 +119,16 @@ async function secondFactor(page, code) {
 }
 
 async function enrollTotp(page, key) {
+  // The signed-in user must be key's user in the inventory (totp-pending
+  // refuses any other) before a TOTP exists or a seed reaches Keychain. The
+  // pending requirement is recorded before Clerk is asked: if verification
+  // succeeds and the record below never gets written, clerk_setup.py keeps it.
+  qaSecret(['totp-pending', key, await page.evaluate(() => window.Clerk.user.id)])
   const seed = await page.evaluate(async () => (await window.Clerk.user.createTOTP()).secret)
   qaSecret(['totp-store', key], seed)
   const code = totpCode(key)
-  await page.evaluate(async (code) => { await window.Clerk.user.verifyTOTP({ code }) }, code)
+  const verified = await page.evaluate(async (code) => (await window.Clerk.user.verifyTOTP({ code }))?.verified === true, code)
+  if (!verified) throw new Error(`Clerk did not verify ${key}'s TOTP code; its enrollment is not recorded`)
   // Only now, with Clerk's verification done, does the inventory record it.
   qaSecret(['totp-enrolled', key])
 }

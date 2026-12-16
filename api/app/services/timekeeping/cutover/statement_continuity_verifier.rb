@@ -2,7 +2,6 @@
 
 require "digest"
 require "json"
-require "securerandom"
 
 module Timekeeping
   module Cutover
@@ -28,9 +27,7 @@ module Timekeeping
         current_and_historical_statements issued_link_continuity issued_link_resolution kiosk_only_path rollback_isolation
       ].freeze
       MAX_WORKERS = 500
-      MAX_PAGES = WorkerStatements::SENDABLE_MAX_PAGES
       MAX_LINKS = 500
-      MAX_CANDIDATES = 50
       MAX_FAILURES = 20
       PAY_DOCUMENT_RECORD_TYPES = %w[pay_document_request pay_document_delivery pay_document_item pay_document_download].freeze
       SHA256_PATTERN = /\A[0-9a-f]{64}\z/
@@ -45,16 +42,6 @@ module Timekeeping
         id statement_id pay_date period_start period_end origin email_status state sent_at expires_at max_uses uses_left
       ].freeze
       LINK_PAGE_KEYS = %i[state message employer first_name pay_date period_start period_end expires_at uses_left].freeze
-      KIOSK_RESPONSE_KEYS = %w[status message].freeze
-      STAFF_REQUEST_KEYS = %i[id employee_id full_name source status requested_at resolved_at].freeze
-      STAFF_WORKER_KEYS = %i[employee_id full_name email_on_file open_request_id].freeze
-      STAFF_STATEMENT_KEYS = %i[id pay_date period_start period_end sent_today sent_total can_send].freeze
-      LEGACY_READ_PATTERN = /\b(?:FROM|JOIN)\s+"?((?:time_tracking|aire)_\w+)"?/i
-      LEGACY_WRITE_PATTERN = /\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+"?((?:time_tracking|aire)_\w+)"?/i
-      # The live legacy clock: its connection, its imports and everything
-      # AIRE. Frozen paid-hours history (allocations) is payroll data a pay
-      # stub's own reads may touch; nothing may write any legacy table.
-      LEGACY_CLOCK_TABLES = /\A(?:time_tracking_sources|time_tracking_imports|aire_\w+)\z/
       REHEARSAL_DEVICE_NAME = "Continuity rehearsal"
 
       Isolation = LegacyContinuityGuard::Isolation
@@ -206,7 +193,7 @@ module Timekeeping
         tally[former ? "former_workers" : "current_workers"] += 1
         tally["former_workers_bounded"] += 1 if access&.former_access_until
         statements = access ? EmployeeStatements.new(link: access) : WorkerStatements.statements_for(company.id, employee.id)
-        listed, capped = list_statements(statements)
+        listed, capped = StatementReads.list(statements)
         tally["workers_history_capped"] += 1 if capped
         if listed.any?
           tally["workers_with_statements"] += 1
@@ -221,47 +208,14 @@ module Timekeeping
         errors[error.class.name] += 1
       end
 
-      def list_statements(statements)
-        listed = []
-        page_number = 1
-        while page_number && page_number <= MAX_PAGES
-          page = statements.page(page: page_number)
-          listed.concat(page.statements)
-          page_number = page.next_page
-        end
-        [ listed, page_number.present? ]
-      end
-
       def tally_statement(statement, employee, access, tally)
-        pay_date = pay_date_for(statement)
+        pay_date = StatementReads.pay_date(statement)
         tally["statements"] += 1
         tally[pay_date < native_effective_on ? "statements_before_boundary" : "statements_on_or_after_boundary"] += 1
         tally["withdrawn"] += 1 if statement.withdrawn?
-        tally["scope_violations"] += 1 unless in_scope?(statement, employee)
+        tally["scope_violations"] += 1 unless StatementReads.in_scope?(statement, company.id, employee.id)
         bound = access&.former_access_until&.in_time_zone(PayrollBusinessClock::TIME_ZONE)&.to_date
         tally["access_bound_violations"] += 1 if bound && pay_date > bound
-      end
-
-      def pay_date_for(statement)
-        if statement.kind == :payroll
-          item = statement.document.payroll_item
-          item.check_date || item.pay_period.pay_date
-        else
-          statement.check.pay_date
-        end
-      end
-
-      # Every row behind a statement belongs to this company, and its pay
-      # belongs to this worker (as EmployeeStatements itself scopes it).
-      def in_scope?(statement, employee)
-        if statement.kind == :payroll
-          item = statement.document.payroll_item
-          statement.document.company_id == company.id && item.company_id == company.id && item.employee_id == employee.id
-        else
-          check = statement.check
-          (!check.respond_to?(:company_id) || check.company_id == company.id) &&
-            (!check.respond_to?(:employee_id) || check.employee_id == employee.id)
-        end
       end
 
       # --- (b) A link issued before the switch ---
@@ -373,133 +327,39 @@ module Timekeeping
 
       # --- (c) A kiosk-only worker, through the real services ---
 
-      # In the rolled-back savepoint: a paired kiosk and a worker session are
-      # made the way a real one is, then the kiosk statement request, the
-      # staff view of it and the blind delivery contract run through
-      # Timekeeping::KioskStatementRequests and WorkerStatements::Delivery.
-      # Sending itself is not tried (the fence would refuse it); the check
-      # needs a sendable statement and an address on file instead, so it can
-      # never pass without something to send. No statement-path query
-      # writes a legacy table or reads the live legacy clock (its source,
-      # imports or AIRE), and the clock is unchanged.
+      # In the rolled-back savepoint, through KioskStatementRehearsal: a
+      # paired kiosk and a worker session, the kiosk statement request, the
+      # staff view of it and the blind delivery contract. Sending itself is
+      # not tried (the fence would refuse it); the check needs a sendable
+      # statement and an address on file instead, so it can never pass
+      # without something to send. No statement-path query writes a legacy
+      # table or reads the live legacy clock (its source, imports or AIRE),
+      # and the clock is unchanged.
       def kiosk_only_check
         key = "kiosk_only_path"
         return not_applicable(key, "statements_feature_off") unless in_company { WorkerStatements.available?(company) }
 
-        worker, site_id, reason = in_company { kiosk_candidate }
+        kiosk = KioskStatementRehearsal.new(company: company, now: @now, label: REHEARSAL_DEVICE_NAME)
+        worker, site_id, reason = in_company { kiosk.candidate }
         return not_applicable(key, reason) unless worker
 
-        operator = User.where(organization_id: company.organization_id).order(:id).first
+        operator = in_company { kiosk.operator }
         return not_applicable(key, "no_operator_user") unless operator
 
-        legacy = { clock_reads: Set.new, history_reads: Set.new, writes: Set.new }
-        detail = in_company do
+        detail, clock_reads, history_reads, writes = in_company do
           clock_before = LegacyContinuityGuard.clock_fingerprint(company)
-          session = kiosk_session(worker, site_id, operator)
-          subscriber = ActiveSupport::Notifications.subscribe("sql.active_record") { |*, payload| scan_legacy_tables(payload[:sql].to_s, legacy) }
-          begin
-            kiosk_statement_path(worker, operator, session)
-          ensure
-            ActiveSupport::Notifications.unsubscribe(subscriber)
-          end.merge("clock_unchanged" => clock_before == LegacyContinuityGuard.clock_fingerprint(company))
+          session = kiosk.session!(worker, site_id, operator)
+          path, *tables = kiosk.watching_legacy_tables { kiosk.statement_path!(worker, operator, session) }
+          [ path.merge("clock_unchanged" => clock_before == LegacyContinuityGuard.clock_fingerprint(company)), *tables ]
         end
-        detail["legacy_clock_tables_read"] = legacy[:clock_reads].to_a.sort
-        detail["legacy_history_tables_read"] = legacy[:history_reads].to_a.sort
-        detail["legacy_tables_written"] = legacy[:writes].to_a.sort
+        detail["legacy_clock_tables_read"] = clock_reads
+        detail["legacy_history_tables_read"] = history_reads
+        detail["legacy_tables_written"] = writes
         detail["stored_shapes_are_blind"] = blind_shapes?
         passed = detail.values_at("request_recorded", "kiosk_response_blind", "second_request_refused", "request_visible_to_staff",
           "staff_views_blind", "statement_available_to_send", "email_on_file", "request_dismissible", "clock_unchanged",
           "stored_shapes_are_blind").all? && detail["legacy_clock_tables_read"].empty? && detail["legacy_tables_written"].empty?
         result(key, passed ? "pass" : "fail", detail)
-      end
-
-      def scan_legacy_tables(sql, legacy)
-        sql.scan(LEGACY_READ_PATTERN) do |(table)|
-          name = table.downcase
-          legacy[LEGACY_CLOCK_TABLES.match?(name) ? :clock_reads : :history_reads] << name
-        end
-        sql.scan(LEGACY_WRITE_PATTERN) { |(table)| legacy[:writes] << table.downcase }
-      end
-
-      # The first current worker with no employee app login, assigned to an
-      # active site, with an address on file and a statement to send.
-      def kiosk_candidate
-        with_login = EmployeeAccountLink.where(company_id: company.id, status: %w[invited active]).select(:employee_id)
-        with_request = WorkerStatementRequest.open.where(company_id: company.id).select(:employee_id)
-        candidates = Employee.where(company_id: company.id).where.not(id: with_login).where.not(id: with_request).order(:id)
-          .limit(MAX_CANDIDATES).to_a.select { |employee| WorkerStatements.current_worker?(employee, @now) }
-        return [ nil, nil, "no_kiosk_only_worker_available" ] if candidates.empty?
-
-        sited = candidates.filter_map { |employee| [ employee, kiosk_site_id(employee) ] }.reject { |_employee, site_id| site_id.nil? }
-        return [ nil, nil, "no_kiosk_site_assignment" ] if sited.empty?
-
-        with_email = sited.select { |employee, _site_id| WorkerStatements.on_file_email(employee, verified: false) }
-        return [ nil, nil, "no_kiosk_worker_with_email_on_file" ] if with_email.empty?
-
-        found = with_email.detect { |employee, _site_id| WorkerStatements.sendable(company.id, employee.id, limit: 1).any? }
-        return [ nil, nil, "no_kiosk_worker_with_sendable_statement" ] unless found
-
-        [ found.first, found.last, nil ]
-      end
-
-      def kiosk_site_id(employee)
-        assignment = TimekeepingWorkerAssignment.active.where(company_id: company.id, employee_id: employee.id).first
-        assignment&.sites&.merge(TimekeepingSite.active)&.order(:id)&.first&.id
-      end
-
-      def kiosk_session(worker, site_id, operator)
-        kiosk = Timekeeping::Kiosk.new
-        authorize = ->(_locked) { operator }
-        created = kiosk.create_device!(company: company, site_id: site_id, name: REHEARSAL_DEVICE_NAME, authorize: authorize)
-        device_id = created.dig(:device, :id)
-        paired = kiosk.pair_device!(company_id: company.id, device_id: device_id, pairing_code: created.fetch(:pairing_code))
-        device_token = paired.fetch("device_token")
-        started = if Timekeeping::KioskSettings.for(company).pin_only?
-          pin = kiosk.assign_worker_pin!(company: company, employee_id: worker.id, authorize: authorize, mode: "generate").fetch(:pin)
-          kiosk.start_worker_session!(company_id: company.id, device_id: device_id, device_token: device_token, pin: pin)
-        else
-          code = "CONT-#{worker.id}"
-          pin = format("%06d", SecureRandom.random_number(900_000) + 100_000)
-          kiosk.configure_worker_credential!(company: company, employee_id: worker.id, worker_code: code, pin: pin, authorize: authorize)
-          kiosk.start_worker_session!(company_id: company.id, device_id: device_id, device_token: device_token, pin: pin, worker_code: code)
-        end
-        { device_id: device_id, device_token: device_token, session_token: started.fetch("session_token") }
-      end
-
-      def kiosk_statement_path(worker, operator, session)
-        requests = Timekeeping::KioskStatementRequests.new
-        ask = -> { requests.request_statement!(company_id: company.id, **session) }
-        first = ask.call
-        request = WorkerStatementRequest.open.find_by(company_id: company.id, employee_id: worker.id)
-        again = ask.call
-
-        delivery = WorkerStatements::Delivery.new
-        help = delivery.help_payload(company: company, actor: operator, scope: WorkerStatements::STAFF_SCOPE)
-        row = help.fetch(:requests).detect { |item| request && item[:id] == request.id.to_s }
-        listed = delivery.worker_statements(company: company, actor: operator, scope: WorkerStatements::STAFF_SCOPE, employee_id: worker.id)
-        dismissed = delivery.dismiss_request!(company: company, request_id: request.id, reason: "Continuity rehearsal",
-          scope: WorkerStatements::STAFF_SCOPE, authorize: ->(_locked) { operator })
-
-        {
-          "request_recorded" => first["status"] == "requested" && request&.open? == true,
-          "kiosk_response_blind" => first.keys.sort == KIOSK_RESPONSE_KEYS.sort && again.keys.sort == KIOSK_RESPONSE_KEYS.sort,
-          "second_request_refused" => again["status"] == "already_requested",
-          "request_visible_to_staff" => row.present?,
-          "staff_views_blind" => staff_views_blind?(row, help, listed),
-          "statement_available_to_send" => listed.fetch(:statements).any? { |entry| entry[:can_send] },
-          "sendable_statements" => listed.fetch(:statements).size,
-          "email_on_file" => listed.dig(:worker, :email_on_file) == true,
-          "request_dismissible" => dismissed.dig(:request, :status) == "dismissed" && request.reload.status == "dismissed"
-        }
-      end
-
-      def staff_views_blind?(row, help, listed)
-        return false unless row
-
-        (row.keys - STAFF_REQUEST_KEYS).empty? &&
-          help.fetch(:workers).all? { |worker| (worker.keys - STAFF_WORKER_KEYS).empty? } &&
-          (listed.fetch(:worker).keys - STAFF_WORKER_KEYS).empty? &&
-          listed.fetch(:statements).all? { |entry| (entry.keys - STAFF_STATEMENT_KEYS).empty? }
       end
 
       def blind_shapes?

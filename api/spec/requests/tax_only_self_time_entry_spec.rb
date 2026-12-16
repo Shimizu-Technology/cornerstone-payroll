@@ -18,8 +18,8 @@ RSpec.describe "Tax-only self-time-entry (p2.12)", type: :request do
   let(:second_demo_origin) { TenantSubdomainRegistry.tenant_origin("tax-self-demo-two") }
   let(:other_org_origin) { TenantSubdomainRegistry.tenant_origin("other-org-tax-demo") }
 
-  let(:demo_org) { create(:organization, name: "Cornerstone Demo Org", demo: true) }
-  let(:live_org) { create(:organization, name: "Cornerstone Live Org", demo: false) }
+  let(:demo_org) { create(:organization, name: "Cornerstone Demo Org", demo: true, tax_staff_shared_login_enabled: true) }
+  let(:live_org) { create(:organization, name: "Cornerstone Live Org", demo: false, tax_staff_shared_login_enabled: true) }
   let(:other_demo_org) { create(:organization, name: "Other Demo Org", demo: true) }
 
   let(:demo_company) do
