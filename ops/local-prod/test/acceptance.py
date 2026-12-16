@@ -327,6 +327,8 @@ def phase_capture(p):
     p.check("attachment: an independently generated register differs in bytes (its timestamp) but has the same text-layer fingerprint",
             independent_sha != sent_sha and hashlib.sha256(pdf_text(p.state / "mail" / stored["path"]).encode()).hexdigest() ==
             hashlib.sha256(pdf_text(independent).encode()).hexdigest())
+    pairs = [(e["message_id"], e.get("recipient"), e.get("outcome")) for e in new if e["event"] == "recipient"]
+    p.check("one decision per recipient per message (no recipient logged twice in a message)", len(pairs) == len(set(pairs)), pairs)
     p.check("every new event has a message_id, a known outcome and, for captures, a capture file",
             new and all(e.get("message_id", "").startswith("msg-") for e in new) and
             all(e.get("outcome") in ("captured", "suppressed", "skipped", "refused") for e in new if e["event"] == "recipient") and
