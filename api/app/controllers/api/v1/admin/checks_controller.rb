@@ -612,7 +612,7 @@ module Api
           ).call
 
           render json: { payroll_item: check_item_json(updated_item) }
-        rescue CheckNumberCorrectionService::NextCheckNumberAdvanceConfirmationRequired => e
+        rescue NextCheckNumberAdvance::Conflict => e
           render json: e.payload, status: :conflict
         rescue CheckNumberCorrectionService::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
@@ -809,12 +809,15 @@ module Api
         # -----------------------------------------------------------------------
         def update_next_check_number
           result = ApplicationRecord.transaction do
-            # The check write lock (organization, then company), then access.
+            # The check write lock (organization, then company), then access,
+            # judged on the company as it is now that it is locked.
             CheckWriteLock.lock!(company_id: @company.id)
+            @company.reload
             revalidate_current_company_write_access!(company: @company, capability: :manage_client_check_settings)
             UpdateCompanyNextCheckNumberService.new(
               company: @company,
               next_check_number: params[:next_check_number],
+              expected_next_check_number: params[:expected_next_check_number],
               actor: current_user,
               ip_address: request.remote_ip,
               user_agent: request.user_agent,
@@ -828,6 +831,8 @@ module Api
             next_check_number_before: result.fetch(:before),
             next_check_number_after: result.fetch(:after)
           }
+        rescue UpdateCompanyNextCheckNumberService::Changed => e
+          render json: e.payload, status: :conflict
         rescue UpdateCompanyNextCheckNumberService::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e

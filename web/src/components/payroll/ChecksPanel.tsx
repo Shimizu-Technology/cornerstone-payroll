@@ -20,7 +20,7 @@ import { ReprintCheckModal } from './ReprintCheckModal';
 import { InlineCheckNumberField } from '@/components/checks/InlineCheckNumberField';
 import { checkNumberValidationError } from '@/components/checks/checkNumberDrafts';
 import { NextCheckNumberAdvancePrompt } from '@/components/checks/NextCheckNumberAdvancePrompt';
-import { advanceConfirmation, nextCheckNumberAdvanceFromError, type NextCheckNumberAdvance } from '@/components/checks/nextCheckNumberAdvance';
+import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, type NextCheckNumberAdvance } from '@/components/checks/nextCheckNumberAdvance';
 import { canEditPayrollCheckNumber } from '@/components/checks/checkNumberEditability';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany, companyReadOnlyMessage, isTestWorkspaceCompany } from '@/lib/company-write-access';
@@ -130,6 +130,20 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
   // these exact drafts; any edit makes new drafts and drops the question.
   const [pendingAdvance, setPendingAdvance] = useState<{ advance: NextCheckNumberAdvance; drafts: Record<number, string> } | null>(null);
   const activeAdvance = pendingAdvance && pendingAdvance.drafts === checkNumberDrafts ? pendingAdvance.advance : null;
+  const saveCheckNumbersButtonRef = useRef<HTMLButtonElement>(null);
+  // Set when Cancel answers the question, so focus goes back to Save check numbers.
+  const restoreSaveFocusRef = useRef(false);
+  useEffect(() => {
+    if (activeAdvance || !restoreSaveFocusRef.current) return;
+    restoreSaveFocusRef.current = false;
+    saveCheckNumbersButtonRef.current?.focus();
+  }, [activeAdvance]);
+  // A new payroll search changes which checks show, so it drops the question.
+  const [pendingAdvanceSearch, setPendingAdvanceSearch] = useState(searchTerm);
+  if (pendingAdvanceSearch !== searchTerm) {
+    setPendingAdvanceSearch(searchTerm);
+    setPendingAdvance(null);
+  }
   const [checkNumberSaveError, setCheckNumberSaveError, checkNumberSaveErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
 
   // Modal state
@@ -178,6 +192,9 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     setCheckPreview(null);
     setPreviewItem(null);
     setActionLoading(null);
+    // A save still in flight for the previous run no longer holds this one.
+    setSavingCheckNumbers(false);
+    setPendingAdvance(null);
     return invalidatePreview;
   }, [runScope, invalidatePreview]);
 
@@ -356,6 +373,8 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     if (readOnly || checkNumberChanges.length === 0 || Object.keys(checkNumberErrors).length > 0) return;
     setSavingCheckNumbers(true);
     setCheckNumberSaveError(null);
+    // A save answered after the panel moved to another pay run belongs to that run and is ignored.
+    const scope = currentRunScope.current;
     try {
       const changes = checkNumberChanges.map((item) => ({
         source_type: 'payroll_item' as const,
@@ -367,12 +386,20 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       if (confirmed) await checksApi.updateCheckNumbers(payPeriod.id, changes, reason, advanceConfirmation(confirmed));
       else await checksApi.updateCheckNumbers(payPeriod.id, changes, reason);
     } catch (err) {
+      if (scope !== currentRunScope.current) return;
+      // Nothing was saved. Ask again with the server's numbers, or say that
+      // someone else moved the next check number after it was confirmed.
       const advance = nextCheckNumberAdvanceFromError(err);
+      const changed = advance ? null : nextCheckNumberChangedFromError(err);
       if (advance) setPendingAdvance({ advance, drafts: checkNumberDrafts });
-      else setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
+      else if (changed) {
+        setPendingAdvance(null);
+        setCheckNumberSaveError(changed.message);
+      } else setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
       setSavingCheckNumbers(false);
       return;
     }
+    if (scope !== currentRunScope.current) return;
     setPendingAdvance(null);
     // Saved. A failed reload must not read as a failed save.
     try {
@@ -663,7 +690,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
           </div>
           {!activeAdvance && <div className="flex gap-2">
             <Button size="sm" variant="outline" onClick={discardCheckNumberChanges} disabled={savingCheckNumbers}>Discard</Button>
-            <Button size="sm" onClick={() => void saveCheckNumberChanges()} disabled={readOnly || savingCheckNumbers || Object.keys(checkNumberErrors).length > 0}>
+            <Button ref={saveCheckNumbersButtonRef} size="sm" onClick={() => void saveCheckNumberChanges()} disabled={readOnly || savingCheckNumbers || Object.keys(checkNumberErrors).length > 0}>
               {savingCheckNumbers ? 'Saving…' : 'Save check numbers'}
             </Button>
           </div>}
@@ -674,7 +701,7 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
           advance={activeAdvance}
           saving={savingCheckNumbers}
           onConfirm={() => void saveCheckNumberChanges(activeAdvance)}
-          onCancel={() => setPendingAdvance(null)}
+          onCancel={() => { restoreSaveFocusRef.current = true; setPendingAdvance(null); }}
         />
       )}
       {checkNumberSaveError && <ActionFeedback retryKey={checkNumberSaveErrorFeedbackAttempt} tone="error" message={checkNumberSaveError} />}

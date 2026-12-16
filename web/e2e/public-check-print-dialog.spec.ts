@@ -456,14 +456,18 @@ test('saving a check number past the next check number asks first, inside Print 
 
     const headline = dialog.getByText('Next check number will change from 1041 to 5005.');
     await expect(headline).toBeVisible();
-    await expect(headline).toBeFocused();
+    // Focus lands on Cancel, and Tab moves straight on to Confirm inside the dialog.
+    await expect(dialog.getByRole('button', { name: 'Cancel — review numbers' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(dialog.getByRole('button', { name: 'Confirm and save check numbers' })).toBeFocused();
     await expect(dialog.getByText(/Future pay periods will start at check 5005 instead of 1041\./)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    const prompt = dialog.getByRole('region', { name: 'Next check number will change from 1041 to 5005.' });
+    const prompt = dialog.getByRole('group', { name: 'Next check number will change from 1041 to 5005.' });
     expect(await prompt.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 
     await dialog.getByRole('button', { name: 'Cancel — review numbers' }).click();
     await expect(headline).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: 'Save check numbers' })).toBeFocused();
     expect(saves).toHaveLength(0);
     await expect(dialog.getByRole('textbox', { name: 'Check number for Test Employee' }).first()).toHaveValue('5004');
 
@@ -483,7 +487,7 @@ test('Check printing setup sets the next check number back down, on desktop and 
     check_memo_template: '', auto_create_fit_check: false, require_distinct_check_print_confirmer: false, next_check_number: nextNumber,
     active_printer_profile_id: 8, active_printer_profile_name: printerProfile.name, active_printer_profile_lock_version: 3,
   });
-  const requests: number[] = [];
+  const requests: Array<{ next_check_number: number; expected_next_check_number?: number }> = [];
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/auth/me')) return route.fulfill({ json: { user: {
@@ -492,8 +496,9 @@ test('Check printing setup sets the next check number back down, on desktop and 
     } } });
     if (path.endsWith('/companies')) return route.fulfill({ json: { companies: [{ id: 1, name: 'Sample Client Co', active: true, client_capabilities: ['manage_client_check_settings'] }], can_switch_company: false, current_company_id: 1 } });
     if (path.endsWith('/companies/next_check_number') && route.request().method() === 'PATCH') {
-      const requested = Number((route.request().postDataJSON() as { next_check_number: number }).next_check_number);
-      requests.push(requested);
+      const body = route.request().postDataJSON() as { next_check_number: number; expected_next_check_number?: number };
+      const requested = Number(body.next_check_number);
+      requests.push(body);
       const before = nextNumber;
       nextNumber = requested;
       return route.fulfill({ json: { check_settings: checkSettings(), next_check_number_before: before, next_check_number_after: requested } });
@@ -515,8 +520,14 @@ test('Check printing setup sets the next check number back down, on desktop and 
     await expect(card.getByText(/set it back down if it was moved too far by mistake/)).toBeVisible();
     const field = card.getByLabel('Next Check Number');
     await expect(field).toHaveValue('5005');
+    // A decimal is refused as typed, never rounded.
+    await field.fill('1041.5');
+    await card.getByRole('button', { name: 'Update Next Number' }).click();
+    await expect(card.getByRole('alert')).toHaveText('Use a whole number for the next check number, like 1041, with no decimals.');
+    await expect(field).toHaveValue('1041.5');
+    expect(questions).toHaveLength(0);
+
     await field.fill('1041');
-    await field.blur();
     await card.getByRole('button', { name: 'Update Next Number' }).click();
 
     await expect(card.getByRole('status')).toHaveText('Next check number changed from 5005 to 1041.');
@@ -524,5 +535,8 @@ test('Check printing setup sets the next check number back down, on desktop and 
     await expect(card.getByText('Current next number:')).toContainText('1041');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
-  expect(requests).toEqual([1041, 1041]);
+  expect(requests).toEqual([
+    { next_check_number: 1041, expected_next_check_number: 5005 },
+    { next_check_number: 1041, expected_next_check_number: 5005 },
+  ]);
 });

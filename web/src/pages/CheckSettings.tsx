@@ -20,6 +20,8 @@ import { checksApi, printerProfilesApi } from '@/services/api';
 import type { PrinterProfile, PrinterProfileSelection } from '@/services/api';
 import type { CheckLayoutResponse, CheckSettings as CheckSettingsType, CheckStockType } from '@/types';
 import { selectedPrinterProfileLockVersion } from './checkSettingsPrinterProfile';
+import { nextCheckNumberInputError } from './nextCheckNumberInput';
+import { nextCheckNumberChangedFromError } from '@/components/checks/nextCheckNumberAdvance';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany } from '@/lib/company-write-access';
@@ -183,7 +185,8 @@ export function CheckSettingsPage() {
   const [nextCheckNumber, setNextCheckNumber] = useState('');
   const [nextCheckNumberSaving, setNextCheckNumberSaving] = useState(false);
   // Shown in the Check numbers card, next to the number it is about.
-  const [nextCheckNumberFeedback, setNextCheckNumberFeedback] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
+  // invalid: the message is about what is typed in the field.
+  const [nextCheckNumberFeedback, setNextCheckNumberFeedback] = useState<{ tone: 'success' | 'error'; message: string; invalid?: boolean } | null>(null);
   const [preparingAlignment, setPreparingAlignment] = useState(false);
   const [checkLayout, setCheckLayout] = useState<CheckLayoutResponse | null>(null);
   const [savedSettingsSnapshot, setSavedSettingsSnapshot] = useState<string | null>(null);
@@ -478,11 +481,12 @@ export function CheckSettingsPage() {
       setError('Changing the client check-number sequence requires permission for the selected client.');
       return;
     }
-    const num = /^\d+$/.test(nextCheckNumber.trim()) ? Number(nextCheckNumber.trim()) : 0;
-    if (num < 1) {
-      setNextCheckNumberFeedback({ tone: 'error', message: 'Enter the next check number as a whole number greater than 0.' });
+    const inputError = nextCheckNumberInputError(nextCheckNumber);
+    if (inputError) {
+      setNextCheckNumberFeedback({ tone: 'error', message: inputError, invalid: true });
       return;
     }
+    const num = Number(nextCheckNumber.trim());
     const current = settings?.next_check_number;
     if (current === num) {
       setNextCheckNumberFeedback({ tone: 'success', message: `The next check number is already ${num}.` });
@@ -497,7 +501,8 @@ export function CheckSettingsPage() {
     setError(null);
     setSuccess(null);
     try {
-      const data = await checksApi.updateNextCheckNumber(num);
+      // The number this change starts from: if someone else changes it first, nothing is saved.
+      const data = await checksApi.updateNextCheckNumber(num, current);
       setSettings(data.check_settings);
       const after = data.check_settings.next_check_number;
       setNextCheckNumber(String(after));
@@ -507,7 +512,13 @@ export function CheckSettingsPage() {
         message: before != null && before !== after ? `Next check number changed from ${before} to ${after}.` : `Next check number updated to ${after}.`,
       });
     } catch (err) {
-      setNextCheckNumberFeedback({ tone: 'error', message: err instanceof Error && err.message.trim() ? err.message : 'Could not change the next check number. Nothing was changed.' });
+      const changed = nextCheckNumberChangedFromError(err);
+      // Show the number someone else saved, so the next try starts from it.
+      if (changed) setSettings((loaded) => (loaded ? { ...loaded, next_check_number: changed.current } : loaded));
+      setNextCheckNumberFeedback({
+        tone: 'error',
+        message: changed?.message ?? (err instanceof Error && err.message.trim() ? err.message : 'Could not change the next check number. Nothing was changed.'),
+      });
     } finally {
       setNextCheckNumberSaving(false);
     }
@@ -1470,15 +1481,18 @@ export function CheckSettingsPage() {
             <div className="flex flex-wrap items-end gap-3">
               <div className="space-y-1">
                 <Label htmlFor="next-check-number">Next Check Number</Label>
-                <NumericInput
+                {/* Kept exactly as typed; Update Next Number says what is wrong with it. */}
+                <Input
                   id="next-check-number"
-                  min={1}
-                  fixedDecimalsOnBlur={0}
+                  type="text"
                   inputMode="numeric"
-                  value={nextCheckNumber === '' ? null : Number(nextCheckNumber)}
-                  onValueChange={(value) => {
+                  autoComplete="off"
+                  value={nextCheckNumber}
+                  aria-invalid={nextCheckNumberFeedback?.invalid || undefined}
+                  aria-describedby={nextCheckNumberFeedback ? 'next-check-number-feedback' : undefined}
+                  onChange={(event) => {
                     setNextCheckNumberFeedback(null);
-                    setNextCheckNumber(value == null ? '' : String(Math.max(1, Math.round(value))));
+                    setNextCheckNumber(event.target.value);
                   }}
                   className="w-32 font-mono"
                 />
@@ -1493,6 +1507,7 @@ export function CheckSettingsPage() {
             </div>
             {nextCheckNumberFeedback && (
               <p
+                id="next-check-number-feedback"
                 role={nextCheckNumberFeedback.tone === 'error' ? 'alert' : 'status'}
                 className={`rounded-lg border px-3 py-2 text-sm leading-6 ${nextCheckNumberFeedback.tone === 'error' ? 'border-red-300 bg-red-50 text-red-900' : 'border-emerald-300 bg-emerald-50 text-emerald-950'}`}
               >

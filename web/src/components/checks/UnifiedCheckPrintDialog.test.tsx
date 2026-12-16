@@ -1778,8 +1778,9 @@ describe('UnifiedCheckPrintDialog', () => {
       await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
 
       const heading = screen.getByText('Next check number will change from 1041 to 5005.');
-      expect(document.activeElement).toBe(heading);
       const prompt = heading.closest('section')!;
+      // Focus lands on Cancel, which reads out the question.
+      expect(document.activeElement).toBe(within(prompt).getByRole('button', { name: 'Cancel — review numbers' }));
       expect(prompt.textContent).toContain('Future pay periods will start at check 5005 instead of 1041.');
       expect(prompt.textContent).toContain('Someone with Check printing setup access can also set the next check number back down later');
       expect(apiMocks.updateCheckNumbers).not.toHaveBeenCalled();
@@ -1791,6 +1792,112 @@ describe('UnifiedCheckPrintDialog', () => {
       expect((field as HTMLInputElement).value).toBe('5004');
       expect((field as HTMLInputElement).disabled).toBe(false);
       expect(screen.getByRole('button', { name: 'Save check numbers' })).toBeTruthy();
+    });
+
+    it('keeps keyboard focus on the question inside the dialog: Tab goes from Cancel to Confirm, and Cancel returns to Save', async () => {
+      // jsdom lays nothing out, so every control looks hidden to the dialog's Tab order; give them a parent.
+      const offsetParent = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
+      Object.defineProperty(HTMLElement.prototype, 'offsetParent', { configurable: true, get(this: HTMLElement) { return this.parentElement; } });
+      try {
+        await tabThroughQuestion();
+      } finally {
+        if (offsetParent) Object.defineProperty(HTMLElement.prototype, 'offsetParent', offsetParent);
+      }
+    });
+
+    async function tabThroughQuestion() {
+      const user = userEvent.setup();
+      renderDialog();
+      await typeNumber(user, '5004');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+
+      const cancel = screen.getByRole('button', { name: 'Cancel — review numbers' });
+      expect(document.activeElement).toBe(cancel);
+      expect(cancel.getAttribute('aria-describedby')?.split(' ').map((id) => document.getElementById(id)?.textContent).join(' '))
+        .toContain('Next check number will change from 1041 to 5005.');
+      await user.tab();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Confirm and save check numbers' }));
+      await user.tab({ shift: true });
+      expect(document.activeElement).toBe(cancel);
+
+      await user.keyboard('{Enter}');
+      expect(screen.queryByText(/Next check number will change/)).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Save check numbers' })));
+    }
+
+    it.each([
+      ['the check type filter', async (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole('button', { name: 'Employees' }))],
+      ['the status filter', async (user: ReturnType<typeof userEvent.setup>) => user.selectOptions(screen.getByRole('combobox', { name: 'Check status' }), 'prepared')],
+      ['the starting number', async (user: ReturnType<typeof userEvent.setup>) => user.type(screen.getByRole('textbox', { name: 'Number checks starting from' }), '7')],
+    ])('drops the question when %s changes, so hidden checks are never confirmed', async (_label, change) => {
+      const user = userEvent.setup();
+      renderDialog();
+      await typeNumber(user, '5004');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      expect(screen.getByText('Next check number will change from 1041 to 5005.')).toBeTruthy();
+
+      await change(user);
+      expect(screen.queryByText(/Next check number will change/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Confirm and save check numbers' })).toBeNull();
+      expect(apiMocks.updateCheckNumbers).not.toHaveBeenCalled();
+    });
+
+    it('says the next check number changed, reloads it, and never claims the old number when someone moved it past the save', async () => {
+      const user = userEvent.setup();
+      const movedQueue = { ...counterQueue, meta: { ...counterQueue.meta, next_check_number: 6000 } };
+      apiMocks.updateCheckNumbers
+        .mockRejectedValueOnce(Object.assign(new Error("This client's next check number changed to 6000 before you confirmed. Your check numbers were not saved—review the updated list and save again."), {
+          status: 409,
+          data: {
+            code: 'next_check_number_changed',
+            error: "This client's next check number changed to 6000 before you confirmed. Your check numbers were not saved—review the updated list and save again.",
+            current_next_check_number: 6000,
+            proposed_next_check_number: null,
+          },
+        }))
+        .mockResolvedValueOnce({ updated_count: 1, check_print_queue: { ...movedQueue, items: [{ ...movedQueue.items[0], check_number: '5004' }] } });
+      renderDialog();
+      const field = await typeNumber(user, '5004');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      apiMocks.printQueue.mockResolvedValue(movedQueue);
+      await user.click(screen.getByRole('button', { name: 'Confirm and save check numbers' }));
+
+      const alert = await screen.findByText(/before you confirmed/);
+      expect(alert.closest('[role="alert"]')!.textContent).toBe("Not saved. This client's next check number changed to 6000 before you confirmed. Your check numbers were not saved—review the updated list and save again.");
+      expect(screen.queryByRole('button', { name: 'Confirm and save check numbers' })).toBeNull();
+      await waitFor(() => expect(apiMocks.printQueue).toHaveBeenCalledTimes(2));
+      expect((field as HTMLInputElement).value).toBe('5004');
+      expect(screen.queryByText(/5005/)).toBeNull();
+
+      // Below the counter now, so the next save goes straight through.
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      expect(apiMocks.updateCheckNumbers).toHaveBeenLastCalledWith(9, [{ source_type: 'payroll_item', source_id: 7, check_number: '5004' }], expect.any(String));
+      const saved = await screen.findByText('Saved check numbers.');
+      expect(saved.closest('[role="status"]')!.textContent).not.toMatch(/next check number is now/);
+    });
+
+    it.each([
+      ['a confirmation question', () => Promise.reject(Object.assign(new Error('ask'), { status: 409, data: { code: 'next_check_number_advance_confirmation_required', current_next_check_number: 1041, proposed_next_check_number: 5005 } }))],
+      ['a save', () => Promise.resolve({ updated_count: 1, check_print_queue: { ...counterQueue, items: [{ ...counterQueue.items[0], check_number: '1039' }] } })],
+    ])('ignores %s that answers after the window moved to another pay period', async (_label, answer) => {
+      const user = userEvent.setup();
+      const pending = deferred<void>();
+      apiMocks.updateCheckNumbers.mockImplementation(() => pending.promise.then(answer));
+      const view = renderDialog();
+      await typeNumber(user, '1039');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      expect(apiMocks.updateCheckNumbers).toHaveBeenCalledOnce();
+
+      const otherPeriod = { ...counterQueue, items: [{ ...counterQueue.items[0], key: 'payroll_item:70', source_id: 70, payee: 'Other Period Payee', check_number: '2000' }] };
+      apiMocks.printQueue.mockResolvedValue(otherPeriod);
+      view.rerender(<MemoryRouter><UnifiedCheckPrintDialog open payPeriodId={10} onOpenChange={vi.fn()} onPackageGenerated={vi.fn()} /></MemoryRouter>);
+      expect(await screen.findByRole('textbox', { name: 'Check number for Other Period Payee' })).toBeTruthy();
+
+      await act(async () => { pending.resolve(); await pending.promise; });
+      expect(screen.queryByText(/Next check number will change/)).toBeNull();
+      expect(screen.queryByText('Saved check numbers.')).toBeNull();
+      expect((screen.getByRole('textbox', { name: 'Check number for Other Period Payee' }) as HTMLInputElement).value).toBe('2000');
+      expect((screen.getByRole('textbox', { name: 'Check number for Other Period Payee' }) as HTMLInputElement).disabled).toBe(false);
     });
 
     it('saves with the exact confirmed change and says the new next number', async () => {

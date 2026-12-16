@@ -1481,6 +1481,51 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
         "pay_period_id" => pay_period.id)
     end
 
+    {
+      "a \"no\" answer" => { confirm_next_check_number_advance: "no", expected_next_check_number: 5000, confirmed_next_check_number: 5101 },
+      "an empty object for the answer" => { confirm_next_check_number_advance: {}, expected_next_check_number: 5000, confirmed_next_check_number: 5101 },
+      "a new number with letters in it" => { confirm_next_check_number_advance: true, expected_next_check_number: 5000, confirmed_next_check_number: "5101abc" },
+      "no new number" => { confirm_next_check_number_advance: true, expected_next_check_number: 5000 }
+    }.each do |label, confirmation|
+      it "does not take #{label} as a confirmation" do
+        patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number", params: { check_number: "5100", **confirmation }, as: :json
+
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body).to include("code" => "next_check_number_advance_confirmation_required",
+          "current_next_check_number" => 5000, "proposed_next_check_number" => 5101)
+        expect(item_a.reload.check_number).to eq("3000")
+        expect(company.reload.next_check_number).to eq(5000)
+      end
+    end
+
+    it "refuses a confirmation made before someone else moved the number past what this correction needs" do
+      company.update_columns(next_check_number: 6000)
+
+      expect {
+        patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number",
+          params: { check_number: "5100", confirm_next_check_number_advance: true, expected_next_check_number: 5000, confirmed_next_check_number: 5101 }
+      }.not_to change { [ AuditLog.count, CheckEvent.count ] }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "next_check_number_changed", "current_next_check_number" => 6000,
+        "proposed_next_check_number" => nil)
+      expect(response.parsed_body["error"]).to start_with("This client's next check number changed to 6000 before you confirmed.")
+      expect(item_a.reload.check_number).to eq("3000")
+      expect(company.reload.next_check_number).to eq(6000)
+    end
+
+    it "stops the next check number at 9,999,999, the highest check number" do
+      patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number", params: { check_number: "9999999" }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("current_next_check_number" => 5000, "proposed_next_check_number" => 9_999_999)
+
+      patch "/api/v1/admin/payroll_items/#{item_a.id}/check_number",
+        params: { check_number: "9999999", confirm_next_check_number_advance: "true", expected_next_check_number: "5000", confirmed_next_check_number: "9999999" }
+      expect(response).to have_http_status(:ok)
+      expect(item_a.reload.check_number).to eq("9999999")
+      expect(company.reload.next_check_number).to eq(9_999_999)
+    end
+
     it "asks again when the next check number moved after the person confirmed" do
       company.update_columns(next_check_number: 5050)
 
@@ -2116,8 +2161,56 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
         "direction" => "lowered"
       )
       # The next check the client prints takes 1041; the renumber history
-      # numbers are skipped when the counter reaches them.
+      # numbers (5001, and 5004 recorded as "05004") are skipped when the
+      # counter reaches them.
       expect(company.next_check_number!).to eq("1041")
+      company.update_columns(next_check_number: 5001)
+      expect(company.next_check_number!).to eq("5002")
+      company.update_columns(next_check_number: 5004)
+      expect(company.next_check_number!).to eq("5005")
+    end
+
+    it "refuses the change when someone else changed the number after this person loaded it" do
+      company.update_columns(next_check_number: 4200)
+
+      expect {
+        patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4100, expected_next_check_number: 4000 }
+      }.not_to change { AuditLog.count }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to eq(
+        "code" => "next_check_number_changed",
+        "error" => "Someone changed this client's next check number to 4200 while you were working. Nothing was saved. Review the number, then update it again.",
+        "current_next_check_number" => 4200
+      )
+      expect(company.reload.next_check_number).to eq(4200)
+
+      patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4100, expected_next_check_number: 4200 }
+      expect(response).to have_http_status(:ok)
+      expect(company.reload.next_check_number).to eq(4100)
+    end
+
+    it "rejects a starting number that isn't a whole number" do
+      patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4100, expected_next_check_number: "3000abc" }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(company.reload.next_check_number).to eq(3000)
+    end
+
+    it "judges access on the client as it is once locked: a practice workspace sealed meanwhile is refused" do
+      source_company = create(:company, organization: company.organization)
+      company.update_columns(payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox",
+        migration_source_company_id: source_company.id, migration_rehearsal_status: "ready")
+      allow(CheckWriteLock).to receive(:lock!).and_wrap_original do |original, **options|
+        Company.where(id: company.id).update_all(test_workspace_sealed_at: Time.current)
+        original.call(**options)
+      end
+
+      patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: 4000 }
+
+      expect(response).to have_http_status(:forbidden)
+      expect(company.reload.next_check_number).to eq(3000)
+      expect(AuditLog.where(action: "checks#update_next_check_number")).to be_empty
     end
 
     {
@@ -2187,7 +2280,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
       expect(company.reload.next_check_number).to eq(3002)
     end
 
-    [ "", "abc", "12.5", "-3", 0 ].each do |value|
+    [ "", "abc", "12.5", "1041abc", "-3", 0 ].each do |value|
       it "rejects #{value.inspect} as the next check number" do
         patch "/api/v1/admin/companies/next_check_number", params: { next_check_number: value }
         expect(response).to have_http_status(:unprocessable_entity)

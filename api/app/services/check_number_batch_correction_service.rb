@@ -2,14 +2,16 @@
 
 class CheckNumberBatchCorrectionService
   class Error < StandardError; end
-  # Saving would move the client's next check number forward unconfirmed.
+  # Saving would move the client's next check number forward unconfirmed,
+  # or was confirmed against a next check number that has since changed.
   NextCheckNumberAdvanceConfirmationRequired = NextCheckNumberAdvance::ConfirmationRequired
+  NextCheckNumberChanged = NextCheckNumberAdvance::Changed
 
   SOURCE_TYPES = %w[payroll_item non_employee_check].freeze
   MAX_CHECK_NUMBER = 9_999_999
 
   def initialize(pay_period:, changes:, actor:, ip_address: nil, user_agent: nil, request_id: nil, reason: nil,
-                 confirm_next_check_number_advance: false, expected_next_check_number: nil, confirmed_next_check_number: nil)
+                 confirm_next_check_number_advance: nil, expected_next_check_number: nil, confirmed_next_check_number: nil)
     @pay_period = pay_period
     @company = pay_period.company
     @changes = normalize_changes(changes)

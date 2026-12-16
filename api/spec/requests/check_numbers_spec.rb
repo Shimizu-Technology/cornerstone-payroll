@@ -170,6 +170,62 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
       expect(company.reload.next_check_number).to eq(5002)
     end
 
+    {
+      "a \"no\" answer" => { confirm_next_check_number_advance: "no", expected_next_check_number: 3002, confirmed_next_check_number: 5005 },
+      "a \"false\" answer" => { confirm_next_check_number_advance: "false", expected_next_check_number: 3002, confirmed_next_check_number: 5005 },
+      "an empty object for the answer" => { confirm_next_check_number_advance: {}, expected_next_check_number: 3002, confirmed_next_check_number: 5005 },
+      "a new number with letters in it" => { confirm_next_check_number_advance: true, expected_next_check_number: 3002, confirmed_next_check_number: "5005abc" },
+      "a decimal new number" => { confirm_next_check_number_advance: true, expected_next_check_number: 3002, confirmed_next_check_number: 5005.0 },
+      "no new number" => { confirm_next_check_number_advance: true, expected_next_check_number: 3002 },
+      "a starting number with letters in it" => { confirm_next_check_number_advance: true, expected_next_check_number: "3002abc", confirmed_next_check_number: 5005 }
+    }.each do |label, confirmation|
+      it "does not take #{label} as a confirmation" do
+        expect {
+          patch worksheet_path, params: { changes: changes_to_5000s, **confirmation }, as: :json
+        }.not_to change { [ AuditLog.count, CheckEvent.count ] }
+
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body).to include("code" => "next_check_number_advance_confirmation_required",
+          "current_next_check_number" => 3002, "proposed_next_check_number" => 5005)
+        expect(unchanged_checks).to eq([ "3000", "3001", 3002 ])
+      end
+    end
+
+    it "refuses a confirmation made before someone else moved the number past what this save needs" do
+      company.update_columns(next_check_number: 6000)
+
+      expect {
+        patch worksheet_path, params: { changes: changes_to_5000s, **confirm_advance(from: 3002, to: 5005) }
+      }.not_to change { [ AuditLog.count, CheckEvent.count ] }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to eq(
+        "code" => "next_check_number_changed",
+        "error" => "This client's next check number changed to 6000 before you confirmed. Your check numbers were not saved—review the updated list and save again.",
+        "current_next_check_number" => 6000,
+        "proposed_next_check_number" => nil
+      )
+      expect(unchanged_checks).to eq([ "3000", "3001", 6000 ])
+    end
+
+    it "stops the next check number at 9,999,999, the highest check number" do
+      company.update_columns(next_check_number: 9_000_000)
+      change = [ { source_type: "payroll_item", source_id: item_a.id, check_number: "9999999" } ]
+
+      patch worksheet_path, params: { changes: change }
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("current_next_check_number" => 9_000_000, "proposed_next_check_number" => 9_999_999)
+
+      patch worksheet_path, params: { changes: change, **confirm_advance(to: 9_999_999) }
+      expect(response).to have_http_status(:ok)
+      expect(item_a.reload.check_number).to eq("9999999")
+      expect(company.reload.next_check_number).to eq(9_999_999)
+
+      patch worksheet_path, params: { changes: [ { source_type: "payroll_item", source_id: item_b.id, check_number: "9999998" } ] }
+      expect(response).to have_http_status(:ok)
+      expect(company.reload.next_check_number).to eq(9_999_999)
+    end
+
     it "saves numbers within the used range without asking" do
       expect {
         patch worksheet_path, params: {

@@ -2,13 +2,15 @@
 
 class CheckNumberCorrectionService
   class Error < StandardError; end
-  # Saving would move the client's next check number forward unconfirmed.
+  # Saving would move the client's next check number forward unconfirmed,
+  # or was confirmed against a next check number that has since changed.
   NextCheckNumberAdvanceConfirmationRequired = NextCheckNumberAdvance::ConfirmationRequired
+  NextCheckNumberChanged = NextCheckNumberAdvance::Changed
 
   attr_reader :payroll_item, :new_check_number, :actor, :ip_address, :reason
 
   def initialize(payroll_item:, new_check_number:, actor:, ip_address: nil, reason: nil,
-                 confirm_next_check_number_advance: false, expected_next_check_number: nil, confirmed_next_check_number: nil)
+                 confirm_next_check_number_advance: nil, expected_next_check_number: nil, confirmed_next_check_number: nil)
     @payroll_item = payroll_item
     @new_check_number = normalize_check_number(new_check_number)
     @actor = actor

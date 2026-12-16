@@ -20,7 +20,7 @@ import { formatGuamDate, formatCurrency } from '@/lib/utils';
 import { InlineCheckNumberField } from './InlineCheckNumberField';
 import { checkNumberValidationError } from './checkNumberDrafts';
 import { NextCheckNumberAdvancePrompt } from './NextCheckNumberAdvancePrompt';
-import { advanceConfirmation, nextCheckNumberAdvanceFromError, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
+import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
 
 interface NonEmployeeChecksPanelProps {
   payPeriodId: number;
@@ -151,6 +151,14 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   // these exact drafts; any edit makes new drafts and drops the question.
   const [pendingAdvance, setPendingAdvance] = useState<{ advance: NextCheckNumberAdvance; drafts: Record<number, string> } | null>(null);
   const activeAdvance = pendingAdvance && pendingAdvance.drafts === checkNumberDrafts ? pendingAdvance.advance : null;
+  const saveCheckNumbersButtonRef = useRef<HTMLButtonElement>(null);
+  // Set when Cancel answers the question, so focus goes back to Save check numbers.
+  const restoreSaveFocusRef = useRef(false);
+  useEffect(() => {
+    if (activeAdvance || !restoreSaveFocusRef.current) return;
+    restoreSaveFocusRef.current = false;
+    saveCheckNumbersButtonRef.current?.focus();
+  }, [activeAdvance]);
   const [checkNumberSaveError, setCheckNumberSaveError, checkNumberSaveErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
 
   const toggleHistory = (id: number) => {
@@ -394,9 +402,15 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       onChecksChanged?.();
       await loadChecks();
     } catch (err) {
+      // Nothing was saved. Ask again with the server's numbers, or say that
+      // someone else moved the next check number after it was confirmed.
       const advance = nextCheckNumberAdvanceFromError(err);
+      const changed = advance ? null : nextCheckNumberChangedFromError(err);
       if (advance) setPendingAdvance({ advance, drafts: checkNumberDrafts });
-      else setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
+      else if (changed) {
+        setPendingAdvance(null);
+        setCheckNumberSaveError(changed.message);
+      } else setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
     } finally {
       setSavingCheckNumbers(false);
     }
@@ -500,7 +514,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
           </div>
           {!activeAdvance && <div className="flex gap-2">
             <Button size="sm" variant="outline" onClick={discardCheckNumberChanges} disabled={savingCheckNumbers}>Discard</Button>
-            <Button size="sm" onClick={() => void saveCheckNumberChanges()} disabled={savingCheckNumbers || Object.keys(checkNumberErrors).length > 0}>
+            <Button ref={saveCheckNumbersButtonRef} size="sm" onClick={() => void saveCheckNumberChanges()} disabled={savingCheckNumbers || Object.keys(checkNumberErrors).length > 0}>
               {savingCheckNumbers ? 'Saving…' : 'Save check numbers'}
             </Button>
           </div>}
@@ -512,7 +526,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
             advance={activeAdvance}
             saving={savingCheckNumbers}
             onConfirm={() => void saveCheckNumberChanges(activeAdvance)}
-            onCancel={() => setPendingAdvance(null)}
+            onCancel={() => { restoreSaveFocusRef.current = true; setPendingAdvance(null); }}
           />
         </div>
       )}

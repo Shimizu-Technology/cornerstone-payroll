@@ -5016,9 +5016,11 @@ export const checksApi = {
   updateSettings: (settings: Partial<CheckSettings> & { printer_profile_lock_version?: number | null }) =>
     api.patch<{ check_settings: CheckSettings }>('/admin/companies/check_settings', settings),
 
-  updateNextCheckNumber: (next_check_number: number) =>
+  // expected_next_check_number: the number this change starts from; if someone
+  // else changed it first, the server saves nothing and answers 409.
+  updateNextCheckNumber: (next_check_number: number, expected_next_check_number?: number) =>
     api.patch<{ check_settings: CheckSettings; next_check_number_before: number; next_check_number_after: number }>(
-      '/admin/companies/next_check_number', { next_check_number }
+      '/admin/companies/next_check_number', { next_check_number, expected_next_check_number }
     ),
 
   // Download alignment test PDF through authenticated API client

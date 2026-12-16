@@ -8,24 +8,55 @@
 # Callers hold CheckWriteLock with the company reloaded, and call confirm!
 # only after their own validation, so real errors surface first.
 class NextCheckNumberAdvance
-  class ConfirmationRequired < StandardError
-    CODE = "next_check_number_advance_confirmation_required"
+  # The highest check number the app supports. The counter stops here: saving
+  # check 9,999,999 leaves the next check number at 9,999,999, never at an
+  # unsupported 10,000,000.
+  MAX_CHECK_NUMBER = 9_999_999
+  # The only values that confirm a move. Anything else ("no", "false", "0",
+  # {}, []) is not a confirmation.
+  AFFIRMATIVE = [ true, "true", "1", 1 ].freeze
 
+  # A save the person has not confirmed against the counter as it is now.
+  # Nothing was written. The payload is the 409 body.
+  class Conflict < StandardError
     attr_reader :current_next_check_number, :proposed_next_check_number
 
-    def initialize(current_next_check_number:, proposed_next_check_number:)
+    def initialize(message, current_next_check_number:, proposed_next_check_number:)
       @current_next_check_number = current_next_check_number
       @proposed_next_check_number = proposed_next_check_number
-      super("Next check number will change from #{current_next_check_number} to #{proposed_next_check_number}. Confirm to save these check numbers.")
+      super(message)
     end
 
     def payload
       {
-        code: CODE,
+        code: self.class::CODE,
         error: message,
         current_next_check_number: current_next_check_number,
         proposed_next_check_number: proposed_next_check_number
       }
+    end
+  end
+
+  # The save would move the counter; ask, with the numbers as they are now.
+  class ConfirmationRequired < Conflict
+    CODE = "next_check_number_advance_confirmation_required"
+
+    def initialize(current_next_check_number:, proposed_next_check_number:)
+      super("Next check number will change from #{current_next_check_number} to #{proposed_next_check_number}. Confirm to save these check numbers.",
+        current_next_check_number: current_next_check_number, proposed_next_check_number: proposed_next_check_number)
+    end
+  end
+
+  # The person confirmed a move from a counter someone else has since moved
+  # past what this save needs. The save no longer moves it, but the person
+  # decided against numbers that are gone, so it isn't saved either.
+  class Changed < Conflict
+    CODE = "next_check_number_changed"
+
+    def initialize(current_next_check_number:)
+      super("This client's next check number changed to #{current_next_check_number} before you confirmed. " \
+            "Your check numbers were not saved—review the updated list and save again.",
+        current_next_check_number: current_next_check_number, proposed_next_check_number: nil)
     end
   end
 
@@ -38,32 +69,52 @@ class NextCheckNumberAdvance
     }
   end
 
-  def initialize(company:, numbers:, confirm_next_check_number_advance: false, expected_next_check_number: nil, confirmed_next_check_number: nil)
+  # A whole number greater than 0, given as an Integer or as digits only;
+  # nil for anything else ("5005abc", "12.5", blanks, floats, hashes, arrays).
+  def self.positive_integer(value)
+    number = case value
+    when Integer then value
+    when String then value.to_i if value.match?(/\A\d+\z/)
+    end
+    number if number&.positive?
+  end
+
+  def initialize(company:, numbers:, confirm_next_check_number_advance: nil, expected_next_check_number: nil, confirmed_next_check_number: nil)
     @company = company
     @numbers = Array(numbers)
-    @confirmed = ActiveModel::Type::Boolean.new.cast(confirm_next_check_number_advance) == true
-    @expected = whole_number(expected_next_check_number)
-    @confirmed_number = whole_number(confirmed_next_check_number)
+    raw = [ confirm_next_check_number_advance, expected_next_check_number, confirmed_next_check_number ]
+    @attempted = raw.any? { |value| !value.nil? && value != "" }
+    @confirmed = AFFIRMATIVE.any? { |value| value.eql?(confirm_next_check_number_advance) }
+    @expected = self.class.positive_integer(expected_next_check_number)
+    @confirmed_number = self.class.positive_integer(confirmed_next_check_number)
   end
 
   # The next check number these numbers move the counter to, by identity
-  # (CheckNumberIdentity: "05001" is 5001), or nil when none reaches it.
+  # (CheckNumberIdentity: "05001" is 5001) and never past MAX_CHECK_NUMBER,
+  # or nil when none moves it.
   def proposed
     highest = numbers.filter_map { |number| CheckNumberIdentity.numeric(number)&.to_i }.max
-    highest + 1 if highest && highest + 1 > company.next_check_number.to_i
+    return unless highest
+
+    target = [ highest + 1, MAX_CHECK_NUMBER ].min
+    target if target > current
   end
 
   def required?
     !proposed.nil?
   end
 
-  # Raises unless the request confirmed this exact change from the counter
-  # it holds now. A counter someone else moved since makes it ask again.
+  # Raises unless this save may go ahead: a move must be confirmed, exactly,
+  # from the counter as it is now; and a confirmation made against a counter
+  # that has since changed is refused even when no move is left to make.
   def confirm!
-    return unless required?
-    return if confirmed && expected == company.next_check_number.to_i && (confirmed_number.nil? || confirmed_number == proposed)
+    stale = attempted && expected != current
+    if required?
+      return if confirmed && !stale && confirmed_number == proposed
 
-    raise ConfirmationRequired.new(current_next_check_number: company.next_check_number.to_i, proposed_next_check_number: proposed)
+      raise ConfirmationRequired.new(current_next_check_number: current, proposed_next_check_number: proposed)
+    end
+    raise Changed.new(current_next_check_number: current) if stale
   end
 
   # Moves the counter to the confirmed number and audits the change.
@@ -72,7 +123,7 @@ class NextCheckNumberAdvance
     target = proposed
     return unless target
 
-    before = company.next_check_number.to_i
+    before = current
     company.update!(next_check_number: target)
     AuditLog.record!(
       user: actor,
@@ -102,10 +153,9 @@ class NextCheckNumberAdvance
 
   private
 
-  attr_reader :company, :numbers, :confirmed, :expected, :confirmed_number
+  attr_reader :company, :numbers, :attempted, :confirmed, :expected, :confirmed_number
 
-  def whole_number(value)
-    text = value.to_s.strip
-    text.match?(/\A\d+\z/) ? text.to_i : nil
+  def current
+    company.next_check_number.to_i
   end
 end

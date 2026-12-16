@@ -21,10 +21,11 @@ const apiMocks = vi.hoisted(() => ({
   reversePaycheck: vi.fn(),
   batchPdf: vi.fn(),
   directDepositStubsPdf: vi.fn(),
+  updateCheckNumbers: vi.fn(),
 }));
 
 vi.mock('@/services/api', () => ({
-  checksApi: { reversePaycheck: apiMocks.reversePaycheck, checkPdf: apiMocks.checkPdf, list: apiMocks.list, markDelivered: apiMocks.markDelivered, issueReview: apiMocks.issueReview, markAllDelivered: apiMocks.markAllDelivered, confirmDirectDepositPayment: apiMocks.confirmDirectDepositPayment },
+  checksApi: { reversePaycheck: apiMocks.reversePaycheck, checkPdf: apiMocks.checkPdf, list: apiMocks.list, markDelivered: apiMocks.markDelivered, issueReview: apiMocks.issueReview, markAllDelivered: apiMocks.markAllDelivered, confirmDirectDepositPayment: apiMocks.confirmDirectDepositPayment, updateCheckNumbers: apiMocks.updateCheckNumbers },
   payStubsApi: { batchPdf: apiMocks.batchPdf, directDepositStubsPdf: apiMocks.directDepositStubsPdf },
 }));
 
@@ -647,5 +648,69 @@ describe('explicit paycheck reversal', () => {
     expect((await within(dialog).findByText('Review issued payment evidence first')).textContent).toContain('issued payment evidence');
     expect((within(dialog).getByRole('textbox') as HTMLTextAreaElement).value).toBe('Erroneous duplicate earned wages');
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  });
+});
+
+describe('ChecksPanel next check number confirmation', () => {
+  afterEach(cleanup);
+  const askFirst = () => Object.assign(new Error('Next check number will change from 8102 to 9001. Confirm to save these check numbers.'), {
+    status: 409,
+    data: { code: 'next_check_number_advance_confirmation_required', current_next_check_number: 8102, proposed_next_check_number: 9001 },
+  });
+  const panel = (props: Partial<import('react').ComponentProps<typeof ChecksPanel>> = {}) => (
+    <ChecksPanel payPeriod={{ id: 8, company_id: 1, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} {...props} />
+  );
+
+  async function askAboutNumber(view: ReturnType<typeof render>) {
+    const field = (await screen.findAllByRole('textbox', { name: 'Check number for Avery Example' }))[0];
+    fireEvent.change(field, { target: { value: '9000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+    return view;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMocks.list.mockResolvedValue({ checks: [check], direct_deposit_items: [], meta });
+  });
+
+  it('drops the question when the payroll search changes', async () => {
+    apiMocks.updateCheckNumbers.mockRejectedValue(askFirst());
+    const view = await askAboutNumber(render(panel()));
+    expect(await screen.findByText('Next check number will change from 8102 to 9001.')).toBeTruthy();
+
+    view.rerender(panel({ searchTerm: 'Avery' }));
+    expect(screen.queryByText(/Next check number will change/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Confirm and save check numbers' })).toBeNull();
+  });
+
+  it('says plainly that someone else moved the next check number, without asking again', async () => {
+    const message = "This client's next check number changed to 9500 before you confirmed. Your check numbers were not saved—review the updated list and save again.";
+    apiMocks.updateCheckNumbers.mockRejectedValueOnce(askFirst()).mockRejectedValueOnce(Object.assign(new Error(message), {
+      status: 409, data: { code: 'next_check_number_changed', error: message, current_next_check_number: 9500, proposed_next_check_number: null },
+    }));
+    await askAboutNumber(render(panel()));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm and save check numbers' }));
+
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByText(/Next check number will change/)).toBeNull();
+    expect(screen.queryByText(/9001/)).toBeNull();
+    expect(apiMocks.updateCheckNumbers).toHaveBeenLastCalledWith(8, [{ source_type: 'payroll_item', source_id: 42, check_number: '9000' }],
+      'Saved from the pay period Checks worksheet',
+      { confirm_next_check_number_advance: true, expected_next_check_number: 8102, confirmed_next_check_number: 9001 });
+  });
+
+  it('ignores an answer that arrives after the panel moved to another pay run', async () => {
+    let answer!: (value: unknown) => void;
+    apiMocks.updateCheckNumbers.mockImplementation(() => new Promise((_resolve, reject) => { answer = () => reject(new Error('Check number 9000 is already used by another payroll check')); }));
+    const view = await askAboutNumber(render(panel()));
+    await waitFor(() => expect(apiMocks.updateCheckNumbers).toHaveBeenCalledOnce());
+
+    apiMocks.list.mockResolvedValue({ checks: [{ ...check, id: 77, pay_period_id: 9, employee_name: 'Other Run Payee', check_number: '7001' }], direct_deposit_items: [], meta });
+    view.rerender(panel({ payPeriod: { id: 9, company_id: 1, status: 'committed', pay_date: '2026-10-22' } as PayPeriod }));
+    expect((await screen.findAllByRole('textbox', { name: 'Check number for Other Run Payee' }))[0]).toBeTruthy();
+
+    await act(async () => { answer(undefined); });
+    expect(screen.queryByText(/already used by another payroll check/)).toBeNull();
+    expect(screen.queryByText('Saving…')).toBeNull();
   });
 });
