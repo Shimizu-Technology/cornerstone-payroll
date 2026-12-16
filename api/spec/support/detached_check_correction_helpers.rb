@@ -137,6 +137,16 @@ module DetachedCheckCorrectionHelpers
       "source_kind" => receipt.source_kind, "payment_method" => "paper_check", "payment_reference" => item.check_number }
   end
 
+  # A manual AIRE allocation on the paycheck, in the given state.
+  def insert_manual_allocation!(item, source:, created_by:, status: "committed", regular_hours: 2)
+    TimeTrackingManualAllocation.insert!({ company_id: item.company_id, time_tracking_source_id: source.id,
+      pay_period_id: item.pay_period_id, payroll_item_id: item.id, employee_id: item.employee_id, created_by_id: created_by.id,
+      source_user_uuid: SecureRandom.uuid, source_time_entry_id: "77", source_time_entry_version: 1,
+      original_work_date: item.pay_period.start_date, regular_hours: regular_hours, overtime_hours: 0, status: status,
+      reconciliation_note: "Synthetic manual work on the retired source", commit_command_id: SecureRandom.uuid,
+      issue_command_id: SecureRandom.uuid, void_command_id: SecureRandom.uuid, created_at: Time.current, updated_at: Time.current })
+  end
+
   def reissue!(check, actor: check.admin, **params)
     Timekeeping::Retirement::DetachedCheckReissueService.new(payroll_item: PayrollItem.find(check.item.id), actor: actor,
       params: stop_payment_params(check, **params)).call

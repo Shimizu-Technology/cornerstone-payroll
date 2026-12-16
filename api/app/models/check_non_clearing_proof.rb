@@ -96,6 +96,8 @@ class CheckNonClearingProof < ApplicationRecord
   # proves anything.
   def active_on?(date)
     tip = renewal_tip
+    # A renewal is always a stop payment; one that is not proves nothing.
+    return false if tip.prior_proof_id.present? && !STOP_PAYMENT_KINDS.include?(tip.proof_kind)
     return true unless STOP_PAYMENT_KINDS.include?(tip.proof_kind)
 
     tip.stop_payment_expires_on.present? && tip.stop_payment_expires_on >= date
@@ -122,6 +124,10 @@ class CheckNonClearingProof < ApplicationRecord
     end
     errors.add(:reason, "must be at least #{REASON_MINIMUM} characters") if reason.to_s.strip.length < REASON_MINIMUM
     errors.add(:prior_proof, "is required only for a stop-payment renewal") unless (operation_kind == RENEWAL) == prior_proof_id.present?
+    if prior_proof_id.present?
+      errors.add(:proof_kind, "must be a bank stop payment for a renewal") unless STOP_PAYMENT_KINDS.include?(proof_kind)
+      errors.add(:stop_payment_expires_on, "is required for a renewal") if stop_payment_expires_on.nil?
+    end
     unless (operation_kind == REISSUE) == replacement_check_number.to_s.strip.present?
       errors.add(:replacement_check_number, "is recorded only for a reissue")
     end

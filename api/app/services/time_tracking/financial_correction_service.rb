@@ -182,8 +182,9 @@ module TimeTracking
         unless detached || (source.active? && source.remote_identity_pinned? && source.supports?(CAPABILITY))
           raise Error, "Use Test connection to verify that the connected Source supports corrected payroll ownership"
         end
-        # A detached correction (p5.04) takes only exact direct work: nothing manual.
-        if detached && (origin.time_tracking_manual_allocations.not_voided.exists? || item.time_tracking_manual_allocations.not_voided.exists?)
+        # A detached correction (p5.04) takes only exact direct work: nothing
+        # manual, voided or not.
+        if detached && (origin.time_tracking_manual_allocations.exists? || item.time_tracking_manual_allocations.exists?)
           raise Error, "Manual or mixed AIRE allocations need their separate reviewed workflow"
         end
         unless allocations.sum(&:regular_hours) == item.hours_worked.to_d && allocations.sum(&:overtime_hours) == item.overtime_hours.to_d

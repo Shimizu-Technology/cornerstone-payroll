@@ -16,8 +16,9 @@
 #   the paycheck and check number (by identity) is not "cleared";
 # - a retirement names the paycheck's current check number, and a Positive Pay
 #   void with payer destruction names a check never delivered;
-# - a stop-payment renewal extends the current tip of an earlier proof of the
-#   same instrument (never one already renewed) and carries an expiry;
+# - a stop-payment renewal is a bank stop payment that extends the current
+#   tip of an earlier proof of the same instrument (never one already
+#   renewed) and carries an expiry;
 # - a stale-dated proof is confirmed at least 180 days after the check date.
 # Row-level (UPDATE, DELETE) and statement-level (TRUNCATE) triggers refuse
 # every change after insert.
@@ -127,6 +128,9 @@ module CheckNonClearingProofGuards
               OR prior.payroll_item_id <> NEW.payroll_item_id OR prior.normalized_check_number <> NEW.normalized_check_number
               OR prior.original_amount_cents <> NEW.original_amount_cents THEN
             RAISE EXCEPTION 'A stop-payment renewal must extend proof of the same instrument' USING ERRCODE = 'check_violation';
+          END IF;
+          IF NEW.proof_kind NOT IN ('bank_stop_payment_confirmed', 'bank_dishonored_and_stop_placed') THEN
+            RAISE EXCEPTION 'A stop-payment renewal must be a bank stop payment' USING ERRCODE = 'check_violation';
           END IF;
           IF NEW.stop_payment_expires_on IS NULL THEN
             RAISE EXCEPTION 'A stop-payment renewal needs its new expiry' USING ERRCODE = 'check_violation';

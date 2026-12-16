@@ -54,7 +54,8 @@ module Timekeeping
         "Paycheck must belong to the company and pay period", "exact net pay in cents", "Confirming user must belong",
         "The original check already cleared", "must name the paycheck's current check number",
         "A delivered check cannot be proven destroyed", "must extend proof of the same instrument", "needs its new expiry",
-        "at least 180 days after the check date", "Check non-clearing proof is append-only"
+        "at least 180 days after the check date", "Check non-clearing proof is append-only",
+        "must extend the current tip of its chain", "must be a bank stop payment"
       )
       # One static statement per table: the SHA-256 of every row of the
       # company's, read in the database. Only the digest leaves it.
@@ -65,6 +66,12 @@ module Timekeeping
       Isolation = Cutover::LegacyContinuityGuard::Isolation
       NetworkFence = StatementSupportVerifier::NetworkFence
       Policy = DetachedInstrumentRetirementPolicy
+      # The refusals a probe may end in.
+      REFUSALS = [
+        Policy::Refusal, NonClearingProofRequest::Invalid, DetachedCheckCorrectionGate::Refused,
+        DetachedProofWrite::IdempotencyConflict, TimeTracking::FinancialCorrectionService::Error,
+        PayPeriodCorrectionService::CorrectionError
+      ].freeze
 
       attr_reader :company
 
@@ -165,14 +172,20 @@ module Timekeeping
           raise ActiveRecord::Rollback
         end
         false
-      rescue Policy::Refusal, NonClearingProofRequest::Invalid, DetachedCheckCorrectionGate::Refused,
-        DetachedProofWrite::IdempotencyConflict, TimeTracking::FinancialCorrectionService::Error,
-        PayPeriodCorrectionService::CorrectionError
+      rescue *REFUSALS
         true
       rescue ActiveRecord::StatementInvalid => error
         raise unless error.cause.is_a?(PG::CheckViolation) && PROOF_GUARD_MESSAGES.match?(error.message)
 
         true
+      end
+
+      # Setup a probe needs before its refused step. It must succeed: a
+      # refusal or database error here fails the probe, never passes it.
+      def probe_setup!
+        yield
+      rescue *REFUSALS, ActiveRecord::StatementInvalid => error
+        raise "probe setup failed: #{error.class.name}"
       end
 
       # --- The starting inventory (read-only) ---
@@ -314,14 +327,16 @@ module Timekeeping
           # void's own preflight must still refuse it from the clearing history.
           "cleared_then_voided_check" => lambda {
             target = item
-            DetachedFinancialCorrectionService.new(payroll_item: target, actor: @actor, params: proof_params(target)).record_void_proof!
-            reconcile_cleared!(target)
-            PayrollItem.where(id: target.id).update_all(voided: true, voided_at: Time.current)
-            raise "status did not hide the clearing" unless CheckReconciliationStatus.for(PayrollItem.find(target.id)) == "voided"
+            blockers = probe_setup! do
+              DetachedFinancialCorrectionService.new(payroll_item: target, actor: @actor, params: proof_params(target)).record_void_proof!
+              reconcile_cleared!(target)
+              PayrollItem.where(id: target.id).update_all(voided: true, voided_at: Time.current)
+              raise "status did not hide the clearing" unless CheckReconciliationStatus.for(PayrollItem.find(target.id)) == "voided"
 
-            # This paycheck's own clearing refusal, read from its clearing
-            # history, never another paycheck's missing proof.
-            blockers = PayrollRevisionPaymentPreflight.new(pay_period: target.pay_period).call[:blockers]
+              PayrollRevisionPaymentPreflight.new(pay_period: target.pay_period).call[:blockers]
+            end
+            # Only this paycheck's own clearing refusal, read from its
+            # clearing history, counts: never another paycheck's missing proof.
             raise Policy::Refusal, "preflight refused" if blockers.include?("Employee check #{target.check_number}: #{Policy::CHECK_CLEARED}")
           },
           "partial_allocations" => lambda {

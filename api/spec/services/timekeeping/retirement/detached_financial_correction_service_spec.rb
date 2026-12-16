@@ -122,15 +122,21 @@ RSpec.describe Timekeeping::Retirement::DetachedFinancialCorrectionService, :che
       .to raise_error(Timekeeping::Retirement::OfflineReceiptVerifier::Error)
   end
 
-  it "fails closed on manual allocations in the frozen work" do
-    record_proof!
-    void_original!
-    allow_any_instance_of(PayrollItem).to receive(:time_tracking_manual_allocations).and_wrap_original do |method|
-      relation = method.call
-      allow(relation).to receive(:not_voided).and_return(double(exists?: true))
-      relation
+  # Design Note v4 section 4: any manual provenance, voided or not, fails closed.
+  %w[committed voided].each do |status|
+    it "refuses proof and correction of direct work mixed with a #{status} manual allocation" do
+      insert_manual_allocation!(original_item, source: source, created_by: actor, status: status)
+      expect { record_proof! }.to raise_error(Timekeeping::Retirement::DetachedInstrumentRetirementPolicy::Refusal, /Manual or mixed/)
+      expect(CheckNonClearingProof.count).to eq(0)
     end
-    expect { corrective_run! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Manual or mixed/)
+
+    it "fails closed on direct work mixed with a #{status} manual allocation in the frozen work" do
+      record_proof!
+      void_original!
+      insert_manual_allocation!(original_item, source: source, created_by: actor, status: status)
+      expect { corrective_run! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Manual or mixed/)
+      expect(TimeTrackingFinancialCorrectionLink.where(original_allocation_id: allocation.id)).to be_empty
+    end
   end
 
   it "fails closed when the corrected paycheck's wage rate changed" do
@@ -145,12 +151,7 @@ RSpec.describe Timekeeping::Retirement::DetachedFinancialCorrectionService, :che
       worker = create(:employee, company: company, pay_rate: 25)
       manual_only = create(:payroll_item, company: company, employee: worker, pay_period: original_period, net_pay: 0, gross_pay: 0,
         check_number: nil, hours_worked: 0, overtime_hours: 0)
-      TimeTrackingManualAllocation.insert!({ company_id: company.id, time_tracking_source_id: source.id, pay_period_id: original_period.id,
-        payroll_item_id: manual_only.id, employee_id: worker.id, created_by_id: actor.id, source_user_uuid: SecureRandom.uuid,
-        source_time_entry_id: "77", source_time_entry_version: 1, original_work_date: original_period.start_date, regular_hours: 2,
-        overtime_hours: 0, status: manual_status, reconciliation_note: "Synthetic manual work on the retired source",
-        commit_command_id: SecureRandom.uuid, issue_command_id: SecureRandom.uuid, void_command_id: SecureRandom.uuid,
-        created_at: Time.current, updated_at: Time.current })
+      insert_manual_allocation!(manual_only, source: source, created_by: actor, status: manual_status)
       record_proof!
       void_original!
       correction = PayPeriodCorrectionService.create_correction_run!(source_pay_period: original_period.reload, actor: actor,

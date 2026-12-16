@@ -147,6 +147,28 @@ RSpec.describe CreateCheckNonClearingProofs, :detached_check_corrections do
       expect(index).to have_attributes(unique: true, columns: %w[company_id prior_proof_id], where: "(prior_proof_id IS NOT NULL)")
     end
 
+    it "refuses a renewal that is not a bank stop payment, in SQL and in the model" do
+      insert!(idempotency_key: "root")
+      root = CheckNonClearingProof.sole
+      destroyed = { operation_kind: "stop_payment_renewal", prior_proof_id: root.id, idempotency_key: "not-a-stop",
+        proof_kind: "payer_destroyed_and_bank_positive_pay_voided", pending_presentment_disposition: "presentment_blocked_by_positive_pay_void",
+        destruction_attestation_reference: "PAYER-SHRED-1", stop_payment_expires_on: PayrollBusinessClock.today + 30 }
+      refused(/must be a bank stop payment/, **destroyed)
+      expect(CheckNonClearingProof.count).to eq(1)
+
+      model = CheckNonClearingProof.new(root.attributes.except("id", "created_at").merge(destroyed.transform_keys(&:to_s)))
+      expect(model).not_to be_valid
+      expect(model.errors[:proof_kind]).to include("must be a bank stop payment for a renewal")
+      model.assign_attributes(proof_kind: "bank_stop_payment_confirmed", pending_presentment_disposition: "none_confirmed_by_bank",
+        destruction_attestation_reference: nil, stop_payment_expires_on: nil)
+      expect(model).not_to be_valid
+      expect(model.errors[:stop_payment_expires_on]).to include("is required for a renewal")
+
+      # Read defensively: a renewal tip that is not a stop payment proves nothing.
+      allow(root).to receive(:renewal_tip).and_return(CheckNonClearingProof.new(prior_proof_id: root.id, proof_kind: "payer_destroyed_and_bank_positive_pay_voided"))
+      expect(root.active_on?(PayrollBusinessClock.today)).to be(false)
+    end
+
     it "allows one retirement per instrument, and appended renewals" do
       insert!
       refused(/idx_cncp_one_retirement_per_instrument/, operation_kind: "detached_check_reissue", replacement_check_number: "9100")

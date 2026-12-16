@@ -293,7 +293,8 @@ module Timekeeping
         if (pending = TimeTracking::PaymentCancellationBridge.resolution_blocker_for(item))
           raise Refusal, pending
         end
-        if TimeTrackingManualAllocation.where(payroll_item_id: item.id).where.not(status: "voided").exists?
+        # Any manual provenance, voided or not.
+        if TimeTrackingManualAllocation.where(payroll_item_id: item.id).exists?
           raise Refusal, "Manual or mixed AIRE allocations need their separate reviewed workflow"
         end
         if TimeTrackingFinancialCorrectionLink.where(payroll_item_id: item.id).exists?

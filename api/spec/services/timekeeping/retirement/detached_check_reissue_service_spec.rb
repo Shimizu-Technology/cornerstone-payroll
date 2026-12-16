@@ -179,11 +179,11 @@ RSpec.describe Timekeeping::Retirement::DetachedCheckReissueService, :check_writ
       refused(/Partial or changed/)
     end
 
-    it "refuses manual allocations" do
-      allow(TimeTrackingManualAllocation).to receive(:where).and_call_original
-      allow(TimeTrackingManualAllocation).to receive(:where).with(payroll_item_id: item.id)
-        .and_return(double(where: double(not: double(exists?: true))))
-      refused(/Manual or mixed/)
+    %w[committed voided].each do |status|
+      it "refuses direct work mixed with a #{status} manual allocation" do
+        insert_manual_allocation!(item, source: check.source, created_by: check.admin, status: status)
+        refused(/Manual or mixed/)
+      end
     end
 
     it "refuses an unverified employee identity" do

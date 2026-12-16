@@ -61,6 +61,21 @@ RSpec.describe Timekeeping::Retirement::CheckCorrectionDetachmentVerifier, :chec
     expect(verifier.send(:refused?) { raise guard }).to be(true)
   end
 
+  it "fails a probe whose setup was refused, never counting that refusal as the probe's" do
+    enable_detached_gate!
+    verifier = described_class.new(company: company, actor: actor)
+    refusal = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy::Refusal
+    expect { verifier.send(:refused?) { verifier.send(:probe_setup!) { raise refusal, "setup" } } }
+      .to raise_error(RuntimeError, /probe setup failed/)
+    expect(verifier.send(:refused?) { verifier.send(:probe_setup!) { [] } && raise(refusal, "probed") }).to be(true)
+
+    allow_any_instance_of(Timekeeping::Retirement::DetachedFinancialCorrectionService).to receive(:record_void_proof!)
+      .and_raise(refusal, "setup refused")
+    gate = verify["checks"].find { |check| check["key"] == "non_clearing_proof_gate" }
+    expect(gate).to include("status" => "fail")
+    expect(gate.dig("detail", "error_class")).to eq("RuntimeError")
+  end
+
   it "carries no name, reference text or amount" do
     enable_detached_gate!
     text = JSON.generate(verify)
