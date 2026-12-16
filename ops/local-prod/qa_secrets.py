@@ -6,6 +6,9 @@
   qa_secrets.py kiosk-pin EMPLOYEE                  the stored PIN, for a pipe only
   qa_secrets.py totp-store KEY                      reads a TOTP seed on stdin and stores it as
       cornerstone-local-qa-<role> (not yet an enrollment)
+  qa_secrets.py totp-pending KEY USER_ID            records, before Clerk is asked to verify a code, that
+      USER_ID (KEY's user in the inventory) may be about to enroll; clerk_setup.py settles it
+      if the finishing record below never gets written
   qa_secrets.py totp-enrolled KEY                   records the enrollment in ~/.cplp/clerk-inventory.json,
       only once Clerk has verified a code from the stored seed
   qa_secrets.py totp-code KEY                       the current 6-digit code (never the seed),
@@ -118,9 +121,20 @@ def load_inventory():
     return json.loads(INVENTORY.read_text(encoding="utf-8"))
 
 
+def record_pending(key, user_id):
+    inventory = load_inventory()
+    entry = inventory.get("identities", {}).get(checked(key)) or refuse(f"{key} is not in {INVENTORY}")
+    if entry.get("user_id") != user_id:
+        refuse(f"the signed-in user is not {key}'s user in {INVENTORY}")
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    inventory.setdefault("totp_pending", {})[key] = {"user_id": user_id, "started_at": stamp}
+    save_inventory(inventory)
+
+
 def record_enrollment(key):
     inventory = load_inventory()
     entry = inventory.get("identities", {}).get(key) or refuse(f"{key} is not in {INVENTORY}")
+    inventory.get("totp_pending", {}).pop(key, None)
     entry["totp_enrolled_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     entry["totp_item"] = totp_item(key)
     # Kept per identity, not per user: a replaced user must enroll again before a reset finishes.
@@ -131,6 +145,7 @@ def record_enrollment(key):
 def forget_totp(key):
     inventory = load_inventory()
     inventory.setdefault("totp_required", {}).pop(checked(key), None)
+    inventory.get("totp_pending", {}).pop(key, None)
     inventory.get("identities", {}).get(key, {}).pop("totp_enrolled_at", None)
     inventory.setdefault("totp_forgotten", {})[key] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     save_inventory(inventory)
@@ -162,6 +177,8 @@ def main(argv):
         if not SEED.match(seed):
             refuse("the TOTP seed on stdin is not base32")
         keychain_store(totp_item(args[0]), seed)
+    elif command == "totp-pending" and len(args) == 2:
+        record_pending(*args)
     elif command == "totp-enrolled" and len(args) == 1:
         keychain_read(totp_item(args[0]))
         record_enrollment(args[0])

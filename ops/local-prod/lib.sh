@@ -318,6 +318,30 @@ claim() {
   die "dev-lifecycle did not claim pid $pid ($reason) for session $DEV_LIFECYCLE_SESSION; stop it with down.sh"
 }
 
+# A Rails service's pending ownership. start_rails writes $RUN/<name>.claim-pending
+# before launching and removes it once the service is claimed. If up.sh dies in
+# between (validated_env.py has written the pid file and exec'd, the claim
+# hasn't run), the service runs unclaimed; the next up.sh or down.sh claims it
+# here under its own session. A marker whose service is gone is removed.
+reconcile_pending_claims() {
+  local name marker pid
+  for name in staff worker employee; do
+    marker="$RUN/$name.claim-pending"
+    [[ -f "$marker" ]] || continue
+    pid="$(service_pid "$name")"
+    if [[ -z "$pid" ]]; then
+      rm -f "$marker"
+    elif [[ -z "${DEV_LIFECYCLE_SESSION:-}" ]]; then
+      warn "$name ($pid) was left unclaimed by an interrupted start; a run with DEV_LIFECYCLE_SESSION claims it"
+    elif (claim "$pid" "local-prod $name"); then
+      log "claimed $name ($pid), left unclaimed by an interrupted start"
+      rm -f "$marker"
+    else
+      warn "$name ($pid) was left unclaimed by an interrupted start and dev-lifecycle refused it; stop it with down.sh"
+    fi
+  done
+}
+
 release() {
   if [[ -n "${DEV_LIFECYCLE_SESSION:-}" ]] && command -v dev-lifecycle >/dev/null 2>&1; then
     dev-lifecycle release --session "$DEV_LIFECYCLE_SESSION" process "$1" >/dev/null 2>&1 || true

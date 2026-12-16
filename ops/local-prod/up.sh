@@ -569,6 +569,10 @@ start_rails() {
   fi
   rm -f "$pidfile"
   [[ -z "$port" ]] || require_free_port "$port" "$name"
+  # Removed once claimed; if this script dies first, the next up.sh or down.sh
+  # claims what it finds (reconcile_pending_claims).
+  local pending="$RUN/$name.claim-pending"
+  [[ -z "${DEV_LIFECYCLE_SESSION:-}" ]] || : >"$pending"
   # One process per service: validated_env.py records its own pid, checks
   # the env file and execs the app with exactly its settings, and nothing
   # holds this script's output open after it exits.
@@ -587,7 +591,7 @@ start_rails() {
   done
   if [[ ! -s "$pidfile" ]]; then
     stop_launcher
-    rm -f "$pidfile"
+    rm -f "$pidfile" "$pending"
     die "$name did not start within ${LAUNCH_WAIT}s, or its settings were refused (see $LOGS/$name.log)"
   fi
   PENDING_LAUNCHER=""
@@ -604,6 +608,7 @@ start_rails() {
     done
   fi
   claim "$(service_pid "$name")" "local-prod $name"
+  rm -f "$pending"
 }
 
 # Post-start (M1.2): Kitchen's employee app goes on through the staff app,
@@ -655,6 +660,7 @@ main() {
   ensure_dirs
   check_run_json
   check_home_state
+  reconcile_pending_claims
   check_chromium
   begin_build
   ensure_secrets

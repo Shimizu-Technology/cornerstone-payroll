@@ -31,4 +31,12 @@ PY
   exit 0
 fi
 printf 'bundle %s db=%s\n' "$*" "${DATABASE_URL##*@}" >>"$STUB_LOG"
+# A running Puma, for ownership tests ($STUB_DIR/serve names its log): it
+# keeps this pid, records its working directory and stdout for the lsof stub,
+# and runs under a Puma-like command line until killed.
+if [[ -f "$STUB_DIR/serve" && " $* " == *" puma "* && " $* " =~ (tcp://127\.0\.0\.1:[0-9]+) ]]; then
+  pwd -P >"$STUB_DIR/cwd.$$"
+  cat "$STUB_DIR/serve" >"$STUB_DIR/stdout.$$"
+  exec -a "puma ${BASH_REMATCH[1]}" sleep 600
+fi
 exit "$(cat "$STUB_DIR/bundle.exit" 2>/dev/null || echo 0)"

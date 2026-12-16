@@ -119,10 +119,14 @@ async function secondFactor(page, code) {
 }
 
 async function enrollTotp(page, key) {
-  const seed = await page.evaluate(async () => (await window.Clerk.user.createTOTP()).secret)
+  const { seed, userId } = await page.evaluate(async () => ({ seed: (await window.Clerk.user.createTOTP()).secret, userId: window.Clerk.user.id }))
   qaSecret(['totp-store', key], seed)
+  // Recorded before Clerk is asked: if verification succeeds and the record
+  // below never gets written, clerk_setup.py still keeps the requirement.
+  qaSecret(['totp-pending', key, userId])
   const code = totpCode(key)
-  await page.evaluate(async (code) => { await window.Clerk.user.verifyTOTP({ code }) }, code)
+  const verified = await page.evaluate(async (code) => (await window.Clerk.user.verifyTOTP({ code }))?.verified === true, code)
+  if (!verified) throw new Error(`Clerk did not verify ${key}'s TOTP code; its enrollment is not recorded`)
   // Only now, with Clerk's verification done, does the inventory record it.
   qaSecret(['totp-enrolled', key])
 }

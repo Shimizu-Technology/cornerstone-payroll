@@ -2,5 +2,11 @@
 # dev-lifecycle stub: logs the call; exits with $STUB_DIR/dev-lifecycle.exit.
 # clean_env drops the test's variables but keeps HOME (the test's $T/home).
 STUB_DIR="${STUB_DIR:-$HOME/../stub}" STUB_LOG="${STUB_LOG:-$HOME/../stub.log}"
+# An injected pause: with $STUB_DIR/dev-lifecycle.pause, a claim records its
+# pid in dev-lifecycle.paused and hangs, unlogged, until killed.
+if [[ "$1" == claim && -f "$STUB_DIR/dev-lifecycle.pause" ]]; then
+  echo $$ >"$STUB_DIR/dev-lifecycle.paused"
+  exec sleep 600
+fi
 printf 'dev-lifecycle %s\n' "$*" >>"$STUB_LOG"
 exit "$(cat "$STUB_DIR/dev-lifecycle.exit" 2>/dev/null || echo 0)"

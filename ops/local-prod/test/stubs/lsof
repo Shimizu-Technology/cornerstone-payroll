@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # lsof stub: a loopback port's listener is $STUB_DIR/port.<port> (a pid; UDP:
 # udp.<port>);
-# Caddy's own listeners are $STUB_DIR/caddy.tcp and caddy.udp (lsof -Fn lines).
+# Caddy's own listeners are $STUB_DIR/caddy.tcp and caddy.udp (lsof -Fn lines);
+# a process's working directory and stdout are $STUB_DIR/cwd.<pid> and stdout.<pid>.
 # clean_env drops the test's variables but keeps HOME (the test's $T/home).
 STUB_DIR="${STUB_DIR:-$HOME/../stub}" STUB_LOG="${STUB_LOG:-$HOME/../stub.log}"
 printf 'lsof %s\n' "$*" >>"$STUB_LOG"
@@ -12,6 +13,10 @@ if [[ "$args" == *" -t "* && "$args" =~ -iTCP@127\.0\.0\.1:([0-9]+) ]]; then
 elif [[ "$args" == *" -t "* && "$args" =~ -iUDP@127\.0\.0\.1:([0-9]+) ]]; then
   port="${BASH_REMATCH[1]}"
   [[ -f "$STUB_DIR/udp.$port" ]] && cat "$STUB_DIR/udp.$port"
+elif [[ "$args" =~ \ -p\ ([0-9]+)\ -d\ (cwd|1)\  ]]; then
+  # A process's working directory or stdout: $STUB_DIR/cwd.<pid>, stdout.<pid>.
+  file="$STUB_DIR/${BASH_REMATCH[2]/1/stdout}.${BASH_REMATCH[1]}"
+  [[ -f "$file" ]] && sed 's/^/n/' "$file"
 elif [[ "$args" == *" -p "* && "$args" == *" -iTCP "* && "$args" == *" -Fn "* ]]; then
   [[ -f "$STUB_DIR/caddy.tcp" ]] && sed 's/^/n/' "$STUB_DIR/caddy.tcp"
 elif [[ "$args" == *" -p "* && "$args" == *" -iUDP "* ]]; then

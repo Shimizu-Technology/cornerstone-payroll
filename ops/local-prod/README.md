@@ -84,7 +84,7 @@ Employee 07 on Kitchen keeps an unlinked address (`qa-employee-07+clerk_test@exa
 
 Provision and reset both refuse to finish while an identity that ever had TOTP lacks it, including one whose user was replaced: the requirement is kept per identity in the inventory. An operator clears it deliberately with `python3 -I ops/local-prod/qa_secrets.py totp-forget <key>`, and the next sign-in enrolls again.
 
-**TOTP.** Each identity enrolls on its first sign-in, through its own session (`qa_browser.mjs`). The seed goes straight into Keychain item `cornerstone-local-qa-<role>` (for example `cornerstone-local-qa-admin`) through `qa_secrets.py`, which never prints it. The enrollment is recorded in the inventory. `qa_secrets.py totp-code <key>` prints a current code.
+**TOTP.** Each identity enrolls on its first sign-in, through its own session (`qa_browser.mjs`). The seed goes straight into Keychain item `cornerstone-local-qa-<role>` (for example `cornerstone-local-qa-admin`) through `qa_secrets.py`, which never prints it. Before Clerk is asked to verify the first code, the inventory records a pending requirement for that user; the enrollment is recorded only once Clerk answers `verified: true`. If that last record never gets written, the next provision or reset keeps the requirement when the user has TOTP or was replaced. `qa_secrets.py totp-code <key>` prints a current code.
 
 ### Safety rails
 

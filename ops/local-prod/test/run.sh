@@ -446,6 +446,81 @@ test_a_suspended_launcher_escalated_to_sigkill_leaves_no_descendants() {
   assert_nothing_launched
 }
 
+# -- ownership across the window between exec and the claim -------------------
+
+# Starts staff (a stub Puma that keeps running) under session-1, pauses its
+# dev-lifecycle claim (after validated_env.py exec'd it, before up.sh claimed
+# it) and SIGKILLs up.sh there. Sets SERVICE_PID: the unclaimed service.
+interrupt_before_the_claim() {
+  echo "$LOGS/staff.log" >"$STUB_DIR/serve"
+  touch "$STUB_DIR/dev-lifecycle.pause"
+  DEV_LIFECYCLE_SESSION=session-1 bash -c \
+    'source "$1/up.sh"; set +e; PG_BIN="$2"; LAUNCH_WAIT=30; start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110' \
+    _ "$LP_SRC" "$TEST_DIR/stubs" >"$T/launch.out" 2>&1 &
+  local shell=$!
+  echo "$shell" >>"$T/pids"
+  for _ in {1..120}; do [[ -s "$STUB_DIR/dev-lifecycle.paused" ]] && break; sleep 0.25; done
+  [[ -s "$STUB_DIR/dev-lifecycle.paused" ]] || fail "start_rails never reached its claim: $(cat "$T/launch.out")"
+  cat "$STUB_DIR/dev-lifecycle.paused" >>"$T/pids"
+  kill -KILL "$shell" "$(cat "$STUB_DIR/dev-lifecycle.paused")"
+  rm -f "$STUB_DIR/dev-lifecycle.pause"
+  SERVICE_PID="$(cat "$RUN/staff.pid")"
+  echo "$SERVICE_PID" >>"$T/pids"
+  kill -0 "$SERVICE_PID" 2>/dev/null || fail "the service is not running"
+  [[ "$(service_pid staff)" == "$SERVICE_PID" ]] || fail "the service is not recognized as staff"
+  assert_file "$RUN/staff.claim-pending"
+  assert_not_contains "$(stub_log)" "dev-lifecycle claim"
+}
+
+test_a_service_left_unclaimed_by_a_killed_up_sh_is_claimed_by_the_next_up_sh() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  interrupt_before_the_claim
+  # What the next up.sh runs before anything else starts.
+  DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims >/dev/null 2>&1 || fail "reconcile_pending_claims failed"
+  assert_contains "$(stub_log)" "dev-lifecycle claim --session session-2 --reason local-prod staff process $SERVICE_PID"
+  assert_no_file "$RUN/staff.claim-pending"
+  kill -0 "$SERVICE_PID" 2>/dev/null || fail "reconciling stopped the service"
+  # Once the service is gone, a leftover marker is just removed.
+  : >"$RUN/staff.claim-pending"
+  kill "$SERVICE_PID"
+  for _ in {1..20}; do kill -0 "$SERVICE_PID" 2>/dev/null || break; sleep 0.1; done
+  : >"$STUB_LOG"
+  DEV_LIFECYCLE_SESSION=session-3 reconcile_pending_claims >/dev/null 2>&1 || fail "reconcile_pending_claims failed"
+  assert_no_file "$RUN/staff.claim-pending"
+  assert_not_contains "$(stub_log)" "dev-lifecycle claim"
+}
+
+test_a_service_left_unclaimed_by_a_killed_up_sh_is_claimed_and_released_by_down_sh() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  interrupt_before_the_claim
+  local out
+  out="$(DEV_LIFECYCLE_SESSION=session-2 LOCAL_PROD_HOME="$STATE" bash "$LP_SRC/down.sh" 2>&1)" || fail "down.sh failed: $out"
+  assert_contains "$out" "claimed staff ($SERVICE_PID), left unclaimed by an interrupted start"
+  local claimed released
+  claimed="$(grep -n "dev-lifecycle claim --session session-2 --reason local-prod staff process $SERVICE_PID" "$STUB_LOG" | cut -d: -f1)"
+  released="$(grep -n "dev-lifecycle release --session session-2 process $SERVICE_PID" "$STUB_LOG" | cut -d: -f1)"
+  [[ -n "$claimed" && -n "$released" && "$claimed" -lt "$released" ]] || fail "expected a claim, then a release: $(stub_log)"
+  ! kill -0 "$SERVICE_PID" 2>/dev/null || fail "down.sh left the service running"
+  assert_no_file "$RUN/staff.claim-pending"
+}
+
+test_a_claimed_service_leaves_no_pending_marker() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/staff.log" >"$STUB_DIR/serve"
+  DEV_LIFECYCLE_SESSION=session-1 start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110 >/dev/null 2>&1 ||
+    fail "start_rails failed: $(cat "$LOGS/staff.log")"
+  local pid; pid="$(cat "$RUN/staff.pid")"
+  echo "$pid" >>"$T/pids"
+  assert_contains "$(stub_log)" "dev-lifecycle claim --session session-1 --reason local-prod staff process $pid"
+  assert_no_file "$RUN/staff.claim-pending"
+}
+
 test_maint_and_smoke_refuse_path_overrides_in_audit_mode() {
   local script
   for script in maint.sh smoke.sh; do
