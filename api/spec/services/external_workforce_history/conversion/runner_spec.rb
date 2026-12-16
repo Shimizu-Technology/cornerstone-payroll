@@ -467,6 +467,36 @@ RSpec.describe ExternalWorkforceHistory::Conversion::Runner do
         expect(items["91"]).to have_attributes(disposition: "converted", target_type: "TimekeepingSite")
       end
 
+      it "refuses a native enforcement word on clock_in_location_enforced, which only carries true or false" do
+        snapshot, = convert_ready!(worker_rows + live_location(enforced: "flag"))
+        items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+        expect(items["95"]).to have_attributes(disposition: "unmatched", reason_code: "location_enforcement_invalid", owner: "source_data")
+        expect(items["91"]).to have_attributes(disposition: "converted", target_type: "TimekeepingSite")
+        expect(in_company.call { TimekeepingLocationPolicy.count }).to eq(0)
+      end
+
+      it "refuses an out-of-range pin as a site problem and still converts the location rule" do
+        records = worker_rows + settings([ 91, "clock_in_location_name", "AIRE Services Guam" ], [ 92, "clock_in_location_latitude", "91" ],
+          [ 93, "clock_in_location_longitude", "144.79611939999998" ], [ 94, "clock_in_location_radius_meters", "75" ], [ 95, "clock_in_location_enforced", "true" ])
+        snapshot, result = convert_ready!(records)
+        expect(result[:status]).to eq("completed_with_exceptions")
+        items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+        %w[91 92 93 94].each do |id|
+          expect(items[id]).to have_attributes(disposition: "unmatched", reason_code: "site_invalid", owner: "source_data")
+        end
+        expect(items["92"].reason).to include("Latitude must be between -90 and 90")
+        expect(items["95"]).to have_attributes(disposition: "converted", target_type: "TimekeepingLocationPolicy")
+        expect(in_company.call { [ TimekeepingSite.count, TimekeepingLocationPolicy.sole.enforcement ] }).to eq([ 0, "require" ])
+      end
+
+      it "compares names as text, so \"01\" and \"1\" are two different site names" do
+        snapshot, = convert_ready!(worker_rows + settings([ 91, "clock_in_location_name", "01" ], [ 97, "site_name", "1" ], [ 95, "clock_in_location_enforced", "true" ]))
+        items = conversion_items(company, snapshot).select { |row| row.record_type == "setting" }.index_by(&:source_id)
+        expect(items["91"]).to have_attributes(disposition: "unmatched", reason_code: "location_setting_conflict")
+        expect(items["97"]).to have_attributes(disposition: "unmatched", reason_code: "location_setting_conflict")
+        expect(in_company.call { TimekeepingSite.count }).to eq(0)
+      end
+
       it "uses the canonical key when both names carry the same value" do
         snapshot, result = convert_ready!(worker_rows + live_location + settings([ 97, "site_name", "AIRE Services Guam" ], [ 98, "location_radius_meters", "75.0" ]))
         expect(result[:status]).to eq("completed")

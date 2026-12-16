@@ -455,18 +455,24 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
       inner = aire_inner.merge("late_hours" => 1.5, "policy_revision" => "1.0")
       checksum = TimeTracking::CanonicalPayload.checksum(inner)
       exported = rendered(inner, &:to_s)
+      exported_scientific = rendered(inner) { |float| BigDecimal(float.to_s).to_s("E") }
+      expect(exported_scientific["late_hours"]).to eq("0.15e1")
       stored = ->(public_id) { instance_double(TimeTrackingImport, external_batch_id: public_id, external_batch_checksum: checksum, raw_payload: inner.merge("export" => { "checksum" => checksum })) }
       chain = double("TimeTrackingImportChain")
       allow(TimeTrackingImport).to receive(:where).with(company_id: company.id).and_return(chain)
       allow(chain).to receive_message_chain(:where, :not, :select, :index_by).and_return(
-        "b_import" => stored.call("b_import"), "b_import_tampered" => stored.call("b_import_tampered")
+        %w[b_import b_import_tampered b_import_scientific b_import_scientific_tampered b_import_scientific_lossy].to_h { |id| [ id, stored.call(id) ] }
       )
 
       rows = batch_rows("aire-batch-import-backed") do
         [
           bundle_record("payroll_batch", aire_payroll_batch(301, public_id: "b_import", inner_payload: exported, checksum: checksum)),
           bundle_record("payroll_batch", aire_payroll_batch(302, public_id: "b_import_tampered", inner_payload: exported.merge("late_hours" => "2.5"), checksum: checksum)),
-          bundle_record("payroll_batch", aire_payroll_batch(303, public_id: "b_no_import", inner_payload: exported, checksum: checksum))
+          bundle_record("payroll_batch", aire_payroll_batch(303, public_id: "b_no_import", inner_payload: exported, checksum: checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(304, public_id: "b_import_scientific", inner_payload: exported_scientific, checksum: checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(305, public_id: "b_import_scientific_tampered", inner_payload: exported_scientific.merge("late_hours" => "0.25e1"), checksum: checksum)),
+          # Rounds to the same Float as 1.5 but is a different number.
+          bundle_record("payroll_batch", aire_payroll_batch(306, public_id: "b_import_scientific_lossy", inner_payload: exported_scientific.merge("late_hours" => "0.15000000000000000001e1"), checksum: checksum))
         ]
       end
 
@@ -476,6 +482,69 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
       expect(rows["payroll_batch:302"].summary_evidence["checksum_mismatch_reasons"]).to include("batch_payload_checksum_mismatch")
       # Without Cornerstone's own copy there is nothing to check it against, so it still fails closed.
       expect(rows["payroll_batch:303"]).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+      expect(rows["payroll_batch:304"]).to have_attributes(checksum_status: "verified", disposition: "converted")
+      expect(rows["payroll_batch:304"].summary_evidence["batch_checksum_verification"]).to eq("verified_via_cornerstone_import")
+      %w[305 306].each do |id|
+        expect(rows["payroll_batch:#{id}"]).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+        expect(rows["payroll_batch:#{id}"].summary_evidence["checksum_mismatch_reasons"]).to include("batch_payload_checksum_mismatch")
+      end
+    end
+
+    it "refuses an altered number that rounds to the same Float as the genuine one" do
+      # 37.50000000000000001 is not 37.5, but both become the Float 37.5.
+      expect(BigDecimal("37.50000000000000001").to_f).to eq(37.5)
+      genuine = rendered(aire_inner, &:to_s)
+      altered = genuine.deep_dup.tap { |copy| copy["summary"]["total_hours"] = "37.50000000000000001" }
+      altered_scientific = genuine.deep_dup.tap { |copy| copy["summary"]["total_hours"] = "0.3750000000000000001e2" }
+      overflowing = genuine.deep_dup.tap { |copy| copy["summary"]["overtime_hours"] = "1.0e400" }
+
+      rows = batch_rows("aire-batch-lossy") do
+        [
+          bundle_record("payroll_batch", aire_payroll_batch(401, public_id: "b_genuine", inner_payload: genuine, checksum: aire_checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(402, public_id: "b_altered", inner_payload: altered, checksum: aire_checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(403, public_id: "b_altered_scientific", inner_payload: altered_scientific, checksum: aire_checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(404, public_id: "b_overflowing", inner_payload: overflowing, checksum: aire_checksum))
+        ]
+      end
+
+      expect(rows["payroll_batch:401"]).to have_attributes(checksum_status: "verified", disposition: "converted")
+      %w[402 403 404].each do |id|
+        expect(rows["payroll_batch:#{id}"]).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+        expect(rows["payroll_batch:#{id}"].summary_evidence["checksum_mismatch_reasons"]).to include("batch_payload_checksum_mismatch")
+      end
+    end
+
+    it "refuses a supplied payload that is not a JSON object, even with a matching import or canonical JSON" do
+      canonical_text = JSON.generate(TimeTracking::CanonicalPayload.canonicalize(aire_inner))
+      imported = ->(public_id) { instance_double(TimeTrackingImport, external_batch_id: public_id, external_batch_checksum: aire_checksum, raw_payload: aire_inner.merge("export" => { "checksum" => aire_checksum })) }
+      chain = double("TimeTrackingImportChain")
+      allow(TimeTrackingImport).to receive(:where).with(company_id: company.id).and_return(chain)
+      allow(chain).to receive_message_chain(:where, :not, :select, :index_by).and_return(
+        "b_malformed" => imported.call("b_malformed"), "b_array_text" => imported.call("b_array_text"), "b_absent" => imported.call("b_absent")
+      )
+
+      rows = batch_rows("aire-batch-invalid-inner") do
+        [
+          bundle_record("payroll_batch", aire_payroll_batch(501, public_id: "b_malformed", inner_payload: "{\"employees\": [", checksum: aire_checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(502, public_id: "b_array_text", inner_payload: "[1, 2]", checksum: aire_checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(503, public_id: "b_list_canonical", inner_payload: [ "tampered" ], checksum: aire_checksum,
+            canonical_payload_json: canonical_text)),
+          bundle_record("payroll_batch", aire_payroll_batch(504, public_id: "b_text_canonical", inner_payload: "not json", checksum: aire_checksum,
+            canonical_payload_json: canonical_text)),
+          # Controls: no payload at all still verifies through the import and through canonical JSON.
+          bundle_record("payroll_batch", aire_payroll_batch(505, public_id: "b_absent", checksum: aire_checksum).except("payload")),
+          bundle_record("payroll_batch", aire_payroll_batch(506, public_id: "b_absent_canonical", checksum: aire_checksum, canonical_payload_json: canonical_text).except("payload"))
+        ]
+      end
+
+      %w[501 502 503 504].each do |id|
+        expect(rows["payroll_batch:#{id}"]).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+        expect(rows["payroll_batch:#{id}"].summary_evidence["checksum_mismatch_reasons"]).to include("batch_payload_checksum_mismatch")
+      end
+      expect(rows["payroll_batch:505"]).to have_attributes(checksum_status: "verified")
+      expect(rows["payroll_batch:505"].summary_evidence["batch_checksum_verification"]).to eq("verified_via_cornerstone_import")
+      expect(rows["payroll_batch:506"]).to have_attributes(checksum_status: "verified")
+      expect(rows["payroll_batch:506"].summary_evidence["batch_checksum_verification"]).to eq("verified_exact_canonical_json")
     end
   end
 

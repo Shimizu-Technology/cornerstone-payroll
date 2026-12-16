@@ -25,6 +25,7 @@ module ExternalWorkforceHistory
     # or BigDecimal#to_s scientific form ("0.375e2").
     AIRE_NUMERIC_TEXT_REGEX = /\A-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\z/
     AIRE_DECIMAL_TEXT_REGEX = /\A-?\d+\.\d+(?:[eE][+-]?\d+)?\z/
+    INVALID_BATCH_PAYLOAD = Object.new.freeze
 
     # Keys serialized as Ruby Floats by AIRE's Payroll::BatchBuilder +
     # Payroll::CanonicalPayload (via BigDecimal#to_f), which p3.12 exports
@@ -2090,7 +2091,10 @@ module ExternalWorkforceHistory
         canonical_json_text = payload["canonical_payload_json"].presence || payload["raw_canonical_payload"].presence
         inner = batch_inner_payload(payload["payload"])
 
-        if canonical_json_text.is_a?(String)
+        if inner == INVALID_BATCH_PAYLOAD
+          # A payload was supplied but is not a JSON object: nothing vouches for it.
+          reasons << "batch_payload_checksum_mismatch"
+        elsif canonical_json_text.is_a?(String)
           if verify_exact_canonical_json(embedded, canonical_json_text, inner)
             verification_mode = "verified_exact_canonical_json"
           else
@@ -2121,15 +2125,18 @@ module ExternalWorkforceHistory
       [ embedded, reasons + [ "batch_payload_not_canonical" ], nil ]
     end
 
-    # A bundle may carry the batch's jsonb payload column as JSON text rather than an
-    # object. Parsed here with plain JSON so AIRE's Floats keep the type they were hashed with.
+    # The batch's inner payload: nil when the bundle carries none, the object itself, or
+    # the object parsed from JSON text (plain JSON, so AIRE's Floats keep the type they were
+    # hashed with). Anything else that was supplied (malformed text, a non-object) is
+    # INVALID_BATCH_PAYLOAD and never verifies.
     def batch_inner_payload(value)
-      return value unless value.is_a?(String) && value.lstrip.start_with?("{")
+      return value if value.nil? || value.is_a?(Hash)
+      return INVALID_BATCH_PAYLOAD unless value.is_a?(String)
 
       parsed = JSON.parse(value)
-      parsed.is_a?(Hash) ? parsed : value
+      parsed.is_a?(Hash) ? parsed : INVALID_BATCH_PAYLOAD
     rescue JSON::ParserError
-      value
+      INVALID_BATCH_PAYLOAD
     end
 
     def canonical_sha256_or_nil(inner)
@@ -2191,20 +2198,27 @@ module ExternalWorkforceHistory
         value.map { |child| aire_canonicalize_value(child, mode: mode, key_name: key_name) }
       when String
         if mode == :known_float_keys && key_name.in?(AIRE_BATCH_FLOAT_KEYS) && value.match?(AIRE_NUMERIC_TEXT_REGEX)
-          BigDecimal(value).to_f
+          exact_float(BigDecimal(value)) || value
         elsif mode == :decimal_strings && !key_name.in?(AIRE_STRING_VERSION_KEYS) && value.match?(AIRE_DECIMAL_TEXT_REGEX)
-          BigDecimal(value).to_f
+          exact_float(BigDecimal(value)) || value
         else
           value
         end
       when Integer
         # AIRE hashed every hours value as a Float, so a whole number exported as 8 was 8.0.
-        mode == :known_float_keys && key_name.in?(AIRE_BATCH_FLOAT_KEYS) ? value.to_f : value
+        mode == :known_float_keys && key_name.in?(AIRE_BATCH_FLOAT_KEYS) ? (exact_float(BigDecimal(value)) || value) : value
       when BigDecimal
         value.to_f
       else
         value
       end
+    end
+
+    # The Float AIRE would have hashed for this exact decimal, or nil when no Float holds it
+    # exactly (it rounds or overflows), so a different number can never reproduce the checksum.
+    def exact_float(decimal)
+      float = decimal.to_f
+      float.finite? && BigDecimal(float.to_s) == decimal ? float : nil
     end
 
     def payloads_numerically_equivalent?(canonical_val, snapshot_val)
@@ -2230,7 +2244,8 @@ module ExternalWorkforceHistory
     end
 
     def numeric_string_matches_float?(text, float_val)
-      return false unless float_val.finite? && text.match?(NUMERIC_STRING_REGEX)
+      # Plain digits or BigDecimal#to_s scientific text ("0.15e1"); the exact round trip below refuses any other number.
+      return false unless float_val.finite? && text.match?(AIRE_NUMERIC_TEXT_REGEX)
 
       dec = BigDecimal(text)
       dec.to_f == float_val && dec == BigDecimal(float_val.to_s)

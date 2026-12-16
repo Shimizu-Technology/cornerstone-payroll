@@ -473,6 +473,31 @@ RSpec.describe "Converting historical time entries (p3.13 / #886)" do
       expect(in_company.call { TimekeepingWorkChoiceRecord.count }).to eq(0)
     end
 
+    it "leaves a denied entry's break, revision and review batch item unmatched with it and still reconciles" do
+      denied = aire_entry(2590, user_id: 11, approval_status: "denied", approved_by_id: 3, approved_at: "2026-11-04T01:00:00.000Z")
+      snapshot = convert!([
+        rec.call("time_entry", denied),
+        rec.call("time_entry_break", aire_break(690, time_entry_id: 2590)),
+        rec.call("time_entry_revision", aire_revision(990, source_time_entry_id: 2590, source_version: 1, snapshot: aire_entry(2590, user_id: 11, hours: "7.50"))),
+        rec.call("review_batch", aire_batch(9)),
+        rec.call("review_batch_item", aire_batch_item(91, review_batch_id: 9, time_entry_id: 2590))
+      ])
+
+      expect(item(snapshot, "time_entry", 2590)).to have_attributes(disposition: "unmatched", reason_code: "denied_in_aire")
+      { "time_entry_break" => 690, "time_entry_revision" => 990, "review_batch_item" => 91 }.each do |type, id|
+        child = item(snapshot, type, id)
+        expect(child).to have_attributes(disposition: "unmatched", reason_code: "parent_unmatched", owner: "source_data", target_id: nil)
+        expect(child.facts).to include("parent_reason_code" => "denied_in_aire")
+      end
+      expect(in_company.call { [ TimekeepingShift.count, TimekeepingBreak.count, TimekeepingShiftCorrection.count, TimekeepingShiftReviewDecision.count ] }).to eq([ 0, 0, 0, 0 ])
+
+      report = reconcile(company, snapshot)
+      %w[time_entries breaks revisions_and_corrections review_batch_items].each do |entity|
+        expect(report[:entities].find { |row| row[:entity] == entity }).to include(converted: 0, unmatched: 1, not_attempted: 0, unexplained_difference: 0)
+      end
+      expect(report).to include(reconciled: true, unexplained_difference_total: 0)
+    end
+
     it "treats rejected and declined like denied" do
       snapshot = convert!([
         rec.call("time_entry", aire_entry(2580, user_id: 11, approval_status: "rejected")),
