@@ -996,6 +996,12 @@ test_stub_sessions_refuse_to_mint_outside_local_stub_settings() {
   done
   grep -v '^LOCAL_CLERK_MODE=' "$T/common.env" >"$ENVS/common.env"
   expect_refusal "does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub" "${mint[@]}"
+  cp "$T/common.env" "$ENVS/common.env"
+  # A stub token goes only to the mirror, over TLS.
+  local url
+  for url in "http://api.cornerstone.localhost:8443/up" "https://api.clerk.com/v1/users" "https://cornerstone.localhost.evil.test/up"; do
+    expect_refusal "refusing to send a stub token" python3 -I "$LP_SRC/stub_session.py" request "$STATE" qa-admin "$STAFF_ORIGIN" GET "$url"
+  done
   rm "$ENVS/common.env"
   expect_refusal "does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub" "${mint[@]}"
   expect_refusal "does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub" python3 -I "$LP_SRC/stub_session.py" keys "$STATE"

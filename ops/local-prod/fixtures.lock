@@ -37,7 +37,7 @@ data c2e6c20284fc7800c071bdf72bbf20bbd7165165e7c78a0a992e8525da90a1fa api/app/se
 data f56e45c11014bb7b02532fb6322215bc7d644c373100413bee281498bb1a0c4d api/app/services/platform_plan_catalog.rb
 
 # Run by local_prod:synthetic:bootstrap.
-bootstrap a24d1e87a30e0a9790fce8655220e884fb5e959081ffde25571b159aa7378c05 ops/local-prod/bootstrap.rb
+bootstrap ae1a5b729faaef271c51a563e4c5d096ad2b23472cd88d5fe2f062249b19aff7 ops/local-prod/bootstrap.rb
 
 # The managed identities and timekeeping fixtures bootstrap.rb and the Clerk
 # scripts (clerk_guard.py, clerk_setup.py, clerk_stub.py) read.

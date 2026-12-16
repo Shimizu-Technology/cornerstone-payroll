@@ -68,6 +68,15 @@ RSpec.describe LocalDeployment::MailEvents do
     end
   end
 
+  it "in a local copy, never lets a refusal's log replace the refusal the caller gets" do
+    employee = create(:employee, company: demo, email: "unlisted@example.com")
+    local do
+      allow(described_class).to receive(:record).and_raise(RuntimeError, "log failed")
+      expect(EmployeeLinks::Invite.new(employee: employee, actor: nil, delivery: "email").send(:record_refusal, EmployeeLinks::Error.new("x")))
+        .to be_nil
+    end
+  end
+
   it "logs one decision per recipient and outcome in a message, however often the recipient is checked" do
     local do
       described_class.message(channel: "payroll_reminder", company: demo) do

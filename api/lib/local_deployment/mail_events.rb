@@ -102,7 +102,7 @@ module LocalDeployment
         file.flock(File::LOCK_EX)
         file.write("#{line}\n")
       end
-    rescue SystemCallError, IOError, KeyError => error
+    rescue StandardError => error
       Rails.logger.warn("[LocalDeployment::MailEvents] event not written: #{error.class}") if defined?(Rails)
     end
   end

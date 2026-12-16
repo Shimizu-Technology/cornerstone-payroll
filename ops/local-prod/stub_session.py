@@ -34,12 +34,14 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import ssl
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 # Run with python3 -I, which leaves this directory off sys.path.
@@ -125,7 +127,14 @@ def token(state, identity, azp, ttl=600):
     return f"{signing_input}.{b64url(signature)}"
 
 
+MIRROR_HOST = re.compile(r"\A([a-z0-9-]+\.)*cornerstone\.localhost\Z")
+
+
 def call(state, bearer, method, url, company=None, link=None, body=None, origin=None):
+    # A stub token goes only to the mirror itself, over TLS.
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not MIRROR_HOST.match(parsed.hostname or "") or parsed.username or parsed.password:
+        sys.exit(f"stub_session.py: refusing to send a stub token to {parsed.scheme}://{parsed.hostname}: only https://*.cornerstone.localhost")
     context = ssl.create_default_context(cafile=os.path.join(state, "certs", "ca-bundle.pem"))
     headers = {"Authorization": f"Bearer {bearer}", "Accept": "application/json"}
     # A browser sends its page's origin; the employee API resolves the tenant from it.

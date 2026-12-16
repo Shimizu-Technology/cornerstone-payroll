@@ -100,6 +100,8 @@ module EmployeeLinks
 
       LocalDeployment::MailEvents.record("refused", recipient: @employee.email, reason: REFUSAL_REASONS.fetch(error.message, "invite_refused"),
         channel: InviteEmail::CHANNEL, company_id: @employee.company_id)
+    rescue StandardError
+      nil # The log is evidence only; the caller still gets the original refusal.
     end
 
     # A bound employee-only login that had a link to this employee record

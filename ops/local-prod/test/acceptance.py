@@ -195,11 +195,14 @@ def phase_isolation(p):
             p.check(f"{label}: {name} {'read with its known id' if expect == 'read' else 'refused'} (HTTP {status})", ok)
         evidence["api"].extend(rows)
 
-    p.rails("maint", "grant_viewer.rb", "grant", marker="GRANT")
+    granted = p.rails("maint", "grant_viewer.rb", "grant", marker="GRANT")
     try:
         probe("qa-client-viewer", catering["company_id"], catering, "read", "Catering's own client (qa-client-viewer, granted Catering as manager for the test)")
     finally:
-        p.rails("maint", "grant_viewer.rb", "revoke", marker="GRANT")
+        restored = json.loads(p.rails("maint", "grant_viewer.rb", "revoke", granted, marker="GRANT"))
+        p.check("the probe's Catering grant, approval and manager access are undone", restored.get("restored")
+                and (restored.get("grant_present") is False or not json.loads(granted)["grant_created"])
+                and restored.get("access_level") == json.loads(granted)["prior_access_level"], restored)
     probe("qa-client-manager", kitchen["company_id"], kitchen, "read", "Kitchen's client (qa-client-manager)")
     probe("qa-client-manager", catering["company_id"], catering, "refuse", "qa-client-manager asking for Catering's workspace")
     probe("qa-client-manager", kitchen["company_id"], catering, "refuse", "qa-client-manager asking for Catering's ids in Kitchen's workspace")
@@ -557,7 +560,9 @@ def phase_reset(p):
                                   "digest_after_changes": changed, "storage": storage_files(p.state), "mail": mail_subjects(p.state)})
 
     old_home = p.state
-    run = subprocess.run([str(LP / "audit.sh"), "reset"], env={k: v for k, v in p.env().items() if k not in ("LOCAL_PROD_HOME", "LOCAL_PROD_AUDIT_RUN")},
+    # main() requires a stub-mode home, and audit.sh resets in the run's own mode.
+    reset_env = {k: v for k, v in p.env().items() if k not in ("LOCAL_PROD_HOME", "LOCAL_PROD_AUDIT_RUN")} | {"LOCAL_PROD_CLERK_MODE": "stub"}
+    run = subprocess.run([str(LP / "audit.sh"), "reset"], env=reset_env,
                          capture_output=True, text=True, timeout=3600)
     (p.out / "audit-reset.log").write_text(run.stdout + run.stderr, encoding="utf-8")
     if not p.check("audit.sh reset finishes", run.returncode == 0, run.stderr[-300:]):

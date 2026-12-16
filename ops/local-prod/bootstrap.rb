@@ -300,12 +300,17 @@ isolation.fetch("companies").each do |spec|
       # reviewer can only record time after the worker's group assignment.
       action_key = "lp-isolation-#{key}"
       unless TimekeepingPunch.exists?(company_id: company.id, client_action_key: [ "#{action_key}-in", "#{action_key}-out" ])
+        # Exactly one second long, whatever the scheduling, so every build
+        # stores the same worked time. It starts at the next whole second
+        # (after the worker's assignment) and both instants are past when used.
         entry = Timekeeping::StaffAssistedEntry.new
+        clocked_in_at = Time.current.change(usec: 0) + 1.second
+        sleep(clocked_in_at - Time.current + 0.1)
         opened = entry.clock_in!(company: company, actor: actor, employee_id: employee.id, action_key: "#{action_key}-in",
-          clocked_in_at: Time.current.iso8601(6), reason: shift.fetch("reason"))
-        sleep 1
+          clocked_in_at: clocked_in_at.iso8601(6), reason: shift.fetch("reason"))
+        sleep 1.5
         entry.clock_out!(company: company, actor: actor, employee_id: employee.id, shift_id: opened.payload.dig("shift", "id"),
-          action_key: "#{action_key}-out", clocked_out_at: Time.current.iso8601(6), reason: shift.fetch("reason"))
+          action_key: "#{action_key}-out", clocked_out_at: (clocked_in_at + 1.second).iso8601(6), reason: shift.fetch("reason"))
       end
       day = Time.find_zone!("Pacific/Guam").today - shift.fetch("days_ago")
 
