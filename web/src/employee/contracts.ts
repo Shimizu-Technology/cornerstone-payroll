@@ -96,8 +96,8 @@ export interface EmployeeContextInfo {
   formerAccessUntil: string | null;
   /** Shown only when the API knows it from a real upcoming pay period or a confirmed schedule (§8a). */
   nextPayday: string | null;
-  /** True while nextPayday comes from the pay schedule and no pay period exists yet. */
-  nextPaydayExpected: boolean;
+  /** True while nextPayday comes from the pay schedule and no pay period exists yet. parseContext always sets it; missing means a real date. */
+  nextPaydayExpected?: boolean;
   w4Task?: { state: 'open' | 'submitted'; dueOn: string | null };
   /** Per-company W-2 setting (§8a). Null when the company hasn't set it. */
   w2Delivery: W2Delivery | null;

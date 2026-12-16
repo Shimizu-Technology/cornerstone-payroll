@@ -33,6 +33,9 @@ describe('employee API contracts', () => {
     });
     expect(info).toMatchObject({ firstName: 'Tala', status: 'former', w2Delivery: 'handed_out', features: { stubs: true, taxForms: true, profileRequests: false } });
     expect(parseContext({ w2_delivery: 'carrier pigeon' }).w2Delivery).toBeNull();
+    // Only a literal true marks the payday as the schedule's expected one.
+    expect(parseContext({ next_payday: '2026-12-24', next_payday_expected: true })).toMatchObject({ nextPayday: '2026-12-24', nextPaydayExpected: true });
+    expect(parseContext({ next_payday: '2026-12-24', next_payday_expected: 'yes' }).nextPaydayExpected).toBe(false);
   });
 
   it('keeps only a safe supervisor workspace link (#874)', () => {

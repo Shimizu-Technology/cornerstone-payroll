@@ -29,14 +29,17 @@ module PaySchedule
     # manual-dates draft's date is tentative). A void+redo correction run
     # stands in for the run it replaced, as in PayPeriod.reportable_periods.
     # If the next run's date isn't settled, there is none rather than a later one.
+    # A run already committed for today is paid: the next payday is after it,
+    # as on the client dashboard, which drops finished runs.
     def self.real_period(company_id, today: PayrollBusinessClock.today)
       period = next_open_run(company_id, today)
       period if period && settled?(period)
     end
 
     def self.next_open_run(company_id, today)
-      regular_runs(company_id).where(status: OPEN_STATUSES, correction_status: [ nil, "correction" ])
-        .where(pay_date: today..).order(pay_date: :asc, id: :asc).first
+      runs = regular_runs(company_id).where(status: OPEN_STATUSES, correction_status: [ nil, "correction" ])
+      runs.where(pay_date: today.next_day..).or(runs.where(pay_date: today).where.not(status: "committed"))
+        .order(pay_date: :asc, id: :asc).first
     end
 
     def self.regular_runs(company_id)

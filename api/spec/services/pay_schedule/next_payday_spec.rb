@@ -116,6 +116,33 @@ RSpec.describe PaySchedule::NextPayday do
     expect(described_class.for(company, today: Date.new(2026, 12, 18))).to have_attributes(pay_date: Date.new(2026, 12, 18))
   end
 
+  it "skips a payday that was already paid today and expects the next one" do
+    schedule = biweekly!(offset: 5)
+    paid_today = Date.new(2026, 12, 18)
+    run!(Date.new(2026, 11, 30), Date.new(2026, 12, 13), paid_today, schedule: schedule)
+
+    expect(described_class.for(company, today: paid_today)).to have_attributes(pay_date: Date.new(2027, 1, 1), expected: true)
+    # The day before, that run is still the next payday.
+    expect(described_class.for(company, today: paid_today - 1)).to have_attributes(pay_date: paid_today, expected: false)
+  end
+
+  it "still shows today's payday while that run isn't committed yet" do
+    schedule = biweekly!(offset: 5)
+    run!(Date.new(2026, 11, 30), Date.new(2026, 12, 13), Date.new(2026, 12, 18), status: "approved", schedule: schedule)
+
+    expect(described_class.for(company, today: Date.new(2026, 12, 18))).to have_attributes(pay_date: Date.new(2026, 12, 18), expected: false)
+  end
+
+  it "decides 'paid today' in Guam time" do
+    schedule = biweekly!(offset: 5)
+    run!(Date.new(2026, 11, 30), Date.new(2026, 12, 13), Date.new(2026, 12, 18), schedule: schedule)
+
+    # 1 p.m. UTC on Dec 17 is 11 p.m. on Dec 17 in Guam: payday is tomorrow.
+    travel_to(Time.utc(2026, 12, 17, 13)) { expect(described_class.for(company)).to have_attributes(pay_date: Date.new(2026, 12, 18), expected: false) }
+    # 3 p.m. UTC on Dec 17 is already Dec 18 in Guam: paid today, so the next one is expected.
+    travel_to(Time.utc(2026, 12, 17, 15)) { expect(described_class.for(company)).to have_attributes(pay_date: Date.new(2027, 1, 1), expected: true) }
+  end
+
   it "ignores other companies' runs" do
     biweekly!(offset: 5)
     create(:pay_period, company: create(:company), start_date: Date.new(2026, 11, 30), end_date: Date.new(2026, 12, 13),
