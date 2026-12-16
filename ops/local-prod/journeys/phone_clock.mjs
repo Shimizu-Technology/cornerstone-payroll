@@ -28,15 +28,15 @@ try {
   const link = (links.body?.links ?? []).find((entry) => entry.subdomain_slug === 'harborfinch') ?? links.body?.links?.[0]
   record('the employee API lists the Kitchen employee link', links.status === 200 && Boolean(link?.id), `HTTP ${links.status}`)
 
-  const context = await apiCall(page, `${employeeApiOrigin}/api/v1/employee/context`, { linkId: link?.id })
-  const terms = context.body?.terms
+  const employeeContext = await apiCall(page, `${employeeApiOrigin}/api/v1/employee/context`, { linkId: link?.id })
+  const terms = employeeContext.body?.terms
   if (terms && terms.accepted === false) {
     const accepted = await apiCall(page, `${employeeApiOrigin}/api/v1/employee/terms_acceptance`,
       { method: 'POST', linkId: link?.id, body: { terms_version: terms.version } })
     record('qa-employee-kitchen agrees to the current Employee App Terms', accepted.status === 200 && accepted.body?.terms?.accepted === true,
       `HTTP ${accepted.status}`)
   } else {
-    record('the Employee App Terms are already agreed (or none apply)', context.status === 200, `HTTP ${context.status}`)
+    record('the Employee App Terms are already agreed (or none apply)', employeeContext.status === 200, `HTTP ${employeeContext.status}`)
   }
 
   const reading = await page.evaluate(() => new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(

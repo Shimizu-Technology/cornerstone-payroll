@@ -744,6 +744,13 @@ test_clerk_guard_python_suite() {
   assert_contains "$out" "OK"
 }
 
+test_every_browser_and_journey_script_parses() {
+  local script
+  for script in "$LP_SRC"/*.mjs "$LP_SRC"/journeys/*.mjs "$TEST_DIR"/*.mjs; do
+    node --check "$script" 2>&1 || fail "node --check failed for ${script#"$LP_SRC/"}"
+  done
+}
+
 test_qa_browser_refuses_an_empty_pin_or_another_loaded_host() {
   local out
   out="$(node "$TEST_DIR/test_qa_browser.mjs" 2>&1)" || fail "qa_browser tests failed: $(tail -20 <<<"$out")"

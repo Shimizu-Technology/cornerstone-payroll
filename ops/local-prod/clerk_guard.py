@@ -283,6 +283,12 @@ def load_inventory(instance_id, path=None):
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("instance_id") != instance_id:
         raise Refused(f"{path} belongs to another Clerk instance than clerk-instance.pin names")
+    # An older inventory recorded enrollment only on the identity's entry, which a
+    # replaced user overwrites; carry it into the per-identity requirement first.
+    required = data.setdefault("totp_required", {})
+    for key, entry in data.get("identities", {}).items():
+        if entry.get("totp_enrolled_at"):
+            required.setdefault(key, entry["totp_enrolled_at"])
     return data
 
 
@@ -316,12 +322,14 @@ class Client:
     def get(self, path, allow=(200,)):
         return self.call("GET", path, allow=allow)[1]
 
-    def pages(self, path, total=None, **query):
+    def pages(self, path, total=None, counted=False, **query):
         """Every item of a paginated list, offset by offset, checked for completeness.
 
         The count must agree with Clerk's own total: a list response's
         total_count on every page, or `total` (a callable, read before and after
-        paging). Repeated ids, a changing total or a short read refuse.
+        paging). With counted, every page must be the {data, total_count} shape
+        (invitations); a bare array refuses. Repeated ids, a changing total or a
+        short read refuse.
         """
         items, offset, totals = [], 0, set()
         if total:
@@ -334,6 +342,8 @@ class Client:
                     raise Refused(f"{path} answered a page without total_count")
                 totals.add(page["total_count"])
                 batch = page.get("data")
+            elif counted:
+                raise Refused(f"{path} answered a page without total_count; refusing an uncounted list")
             else:
                 batch = page
             if not isinstance(batch, list):

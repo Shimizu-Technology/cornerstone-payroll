@@ -82,7 +82,7 @@ def delete_surplus(client, user_id, identities, inventory):
 
 
 def pending_invitations(client):
-    return client.pages("/invitations", status="pending")
+    return client.pages("/invitations", counted=True, status="pending")
 
 
 def revoke_invitations(client):

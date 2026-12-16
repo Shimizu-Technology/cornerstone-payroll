@@ -380,6 +380,29 @@ class ReconcileTest(GuardTest):
                 self.run_setup(mode, FakeClerk(users=copy.deepcopy(users)))
         self.assertEqual(json.loads(self.inventory.read_text())["totp_required"], {"qa-admin": "2026-12-16T00:00:00Z"})
 
+    def test_an_older_inventorys_totp_enrollment_still_refuses_a_recreated_identity(self):
+        inventory, users = self.inventory_with()
+        # The pre-totp_required shape: enrollment recorded only on the identity's entry.
+        inventory["identities"]["qa-admin"]["totp_enrolled_at"] = "2026-12-01T00:00:00Z"
+        guard.save_inventory(inventory)
+        users = [entry for entry in users if entry["external_id"] != "cplp:qa-admin"]
+        for mode in ("provision", "reconcile"):
+            with self.assertRaisesRegex(guard.Refused, "qa-admin had TOTP and no longer has it"):
+                self.run_setup(mode, FakeClerk(users=copy.deepcopy(users)))
+        self.assertEqual(json.loads(self.inventory.read_text())["totp_required"], {"qa-admin": "2026-12-01T00:00:00Z"})
+
+    def test_an_uncounted_invitation_list_refuses(self):
+        inventory, users = self.inventory_with()
+        guard.save_inventory(inventory)
+        fake = FakeClerk(users=users, invitations=[{"id": "inv_1", "status": "pending"}])
+        original = fake.request
+
+        def bare_invitations(method, url, headers=None, body=None):
+            status, data = original(method, url, headers, body)
+            return (status, data["data"]) if method == "GET" and "/v1/invitations" in url else (status, data)
+        fake.request = bare_invitations
+        self.assert_refused(fake, "without total_count; refusing an uncounted list", mode="reconcile")
+
     def test_the_snapshot_holds_exactly_what_was_verified(self):
         fake = FakeClerk()
         self.snapshot(fake)
