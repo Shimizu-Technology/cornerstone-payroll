@@ -497,7 +497,11 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const latest = profile.history[0];
   const correctionDate = latest?.version > 1 && latest.effective_on > profile.as_of ? latest.effective_on : null;
   const layered = profile.layered_settings;
-  const layeredByKey = new Map((layered?.settings ?? []).map((setting) => [setting.key, setting]));
+  // While a scheduled version is being edited, each setting's layer, inherited value and Reset describe that version
+  // from its start date; the firm defaults summary and Adopt stay on today's.
+  const editingScheduled = Boolean(latest) && latest.effective_on > profile.as_of;
+  const fieldLayered = (editingScheduled && profile.scheduled_layered_settings) || layered;
+  const layeredByKey = new Map((fieldLayered?.settings ?? []).map((setting) => [setting.key, setting]));
   const canAdopt = Boolean(layered?.settings.length) && layered!.settings.every((setting) => profile.editable_keys.includes(setting.key));
   const showModules = auth?.hasCapability('payroll_operations') === true;
   const jumpLinks = [
@@ -510,7 +514,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
 
   /** A reset or adoption saved: show the new profile, keeping any other unsaved edits in the form. */
   function provenanceSaved(updated: OperatingProfileResponse, message: string) {
-    const touched = new Set(provenanceChange && layered ? settingsFor(provenanceChange, layered.settings).map((setting) => setting.key) : []);
+    const touched = new Set(provenanceChange && fieldLayered ? settingsFor(provenanceChange, fieldLayered.settings).map((setting) => setting.key) : []);
     setProfile(updated);
     setDraft((current) => {
       const next = draftFor(updated);
@@ -599,7 +603,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
         <p className="text-sm text-neutral-700">To enable file imports or change what the client uploads, use Payroll file formats in <Link className={INLINE_LINK} to={`/settings/clients?edit=${companyId}`}>Edit Client</Link>.</p>
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="info">{profile.effective.persisted ? `Active version ${profile.effective.version}` : 'Default payroll settings'}</Badge>
-          {(profile.history[0]?.effective_on ?? '') > profile.as_of && <Badge variant="outline">Editing scheduled version {profile.history[0].version}</Badge>}
+          {editingScheduled && <Badge variant="outline">Editing scheduled version {latest.version}</Badge>}
         </div>
         <BlockedLifecycleActivation profile={profile} companyId={companyId} disabled={saving} inboxReturn={params.get('inbox')} onUpdated={(updated) => {
           setProfile(updated);
@@ -633,7 +637,8 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
           </CardContent>
         </Card>
         {layered && <FirmDefaultsCard id="profile-firm-defaults" layered={layered} companyId={companyId} canAdopt={canAdopt} onAdopt={() => setProvenanceChange({ kind: 'adopt' })} />}
-        {provenanceChange && layered && <ProvenanceChangeDialog change={provenanceChange} profile={profile} companyId={companyId}
+        {provenanceChange && fieldLayered && <ProvenanceChangeDialog change={provenanceChange} profile={profile} companyId={companyId}
+          layered={provenanceChange.kind === 'reset' ? fieldLayered : layered}
           onClose={() => setProvenanceChange(null)} onDone={provenanceSaved} />}
         {profile.hours_sources && <PrimaryHoursSourceForm id="profile-hours-sources" sources={profile.hours_sources}
           editable={profile.editable_keys.includes('hours_source')} companyId={companyId}
@@ -664,7 +669,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                         ) : <SettingControl field={field} value={field.id === rulesFormatKey ? rulesFormat(draft) : formValues[field.id]} editable={editable(field.id)}
                           locked={profile.locked_keys.includes(field.id)} companyId={companyId} onChange={(value) => changeSetting(field, value)} />}
                         {layeredByKey.has(field.id) && (
-                          <LayeredSettingMeta setting={layeredByKey.get(field.id)!} legacyPinned={layered?.legacy_pinned === true} canReset={editable(field.id)}
+                          <LayeredSettingMeta setting={layeredByKey.get(field.id)!} legacyPinned={fieldLayered?.legacy_pinned === true} canReset={editable(field.id)}
                             edited={settingEdited(field, formValues[field.id], baseline[field.id])}
                             portalOff={DORMANT_PORTAL[field.id] && !formValues[DORMANT_PORTAL[field.id].flag] ? DORMANT_PORTAL[field.id].portal : null}
                             onReset={() => setProvenanceChange({ kind: 'reset', key: field.id })} />

@@ -351,15 +351,24 @@ module ClientOperatingProfiles
     end
 
     # A coupled setting becoming an explicit override on an unpinned version
-    # takes its partner at the value it resolves to now, not a stale stored one.
+    # takes its partner at the value payroll resolves for it now, not a stale
+    # stored one: an intake setting through the version's intake format
+    # (PayrollIntake::EffectiveSettings), so an inherited workbook schedule
+    # (source_reports on semimonthly and monthly) isn't swapped for the
+    # platform default.
     def materialize_coupled_partners!(previous, after)
       return if previous.legacy_pinned || previous.inherits_legacy_workbook_defaults?
 
       resolver = PlatformConfigResolver.new(company: @company, profile: previous, as_of: @effective_on)
+      format = previous.effective_intake_rules_format
+      intake = if format.present? && PayrollIntake::Registry.keys.include?(format)
+        PayrollIntake::EffectiveSettings.for(company: @company, source_type: format, on: @effective_on, preloaded_profile: previous)
+      end
       PlatformConfigCatalog.coupled_keys(@changes.keys & PlatformConfigCatalog::SETTING_KEYS).each do |key|
         next if @changes.key?(key) || resolver.explicit?(key)
 
-        after[key] = resolver.resolve(key).value
+        intake_field = ResolvedSettings::INTAKE_FIELDS[key]
+        after[key] = intake_field && intake ? intake.public_send(intake_field) : resolver.resolve(key).value
       end
     end
 

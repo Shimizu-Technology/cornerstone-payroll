@@ -112,7 +112,8 @@ function profilePayload(world: World, companyId: number, on = today) {
   const profile = world.profiles[companyId];
   const name = companies.find((company) => company.id === companyId)!.name;
   const row = (state: ProfileState, number: number, effectiveOn: string) => ({ id: 100 + number, effective_on: effectiveOn, ends_on: null, version: number, options: optionsOf(state),
-    offering: 'payroll_service', hours_source: 'manual', intake_adapter: null, client_portal_enabled: profile.clientPortal, employee_portal_enabled: false, persisted: true, reason: null });
+    offering: 'payroll_service', hours_source: 'manual', intake_adapter: null, client_portal_enabled: profile.clientPortal, employee_portal_enabled: false, persisted: true, reason: null,
+    legacy_pinned: state.legacyPinned, explicit_override_keys: state.legacyPinned ? [] : Object.keys(state.explicit) });
   const version = row(profile, profile.version, '2026-11-01');
   const scheduled = profile.scheduled ? row(profile.scheduled, profile.scheduled.version, profile.scheduled.effectiveOn) : null;
   const entry = (id: string, label: string, section: string, type: string, def: Value, allowed: unknown, extra: object = {}) => ({
@@ -132,6 +133,8 @@ function profilePayload(world: World, companyId: number, on = today) {
     effective: scheduled && on >= scheduled.effective_on ? scheduled : version, history: scheduled ? [scheduled, version] : [version], scheduled_row: scheduled, catalog,
     editable_keys: catalog.map((field) => field.id).filter((id) => id !== 'employee_portal_enabled'), locked_keys: ['employee_portal_enabled'],
     offering_presets: {}, connected_source_active: false, layered_settings: layered(world, companyId, on),
+    // Like the API: the scheduled version as it resolves from its start, while it is still ahead.
+    scheduled_layered_settings: scheduled && scheduled.effective_on > on ? layered(world, companyId, scheduled.effective_on) : null,
   };
 }
 
@@ -564,10 +567,11 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await page.getByRole('button', { name: 'Save operating profile' }).click();
     await expect(page.getByText('Version 5 saved, effective Dec 14, 2026.')).toBeVisible();
     expect(world.writes.at(-1)!.body).toMatchObject({ effective_on: nextDraft, changes: { 'employee_portal.former_access_years': 3 } });
-    // The Dec 14 version is scheduled; on Dec 7 Client B still inherits the firm's 5 years.
+    // The Dec 14 version is scheduled and being edited, so its own override shows; payroll keeps the firm's 5 years until then.
     const metaB = page.locator('[data-setting-meta="employee_portal.former_access_years"]');
-    await expect(metaB.getByText('Source: Firm default', { exact: true })).toBeVisible();
     await expect(page.getByText('Editing scheduled version 5')).toBeVisible();
+    await expect(metaB.getByText('Source: Client override', { exact: true })).toBeVisible();
+    await expect(metaB.getByText('Inherited value: 5 years.')).toBeVisible();
     await expect(yearsB).toHaveValue('3');
     expect(world.profiles[8].explicit).toEqual({});
     expect(world.profiles[8].scheduled).toMatchObject({ effectiveOn: nextDraft, explicit: { 'employee_portal.former_access_years': 3 } });

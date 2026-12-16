@@ -303,6 +303,40 @@ RSpec.describe "Api::V1::Admin::Organizations::ConfigDefaults", type: :request d
         end
       end
 
+      %w[semimonthly monthly].each do |frequency|
+        it "keeps the inherited #{frequency} workbook partner when only one of the overtime pair changes after a scheduled reset" do
+          company.update!(pay_frequency: frequency)
+          workbook_override!
+          reset_pair!
+          expect(pair.map { |row| row.fetch("value") }).to eq(%w[source_reports warn_if_offset])
+
+          # Only the alignment changes: overtime stays the source-reported mode payroll used, not the platform default.
+          patch profile_path, params: { effective_on: draft.start_date.iso8601, lock_version: response.parsed_body.fetch("lock_version"),
+            reason: "Align workweeks", changes: { "workweek.alignment" => "aligned" } }, as: :json
+          expect(response).to have_http_status(:ok), response.body
+          get profile_path, params: { on: draft.start_date.iso8601 }
+          expect(pair).to eq([
+            { "value" => "source_reports", "inherited_value" => "source_reports", "provenance" => "Client override" },
+            { "value" => "aligned", "inherited_value" => "warn_if_offset", "provenance" => "Client override" }
+          ])
+          expect(payroll_pair).to eq(%w[source_reports aligned])
+          expect(parity).to be_passed
+
+          # Only the overtime mode changes from the reset version: the inherited warn-if-offset partner stays, so a computed
+          # mode is refused (29 CFR 778.104) instead of quietly taking the platform's aligned.
+          reset_pair!
+          lock_version = response.parsed_body.fetch("lock_version")
+          patch profile_path, params: { effective_on: draft.start_date.iso8601, lock_version: lock_version,
+            reason: "Compute overtime", changes: { "overtime.mode" => "daily_records" } }, as: :json
+          expect(response).to have_http_status(:unprocessable_content)
+          expect(response.parsed_body["error"]).to include("Warn if offset requires Source reports")
+          get profile_path, params: { on: draft.start_date.iso8601 }
+          expect(response.parsed_body.fetch("lock_version")).to eq(lock_version)
+          expect(pair.map { |row| row.fetch("value") }).to eq(%w[source_reports warn_if_offset])
+          expect(payroll_pair).to eq(%w[source_reports warn_if_offset])
+        end
+      end
+
       it "keeps the firm's overtime pair as the inherited value over the workbook schedule" do
         company.update!(pay_frequency: "semimonthly")
         OrganizationConfigDefault.create!(organization: organization, version: 1, effective_on: today - 90, reason: "Firm standard",

@@ -152,6 +152,18 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     expect(field('Overtime calculation mode')).toHaveProperty('value', 'weekly_split');
     // The version's own overrides keep their stored values.
     expect(field('Former employee portal access window (years)')).toHaveProperty('value', '4');
+    // Each setting's layer, inherited value and Reset describe version 3, not today's version 2.
+    const meta = (key: string) => within(document.querySelector<HTMLElement>(`[data-setting-meta="${key}"]`)!);
+    expect(meta('tips.default').getByText('Firm default')).toBeTruthy();
+    expect(meta('tips.default').queryByText('Client override')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reset Default tip treatment to inherited' })).toBeNull();
+    expect(meta('employee_portal.former_access_years').getByText('Client override')).toBeTruthy();
+    expect(meta('employee_portal.former_access_years').getByText(/Inherited value: 6 years\./)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Reset Former employee portal access window (years) to inherited' }));
+    const reset = screen.getByRole('dialog', { name: 'Reset Former employee portal access window (years) to inherited?' });
+    // “Now” is version 3’s own value, not today’s 5 years from the firm.
+    expect(within(reset).getAllByRole('cell')[0].textContent).toBe('4 yearsClient override');
+    await user.click(within(reset).getByRole('button', { name: 'Cancel' }));
 
     fireEvent.change(field('Former employee portal access window (years)'), { target: { value: '8' } });
     await user.selectOptions(screen.getByLabelText('Effective date'), '2026-12-14');
@@ -160,6 +172,47 @@ describe('Operating profile layered settings', { timeout: 15_000 }, () => {
     // The reset setting isn't sent back, so it keeps inheriting.
     expect(operatingProfileApi.update).toHaveBeenCalledWith(34, {
       effective_on: '2026-12-14', reason: 'Longer window', lock_version: 3, changes: { 'employee_portal.former_access_years': 8 },
+    });
+  });
+
+  it('keeps a scheduled reset’s inherited workbook overtime when only one of the pair is edited', async () => {
+    // Version 3 (Dec 14) reset the overtime pair; a semimonthly hours workbook inherits source-reported overtime then.
+    const scheduled = {
+      ...version, id: 10, version: 3, effective_on: '2026-12-14', legacy_pinned: false, hours_source: 'intake_adapter', intake_adapter: 'cornerstone_workbook',
+      explicit_override_keys: ['tips.default', 'client_portal.sensitive_documents_visible', 'employee_portal.former_access_years'],
+      options: { ...version.options, overtime: { mode: 'weekly_split' }, workweek: { alignment: 'aligned' } },
+    };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture({
+      history: [scheduled, version],
+      scheduled_layered_settings: { legacy_pinned: false, intake_format: 'cornerstone_workbook', firm_default: null, settings: [
+        layered('tips.default', 'already_paid_out', 'client', { inherited_value: 'paid_in_check' }),
+        layered('overtime.mode', 'source_reports', 'workbook'),
+        layered('workweek.alignment', 'warn_if_offset', 'workbook'),
+        layered('client_portal.sensitive_documents_visible', true, 'client', { inherited_value: false }),
+        layered('employee_portal.former_access_years', 5, 'client'),
+      ] },
+    }));
+    vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...fixture(), saved: scheduled });
+    open();
+    const user = userEvent.setup();
+    expect(await screen.findByRole('combobox', { name: 'Overtime calculation mode' })).toHaveProperty('value', 'source_reports');
+    expect(field('Workweek alignment policy')).toHaveProperty('value', 'warn_if_offset');
+
+    // Overtime alone, away from Source reports, is blocked while the inherited alignment warns on offset.
+    await user.selectOptions(field('Overtime calculation mode'), 'weekly_split');
+    expect(screen.getByText(/Warn if offset requires Source reports/)).toBeTruthy();
+    expect(field('Workweek alignment policy')).toHaveProperty('value', 'warn_if_offset');
+    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-12-14');
+    fireEvent.change(screen.getByLabelText('Reason for change'), { target: { value: 'Align workweeks' } });
+    expect((screen.getByRole('button', { name: 'Save operating profile' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Alignment alone sends only the alignment; overtime still shows the inherited Source reports.
+    await user.selectOptions(field('Overtime calculation mode'), 'source_reports');
+    await user.selectOptions(field('Workweek alignment policy'), 'aligned');
+    expect(field('Overtime calculation mode')).toHaveProperty('value', 'source_reports');
+    await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+    expect(operatingProfileApi.update).toHaveBeenCalledWith(34, {
+      effective_on: '2026-12-14', reason: 'Align workweeks', lock_version: 3, changes: { 'workweek.alignment': 'aligned' },
     });
   });
 

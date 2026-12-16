@@ -242,6 +242,56 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     expect(closeoutChecklistsApi.getCompany).toHaveBeenCalledTimes(2);
   });
 
+  it('refreshes only the checklist after a conflict, keeping an unsaved core steps edit and the restored-draft notice locked', async () => {
+    const latest = 'c'.repeat(64);
+    // A restored unsaved draft: its "Discard them" can't run while a conflict is showing either.
+    window.sessionStorage.setItem('company-checklist-draft:2:7', JSON.stringify({
+      base: JSON.stringify([firmItem(eftps, 0), firmItem(summary, 1)]),
+      rows: [eftps, summary].map((template) => ({ item_key: template.item_key, firm: true, override: template === summary, label: template.label, category: template.category,
+        enabled: template !== summary, auto_check_signal: template.auto_check_signal, proof_required: template.proof_required, due_offset_days_from_payday: null,
+        default_assignee_id: null, template })),
+    }));
+    vi.mocked(closeoutChecklistsApi.updateCompany).mockRejectedValueOnce(new ApiError('Changed by someone else.', 409, undefined,
+      { code: 'stale_closeout_checklist_revision', current_revision: latest }));
+    open();
+    const user = userEvent.setup();
+    expect(await screen.findByText('We kept your unsaved changes from before.')).toBeTruthy();
+    const core = await screen.findByTestId('fulfillment-step-defaults');
+    const useStep = within(screen.getByTestId('defaults-prep_tax_checks')).getByLabelText('Use this step') as HTMLInputElement;
+    await user.click(useStep);
+    expect(useStep.checked).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: 'Save checklist' }));
+    const conflict = await screen.findByRole('alert');
+    expect((screen.getByRole('button', { name: 'Discard them' }) as HTMLButtonElement).disabled).toBe(true);
+
+    vi.mocked(closeoutChecklistsApi.getCompany).mockResolvedValue(checklist([firmItem(eftps, 0), firmItem(summary, 1, { label: 'Send the client summary' })], latest));
+    await user.click(within(conflict).getByRole('button', { name: 'Refresh checklist' }));
+    expect(await screen.findByRole('row', { name: /Send the client summary/ })).toBeTruthy();
+    expect(screen.queryByText(/Someone else changed/)).toBeNull();
+    // The core steps card never unmounted or reloaded, so its unsaved edit is still there.
+    expect(screen.getByTestId('fulfillment-step-defaults')).toBe(core);
+    expect((within(screen.getByTestId('defaults-prep_tax_checks')).getByLabelText('Use this step') as HTMLInputElement).checked).toBe(false);
+    expect(fulfillmentDefaults.defaults).toHaveBeenCalledTimes(1);
+    expect(closeoutChecklistsApi.getCompany).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the conflict showing and says so when the refresh itself fails', async () => {
+    vi.mocked(closeoutChecklistsApi.updateCompany).mockRejectedValueOnce(new ApiError('Changed by someone else.', 409, undefined,
+      { code: 'stale_closeout_checklist_revision', current_revision: 'c'.repeat(64) }));
+    open();
+    const user = userEvent.setup();
+    await user.click(within(await screen.findByRole('table')).getByRole('checkbox', { name: 'Include Send client summary on pay runs' }));
+    await user.click(screen.getByRole('button', { name: 'Save checklist' }));
+    await screen.findByText(/Someone else changed/);
+    vi.mocked(closeoutChecklistsApi.getCompany).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await user.click(screen.getByRole('button', { name: 'Refresh checklist' }));
+    expect(await screen.findByText('The close-out checklist could not be loaded. Check your connection and try again.')).toBeTruthy();
+    expect(screen.getByText(/Someone else changed/)).toBeTruthy();
+    expect(screen.getByRole('table')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Refresh checklist' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('shows the four core fulfillment steps above custom checklist items using the firm-checklist names', async () => {
     open();
     const coreCard = await screen.findByTestId('fulfillment-step-defaults');
