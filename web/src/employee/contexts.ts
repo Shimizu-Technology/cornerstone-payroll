@@ -14,6 +14,8 @@ export interface EmployeeAuthValue {
   email?: string | null;
   /** `fresh` skips the token cache, so a reverification that just finished counts. */
   getToken: (options?: { fresh?: boolean }) => Promise<string | null>;
+  /** The account has a second sign-in step set up (Clerk's twoFactorEnabled). Unknown in the preview. */
+  secondStepSetUp?: boolean;
   signOut: (redirectTo?: '/' | '/claim') => Promise<void>;
   /** The sign-in form. `redirectTo` is the app path to open after signing in. */
   SignInForm: ComponentType<{ redirectTo: string }>;

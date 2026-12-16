@@ -15,6 +15,8 @@ const TEMPLATE_TO_AREA: Record<string, string> = {
   '/app/aire-history-approval': 'time_tracking',
   '/app/sign-in-as': 'client_settings',
   '/support-access': 'account_settings',
+  '/team-access': 'team_access',
+  '/client/team-access': 'team_access',
   '/messages': 'client_messages',
   '/payroll-files': 'payroll_submissions',
   '/payroll-files/:ref': 'payroll_submissions',

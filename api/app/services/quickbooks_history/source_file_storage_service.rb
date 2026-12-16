@@ -48,6 +48,7 @@ module QuickbooksHistory
           byte_size: entry.fetch(:byte_size).to_i,
           sha256: entry.fetch(:sha256).to_s,
           storage_key: key,
+          scan_status: ClientDocumentScanner.adapter.initial_status,
           report_type: entry.fetch(:report_type),
           position: position,
           verification_status: "verified",

@@ -7,8 +7,26 @@ module TimeTracking
     EVIDENCE_VERSION = 2
     ITEM_OPERATIONAL_FIELDS = %w[updated_at check_date import_origin ytd_gross ytd_net ytd_withholding_tax
       ytd_social_security_tax ytd_medicare_tax ytd_retirement ytd_roth_retirement].freeze
-    PERIOD_OPERATIONAL_FIELDS = %w[rollback_review_required updated_at pay_date tax_sync_status tax_sync_attempts
-      tax_sync_idempotency_key tax_sync_last_error tax_synced_at].freeze
+    # The supplemental withholding override (#1057) changes only while a run
+    # is a draft, so a paid target never carries a value evidence must prove;
+    # evidence saved before those columns existed has no keys for them.
+    SUPPLEMENTAL_WITHHOLDING_FIELDS = %w[supplemental_withholding_method supplemental_withholding_method_reason
+      supplemental_withholding_method_set_by_id supplemental_withholding_method_set_at].freeze
+    # The payday rule's scheduled_pay_date and pay_date_shift_reason describe
+    # pay_date (already operational) and were added after evidence existed.
+    PAYDAY_RULE_PERIOD_FIELDS = %w[scheduled_pay_date pay_date_shift_reason].freeze
+    # Draft hours worksheet revision (#861) changes only while a run is edited
+    # and was added after v1 evidence existed.
+    WORKSHEET_DRAFT_PERIOD_FIELDS = %w[worksheet_revision].freeze
+    PERIOD_OPERATIONAL_FIELDS = (%w[rollback_review_required updated_at pay_date tax_sync_status tax_sync_attempts
+      tax_sync_idempotency_key tax_sync_last_error tax_synced_at] + SUPPLEMENTAL_WITHHOLDING_FIELDS + PAYDAY_RULE_PERIOD_FIELDS + WORKSHEET_DRAFT_PERIOD_FIELDS).freeze
+    # v1 evidence predates rollback_review_required, and may predate any
+    # later column group.
+    # Certified payroll CP-1.3a columns, nil on every paycheck without certified
+    # pay. Evidence written before they existed omits them, so an unset one
+    # means the same as an absent one.
+    CERTIFIED_ITEM_FIELDS = %w[certified_calculated_at certified_calculated_switch_id].freeze
+    PERIOD_FIELDS_ADDED_AFTER_V1 = [ SUPPLEMENTAL_WITHHOLDING_FIELDS, PAYDAY_RULE_PERIOD_FIELDS, WORKSHEET_DRAFT_PERIOD_FIELDS ].freeze
 
     def initialize(allocation:, source:, line:)
       @allocation = allocation
@@ -43,7 +61,7 @@ module TimeTracking
       payment = OriginalPaymentProof.call(target, financial_target: chain.any? ? self : nil)
       evidence = { "version" => EVIDENCE_VERSION, "origin_payroll_item_id" => origin.id, "target_payroll_item_id" => target.id,
         "origin_work" => proof.fetch(:evidence).deep_stringify_keys,
-        "target" => target.attributes.except(*ITEM_OPERATIONAL_FIELDS),
+        "target" => without_unset_certified(target.attributes.except(*ITEM_OPERATIONAL_FIELDS)),
         "target_period" => target.pay_period.attributes.except(*PERIOD_OPERATIONAL_FIELDS),
         "target_tax_year" => target.pay_period.pay_date.year,
         "financial_links" => chains.flatten.uniq(&:id).sort_by(&:id).map { |link| link.attributes.except("company_id") },
@@ -135,15 +153,19 @@ module TimeTracking
       return nil unless stored.is_a?(Hash) && stored["target"].is_a?(Hash) && stored["target_period"].is_a?(Hash)
       return nil unless stored["version"].is_a?(Integer)
       normalized = stored.deep_dup
+      normalized["target"] = without_unset_certified(normalized["target"])
+      item_columns = PayrollItem.column_names - CERTIFIED_ITEM_FIELDS + (CERTIFIED_ITEM_FIELDS & normalized["target"].keys)
       case stored["version"]
       when EVIDENCE_VERSION
         return nil unless stored["target_tax_year"].is_a?(Integer)
-        return nil unless stored["target"].keys.sort == (PayrollItem.column_names - ITEM_OPERATIONAL_FIELDS).sort &&
+        return nil unless normalized["target"].keys.sort == (item_columns - ITEM_OPERATIONAL_FIELDS).sort &&
           stored["target_period"].keys.sort == (PayPeriod.column_names - PERIOD_OPERATIONAL_FIELDS).sort
       when 1
         return nil if stored.key?("target_tax_year")
-        return nil unless [ PayrollItem.column_names.sort, (PayrollItem.column_names - %w[import_origin]).sort ].include?(stored["target"].keys.sort) &&
-          stored["target_period"].keys.sort == (PayPeriod.column_names - %w[rollback_review_required]).sort
+        return nil unless [ item_columns.sort, (item_columns - %w[import_origin]).sort ].include?(normalized["target"].keys.sort) &&
+          (0..PERIOD_FIELDS_ADDED_AFTER_V1.size).flat_map { |n| PERIOD_FIELDS_ADDED_AFTER_V1.combination(n).to_a }
+            .map { |groups| (PayPeriod.column_names - %w[rollback_review_required] - groups.flatten).sort }
+            .include?(stored["target_period"].keys.sort)
         normalized["version"] = EVIDENCE_VERSION
         normalized["target_tax_year"] = Date.iso8601(stored["target_period"].fetch("pay_date")).year
         normalized["target"] = normalized["target"].except(*ITEM_OPERATIONAL_FIELDS)
@@ -169,6 +191,10 @@ module TimeTracking
 
       strip_company_id!(payment["confirmation"])
       Array(payment["events"]).each { |event| strip_company_id!(event) }
+    end
+
+    def without_unset_certified(attributes)
+      attributes.reject { |key, value| CERTIFIED_ITEM_FIELDS.include?(key) && value.nil? }
     end
 
     def strip_company_id!(row)

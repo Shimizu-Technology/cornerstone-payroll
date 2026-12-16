@@ -31,6 +31,19 @@ RSpec.describe "Api::V1::Client::Employees", type: :request do
     allow_any_instance_of(Api::V1::Client::EmployeesController).to receive(:current_company).and_return(company)
   end
 
+  it "never returns the staff-only Address for SSA filing lines" do
+    employee.update!(ssa_address_line1: "1 Main St", ssa_address_line2: "Attn Payroll")
+
+    get "/api/v1/client/employees"
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("data").first.keys).not_to include("ssa_address_line1", "ssa_address_line2")
+
+    get "/api/v1/client/employees/#{employee.id}"
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("data").keys).to include("address_line1")
+    expect(response.parsed_body.fetch("data").keys).not_to include("ssa_address_line1", "ssa_address_line2")
+  end
+
   describe "GET /api/v1/client/employees" do
     it "returns employees for the active company only" do
       create(:employee, company: other_company, first_name: "Other", last_name: "Person")

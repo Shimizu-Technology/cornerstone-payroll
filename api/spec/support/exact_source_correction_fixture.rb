@@ -35,7 +35,7 @@ RSpec.shared_context "exact source correction fixtures" do
     item.reload
     if original_payment_state == "delivered" || original_payment_state == "voided_payment"
       item.update!(check_printed_at: Time.current)
-      item.mark_delivered!(user: actor, delivered_on: database_guam_today, delivery_method: "hand_delivery",
+      item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay, user: actor, delivered_on: item.pay_period.pay_date, delivery_method: "hand_delivery",
         attestation: true, evidence_reference: "Synthetic verified original delivery")
       if original_payment_state == "voided_payment"
         item.check_events.create!(user: actor, event_type: "voided", check_number: item.check_number,

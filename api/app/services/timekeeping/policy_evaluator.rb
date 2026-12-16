@@ -11,7 +11,6 @@ module Timekeeping
       "A cross-date corrected shift has an unpaid break deduction that does not match recorded qualifying unpaid meal intervals. " \
       "Review and reconcile the cross-date unpaid break deduction before continuing."
 
-    QUALIFYING_UNPAID_MEAL_SECONDS = TimekeepingBreak::QUALIFYING_UNPAID_MEAL_SECONDS
     MEAL_REQUIRED_THRESHOLD_SECONDS = 5 * 3600
     MEAL_WAIVER_MAX_WORKDAY_SECONDS = 6 * 3600
     SPLIT_SHIFT_MAX_SPAN_SECONDS = 14 * 3600
@@ -132,11 +131,28 @@ module Timekeeping
       CompensableTime.new(net, net)
     end
 
+    # Recorded qualifying meals plus a correction's real meal intervals (spec 8.13);
+    # breaks those intervals replace never count.
     def matching_corrected_unpaid_breaks(shift, shift_end:, breaks:)
-      breaks.select do |brk|
+      (without_replaced_breaks(breaks, shift) + corrected_meal_interval_breaks(shift)).select do |brk|
         brk.completed? && !brk.paid? && brk.qualifying_unpaid_meal? && brk.started_at && brk.ended_at &&
           brk.started_at >= shift.clocked_in_at && brk.ended_at <= shift_end
       end
+    end
+
+    def replaced_break_ids(shift)
+      shift.respond_to?(:replaced_break_ids) ? shift.replaced_break_ids : []
+    end
+
+    def without_replaced_breaks(breaks, shift)
+      replaced = replaced_break_ids(shift)
+      return breaks if replaced.empty?
+
+      breaks.reject { |brk| brk.id.present? && replaced.include?(brk.id) }
+    end
+
+    def corrected_meal_interval_breaks(shift)
+      shift.respond_to?(:corrected_unpaid_meal_breaks) ? shift.corrected_unpaid_meal_breaks : []
     end
 
     def affected_work_dates(shift, now:, breaks: nil)
@@ -212,6 +228,95 @@ module Timekeeping
         max_workday_rational: max_rational,
         max_workday_seconds: breakdown.fetch(governing_date.iso8601, 0),
         governing_work_date: governing_date
+      }
+    end
+
+    # Allocates regular, daily overtime, and weekly overtime hours across one
+    # Guam workweek without pyramiding (earned overtime is counted once: hours
+    # already classified as daily overtime never also count toward the weekly
+    # regular-hour accumulator).
+    def allocate_workweek_overtime(day_entries:, weekly_threshold_seconds:, daily_threshold_seconds: nil, exempt: false)
+      exemption_flags = day_entries.map { |entry| entry.key?(:exempt) ? entry[:exempt] == true : exempt }.uniq
+      if exemption_flags.size > 1
+        raise ArgumentError, "mixed_exemption_workweek: cannot mix exempt and nonexempt days in one workweek allocation"
+      end
+
+      weekly_threshold_r = weekly_threshold_seconds.to_r
+      daily_threshold_r = daily_threshold_seconds ? daily_threshold_seconds.to_r : nil
+
+      cumulative_regular_exact = 0r
+      days = {}
+      ww_worked_total = 0
+      ww_regular_total = 0
+      ww_overtime_total = 0
+      ww_daily_ot_total = 0
+      ww_weekly_ot_total = 0
+      ww_exact_overtime = false
+      ww_exact_ot_total = 0r
+
+      day_entries.sort_by { |e| e[:work_date] }.each do |entry|
+        work_date = entry[:work_date]
+        exact_sec = entry[:exact_seconds].to_r
+        reported_sec = entry[:reported_seconds].round
+        day_exempt = entry.key?(:exempt) ? entry[:exempt] == true : exempt
+
+        if day_exempt
+          reg_exact = exact_sec
+          daily_ot_exact = 0r
+          weekly_ot_exact = 0r
+          ot_exact = 0r
+        else
+          if daily_threshold_r
+            daily_reg_candidate = [ exact_sec, daily_threshold_r ].min
+            daily_ot_exact = [ exact_sec - daily_threshold_r, 0r ].max
+          else
+            daily_reg_candidate = exact_sec
+            daily_ot_exact = 0r
+          end
+
+          remaining_weekly_reg = [ weekly_threshold_r - cumulative_regular_exact, 0r ].max
+          reg_exact = [ daily_reg_candidate, remaining_weekly_reg ].min
+          weekly_ot_exact = [ daily_reg_candidate - reg_exact, 0r ].max
+          ot_exact = daily_ot_exact + weekly_ot_exact
+          cumulative_regular_exact += reg_exact
+        end
+
+        reported_ot = ot_exact.round.clamp(0, reported_sec)
+        reported_daily_ot = daily_ot_exact.round.clamp(0, reported_ot)
+        reported_weekly_ot = reported_ot - reported_daily_ot
+        reported_reg = [ reported_sec - reported_ot, 0 ].max
+
+        ww_worked_total += reported_sec
+        ww_regular_total += reported_reg
+        ww_overtime_total += reported_ot
+        ww_daily_ot_total += reported_daily_ot
+        ww_weekly_ot_total += reported_weekly_ot
+        ww_exact_overtime ||= ot_exact.positive?
+        ww_exact_ot_total += ot_exact
+
+        days[work_date] = {
+          worked_seconds: reported_sec,
+          regular_seconds: reported_reg,
+          overtime_seconds: reported_ot,
+          daily_overtime_seconds: reported_daily_ot,
+          weekly_overtime_seconds: reported_weekly_ot,
+          exact_regular_seconds: reg_exact,
+          exact_overtime_seconds: ot_exact,
+          exact_daily_overtime_seconds: daily_ot_exact,
+          exact_weekly_overtime_seconds: weekly_ot_exact,
+          exact_overtime: ot_exact.positive?
+        }
+      end
+
+      {
+        days: days,
+        worked_seconds: ww_worked_total,
+        regular_seconds: ww_regular_total,
+        overtime_seconds: ww_overtime_total,
+        daily_overtime_seconds: ww_daily_ot_total,
+        weekly_overtime_seconds: ww_weekly_ot_total,
+        exact_overtime: ww_exact_overtime,
+        exact_overtime_seconds: ww_exact_ot_total
       }
     end
 
@@ -404,14 +509,11 @@ module Timekeeping
 
       day_worked = workday_eval[:max_workday_seconds]
       if shift.respond_to?(:corrected?) && shift.corrected?
-        qualifying_meals = breaks.select do |b|
-          b.completed? && b.qualifying_unpaid_meal? &&
-            b.started_at && b.ended_at &&
-            b.started_at >= shift.clocked_in_at && b.ended_at <= end_instant &&
-            shift.unpaid_break_seconds.to_i >= b.duration_seconds.to_i
+        qualifying_meals = matching_corrected_unpaid_breaks(shift, shift_end: end_instant, breaks: breaks).select do |b|
+          shift.unpaid_break_seconds.to_i >= b.duration_seconds.to_i
         end
         qualifying_unpaid_meal_taken = qualifying_meals.any?
-        on_duty_meal_taken = breaks.any? do |b|
+        on_duty_meal_taken = without_replaced_breaks(breaks, shift).any? do |b|
           b.completed? && b.on_duty_meal? &&
             b.started_at && b.ended_at &&
             b.started_at >= shift.clocked_in_at && b.ended_at <= end_instant
@@ -497,10 +599,10 @@ module Timekeeping
 
     def loaded_or_fetched_breaks(shift)
       return [] unless shift.respond_to?(:breaks)
-      return shift.association(:breaks).target if shift.association(:breaks).loaded?
+      return shift.association(:breaks).target.reject(&:undone?) if shift.association(:breaks).loaded?
       return [] if shift.new_record?
 
-      shift.breaks.to_a
+      shift.breaks.not_undone.to_a
     end
 
     def loaded_or_fetched_exceptions(shift)
@@ -508,13 +610,14 @@ module Timekeeping
       return shift.association(:shift_exceptions).target if shift.association(:shift_exceptions).loaded?
       return [] if shift.new_record?
 
-      shift.shift_exceptions.includes(:actor_user).to_a
+      shift.shift_exceptions.includes(:actor_user, :kiosk_device).to_a
     end
 
     def unique_shifts(shifts)
       seen = {}
       shifts.each_with_object([]) do |row, result|
         next unless row
+        next if row.respond_to?(:undone?) && row.undone?
 
         key = shift_identity_key(row)
         next if seen[key]

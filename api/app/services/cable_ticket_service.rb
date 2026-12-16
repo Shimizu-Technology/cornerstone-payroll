@@ -11,7 +11,7 @@ class CableTicketService
     verified = enforce_mfa && MfaPolicy.enabled? && MfaPolicy.verified_second_factor?(clerk_token_payload)
     if enforce_mfa && MfaPolicy.required_for?(user: user) && !verified
       MfaPolicy.record_denial!(
-        user: user, source: "cable_ticket", subject_name: user.name,
+        user: user, source: "cable_ticket", subject_name: user.name, payload: clerk_token_payload,
         request_id: request&.request_id, ip_address: request&.remote_ip, user_agent: request&.user_agent
       )
       raise MfaPolicy::VerificationRequired

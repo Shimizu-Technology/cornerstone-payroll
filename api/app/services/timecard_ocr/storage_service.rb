@@ -11,9 +11,16 @@ module TimecardOcr
         StagingStoragePolicy.shared? ? stored_key : key
       end
 
+      # The R2 object key behind a stored image reference: a bare key, a staging
+      # key, or a legacy r2:// or https:// URL.
+      def storage_key(reference)
+        key = normalize_key(reference)
+        StagingStoragePolicy.shared? && key.start_with?("staging/") ? key : "timecards/#{key}"
+      end
+
       def download_to_tempfile(reference)
         key = normalize_key(reference)
-        data = r2.download(StagingStoragePolicy.shared? && key.start_with?("staging/") ? key : "timecards/#{key}")
+        data = r2.download(storage_key(reference))
         raise Errno::ENOENT, "File not found in R2: #{key}" unless data
 
         tmp = Tempfile.new([ "timecard", File.extname(key).presence || ".jpg" ])

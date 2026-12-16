@@ -41,7 +41,9 @@ RSpec.describe "Payroll Clerk invitation administration", type: :request do
     expect(provider).to receive(:create_invitation) do |email:, redirect_url:, public_metadata:, ignore_existing:|
       user = User.find(public_metadata.fetch(:payroll_user_id))
       expect(user).to have_attributes(email: email, invitation_status: "pending", role: "manager")
-      expect(redirect_url).to end_with("/login")
+      # The landing page names the invited login so it can tell the invitee's
+      # own session from another account's.
+      expect(redirect_url).to end_with("/login/invite/#{user.id}")
       expect(ignore_existing).to be(false)
       expect(public_metadata.fetch(:payroll_invite_nonce)).to match(/\A[0-9a-f]{64}\z/)
       { success: true, invitation_id: "inv_new" }
@@ -303,10 +305,13 @@ RSpec.describe "Payroll Clerk invitation administration", type: :request do
   end
 
   it "retires the old email invitation endpoint without queueing a legacy invite" do
+    expect(ActiveRecord::Base.connection.table_exists?(:user_invitations)).to be(false)
+
     expect do
       post "/api/v1/admin/user_invitations", headers: headers, params: { invitation: { email: "legacy@example.test" } }
-    end.not_to change(UserInvitation, :count)
+    end.not_to change(User, :count)
 
     expect(response).to have_http_status(:gone)
+    expect(response.parsed_body["error"]).to include("Settings → Users")
   end
 end

@@ -1,65 +1,51 @@
 import { usePortalCounts } from '@/hooks/usePortalCounts';
 import { createPortal } from 'react-dom';
-import { useEffect, useRef, useState } from 'react';
-import { NavLink, useLocation, useNavigate } from 'react-router';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Link, NavLink, useLocation, useResolvedPath } from 'react-router';
 import {
-  UserCog,
-  Activity as ActivityIcon,
-  ClipboardList,
-  Shield,
-  Building2,
-  LayoutDashboard,
-  Users,
-  Mail,
-  Building,
-  CalendarDays,
-  CalendarCheck,
-  FileBarChart2,
-  FileSpreadsheet,
-  WalletCards,
-  FolderOpen,
-  HandCoins,
-  ListPlus,
-  SlidersHorizontal,
-  Printer,
-  Bell,
-  Link2,
+  ChevronDown,
   Search,
-  Settings,
-  Wrench,
-  ScanLine,
-  ClipboardCheck,
-  ReceiptText,
   PanelLeftClose,
   PanelLeftOpen,
-  Files,
-  FileWarning,
   LogOut,
-  ShieldCheck,
-  ArchiveRestore,
-  Route,
-  MessagesSquare,
-  PieChart,
   Smartphone,
-  ToggleRight,
+  Timer,
+  FileText,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useClientBrandLogo } from '@/hooks/useClientBrandLogo';
+import { canViewReleaseNotes, useReleaseNotesUnread } from '@/hooks/useReleaseNotesUnread';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
+import { useAccountingHandoffAvailability } from '@/hooks/useAccountingHandoffAvailability';
+import { useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvailability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useEntitlements } from '@/hooks/useEntitlements';
+import { useSignOutToLogin } from '@/hooks/useSignOutToLogin';
 import { CompanySwitcher } from './CompanySwitcher';
 import { OrganizationSwitcher } from './OrganizationSwitcher';
 import { roleLabel } from '@/lib/role-labels';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
-import { employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
+import { safeExternalUrl } from '@/lib/safe-url';
+import {
+  buildNavigationContext,
+  getVisibleNavigationGroups,
+  type NavigationContext,
+  type VisibleNavigationGroup,
+} from './navigation';
 
 interface NavItem {
   name: string;
   href: string;
   icon: React.ReactNode;
   count?: number;
+  /** A short second line that tells two similar names apart. */
+  hint?: string;
+  /** For entries that open one tab of a page (?tab=): whether the page's current tab is this entry's. */
+  matchesTab?: (tab: string | null) => boolean;
+  /** Alternate URLs that open the same page, so this sidebar item stays highlighted there too. */
+  alsoAt?: string[];
 }
 
 interface SidebarProps {
@@ -68,90 +54,86 @@ interface SidebarProps {
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   onOpenCommandPalette?: () => void;
+  w2cCorrectionsAvailable?: boolean;
+  accountingHandoffAvailable?: boolean;
+  remittanceQueueAvailable?: boolean;
 }
 
-const clientNavigation: NavItem[] = [
-  { name: 'Home', href: '/app', icon: <LayoutDashboard className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Client Inbox', href: '/app/client-inbox', icon: <Files className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Agency Notices', href: '/app/agency-notices', icon: <FileWarning className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Form 941-X', href: '/app/form-941x', icon: <ReceiptText className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Employees', href: '/employees', icon: <Users className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Employee app', href: '/employee-app/rollout', icon: <Smartphone className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Employee app status', href: '/employee-app/status', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Contact Details', href: '/contact-details', icon: <Mail className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Departments', href: '/departments', icon: <Building className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Pay Periods', href: '/pay-periods', icon: <CalendarDays className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Checks & Payments', href: '/checks-payments', icon: <WalletCards className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Reports', href: '/reports', icon: <FileBarChart2 className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Year-End Filing', href: '/year-end', icon: <CalendarCheck className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'W-2c Corrections', href: '/app/w2c-corrections', icon: <ReceiptText className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Employee Loans', href: '/employee-loans', icon: <HandCoins className="h-[18px] w-[18px] shrink-0" /> },
-];
+const OPEN_GROUPS_KEY_PREFIX = 'sidebar-open-groups:';
 
-const portalNavigation: NavItem[] = [
-  { name: 'Dashboard', href: '/app', icon: <LayoutDashboard className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Pay period files', href: '/payroll-files', icon: <FileSpreadsheet className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Messages', href: '/messages', icon: <MessagesSquare className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Employees', href: '/employees', icon: <Users className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Employee app', href: '/employee-app/rollout', icon: <Smartphone className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Employee app status', href: '/employee-app/status', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Contact details', href: '/contact-details', icon: <Mail className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Departments', href: '/departments', icon: <Building className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Pay periods', href: '/pay-periods', icon: <CalendarDays className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Reports', href: '/reports', icon: <FileBarChart2 className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Documents', href: '/documents', icon: <FolderOpen className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Change requests', href: '/change-requests', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Support access', href: '/support-access', icon: <ShieldCheck className="h-[18px] w-[18px] shrink-0" /> },
-];
+/** The groups a person chose to keep open; closed is the default, so only opened groups are stored. */
+function readOpenGroups(key: string): Set<string> {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '{}');
+    if (!parsed || typeof parsed !== 'object') return new Set();
+    return new Set(Object.entries(parsed).filter(([, open]) => open === true).map(([groupId]) => groupId));
+  } catch {
+    return new Set();
+  }
+}
 
-const toolsNavigation: NavItem[] = [
-  { name: 'Data Migration', href: '/historical-payroll', icon: <ArchiveRestore className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Payroll Go-live', href: '/payroll-go-live', icon: <Route className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Timecard OCR', href: '/tools/timecard-ocr', icon: <ScanLine className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Transmittal Builder', href: '/tools/transmittals', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Finance Overview', href: '/tools/finance', icon: <LayoutDashboard className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Client Profitability', href: '/reports/client-profitability', icon: <PieChart className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Invoice Center', href: '/tools/invoices', icon: <ReceiptText className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Bills & Purchases', href: '/tools/expenses', icon: <WalletCards className="h-[18px] w-[18px] shrink-0" /> },
-];
+/**
+ * Which foldable groups are open, remembered per user in this browser. A folded group
+ * also opens by itself while you are on one of its pages; closing it there hides it
+ * only until you leave that page, so later visits (a deep link, ⌘K, an in-page link)
+ * still open it.
+ */
+interface OpenGroups {
+  isOpen: (groupId: string, containsCurrentPage: boolean) => boolean;
+  setGroupOpen: (groupId: string, open: boolean, containsCurrentPage: boolean) => void;
+}
 
-const clientSettingsNavigation: NavItem[] = [
-  { name: 'Sign in as', href: '/app/sign-in-as', icon: <ShieldCheck className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Standing Changes', href: '/standing-changes', icon: <ListPlus className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Time tracking account', href: '/app/aire-account-connection', icon: <Link2 className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'How this client runs', href: '/operating-profile', icon: <SlidersHorizontal className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Pay Schedule', href: '/pay-schedule-settings', icon: <CalendarDays className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Employee app branding & help', href: '/employee-app', icon: <Smartphone className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Employee app switch', href: '/employee-app/switch', icon: <ToggleRight className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Schedules & work choices', href: '/timekeeping-assignments', icon: <CalendarDays className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Site kiosks', href: '/timekeeping-kiosks', icon: <Smartphone className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Shift review & corrections', href: '/timekeeping-review', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'My Printer & Checks', href: '/check-settings', icon: <Printer className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Payroll Fields', href: '/payroll-fields', icon: <ListPlus className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Payroll Reminders', href: '/payroll-reminders', icon: <Bell className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Time Tracking Sources', href: '/time-tracking-sources', icon: <Link2 className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Review AIRE history', href: '/app/aire-history-approval', icon: <Link2 className="h-[18px] w-[18px] shrink-0" /> },
-];
+function useOpenGroups(userId: number | string | null | undefined, pathname: string): OpenGroups {
+  const key = `${OPEN_GROUPS_KEY_PREFIX}${userId ?? 'anonymous'}`;
+  const [stored, setStored] = useState(() => ({ key, open: readOpenGroups(key) }));
+  const [closedHere, setClosedHere] = useState<{ groupId: string; pathname: string } | null>(null);
+  // The signed-in user can arrive after the first render: read that user's choices once.
+  if (stored.key !== key) setStored({ key, open: readOpenGroups(key) });
+  // A close on one page lasts until you leave it; coming back later opens the group again.
+  if (closedHere && closedHere.pathname !== pathname) setClosedHere(null);
 
-const adminNavigation: NavItem[] = [
-  { name: 'Live Activity', href: '/settings/activity', icon: <ActivityIcon className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Client Management', href: '/settings/clients', icon: <Building2 className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Tax Configuration', href: '/settings/tax-config', icon: <SlidersHorizontal className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'User Management', href: '/settings/users', icon: <UserCog className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Activity History', href: '/settings/audit-logs', icon: <ClipboardList className="h-[18px] w-[18px] shrink-0" /> },
-];
-const platformNavigation: NavItem[] = [
-  { name: 'Organizations', href: '/settings/organizations', icon: <Building2 className="h-[18px] w-[18px] shrink-0" /> },
-];
-const CLIENT_MANAGEMENT_PATH = '/settings/clients';
+  const isOpen = (groupId: string, containsCurrentPage: boolean): boolean =>
+    stored.open.has(groupId) ||
+    (containsCurrentPage && !(closedHere?.groupId === groupId && closedHere.pathname === pathname));
 
-const portalAdminNavigation: NavItem[] = [
-  { name: 'Pay Period Files', href: '/settings/payroll-submissions', icon: <FileSpreadsheet className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Client Messages', href: '/settings/client-messages', icon: <MessagesSquare className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Client Documents', href: '/settings/client-documents', icon: <Files className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'Change Requests', href: '/settings/client-change-requests', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
-  { name: 'To verify', href: '/verifications', icon: <ClipboardCheck className="h-[18px] w-[18px] shrink-0" /> },
-];
+  const setGroupOpen = (groupId: string, open: boolean, containsCurrentPage: boolean): void => {
+    const next = new Set(stored.open);
+    if (open) next.add(groupId);
+    else next.delete(groupId);
+    setStored({ key, open: next });
+    setClosedHere(!open && containsCurrentPage ? { groupId, pathname } : null);
+    try {
+      localStorage.setItem(key, JSON.stringify(Object.fromEntries([...next].map((groupId) => [groupId, true]))));
+    } catch { /* ignore */ }
+  };
+
+  return { isOpen, setGroupOpen };
+}
+
+/** Links whose pages have child pages that belong to other links (Employee app branding vs. /employee-app/rollout). */
+function matchesExactly(href: string): boolean {
+  const path = href.split('?')[0];
+  return path === '/app' || path === '/reports' || path.endsWith('/employee-app');
+}
+
+function hrefIsActive(href: string, pathname: string): boolean {
+  const path = href.split('?')[0];
+  if (matchesExactly(href)) return pathname === path;
+  return pathname === path || pathname.startsWith(`${path}/`);
+}
+
+function matchesAlsoAt(alsoAt: string[] | undefined, pathname: string): boolean {
+  if (!alsoAt?.length) return false;
+  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '').toLowerCase() : pathname.toLowerCase();
+  const normalizedCompany = normalized.replace(/^\/companies\/\d+(?=\/|$)/, '/companies/1');
+  return alsoAt.some((candidate) => {
+    const withoutQuery = candidate.split('?')[0] ?? candidate;
+    const normCandidate =
+      withoutQuery.length > 1 ? withoutQuery.replace(/\/+$/, '').toLowerCase() : withoutQuery.toLowerCase();
+    const normCandidateCompany = normCandidate.replace(/^\/companies\/(?:\d+|:companyid)(?=\/|$)/, '/companies/1');
+    return normCandidate === normalized || normCandidateCompany === normalizedCompany;
+  });
+}
 
 function FloatingTooltip({ anchorRef, label, visible }: { anchorRef: React.RefObject<HTMLElement | null>; label: string; visible: boolean }) {
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
@@ -207,153 +189,216 @@ function CollapsedNavLink({
   const anchorRef = useRef<HTMLAnchorElement | null>(null);
   const [tooltipVisible, setTooltipVisible] = useState(false);
   const location = useLocation();
+  const resolved = useResolvedPath(item.href);
   const isContactDetailsRoute = location.pathname.endsWith('/employees/contact-details');
+  const end = matchesExactly(item.href) || (item.href.endsWith('/employees') && isContactDetailsRoute);
+  const toPathname = resolved.pathname.toLowerCase();
+  const locationPathname = location.pathname.toLowerCase();
+  const endSlashPosition = toPathname !== '/' && toPathname.endsWith('/') ? toPathname.length - 1 : toPathname.length;
+  const pathMatches =
+    locationPathname === toPathname ||
+    (!end && locationPathname.startsWith(toPathname) && locationPathname.charAt(endSlashPosition) === '/');
+  // Entries for one tab of a page share its path, so only the entry for the open tab is current.
+  // Entries with `alsoAt` also stay current when visiting their alternate URLs.
+  const tabMatches = item.matchesTab?.(new URLSearchParams(location.search).get('tab')) ?? true;
+  const isCurrent = (pathMatches && tabMatches) || matchesAlsoAt(item.alsoAt, location.pathname);
 
   return (
     <>
-      <NavLink
+      <Link
         ref={anchorRef}
         to={item.href}
-        end={item.href === '/app' || item.href === '/reports' || (item.href.endsWith('/employees') && isContactDetailsRoute)}
         onClick={onNavigate}
+        aria-current={isCurrent ? 'page' : undefined}
         aria-label={item.count ? `${item.name}, ${item.count} ${item.href === '/messages' ? 'unread' : 'waiting on staff'}` : item.name}
         onMouseEnter={() => setTooltipVisible(true)}
         onMouseLeave={() => setTooltipVisible(false)}
         onFocus={() => setTooltipVisible(true)}
         onBlur={() => setTooltipVisible(false)}
-        className={({ isActive }) =>
-          cn(
-            'group relative flex items-center rounded-xl text-sm font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
-            collapsed ? 'justify-center px-2 py-2.5 lg:py-2' : 'gap-3 px-3 py-2.5 lg:py-2',
-            isActive
-              ? collapsed
-                ? 'bg-primary-100 text-primary-800 shadow-sm ring-1 ring-primary-300'
-                : 'bg-primary-50 text-primary-700 shadow-sm ring-1 ring-primary-200'
-              : collapsed
-                ? 'text-neutral-600 hover:bg-primary-50 hover:text-primary-700 hover:ring-1 hover:ring-primary-200'
-                : 'text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900'
-          )
-        }
+        className={cn(
+          'group relative flex min-h-[42px] items-center rounded-xl text-[15px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
+          collapsed ? 'justify-center px-2 py-2' : 'gap-3 px-3 py-2',
+          isCurrent
+            ? collapsed
+              ? 'bg-primary-100 text-primary-800 shadow-sm ring-1 ring-primary-300'
+              : 'bg-primary-50 font-semibold text-primary-800 shadow-sm ring-1 ring-primary-200'
+            : collapsed
+              ? 'text-neutral-700 hover:bg-primary-50 hover:text-primary-700 hover:ring-1 hover:ring-primary-200'
+              : 'text-neutral-800 hover:bg-neutral-900/5 hover:text-neutral-950'
+        )}
       >
         {item.icon}
-        {!collapsed && <span>{item.name}</span>}
+        {!collapsed && (item.hint ? (
+          <span className="flex flex-col leading-tight">
+            <span data-nav-label="">{item.name}</span>
+            <span className="text-xs font-normal text-neutral-600">{item.hint}</span>
+          </span>
+        ) : <span data-nav-label="">{item.name}</span>)}
         {!!item.count && <span className={cn('rounded-full bg-primary-100 px-2 py-0.5 text-xs font-bold tabular-nums text-primary-900', collapsed ? 'absolute -right-1 -top-1' : 'ml-auto')}>{item.count > 99 ? '99+' : item.count}</span>}
-      </NavLink>
+      </Link>
       {collapsed && <FloatingTooltip anchorRef={anchorRef} label={item.name} visible={tooltipVisible} />}
     </>
   );
 }
 
-function NavSection({ items, collapsed, onNavigate }: { items: NavItem[]; collapsed?: boolean; onNavigate?: () => void }) {
-  return (
-    <>
-      {items.map((item) => (
-        <CollapsedNavLink key={item.name} item={item} collapsed={collapsed} onNavigate={onNavigate} />
-      ))}
-    </>
-  );
+function toNavItems(group: VisibleNavigationGroup, navContext: NavigationContext): NavItem[] {
+  return group.entries.map((entry) => {
+    const Icon = entry.icon;
+    return {
+      name: entry.label,
+      href: entry.href(navContext),
+      icon: <Icon className="h-[18px] w-[18px] shrink-0" aria-hidden="true" />,
+      count: entry.count?.(navContext),
+      hint: entry.hint,
+      matchesTab: entry.matchesTab,
+      alsoAt: entry.alsoAt,
+    };
+  });
 }
 
-function SectionDivider({ icon, label, collapsed }: { icon: React.ReactNode; label: string; collapsed?: boolean }) {
-  return (
-    <div className={cn('my-5', collapsed ? 'px-1' : 'px-2')}>
-      <div className={cn(
-        'flex items-center border-t border-neutral-200 pt-4',
-        collapsed ? 'justify-center' : 'gap-2'
-      )}>
-        {icon}
-        {!collapsed && (
-          <span className="text-xs font-semibold text-neutral-600">
-            {label}
-          </span>
-        )}
+function NavGroup({
+  group,
+  items,
+  headingStyle,
+  open,
+  onToggle,
+  collapsed,
+  onNavigate,
+}: {
+  group: VisibleNavigationGroup;
+  items: NavItem[];
+  /** Section headings (All clients, Your firm) are capitalized; groups inside the client frame are not. */
+  headingStyle: 'section' | 'client';
+  open: boolean;
+  onToggle: () => void;
+  collapsed?: boolean;
+  onNavigate?: () => void;
+}): React.ReactElement {
+  const label = group.label ?? '';
+  const linksId = useId();
+  const links = (
+    <div id={linksId}>
+      {items.map((item) => (
+        <CollapsedNavLink key={item.href + item.name} item={item} collapsed={collapsed} onNavigate={onNavigate} />
+      ))}
+    </div>
+  );
+
+  // The icon rail has no room for headings, so it lists every link under a divider.
+  if (collapsed) {
+    return (
+      <div data-nav-group={group.group.id} role="group" aria-label={label} className="border-t border-neutral-200 pt-2 first:border-t-0 first:pt-0">
+        {links}
       </div>
+    );
+  }
+
+  if (group.foldable) {
+    return (
+      <div data-nav-group={group.group.id} role="group" aria-label={label} className="pt-2">
+        <button
+          type="button"
+          data-nav-fold
+          aria-expanded={open}
+          aria-controls={open ? linksId : undefined}
+          onClick={onToggle}
+          className="flex min-h-11 w-full items-center gap-2 rounded-xl border border-neutral-300 bg-white px-3 text-left text-[13px] font-bold uppercase tracking-wide text-neutral-800 transition-colors hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
+        >
+          <ChevronDown className={cn('h-4 w-4 shrink-0 motion-safe:transition-transform', !open && '-rotate-90')} aria-hidden="true" />
+          <span className="min-w-0 flex-1">{label}</span>{' '}
+          <span className="rounded-full bg-neutral-100 px-2 py-0.5 text-xs font-semibold normal-case tracking-normal tabular-nums text-neutral-700">
+            {items.length}<span className="sr-only">{items.length === 1 ? ' link' : ' links'}</span>
+          </span>
+        </button>
+        {open && <div className="pt-2">{links}</div>}
+      </div>
+    );
+  }
+
+  return (
+    <div data-nav-group={group.group.id} role="group" aria-label={label}>
+      <p className={cn(
+        'px-3 text-neutral-700',
+        headingStyle === 'section'
+          ? 'pb-1.5 pt-4 text-[13px] font-bold uppercase tracking-wide'
+          : 'pb-1 pt-3 text-sm font-bold'
+      )}>
+        {label}
+      </p>
+      {links}
     </div>
   );
 }
 
-export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette }: SidebarProps) {
+export function Sidebar({ className, onNavigate, collapsed = false, onToggleCollapse, onOpenCommandPalette, w2cCorrectionsAvailable: w2cCorrectionsAvailableProp, accountingHandoffAvailable: accountingHandoffAvailableProp, remittanceQueueAvailable: remittanceQueueAvailableProp }: SidebarProps) {
   const counts = usePortalCounts();
-  const { user, isAccountant, hasCapability, signOut } = useAuth();
+  const { user, isAccountant, hasCapability } = useAuth();
+  const employeeAppUrl = safeExternalUrl(user?.employee_app_url);
+  const timeEntryUrl = safeExternalUrl(user?.time_entry_url);
+  // Empty in a support view (AuthContext), so View-As never offers the switch.
+  const taxPortals = user?.tax_portal_workspaces ?? [];
   const { activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, companies } = useCompany();
-  const navigate = useNavigate();
-  const isAdmin = user?.role === 'admin' || user?.role === 'org_admin' || user?.role === 'super_admin';
+  const location = useLocation();
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
-  const isSuperAdmin = user?.role === 'super_admin';
   const isClient = user?.role === 'client';
-  const w2cCorrectionsAvailable = useW2cCorrectionsAvailability(activeCompanyId, !isClient && hasCapability('payroll_operations'));
+  const showWhatsNew = canViewReleaseNotes(user?.role);
+  const { hasUnread: hasUnreadReleaseNotes } = useReleaseNotesUnread();
+  const fetchedW2cCorrectionsAvailable = useW2cCorrectionsAvailability(
+    activeCompanyId,
+    w2cCorrectionsAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
+  );
+  const w2cCorrectionsAvailable = w2cCorrectionsAvailableProp ?? fetchedW2cCorrectionsAvailable;
+  const fetchedAccountingHandoffAvailable = useAccountingHandoffAvailability(
+    activeOrganizationId ?? user?.organization_id,
+    accountingHandoffAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
+  );
+  const accountingHandoffAvailable = accountingHandoffAvailableProp ?? fetchedAccountingHandoffAvailable;
+  const fetchedRemittanceQueueAvailable = useRemittanceQueueAvailability(
+    `${user?.id}:${activeOrganizationId}`,
+    remittanceQueueAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
+  );
+  const remittanceQueueAvailable = remittanceQueueAvailableProp ?? fetchedRemittanceQueueAvailable;
   const clientLogoUrl = useClientBrandLogo(activeCompany, isClient, user?.id ?? null);
   const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
   const clientLogoFailed = Boolean(clientLogoUrl) && failedLogoUrl === clientLogoUrl;
   const showClientBrand = isClient && Boolean(clientLogoUrl) && !clientLogoFailed;
   const clientBrandName = activeCompany?.brand_display_name || activeCompany?.name || 'Cornerstone Payroll';
-  const queueAvailable = (company: typeof activeCompany) => company?.active && (company.client_managed_employee_lifecycle || company.has_open_employee_verifications);
-  const verificationCompany = queueAvailable(activeCompany) ? activeCompany
-    : companies?.find(company => company.organization_id === (activeOrganizationId ?? user?.organization_id) && queueAvailable(company));
-  const portalAdminItems = portalAdminNavigation.flatMap(item => {
-    if (item.href === '/settings/client-change-requests' && !canManageClientConfiguration) return [];
-    if (item.href === '/verifications') {
-      return verificationCompany && hasCapability('payroll_operations') ? [{ ...item, href: `/companies/${verificationCompany.id}/verifications` }] : [];
-    }
-    return [item];
-  });
-  const collapseButtonRef = useRef<HTMLButtonElement | null>(null);
+  const expandButtonRef = useRef<HTMLButtonElement | null>(null);
   const commandButtonRef = useRef<HTMLButtonElement | null>(null);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
-  const [collapseTooltipVisible, setCollapseTooltipVisible] = useState(false);
+  const [expandTooltipVisible, setExpandTooltipVisible] = useState(false);
   const [commandTooltipVisible, setCommandTooltipVisible] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const historicalPayrollEnabled = activeCompany?.historical_payroll_enabled === true;
-  const canUsePrinterProfiles = hasCapability('use_printer_profiles');
-  const visibleClientSettingsNavigation = clientSettingsNavigation.filter((item) => {
-    if (item.href === '/app/aire-account-connection') return hasCapability('manage_own_aire_account_link');
-    if (item.href === '/app/sign-in-as') return !!activeCompanyId && hasCapability('start_view_as');
-    if (item.href === '/operating-profile') return !!activeCompanyId && hasCapability('payroll_operations');
-    if (item.href === '/check-settings') return canUsePrinterProfiles;
-    if (item.href === '/payroll-fields') return hasCapability('manage_payroll_fields');
-    if (item.href === '/time-tracking-sources') return isAdmin;
-    if (item.href === '/app/aire-history-approval') return (isAdmin || isAccountant) && hasCapability('payroll_operations');
-    if (item.href === '/employee-app') return !!activeCompanyId && (isClient ? user?.client_access_level !== 'viewer' : canManageClientAdministration);
-    if (item.href === '/employee-app/switch') return !!activeCompanyId && hasCapability('manage_employee_app_switch');
-    if (item.href === '/timekeeping-assignments') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
-    if (item.href === '/timekeeping-kiosks') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientAdministration;
-    if (item.href === '/timekeeping-review') return !!activeCompanyId && activeCompany?.demo === true && !isClient && canManageClientConfiguration;
-    if (!canManageClientConfiguration) return false;
-    return true;
-  }).map((item) => {
-    if (item.href === '/operating-profile') return { ...item, href: `/companies/${activeCompanyId}/operating-profile` };
-    if (item.href === '/employee-app' && activeCompanyId) return { ...item, href: employeeAppSettingsPath(activeCompanyId) };
-    if (item.href === '/employee-app/switch' && activeCompanyId) return { ...item, href: employeeAppSwitchPath(activeCompanyId) };
-    if (item.href === '/timekeeping-assignments' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-assignments` };
-    if (item.href === '/timekeeping-kiosks' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-kiosks` };
-    if (item.href === '/timekeeping-review' && activeCompanyId) return { ...item, href: `/companies/${activeCompanyId}/timekeeping-review` };
-    return item;
+  const { isOpen: isGroupOpen, setGroupOpen } = useOpenGroups(user?.id, location.pathname);
+  // /auth/me entitlements: links leave only when the plan is enforced and lacks the module.
+  const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule } = useEntitlements();
+  const navContext = buildNavigationContext({
+    user,
+    isAccountant,
+    hasCapability,
+    canManageClientConfiguration,
+    canManageClientAdministration,
+    canViewClientManagement,
+    activeCompany,
+    activeCompanyId,
+    activeOrganizationId,
+    companies,
+    staffEntitlements,
+    permitsCompanyModule,
+    permitsOrganizationModule,
+    entitlesCompanyModule,
+    w2cCorrectionsAvailable,
+    accountingHandoffAvailable,
+    remittanceQueueAvailable,
+    counts,
   });
-  const primaryNavigation = (isClient ? portalNavigation : clientNavigation).map((item): NavItem => {
-    if (item.href === '/messages') return { ...item, count: counts?.unread_count };
-    if (item.href === '/app/client-inbox') return { ...item, count: counts?.waiting_count };
-    if (!activeCompanyId) return item;
-    if (item.href === '/employees') return { ...item, href: employeesPath(activeCompanyId) };
-    if (item.href === '/contact-details') return { ...item, href: employeeContactDetailsPath(activeCompanyId) };
-    if (item.href === '/pay-periods') return { ...item, href: payRunsPath(activeCompanyId) };
-    if (item.href === '/employee-app/rollout') return { ...item, href: employeeAppRolloutPath(activeCompanyId) };
-    if (item.href === '/employee-app/status') return { ...item, href: employeeAppStatusPath(activeCompanyId) };
-    return item;
-  }).filter((item) => {
-    if (item.href === '/app/agency-notices') return !isClient && hasCapability('payroll_operations');
-    if (item.href === '/app/form-941x') return !isClient && hasCapability('payroll_operations') && activeCompany?.form_941x_workspace_available === true;
-    if (item.href === '/app/w2c-corrections') return w2cCorrectionsAvailable;
-    return item.href !== '/employee-app/rollout' && item.href !== '/employee-app/status';
-  });
-  const visibleToolsNavigation = toolsNavigation.filter((item) => {
-    if (item.href === '/historical-payroll' || item.href === '/payroll-go-live') return historicalPayrollEnabled;
-    if (item.href === '/tools/finance' || item.href === '/tools/invoices' || item.href === '/tools/expenses') return isAdmin;
-    if (item.href === '/reports/client-profitability') return hasCapability('view_client_profitability');
-    return true;
-  }).map((item) => item.href === '/payroll-go-live' && activeCompanyId
-    ? { ...item, href: payrollGoLivePath(activeCompanyId) }
-    : item);
+  const navigationGroups = getVisibleNavigationGroups(navContext, { includeAccountMenu: true });
+  const sidebarGroups = navigationGroups.filter(({ group }) => group.placement !== 'account_menu');
+  const accountEntries = navigationGroups.find(({ group }) => group.placement === 'account_menu')?.entries ?? [];
+  const allClientsGroups = sidebarGroups.filter(({ group }) => group.section === 'all_clients');
+  const clientGroups = sidebarGroups.filter(({ group }) => group.section === 'client');
+  const firmGroups = sidebarGroups.filter(({ group }) => group.section === 'firm');
 
   useEffect(() => {
     if (!userMenuOpen) return;
@@ -368,10 +413,26 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
     return () => window.removeEventListener('pointerdown', handlePointerDown);
   }, [userMenuOpen]);
 
-  const handleSignOut = async () => {
-    await signOut();
-    setUserMenuOpen(false);
-    navigate('/login', { replace: true });
+  const handleSignOut = useSignOutToLogin();
+
+  const renderGroup = (group: VisibleNavigationGroup, headingStyle: 'section' | 'client'): React.ReactNode => {
+    const items = toNavItems(group, navContext);
+    const containsCurrentPage = items.some(
+      (item) => hrefIsActive(item.href, location.pathname) || matchesAlsoAt(item.alsoAt, location.pathname),
+    );
+    const open = !group.foldable || isGroupOpen(group.group.id, containsCurrentPage);
+    return (
+      <NavGroup
+        key={group.group.id}
+        group={group}
+        items={items}
+        headingStyle={headingStyle}
+        open={open}
+        onToggle={() => setGroupOpen(group.group.id, !open, containsCurrentPage)}
+        collapsed={collapsed}
+        onNavigate={onNavigate}
+      />
+    );
   };
 
   return (
@@ -418,146 +479,110 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
         </NavLink>
       </div>
 
-      {/* Workspace selectors — hide when collapsed */}
+      {/* Organization — hide when collapsed */}
       {!collapsed && <OrganizationSwitcher onNavigate={onNavigate} />}
-      {!collapsed && <CompanySwitcher />}
 
-      {/* Nav */}
-      <nav className={cn('min-h-0 flex-1 overflow-y-auto py-3', collapsed ? 'px-2' : 'px-4')}>
-        <div className="space-y-1">
-          <NavSection items={primaryNavigation} collapsed={collapsed} onNavigate={onNavigate} />
-        </div>
-
-        {!isClient && (
+      {/* Show menu (icon rail) and Find a page or client */}
+      <div className={cn('shrink-0 space-y-2 border-b border-neutral-200/70', collapsed ? 'px-2 py-2.5' : 'px-3 py-3')}>
+        {collapsed && onToggleCollapse && (
           <>
-            <SectionDivider icon={<Wrench className="h-3.5 w-3.5 text-neutral-400 shrink-0" />} label="Tools" collapsed={collapsed} />
-            <div className="space-y-1.5">
-              <NavSection
-                items={visibleToolsNavigation}
-                collapsed={collapsed}
-                onNavigate={onNavigate}
-              />
-            </div>
+            <button
+              ref={expandButtonRef}
+              type="button"
+              onClick={onToggleCollapse}
+              onMouseEnter={() => setExpandTooltipVisible(true)}
+              onMouseLeave={() => setExpandTooltipVisible(false)}
+              onFocus={() => setExpandTooltipVisible(true)}
+              onBlur={() => setExpandTooltipVisible(false)}
+              className="flex min-h-11 w-full items-center justify-center rounded-xl bg-primary-700 text-white shadow-sm transition-colors hover:bg-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2"
+              aria-label="Show menu"
+            >
+              <PanelLeftOpen className="h-5 w-5" aria-hidden="true" />
+            </button>
+            <FloatingTooltip anchorRef={expandButtonRef} label={`Show menu ${platformShortcut('B')}`} visible={expandTooltipVisible} />
           </>
         )}
-
-        {visibleClientSettingsNavigation.length > 0 && (
+        {onOpenCommandPalette && (
           <>
-            <SectionDivider icon={<Settings className="h-3.5 w-3.5 text-neutral-400 shrink-0" />} label="Settings" collapsed={collapsed} />
-            <div className="space-y-1.5">
-              <NavSection
-                items={visibleClientSettingsNavigation}
-                collapsed={collapsed}
-                onNavigate={onNavigate}
-              />
-            </div>
-          </>
-        )}
-
-        {!isClient && (
-          <>
-            <SectionDivider icon={<FileSpreadsheet className="h-3.5 w-3.5 text-neutral-400 shrink-0" />} label="Client Portal" collapsed={collapsed} />
-            <div className="space-y-1.5">
-              <NavSection
-                items={portalAdminItems}
-                collapsed={collapsed}
-                onNavigate={onNavigate}
-              />
-            </div>
-          </>
-        )}
-
-        {isAccountant && (
-          <>
-            <SectionDivider icon={<ClipboardList className="h-3.5 w-3.5 shrink-0 text-neutral-400" />} label="Activity" collapsed={collapsed} />
-            <div className="space-y-1.5">
-              <NavSection
-                items={adminNavigation.filter((item) => item.href === '/settings/audit-logs')}
-                collapsed={collapsed}
-                onNavigate={onNavigate}
-              />
-            </div>
-          </>
-        )}
-
-        {canViewClientManagement && (
-          <>
-            <SectionDivider icon={<Shield className="h-3.5 w-3.5 text-neutral-400 shrink-0" />} label={isAdmin ? 'Administration' : 'Clients'} collapsed={collapsed} />
-            <div className="space-y-1.5">
-              {isSuperAdmin && (
-                <NavSection items={platformNavigation} collapsed={collapsed} onNavigate={onNavigate} />
+            <button
+              ref={commandButtonRef}
+              type="button"
+              onClick={onOpenCommandPalette}
+              onMouseEnter={() => setCommandTooltipVisible(true)}
+              onMouseLeave={() => setCommandTooltipVisible(false)}
+              onFocus={() => setCommandTooltipVisible(true)}
+              onBlur={() => setCommandTooltipVisible(false)}
+              className={cn(
+                'group flex min-h-11 w-full items-center rounded-xl border border-neutral-300 bg-neutral-50 text-[15px] font-medium text-neutral-900 shadow-xs transition-colors hover:border-neutral-400 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2',
+                collapsed ? 'justify-center px-2' : 'gap-2.5 px-3'
               )}
-              <NavSection
-                items={isAdmin ? adminNavigation : adminNavigation.filter((item) => item.href === CLIENT_MANAGEMENT_PATH)}
-                collapsed={collapsed}
-                onNavigate={onNavigate}
-              />
-            </div>
+              aria-label={collapsed ? 'Find a page or client' : undefined}
+            >
+              <Search className="h-[18px] w-[18px] shrink-0 text-neutral-700" aria-hidden="true" />
+              {!collapsed && (
+                <>
+                  <span>Find a page or client…</span>
+                  <span className="ml-auto hidden rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 lg:inline-flex" aria-hidden="true">
+                    {platformShortcut('K')}
+                  </span>
+                </>
+              )}
+            </button>
+            {collapsed && <FloatingTooltip anchorRef={commandButtonRef} label={`Find a page or client ${platformShortcut('K')}`} visible={commandTooltipVisible} />}
           </>
+        )}
+      </div>
+
+      {/* Nav: all clients, then the selected client's frame, then the firm */}
+      <nav aria-label="Main menu" className={cn('relative min-h-0 flex-1 overflow-y-auto pb-4', collapsed ? 'space-y-2 px-2 pt-2' : 'px-3 pt-1')}>
+        {allClientsGroups.map((group) => renderGroup(group, 'section'))}
+
+        {clientGroups.length > 0 && (
+          <section
+            data-nav-section="client"
+            aria-label={activeCompany ? `Working on ${activeCompany.name}` : 'Selected client'}
+            className={cn(
+              collapsed
+                ? 'space-y-2 rounded-xl border-l-4 border-amber-300 pl-1'
+                : 'mt-3 rounded-2xl border-2 border-amber-200 bg-amber-50/70 px-1.5 pb-2'
+            )}
+          >
+            {!collapsed && <CompanySwitcher label={isClient ? 'Your company' : 'Working on'} />}
+            {!collapsed && !isClient && !activeCompany && (
+              <p className="px-3 pb-1 pt-2 text-sm text-neutral-700">Choose a client to see its payroll and people.</p>
+            )}
+            {clientGroups.map((group) => renderGroup(group, 'client'))}
+          </section>
+        )}
+
+        {firmGroups.length > 0 && (
+          <div className={cn(!collapsed && 'mt-3')}>
+            {firmGroups.map((group) => renderGroup(group, 'section'))}
+          </div>
         )}
       </nav>
 
-      {/* Collapse toggle + user */}
+      {/* Hide menu + account */}
       <div className="shrink-0 space-y-1.5 border-t border-neutral-200/70 p-2.5">
-        {onOpenCommandPalette && (
+        {onToggleCollapse && !collapsed && (
           <button
-            ref={commandButtonRef}
             type="button"
-            onClick={onOpenCommandPalette}
-            onMouseEnter={() => setCommandTooltipVisible(true)}
-            onMouseLeave={() => setCommandTooltipVisible(false)}
-            onFocus={() => setCommandTooltipVisible(true)}
-            onBlur={() => setCommandTooltipVisible(false)}
-            className={cn(
-              'group relative flex w-full items-center rounded-lg px-2 py-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-700 transition-colors',
-              collapsed ? 'justify-center' : 'gap-2'
-            )}
-            aria-label="Open command menu"
-          >
-            <Search className="h-4 w-4" />
-            {!collapsed && (
-              <>
-                <span className="text-xs">Command menu</span>
-                <span className="ml-auto hidden rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 group-hover:text-neutral-900 lg:inline-flex">
-                  {platformShortcut('K')}
-                </span>
-              </>
-            )}
-          </button>
-        )}
-        {collapsed && onOpenCommandPalette && <FloatingTooltip anchorRef={commandButtonRef} label={`Command menu ${platformShortcut('K')}`} visible={commandTooltipVisible} />}
-        {onToggleCollapse && (
-          <button
-            ref={collapseButtonRef}
             onClick={onToggleCollapse}
-            onMouseEnter={() => setCollapseTooltipVisible(true)}
-            onMouseLeave={() => setCollapseTooltipVisible(false)}
-            onFocus={() => setCollapseTooltipVisible(true)}
-            onBlur={() => setCollapseTooltipVisible(false)}
-            className={cn(
-              'group relative flex w-full items-center rounded-lg px-2 py-2 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-700 transition-colors',
-              collapsed ? 'justify-center' : 'gap-2'
-            )}
-            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="group relative flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 text-sm font-medium text-neutral-700 transition-colors hover:bg-neutral-100 hover:text-neutral-900"
           >
-            {collapsed
-              ? <PanelLeftOpen className="h-4 w-4" />
-              : <>
-                  <PanelLeftClose className="h-4 w-4" />
-                  <span className="text-xs">Collapse</span>
-                  <span className="ml-auto rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 group-hover:text-neutral-900">
-                    {platformShortcut('B')}
-                  </span>
-                </>
-            }
+            <PanelLeftClose className="h-[18px] w-[18px]" aria-hidden="true" />
+            <span>Hide menu</span>
+            <span className="ml-auto rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-xs font-semibold text-neutral-600 group-hover:text-neutral-900" aria-hidden="true">
+              {platformShortcut('B')}
+            </span>
           </button>
         )}
-        {collapsed && <FloatingTooltip anchorRef={collapseButtonRef} label={`Expand sidebar ${platformShortcut('B')}`} visible={collapseTooltipVisible} />}
         <div className="relative" ref={userMenuRef}>
           {userMenuOpen && (
-            <div className={cn(
-              'absolute z-50 overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-lg',
-              collapsed ? 'bottom-0 left-full ml-2 w-56' : 'bottom-full left-0 right-0 mb-2'
+            <div data-testid="account-menu" className={cn(
+              // Opens upward from your name; on a short screen it scrolls rather than running off the top.
+              'absolute z-50 overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-lg',
+              collapsed ? 'bottom-0 left-full ml-2 max-h-[calc(100dvh-2rem)] w-64' : 'bottom-full left-0 right-0 mb-2 max-h-[calc(100dvh-10rem)]'
             )}>
               {!collapsed && (
                 <div className="border-b border-neutral-100 px-4 py-3">
@@ -566,30 +591,76 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
                   <p className="mt-1 truncate text-xs text-neutral-600">{user?.company_name}</p>
                 </div>
               )}
-              <NavLink
-                to="/app/account-security"
-                onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
-                className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
-              >
-                <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
-                Account &amp; security
-              </NavLink>
-              {user?.role !== 'employee' && (
-                <NavLink
-                  to="/app/notifications"
-                  onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
-                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-neutral-700 hover:bg-neutral-50"
+              {accountEntries.map((entry) => {
+                const Icon = entry.icon;
+                const showUnread = entry.id === 'whats-new' && showWhatsNew && hasUnreadReleaseNotes;
+                return (
+                  <NavLink
+                    key={entry.id}
+                    to={entry.href(navContext)}
+                    onClick={() => { setUserMenuOpen(false); onNavigate?.(); }}
+                    className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-800 hover:bg-neutral-50"
+                  >
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span className="flex-1">{entry.label}</span>
+                    {showUnread && (
+                      <>
+                        <span
+                          data-testid="whats-new-unread-pill"
+                          className="inline-flex items-center rounded-full bg-primary-100 px-2.5 py-0.5 text-[15px] font-semibold text-primary-800"
+                          aria-hidden="true"
+                        >
+                          New
+                        </span>
+                        {' '}
+                        <span className="sr-only">(unread updates)</span>
+                      </>
+                    )}
+                  </NavLink>
+                );
+              })}
+              {/* View switch for a login with more than one role (p2.01). Each destination checks its own access. */}
+              {employeeAppUrl && (
+                <a
+                  href={employeeAppUrl}
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-800 hover:bg-neutral-50"
                 >
-                  <Bell className="h-4 w-4" />
-                  Notifications
-                </NavLink>
+                  <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  My employee app
+                </a>
               )}
+              {timeEntryUrl && (
+                <a
+                  href={timeEntryUrl}
+                  title="Record time for client costing. It isn't paid time."
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-800 hover:bg-neutral-50"
+                >
+                  <Timer className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="flex min-w-0 flex-col">
+                    <span>Time for costing</span>
+                    <span className="text-xs text-neutral-600">Not paid time</span>
+                  </span>
+                </a>
+              )}
+              {taxPortals.map((portal) => (
+                <a
+                  key={portal.organization_id}
+                  href={portal.portal_url}
+                  className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-neutral-800 hover:bg-neutral-50"
+                >
+                  <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="flex min-w-0 flex-col">
+                    <span>My tax portal</span>
+                    <span className="truncate text-xs text-neutral-600">{portal.organization_name}</span>
+                  </span>
+                </a>
+              ))}
               <button
                 type="button"
-                className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm text-danger-600 hover:bg-danger-50"
+                className="flex min-h-11 w-full items-center gap-2 px-4 py-2.5 text-left text-[15px] text-danger-600 hover:bg-danger-50"
                 onClick={() => void handleSignOut()}
               >
-                <LogOut className="h-4 w-4" />
+                <LogOut className="h-4 w-4" aria-hidden="true" />
                 Log out
               </button>
             </div>
@@ -597,19 +668,27 @@ export function Sidebar({ className, onNavigate, collapsed = false, onToggleColl
           <button
             type="button"
             onClick={() => setUserMenuOpen((open) => !open)}
+            aria-expanded={userMenuOpen}
             className={cn(
               'flex w-full items-center rounded-xl border border-neutral-200/80 bg-neutral-50/70 hover:bg-neutral-100 transition-colors',
               collapsed ? 'justify-center px-1.5 py-2' : 'gap-3 px-3 py-2.5'
             )}
-            aria-label="Open account menu"
+            aria-label={showWhatsNew && hasUnreadReleaseNotes ? 'Open account menu (unread updates)' : 'Open account menu'}
           >
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-100 text-sm font-semibold text-primary-700">
+            <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-100 text-sm font-semibold text-primary-700">
               {(user?.name || 'User').charAt(0).toUpperCase()}
+              {showWhatsNew && hasUnreadReleaseNotes && (
+                <span
+                  data-testid="account-menu-unread-dot"
+                  className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-primary-600 ring-2 ring-white"
+                  aria-hidden="true"
+                />
+              )}
             </div>
             {!collapsed && (
               <div className="min-w-0 flex-1 text-left">
-                <p className="truncate text-sm font-medium text-neutral-900">{user?.name || 'User'}</p>
-                <p className="truncate text-xs text-neutral-600">
+                <p className="truncate text-sm font-semibold text-neutral-900">{user?.name || 'User'}</p>
+                <p className="truncate text-[13px] text-neutral-700">
                   {isClient ? (user?.client_access_level === 'viewer' ? 'Client viewer' : 'Client manager') : roleLabel(user?.role)}
                 </p>
               </div>

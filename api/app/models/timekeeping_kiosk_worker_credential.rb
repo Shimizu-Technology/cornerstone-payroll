@@ -22,6 +22,7 @@ class TimekeepingKioskWorkerCredential < ApplicationRecord
   validates :failed_attempts, numericality: { only_integer: true, greater_than_or_equal_to: 0 }
   validate :tenant_relations_match
   validate :lifecycle_fields_consistent
+  validate :self_set_pending_consistent
 
   def active?
     status == "active"
@@ -29,6 +30,20 @@ class TimekeepingKioskWorkerCredential < ApplicationRecord
 
   def disabled?
     status == "disabled"
+  end
+
+  # Has a PIN-only lookup digest: a system PIN, unique in the company.
+  def pin_assigned?
+    pin_lookup_digest.present?
+  end
+
+  def pin_self_set_pending?
+    pin_self_set_pending == true
+  end
+
+  # The kiosk keypad has digits only (spec 6.3).
+  def code_typable?
+    worker_code.to_s.match?(/\A\d+\z/)
   end
 
   def locked?(now = Time.current)
@@ -58,5 +73,12 @@ class TimekeepingKioskWorkerCredential < ApplicationRecord
       errors.add(:disabled_at, "must be present when disabled") if disabled_at.blank?
       errors.add(:disabled_by_user, "must be present when disabled") if disabled_by_user_id.blank?
     end
+  end
+
+  def self_set_pending_consistent
+    return unless pin_self_set_pending?
+
+    errors.add(:pin_lookup_digest, "must be blank while awaiting worker PIN setup") if pin_lookup_digest.present?
+    errors.add(:pin_lookup_key_version, "must be blank while awaiting worker PIN setup") if pin_lookup_key_version.present?
   end
 end

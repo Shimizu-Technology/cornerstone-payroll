@@ -19,7 +19,7 @@ RSpec.describe "Time tracking source deactivation", :postgres_concurrency, type:
     TimeTrackingImport.where(time_tracking_source: source).delete_all
     TimeTrackingSource.where(id: source.id).delete_all
     PayPeriod.where(id: period.id).delete_all
-    AuditLog.where(company_id: company.id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
     User.where(id: actor.id).delete_all
     Company.where(id: company.id).delete_all
     Organization.where(id: organization.id).delete_all

@@ -18,7 +18,18 @@ class InvoiceAiAttachmentContentService
     @storage = storage
   end
 
+  def ensure_attachments_allowed!
+    return if references.empty?
+
+    candidate = InvoiceChatMessage.new(
+      image_urls: references,
+      scan_status: "not_scanned"
+    )
+    ClientDocumentScanner.ensure_synchronous_upload_allowed!(candidate, purpose: :intake)
+  end
+
   def content_parts
+    ensure_attachments_allowed!
     references.flat_map do |reference|
       pdf_reference?(reference) ? pdf_content_parts(reference) : image_content_part(reference)
     end.compact

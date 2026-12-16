@@ -61,8 +61,8 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
             ClientDocument.where(company_id: @company.id).delete_all
             connection.execute("ALTER TABLE client_documents ENABLE TRIGGER hard_retained_client_documents_update")
             connection.execute("ALTER TABLE client_documents ENABLE TRIGGER retained_client_documents_delete")
-            AuditLog.where(organization_id: @organization.id).delete_all
-            AuditLog.where(company_id: @company.id).delete_all
+            with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: @organization.id).delete_all }
+            with_audit_log_owner_escape_hatch { AuditLog.where(company_id: @company.id).delete_all }
             connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
             CompanyModuleSwitch.where(company_id: @company.id).delete_all
             connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
@@ -255,7 +255,7 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
             AgencyNoticeEvent.where(company_id: company_ids).delete_all
             connection.execute("ALTER TABLE agency_notice_events ENABLE TRIGGER agency_notice_events_append_only")
             AgencyNotice.where(company_id: company_ids).delete_all
-            AuditLog.where(company_id: company_two.id).delete_all
+            with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company_two.id).delete_all }
             connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
             CompanyModuleSwitch.where(company_id: company_two.id).delete_all
             connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
@@ -721,7 +721,7 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
             AgencyNoticeEvent.where(company_id: other_company.id).delete_all
             connection.execute("ALTER TABLE agency_notice_events ENABLE TRIGGER agency_notice_events_append_only")
             AgencyNotice.where(company_id: other_company.id).delete_all
-            AuditLog.where(company_id: other_company.id).delete_all
+            with_audit_log_owner_escape_hatch { AuditLog.where(company_id: other_company.id).delete_all }
             connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
             CompanyModuleSwitch.where(company_id: other_company.id).delete_all
             connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
@@ -1001,7 +1001,8 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
   it "avoids deadlock when two admins concurrently update each other via UsersController#update with AuditLog writes" do
     admin_b = nil
     TenantScope.as_system(reason: "Create second admin for reciprocal update concurrency test") do
-      admin_b = create(:user, organization: @organization, company: @company, role: :org_admin, name: "Admin B Initial", email: "an-recip-#{@token}@example.test")
+      User.where(id: @actor.id).update_all(last_active_at: Time.current)
+      admin_b = create(:user, organization: @organization, company: @company, role: :org_admin, name: "Admin B Initial", email: "an-recip-#{@token}@example.test", last_active_at: Time.current)
     end
 
     allow_any_instance_of(Api::V1::Admin::UsersController).to receive(:auth_disabled?).and_return(true)
@@ -1071,7 +1072,7 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
       TenantScope.as_system(reason: "Clean reciprocal admin update fixtures") do
         pool.with_connection do |connection|
           connection.transaction do
-            AuditLog.where(action: "users#updated", user_id: [ @actor.id, admin_b.id ]).delete_all
+            with_audit_log_owner_escape_hatch { AuditLog.where(action: "users#updated", user_id: [ @actor.id, admin_b.id ]).delete_all }
             User.where(id: admin_b.id).delete_all
           end
         end
@@ -1321,7 +1322,7 @@ RSpec.describe "Agency notice document attach vs archive concurrency", :postgres
         connection.transaction do
           User.where(id: @actor.id).update_all(email: original_actor_email, role: User.roles.fetch(original_actor_role))
           if admin_b
-            AuditLog.where(action: "users#updated", user_id: [ @actor.id, admin_b.id ]).delete_all
+            with_audit_log_owner_escape_hatch { AuditLog.where(action: "users#updated", user_id: [ @actor.id, admin_b.id ]).delete_all }
             User.where(id: admin_b.id).delete_all
           end
         end

@@ -3,21 +3,22 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261206020100_protect_form_941x_retained_documents")
 require Rails.root.join("db/migrate/20261206030100_protect_w2c_retained_documents")
+require Rails.root.join("db/migrate/20261207060100_protect_fulfillment_step_proof_documents")
 
 RSpec.describe ProtectForm941xRetainedDocuments, :ddl do
   self.use_transactional_tests = false
 
   let(:migration) { described_class.new.tap { |m| m.verbose = false } }
   let(:w2c_retention_migration) { ProtectW2cRetainedDocuments.new.tap { |m| m.verbose = false } }
+  let(:fulfillment_retention_migration) { ProtectFulfillmentStepProofDocuments.new.tap { |m| m.verbose = false } }
 
   def run_transactional(direction)
     ApplicationRecord.transaction { migration.public_send(direction) }
   end
 
   def restore_w2c_retention!
-    return unless ApplicationRecord.connection.table_exists?(:w2c_correction_batches)
-
-    ApplicationRecord.transaction { w2c_retention_migration.up }
+    ApplicationRecord.transaction { w2c_retention_migration.up } if ApplicationRecord.connection.table_exists?(:w2c_correction_batches)
+    ApplicationRecord.transaction { fulfillment_retention_migration.up } if ApplicationRecord.connection.table_exists?(:pay_period_fulfillment_steps)
   end
 
   def retention_function_source

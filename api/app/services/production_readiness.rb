@@ -93,6 +93,31 @@ class ProductionReadiness
     primary_pool_size: -> { ActiveRecord::Base.connection_pool.db_config.max_connections },
     rate_limit_store: -> { Rack::Attack.cache.store },
     rate_limit_probe: -> { Rack::Attack.cache.store.shared_round_trip },
+    kiosk_lookup_key_versions: -> { Timekeeping::KioskLookupKey.required_versions },
+    kiosk_lookup_credentials: Rails.application.credentials,
+    live_tax_practice_active: -> {
+      TenantScope.as_system(reason: "Check whether any live organization has Tax Practice active") do
+        OrganizationModuleSwitch.open.joins(:organization)
+          .where(key: OrganizationModuleSwitch::TAX_PRACTICE_KEYS, organizations: { demo: false }).exists?
+      end
+    },
+    live_tax_region_settings: -> {
+      live_org_ids = TenantScope.as_system(reason: "Find active live Tax Practice organizations for region check") do
+        OrganizationModuleSwitch.open.joins(:organization)
+          .where(key: OrganizationModuleSwitch::TAX_PRACTICE_KEYS, organizations: { demo: false })
+          .distinct.pluck(:organization_id)
+      end
+      next [] if live_org_ids.empty?
+
+      TenantScope.as_tax_system(
+        reason: "Inspect Tax hosting region policies for active live organizations",
+        actor: "ProductionReadiness",
+        action: "production_readiness_region_check"
+      ) do
+        saved = TaxPracticeSetting.where(organization_id: live_org_ids).index_by(&:organization_id)
+        live_org_ids.map { |id| saved[id] || TaxPracticeSetting.new(organization_id: id) }
+      end
+    },
     http_get: nil
   )
     @env = env
@@ -118,6 +143,10 @@ class ProductionReadiness
     @primary_pool_size = primary_pool_size
     @rate_limit_store = rate_limit_store
     @rate_limit_probe = rate_limit_probe
+    @kiosk_lookup_key_versions = kiosk_lookup_key_versions
+    @kiosk_lookup_credentials = kiosk_lookup_credentials
+    @live_tax_practice_active = live_tax_practice_active
+    @live_tax_region_settings = live_tax_region_settings
     @http_get = http_get || method(:default_http_get)
   end
 
@@ -148,7 +177,8 @@ class ProductionReadiness
   attr_reader :env, :environment, :config, :primary_record, :cache, :cache_record,
     :queue_record, :queue_process, :cable_record, :job_adapter, :cable_adapter,
     :storage_factory, :time_sources, :encryption_credentials, :encrypted_data_probe, :tax_configuration_valid, :http_get,
-    :process_role, :route_paths, :cable_mount_path, :primary_pool_size, :rate_limit_store, :rate_limit_probe
+    :process_role, :route_paths, :cable_mount_path, :primary_pool_size, :rate_limit_store, :rate_limit_probe,
+    :kiosk_lookup_key_versions, :kiosk_lookup_credentials, :live_tax_practice_active, :live_tax_region_settings
 
   def configuration_checks
     checks = base_configuration_checks + employee_web_checks
@@ -158,22 +188,27 @@ class ProductionReadiness
         process_role.call == ProcessRole::PAYROLL_WEB && paths.sort == ProcessRole::PUBLIC_W9_ROUTES.sort
       end
     end
-    checks << resend_webhook_check unless employee_web?
+    unless employee_web?
+      checks << resend_webhook_check
+      checks.concat(tax_document_configuration_checks)
+    end
     checks << process_role_check if RlsConfiguration.mode(env) == "raise"
     checks
   end
 
-  # A process running the guard in raise mode is meant to serve employees.
-  # Left on the default role it also mounts payroll routes, and it could take
-  # the employee service's signed answer for a demo's app state
-  # (EmployeeAppSwitch::Enforcement.remote_attestation_allowed?).
+  # Any process can run the guard in raise mode. Left on the default role an
+  # employee process also mounts payroll routes, and it could take the
+  # employee service's signed answer for a demo's app state
+  # (EmployeeAppSwitch::Enforcement.remote_attestation_allowed?). The hint
+  # names a role per service because it may fire on Payroll web, where
+  # employee_web would unmount payroll routes.
   def process_role_check
     explicit = env["APP_PROCESS_ROLE"].present?
     Check.new(
       name: "APP_PROCESS_ROLE is set where the RLS guard runs in raise mode",
       passed: explicit,
       advisory: true,
-      detail: explicit ? env["APP_PROCESS_ROLE"] : "Set APP_PROCESS_ROLE=employee_web on the employee service"
+      detail: explicit ? env["APP_PROCESS_ROLE"] : "Set APP_PROCESS_ROLE on this service: employee_web on the employee service, payroll_web or all on the payroll web service and worker"
     )
   end
 
@@ -186,6 +221,112 @@ class ProductionReadiness
       advisory: true,
       detail: configured ? "configured" : "Set RESEND_WEBHOOK_SECRET to the signing secret from the Resend webhook details (starts with whsec_)"
     )
+  end
+
+  # Advisory (WARN) while no live (non-demo) organization has Tax Practice
+  # active and the env vars are completely unset, so Payroll deploys and
+  # demo-only testing keep passing before AWS is provisioned. Becomes a hard
+  # FAIL if partially/invalidly configured or if a live Tax organization is active.
+  def tax_document_configuration_checks
+    live_active, live_check_error = live_tax_practice_state
+    [
+      tax_document_check(
+        name: "Tax document storage is configured",
+        failure: TaxDocumentStorage.configuration_failure(env: env, environment: environment),
+        configured_any: TaxDocumentStorage.configured_any?(env: env),
+        live_active: live_active,
+        live_check_error: live_check_error,
+        pass_detail: "configured"
+      ),
+      tax_document_check(
+        name: "Tax document backup storage is configured",
+        failure: TaxDocumentBackupService.configuration_failure(env: env),
+        configured_any: TaxDocumentBackupService.configured_any?(env: env),
+        live_active: live_active,
+        live_check_error: live_check_error,
+        pass_detail: "configured"
+      ),
+      tax_document_check(
+        name: "Tax document malware scanner is configured",
+        failure: TaxDocumentScanner.configuration_failure(env: env),
+        configured_any: TaxDocumentScanner.configured_any?(env: env),
+        live_active: live_active,
+        live_check_error: live_check_error,
+        pass_detail: "configured (#{TaxDocumentScanner.configured_engine(env: env)})"
+      ),
+      tax_hosting_region_check(live_active: live_active, live_check_error: live_check_error)
+    ]
+  end
+
+  def tax_hosting_region_check(live_active:, live_check_error:)
+    name = "Tax hosting regions match compliance policy"
+    if live_check_error
+      return Check.new(
+        name: name,
+        passed: false,
+        advisory: false,
+        detail: "#{live_check_error.class.name} while checking live Tax Practice switches"
+      )
+    end
+
+    unless live_active
+      result = TaxComplianceRegionCheck.evaluate(setting: TaxPracticeSetting.new, env: env, demo: false, require_configured: true)
+      return Check.new(name: name, passed: true, detail: result.summary) if result.passed?
+
+      return Check.new(
+        name: name,
+        passed: false,
+        advisory: true,
+        detail: "#{result.summary} (advisory while no live organization has Tax Practice active)"
+      )
+    end
+
+    settings = begin
+      loaded = live_tax_region_settings.call
+      loaded.present? ? loaded : [ TaxPracticeSetting.new ]
+    rescue StandardError => error
+      return Check.new(
+        name: name,
+        passed: false,
+        advisory: false,
+        detail: "#{error.class.name} while reading live Tax Practice region settings"
+      )
+    end
+
+    results = settings.map { |setting| TaxComplianceRegionCheck.evaluate(setting: setting, env: env, demo: false, require_configured: true) }
+    failing = results.reject(&:passed?)
+    if failing.empty?
+      Check.new(name: name, passed: true, detail: results.first.summary)
+    else
+      Check.new(name: name, passed: false, advisory: false, detail: failing.map(&:summary).uniq.join("; "))
+    end
+  end
+
+  def tax_document_check(name:, failure:, configured_any:, live_active:, live_check_error:, pass_detail:)
+    return Check.new(name: name, passed: true, detail: pass_detail) if failure.nil?
+
+    if live_check_error
+      return Check.new(
+        name: name,
+        passed: false,
+        advisory: false,
+        detail: "#{failure} (#{live_check_error.class.name} while checking live Tax Practice switches)"
+      )
+    end
+
+    blocking = live_active || configured_any
+    Check.new(
+      name: name,
+      passed: false,
+      advisory: !blocking,
+      detail: blocking ? failure : "#{failure} (advisory while no live organization has Tax Practice active)"
+    )
+  end
+
+  def live_tax_practice_state
+    [ live_tax_practice_active.call == true, nil ]
+  rescue StandardError => error
+    [ true, error ]
   end
 
   def employee_web?
@@ -272,7 +413,8 @@ class ProductionReadiness
           credentials: encryption_credentials
         )
       end,
-      check("official 2026 payroll tax and withholding configuration is loaded") { tax_configuration_valid.call }
+      check("official 2026 payroll tax and withholding configuration is loaded") { tax_configuration_valid.call },
+      check("timekeeping kiosk lookup keys are configured for every version in use") { kiosk_lookup_keys_configured? }
     ] + @tax_year_readiness.call.fetch(:warnings).map do |warning|
       Check.new(name: "#{warning.fetch(:tax_year)} payroll tax tables are verified", passed: false, detail: warning.fetch(:message))
     end
@@ -290,6 +432,12 @@ class ProductionReadiness
       end,
       check("Cross-company login link decision is a restricted SECURITY DEFINER function") do
         primary_record.connection_pool.with_connection { |connection| RlsDatabase.login_link_decision_ready?(connection) }
+      end,
+      check("Audit logs are append-only with a restricted SECURITY DEFINER rehome function") do
+        primary_record.connection_pool.with_connection { |connection| RlsDatabase.audit_logs_append_only_ready?(connection) }
+      end,
+      check("Company organization moves are limited to the rehome function") do
+        primary_record.connection_pool.with_connection { |connection| RlsDatabase.company_move_guard_ready?(connection) }
       end
     ] + rls_enforced_checks
   end
@@ -445,6 +593,15 @@ class ProductionReadiness
     Mail::Address.new(email).domain.to_s.downcase.presence
   rescue Mail::Field::ParseError
     nil
+  end
+
+  # Whenever a company uses a kiosk, in either identification mode, sign-in
+  # computes lookup digests (kiosk spec 6.2), so a missing key would fail every
+  # sign-in with KeyUnavailable.
+  def kiosk_lookup_keys_configured?
+    kiosk_lookup_key_versions.call.all? do |version|
+      Timekeeping::KioskLookupKey.configured?(version, credentials: kiosk_lookup_credentials)
+    end
   end
 
   def time_tracking_configuration_valid?

@@ -62,6 +62,7 @@ class Invoice < ApplicationRecord
   validate :company_must_belong_to_organization
   validate :source_company_is_live
   validate :recurrence_must_belong_to_organization
+  validate :tax_practice_recipient_needs_tax_invoice
   validate :finance_relations_must_belong_to_book
   validate :due_date_cannot_precede_invoice_date
   validate :service_period_order
@@ -69,6 +70,14 @@ class Invoice < ApplicationRecord
   validate :must_have_line_items, if: :issued?
   validate :issued_financial_content_is_immutable, on: :update
 
+  # The §7216 visibility scope (#976): leaves out every invoice that is
+  # tagged tax_practice_origin or whose recipient is, for Payroll-only staff,
+  # AI features, finance API tokens, reports and background sends. Only a
+  # Tax-cleared admin (TaxPracticeInvoiceAccess) reaches those invoices.
+  scope :payroll_visible, lambda {
+    where(tax_practice_origin: false)
+      .where.not(invoice_recipient_id: InvoiceRecipient.unscoped.where(tax_practice_origin: true).select(:id))
+  }
   scope :recent, -> { order(invoice_date: :desc, created_at: :desc) }
   scope :visible, -> { where(archived: false) }
   scope :for_billing_profile, ->(profile_id) { where(invoice_billing_profile_id: profile_id) if profile_id.present? }
@@ -76,6 +85,11 @@ class Invoice < ApplicationRecord
 
   def draft?
     status == "draft"
+  end
+
+  # The invoice or its recipient came from a Tax return (#976).
+  def tax_practice_restricted?
+    tax_practice_origin? || invoice_recipient&.tax_practice_origin? == true
   end
 
   def open?
@@ -465,6 +479,15 @@ class Invoice < ApplicationRecord
     return if invoice_recurrence.blank? || organization_id.blank? || invoice_recurrence.organization_id == organization_id
 
     errors.add(:invoice_recurrence, "must belong to the same organization")
+  end
+
+  # A Tax Practice recipient is billed only on Tax Practice invoices, which
+  # never recur.
+  def tax_practice_recipient_needs_tax_invoice
+    if invoice_recipient&.tax_practice_origin? && !tax_practice_origin?
+      errors.add(:invoice_recipient, "is a Tax Practice recipient")
+    end
+    errors.add(:invoice_recurrence, "can't generate a Tax Practice invoice") if tax_practice_origin? && invoice_recurrence_id.present?
   end
 
   def due_date_cannot_precede_invoice_date

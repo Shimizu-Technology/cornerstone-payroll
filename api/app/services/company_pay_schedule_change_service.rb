@@ -3,29 +3,47 @@
 class CompanyPayScheduleChangeService
   class ChangeError < StandardError; end
 
-  def self.call!(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:)
+  FIRM_DEADLINE_OFFSET_KEYS = %i[client_files_due_days_before_payday client_approval_due_days_before_payday].freeze
+  FIRM_OPS_OFF_ERROR = "Turn on Run deadlines & cycle reminders for this company before changing Files due or Approve by."
+
+  def self.call!(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:,
+    payday_non_business_day_rule: nil, operating_profile_lock_version: nil)
     new(
       company: company,
       actor: actor,
       effective_on: effective_on,
       schedule_attributes: schedule_attributes,
-      workweek_attributes: workweek_attributes
+      workweek_attributes: workweek_attributes,
+      payday_non_business_day_rule: payday_non_business_day_rule,
+      operating_profile_lock_version: operating_profile_lock_version
     ).call!
   end
 
-  def initialize(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:)
+  def initialize(company:, actor:, effective_on:, schedule_attributes:, workweek_attributes:,
+    payday_non_business_day_rule: nil, operating_profile_lock_version: nil)
     @company = company
     @actor = actor
     @effective_on = effective_on
     @schedule_attributes = schedule_attributes
     @workweek_attributes = workweek_attributes
+    @payday_non_business_day_rule = payday_non_business_day_rule.presence&.to_s
+    @operating_profile_lock_version = operating_profile_lock_version
   end
 
   def call!
     raise ChangeError, "Effective date is required" if @effective_on.blank?
 
-    Company.transaction do
-      @company.lock!
+    # Acquire FOR SHARE up front when a holiday-rule update may delegate to
+    # ClientOperatingProfiles::UpdateService, preventing OrganizationLock::NestedUpgradeError.
+    org_lock = @payday_non_business_day_rule.present? ? "FOR SHARE" : "FOR KEY SHARE"
+    ModuleSwitch.with_open_locks(
+      @company,
+      [ ModuleSwitch::FIRM_OPS_KEY ],
+      organization_lock: org_lock,
+      expected_organization_id: @company.organization_id,
+      requires_new: true
+    ) do |locked|
+      @company = locked.fetch(:company)
       unless StaffRolePolicy.allowed?(@actor, :manage_client_configuration, company: @company)
         raise ChangeError, "Client configuration access required"
       end
@@ -33,18 +51,25 @@ class CompanyPayScheduleChangeService
 
       current_schedule = @company.company_pay_schedules.find_by(ends_on: nil)
       current_workweek = @company.company_workweeks.find_by(ends_on: nil)
+      workweek_attrs = resolved_workweek_attributes(current_workweek)
+      requested_workweek = CompanyWorkweek.new(workweek_attrs)
       validate_no_queued_configuration!(current_schedule, current_workweek)
       validate_effective_date!(current_schedule, current_workweek)
+      validate_nth_weekday_effective_on!(current_schedule, current_workweek)
+      validate_overtime_threshold_boundary!(current_workweek, requested_workweek)
       validate_published_calendars!
-      validate_workweek_periods!(ends_on: nil) if @effective_on < configuration_date
+      validate_workweek_periods!(ends_on: nil, requested: requested_workweek) if @effective_on < configuration_date
 
       validate_aire_cutoff!
+      firm_ops_open = locked.fetch(:activations).key?(ModuleSwitch::FIRM_OPS_KEY)
+      firm_deadline_offsets = firm_deadline_offset_attributes!(current_schedule, firm_ops_open: firm_ops_open)
       close_record!(current_schedule)
       close_record!(current_workweek)
 
       schedule = @company.company_pay_schedules.create!(
-        @schedule_attributes.except(:payday_exception_reason, :payday_exception_ends_on).merge(
+        @schedule_attributes.except(:payday_exception_reason, :payday_exception_ends_on, *FIRM_DEADLINE_OFFSET_KEYS).merge(
           payday_exception_attributes,
+          firm_deadline_offsets,
           effective_on: @effective_on,
           source: "operator_confirmed",
           confirmation_status: "confirmed",
@@ -53,7 +78,7 @@ class CompanyPayScheduleChangeService
         )
       )
       workweek = @company.company_workweeks.create!(
-        @workweek_attributes.merge(
+        workweek_attrs.merge(
           effective_on: @effective_on,
           source: "operator_confirmed",
           confirmation_status: "confirmed",
@@ -63,6 +88,14 @@ class CompanyPayScheduleChangeService
       )
 
       @company.update!(pay_frequency: schedule.frequency)
+      AuditLog.record!(
+        user: @actor,
+        company_id: @company.id,
+        action: "update_company_workweek",
+        record_type: "CompanyWorkweek",
+        record_id: workweek.id,
+        metadata: workweek_audit_metadata(previous: current_workweek, workweek: workweek)
+      )
       if schedule.payday_exception?
         AuditLog.record!(
           user: @actor, company_id: @company.id, action: "approve_payday_exception",
@@ -71,11 +104,28 @@ class CompanyPayScheduleChangeService
                       offset_days: schedule.pay_date_offset_days, effective_on: schedule.effective_on }
         )
       end
+      update_payday_non_business_day_rule!(schedule)
       [ schedule, workweek ]
     end
   end
 
   private
+
+  def update_payday_non_business_day_rule!(schedule)
+    return if @payday_non_business_day_rule.blank?
+
+    current_rule = PaydayRule.settings_for(@company, on: @effective_on).first
+    return if current_rule == @payday_non_business_day_rule
+
+    ClientOperatingProfiles::UpdateService.new(
+      company: @company,
+      actor: @actor,
+      effective_on: @effective_on.iso8601,
+      changes: { PaydayRule::RULE_SETTING => @payday_non_business_day_rule },
+      reason: schedule.notes,
+      lock_version: @operating_profile_lock_version
+    ).call
+  end
 
   def confirm_workweek_only!
     if @effective_on > configuration_date
@@ -89,16 +139,21 @@ class CompanyPayScheduleChangeService
 
     previous = CompanyWorkweek.for_date(@company.id, @effective_on)
     ends_on = following&.effective_on&.prev_day
-    requested = CompanyWorkweek.new(@workweek_attributes)
+    workweek_attrs = resolved_workweek_attributes(previous)
+    requested = CompanyWorkweek.new(workweek_attrs)
     validate_workweek_periods!(ends_on: ends_on, requested: requested)
     if previous && !requested.same_boundary_as?(previous)
       raise ChangeError, "Use the full schedule change to update the workweek weekday, start time, or timezone."
+    end
+    if (previous && !requested.same_overtime_thresholds_as?(previous)) ||
+       (previous.nil? && requested.custom_overtime_thresholds?)
+      raise ChangeError, "Use the full schedule change to update overtime thresholds on a workweek start date."
     end
 
     # Ending a version leaves its boundary and prior intake fingerprints intact.
     previous&.update_columns(ends_on: @effective_on.prev_day)
     workweek = @company.company_workweeks.create!(
-      @workweek_attributes.merge(
+      workweek_attrs.merge(
         effective_on: @effective_on,
         ends_on: ends_on,
         source: "operator_confirmed",
@@ -110,14 +165,50 @@ class CompanyPayScheduleChangeService
     AuditLog.record!(
       user: @actor, company_id: @company.id, action: "confirm_company_workweek",
       record_type: "CompanyWorkweek", record_id: workweek.id,
-      metadata: {
-        prior_company_workweek_id: previous&.id, effective_on: workweek.effective_on,
-        ends_on: workweek.ends_on, starts_on_weekday: workweek.starts_on_weekday,
-        starts_at_minutes: workweek.starts_at_minutes, timezone: workweek.timezone,
-        notes: workweek.notes
-      }
+      metadata: workweek_audit_metadata(previous: previous, workweek: workweek)
     )
     workweek
+  end
+
+  def resolved_workweek_attributes(previous_workweek)
+    attrs = @workweek_attributes.dup
+    if !attrs.key?(:weekly_overtime_threshold_hours) && previous_workweek
+      attrs[:weekly_overtime_threshold_hours] = previous_workweek.weekly_overtime_threshold_hours
+    end
+    if !attrs.key?(:daily_overtime_threshold_hours) && previous_workweek
+      attrs[:daily_overtime_threshold_hours] = previous_workweek.daily_overtime_threshold_hours
+    elsif attrs.key?(:daily_overtime_threshold_hours) && attrs[:daily_overtime_threshold_hours] == ""
+      attrs[:daily_overtime_threshold_hours] = nil
+    end
+    attrs
+  end
+
+  def validate_overtime_threshold_boundary!(current_workweek, requested_workweek)
+    thresholds_changing = if current_workweek
+      !requested_workweek.same_overtime_thresholds_as?(current_workweek)
+    else
+      requested_workweek.custom_overtime_thresholds?
+    end
+    return unless thresholds_changing
+    return if @effective_on.wday == requested_workweek.starts_on_weekday
+
+    raise ChangeError, "Overtime threshold changes must take effect on a workweek start date."
+  end
+
+  def workweek_audit_metadata(previous:, workweek:)
+    {
+      prior_company_workweek_id: previous&.id,
+      effective_on: workweek.effective_on,
+      ends_on: workweek.ends_on,
+      starts_on_weekday: workweek.starts_on_weekday,
+      starts_at_minutes: workweek.starts_at_minutes,
+      timezone: workweek.timezone,
+      previous_weekly_overtime_threshold_hours: previous&.effective_weekly_overtime_threshold_hours&.to_f,
+      weekly_overtime_threshold_hours: workweek.effective_weekly_overtime_threshold_hours.to_f,
+      previous_daily_overtime_threshold_hours: previous&.daily_overtime_threshold_hours&.to_f,
+      daily_overtime_threshold_hours: workweek.daily_overtime_threshold_hours&.to_f,
+      notes: workweek.notes
+    }
   end
 
   def validate_workweek_periods!(ends_on:, requested: CompanyWorkweek.new(@workweek_attributes))
@@ -137,10 +228,35 @@ class CompanyPayScheduleChangeService
       unless requested.same_boundary_as?(period.company_workweek)
         raise ChangeError, "This draft uses a different weekday, start time, or timezone. Choose a date after it ends (#{period.period_description})."
       end
+      unless requested.same_overtime_thresholds_as?(period.company_workweek)
+        raise ChangeError, "This draft uses different overtime thresholds. Choose a date after it ends (#{period.period_description})."
+      end
       if period.start_date < @effective_on || (ends_on && period.end_date > ends_on)
         raise ChangeError, "Choose a date that gives the draft one workweek setting for the whole pay period (#{period.period_description})."
       end
     end
+  end
+
+  # Offsets carry forward to each new schedule version unless the request sets
+  # them, and change only while payroll.firm_ops is on. nil (or "") means the
+  # PayrollOperationalDeadlines default.
+  def firm_deadline_offset_attributes!(current_schedule, firm_ops_open:)
+    carried = FIRM_DEADLINE_OFFSET_KEYS.index_with { |key| current_schedule&.public_send(key) }
+    requested = @schedule_attributes.slice(*FIRM_DEADLINE_OFFSET_KEYS).transform_values { |value| firm_deadline_offset!(value) }
+    resolved = carried.merge(requested)
+    if resolved != carried && !firm_ops_open
+      raise ChangeError, FIRM_OPS_OFF_ERROR
+    end
+
+    resolved
+  end
+
+  def firm_deadline_offset!(value)
+    return nil if value.nil? || value == ""
+    return value if value.is_a?(Integer)
+    return value.to_i if value.is_a?(String) && value.match?(/\A\d{1,2}\z/)
+
+    raise ChangeError, "Enter Files due and Approve by as whole calendar days before payday."
   end
 
   def payday_exception_attributes
@@ -186,6 +302,29 @@ class CompanyPayScheduleChangeService
     return if latest_effective_on.blank? || @effective_on > latest_effective_on
 
     raise ChangeError, "Effective date must be after the current configuration's effective date (#{latest_effective_on})"
+  end
+
+  def validate_nth_weekday_effective_on!(*records)
+    return unless @schedule_attributes[:period_rule].to_s == "semimonthly_nth_weekdays"
+
+    candidate = CompanyPaySchedule.new(
+      @schedule_attributes.slice(
+        :period_rule, :pay_date_rule, :pay_date_offset_days,
+        :semimonthly_weekday, :semimonthly_first_ordinal, :semimonthly_second_ordinal
+      )
+    )
+    return unless PaySchedule::NthWeekdayCalendar.configured?(candidate)
+
+    period = PaySchedule::NthWeekdayCalendar.period_containing(candidate, @effective_on)
+    return if period && period.first == @effective_on
+
+    latest_effective_on = records.compact.map(&:effective_on).compact.max
+    nearest = [ period&.first, period&.last&.next_day ].compact.select do |date|
+      latest_effective_on.nil? || date > latest_effective_on
+    end
+    examples = nearest.map { |date| date.strftime("%a %b %-d, %Y") }.join(" or ")
+    suffix = examples.present? ? " (for example #{examples})" : ""
+    raise ChangeError, "Start this schedule on the first day of a pay period#{suffix}."
   end
 
   def validate_published_calendars!

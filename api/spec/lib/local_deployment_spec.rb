@@ -60,9 +60,16 @@ RSpec.describe LocalDeployment do
     end
 
     it "refuses remote credentials" do
-      %w[RESEND_API_KEY R2_ACCESS_KEY_ID BACKUP_S3_ACCESS_KEY_ID OPENROUTER_API_KEY].each do |name|
+      %w[
+        RESEND_API_KEY R2_ACCESS_KEY_ID BACKUP_S3_ACCESS_KEY_ID OPENROUTER_API_KEY
+        TAX_DOCUMENTS_BUCKET TAX_STORAGE_ACCESS_KEY_ID TAX_BACKUP_S3_BUCKET TAX_BACKUP_S3_ACCESS_KEY_ID
+        UPLOAD_SCAN_BUCKET UPLOAD_SCAN_ACCESS_KEY_ID UPLOAD_SCAN_CLAMAV_HOST
+      ].each do |name|
         expect { described_class.validate!(env: local_env.merge(name => "x")) }.to raise_error(LocalDeployment::ConfigurationError, /Remove #{name}/)
       end
+      expect { described_class.validate!(env: local_env.merge("UPLOAD_SCANNER" => "guardduty")) }
+        .to raise_error(LocalDeployment::ConfigurationError, /UPLOAD_SCANNER/)
+      expect(described_class.validate!(env: local_env.merge("UPLOAD_SCANNER" => "noop"))).to be(true)
     end
 
     it "refuses a non-development Clerk instance" do
@@ -225,6 +232,16 @@ RSpec.describe LocalDeployment do
       expect(described_class.outbound_allowed?("api.clerk.com", 80, false, env: local_env)).to be(false)
       expect(described_class.outbound_allowed?("api.resend.com", 443, true, env: local_env)).to be(false)
       expect(described_class.outbound_allowed?("cornerstone-payroll.onrender.com", 443, true, env: local_env)).to be(false)
+    end
+
+    it "refuses Clerk too in ops/local-prod's Clerk stub mode (LOCAL_CLERK_MODE=stub)" do
+      stub_env = local_env.merge("LOCAL_CLERK_MODE" => "stub")
+      expect(described_class.validate!(env: stub_env)).to be(true)
+      expect(described_class.outbound_allowed?("api.clerk.com", 443, true, env: stub_env)).to be(false)
+      expect(described_class.outbound_allowed?("example-local-1.clerk.accounts.dev", 443, true, env: stub_env)).to be(false)
+      expect(described_class.outbound_allowed?("employee-api.cornerstone.localhost", 8443, true, env: stub_env)).to be(true)
+      expect { described_class.validate!(env: local_env.merge("LOCAL_CLERK_MODE" => "off")) }
+        .to raise_error(described_class::ConfigurationError, /LOCAL_CLERK_MODE must be stub or unset/)
     end
 
     it "blocks real Net::HTTP requests before opening a socket" do

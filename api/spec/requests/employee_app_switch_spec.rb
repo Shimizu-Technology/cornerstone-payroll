@@ -157,6 +157,22 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       expect(audit.metadata.fetch("readiness")).to all(include("status" => "passed"))
     end
 
+    it "says whether the company's web address opens yet, so links wait for it" do
+      get path, headers: auth
+      expect(response.parsed_body.dig("data", "company")).to include("subdomain_host" => "example-grill.shimizu-technology.com",
+        "subdomain_ready" => nil)
+
+      allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(false)
+      switch!({ "employee_portal_enabled" => true })
+      switch!({ "subdomain_enabled" => true })
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "company", "subdomain_ready")).to be(false)
+
+      allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(true)
+      get path, headers: auth
+      expect(response.parsed_body.dig("data", "company", "subdomain_ready")).to be(true)
+    end
+
     it "keeps operating_profiles:parity explaining every version it writes" do
       switch!({ "employee_portal_enabled" => true })
       switch!({ "employee_portal.features.stubs" => true })
@@ -1150,6 +1166,41 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       admin = create(:user, company: company, organization: organization, role: :admin, clerk_id: "user_plain_admin")
       post "#{path}/demo_stop", params: { reason: "Stop demo access" }, as: :json, headers: auth(admin, target: demo)
       expect(response).to have_http_status(:forbidden)
+    end
+  end
+
+  describe "the company's plan (p1.06)" do
+    let(:assigner) { PlatformEntitlements::InitialAssigner.new(actor: owner, reason: "Assign the spec plan") }
+
+    def assign!(plan_key, mode: "enforced")
+      assigner.assign_company!(company: company, plan_key: plan_key, enforcement_mode: mode)
+    end
+
+    it "answers 403 module_not_entitled while enforced without Portals & HR, before any step-up, and still turns off" do
+      switch!({ "employee_portal_enabled" => true })
+      expect(response).to have_http_status(:ok), response.body
+
+      assign!("base")
+      switch!({ "subdomain_enabled" => true }, recent: false)
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body).to include("code" => "module_not_entitled", "module_key" => "company.portals_and_hr",
+        "switch_key" => "subdomain_enabled")
+      expect(stored).to include("subdomain_enabled" => false)
+
+      switch!({ "employee_portal_enabled" => false }, recent: false)
+      expect(response).to have_http_status(:ok), response.body
+      expect(stored).to include("employee_portal_enabled" => false)
+    end
+
+    it "turns on as before for an advisory or entitled company" do
+      assign!("base", mode: "advisory")
+      switch!({ "employee_portal_enabled" => true })
+      expect(response).to have_http_status(:ok), response.body
+
+      assign!("portals_hr")
+      switch!({ "subdomain_enabled" => true })
+      expect(response).to have_http_status(:ok), response.body
+      expect(stored).to include("employee_portal_enabled" => true, "subdomain_enabled" => true)
     end
   end
 

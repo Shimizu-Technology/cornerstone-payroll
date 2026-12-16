@@ -6,6 +6,26 @@ require "pdf/reader"
 RSpec.describe "Corrective paycheck review regressions" do
   include_context "corrective payroll ledger fixtures"
 
+  it "creates a newly earned deduction only when issuing the reviewed correction" do
+    field = create(:payroll_field_definition, company: company, name: "Small percentage deduction",
+      kind: "deduction", tax_treatment: "post_tax_deduction", category: "benefit",
+      amount_type: "percentage", default_percentage: 0.0005)
+    employee.employee_payroll_fields.create!(payroll_field_definition: field)
+    original = original!
+    expect(original.payroll_item_deductions).to be_empty
+    frozen_original = freeze_history(original)
+
+    reviewed = nil
+    expect { reviewed = preview(hours_worked: 80) }.not_to change { company.deduction_types.count }
+    expect(freeze_history(original.reload)).to eq(frozen_original)
+    expect(preview(hours_worked: 80).dig(:meta, :review_digest)).to eq(reviewed.dig(:meta, :review_digest))
+
+    correction = issue({ hours_worked: 80 }, digest: reviewed.dig(:meta, :review_digest))
+    deduction = correction.payroll_item_deductions.sole
+    expect(deduction.amount).to eq(0.01.to_d)
+    expect(correction.payroll_item_field_entries.sole.metadata.dig("deduction_mirror", "deduction_type_id")).to eq(deduction.deduction_type_id)
+  end
+
   def later!(**inputs)
     later_period = create(:pay_period, :committed, company: company, start_date: Date.new(2024, 1, 15), end_date: Date.new(2024, 1, 28), pay_date: Date.new(2024, 2, 2))
     item = later_period.payroll_items.build(company: company, employee: employee, employment_type: "hourly", pay_rate: 15, hours_worked: 60, **inputs)

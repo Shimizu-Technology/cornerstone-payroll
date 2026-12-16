@@ -251,7 +251,12 @@ describe('employee phone clock UI', () => {
     const clockInButton = await screen.findByRole('button', { name: 'Clock in' });
     await userEvent.click(clockInButton);
 
-    expect(await screen.findByText(/We couldn't confirm whether your punch saved/)).toBeTruthy();
+    const lostBanner = await screen.findByText(/We don't know if your punch saved/);
+    expect(screen.queryByText(/couldn't confirm/)).toBeNull();
+    // UI-07: the banner mounts below the primary action, so Clock in never moves (audit SF-3).
+    expect(clockInButton.compareDocumentPosition(lostBanner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The landing shows the live Guam date and time next to the zone label (audit SF-5).
+    expect(screen.getByTestId('clock-live-time').textContent).toBe('Sat, Dec 5, 9:00 AM ChST');
     const retryButton = screen.getByRole('button', { name: 'Retry clock in' });
     await userEvent.click(retryButton);
 
@@ -315,7 +320,7 @@ describe('employee phone clock UI', () => {
     const home = render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
     expect(await screen.findByText('Saving your punch…')).toBeTruthy();
-    expect(screen.queryByText(/wasn't confirmed before this page reloaded/)).toBeNull();
+    expect(screen.queryByText(/saved before this page reloaded/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Retry clock in' })).toBeNull();
 
     // The clock has moved on at the server while Home still shows the old state.
@@ -345,6 +350,84 @@ describe('employee phone clock UI', () => {
     expect(await screen.findByText(/Clock-out already saved/)).toBeTruthy();
     expect(clockOutKeys).toEqual([clockOutKeys[0], clockOutKeys[0]]);
     expect(sessionStorage.getItem('emp-clock-pending:17')).toBeNull();
+  });
+
+  it('says a punch refused with employee_app_unavailable was not saved and keeps Retry duplicate-safe', async () => {
+    signedIn();
+    const seenKeys: string[] = [];
+    let attempt = 0;
+    const savedShift = {
+      id: '704',
+      status: 'working',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T09:00:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-05',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-11-29',
+      crosses_midnight: false,
+      worked_seconds: null,
+      punches: [
+        {
+          id: '905',
+          punch_type: 'clock_in',
+          capture_channel: 'phone',
+          occurred_at: '2026-12-05T09:00:00+10:00',
+          work_date: '2026-12-05',
+          workweek_started_on: '2026-11-29',
+          timezone: 'Pacific/Guam',
+        },
+      ],
+    };
+    let savedOnServer = false;
+
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 12, company_name: 'Harbor Test Co', status: 'active' }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: savedOnServer ? 'working' : 'clocked_out',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-05T09:00:00+10:00',
+        local_date: '2026-12-05',
+        active_shift: savedOnServer ? savedShift : null,
+        recent_shifts: savedOnServer ? [savedShift] : [],
+      }),
+      'POST /employee/clock/in': ({ body }) => {
+        seenKeys.push(String(body?.action_key ?? ''));
+        attempt += 1;
+        if (attempt === 1) {
+          return Response.json(
+            { error: 'Employee access is temporarily unavailable. Please try again later.', code: 'employee_app_unavailable' },
+            { status: 403 },
+          );
+        }
+        savedOnServer = true;
+        return Response.json(
+          {
+            action: 'clock_in',
+            action_key: body?.action_key,
+            saved: true,
+            status: 'working',
+            timezone: 'Pacific/Guam',
+            punch: savedShift.punches[0],
+            shift: savedShift,
+          },
+          { status: 201 },
+        );
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
+
+    expect(await screen.findByText(/Your punch was not saved\./)).toBeTruthy();
+    expect(screen.queryByText(/We don't know if your punch saved/)).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Retry clock in' }));
+
+    await waitFor(() => expect(seenKeys).toHaveLength(2));
+    expect(seenKeys[1]).toBe(seenKeys[0]);
   });
 
   it('hides clock buttons for read-only former employees while showing saved history', async () => {
@@ -470,6 +553,521 @@ describe('employee phone clock UI', () => {
     expect(attempts[1]).not.toHaveProperty('work_category_id');
   });
 
+  describe('client and task choices', () => {
+    const practiceChoices = {
+      catalog: { revision: 'rev-1', synced_at: '2026-12-05T01:00:00Z', stale: false },
+      clients: [
+        { id: '91', name: 'Internal – Cornerstone', internal: true },
+        { id: '92', name: 'Alpha Co', internal: false },
+      ],
+      categories: [
+        { id: '93', name: 'Bookkeeping', internal: false },
+        { id: '94', name: 'Meetings with Dafne', internal: true },
+      ],
+      tasks: [{ id: '95', category_id: '93', name: 'Bank reconciliation' }],
+    };
+
+    function clockedOut(choices: unknown = practiceChoices): Record<string, unknown> {
+      return {
+        status: 'clocked_out',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-05T08:15:00+10:00',
+        local_date: '2026-12-05',
+        active_shift: null,
+        recent_shifts: [],
+        practice_choices: choices,
+      };
+    }
+
+    const shiftWithPractice = (practice: Record<string, unknown>): Record<string, unknown> & { punches: Array<Record<string, unknown>> } => ({
+      id: '720',
+      status: 'working',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T08:16:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-05',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-11-29',
+      crosses_midnight: false,
+      worked_seconds: null,
+      practice_choice: practice,
+      punches: [{ id: '920', punch_type: 'clock_in', capture_channel: 'phone', occurred_at: '2026-12-05T08:16:00+10:00', work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam' }],
+    });
+
+    const baseRoutes = {
+      '/employee/links': () => Response.json({ links: [{ id: 30, company_name: 'Cornerstone', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+    };
+
+    it('starts time under the chosen client, category and task and shows what it was recorded under', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      const practice = {
+        id: '1', client_id: '92', client_name: 'Alpha Co', client_status: 'active', internal: false,
+        category_id: '93', category_name: 'Bookkeeping', category_status: 'active',
+        task_id: '95', task_name: 'Bank reconciliation', task_status: 'active', work_date: '2026-12-05',
+      };
+      let saved = false;
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(saved
+          ? { ...clockedOut(), status: 'working', active_shift: shiftWithPractice(practice), recent_shifts: [shiftWithPractice(practice)] }
+          : clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          saved = true;
+          return Response.json({
+            action: 'clock_in', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam',
+            punch: shiftWithPractice(practice).punches[0], shift: shiftWithPractice(practice),
+          }, { status: 201 });
+        },
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      expect(screen.queryByRole('combobox', { name: 'Client category' })).toBeNull();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      const category = screen.getByRole('combobox', { name: 'Client category' });
+      // Alpha Co is a client, so only client-work categories are offered.
+      expect(within(category).queryByRole('option', { name: 'Meetings with Dafne' })).toBeNull();
+      await user.selectOptions(category, '93');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Task' }), '95');
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+      expect(attempts[0]).toMatchObject({ practice_choice: { client_id: '92', category_id: '93', task_id: '95' } });
+      // On the active shift and again on the same shift in Recent shifts.
+      const lines = await screen.findAllByTestId('practice-choice-line');
+      expect(lines.map((line) => line.textContent)).toEqual(Array(2).fill('Alpha Co · Bookkeeping · Bank reconciliation'));
+    });
+
+    it('offers Internal – Cornerstone with the internal categories only', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          return Response.json({ code: 'work_choice_retired' }, { status: 409 });
+        },
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '91');
+      const category = screen.getByRole('combobox', { name: 'Client category' });
+      expect(within(category).queryByRole('option', { name: 'Bookkeeping' })).toBeNull();
+      await user.selectOptions(category, '94');
+      expect(screen.queryByRole('combobox', { name: 'Task' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+      expect(attempts[0]).toMatchObject({ practice_choice: { client_id: '91', category_id: '94' } });
+      expect(attempts[0]?.practice_choice).not.toHaveProperty('task_id');
+    });
+
+    it('clocks in with no client when none is chosen and sends no practice choice', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          return Response.json({ code: 'overlapping_shift' }, { status: 409 });
+        },
+      }));
+
+      render(<EmployeeApp />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
+      expect(attempts[0]).not.toHaveProperty('practice_choice');
+    });
+
+    it('tells the worker an archived or merged pick did not start their time and refreshes the list', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      let clockReads = 0;
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => {
+          clockReads += 1;
+          // After the conflict the refreshed list no longer has Alpha Co.
+          return Response.json(clockedOut(clockReads > 1
+            ? { ...practiceChoices, clients: practiceChoices.clients.filter((client) => client.id !== '92') }
+            : practiceChoices));
+        },
+        'POST /employee/clock/in': () => Response.json({ code: 'work_choice_merged', name: 'Alpha Co' }, { status: 409 }),
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+      expect(await screen.findByText(/merged into another client\. Your time was not started/)).toBeTruthy();
+      expect(document.body.textContent).not.toContain('Cornerstone Tax');
+      await waitFor(() => {
+        const client = screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement;
+        expect(within(client).queryByRole('option', { name: 'Alpha Co' })).toBeNull();
+        expect(client.value).toBe('');
+      });
+      // Nothing is left to retry: the pick was refused, not lost in transit.
+      expect(sessionStorage.getItem('emp-clock-pending:30')).toBeNull();
+    });
+
+    it('keeps the recorded names on an active shift and notes a client Tax has since merged or archived', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const practice = {
+        id: '1', client_id: '92', client_name: 'Alpha Co', client_status: 'merged', internal: false,
+        category_id: '93', category_name: 'Bookkeeping', category_status: 'archived',
+        task_id: null, task_name: null, task_status: null, work_date: '2026-12-05',
+      };
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json({ ...clockedOut(), status: 'working', active_shift: shiftWithPractice(practice), recent_shifts: [] }),
+      }));
+
+      render(<EmployeeApp />);
+      const line = await screen.findByTestId('practice-choice-line');
+      expect(line.textContent).toContain('Alpha Co · Bookkeeping');
+      expect(line.textContent).toContain('Since archived or merged. This shift keeps what you chose.');
+      expect(line.textContent).not.toContain('Cornerstone Tax');
+    });
+
+    it('warns, in neutral words, when the list has not updated lately, and Reload list updates it in place', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      let reads = 0;
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => {
+          reads += 1;
+          return Response.json(clockedOut({ ...practiceChoices, catalog: { ...practiceChoices.catalog, stale: reads === 1 } }));
+        },
+      }));
+
+      render(<EmployeeApp />);
+      const hint = await screen.findByText(/This list hasn't updated lately\. A newly added client may appear after the next scheduled update or an office refresh\./);
+      expect(hint.textContent).not.toContain('Cornerstone Tax');
+      expect(screen.queryByRole('button', { name: 'Refresh clients' })).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Reload list' }));
+      await waitFor(() => expect(screen.queryByText(/This list hasn't updated lately/)).toBeNull());
+      expect(reads).toBeGreaterThan(1);
+    });
+
+    describe('Reload list', () => {
+      function reloadRoutes(second: () => Response | Promise<Response>): ReturnType<typeof vi.fn<typeof fetch>> {
+        let reads = 0;
+        return respond({
+          ...baseRoutes,
+          'GET /employee/clock': () => {
+            reads += 1;
+            return reads === 1 ? Response.json(clockedOut()) : second();
+          },
+        });
+      }
+
+      it('updates the choices in place, without blanking the clock or losing a pick that is still available', async () => {
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        let release!: (response: Response) => void;
+        const held = new Promise<Response>((resolve) => { release = resolve; });
+        vi.stubGlobal('fetch', reloadRoutes(() => held));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Task' }), '95');
+        const reload = screen.getByRole('button', { name: 'Reload list' });
+        expect(reload.className).toContain('min-h-11');
+        await user.click(reload);
+
+        // While the read is in flight the clock is still there, with the worker's picks.
+        expect((reload as HTMLButtonElement).disabled).toBe(true);
+        expect(screen.getByRole('button', { name: 'Clock in' })).toBeTruthy();
+        expect((screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement).value).toBe('92');
+        expect((screen.getByRole('combobox', { name: 'Task' }) as HTMLSelectElement).value).toBe('95');
+
+        release(Response.json(clockedOut({
+          ...practiceChoices,
+          clients: [...practiceChoices.clients, { id: '96', name: 'Gamma Co', internal: false }],
+        })));
+        const client = screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement;
+        await waitFor(() => expect(within(client).getByRole('option', { name: 'Gamma Co' })).toBeTruthy());
+        expect(client.value).toBe('92');
+        expect((screen.getByRole('combobox', { name: 'Client category' }) as HTMLSelectElement).value).toBe('93');
+        expect((screen.getByRole('combobox', { name: 'Task' }) as HTMLSelectElement).value).toBe('95');
+        expect((screen.getByRole('button', { name: 'Reload list' }) as HTMLButtonElement).disabled).toBe(false);
+      });
+
+      it('clears a pick the reloaded list no longer has, and only that one', async () => {
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        vi.stubGlobal('fetch', reloadRoutes(() => Response.json(clockedOut({ ...practiceChoices, tasks: [] }))));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
+        await user.selectOptions(screen.getByRole('combobox', { name: 'Task' }), '95');
+        await user.click(screen.getByRole('button', { name: 'Reload list' }));
+
+        await waitFor(() => expect(screen.queryByRole('combobox', { name: 'Task' })).toBeNull());
+        expect((screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement).value).toBe('92');
+        expect((screen.getByRole('combobox', { name: 'Client category' }) as HTMLSelectElement).value).toBe('93');
+      });
+
+      it('shows a note beside the list, and keeps the clock, when the reload fails or the phone is offline', async () => {
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        vi.stubGlobal('fetch', reloadRoutes(() => { throw new TypeError('Failed to fetch'); }));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.click(screen.getByRole('button', { name: 'Reload list' }));
+
+        expect((await screen.findByTestId('choices-notice')).textContent).toMatch(/couldn't be reloaded|offline/);
+        expect(screen.getByRole('button', { name: 'Clock in' })).toBeTruthy();
+        expect((screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement).value).toBe('92');
+        expect(screen.queryByText(/could not load your time clock/i)).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+        // And a later success clears the note.
+        vi.stubGlobal('fetch', respond({ ...baseRoutes, 'GET /employee/clock': () => Response.json(clockedOut()) }));
+        await user.click(screen.getByRole('button', { name: 'Reload list' }));
+        await waitFor(() => expect(screen.queryByTestId('choices-notice')).toBeNull());
+      });
+
+      it('ignores a superseded reload failure after a newer refresh succeeds and re-enables Reload list', async () => {
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        let rejectFirstReload!: (err: Error) => void;
+        let clockReads = 0;
+        vi.stubGlobal('fetch', respond({
+          ...baseRoutes,
+          'GET /employee/clock': () => {
+            clockReads += 1;
+            if (clockReads === 1) return Response.json(clockedOut());
+            if (clockReads === 2) {
+              return new Promise<Response>((_resolve, reject) => { rejectFirstReload = reject; });
+            }
+            return Response.json(clockedOut({
+              ...practiceChoices,
+              clients: [...practiceChoices.clients, { id: '96', name: 'Gamma Co', internal: false }],
+            }));
+          },
+          'POST /employee/clock/in': () => Response.json({
+            code: 'work_choice_retired',
+            name: 'Alpha Co',
+            kind: 'client',
+          }, { status: 409 }),
+        }));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        const reloadButton = screen.getByRole('button', { name: 'Reload list' }) as HTMLButtonElement;
+        await user.click(reloadButton);
+        expect(reloadButton.disabled).toBe(true);
+
+        // A clock-in 409 triggers a newer refreshClock while the first reload is still in flight.
+        await user.click(screen.getByRole('button', { name: 'Clock in' }));
+        const client = screen.getByRole('combobox', { name: 'Client' }) as HTMLSelectElement;
+        await waitFor(() => expect(within(client).getByRole('option', { name: 'Gamma Co' })).toBeTruthy());
+
+        // The older reload finally rejects — it must not show a stale notice and must re-enable Reload list.
+        rejectFirstReload(new TypeError('Failed to fetch'));
+        await waitFor(() => expect((screen.getByRole('button', { name: 'Reload list' }) as HTMLButtonElement).disabled).toBe(false));
+        expect(screen.queryByTestId('choices-notice')).toBeNull();
+      });
+    });
+
+    it('names the client a merged one now belongs to, and falls back to plain words when none is given', async () => {
+      for (const replacement of [{ id: '91', name: 'Internal – Cornerstone' }, null]) {
+        cleanup();
+        sessionStorage.clear();
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        vi.stubGlobal('fetch', respond({
+          ...baseRoutes,
+          'GET /employee/clock': () => Response.json(clockedOut()),
+          'POST /employee/clock/in': () => Response.json({ code: 'work_choice_merged', name: 'Alpha Co', kind: 'client', replacement }, { status: 409 }),
+        }));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+        if (replacement) {
+          expect(await screen.findByText('That client was merged into Internal – Cornerstone. Your time was not started. Choose Internal – Cornerstone instead.')).toBeTruthy();
+        } else {
+          expect(await screen.findByText(/merged into another client\. Your time was not started\. Choose the current client/)).toBeTruthy();
+        }
+      }
+    });
+
+    it('explains a retired choice and leaves nothing pending', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': () => Response.json({ code: 'work_choice_retired', name: 'Alpha Co', kind: 'client' }, { status: 409 }),
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+      expect(await screen.findByText('That client, category or task is no longer available. Your time was not started. Choose from the updated list below.')).toBeTruthy();
+      expect(sessionStorage.getItem('emp-clock-pending:30')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull();
+      expect(document.body.textContent).not.toContain('Cornerstone Tax');
+    });
+
+    it('clears the category and task when the client changes, and sends no stale category', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          return Response.json({ code: 'overlapping_shift' }, { status: 409 });
+        },
+      }));
+
+      render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Task' }), '95');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Client' }), '91');
+
+      expect((screen.getByRole('combobox', { name: 'Client category' }) as HTMLSelectElement).value).toBe('');
+      expect(screen.queryByRole('combobox', { name: 'Task' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+      expect(attempts[0]?.practice_choice).toEqual({ client_id: '91' });
+    });
+
+    it('gives each refused pick its own plain-words message', async () => {
+      const expected: Record<string, RegExp> = {
+        client_required: /Choose a client for this work, or leave the client blank/,
+        invalid_work_choice: /One of those choices isn't on the list any more\. Reload the list/,
+        category_required_for_task: /Choose a category before choosing a task\./,
+        category_not_for_client: /That category doesn't go with the client you chose/,
+      };
+      for (const [code, message] of Object.entries(expected)) {
+        cleanup();
+        sessionStorage.clear();
+        signedIn();
+        window.history.pushState({}, '', '/clock');
+        vi.stubGlobal('fetch', respond({
+          ...baseRoutes,
+          'GET /employee/clock': () => Response.json(clockedOut()),
+          'POST /employee/clock/in': () => Response.json({ code }, { status: 422 }),
+        }));
+
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+        await user.click(screen.getByRole('button', { name: 'Clock in' }));
+
+        const shown = await screen.findByText(message);
+        // None of them names a client the worker didn't pick.
+        if (code !== 'category_not_for_client') expect(shown.textContent).not.toContain('Internal');
+        expect(document.body.textContent).not.toContain('Cornerstone Tax');
+      }
+    });
+
+    it('replays the same clock-in, with the same key and the same client choice, when Retry is used after a reload', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const attempts: Array<Record<string, unknown> | null> = [];
+      const practice = {
+        id: '1', client_id: '92', client_name: 'Alpha Co', client_status: 'active', internal: false,
+        category_id: '93', category_name: 'Bookkeeping', category_status: 'active',
+        task_id: null, task_name: null, task_status: null, work_date: '2026-12-05',
+      };
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut()),
+        'POST /employee/clock/in': ({ body }) => {
+          attempts.push(body);
+          if (attempts.length === 1) throw new TypeError('Failed to fetch');
+          return Response.json({
+            action: 'clock_in', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam',
+            punch: shiftWithPractice(practice).punches[0], shift: shiftWithPractice(practice),
+          }, { status: 201, headers: { 'X-Idempotent-Replay': 'true' } });
+        },
+      }));
+
+      const first = render(<EmployeeApp />);
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: 'Client' }), '92');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Client category' }), '93');
+      await user.click(screen.getByRole('button', { name: 'Clock in' }));
+      expect(await screen.findByText(/We don't know if your punch saved/)).toBeTruthy();
+
+      first.unmount();
+      render(<EmployeeApp />);
+      await user.click(await screen.findByRole('button', { name: 'Retry clock in' }));
+
+      await waitFor(() => expect(attempts).toHaveLength(2));
+      expect(attempts[1]?.action_key).toBe(attempts[0]?.action_key);
+      expect(attempts[1]?.practice_choice).toEqual({ client_id: '92', category_id: '93' });
+      expect(attempts[1]?.practice_choice).toEqual(attempts[0]?.practice_choice);
+    });
+
+    it('keeps the recorded client, category and task on a completed shift in Recent shifts, noting any since archived or merged', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      const practice = {
+        id: '1', client_id: '92', client_name: 'Alpha Co', client_status: 'merged', internal: false,
+        category_id: '93', category_name: 'Bookkeeping', category_status: 'active',
+        task_id: '95', task_name: 'Bank reconciliation', task_status: 'archived', work_date: '2026-12-04',
+      };
+      const completed = {
+        ...shiftWithPractice(practice),
+        id: '721', status: 'completed', clocked_out_at: '2026-12-04T17:00:00+10:00', clock_out_work_date: '2026-12-04',
+        clock_in_work_date: '2026-12-04', clocked_in_at: '2026-12-04T08:00:00+10:00', worked_seconds: 32400,
+      };
+      const plain = { ...completed, id: '722', practice_choice: null };
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json({ ...clockedOut(), recent_shifts: [completed, plain] }),
+      }));
+
+      render(<EmployeeApp />);
+      const history = await screen.findByRole('list', { name: 'Recent shifts' });
+      const lines = await within(history).findAllByTestId('practice-choice-line');
+      expect(lines).toHaveLength(1);
+      expect(lines[0]?.textContent).toContain('Alpha Co · Bookkeeping · Bank reconciliation');
+      expect(lines[0]?.textContent).toContain('Since archived or merged. This shift keeps what you chose.');
+      expect(history.textContent).not.toContain('Cornerstone Tax');
+    });
+
+    it('shows no client picker when the company has no choices yet', async () => {
+      signedIn();
+      window.history.pushState({}, '', '/clock');
+      vi.stubGlobal('fetch', respond({
+        ...baseRoutes,
+        'GET /employee/clock': () => Response.json(clockedOut(null)),
+      }));
+
+      render(<EmployeeApp />);
+      await screen.findByRole('button', { name: 'Clock in' });
+      expect(screen.queryByTestId('practice-choices')).toBeNull();
+    });
+  });
+
   it('restores a lost-response attempt after refresh and offers Retry with the original action key', async () => {
     signedIn();
     const seenKeys: string[] = [];
@@ -537,14 +1135,14 @@ describe('employee phone clock UI', () => {
 
     const firstRender = render(<EmployeeApp />);
     await userEvent.click(await screen.findByRole('button', { name: 'Clock in' }));
-    expect(await screen.findByText(/We couldn't confirm whether your punch saved/)).toBeTruthy();
+    expect(await screen.findByText(/We don't know if your punch saved/)).toBeTruthy();
     expect(sessionStorage.getItem('emp-clock-pending:15')).toContain(seenKeys[0]);
 
     // Simulate a full page refresh: unmount and remount while sessionStorage persists.
     firstRender.unmount();
     render(<EmployeeApp />);
 
-    expect(await screen.findByText(/Your previous clock-in wasn't confirmed before this page reloaded/)).toBeTruthy();
+    expect(await screen.findByText(/We don't know if your previous clock-in saved before this page reloaded/)).toBeTruthy();
     const retryButton = await screen.findByRole('button', { name: 'Retry clock in' });
     await userEvent.click(retryButton);
 
@@ -744,6 +1342,9 @@ describe('employee phone clock UI', () => {
         timezone: 'Pacific/Guam',
         server_now: '2026-12-05T10:15:00+10:00',
         local_date: '2026-12-05',
+        rest_break_minutes: 20,
+        minimum_unpaid_meal_minutes: 45,
+        break_types: ['paid_rest', 'unpaid_meal'],
         active_shift: serverShift,
         recent_shifts: [serverShift],
       }),
@@ -788,7 +1389,9 @@ describe('employee phone clock UI', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<EmployeeApp />);
-    const paidRestBtn = await screen.findByRole('button', { name: 'Paid rest' });
+    const paidRestBtn = await screen.findByRole('button', { name: 'Rest break 20 min · Paid' });
+    expect(screen.getByRole('button', { name: 'Lunch break Unpaid if 45+ min off duty · Shorter counts as paid' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /On-duty meal/ })).toBeNull();
     await userEvent.click(paidRestBtn);
 
     expect(await screen.findByText(/Paid rest started at Dec 5, 2026/)).toBeTruthy();
@@ -800,6 +1403,67 @@ describe('employee phone clock UI', () => {
     expect(await screen.findByText(/Paid rest ended \(15m\) · counted as paid work time/)).toBeTruthy();
     expect(screen.getByTestId('clock-status-chip').textContent).toBe('Clocked in');
     expect(screen.getAllByText(/Paid rest 15m/).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('says a long break is paid for now and lists its review as sent to the manager', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    const totals = {
+      paid_rest_seconds: 0, unpaid_meal_seconds: 0, on_duty_meal_seconds: 0, qualifying_unpaid_meal_seconds: 0,
+      paid_break_seconds: 0, unpaid_break_seconds: 0, qualifying_unpaid_meal_count: 0,
+    };
+    const activeBreak = {
+      id: '970', break_type: 'paid_rest', capture_channel: 'phone', status: 'active',
+      started_at: '2026-12-05T10:00:00+10:00', ended_at: null, start_work_date: '2026-12-05', end_work_date: null,
+      workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam', duration_seconds: null, paid: true,
+      qualifying_unpaid_meal: false, fully_relieved: null, notes: null,
+    };
+    const completedBreak = { ...activeBreak, status: 'completed', ended_at: '2026-12-05T10:40:00+10:00', end_work_date: '2026-12-05', duration_seconds: 2400 };
+    const review = {
+      id: '980', shift_id: '960', exception_type: 'long_break_review', authority_kind: 'worker_report',
+      capture_channel: 'phone', related_shift_id: null, recorded_at: '2026-12-05T10:40:00+10:00',
+      work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam', worker_consented: false,
+      employer_consented: false, extraordinary_emergency: false,
+      reason: 'The break was longer than its limit, so it stays paid until a manager checks it.',
+      evidence_summary: 'Paid rest open 40 min; limit 30 min. Worker answer: none.',
+      actor_name: 'Ana Cruz', actor_label: 'Ana Cruz', authorization_status: 'not_applicable', effective_eligible: false,
+      metadata: { break_id: '970' },
+    };
+    const baseShift = {
+      id: '960', status: 'on_break', entry_source: 'phone', timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T08:00:00+10:00', clocked_out_at: null, clock_in_work_date: '2026-12-05',
+      clock_out_work_date: null, workweek_started_on: '2026-11-29', crosses_midnight: false, worked_seconds: null,
+      paid_break_seconds: 0, unpaid_break_seconds: 0, break_totals: totals, active_break: activeBreak,
+      punches: [{ id: '961', punch_type: 'clock_in', capture_channel: 'phone', occurred_at: '2026-12-05T08:00:00+10:00',
+        work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam' }],
+      breaks: [activeBreak], exceptions: [], recoveries: [],
+    };
+    let serverShift: Record<string, unknown> = baseShift;
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 16, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: serverShift.status, can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-05T10:40:00+10:00',
+        local_date: '2026-12-05', active_shift: serverShift, recent_shifts: [serverShift],
+      }),
+      'POST /employee/clock/breaks/end': ({ body }) => {
+        serverShift = {
+          ...baseShift, status: 'working', active_break: null, breaks: [completedBreak], exceptions: [review],
+          paid_break_seconds: 2400, break_totals: { ...totals, paid_rest_seconds: 2400, paid_break_seconds: 2400 },
+        };
+        return Response.json({
+          action: 'break_end', action_key: body?.action_key, saved: true, status: 'working', timezone: 'Pacific/Guam',
+          break: completedBreak, shift: serverShift, review_exceptions: [{ id: '980', exception_type: 'long_break_review' }],
+        });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: 'End break' }));
+
+    expect(await screen.findByText(/Paid rest ended \(40m\) · paid for now\. Your manager will check it\./)).toBeTruthy();
+    expect(screen.getAllByText('Long break').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('Sent to your manager to check').length).toBeGreaterThanOrEqual(1);
   });
 
   it.each(['reload', 'later failed punch'])('retains overnight outage recovery after a %s', async (scenario) => {
@@ -1325,7 +1989,9 @@ describe('employee phone clock UI', () => {
 
     const app = render(<EmployeeApp />);
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: /Document waiver or split-shift exception/ }));
+    const waiverButton = await screen.findByRole('button', { name: /Document waiver or split-shift exception/ });
+    expect(waiverButton.className).toContain('min-h-[44px]'); // phone touch target (audit SF-4)
+    await user.click(waiverButton);
     await user.selectOptions(screen.getByLabelText(/Guam workday/), '2026-12-06');
     await user.click(screen.getByRole('checkbox', { name: /Worker explicitly agrees/ }));
     await user.type(screen.getByLabelText('Reason'), 'Mutual waiver');
@@ -1468,5 +2134,793 @@ describe('employee phone clock UI', () => {
     // Reconciled from authoritative GET /employee/clock: prior shift's waiver is now Ineligible (>6h)
     expect(await screen.findByText('Ineligible (>6h)')).toBeTruthy();
     expect(screen.queryByText('Effective (attested)')).toBeNull();
+  });
+
+  it('does not request /employee/clock/cutoff_notice on Home when cutoff_controls_enabled is false', async () => {
+    signedIn();
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 17, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'clocked_out',
+        can_clock: true,
+        cutoff_controls_enabled: false,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T09:00:00+10:00',
+        local_date: '2026-12-06',
+        active_shift: null,
+        recent_shifts: [],
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    expect((await within(clockCard).findByTestId('clock-status-chip')).textContent).toBe('Clocked out');
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/employee/clock/cutoff_notice'))).toBe(false);
+  });
+
+  it('requests and displays /employee/clock/cutoff_notice on Home when cutoff_controls_enabled is true', async () => {
+    signedIn();
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 18, company_name: 'Harbor Test Co', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'clocked_out',
+        can_clock: true,
+        cutoff_controls_enabled: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T09:00:00+10:00',
+        local_date: '2026-12-06',
+        active_shift: null,
+        recent_shifts: [],
+      }),
+      'GET /employee/clock/cutoff_notice': () => Response.json({
+        cutoff_notice: {
+          notice_id: '143.0.1797490800',
+          stage: '24h',
+          cutoff_at: '2026-12-17T17:00:00+10:00',
+          time_zone: 'Pacific/Guam',
+          period: { start_date: '2026-12-01', end_date: '2026-12-15' },
+          acknowledged: false,
+        },
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    expect(await within(clockCard).findByText(/Time for Dec 1–15 locks Thu, Dec 17/)).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/employee/clock/cutoff_notice'))).toBe(true);
+  });
+
+  it('submits structured site, work category, and breaks on worker outage recovery without leaking pay rates', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    const submitted: Array<Record<string, unknown> | null> = [];
+    const recoveredShift = {
+      id: '1201',
+      status: 'completed',
+      entry_source: 'manual_recovery',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T08:00:00+10:00',
+      clocked_out_at: '2026-12-05T16:30:00+10:00',
+      clock_in_work_date: '2026-12-05',
+      clock_out_work_date: '2026-12-05',
+      workweek_started_on: '2026-11-29',
+      crosses_midnight: false,
+      worked_seconds: 28_800,
+      paid_break_seconds: 900,
+      unpaid_break_seconds: 1800,
+      punches: [],
+      breaks: [],
+      exceptions: [],
+      recoveries: [{
+        id: '1301',
+        recovery_kind: 'outage_shift',
+        recovery_source: 'outage',
+        reason: 'Phone died on site',
+        occurred_at: '2026-12-06T09:00:00+10:00',
+        work_date: '2026-12-05',
+        workweek_started_on: '2026-11-29',
+        timezone: 'Pacific/Guam',
+        actor_name: 'Ana Cruz',
+        changes_summary: { summary: 'Created recovered shift (outage)', before: null, after: {} },
+      }],
+    };
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 21, company_name: 'Harbor Finch Kitchen Demo', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'clocked_out',
+        can_clock: true,
+        break_types: ['paid_rest', 'unpaid_meal'],
+        minimum_unpaid_meal_minutes: 30,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T09:00:00+10:00',
+        local_date: '2026-12-06',
+        active_shift: null,
+        recent_shifts: submitted.length > 0 ? [recoveredShift] : [],
+        work_choices: {
+          assignment_version: 4,
+          allowed_sites: [
+            { id: '101', name: 'Main Hangar', code: 'MH', timezone: 'Pacific/Guam', is_primary: true },
+            { id: '102', name: 'North Ramp', code: 'NR', timezone: 'Pacific/Guam', is_primary: false },
+          ],
+          allowed_work_categories: [
+            { id: '201', name: 'Flight Hours', code: 'FLT' },
+            { id: '202', name: 'Admin Duties', code: 'ADM' },
+          ],
+        },
+      }),
+      'POST /employee/clock/recoveries': ({ body }) => {
+        submitted.push(body);
+        return Response.json({
+          action: 'manual_recovery',
+          action_key: body?.action_key,
+          saved: true,
+          status: 'completed',
+          timezone: 'Pacific/Guam',
+          recovery: recoveredShift.recoveries[0],
+          shift: recoveredShift,
+        }, { status: 201 });
+      },
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+
+    const recoveryCard = screen.getByRole('region', { name: 'Manual time recovery' });
+    // Zero pay / dollar rate disclosure anywhere in the worker recovery form.
+    expect(recoveryCard.textContent).not.toMatch(/\$\d|\bhourly rate\b|\bwage\b/i);
+
+    fireEvent.change(within(recoveryCard).getByLabelText(/Clock-in date/i), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(recoveryCard).getByLabelText(/Clock-in time/i), { target: { value: '08:00' } });
+    fireEvent.change(within(recoveryCard).getByLabelText(/Clock-out date/i), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(recoveryCard).getByLabelText(/Clock-out time/i), { target: { value: '16:30' } });
+
+    // Partial choice (site only) blocks submit and clears when category is chosen.
+    await userEvent.selectOptions(within(recoveryCard).getByLabelText('Recovery work site'), '101');
+    await userEvent.type(within(recoveryCard).getByLabelText(/Reason for recovery/i), 'Phone died on site');
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save recovered time/i }));
+    expect(submitted).toHaveLength(0);
+    expect(within(recoveryCard).getAllByText(/Choose both a work site and a work category/).length).toBeGreaterThanOrEqual(1);
+
+    await userEvent.selectOptions(within(recoveryCard).getByLabelText('Recovery work category'), '201');
+
+    // Add two breaks, test out-of-window validation, then fix and add/remove a third.
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Add break/i }));
+    await userEvent.selectOptions(within(recoveryCard).getByLabelText('Break 1 type'), 'paid_rest');
+    fireEvent.change(within(recoveryCard).getByLabelText('Break 1 start date'), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(recoveryCard).getByLabelText('Break 1 end date'), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(recoveryCard).getByLabelText('Break 1 start time'), { target: { value: '07:45' } });
+    fireEvent.change(within(recoveryCard).getByLabelText('Break 1 end time'), { target: { value: '08:00' } });
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save recovered time/i }));
+    expect(within(recoveryCard).getByText('Break 1 must fall within the shift window.')).toBeTruthy();
+    expect(submitted).toHaveLength(0);
+
+    // Editing clears the inline validation error.
+    fireEvent.change(within(recoveryCard).getByLabelText('Break 1 start time'), { target: { value: '10:00' } });
+    expect(within(recoveryCard).queryByText('Break 1 must fall within the shift window.')).toBeNull();
+    fireEvent.change(within(recoveryCard).getByLabelText('Break 1 end time'), { target: { value: '10:15' } });
+
+    // Add break 2 (unpaid meal) with invalid end <= start first.
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Add break/i }));
+    fireEvent.change(within(recoveryCard).getByLabelText('Break 2 start date'), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(recoveryCard).getByLabelText('Break 2 end date'), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(recoveryCard).getByLabelText('Break 2 start time'), { target: { value: '12:30' } });
+    fireEvent.change(within(recoveryCard).getByLabelText('Break 2 end time'), { target: { value: '12:00' } });
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save recovered time/i }));
+    expect(within(recoveryCard).getByText('Break 2 must end after it starts.')).toBeTruthy();
+    expect(submitted).toHaveLength(0);
+
+    fireEvent.change(within(recoveryCard).getByLabelText('Break 2 start time'), { target: { value: '12:00' } });
+    fireEvent.change(within(recoveryCard).getByLabelText('Break 2 end time'), { target: { value: '12:30' } });
+    await userEvent.click(within(recoveryCard).getByRole('checkbox', { name: /Fully relieved of all duty/i }));
+
+    // Add and then remove a 3rd break.
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Add break/i }));
+    expect(within(recoveryCard).getByLabelText('Break 3 type')).toBeTruthy();
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: 'Remove break 3' }));
+    expect(within(recoveryCard).queryByLabelText('Break 3 type')).toBeNull();
+
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save recovered time/i }));
+    await waitFor(() => expect(submitted).toHaveLength(1));
+    expect(submitted[0]).toMatchObject({
+      recovery_kind: 'outage_shift',
+      recovery_source: 'outage',
+      reason: 'Phone died on site',
+      clocked_in_at: '2026-12-05T08:00:00+10:00',
+      clocked_out_at: '2026-12-05T16:30:00+10:00',
+      site_id: '101',
+      work_category_id: '201',
+      assignment_version: 4,
+      breaks: [
+        { break_type: 'paid_rest', started_at: '2026-12-05T10:00:00+10:00', ended_at: '2026-12-05T10:15:00+10:00' },
+        { break_type: 'unpaid_meal', started_at: '2026-12-05T12:00:00+10:00', ended_at: '2026-12-05T12:30:00+10:00', fully_relieved: true },
+      ],
+    });
+  });
+
+  it('auto-selects a single eligible site in worker recovery and omits work choice on missed clock-out', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    const submitted: Array<Record<string, unknown> | null> = [];
+    const activeShift = {
+      id: '1210',
+      status: 'working',
+      timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-06T08:00:00+10:00',
+      clocked_out_at: null,
+      clock_in_work_date: '2026-12-06',
+      clock_out_work_date: null,
+      workweek_started_on: '2026-12-06',
+      work_choice: {
+        id: '1', shift_id: '1210', punch_id: '1', worker_assignment_id: '1', assignment_version: 2,
+        site_id: '101', site_name: 'Main Hangar', site_status: 'active',
+        work_category_id: '201', work_category_name: 'Flight Hours', work_category_status: 'active',
+        recorded_at: '2026-12-06T08:00:00+10:00', work_date: '2026-12-06', timezone: 'Pacific/Guam',
+      },
+      punches: [],
+      breaks: [],
+      exceptions: [],
+      recoveries: [],
+    };
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 22, company_name: 'Harbor Finch Kitchen Demo', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'working',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T18:00:00+10:00',
+        local_date: '2026-12-06',
+        active_shift: activeShift,
+        recent_shifts: [activeShift],
+        work_choices: {
+          assignment_version: 2,
+          allowed_sites: [{ id: '101', name: 'Main Hangar', code: 'MH', timezone: 'Pacific/Guam', is_primary: true }],
+          allowed_work_categories: [
+            { id: '201', name: 'Flight Hours', code: 'FLT' },
+            { id: '202', name: 'Admin Duties', code: 'ADM' },
+          ],
+        },
+      }),
+      'POST /employee/clock/recoveries': ({ body }) => {
+        submitted.push(body);
+        return Response.json({
+          action: 'manual_recovery',
+          action_key: body?.action_key,
+          saved: true,
+          status: 'completed',
+          timezone: 'Pacific/Guam',
+          recovery: {
+            id: '1302', recovery_kind: body?.recovery_kind, recovery_source: body?.recovery_source, reason: body?.reason,
+            occurred_at: '2026-12-06T18:00:00+10:00', work_date: '2026-12-06', workweek_started_on: '2026-12-06',
+            timezone: 'Pacific/Guam', actor_name: 'Ana Cruz', changes_summary: { summary: 'Saved', before: null, after: {} },
+          },
+          shift: { ...activeShift, status: 'completed', clocked_out_at: '2026-12-06T17:00:00+10:00' },
+        }, { status: 200 });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+
+    const recoveryCard = screen.getByRole('region', { name: 'Manual time recovery' });
+    // Single eligible site is auto-selected; multi-category starts blank.
+    expect((within(recoveryCard).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('101');
+    expect((within(recoveryCard).getByLabelText('Recovery work category') as HTMLSelectElement).value).toBe('');
+
+    // Switching to missed_clock_out hides work choice & breaks pickers and does not send site_id/work_category_id/breaks.
+    await userEvent.selectOptions(within(recoveryCard).getByLabelText(/Recovery type/i), 'missed_clock_out');
+    expect(within(recoveryCard).queryByLabelText('Recovery work site')).toBeNull();
+    expect(within(recoveryCard).getByText('Recorded at clock-in: Main Hangar · Flight Hours')).toBeTruthy();
+
+    await userEvent.type(within(recoveryCard).getByLabelText(/Reason for recovery/i), 'Forgot to clock out');
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save recovered time/i }));
+    await waitFor(() => expect(submitted).toHaveLength(1));
+    expect(submitted[0]).toMatchObject({ recovery_kind: 'missed_clock_out', shift_id: '1210' });
+    expect(submitted[0]).not.toHaveProperty('site_id');
+    expect(submitted[0]).not.toHaveProperty('work_category_id');
+    expect(submitted[0]).not.toHaveProperty('breaks');
+  });
+
+  it('resolves historical assignment choices at shift start and allows untagged submission when no assignment covers that date', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    const submitted: Array<Record<string, unknown> | null> = [];
+    const savedShift = {
+      id: '1230', status: 'completed', entry_source: 'manual_recovery', timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T08:00:00+10:00', clocked_out_at: '2026-12-05T16:00:00+10:00',
+      clock_in_work_date: '2026-12-05', clock_out_work_date: '2026-12-05', workweek_started_on: '2026-11-29',
+      crosses_midnight: false, worked_seconds: 28_800, punches: [], breaks: [], exceptions: [],
+      recoveries: [{
+        id: '1330', recovery_kind: 'outage_shift', recovery_source: 'outage', reason: 'Recovered',
+        occurred_at: '2026-12-06T09:00:00+10:00', work_date: '2026-12-05', workweek_started_on: '2026-11-29',
+        timezone: 'Pacific/Guam', actor_name: 'Ana Cruz', changes_summary: { summary: 'Saved', before: null, after: {} },
+      }],
+    };
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 23, company_name: 'Harbor Finch Kitchen Demo', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'clocked_out',
+        can_clock: true,
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T12:00:00+10:00',
+        local_date: '2026-12-06',
+        active_shift: null,
+        recent_shifts: [],
+        work_choices: {
+          assignment_version: 5,
+          allowed_sites: [{ id: '102', name: 'North Ramp', code: 'NR', timezone: 'Pacific/Guam', is_primary: true }],
+          allowed_work_categories: [{ id: '202', name: 'Admin Duties', code: 'ADM' }],
+          history: [
+            {
+              assignment_version: 5,
+              effective_from: '2026-12-06T00:00:00.000000+10:00',
+              effective_to: null,
+              allowed_sites: [{ id: '102', name: 'North Ramp', code: 'NR', timezone: 'Pacific/Guam', is_primary: true }],
+              allowed_work_categories: [{ id: '202', name: 'Admin Duties', code: 'ADM' }],
+            },
+            {
+              assignment_version: 4,
+              effective_from: '2026-12-01T00:00:00.000000+10:00',
+              effective_to: '2026-12-06T00:00:00.000000+10:00',
+              allowed_sites: [{ id: '101', name: 'Main Hangar', code: 'MH', timezone: 'Pacific/Guam', is_primary: true }],
+              allowed_work_categories: [{ id: '201', name: 'Flight Hours', code: 'FLT' }],
+            },
+          ],
+        },
+      }),
+      'POST /employee/clock/recoveries': ({ body }) => {
+        submitted.push(body);
+        return Response.json({
+          action: 'manual_recovery', action_key: body?.action_key, saved: true, status: 'completed',
+          timezone: 'Pacific/Guam', recovery: savedShift.recoveries[0], shift: savedShift,
+        }, { status: 201 });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+    const card = screen.getByRole('region', { name: 'Manual time recovery' });
+
+    // Today's date (2026-12-06) initially resolves v5 (North Ramp / Admin Duties).
+    expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('102');
+    expect((within(card).getByLabelText('Recovery work category') as HTMLSelectElement).value).toBe('202');
+
+    // Change shift start to yesterday (2026-12-05) -> switches to v4 (Main Hangar / Flight Hours)!
+    fireEvent.change(within(card).getByLabelText(/Clock-in date/i), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(card).getByLabelText(/Clock-out date/i), { target: { value: '2026-12-05' } });
+    const siteSelect = within(card).getByLabelText('Recovery work site') as HTMLSelectElement;
+    const catSelect = within(card).getByLabelText('Recovery work category') as HTMLSelectElement;
+    expect(Array.from(siteSelect.options).map((o) => o.text)).toEqual(['No site selected', 'Main Hangar (Primary)']);
+    expect(Array.from(catSelect.options).map((o) => o.text)).toEqual(['No work category selected', 'Flight Hours']);
+    await userEvent.selectOptions(siteSelect, '101');
+    await userEvent.selectOptions(catSelect, '201');
+    await userEvent.type(within(card).getByLabelText(/Reason for recovery/i), 'Yesterday outage');
+    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+
+    await waitFor(() => expect(submitted).toHaveLength(1));
+    expect(submitted[0]).toMatchObject({
+      site_id: '101',
+      work_category_id: '201',
+      assignment_version: 4,
+    });
+
+    // Reopen and enter a date before v4 (2026-11-20) -> shows clear untagged notice and omits site/category/version.
+    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+    const card2 = screen.getByRole('region', { name: 'Manual time recovery' });
+    fireEvent.change(within(card2).getByLabelText(/Clock-in date/i), { target: { value: '2026-11-20' } });
+    fireEvent.change(within(card2).getByLabelText(/Clock-out date/i), { target: { value: '2026-11-20' } });
+    expect(within(card2).getByTestId('recovery-no-assignment-for-date').textContent).toContain(
+      "Assignment details for that shift date aren't available here — you can still submit this shift untagged.",
+    );
+    expect(within(card2).queryByLabelText('Recovery work site')).toBeNull();
+    await userEvent.type(within(card2).getByLabelText(/Reason for recovery/i), 'Older untagged shift');
+    await userEvent.click(within(card2).getByRole('button', { name: /Save recovered time/i }));
+
+    await waitFor(() => expect(submitted).toHaveLength(2));
+    expect(submitted[1]).not.toHaveProperty('site_id');
+    expect(submitted[1]).not.toHaveProperty('work_category_id');
+    expect(submitted[1]).not.toHaveProperty('assignment_version');
+  });
+
+  it('never silently substitutes a removed site on background refresh and blocks submit until confirmed', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    let clockReads = 0;
+    const submitted: Array<Record<string, unknown> | null> = [];
+    const savedShift = {
+      id: '1235', status: 'completed', entry_source: 'manual_recovery', timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-06T08:00:00+10:00', clocked_out_at: '2026-12-06T12:00:00+10:00',
+      clock_in_work_date: '2026-12-06', clock_out_work_date: '2026-12-06', workweek_started_on: '2026-12-06',
+      crosses_midnight: false, worked_seconds: 14_400, punches: [], breaks: [], exceptions: [],
+      recoveries: [{
+        id: '1335', recovery_kind: 'outage_shift', recovery_source: 'outage', reason: 'Confirmed untagged',
+        occurred_at: '2026-12-06T12:30:00+10:00', work_date: '2026-12-06', workweek_started_on: '2026-12-06',
+        timezone: 'Pacific/Guam', actor_name: 'Ana Cruz', changes_summary: { summary: 'Saved', before: null, after: {} },
+      }],
+    };
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 24, company_name: 'Harbor Finch Kitchen Demo', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => {
+        clockReads += 1;
+        const sites = clockReads === 1
+          ? [
+            { id: '101', name: 'Main Hangar', code: 'MH', timezone: 'Pacific/Guam', is_primary: true },
+            { id: '102', name: 'North Ramp', code: 'NR', timezone: 'Pacific/Guam', is_primary: false },
+          ]
+          : [{ id: '102', name: 'North Ramp', code: 'NR', timezone: 'Pacific/Guam', is_primary: true }];
+        return Response.json({
+          status: 'clocked_out',
+          can_clock: true,
+          timezone: 'Pacific/Guam',
+          server_now: '2026-12-06T12:30:00+10:00',
+          local_date: '2026-12-06',
+          active_shift: null,
+          recent_shifts: [],
+          practice_choices: {
+            catalog: { revision: '1', synced_at: '2026-12-06T08:00:00+10:00', stale: false },
+            clients: [{ id: '1', name: 'Client A', internal: false }],
+            categories: [],
+            tasks: [],
+          },
+          work_choices: {
+            assignment_version: clockReads === 1 ? 4 : 5,
+            allowed_sites: sites,
+            allowed_work_categories: [{ id: '201', name: 'Flight Hours', code: 'FLT' }],
+            history: [{
+              assignment_version: clockReads === 1 ? 4 : 5,
+              effective_from: '2026-12-01T00:00:00.000000+10:00',
+              effective_to: null,
+              allowed_sites: sites,
+              allowed_work_categories: [{ id: '201', name: 'Flight Hours', code: 'FLT' }],
+            }],
+          },
+        });
+      },
+      'POST /employee/clock/recoveries': ({ body }) => {
+        submitted.push(body);
+        return Response.json({
+          action: 'manual_recovery', action_key: body?.action_key, saved: true, status: 'completed',
+          timezone: 'Pacific/Guam', recovery: savedShift.recoveries[0], shift: savedShift,
+        }, { status: 201 });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+    const card = screen.getByRole('region', { name: 'Manual time recovery' });
+
+    await userEvent.selectOptions(within(card).getByLabelText('Recovery work site'), '101');
+    fireEvent.change(within(card).getByLabelText(/Clock-out time/i), { target: { value: '12:00' } });
+    await userEvent.type(within(card).getByLabelText(/Reason for recovery/i), 'Confirmed untagged');
+
+    // Trigger background refresh via Reload list -> Site 101 vanishes, leaving only Site 102.
+    await userEvent.click(screen.getByRole('button', { name: /Reload list/i }));
+    await waitFor(() => expect(clockReads).toBe(2));
+
+    // Must NOT silently substitute Site 102! Must clear site to '' and show warning banner.
+    expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('');
+    expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
+
+    // Adjusting clock-in time by 1 minute within the SAME assignment window must
+    // preserve the warning, NOT auto-select Site 102, and keep submission blocked!
+    fireEvent.change(within(card).getByLabelText(/Clock-in time/i), { target: { value: '08:01' } });
+    expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('');
+    expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
+
+    // Submitting without confirming is blocked.
+    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    expect(submitted).toHaveLength(0);
+
+    // Explicit "Continue without site & category" clears the warning and allows untagged submission.
+    await userEvent.click(within(card).getByRole('button', { name: /Continue without site & category/i }));
+    expect(within(card).queryByTestId('recovery-choices-refresh-warning')).toBeNull();
+    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await waitFor(() => expect(submitted).toHaveLength(1));
+    expect(submitted[0]).not.toHaveProperty('site_id');
+    expect(submitted[0]).not.toHaveProperty('work_category_id');
+  });
+
+  it('triggers refresh warning on category-only invalidation and preserves it across same-window time edits', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    let clockReads = 0;
+    const submitted: Array<Record<string, unknown> | null> = [];
+    const savedShift = {
+      id: '1236', status: 'completed', entry_source: 'manual_recovery', timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-06T08:01:00+10:00', clocked_out_at: '2026-12-06T12:00:00+10:00',
+      clock_in_work_date: '2026-12-06', clock_out_work_date: '2026-12-06', workweek_started_on: '2026-12-06',
+      crosses_midnight: false, worked_seconds: 14_340, punches: [], breaks: [], exceptions: [],
+      recoveries: [{
+        id: '1336', recovery_kind: 'outage_shift', recovery_source: 'outage', reason: 'Reconfirmed category',
+        occurred_at: '2026-12-06T12:30:00+10:00', work_date: '2026-12-06', workweek_started_on: '2026-12-06',
+        timezone: 'Pacific/Guam', actor_name: 'Ana Cruz', changes_summary: { summary: 'Saved', before: null, after: {} },
+      }],
+    };
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 26, company_name: 'Harbor Finch Kitchen Demo', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => {
+        clockReads += 1;
+        const categories = clockReads === 1
+          ? [
+            { id: '201', name: 'Flight Hours', code: 'FLT' },
+            { id: '202', name: 'Admin Duties', code: 'ADM' },
+          ]
+          : [{ id: '202', name: 'Admin Duties', code: 'ADM' }];
+        return Response.json({
+          status: 'clocked_out',
+          can_clock: true,
+          timezone: 'Pacific/Guam',
+          server_now: '2026-12-06T12:30:00+10:00',
+          local_date: '2026-12-06',
+          active_shift: null,
+          recent_shifts: [],
+          practice_choices: {
+            catalog: { revision: '1', synced_at: '2026-12-06T08:00:00+10:00', stale: false },
+            clients: [{ id: '1', name: 'Client A', internal: false }],
+            categories: [],
+            tasks: [],
+          },
+          work_choices: {
+            assignment_version: 5,
+            allowed_sites: [{ id: '101', name: 'Main Hangar', code: 'MH', timezone: 'Pacific/Guam', is_primary: true }],
+            allowed_work_categories: categories,
+            history: [{
+              assignment_version: 5,
+              effective_from: '2026-12-01T00:00:00.000000+10:00',
+              effective_to: null,
+              allowed_sites: [{ id: '101', name: 'Main Hangar', code: 'MH', timezone: 'Pacific/Guam', is_primary: true }],
+              allowed_work_categories: categories,
+            }],
+          },
+        });
+      },
+      'POST /employee/clock/recoveries': ({ body }) => {
+        submitted.push(body);
+        return Response.json({
+          action: 'manual_recovery', action_key: body?.action_key, saved: true, status: 'completed',
+          timezone: 'Pacific/Guam', recovery: savedShift.recoveries[0], shift: savedShift,
+        }, { status: 201 });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+    const card = screen.getByRole('region', { name: 'Manual time recovery' });
+
+    expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('101');
+    await userEvent.selectOptions(within(card).getByLabelText('Recovery work category'), '201');
+    fireEvent.change(within(card).getByLabelText(/Clock-out time/i), { target: { value: '12:00' } });
+    await userEvent.type(within(card).getByLabelText(/Reason for recovery/i), 'Reconfirmed category');
+
+    // Background refresh removes Category 201 (leaving only 202), while Site 101 remains valid.
+    await userEvent.click(screen.getByRole('button', { name: /Reload list/i }));
+    await waitFor(() => expect(clockReads).toBe(2));
+
+    expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('101');
+    expect((within(card).getByLabelText('Recovery work category') as HTMLSelectElement).value).toBe('');
+    expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
+
+    // Edit start time by 1 minute inside the same window -> warning stays, 202 is NOT auto-selected, submit blocked.
+    fireEvent.change(within(card).getByLabelText(/Clock-in time/i), { target: { value: '08:01' } });
+    expect((within(card).getByLabelText('Recovery work category') as HTMLSelectElement).value).toBe('');
+    expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
+    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    expect(submitted).toHaveLength(0);
+
+    // Explicitly selecting Category 202 clears warning and submits cleanly.
+    await userEvent.selectOptions(within(card).getByLabelText('Recovery work category'), '202');
+    expect(within(card).queryByTestId('recovery-choices-refresh-warning')).toBeNull();
+    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await waitFor(() => expect(submitted).toHaveLength(1));
+    expect(submitted[0]).toMatchObject({ site_id: '101', work_category_id: '202', assignment_version: 5 });
+  });
+
+  it('preserves historical window context and pending refresh warning when clearing and retyping start date/time', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    let clockReads = 0;
+    const submitted: Array<Record<string, unknown> | null> = [];
+    const savedShift = {
+      id: '1237', status: 'completed', entry_source: 'manual_recovery', timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T08:01:00+10:00', clocked_out_at: '2026-12-05T16:00:00+10:00',
+      clock_in_work_date: '2026-12-05', clock_out_work_date: '2026-12-05', workweek_started_on: '2026-11-29',
+      crosses_midnight: false, worked_seconds: 28_740, punches: [], breaks: [], exceptions: [],
+      recoveries: [{
+        id: '1337', recovery_kind: 'outage_shift', recovery_source: 'outage', reason: 'Historical retype check',
+        occurred_at: '2026-12-06T12:30:00+10:00', work_date: '2026-12-05', workweek_started_on: '2026-11-29',
+        timezone: 'Pacific/Guam', actor_name: 'Ana Cruz', changes_summary: { summary: 'Saved', before: null, after: {} },
+      }],
+    };
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 27, company_name: 'Harbor Finch Kitchen Demo', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => {
+        clockReads += 1;
+        const v4Sites = clockReads === 1
+          ? [
+            { id: '101', name: 'Main Hangar', code: 'MH', timezone: 'Pacific/Guam', is_primary: true },
+            { id: '103', name: 'South Dock', code: 'SD', timezone: 'Pacific/Guam', is_primary: false },
+          ]
+          : [{ id: '103', name: 'South Dock', code: 'SD', timezone: 'Pacific/Guam', is_primary: true }];
+        return Response.json({
+          status: 'clocked_out',
+          can_clock: true,
+          timezone: 'Pacific/Guam',
+          server_now: '2026-12-06T12:30:00+10:00',
+          local_date: '2026-12-06',
+          active_shift: null,
+          recent_shifts: [],
+          practice_choices: {
+            catalog: { revision: '1', synced_at: '2026-12-06T08:00:00+10:00', stale: false },
+            clients: [{ id: '1', name: 'Client A', internal: false }],
+            categories: [],
+            tasks: [],
+          },
+          work_choices: {
+            assignment_version: 5,
+            allowed_sites: [{ id: '102', name: 'North Ramp', code: 'NR', timezone: 'Pacific/Guam', is_primary: true }],
+            allowed_work_categories: [{ id: '202', name: 'Admin Duties', code: 'ADM' }],
+            history: [
+              {
+                assignment_version: 5,
+                effective_from: '2026-12-06T00:00:00.000000+10:00',
+                effective_to: null,
+                allowed_sites: [{ id: '102', name: 'North Ramp', code: 'NR', timezone: 'Pacific/Guam', is_primary: true }],
+                allowed_work_categories: [{ id: '202', name: 'Admin Duties', code: 'ADM' }],
+              },
+              {
+                assignment_version: 4,
+                effective_from: '2026-12-01T00:00:00.000000+10:00',
+                effective_to: '2026-12-06T00:00:00.000000+10:00',
+                allowed_sites: v4Sites,
+                allowed_work_categories: [{ id: '201', name: 'Flight Hours', code: 'FLT' }],
+              },
+            ],
+          },
+        });
+      },
+      'POST /employee/clock/recoveries': ({ body }) => {
+        submitted.push(body);
+        return Response.json({
+          action: 'manual_recovery', action_key: body?.action_key, saved: true, status: 'completed',
+          timezone: 'Pacific/Guam', recovery: savedShift.recoveries[0], shift: savedShift,
+        }, { status: 201 });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+    const card = screen.getByRole('region', { name: 'Manual time recovery' });
+
+    // Move to yesterday (historical v4) and pick Site 101 + Category 201.
+    fireEvent.change(within(card).getByLabelText(/Clock-in date/i), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(card).getByLabelText(/Clock-out date/i), { target: { value: '2026-12-05' } });
+    await userEvent.selectOptions(within(card).getByLabelText('Recovery work site'), '101');
+    await userEvent.selectOptions(within(card).getByLabelText('Recovery work category'), '201');
+    await userEvent.type(within(card).getByLabelText(/Reason for recovery/i), 'Historical retype check');
+
+    // Background refresh removes Site 101 from v4 (leaving only Site 103).
+    await userEvent.click(screen.getByRole('button', { name: /Reload list/i }));
+    await waitFor(() => expect(clockReads).toBe(2));
+    expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('');
+    expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
+
+    // Clear Clock-in date & Clock-in time (temporarily blank while retyping), then retype yesterday 08:01 (still v4).
+    fireEvent.change(within(card).getByLabelText(/Clock-in date/i), { target: { value: '' } });
+    fireEvent.change(within(card).getByLabelText(/Clock-in time/i), { target: { value: '' } });
+    expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
+    fireEvent.change(within(card).getByLabelText(/Clock-in date/i), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(card).getByLabelText(/Clock-in time/i), { target: { value: '08:01' } });
+
+    // Warning must stay visible, Site 103 must NOT be auto-selected, and submission stays blocked!
+    expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('');
+    expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
+    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    expect(submitted).toHaveLength(0);
+
+    // Explicitly selecting Site 103 resolves warning and submits cleanly with historical v4.
+    await userEvent.selectOptions(within(card).getByLabelText('Recovery work site'), '103');
+    expect(within(card).queryByTestId('recovery-choices-refresh-warning')).toBeNull();
+    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await waitFor(() => expect(submitted).toHaveLength(1));
+    expect(submitted[0]).toMatchObject({ site_id: '103', work_category_id: '201', assignment_version: 4 });
+  });
+
+  it('validates overlapping breaks, enforces the 10-break limit, and supports overnight breaks and on-duty meals without fully_relieved', async () => {
+    signedIn();
+    window.history.replaceState(null, '', '/clock');
+    const submitted: Array<Record<string, unknown> | null> = [];
+    const savedShift = {
+      id: '1240', status: 'completed', entry_source: 'manual_recovery', timezone: 'Pacific/Guam',
+      clocked_in_at: '2026-12-05T22:00:00+10:00', clocked_out_at: '2026-12-06T06:00:00+10:00',
+      clock_in_work_date: '2026-12-05', clock_out_work_date: '2026-12-06', workweek_started_on: '2026-11-29',
+      crosses_midnight: true, worked_seconds: 28_800, punches: [], breaks: [], exceptions: [],
+      recoveries: [{
+        id: '1340', recovery_kind: 'outage_shift', recovery_source: 'outage', reason: 'Overnight coverage',
+        occurred_at: '2026-12-06T09:00:00+10:00', work_date: '2026-12-05', workweek_started_on: '2026-11-29',
+        timezone: 'Pacific/Guam', actor_name: 'Ana Cruz', changes_summary: { summary: 'Saved', before: null, after: {} },
+      }],
+    };
+    vi.stubGlobal('fetch', respond({
+      '/employee/links': () => Response.json({ links: [{ id: 25, company_name: 'Harbor Finch Kitchen Demo', status: 'active', demo: true }] }),
+      '/employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+      'GET /employee/clock': () => Response.json({
+        status: 'clocked_out',
+        can_clock: true,
+        break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'],
+        timezone: 'Pacific/Guam',
+        server_now: '2026-12-06T09:00:00+10:00',
+        local_date: '2026-12-06',
+        active_shift: null,
+        recent_shifts: [],
+      }),
+      'POST /employee/clock/recoveries': ({ body }) => {
+        submitted.push(body);
+        return Response.json({
+          action: 'manual_recovery', action_key: body?.action_key, saved: true, status: 'completed',
+          timezone: 'Pacific/Guam', recovery: savedShift.recoveries[0], shift: savedShift,
+        }, { status: 201 });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+    const card = screen.getByRole('region', { name: 'Manual time recovery' });
+
+    // Overnight shift: Dec 5 22:00 -> Dec 6 06:00.
+    fireEvent.change(within(card).getByLabelText(/Clock-in date/i), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(card).getByLabelText(/Clock-in time/i), { target: { value: '22:00' } });
+    fireEvent.change(within(card).getByLabelText(/Clock-out date/i), { target: { value: '2026-12-06' } });
+    fireEvent.change(within(card).getByLabelText(/Clock-out time/i), { target: { value: '06:00' } });
+    await userEvent.type(within(card).getByLabelText(/Reason for recovery/i), 'Overnight coverage');
+
+    // Test 10-break boundary.
+    const addBreakBtn = within(card).getByRole('button', { name: /Add break/i }) as HTMLButtonElement;
+    for (let i = 0; i < 10; i += 1) await userEvent.click(addBreakBtn);
+    expect(addBreakBtn.disabled).toBe(true);
+    expect(within(card).getByText('You can record up to 10 breaks per shift.')).toBeTruthy();
+
+    // Remove down to 2 breaks and test overlapping break rejection.
+    for (let n = 10; n >= 3; n -= 1) {
+      await userEvent.click(within(card).getByRole('button', { name: `Remove break ${n}` }));
+    }
+    expect(addBreakBtn.disabled).toBe(false);
+
+    await userEvent.selectOptions(within(card).getByLabelText('Break 1 type'), 'on_duty_meal');
+    fireEvent.change(within(card).getByLabelText('Break 1 start date'), { target: { value: '2026-12-05' } });
+    fireEvent.change(within(card).getByLabelText('Break 1 start time'), { target: { value: '23:45' } });
+    fireEvent.change(within(card).getByLabelText('Break 1 end date'), { target: { value: '2026-12-06' } });
+    fireEvent.change(within(card).getByLabelText('Break 1 end time'), { target: { value: '00:15' } });
+
+    await userEvent.selectOptions(within(card).getByLabelText('Break 2 type'), 'paid_rest');
+    fireEvent.change(within(card).getByLabelText('Break 2 start date'), { target: { value: '2026-12-06' } });
+    fireEvent.change(within(card).getByLabelText('Break 2 start time'), { target: { value: '00:05' } });
+    fireEvent.change(within(card).getByLabelText('Break 2 end date'), { target: { value: '2026-12-06' } });
+    fireEvent.change(within(card).getByLabelText('Break 2 end time'), { target: { value: '00:20' } });
+
+    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    expect(within(card).getByText('Breaks cannot overlap each other.')).toBeTruthy();
+    expect(submitted).toHaveLength(0);
+
+    // Fix Break 2 after Break 1 -> succeeds; verify on_duty_meal omits fully_relieved.
+    fireEvent.change(within(card).getByLabelText('Break 2 start time'), { target: { value: '02:00' } });
+    fireEvent.change(within(card).getByLabelText('Break 2 end time'), { target: { value: '02:15' } });
+    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+
+    await waitFor(() => expect(submitted).toHaveLength(1));
+    expect(submitted[0]?.breaks).toEqual([
+      { break_type: 'on_duty_meal', started_at: '2026-12-05T23:45:00+10:00', ended_at: '2026-12-06T00:15:00+10:00' },
+      { break_type: 'paid_rest', started_at: '2026-12-06T02:00:00+10:00', ended_at: '2026-12-06T02:15:00+10:00' },
+    ]);
+    expect((submitted[0]?.breaks as Array<Record<string, unknown>>)[0]).not.toHaveProperty('fully_relieved');
   });
 });

@@ -30,6 +30,7 @@ module Form941x
       process_type includes_us_fit_withholding irc_3509_applicable overreporting_recovery_kind
       unpaid_assessment_reference prior_claim_for_same_overpayment prior_claim_reference overpayment_category_key
       irs_adjustment_impermissible_notice irs_impermissible_notice_reference original_filing_record_id
+      linked_w2c_batch_id amended_schedule_b part2_certifications cawr_w2_certification
       discovery_date part4_explanation distinct_overpayment_note
       expected_filing_date overpayment_paid_on lookback_eligible_payment_total underpayment_paid_on
       underpayment_payment_reference interest_free_exclusion_reason qualifying_postmark_proof
@@ -80,7 +81,7 @@ module Form941x
 
     # The calculator reads PayrollBusinessClock.today on every call, so a
     # correction saved in December is judged as prior-year in January.
-    def self.calculator_for(correction, line_inputs: nil)
+    def self.calculator_for(correction, line_inputs: nil, today: PayrollBusinessClock.today)
       Calculator.new(
         tax_year: correction.tax_year,
         quarter: correction.quarter,
@@ -90,7 +91,8 @@ module Form941x
         irc_3509_applicable: correction.irc_3509_applicable,
         overreporting_recovery_kind: correction.overreporting_recovery_kind,
         unpaid_assessment_reference: correction.unpaid_assessment_reference,
-        original_form_variant: original_form_variant(correction)
+        original_form_variant: original_form_variant(correction),
+        today: today
       )
     end
 
@@ -168,14 +170,24 @@ module Form941x
     end
 
     # Statute clocks, refund cap, and interest-free checks as of today (ChST).
-    def self.statute_for(correction, result = nil)
+    def self.statute_for(correction, result = nil, today: PayrollBusinessClock.today, actual_filing_date: nil)
       StatuteEngine.for(correction,
         total_tax_correction: result ? result.total_tax_correction : correction.total_tax_correction,
-        claim_bar_errors: result ? result.claim_bar_errors : []).call
+        claim_bar_errors: result ? result.claim_bar_errors : [],
+        today: today,
+        actual_filing_date: actual_filing_date).call
     end
 
-    def self.cpa_review_reasons(result, statute)
-      (result.cpa_review_reasons + statute.manual_cpa_review_reasons).uniq
+    def self.schedule_b_for(correction, result: nil, statute: nil)
+      ScheduleBEngine.for(correction, result: result, statute: statute).call
+    end
+
+    def self.certifications_for(correction, result: nil, statute: nil, today: PayrollBusinessClock.today)
+      CertificationsValidator.for(correction, result: result, statute: statute, today: today).call
+    end
+
+    def self.cpa_review_reasons(result, statute, schedule_b = nil)
+      (result.cpa_review_reasons + statute.manual_cpa_review_reasons + (schedule_b ? schedule_b.manual_cpa_review_reasons : [])).uniq
     end
 
     # A different category alone does not prove a distinct overpayment;
@@ -207,17 +219,29 @@ module Form941x
       end
     end
 
-    def self.readiness(correction)
-      result = calculator_for(correction).call
-      statute = statute_for(correction, result)
+    def self.bound_filing_date(correction)
+      return nil unless correction.status == "filed"
+
+      submitted = correction.amendment_filing_record&.submitted_at
+      submitted && PayrollBusinessClock.date_for(submitted)
+    end
+
+    def self.readiness(correction, today: PayrollBusinessClock.today, actual_filing_date: nil)
+      actual_filing_date ||= bound_filing_date(correction)
+      result = calculator_for(correction, today: today).call
+      statute = statute_for(correction, result, today: today, actual_filing_date: actual_filing_date)
+      schedule_b = schedule_b_for(correction, result: result, statute: statute)
+      certifications = certifications_for(correction, result: result, statute: statute, today: today)
       blockers = result.errors + result.readiness_blockers + adjustment_bar_errors(correction, result, statute: statute) +
-        distinct_overpayment_blockers(correction) + statute.blocking_reasons
+        distinct_overpayment_blockers(correction) + statute.blocking_reasons +
+        schedule_b.errors + schedule_b.readiness_blockers +
+        certifications.errors + certifications.readiness_blockers
       blockers << "Verify Column 2 against the filed return before review." if correction.baseline_verified_at.blank?
       blockers << SOURCE_CHANGED_MESSAGE if baseline_source_changed?(correction)
       blockers << LINKED_ORIGINAL_MESSAGE unless source_original_current?(correction)
       blockers << "Link the accepted Form 941 original or attach the external original return." unless original_source_present?(correction)
       blockers << "Explain each correction in Part 4." if correction.part4_explanation.blank?
-      { result: result, statute: statute, blockers: blockers.uniq }
+      { result: result, statute: statute, schedule_b: schedule_b, certifications: certifications, blockers: blockers.uniq }
     end
 
     def self.baseline_source_changed?(correction)
@@ -241,6 +265,26 @@ module Form941x
         .to_a
     end
 
+    # Non-void same-company SSA W-2c batches eligible for Part 2 Line 3 CAWR linkage.
+    def self.eligible_w2c_batches(company)
+      W2cCorrectionBatch.where(company_id: company.id)
+        .not_voided
+        .for_agency("ssa")
+        .includes(:items)
+        .order(tax_year: :desc, sequence_number: :desc, id: :desc)
+        .to_a
+    end
+
+    # Confirmed federal deposit schedules by tax year for operator guidance.
+    def self.depositor_schedules_by_year(company)
+      FederalDepositScheduleDetermination.where(company_id: company.id)
+        .where.not(reviewed_by_id: nil, reviewed_at: nil, schedule: nil)
+        .order(:tax_year)
+        .each_with_object({}) do |det, acc|
+          acc[det.tax_year.to_s] = det.schedule if det.confirmed?
+        end
+    end
+
     def self.downloadable_document_for(correction:, document_id:)
       raw = document_id.to_s
       return nil unless raw.match?(/\A[1-9]\d{0,18}\z/)
@@ -250,7 +294,17 @@ module Form941x
       historical = evidence_history(correction).any? do |entry|
         [ entry["previous_document_id"], entry["new_document_id"] ].include?(doc_id)
       end
-      return nil unless current || historical
+      attempt_proof = false
+      unless current || historical
+        attempt_record_ids = SubmissionAttempts.for(correction).map(&:id)
+        attempt_record_ids << correction.amendment_filing_record_id if correction.amendment_filing_record_id.present?
+        attempt_proof = attempt_record_ids.any? && PayrollFilingEvent.where(
+          company_id: correction.company_id,
+          payroll_filing_record_id: attempt_record_ids.uniq,
+          evidence_document_id: doc_id
+        ).exists?
+      end
+      return nil unless current || historical || attempt_proof
 
       ClientDocument.find_by(id: doc_id, company_id: correction.company_id)
     end
@@ -271,12 +325,12 @@ module Form941x
         end
     end
 
-    def initialize(actor:, ip_address: nil, user_agent: nil, expected_organization_id: nil, today: PayrollBusinessClock.today)
+    def initialize(actor:, ip_address: nil, user_agent: nil, expected_organization_id: nil, today: nil)
       @actor = actor
       @ip_address = ip_address
       @user_agent = user_agent
       @expected_organization_id = expected_organization_id
-      @today = today
+      @explicit_today = today
     end
 
     # With correction_id, previews an edit under the same Column 2 rules as
@@ -299,12 +353,16 @@ module Form941x
         invalidate_baseline_if_source_changed!(correction)
       end
       lines, baseline = resolve_lines(correction, attrs.key?(:line_values) ? attrs[:line_values] : correction.line_values)
-      result = self.class.calculator_for(correction, line_inputs: lines).call
-      statute = self.class.statute_for(correction, result)
+      result = self.class.calculator_for(correction, line_inputs: lines, today: current_today).call
+      statute = self.class.statute_for(correction, result, today: current_today)
+      schedule_b = self.class.schedule_b_for(correction, result: result, statute: statute)
+      certifications = self.class.certifications_for(correction, result: result, statute: statute, today: current_today)
       include_statute = !self.class.statute_adjustment_bar_deferred_for_draft?(correction, statute)
       {
         result: result,
         statute: statute,
+        schedule_b: schedule_b,
+        certifications: certifications,
         adjustment_bar_errors: self.class.adjustment_bar_errors(correction, result, statute: statute, include_statute: include_statute),
         process_bars: self.class.process_bars(correction, result, include_statute: include_statute),
         baseline: baseline,
@@ -337,7 +395,12 @@ module Form941x
           assign_identity!(correction, attrs)
           correction.sequence_number = next_sequence_number(correction)
           assign_attributes!(correction, attrs)
-          apply_calculation!(correction, attrs[:line_values])
+          apply_calculation!(
+            correction,
+            attrs[:line_values],
+            cawr_explicitly_submitted: attrs.key?(:cawr_w2_certification),
+            snapshot_explicitly_submitted: cawr_snapshot_explicitly_submitted?(attrs)
+          )
           correction.save!
           audit!(correction, "form_941x_corrections#create", process_type: correction.process_type,
             total_tax_correction: Calculator.format_money(correction.total_tax_correction))
@@ -350,13 +413,24 @@ module Form941x
       attrs = attributes.to_h.symbolize_keys
       translate_hold_errors do
         with_locked_correction(correction, attrs[:lock_version], revalidate) do |fresh|
-          raise ValidationError, "Only unfiled Form 941-X corrections can be edited." unless fresh.editable?
+          raise ValidationError, "Only unfiled Form 941-X corrections (or rejected filings reopened for repair) can be edited." unless fresh.editable?
+          if fresh.amendment_filing_record_id.present? && attrs.key?(:process_type) && attrs[:process_type].to_s != fresh.process_type
+            raise ValidationError, "Process type cannot be changed after a Form 941-X submission attempt."
+          end
+          if fresh.paired_941x_correction_id.present? && attrs.key?(:process_type) && attrs[:process_type].to_s != fresh.process_type
+            raise ValidationError, "Process type cannot be changed while this Form 941-X is paired in a correction group."
+          end
 
           assign_attributes!(fresh, attrs)
           unlinked_document_id = switch_to_in_app_original!(fresh)
           invalidate_baseline_if_source_changed!(fresh)
           line_inputs = attrs.key?(:line_values) ? attrs[:line_values] : fresh.line_values
-          apply_calculation!(fresh, line_inputs)
+          apply_calculation!(
+            fresh,
+            line_inputs,
+            cawr_explicitly_submitted: attrs.key?(:cawr_w2_certification),
+            snapshot_explicitly_submitted: cawr_snapshot_explicitly_submitted?(attrs)
+          )
           reset_review!(fresh)
           fresh.save!
           audit_evidence_link!(fresh, "external_original", unlinked_document_id, nil) if unlinked_document_id
@@ -382,6 +456,7 @@ module Form941x
           raise ValidationError, "Link the accepted Form 941 original or attach the external original return before verifying Column 2."
         end
         raise ValidationError, LINKED_ORIGINAL_MESSAGE unless self.class.source_original_current?(fresh)
+        ensure_proof_usable!(fresh)
 
         baseline = BaselineResolver.new(fresh).call(include_own_entries: true)
         raise StaleBaseline, BASELINE_CHANGED_MESSAGE unless baseline.fingerprint == expected
@@ -416,6 +491,7 @@ module Form941x
       refusal = nil
       ready = with_locked_correction(correction, lock_version, revalidate) do |fresh|
         raise ValidationError, "Review this correction before marking it ready to file." unless fresh.status == "reviewed" && fresh.editable?
+        ensure_proof_usable!(fresh)
 
         sync_statute_and_cpa_review!(fresh, ensure_ready_inputs!(fresh))
         if fresh.manual_cpa_review_required?
@@ -434,15 +510,61 @@ module Form941x
       ready
     end
 
+    def reopen_after_rejection!(correction:, lock_version:, &revalidate)
+      with_locked_correction(correction, lock_version, revalidate) do |fresh|
+        unless fresh.reopenable_after_rejection?
+          raise ValidationError, "Only a filed Form 941-X with a rejected amendment filing and pending IRS " \
+            "disposition can be reopened for repair."
+        end
+
+        rejected_filing_id = fresh.amendment_filing_record_id
+        fresh.status = "draft"
+        fresh.reviewed_by = nil
+        fresh.reviewed_at = nil
+        fresh.inputs_fingerprint = nil
+        result = self.class.calculator_for(fresh, today: current_today).call
+        statute = self.class.statute_for(fresh, result, today: current_today)
+        schedule_b = self.class.schedule_b_for(fresh, result: result, statute: statute)
+        fresh.schedule_b_mode = schedule_b.mode
+        apply_statute_and_cpa_review!(fresh, result, statute, schedule_b)
+        fresh.save!
+        audit!(fresh, "form_941x_corrections#reopen_after_rejection",
+          rejected_amendment_filing_record_id: rejected_filing_id)
+        fresh
+      end
+    end
+
     def void!(correction:, lock_version:, reason:, &revalidate)
       reason_text = reason.to_s.strip
       raise ValidationError, "Say why this correction is being voided." if reason_text.empty?
 
-      with_locked_correction(correction, lock_version, revalidate) do |fresh|
+      with_write_locks(correction.company) do |locked_company|
+        revalidate&.call(locked_company)
+
+        target_ids = [ correction.id ]
+        current_partner_id = Form941xCorrection.where(id: correction.id, company_id: locked_company.id)
+          .pick(:paired_941x_correction_id)
+        target_ids << current_partner_id if current_partner_id.present?
+        locked_rows = Form941xCorrection.where(id: target_ids.uniq, company_id: locked_company.id)
+          .order(:id)
+          .lock
+          .index_by(&:id)
+
+        fresh = locked_rows[correction.id]
+        raise NotFound, "Form 941-X correction not found" unless fresh
+
+        fresh.company = locked_company
+        expected = parse_lock_version!(lock_version)
+        raise ActiveRecord::StaleObjectError.new(fresh, "update") if fresh.lock_version != expected
+
         unless fresh.locally_voidable?
           raise ValidationError, "This Form 941-X was filed or submitted, so it cannot be voided here. " \
             "Record the verified IRS disposition to release the quarter."
         end
+
+        partner_id = fresh.paired_941x_correction_id
+        partner = partner_id.present? ? (locked_rows[partner_id] || Form941xCorrection.lock.find_by(id: partner_id, company_id: locked_company.id)) : nil
+        group_id = fresh.correction_group_id
 
         now = Time.current
         fresh.status = "voided"
@@ -450,9 +572,25 @@ module Form941x
         fresh.verified_applied_deltas = {}
         fresh.irs_disposition_recorded_at = now
         fresh.irs_disposition_recorded_by = @actor
-        fresh.irs_disposition_metadata = { "source" => "local_void", "reason" => reason_text.first(1_000), "never_submitted" => true }
+        fresh.paired_941x_correction_id = nil
+        fresh.irs_disposition_metadata = {
+          "source" => "local_void",
+          "reason" => reason_text.first(1_000),
+          "never_submitted" => true,
+          "correction_group_id" => group_id,
+          "former_paired_941x_correction_id" => partner_id
+        }.compact
         fresh.save!
-        audit!(fresh, "form_941x_corrections#void", reason: reason_text.first(1_000))
+
+        if partner && partner.paired_941x_correction_id == fresh.id
+          partner.company = locked_company
+          partner.update!(paired_941x_correction_id: nil)
+        end
+
+        audit!(fresh, "form_941x_corrections#void",
+          reason: reason_text.first(1_000),
+          correction_group_id: group_id,
+          former_paired_941x_correction_id: partner_id)
         fresh
       end
     end
@@ -476,6 +614,11 @@ module Form941x
 
         date = verify_disposition_proof!(disposition.to_s, reference_text, note_text, disposition_date)
         deltas = disposition_deltas!(fresh, disposition.to_s, verified_applied_deltas, note_text, confirmed)
+        mef_attempt_metadata = if disposition.to_s == "abandoned_unfiled"
+          verify_attempt_bound_mef_rejections!(fresh)
+        else
+          {}
+        end
 
         fresh.irs_disposition = disposition.to_s
         fresh.verified_applied_deltas = deltas
@@ -486,10 +629,12 @@ module Form941x
           "note" => note_text,
           "notice_date" => date&.iso8601,
           "unfiled_confirmation" => disposition.to_s == "abandoned_unfiled" ? true : nil
-        }.compact
+        }.merge(mef_attempt_metadata).compact
         fresh.save!
         audit!(fresh, "form_941x_corrections#record_disposition", irs_disposition: fresh.irs_disposition,
-          verified_applied_deltas: deltas, reference: reference_text)
+          verified_applied_deltas: deltas, reference: reference_text,
+          attempt_ids: mef_attempt_metadata["attempt_ids"],
+          mef_submission_ids: mef_attempt_metadata["mef_submission_ids"])
         fresh
       end
     end
@@ -527,7 +672,7 @@ module Form941x
           document.with_lock do
             raise ValidationError, "Archived files cannot be used as Form 941-X proof." if document.archived?
 
-            document.ensure_usable_for!(:download, staff_read: false)
+            document.ensure_linkable!
             document.retain_as_evidence!
           end
 
@@ -546,10 +691,15 @@ module Form941x
           fresh.has_statute_consent_agreement = true if field == "statute_extension"
           invalidate_baseline_if_source_changed!(fresh)
           # A new original filing date or consent proof moves the statute clocks.
-          result = self.class.calculator_for(fresh).call
-          apply_statute_and_cpa_review!(fresh, result, self.class.statute_for(fresh, result))
+          result = self.class.calculator_for(fresh, today: current_today).call
+          statute = self.class.statute_for(fresh, result, today: current_today)
+          schedule_b = self.class.schedule_b_for(fresh, result: result, statute: statute)
+          fresh.schedule_b_mode = schedule_b.mode
+          apply_statute_and_cpa_review!(fresh, result, statute, schedule_b)
+          fresh.inputs_fingerprint = fresh.compute_inputs_fingerprint
           reset_review!(fresh)
           fresh.save!
+          document.start_scan_after_link!
           audit_evidence_link!(fresh, field, previous_id, document.id)
           fresh
         end
@@ -561,6 +711,18 @@ module Form941x
     end
 
     private
+
+    # Proof still being scanned, or that failed its scan, cannot back a
+    # verified Column 2 or a correction marked ready to file.
+    def ensure_proof_usable!(correction)
+      [ correction.external_original_document, correction.statute_extension_document ].compact.each do |document|
+        document.ensure_usable_for!(:download, staff_read: false)
+      end
+    end
+
+    def current_today
+      @explicit_today || PayrollBusinessClock.today
+    end
 
     def ensure_company_eligible!(company)
       raise NotFound, "Company not found" unless company
@@ -611,9 +773,9 @@ module Form941x
     def assign_identity!(correction, attrs)
       tax_year = parse_integer(attrs[:tax_year])
       quarter = parse_integer(attrs[:quarter])
-      raise ValidationError, "Choose a tax year." unless tax_year&.between?(2000, @today.year)
+      raise ValidationError, "Choose a tax year." unless tax_year&.between?(2000, current_today.year)
       raise ValidationError, "Choose a quarter from 1 to 4." unless quarter&.between?(1, 4)
-      if tax_year == @today.year && quarter > ((@today.month - 1) / 3) + 1
+      if tax_year == current_today.year && quarter > ((current_today.month - 1) / 3) + 1
         raise ValidationError, "A Form 941-X can only correct a quarter that has already ended or is in progress."
       end
 
@@ -622,6 +784,8 @@ module Form941x
     end
 
     def assign_attributes!(correction, attrs)
+      previous_process_type = correction.process_type
+      previous_linked_w2c_batch_id = correction.linked_w2c_batch_id
       EDITABLE_ATTRIBUTES.each do |name|
         next unless attrs.key?(name)
 
@@ -633,22 +797,61 @@ module Form941x
         end
         value = Form941xCorrection.normalize_category_key(value) if name == :overpayment_category_key
         value = value.presence if name.in?(%i[overreporting_recovery_kind original_filing_record_id discovery_date])
+        value = resolve_linked_w2c_batch_id!(correction, value) if name == :linked_w2c_batch_id
         value = statute_date!(name, value) if STATUTE_DATE_LABELS.key?(name)
         value = statute_money!(name, value) if STATUTE_MONEY_LABELS.key?(name)
         value = interest_free_exclusion!(value) if name == :interest_free_exclusion_reason
         value = postmark_proof!(value) if name == :qualifying_postmark_proof
+        if name.in?(%i[part2_certifications cawr_w2_certification])
+          value = value.nil? ? {} : (value.respond_to?(:to_unsafe_h) ? value.to_unsafe_h : value)
+        elsif name == :amended_schedule_b
+          value = value.respond_to?(:to_unsafe_h) ? value.to_unsafe_h : value
+        end
         correction.public_send(:"#{name}=", value)
       end
 
       unless Form941xCorrection::PROCESS_TYPES.include?(correction.process_type)
         raise ValidationError, "Choose underreported, overreported Adjustment, or overreported Claim."
       end
+      if previous_process_type.present? && previous_process_type != correction.process_type && !attrs.key?(:part2_certifications)
+        correction.part2_certifications = {}
+      end
+      if previous_linked_w2c_batch_id.present? && correction.linked_w2c_batch_id.nil? && !attrs.key?(:cawr_w2_certification)
+        cleaned_cawr = correction.cawr_w2_certification.to_h.dup
+        cleaned_cawr.delete("w2_status") if cleaned_cawr["w2_status"] == "w2c_linked"
+        cleaned_cawr.delete("reviewed_discrepancy_snapshot")
+        correction.cawr_w2_certification = cleaned_cawr
+      end
       correction.amendment_track = Form941xCorrection.track_for(correction.process_type)
       correction.overreporting_recovery_kind = nil if correction.process_type == "underreported"
-      if correction.discovery_date.present? && correction.discovery_date > @today
+      if correction.discovery_date.present? && correction.discovery_date > current_today
         raise ValidationError, "Discovery date cannot be in the future."
       end
+      if correction.paired_with_claim? &&
+          StatuteEngine.paired_claim_credit_reference?(correction.underpayment_payment_reference)
+        raise ValidationError, StatuteEngine::PAIRED_CLAIM_CREDIT_PROHIBITED_NOTICE
+      end
       validate_consent_dates!(correction)
+    end
+
+    # Non-enumerating 422 on nonexistent, cross-company, wrong-year, or non-SSA IDs.
+    def resolve_linked_w2c_batch_id!(correction, raw)
+      return nil if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+
+      text = raw.to_s.strip
+      unless text.match?(/\A[1-9]\d{0,18}\z/)
+        raise ValidationError, "Choose an eligible non-void SSA W-2c correction batch for this company and tax year."
+      end
+
+      batch = W2cCorrectionBatch.find_by(id: text.to_i, company_id: correction.company_id)
+      unless batch && batch.tax_year == correction.tax_year && batch.targets?("ssa")
+        raise ValidationError, "Choose an eligible non-void SSA W-2c correction batch for this company and tax year."
+      end
+      if batch.status == "voided"
+        raise ValidationError, "A voided W-2c correction batch cannot be linked to Form 941-X."
+      end
+
+      batch.id
     end
 
     def statute_date!(name, value)
@@ -656,7 +859,7 @@ module Form941x
 
       date = StatuteEngine.parse_date(value)
       raise ValidationError, "#{STATUTE_DATE_LABELS.fetch(name)} must be a valid date." unless date
-      if PAST_STATUTE_DATES.include?(name) && date > @today
+      if PAST_STATUTE_DATES.include?(name) && date > current_today
         raise ValidationError, "#{STATUTE_DATE_LABELS.fetch(name)} cannot be in the future (Guam time)."
       end
 
@@ -698,7 +901,7 @@ module Form941x
       if proof["postmark_date"]
         date = StatuteEngine.parse_date(proof["postmark_date"])
         raise ValidationError, "The postmark or submission date must be a valid date." unless date
-        raise ValidationError, "The postmark or submission date cannot be in the future (Guam time)." if date > @today
+        raise ValidationError, "The postmark or submission date cannot be in the future (Guam time)." if date > current_today
 
         proof["postmark_date"] = date.iso8601
       end
@@ -739,18 +942,34 @@ module Form941x
       [ apply_baseline(inputs, baseline), baseline ]
     end
 
-    def apply_calculation!(correction, raw_line_inputs, baseline: nil)
+    def apply_calculation!(correction, raw_line_inputs, baseline: nil, cawr_explicitly_submitted: false,
+      snapshot_explicitly_submitted: false)
       lines, baseline = resolve_lines(correction, raw_line_inputs, baseline: baseline)
-      result = self.class.calculator_for(correction, line_inputs: lines).call
+      result = self.class.calculator_for(correction, line_inputs: lines, today: current_today).call
       raise ValidationError, result.errors.join(" ") unless result.valid?
 
       if Calculator.recovery_not_applicable?(correction.process_type, result.total_tax_correction)
         correction.overreporting_recovery_kind = nil
       end
-      statute = self.class.statute_for(correction, result)
+      statute = self.class.statute_for(correction, result, today: current_today)
       include_statute = !self.class.statute_adjustment_bar_deferred_for_draft?(correction, statute)
       bars = self.class.adjustment_bar_errors(correction, result, statute: statute, include_statute: include_statute)
       raise ValidationError, bars.join(" ") if bars.any?
+
+      schedule_b = self.class.schedule_b_for(correction, result: result, statute: statute)
+      raise ValidationError, schedule_b.errors.join(" ") unless schedule_b.valid?
+
+      certifications = self.class.certifications_for(correction, result: result, statute: statute, today: current_today)
+      raise ValidationError, certifications.errors.join(" ") unless certifications.valid?
+
+      cawr_payload = certifications.cawr_w2_certification
+      if cawr_explicitly_submitted && !snapshot_explicitly_submitted &&
+          certifications.cawr_comparison && !certifications.cawr_comparison[:aligned] &&
+          cawr_payload["discrepancy_explanation"].present?
+        cawr_payload = cawr_payload.merge(
+          "reviewed_discrepancy_snapshot" => certifications.cawr_comparison[:discrepancy_snapshot]
+        )
+      end
 
       line_values = result.line_values
       if correction.baseline_verified_at.present?
@@ -758,9 +977,23 @@ module Form941x
       end
       correction.line_values = line_values
       correction.total_tax_correction = result.total_tax_correction
-      apply_statute_and_cpa_review!(correction, result, statute)
-      correction.inputs_fingerprint = Digest::SHA256.hexdigest(fingerprint_payload(correction, lines).to_json)
+      correction.schedule_b_mode = schedule_b.mode
+      correction.amended_schedule_b = schedule_b.persisted_payload
+      correction.part2_certifications = certifications.part2_certifications
+      correction.cawr_w2_certification = cawr_payload
+      apply_statute_and_cpa_review!(correction, result, statute, schedule_b)
+      correction.inputs_fingerprint = correction.compute_inputs_fingerprint
       result
+    end
+
+    def cawr_snapshot_explicitly_submitted?(attrs)
+      return false unless attrs.key?(:cawr_w2_certification)
+
+      raw = attrs[:cawr_w2_certification]
+      hash = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw
+      return false unless hash.is_a?(Hash)
+
+      hash.key?("reviewed_discrepancy_snapshot") || hash.key?(:reviewed_discrepancy_snapshot)
     end
 
     # Column 2 comes from the shared quarter baseline for every line it
@@ -798,22 +1031,25 @@ module Form941x
     def ensure_ready_inputs!(correction)
       raise StaleBaseline, STALE_BASELINE_MESSAGE if BaselineResolver.new(correction).stale?
 
-      readiness = self.class.readiness(correction)
+      readiness = self.class.readiness(correction, today: current_today)
       raise ValidationError, readiness[:blockers].join(" ") if readiness[:blockers].any?
 
       readiness
     end
 
     def sync_statute_and_cpa_review!(correction, readiness)
-      apply_statute_and_cpa_review!(correction, readiness.fetch(:result), readiness.fetch(:statute))
+      schedule_b = readiness.fetch(:schedule_b)
+      correction.schedule_b_mode = schedule_b.mode
+      apply_statute_and_cpa_review!(correction, readiness.fetch(:result), readiness.fetch(:statute), schedule_b)
+      correction.inputs_fingerprint = correction.compute_inputs_fingerprint
     end
 
     # Statute dates are stored as of each save, Column 2 verification,
-    # review, and ready-to-file check, and CPA review covers both the line
-    # math and the statute checks.
-    def apply_statute_and_cpa_review!(correction, result, statute)
+    # review, and ready-to-file check, and CPA review covers line math,
+    # statute checks, and Schedule B mode routing.
+    def apply_statute_and_cpa_review!(correction, result, statute, schedule_b = nil)
       correction.assign_attributes(statute.persisted_dates)
-      reasons = self.class.cpa_review_reasons(result, statute)
+      reasons = self.class.cpa_review_reasons(result, statute, schedule_b)
       correction.manual_cpa_review_reasons = reasons
       correction.manual_cpa_review_required = reasons.any?
     end
@@ -920,6 +1156,9 @@ module Form941x
     end
 
     def verified_partial_deltas!(correction, raw)
+      unless raw.nil? || raw.is_a?(Hash) || raw.is_a?(ActionController::Parameters)
+        raise ValidationError, "verified_applied_deltas must be an object."
+      end
       hash = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw.to_h
       lines = correction.line_values.to_h
       deltas = hash.stringify_keys.each_with_object({}) do |(key, value), acc|
@@ -942,6 +1181,28 @@ module Form941x
       deltas
     end
 
+    def verify_attempt_bound_mef_rejections!(correction)
+      attempts = SubmissionAttempts.for(correction)
+      eligibility = SubmissionAttempts.abandoned_unfiled_eligibility(correction, attempts: attempts)
+      raise ValidationError, eligibility.fetch(:reason) unless eligibility.fetch(:eligible)
+
+      {
+        "attempt_ids" => attempts.map(&:id),
+        "mef_submission_ids" => attempts.map { |attempt| attempt.mef_rejection_metadata["mef_submission_id"] },
+        "reject_codes" => attempts.flat_map { |attempt| Array(attempt.mef_rejection_metadata["reject_codes"]) }.uniq,
+        "attempt_rejections" => attempts.map do |attempt|
+          meta = attempt.mef_rejection_metadata
+          {
+            "attempt_id" => attempt.id,
+            "sequence_number" => attempt.sequence_number,
+            "mef_submission_id" => meta["mef_submission_id"],
+            "rejected_at" => meta["rejected_at"],
+            "reject_codes" => Array(meta["reject_codes"])
+          }
+        end
+      }
+    end
+
     def normalize_external_reference!(raw, tax_year)
       hash = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw.to_h
       reference = hash.stringify_keys.slice(*EXTERNAL_REFERENCE_KEYS).transform_values { |value| value.to_s.strip.presence }.compact
@@ -951,7 +1212,7 @@ module Form941x
         nil
       end
       raise ValidationError, "Enter the date the original return was filed." unless filed_on
-      raise ValidationError, "The original filing date cannot be in the future (Guam time)." if filed_on > @today
+      raise ValidationError, "The original filing date cannot be in the future (Guam time)." if filed_on > current_today
       unless Form941xCorrection::ORIGINAL_FORM_VARIANTS.include?(reference["original_form_variant"])
         raise ValidationError, "Choose Form 941 or Form 941-SS for the original return."
       end
@@ -985,7 +1246,7 @@ module Form941x
     def create_uploaded_document!(correction, upload, title, field)
       file = upload.fetch(:file)
       label = field == "external_original" ? "Original Form 941" : "Statute extension proof"
-      ClientDocument.create!(
+      ClientDocument.create_for_link!(
         company: correction.company,
         uploaded_by: @actor,
         title: title.to_s.strip.presence&.first(255) || "#{correction.label} — #{label}",
@@ -994,7 +1255,6 @@ module Form941x
         file_key: upload.fetch(:key),
         content_type: upload.fetch(:content_type),
         file_size: file.size,
-        scan_status: ClientDocumentScanner.adapter.initial_status,
         preview_status: ClientDocument.initial_preview_status_for(file),
         visible_to_client: false,
         shared_by_staff: true,
@@ -1021,17 +1281,6 @@ module Form941x
       return Integer(raw, 10) if raw.is_a?(String) && raw.match?(/\A(?:0|[1-9]\d*)\z/)
 
       raise ValidationError, "lock_version is required. Reload the correction and try again."
-    end
-
-    def fingerprint_payload(correction, lines)
-      {
-        tax_year: correction.tax_year,
-        quarter: correction.quarter,
-        process_type: correction.process_type,
-        includes_us_fit_withholding: correction.includes_us_fit_withholding,
-        irc_3509_applicable: correction.irc_3509_applicable,
-        lines: lines.sort.to_h
-      }
     end
 
     def audit!(correction, action, metadata = {})

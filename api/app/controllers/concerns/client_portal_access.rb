@@ -10,6 +10,12 @@
 # Notification settings (/api/v1/notification_settings) stay open to viewers
 # by design: they are the viewer's own alert preferences, not a company
 # change, and that route is outside the client namespace.
+#
+# The client portal is part of Portals & HR. While a company's plan is
+# enforced without it, every client write is refused (403
+# module_not_entitled); reads, read receipts and C-05 commit receipts stay
+# open so the client keeps its history. Writes that take the company lock
+# check again inside it (client_portal_write_locks).
 module ClientPortalAccess
   extend ActiveSupport::Concern
 
@@ -17,9 +23,11 @@ module ClientPortalAccess
 
   VIEW_ONLY = "Your access is view-only. Ask your account manager for changes."
   VIEWER_WRITES = %w[api/v1/client/documents#opened api/v1/client/portal_threads#mark_read].freeze
+  CLIENT_PORTAL_MODULE = "company.portals_and_hr"
 
   included do
     before_action :refuse_client_viewer_write!
+    before_action :refuse_unentitled_client_portal_write!
     rescue_from ClientPortalAccess::CompanyWriteAccessChanged do
       render json: { error: "This workspace is read-only or your access has changed." }, status: :forbidden
     end
@@ -40,9 +48,33 @@ module ClientPortalAccess
 
   def refuse_client_viewer_write!
     return unless current_user&.client_viewer?
-    return if request.get? || request.head? || VIEWER_WRITES.include?("#{controller_path}##{action_name}")
+    return if read_or_receipt_request?
 
     render json: { error: VIEW_ONLY, code: "client_view_only" }, status: :forbidden
+  end
+
+  # Left to the access checks when the user or company isn't resolved yet,
+  # so this never answers for a company the user can't reach.
+  def refuse_unentitled_client_portal_write!
+    return if read_or_receipt_request?
+    return unless current_user&.client? && current_company && current_user.can_access_company?(current_company.id)
+
+    PlatformEntitlements.require_module!(current_company, CLIENT_PORTAL_MODULE)
+  end
+
+  # The canonical company lock chain for a client portal write, taking
+  # Organization FOR SHARE so a concurrent entitlement write either commits
+  # first (and is seen here) or waits for this one.
+  def client_portal_write_locks(company, expected_organization_id:, company_lock: true)
+    ModuleSwitch.with_open_locks(company, [], expected_organization_id: expected_organization_id,
+      organization_lock: "FOR SHARE", company_lock: company_lock) do |locks|
+      PlatformEntitlements.require_module!(locks[:company], CLIENT_PORTAL_MODULE)
+      yield locks
+    end
+  end
+
+  def read_or_receipt_request?
+    request.get? || request.head? || VIEWER_WRITES.include?("#{controller_path}##{action_name}")
   end
 
   def require_client_portal_access!

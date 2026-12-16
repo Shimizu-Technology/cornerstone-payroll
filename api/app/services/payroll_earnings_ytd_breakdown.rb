@@ -329,7 +329,9 @@ class PayrollEarningsYtdBreakdown
 
   def semantic_for(category, label)
     explicit = category.to_s
-    return explicit.to_sym if explicit.in?(%w[salary bonus tips overtime holiday pto service_charge regular contract_fee])
+    # prevailing_wage_cash_fringe is explicit so a classification name in its
+    # label is never read as overtime, PTO or a bonus (CALCULATION_DESIGN.md §4.3).
+    return explicit.to_sym if explicit.in?(%w[salary bonus tips overtime holiday pto service_charge regular contract_fee prevailing_wage_cash_fringe])
 
     text = label.to_s
     return :non_taxable if text.match?(QuickbooksHistory::YtdBridgePlan::NON_TAXABLE_EARNING)

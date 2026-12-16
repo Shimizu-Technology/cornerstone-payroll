@@ -266,7 +266,8 @@ module Api
           response_payload = nil
 
           ActiveRecord::Base.transaction do
-            Company.lock.find(current_company_id)
+            locked_company = Company.lock.find(current_company_id)
+            PlatformEntitlements.require_module!(locked_company, PlatformEntitlements::CLIENT_PORTAL_MODULE)
             revalidate_client_company_write_access!
             current_mode = CompanyFeatures.for(current_company).employee_lifecycle_mode
             if @expected_lifecycle_mode.present? && current_mode != @expected_lifecycle_mode
@@ -401,7 +402,8 @@ module Api
           response_payload = nil
 
           ActiveRecord::Base.transaction do
-            Company.lock.find(current_company_id)
+            locked_company = Company.lock.find(current_company_id)
+            PlatformEntitlements.require_module!(locked_company, PlatformEntitlements::CLIENT_PORTAL_MODULE)
             revalidate_client_company_write_access!
             current_mode = CompanyFeatures.for(current_company).employee_lifecycle_mode
             if @expected_lifecycle_mode.present? && current_mode != @expected_lifecycle_mode
@@ -794,8 +796,10 @@ module Api
         end
 
         def serialize_employee(employee, include_department: false, include_document_readiness: false, contact_context: nil, readiness: nil)
+          # The Address for SSA filing lines are staff-only year-end filing data.
           data = employee.as_json(
-            except: [ :intake_exception, :ssn_encrypted, :contractor_ein, :bank_account_number_encrypted, :bank_routing_number_encrypted ]
+            except: [ :intake_exception, :ssn_encrypted, :contractor_ein, :bank_account_number_encrypted, :bank_routing_number_encrypted,
+                      :ssa_address_line1, :ssa_address_line2 ]
           )
           data["contact_revision"] = employee.contact_revision
           data["contact_details_status"] = EmployeeContactValidator.contact_details_status(employee, context: contact_context)

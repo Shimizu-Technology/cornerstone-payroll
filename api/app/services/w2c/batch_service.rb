@@ -206,6 +206,7 @@ module W2c
         require_editable!(fresh)
         items = fresh.items.to_a
         raise ValidationError, "Add at least one employee correction before verifying Previously Reported values" if items.empty?
+        ensure_proof_usable!(fresh)
 
         check_baselines!(fresh, items, stage: :verify)
         fresh.baseline_verified_at = Time.current
@@ -401,6 +402,7 @@ module W2c
       with_batch_write_locks(batch, lock_version: lock_version) do |fresh, locked_company|
         require_ready_permission!(locked_company)
         raise ValidationError, "Only reviewed batches can be marked ready to file" unless fresh.status == "reviewed"
+        ensure_proof_usable!(fresh)
 
         blockers = W2c::Readiness.ready_blockers(fresh)
         raise ValidationError, blockers.join(" ") if blockers.any?
@@ -530,7 +532,7 @@ module W2c
         uploaded = true
         result = with_batch_write_locks(batch, lock_version: lock_version) do |fresh, locked_company|
           require_external_original!(fresh, agency)
-          document = ClientDocument.create!(
+          document = ClientDocument.create_for_link!(
             company: locked_company,
             uploaded_by: @actor,
             title: W2c::Fields.redact_ssn_text(title.to_s.strip).presence || "#{fresh.display_name} #{agency.upcase} original proof — #{file_name}",
@@ -539,13 +541,13 @@ module W2c
             file_key: file_key,
             content_type: content_type,
             file_size: file.size,
-            scan_status: ClientDocumentScanner.adapter.initial_status,
             preview_status: ClientDocument.initial_preview_status_for(file),
             visible_to_client: false,
             shared_by_staff: true,
             evidence_retained: true
           )
           link_locked_document!(fresh, agency, document, source: "upload")
+          document.start_scan_after_link!
           [ fresh, document ]
         end
         committed = true
@@ -574,6 +576,14 @@ module W2c
       AuditLog.where(company_id: batch.company_id, record_type: "w2c_correction_batches", record_id: batch.id,
         action: W2cCorrectionBatch::EVIDENCE_AUDIT_ACTION).find_each do |log|
         ids << log.metadata["new_document_id"] << log.metadata["previous_document_id"]
+      end
+      filing_record_ids = [ batch.ssa_filing_record_id, batch.drt_filing_record_id ].compact
+      if filing_record_ids.any?
+        ids.concat(
+          PayrollFilingEvent.where(company_id: batch.company_id, payroll_filing_record_id: filing_record_ids)
+            .where.not(evidence_document_id: nil)
+            .pluck(:evidence_document_id)
+        )
       end
       ids.compact.map(&:to_i).uniq
     end
@@ -607,6 +617,14 @@ module W2c
       end
     end
 
+    # Proof still being scanned, or that failed its scan, cannot back verified
+    # Previously Reported values or a batch marked ready to file.
+    def ensure_proof_usable!(batch)
+      [ batch.ssa_external_original_document, batch.drt_external_original_document ].compact.each do |document|
+        document.ensure_usable_for!(:download, staff_read: false)
+      end
+    end
+
     def precheck_switch!(company)
       raise PracticeCopyBlocked, PRACTICE_COPY_MESSAGE if company.practice_copy?
       raise ModuleSwitch::Off, SWITCH_OFF_MESSAGE unless ModuleSwitch.on?(company, W2cCorrectionBatch::SWITCH_KEY)
@@ -620,7 +638,7 @@ module W2c
       document.with_lock do
         raise ValidationError, "This file is archived. Choose an active file." if document.archived?
 
-        document.ensure_usable_for!(:download, staff_read: false)
+        document.ensure_linkable!
         raise Conflict, "This file is already the #{agency.upcase} original proof" if previous_id == document.id
 
         document.retain_as_evidence!

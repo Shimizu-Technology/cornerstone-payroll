@@ -145,7 +145,14 @@ class Efw2cW2GuGenerator
     end
 
     list.concat(employer_problems(@company))
+    list.concat(item_problems)
+    list.uniq
+  end
 
+  # Employee/item-level EFW2C problems that cannot be fixed once a batch
+  # leaves draft. Checked during review and full EFW2C preflight.
+  def item_problems
+    list = []
     @invalid_item_errors.each do |item, message|
       employee = @employees[item.employee_id]
       label = employee&.full_name.presence || "Employee ##{item.employee_id}"
@@ -219,10 +226,17 @@ class Efw2cW2GuGenerator
         list << "#{label}: #{field.humanize.downcase} contains characters not allowed in EFW2C"
       end
     end
+    first_raw = values["first_name"].to_s.strip
+    last_raw = values["last_name"].to_s.strip
     first = clean(values["first_name"], name: true)
     middle = clean(values["middle_name"], name: true)
     last = clean(values["last_name"], name: true)
-    list << "#{label}: first and last name are required for EFW2C" if first.blank? || last.blank?
+    if first_raw.blank? || last_raw.blank?
+      list << "#{label}: first and last name are required for EFW2C"
+    else
+      list << "#{label}: first name must contain letters (A-Z) for SSA EFW2C; numbers and symbols are not allowed" if first.blank?
+      list << "#{label}: last name must contain letters (A-Z) for SSA EFW2C; numbers and symbols are not allowed" if last.blank?
+    end
     list << "#{label}: first name exceeds 15 characters" if first.length > 15
     list << "#{label}: middle name exceeds 15 characters" if middle.length > 15
     list << "#{label}: last name exceeds 20 characters" if last.length > 20
@@ -289,8 +303,8 @@ class Efw2cW2GuGenerator
 
   def put_address(record, object, positions)
     line2, line1, city, state, zip, extension = positions
-    put(record, line2, 22, clean(object.address_line2))
-    put(record, line1, 22, clean(object.address_line1))
+    put(record, line2, 22, filing_address_line(object, :address_line2))
+    put(record, line1, 22, filing_address_line(object, :address_line1))
     put(record, city, 22, clean(object.city))
     put(record, state, 2, clean(object.state))
     digits = object.zip.to_s.strip.delete("-")

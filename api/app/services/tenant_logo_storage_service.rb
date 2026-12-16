@@ -101,7 +101,8 @@ class TenantLogoStorageService
       brand_logo_content_type: content_type,
       brand_logo_sha256: sha,
       brand_logo_byte_size: bytes.bytesize,
-      brand_logo_variants: variants
+      brand_logo_variants: variants,
+      brand_logo_scan_status: ClientDocumentScanner.adapter.initial_status
     }
   end
 

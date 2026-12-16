@@ -12,7 +12,7 @@ RSpec.describe "Company creator summaries", type: :request do
   end
 
   it "includes proven creators for staff and leaves old records unknown" do
-    AuditLog.where(record_type: "companies", record_id: company.id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(record_type: "companies", record_id: company.id).delete_all }
     Current.user = actor
     tracked = create(:company, organization: company.organization)
     Current.reset

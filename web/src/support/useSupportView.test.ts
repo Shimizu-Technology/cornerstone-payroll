@@ -21,4 +21,16 @@ describe('useSupportView', () => {
     act(() => { result.current.leave(); });
     expect(replace).toHaveBeenCalledWith('https://payroll.example.com/app');
   });
+
+  it('shows a calm temporary-unavailability message on 403 employee_app_unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(
+      { error: 'Employee access is temporarily unavailable. Please try again later.', code: 'employee_app_unavailable' },
+      { status: 403 },
+    )));
+    const getToken = async () => 'token';
+    const { result } = renderHook(() => useSupportView('https://api.example.com/api/v1', getToken, '/'));
+
+    await waitFor(() => expect(result.current.loadError).toBe('Employee access is temporarily unavailable. Please try again in a moment.'));
+    expect(result.current.grant).toBeNull();
+  });
 });

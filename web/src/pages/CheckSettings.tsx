@@ -5,7 +5,7 @@ import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedbac
  */
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { Copy, Eye, LockKeyhole } from 'lucide-react';
+import { ArrowLeft, Copy, Eye, LockKeyhole } from 'lucide-react';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -20,9 +20,12 @@ import { checksApi, printerProfilesApi } from '@/services/api';
 import type { PrinterProfile, PrinterProfileSelection } from '@/services/api';
 import type { CheckLayoutResponse, CheckSettings as CheckSettingsType, CheckStockType } from '@/types';
 import { selectedPrinterProfileLockVersion } from './checkSettingsPrinterProfile';
+import { nextCheckNumberInputError } from './nextCheckNumberInput';
+import { nextCheckNumberChangedFromError } from '@/components/checks/nextCheckNumberAdvance';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany } from '@/lib/company-write-access';
+import { safeCheckPrintingReturnPath } from '@/lib/routes';
 
 type TestCheckType = 'payroll' | 'fit' | 'grt' | 'vendor';
 
@@ -47,12 +50,54 @@ function parseOffsetInput(value: string): number {
   return parsed;
 }
 
-function comparableOffset(value: string): string | null {
+// Decimal half-away-from-zero to 3 places, matching Postgres numeric(5, 3) / Ruby BigDecimal.
+function normalizeOffsetScale3(value: number | string): string | null {
+  let num: number;
   try {
-    return parseOffsetInput(value).toFixed(3);
+    num = typeof value === 'number' ? value : parseOffsetInput(value);
   } catch {
     return null;
   }
+  if (!Number.isFinite(num)) return null;
+  if (num === 0) return '0.000';
+
+  const raw = String(num);
+  const negative = raw.startsWith('-');
+  const unsigned = negative ? raw.slice(1) : raw;
+  let digits: string;
+  let exponent = 0;
+  if (unsigned.includes('e') || unsigned.includes('E')) {
+    const [mantissa, expPart] = unsigned.split(/[eE]/);
+    const [intPart, fracPart = ''] = mantissa.split('.');
+    digits = `${intPart}${fracPart}`;
+    exponent = Number(expPart) - fracPart.length;
+  } else {
+    const [intPart, fracPart = ''] = unsigned.split('.');
+    digits = `${intPart}${fracPart}`;
+    exponent = -fracPart.length;
+  }
+
+  const shift = exponent + 3;
+  let scaledInt: bigint;
+  if (shift >= 0) {
+    scaledInt = BigInt(digits) * (10n ** BigInt(shift));
+  } else {
+    const cut = -shift;
+    const padded = digits.padStart(cut + 1, '0');
+    const head = padded.slice(0, padded.length - cut);
+    const tail = padded.slice(padded.length - cut);
+    scaledInt = BigInt(head);
+    if (tail[0] >= '5') scaledInt += 1n;
+  }
+
+  if (scaledInt === 0n) return '0.000';
+  const whole = scaledInt / 1000n;
+  const frac = String(scaledInt % 1000n).padStart(3, '0');
+  return `${negative ? '-' : ''}${whole}.${frac}`;
+}
+
+function comparableOffset(value: string): string | null {
+  return normalizeOffsetScale3(value);
 }
 
 function stableLayoutJson(value: unknown): string {
@@ -112,6 +157,8 @@ export function CheckSettingsPage() {
   const [scopeCompanyId] = useState(activeCompanyId);
   const [searchParams] = useSearchParams();
   const suggestion = searchParams.get('company_id') === String(scopeCompanyId) ? searchParams.get('suggested_next') ?? '' : '';
+  // Set when Print checks opened this page; only a path inside this app (never setup itself).
+  const returnTo = safeCheckPrintingReturnPath(searchParams.get('return_to'));
   const suggestedNumber = /^\d+$/.test(suggestion) && Number(suggestion) > 0 && Number(suggestion) <= 2_147_483_647 ? suggestion : '';
   // The suggestion last applied; the initial settings load keeps it, and a new
   // suggestion on the same page applies again.
@@ -137,6 +184,9 @@ export function CheckSettingsPage() {
   const [autoCreateFitCheck, setAutoCreateFitCheck] = useState(false);
   const [nextCheckNumber, setNextCheckNumber] = useState('');
   const [nextCheckNumberSaving, setNextCheckNumberSaving] = useState(false);
+  // Shown in the Check numbers card, next to the number it is about.
+  // invalid: the message is about what is typed in the field.
+  const [nextCheckNumberFeedback, setNextCheckNumberFeedback] = useState<{ tone: 'success' | 'error'; message: string; invalid?: boolean } | null>(null);
   const [preparingAlignment, setPreparingAlignment] = useState(false);
   const [checkLayout, setCheckLayout] = useState<CheckLayoutResponse | null>(null);
   const [savedSettingsSnapshot, setSavedSettingsSnapshot] = useState<string | null>(null);
@@ -284,14 +334,17 @@ export function CheckSettingsPage() {
     return !hasUnsavedCheckSettings || window.confirm(message);
   }, [hasUnsavedCheckSettings]);
 
-  const loadProfiles = useCallback(async () => {
+  // Returns the printers it loaded, or null when the list couldn't be read.
+  const loadProfiles = useCallback(async (): Promise<PrinterProfile[] | null> => {
     try {
       const data = await printerProfilesApi.list();
       setProfiles(data.printer_profiles);
       setProfileSelections(data.selections);
       setActivePrinterProfileId(data.active_printer_profile_id ?? null);
+      return data.printer_profiles;
     } catch {
       // Non-critical — profiles section just stays empty
+      return null;
     }
   }, []);
 
@@ -428,22 +481,44 @@ export function CheckSettingsPage() {
       setError('Changing the client check-number sequence requires permission for the selected client.');
       return;
     }
-    const num = parseInt(nextCheckNumber, 10);
-    if (!num || num < 1) {
-      setError('Next check number must be a positive integer.');
+    const inputError = nextCheckNumberInputError(nextCheckNumber);
+    if (inputError) {
+      setNextCheckNumberFeedback({ tone: 'error', message: inputError, invalid: true });
       return;
     }
-    if (!window.confirm(`Set the next check number to ${num}? This is only allowed when no checks have been issued this calendar year.`)) return;
+    const num = Number(nextCheckNumber.trim());
+    const current = settings?.next_check_number;
+    if (current === num) {
+      setNextCheckNumberFeedback({ tone: 'success', message: `The next check number is already ${num}.` });
+      return;
+    }
+    const question = current != null && num < current
+      ? `Set the next check number back down from ${current} to ${num}? Future checks will start at ${num}.`
+      : `Set the next check number to ${num}? Future checks will start at ${num}.`;
+    if (!window.confirm(question)) return;
     setNextCheckNumberSaving(true);
+    setNextCheckNumberFeedback(null);
     setError(null);
     setSuccess(null);
     try {
-      const data = await checksApi.updateNextCheckNumber(num);
+      // The number this change starts from: if someone else changes it first, nothing is saved.
+      const data = await checksApi.updateNextCheckNumber(num, current);
       setSettings(data.check_settings);
-      setNextCheckNumber(String(data.check_settings.next_check_number));
-      setSuccess('Starting check number updated.');
+      const after = data.check_settings.next_check_number;
+      setNextCheckNumber(String(after));
+      const before = data.next_check_number_before ?? current;
+      setNextCheckNumberFeedback({
+        tone: 'success',
+        message: before != null && before !== after ? `Next check number changed from ${before} to ${after}.` : `Next check number updated to ${after}.`,
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update check number');
+      const changed = nextCheckNumberChangedFromError(err);
+      // Show the number someone else saved, so the next try starts from it.
+      if (changed) setSettings((loaded) => (loaded ? { ...loaded, next_check_number: changed.current } : loaded));
+      setNextCheckNumberFeedback({
+        tone: 'error',
+        message: changed?.message ?? (err instanceof Error && err.message.trim() ? err.message : 'Could not change the next check number. Nothing was changed.'),
+      });
     } finally {
       setNextCheckNumberSaving(false);
     }
@@ -511,59 +586,118 @@ export function CheckSettingsPage() {
   };
 
   const handleSaveCurrentAsProfile = async () => {
-    if (!newProfileName.trim()) { setError('Profile name is required.'); return; }
-    setProfileSaving(true);
+    const name = newProfileName.trim();
+    if (!name) { setError('Profile name is required.'); return; }
     setError(null);
+
     let layoutConfig: Record<string, unknown>;
     try {
       layoutConfig = JSON.parse(layoutOverridesJson || '{}');
     } catch {
       setError('Invalid JSON in advanced layout overrides. Please fix it before saving.');
-      setProfileSaving(false);
       return;
     }
+
+    let parsedOffsetX: number;
+    let parsedOffsetY: number;
     try {
-      const response = await printerProfilesApi.create({
-        name: newProfileName.trim(),
-        description: newProfileDescription.trim() || null,
-        notes: newProfileNotes.trim() || null,
-        check_stock_type: stockType,
-        check_offset_x: parseOffsetInput(offsetX),
-        check_offset_y: parseOffsetInput(offsetY),
-        check_layout_config: layoutConfig,
-      });
-      await printerProfilesApi.selectForMe(stockType, response.printer_profile.id);
-      setNewProfileName('');
-      setNewProfileDescription('');
-      setNewProfileNotes('');
-      setShowAddProfile(false);
-      setActivePrinterProfileId(response.printer_profile.id);
-      setActivePrinterProfileName(response.printer_profile.name);
-      setSettings((current) => current ? {
-        ...current,
-        check_offset_x: parseOffsetInput(offsetX),
-        check_offset_y: parseOffsetInput(offsetY),
-        check_layout_config: layoutConfig,
-        active_printer_profile_id: response.printer_profile.id,
-        active_printer_profile_name: response.printer_profile.name,
-        active_printer_profile_lock_version: response.printer_profile.lock_version,
-      } : current);
-      if (settings) {
-        setSavedSettingsSnapshot(checkSettingsSnapshot({
-          stockType: settings.check_stock_type,
-          offsetX,
-          offsetY,
-          bankName: settings.bank_name ?? '',
-          bankAddress: settings.bank_address ?? '',
-          layoutOverridesJson,
-          memoTemplate: settings.check_memo_template ?? '',
-          autoCreateFitCheck: settings.auto_create_fit_check,
-        }));
-      }
-      setSuccess(`Saved and selected “${response.printer_profile.name}” for you.`);
-      await loadProfiles();
+      parsedOffsetX = parseOffsetInput(offsetX);
+      parsedOffsetY = parseOffsetInput(offsetY);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save profile');
+      setError(err instanceof Error ? err.message : 'X and Y offsets must be numbers.');
+      return;
+    }
+
+    setProfileSaving(true);
+    try {
+      let response: Awaited<ReturnType<typeof printerProfilesApi.create>>;
+      try {
+        response = await printerProfilesApi.create({
+          name,
+          description: newProfileDescription.trim() || null,
+          notes: newProfileNotes.trim() || null,
+          check_stock_type: stockType,
+          check_offset_x: parsedOffsetX,
+          check_offset_y: parsedOffsetY,
+          check_layout_config: layoutConfig,
+        });
+      } catch (err) {
+        const status = (err as { status?: unknown } | null)?.status;
+        // A refusal (4xx) means nothing was saved. Without an answer (no
+        // connection, 0, 5xx) it may have been: read the list and say what's
+        // there, and never send the save again on our own.
+        if (typeof status === 'number' && status > 0 && status < 500) {
+          setError(err instanceof Error ? err.message : 'Failed to save profile');
+        } else {
+          const saved = await loadProfiles();
+          const expectedOffsetX = normalizeOffsetScale3(parsedOffsetX);
+          const expectedOffsetY = normalizeOffsetScale3(parsedOffsetY);
+          const sameName = saved?.find((profile) => profile.name.trim().toLowerCase() === name.toLowerCase() && profile.check_stock_type === stockType);
+          // Only the printer this save sent counts as saved: same name and the same calibration.
+          const match = sameName
+            && expectedOffsetX !== null
+            && expectedOffsetY !== null
+            && normalizeOffsetScale3(sameName.check_offset_x) === expectedOffsetX
+            && normalizeOffsetScale3(sameName.check_offset_y) === expectedOffsetY
+            && stableLayoutJson(sameName.check_layout_config || {}) === stableLayoutJson(layoutConfig)
+            ? sameName
+            : undefined;
+          if (match) {
+            setNewProfileName('');
+            setNewProfileDescription('');
+            setNewProfileNotes('');
+            setShowAddProfile(false);
+            setSuccess(`We didn't get an answer, but “${match.name}” is saved in Your printers. Choose Use This Profile on it to start using it.`);
+          } else if (sameName) {
+            setError(`We didn't get an answer. A printer with this name already exists; check its settings. “${sameName.name}” in Your printers has a different calibration from the one you entered, so it may not be the one you just saved.`);
+          } else if (saved) {
+            setError(`We didn't get an answer, and “${name}” isn't in Your printers, so it wasn't saved. Check your connection, then save it again.`);
+          } else {
+            setError(`We didn't get an answer and couldn't check Your printers. Reload this page to see whether “${name}” was saved before you save it again.`);
+          }
+        }
+        return;
+      }
+      try {
+        await printerProfilesApi.selectForMe(stockType, response.printer_profile.id);
+        setNewProfileName('');
+        setNewProfileDescription('');
+        setNewProfileNotes('');
+        setShowAddProfile(false);
+        setActivePrinterProfileId(response.printer_profile.id);
+        setActivePrinterProfileName(response.printer_profile.name);
+        setSettings((current) => current ? {
+          ...current,
+          check_offset_x: parsedOffsetX,
+          check_offset_y: parsedOffsetY,
+          check_layout_config: layoutConfig,
+          active_printer_profile_id: response.printer_profile.id,
+          active_printer_profile_name: response.printer_profile.name,
+          active_printer_profile_lock_version: response.printer_profile.lock_version,
+        } : current);
+        if (settings) {
+          setSavedSettingsSnapshot(checkSettingsSnapshot({
+            stockType: settings.check_stock_type,
+            offsetX,
+            offsetY,
+            bankName: settings.bank_name ?? '',
+            bankAddress: settings.bank_address ?? '',
+            layoutOverridesJson,
+            memoTemplate: settings.check_memo_template ?? '',
+            autoCreateFitCheck: settings.auto_create_fit_check,
+          }));
+        }
+        setSuccess(`Saved and selected “${response.printer_profile.name}” for you.`);
+        await loadProfiles();
+      } catch (err) {
+        // Saved, but not chosen: say so, so nobody saves it a second time.
+        setNewProfileName('');
+        setNewProfileDescription('');
+        setNewProfileNotes('');
+        setShowAddProfile(false);
+        await loadProfiles();
+        setError(`Saved “${response.printer_profile.name}”, but couldn't select it for you${err instanceof Error && err.message ? ` (${err.message})` : ''}. Choose Use This Profile on it in Your printers.`);
+      }
     } finally {
       setProfileSaving(false);
     }
@@ -745,7 +879,7 @@ export function CheckSettingsPage() {
   if (loading) {
     return (
       <div className="min-h-screen bg-gray-50">
-        <Header title="Check Settings" />
+        <Header title="Check printing setup" />
         <div className="p-8 text-center text-gray-500">Loading…</div>
       </div>
     );
@@ -754,13 +888,19 @@ export function CheckSettingsPage() {
   return (
     <div className="min-h-screen bg-gray-50">
       <Header
-        title="My Printer & Check Settings"
+        title="Check printing setup"
         description={canManageClientCheckSettings
           ? 'Choose your personal printer calibration and manage check controls for the active payroll client.'
           : 'Choose and calibrate the printer profile you use. Client-wide check controls stay protected.'}
       />
 
       <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6 lg:p-8">
+
+        {returnTo && (
+          <Link to={returnTo} className="inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-primary-800 hover:underline">
+            <ArrowLeft aria-hidden="true" className="h-4 w-4" />Back to pay period
+          </Link>
+        )}
 
         {/* Feedback */}
         {error && (
@@ -802,26 +942,36 @@ export function CheckSettingsPage() {
           <CardContent className="grid gap-3 p-4 text-sm md:grid-cols-3">
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
               <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Stock</p>
-              <p className="mt-1 font-semibold text-slate-900">{stockType === 'first_hawaiian_4up' ? 'First Hawaiian 4-Up' : stockType === 'top_check' ? 'Top Check' : 'Bottom Check'}</p>
+              <p className="mt-1 font-semibold text-slate-900">{stockType === 'first_hawaiian_4up' ? 'First Hawaiian 4-Up' : stockType === 'top_check' ? 'Top-of-page check' : 'Bottom-of-page check'}</p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
               <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Alignment</p>
               <p className="mt-1 font-mono font-semibold text-slate-900">X {offsetX || '0.000'} / Y {offsetY || '0.000'}</p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
-              <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Selection scope</p>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Who this affects</p>
               <p className="mt-1 font-semibold text-slate-900">Only your account</p>
             </div>
           </CardContent>
         </Card>
 
+        <nav aria-label="Start here" className="rounded-2xl border border-blue-100 bg-blue-50 p-4 text-blue-950">
+          <p className="font-semibold">Start here</p>
+          <p className="mt-1 text-sm">Do these once for each printer. After that, print checks from the pay period&apos;s <strong>Checks</strong> tab.</p>
+          <ol className="mt-3 grid gap-2 sm:grid-cols-3">
+            <li><a href="#printer-profiles" className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">1</span>Add or choose your printer</a></li>
+            <li><a href="#line-up-checks" className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">2</span>Print a test page and line it up</a></li>
+            <li><a href={canManageClientCheckSettings ? '#check-numbers' : '#how-check-printing-works'} className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">3</span>{canManageClientCheckSettings ? 'Check the next check number' : 'See how printing works'}</a></li>
+          </ol>
+        </nav>
+
         {/* Printer Profiles */}
-        <Card>
+        <Card id="printer-profiles" className="scroll-mt-4">
           <div className="flex flex-col gap-4 border-b p-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="font-semibold text-gray-900">Printer Profiles</h2>
+              <h2 className="font-semibold text-gray-900">Your printers</h2>
               <p className="text-sm text-gray-500 mt-0.5">
-                Save and switch between alignment settings for different printers.
+                Each printer profile saves how checks line up on one printer. Pick the one you print with.
               </p>
               <p className="text-xs text-blue-700 mt-1">
                 Everyone in your organization can reuse these profiles. Selecting one changes only
@@ -902,8 +1052,8 @@ export function CheckSettingsPage() {
                 profile.check_stock_type === stockType &&
                 currentOffsetX !== null &&
                 currentOffsetY !== null &&
-                Number(profile.check_offset_x).toFixed(3) === currentOffsetX &&
-                Number(profile.check_offset_y).toFixed(3) === currentOffsetY &&
+                normalizeOffsetScale3(profile.check_offset_x) === currentOffsetX &&
+                normalizeOffsetScale3(profile.check_offset_y) === currentOffsetY &&
                 stableLayoutJson(profile.check_layout_config || {}) === stableLayoutJson(parsedLayoutOverrides || {});
               const profileMatchesCurrent = activePrinterProfileId === profile.id;
               const hasCustomLayout = stableLayoutJson(profile.check_layout_config || {}) !== '{}';
@@ -946,10 +1096,10 @@ export function CheckSettingsPage() {
                         )}
                       </div>
                       {profile.description && (
-                        <p className="text-sm text-gray-500 mt-0.5">{profile.description}</p>
+                        <p className="text-sm text-gray-600 mt-0.5"><span className="font-semibold text-gray-700">Note:</span> {profile.description}</p>
                       )}
-                      <p className="text-xs text-gray-400 mt-1 font-mono">
-                        X: {Number(profile.check_offset_x).toFixed(3)} &nbsp; Y: {Number(profile.check_offset_y).toFixed(3)} &nbsp; Stock: {profile.check_stock_type === 'first_hawaiian_4up' ? 'FHB 4-Up' : profile.check_stock_type === 'top_check' ? 'Top' : 'Bottom'}
+                      <p className="text-xs text-gray-600 mt-1 font-mono">
+                        X: {Number(profile.check_offset_x).toFixed(3)} &nbsp; Y: {Number(profile.check_offset_y).toFixed(3)} &nbsp; Stock: {profile.check_stock_type === 'first_hawaiian_4up' ? 'FHB 4-Up' : profile.check_stock_type === 'top_check' ? 'Top-of-page check' : 'Bottom-of-page check'}
                       </p>
                       <p className="text-xs text-gray-500 mt-1">
                         Layout: {hasCustomLayout ? 'Customized check face' : 'Default check face'}
@@ -1015,9 +1165,9 @@ export function CheckSettingsPage() {
         </Card>
 
         {/* Check Stock Settings */}
-        <Card>
+        <Card id="line-up-checks" className="scroll-mt-4">
           <div className="p-4 border-b">
-            <h2 className="font-semibold text-gray-900">{canManageClientCheckSettings ? 'Check Stock Configuration' : 'Printer Calibration'}</h2>
+            <h2 className="font-semibold text-gray-900">{canManageClientCheckSettings ? 'Check paper and alignment' : 'Line up checks with your printer'}</h2>
             <p className="text-sm text-gray-500 mt-0.5">
               {canManageClientCheckSettings
                 ? 'Use the simple controls below to line the PDF up with your check stock. Most people should not need the advanced section.'
@@ -1046,8 +1196,8 @@ export function CheckSettingsPage() {
                 className="w-64"
                 disabled={!canManageClientCheckSettings}
               >
-                <option value="top_check">Top Check</option>
-                <option value="bottom_check">Bottom Check</option>
+                <option value="top_check">Top-of-page check</option>
+                <option value="bottom_check">Bottom-of-page check</option>
                 <option value="first_hawaiian_4up">First Hawaiian 4-Up</option>
               </Select>
               <p className="text-xs text-gray-500">
@@ -1183,7 +1333,7 @@ export function CheckSettingsPage() {
               <div className="rounded-lg border border-blue-100 bg-blue-50 px-4 py-3">
                 <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
                   <div>
-                    <Label htmlFor="test-check-type">Test Print</Label>
+                    <Label htmlFor="test-check-type">Test print</Label>
                     <p className="mt-1 text-xs text-blue-900">
                       Generate a preview from the current draft settings, then print from the browser just like a real check.
                     </p>
@@ -1196,8 +1346,8 @@ export function CheckSettingsPage() {
                       className="w-56 bg-white"
                     >
                       <option value="payroll">Payroll check</option>
-                      <option value="fit">FIT tax check</option>
-                      <option value="grt">GRT check</option>
+                      <option value="fit">Income tax (FIT) check</option>
+                      <option value="grt">Gross receipts tax (GRT) check</option>
                       <option value="vendor">Vendor check</option>
                     </Select>
                     <Button variant="outline" onClick={handleTestCheckPdf} type="button" disabled={generatingTestCheck}>
@@ -1218,8 +1368,8 @@ export function CheckSettingsPage() {
                 )}
               </Button>
               <p className="text-xs text-gray-500">
-                The alignment test now marks the configured check-face anchors and stub row baselines.
-                Print on plain paper or a photocopy of real check stock, confirm alignment, then print on live check stock.
+                The alignment test page marks where each part of the check will print.
+                Print it on plain paper, hold it up against a real blank check, and adjust until they match. Then print on real check paper.
               </p>
             </div>
 
@@ -1316,11 +1466,11 @@ export function CheckSettingsPage() {
         </Card>
 
         {/* Check Number Sequencing */}
-        <Card>
+        <Card id="check-numbers" className="scroll-mt-4">
           <div className="p-4 border-b">
-            <h2 className="font-semibold text-gray-900">Check Number Sequencing</h2>
-            <p className="text-sm text-gray-500 mt-0.5">
-              The next check number is automatically assigned at payroll commit and increments sequentially.
+            <h2 className="font-semibold text-gray-900">Check numbers</h2>
+            <p className="text-sm text-gray-600 mt-0.5">
+              Each new check gets the next check number automatically when payroll is committed, counting up one at a time.
             </p>
           </div>
           <CardContent className="p-4 space-y-4">
@@ -1331,15 +1481,19 @@ export function CheckSettingsPage() {
             <div className="flex flex-wrap items-end gap-3">
               <div className="space-y-1">
                 <Label htmlFor="next-check-number">Next Check Number</Label>
-                <NumericInput
+                {/* Kept exactly as typed; Update Next Number says what is wrong with it. */}
+                <Input
                   id="next-check-number"
-                  min={1}
-                  fixedDecimalsOnBlur={0}
+                  type="text"
                   inputMode="numeric"
-                  value={nextCheckNumber === '' ? null : Number(nextCheckNumber)}
-                  onValueChange={(value) =>
-                    setNextCheckNumber(value == null ? '' : String(Math.max(1, Math.round(value))))
-                  }
+                  autoComplete="off"
+                  value={nextCheckNumber}
+                  aria-invalid={nextCheckNumberFeedback?.invalid || undefined}
+                  aria-describedby={nextCheckNumberFeedback ? 'next-check-number-feedback' : undefined}
+                  onChange={(event) => {
+                    setNextCheckNumberFeedback(null);
+                    setNextCheckNumber(event.target.value);
+                  }}
                   className="w-32 font-mono"
                 />
               </div>
@@ -1351,26 +1505,37 @@ export function CheckSettingsPage() {
                 {nextCheckNumberSaving ? 'Updating…' : 'Update Next Number'}
               </Button>
             </div>
-            <div className="text-xs text-gray-500 space-y-1">
-              <p>This is the next blank check number the app will assign, not the last used check number.</p>
-              <p>You can move this forward for the next pay period. It cannot be set to a number that has already been issued.</p>
-              <p>Current next number: <span className="font-mono font-medium">{settings?.next_check_number}</span></p>
+            {nextCheckNumberFeedback && (
+              <p
+                id="next-check-number-feedback"
+                role={nextCheckNumberFeedback.tone === 'error' ? 'alert' : 'status'}
+                className={`rounded-lg border px-3 py-2 text-sm leading-6 ${nextCheckNumberFeedback.tone === 'error' ? 'border-red-300 bg-red-50 text-red-900' : 'border-emerald-300 bg-emerald-50 text-emerald-950'}`}
+              >
+                {nextCheckNumberFeedback.message}
+              </p>
+            )}
+            <div className="text-sm leading-6 text-gray-600 space-y-1">
+              <p>This is the next blank check number the app will use, not the last check number used.</p>
+              <p>You can move it forward, or set it back down if it was moved too far by mistake. It must stay higher than every check number this client has already issued, used, voided, or retired.</p>
+              <p>Current next number: <span className="font-mono font-medium text-gray-900">{settings?.next_check_number}</span></p>
             </div>
           </CardContent>
         </Card></>}
 
         {/* How it works */}
-        <Card>
+        <Card id="how-check-printing-works" className="scroll-mt-4">
           <div className="p-4 border-b">
-            <h2 className="font-semibold text-gray-900">How Check Printing Works</h2>
+            <h2 className="font-semibold text-gray-900">How check printing works</h2>
           </div>
           <CardContent className="p-4">
             <ol className="text-sm text-gray-700 space-y-2 list-decimal list-inside">
+              <li>Add your printer here once, under <strong>Your printers</strong>, and print a test page to line it up. <strong>Print checks</strong> only lets you choose from the printers added here.</li>
               <li>Run and commit a payroll — check numbers are automatically assigned.</li>
               <li>Open the pay run and go to its <strong>Checks</strong> section.</li>
-              <li>Select <strong>Print checks</strong>, review the queue, and generate a saved package. The checks are then marked prepared.</li>
-              <li>Load your pre-printed check stock, print the saved PDF, and inspect the paper.</li>
-              <li>If you need another copy, generate another package from the same check list.</li>
+              <li>Select <strong>Print checks</strong>, check the numbers against your paper (use <strong>Number checks starting from</strong> to fill them in order), and save a package. The checks are then marked prepared.</li>
+              <li>Load your check paper, open the saved PDF, print it at actual size, and look over the checks.</li>
+              <li>After each check is handed over, choose <strong>Record Issued</strong> for it on the Checks tab.</li>
+              <li>If you need another copy, open <strong>Print checks</strong>, choose <strong>Create another package</strong>, then <strong>Select all checks</strong>, and save the new package.</li>
               <li>If a check is damaged, use <strong>Reissue</strong> to preserve the old record and assign a new number.</li>
               <li>If a check must be cancelled, use <strong>Void</strong> with a written reason.</li>
             </ol>

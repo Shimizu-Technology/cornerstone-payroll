@@ -211,6 +211,25 @@ RSpec.describe "Employee app switch security" do
       expect(described_class.demo_app_open?(live)).to be(true)
     end
 
+    it "refuses to retire windows inside an open application transaction and retires them outside one" do
+      window = EmployeeAppEarlyAccessWindow.create!(organization: organization, company_ids: [ demo.id ],
+        expires_on: PayrollBusinessClock.today + 3, reason: "Owner approved", set_by: create(:user, company: live, organization: organization, role: :super_admin))
+      allow(described_class).to receive(:verified?).and_return(true)
+
+      ApplicationRecord.transaction do
+        expect(described_class.enclosing_transaction?).to be(true)
+        expect { described_class.retire_windows! }.to raise_error(described_class::EnclosingTransactionError)
+        # The read-time gate leaves retirement to the system sweep instead of raising.
+        expect(described_class.demo_open?(demo)).to be(true)
+        expect(OrganizationLock.held_mode(organization.id)).to be_nil
+      end
+      expect(window.reload.retired_at).to be_nil
+
+      # The example's own transaction is not joinable, so this counts as outside one.
+      expect(described_class.enclosing_transaction?).to be(false)
+      expect { described_class.retire_windows! }.to change { window.reload.retired_at }.from(nil)
+    end
+
     it "requires a demo link's activation, claim and bind to come from its own subdomain" do
       allow(described_class).to receive(:demo_request_allowed?).and_return(true)
       allow(TenantSubdomainRegistry).to receive(:enabled_origin_company_id) do |origin|

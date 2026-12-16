@@ -7,8 +7,8 @@ import { CommandPalette } from '@/components/layout/CommandPalette';
 import { ApiError, type ClientPortalThread } from '@/services/api';
 import { useDisplayedMessages } from './useDisplayedMessages';
 vi.mock('@/hooks/useSelectedCompanyCapability', () => ({ useSelectedCompanyCapability: () => false }));
-vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ isAdmin: false, isSuperAdmin: false, isAccountant: true, isClient: false, hasCapability: () => false }) }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ companies: [], activeCompany: { id: 1 }, canSwitchCompany: false, switchCompany: vi.fn() }) }));
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { role: 'accountant' }, isAdmin: false, isSuperAdmin: false, isAccountant: true, isClient: false, hasCapability: () => false }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ companies: [], activeCompany: { id: 1 }, activeCompanyId: 1, activeOrganizationId: 1, canViewClientManagement: false, canSwitchCompany: false, switchCompany: vi.fn() }) }));
 let callback: IntersectionObserverCallback;
 const mark = vi.fn().mockResolvedValue({});
 const topic = { id: 4, display_token: 'signed-range', messages: [{ id: 12 }] } as ClientPortalThread;
@@ -127,4 +127,33 @@ it('backs off when a receipt is paused, even if the page mutates or refetches th
   } finally {
     vi.useRealTimers();
   }
+});
+it('keeps messages behind the phone top bar unread as that bar comes and goes', async () => {
+  const margins: string[] = [];
+  window.IntersectionObserver = class {
+    constructor(cb: IntersectionObserverCallback, options?: IntersectionObserverInit) { callback = cb; margins.push(options?.rootMargin ?? ''); }
+    observe() {} unobserve() {} disconnect() {} takeRecords() { return []; }
+    root = null; rootMargin = ''; thresholds = [];
+  };
+  let onBreakpoint: (() => void) | undefined;
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = (() => ({ matches: false, addEventListener: (_: string, listener: () => void) => { onBreakpoint = listener; }, removeEventListener: () => {} })) as unknown as typeof window.matchMedia;
+  const topBar = document.createElement('div');
+  topBar.setAttribute('data-app-top-bar', '');
+  document.body.append(topBar);
+  let bottom = 69;
+  vi.spyOn(topBar, 'getBoundingClientRect').mockImplementation(() => ({ bottom }) as DOMRect);
+  render(<View />);
+  expect(margins).toEqual(['-69px 0px 0px 0px']);
+  // A taller support bar above it pushes the top bar down.
+  bottom = 125;
+  document.documentElement.style.setProperty('--support-bar-height', '56px');
+  await waitFor(() => expect(margins.at(-1)).toBe('-125px 0px 0px 0px'));
+  // Crossing into desktop hides the bar; <main> scrolls below nothing.
+  bottom = 0;
+  act(() => onBreakpoint?.());
+  expect(margins.at(-1)).toBe('-0px 0px 0px 0px');
+  document.documentElement.style.removeProperty('--support-bar-height');
+  topBar.remove();
+  window.matchMedia = originalMatchMedia;
 });

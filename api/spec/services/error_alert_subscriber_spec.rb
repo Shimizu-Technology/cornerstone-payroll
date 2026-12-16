@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "rake"
 require "tmpdir"
 
 RSpec.describe ErrorAlertSubscriber do
@@ -37,6 +38,81 @@ RSpec.describe ErrorAlertSubscriber do
 
       expect(subscriber.report(RuntimeError.new("note"), handled: true, severity: :info, context: {})).to be_nil
       expect(subscriber.report(RuntimeError.new("old"), handled: true, severity: :warning, context: {}, source: "deprecation.active_support")).to be_nil
+    end
+  end
+
+  describe "runner errors, exits, and signals" do
+    let(:sent) { [] }
+
+    before do
+      allow(Resend::Emails).to receive(:send) { |payload| sent << payload; { "id" => "alert-#{sent.size}" } }
+    end
+
+    it "skips uncaught rails runner errors by default" do
+      result = described_class.new(env: prod_env).report(
+        NameError.new("uninitialized constant Guess"), handled: false, severity: :error, context: {}, source: "application.runner.railties"
+      )
+
+      expect(result).to be_nil
+      expect(sent).to be_empty
+    end
+
+    it "sends runner errors when ERROR_ALERT_INCLUDE_RUNNER=true" do
+      described_class.new(env: prod_env.merge("ERROR_ALERT_INCLUDE_RUNNER" => "true")).report(
+        NameError.new("uninitialized constant Guess"), handled: false, severity: :error, context: {}, source: "application.runner.railties"
+      )
+
+      expect(sent.size).to eq(1)
+      expect(sent.first[:subject]).to include("NameError")
+    end
+
+    it "never sends SystemExit, SignalException, or Interrupt from any source" do
+      subscriber = described_class.new(env: prod_env.merge("ERROR_ALERT_INCLUDE_RUNNER" => "true"))
+
+      [ SystemExit.new(1), SignalException.new("TERM"), Interrupt.new ].each do |error|
+        [ nil, "application.action_dispatch", "application.solid_queue", "application.runner.railties" ].each do |source|
+          expect(subscriber.report(error, handled: false, severity: :error, context: {}, source: source)).to be_nil
+        end
+      end
+      expect(sent).to be_empty
+    end
+
+    it "still sends web request and background job errors" do
+      subscriber = described_class.new(env: prod_env)
+
+      subscriber.report(RuntimeError.new("web boom"), handled: false, severity: :error, context: {}, source: "application.action_dispatch")
+      subscriber.report(RuntimeError.new("job boom"), handled: false, severity: :error, context: { job_class: "ProcessPayrollJob" }, source: "application.solid_queue")
+
+      expect(sent.size).to eq(2)
+    end
+
+    it "still sends Tax document scanner alerts" do
+      described_class.new(env: prod_env).report(
+        TaxDocumentScanner::InfectedDocumentAlert.new("tax_return_documents id=42 status=infected"),
+        handled: true, severity: :error, context: { job_class: "ScanTaxReturnDocumentJob" }, source: "tax_document_scanner"
+      )
+
+      expect(sent.size).to eq(1)
+      expect(sent.first[:subject]).to include("TaxDocumentScanner::InfectedDocumentAlert")
+    end
+
+    it "still sends the recovery drill alert, including when run inside rails runner" do
+      load Rails.root.join("lib/tasks/operations_backups_and_alerts.rake") unless Rake::Task.task_defined?("operations:error_alert:test")
+      task = Rake::Task["operations:error_alert:test"]
+      subscriber = described_class.new(env: prod_env)
+      Rails.error.subscribe(subscriber)
+
+      begin
+        Rails.application.executor.wrap(source: "application.runner.railties") do
+          expect { task.execute }.to output(/error_alert_test_dispatched/).to_stdout
+        end
+      ensure
+        Rails.error.unsubscribe(subscriber)
+      end
+
+      expect(sent.size).to eq(1)
+      expect(sent.first[:subject]).to include("StandardError")
+      expect(sent.first[:text]).to include("Synthetic recovery drill error alert test")
     end
   end
 
@@ -112,6 +188,74 @@ RSpec.describe ErrorAlertSubscriber do
       ].each do |leaked|
         expect(body).not_to include(leaked)
       end
+    end
+
+    it "redacts database values, dotted SSNs, grouped account numbers, and portal tokens in the email" do
+      token = "3a7bd3e2360a3d29eea436fcfb7e44c735d117c42d1c1835420b6b9942dd4f1b"
+      delivered = []
+      allow(Resend::Emails).to receive(:send) do |payload|
+        delivered << payload
+        { "id" => "alert-#{delivered.size}" }
+      end
+      subscriber = described_class.new(env: prod_env)
+
+      db_error = ActiveRecord::RecordNotUnique.new(
+        "PG::UniqueViolation: ERROR:  duplicate key value violates unique constraint \"index_tax_clients_on_name\"\n" \
+        "DETAIL:  Key (name, ssn)=(Jane Doe, 123.45.6789) already exists.\n" \
+        ": INSERT INTO \"tax_clients\" (\"name\") VALUES ('Jane Doe')"
+      )
+      cast_error = ActiveRecord::StatementInvalid.new(
+        "PG::InvalidTextRepresentation: ERROR: invalid input syntax for type integer: \"Jane Doe\""
+      )
+      wrapped = begin
+        begin
+          raise cast_error
+        rescue ActiveRecord::StatementInvalid
+          raise ArgumentError, "Lookup failed: invalid input syntax for type integer: \"Jane Doe\""
+        end
+      rescue ArgumentError => e
+        e
+      end
+      plain_error = RuntimeError.new(
+        "Invite #{token} failed for 123.45.6789, account 1234 5678 9012, file Smith_2025_W-2.pdf"
+      )
+
+      subscriber.report(db_error, handled: false, severity: :error, context: { controller_action: "TaxClientsController#create" })
+      subscriber.report(wrapped, handled: false, severity: :error, context: { controller_action: "TaxClientsController#show" })
+      subscriber.report(plain_error, handled: false, severity: :error, context: { controller_action: "TaxPortal::InvitationsController#redeem" })
+
+      expect(delivered.size).to eq(3)
+      bodies = delivered.map { |payload| payload[:text] }
+      expect(bodies[0]).to include(
+        "Message: PG::UniqueViolation: ERROR: duplicate key value violates unique constraint \"index_tax_clients_on_name\"\n"
+      )
+      expect(bodies[1]).to include("Message: Lookup failed: invalid input syntax for type integer: \"[REDACTED_VALUE]\"")
+      expect(bodies[2]).to include(
+        "Message: Invite [REDACTED_TOKEN] failed for [REDACTED_SSN], account [REDACTED_NUMBER], file [REDACTED_FILE].pdf"
+      )
+      [ "Jane Doe", "123.45.6789", "1234 5678 9012", token, "Smith_2025_W-2", "DETAIL", "INSERT INTO" ].each do |leaked|
+        bodies.each { |body| expect(body).not_to include(leaked) }
+      end
+    end
+
+    it "still sends a minimal alert when scrubbing raises" do
+      delivered = nil
+      allow(Resend::Emails).to receive(:send) do |payload|
+        delivered = payload
+        { "id" => "alert-1" }
+      end
+      allow(ErrorAlertScrubber).to receive(:scrub).and_raise(Regexp::TimeoutError, "regexp match timeout")
+      allow(Rails.logger).to receive(:error)
+
+      result = described_class.new(env: prod_env).report(
+        RuntimeError.new("SSN 123-45-6789"),
+        handled: false, severity: :error, context: { controller_action: "PayPeriodsController#commit" }
+      )
+
+      expect(result).not_to be_nil
+      expect(delivered[:text]).to include("Message: [Message omitted: scrubber error]", "Location: PayPeriodsController#commit")
+      expect(delivered[:text]).not_to include("123-45-6789")
+      expect(Rails.logger).to have_received(:error).with("[ErrorAlert] Scrubber failed: Regexp::TimeoutError")
     end
 
     it "extracts job class location for ActiveJob and Solid Queue errors" do
@@ -329,7 +473,9 @@ RSpec.describe ErrorAlertSubscriber do
         a_string_including("StandardError in app/jobs/post_employee_pay_stubs_job.rb:perform"),
         a_string_including("StandardError in app/models/audit_log.rb:record!")
       )
-      expect(sent.map { |payload| payload[:text] }.join).not_to include(":26", ":57")
+      # The location drops line numbers. Match the file:line pairs, not bare
+      # ":26"/":57", which a timestamp in the alert can contain.
+      expect(sent.map { |payload| payload[:text] }.join).not_to include("post_employee_pay_stubs_job.rb:26", "audit_log.rb:57")
     end
   end
 

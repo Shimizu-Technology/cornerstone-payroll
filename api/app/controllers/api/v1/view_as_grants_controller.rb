@@ -96,11 +96,27 @@ module Api
 
       def require_support_company!
         return head :forbidden unless @clerk_token_payload && !@clerk_token_payload.key?("act") &&
-          ViewAsGrant.allowed_staff?(Current.real_user)
+          ViewAsGrant.feature_ready? && ViewAsGrant.permitted_staff?(Current.real_user)
 
         id = parsed_id(request.headers["X-Company-Id"])
         @support_company = Company.find_by(id: id)
-        view_as_unavailable unless ViewAsGrant.allowed_company?(Current.real_user, @support_company)
+        return view_as_unavailable unless ViewAsGrant.allowed_company?(Current.real_user, @support_company)
+
+        unless @support_company.demo?
+          reasons = EmployeeAppSwitch::Enforcement.live_runtime_reasons(@support_company)
+          if reasons.any?
+            EmployeeAppSwitch::Enforcement.record_live_denial!(
+              company: @support_company,
+              user: Current.real_user,
+              surface: "view_as",
+              reasons: reasons,
+              request: request
+            )
+            return render json: EmployeeAppSwitch::Enforcement.unavailability_payload, status: :forbidden
+          end
+        end
+
+        head :forbidden unless ViewAsGrant.ready?
       end
 
       def grant_target_attributes
@@ -143,10 +159,7 @@ module Api
       end
 
       def staff_origin
-        uri = URI.parse(ENV["FRONTEND_URL"].to_s.strip)
-        "#{uri.scheme}://#{uri.authority}" if uri.is_a?(URI::HTTP) && uri.host.present?
-      rescue URI::InvalidURIError
-        nil
+        WorkspaceDestinations.staff_origin
       end
 
       def allow_client_subdomain_token?

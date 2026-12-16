@@ -329,7 +329,7 @@ RSpec.describe "EmployeeAppSwitch demo activation lock order", :postgres_concurr
     TenantScope.as_system(reason: "Remove lock-order concurrency fixtures") do
       connection = ActiveRecord::Base.connection
       connection.transaction do
-        AuditLog.where(organization_id: organization.id).delete_all
+        with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: organization.id).delete_all }
         EmployeeAppClerkRevocation.where(organization_id: organization.id).delete_all
         connection.execute("ALTER TABLE employee_app_activations DISABLE TRIGGER employee_app_activations_immutable")
         EmployeeAppActivation.where(company_id: demo_company.id).delete_all

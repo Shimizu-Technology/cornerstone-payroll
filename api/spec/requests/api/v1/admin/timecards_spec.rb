@@ -3,6 +3,7 @@
 require "rails_helper"
 
 RSpec.describe "Api::V1::Admin::Timecards", type: :request do
+  include UploadScanHelpers
   let!(:company) { create(:company) }
   let!(:admin_user) do
     User.create!(
@@ -324,6 +325,24 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
       expect(timecard.applied_to_payroll_at).to be_nil
     end
 
+    it "returns 409 Conflict with organization_changed when the company's organization changes while acquiring locks" do
+      allow(ModuleSwitch).to receive(:with_open_locks).and_raise(
+        ModuleSwitch::OrganizationChanged,
+        "Company ##{company.id} organization changed while acquiring locks"
+      )
+
+      post "/api/v1/admin/timecards/#{timecard.id}/apply_to_payroll",
+        params: { pay_period_id: pay_period.id, employee_id: employee.id, wage_rate_id: flight_rate.id }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to eq(
+        "error" => "This company's organization changed while your request was being processed. Refresh and retry.",
+        "code" => "organization_changed"
+      )
+      expect(timecard.reload.applied_payroll_item_id).to be_nil
+      expect(timecard.applied_to_payroll_at).to be_nil
+    end
+
     it "resets non-regular hour fields when applying OCR hours to a single-rate employee" do
       single_rate_employee = create(:employee, company: company, first_name: "Single", last_name: "Rate", employment_type: "hourly", pay_rate: 22)
       single_rate_timecard = Timecard.create!(
@@ -368,5 +387,26 @@ RSpec.describe "Api::V1::Admin::Timecards", type: :request do
       expect(item.holiday_hours).to eq(0)
       expect(item.pto_hours).to eq(0)
     end
+  end
+
+  it "issues image links while scanner enforcement is off, and withholds them until the scan is clean when it is on" do
+    timecard.update!(image_url: "#{company.id}/#{SecureRandom.uuid}/original.jpg", preprocessed_image_url: "#{company.id}/pre.jpg")
+
+    get "/api/v1/admin/timecards/#{timecard.id}"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body).to include("image_url" => be_present, "preprocessed_image_url" => be_present)
+    expect(response.parsed_body).not_to have_key("image_withheld_until_scanned")
+
+    enforce_upload_scans!
+    %w[not_scanned pending infected error].each do |status|
+      Timecard.where(id: timecard.id).update_all(scan_status: status)
+      get "/api/v1/admin/timecards/#{timecard.id}"
+      expect(response.parsed_body).to include("image_url" => nil, "preprocessed_image_url" => nil, "image_withheld_until_scanned" => true)
+    end
+
+    Timecard.where(id: timecard.id).update_all(scan_status: "clean")
+    get "/api/v1/admin/timecards/#{timecard.id}"
+    expect(response.parsed_body).to include("image_url" => be_present, "preprocessed_image_url" => be_present)
+    expect(response.parsed_body).not_to have_key("image_withheld_until_scanned")
   end
 end

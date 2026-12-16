@@ -21,6 +21,25 @@ module RecentVerification
     require_recent_verification!
   end
 
+  # Always requires the caller's own fresh second factor (even when REQUIRE_MFA=false)
+  # and rejects both View-As and Clerk `act` impersonation.
+  def require_direct_second_factor_verification!(
+    impersonation_error: "Exit Sign in as before changing platform entitlements.",
+    enrollment_message: "Set up two-step sign-in on your own account before changing platform entitlements."
+  )
+    return head :unauthorized unless current_user
+    if impersonated_session?
+      return render json: { error: impersonation_error, code: "impersonated" }, status: :forbidden
+    end
+    return if MfaPolicy.recently_verified_second_factor?(@clerk_token_payload)
+
+    if !MfaPolicy.second_factor_enrolled?(@clerk_token_payload)
+      render_enrollment_required(message: enrollment_message)
+    else
+      render_reverification_required(level: "second_factor")
+    end
+  end
+
   def require_recent_verification!
     return head :unauthorized unless @current_user
     return if MfaPolicy.recently_step_up_verified?(@clerk_token_payload)

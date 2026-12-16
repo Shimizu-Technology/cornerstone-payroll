@@ -32,7 +32,10 @@ class AdminOverrideService
     unless unpaid_acknowledgement == true
       raise ArgumentError, "Confirm that all employee and tax payments remain unissued and unpaid, and prepared paper checks will be destroyed"
     end
-    ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS, requires_new: true) do |locked|
+    # FOR SHARE (not the KEY SHARE default) conflicts with entitlement writers'
+    # Organization FOR NO KEY UPDATE, so rollback serializes with them.
+    ModuleSwitch.with_open_locks(pay_period.company, ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+      organization_lock: "FOR SHARE", requires_new: true) do |locked|
       company = locked.fetch(:company)
       actor = authorize!(actor: actor, company: company)
       period = PayPeriod.lock.find(pay_period.id)
@@ -61,6 +64,7 @@ class AdminOverrideService
         end,
         self_override: [ period.created_by_id, period.approved_by_id, period.committed_by_id ].include?(actor.id)
       ) do
+        CloseoutChecklists::RunGenerator.cancel_pending!(pay_period: period, actor: actor)
         if reopen
           PayPeriodCorrectionService.reopen_unpaid!(authorization: ROLLBACK_AUTHORIZATION, pay_period: period, actor: actor, reason: reason, scope_attributes: scope_attributes)
         else
@@ -113,17 +117,20 @@ class AdminOverrideService
 
   def self.perform!(company:, subject:, actor:, action:, reason:, capability:, impersonated:, snapshot:,
     preflight: {}, fresh_required: false, verified: false, organization_wide: false, client_managers: false, skip_record: nil,
-    after_record: nil)
+    after_record: nil, organization_lock: nil)
     verify_session!(verified: !fresh_required || verified, impersonated: impersonated)
     reason = reason!(reason)
 
     ApplicationRecord.transaction(requires_new: true) do
       if organization_wide
-        company.organization.lock!
+        OrganizationLock.acquire!(company.organization, mode: "FOR UPDATE")
         companies = Company.where(organization_id: company.organization_id)
         companies.where(id: company.id).or(companies.demo).order(:id).lock.load
         company.reload
       else
+        # A block that re-reads entitlements locks the organization first
+        # (canonical order: Organization -> Company), never after the company.
+        OrganizationLock.acquire!(company.organization_id, mode: organization_lock) if organization_lock
         company.lock!
       end
       actor = authorize!(actor: actor, company: company, capability: capability)

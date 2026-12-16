@@ -14,12 +14,16 @@ module MfaEnforceable
   end
 
   def mfa_verification_required_for?(user)
-    MfaPolicy.required_for?(user: user) && !MfaPolicy.verified_second_factor?(@clerk_token_payload)
+    MfaPolicy.required_for?(user: user, surface: mfa_policy_surface) && !MfaPolicy.verified_second_factor?(@clerk_token_payload)
+  end
+
+  def mfa_policy_surface
+    nil
   end
 
   def deny_mfa!(user)
     MfaPolicy.record_denial!(
-      user: user, source: "clerk_session", subject_name: user.name,
+      user: user, source: "clerk_session", subject_name: user.name, payload: @clerk_token_payload,
       request_id: request.request_id, ip_address: request.remote_ip, user_agent: request.user_agent
     )
     render_mfa_required

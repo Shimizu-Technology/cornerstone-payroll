@@ -117,6 +117,8 @@ The M5 PRs (#704–#712) add 15 protected tables, #715 and #716 add three more (
 
 ## Roll back in minutes
 
+> **Blast radius (G-20 live-client fail-closed gate):** In production (`DEPLOYMENT_ENV=production`), any RLS rollback or drift — setting `rls_admin.rls_kill_switch.bypass_enabled = true`, running `rls:disable` (returning tables to `shadow` or `partial`), lowering `RLS_CONTEXT_GUARD_MODE` from `raise` to `log` or `off`, losing the non-bypass `payroll_app` runtime role, or running a one-off production shell/job with `RLS_CONTEXT_GUARD_MODE=off` — automatically fails closed on **every live (non-demo) client's** employee app, employee activation/sign-up, View-As support sessions (both client and employee views), new employee invitations, and employee pay-stub posting (`403 employee_app_unavailable`, taking effect immediately for `ENV` changes and within the 5-second database state cache for kill-switch or table changes). Staff payroll paths stay available, active View-As grants can still be ended cleanly (`DELETE /api/v1/auth/view_as`), and one-off maintenance shells running with `RLS_CONTEXT_GUARD_MODE=off` will read `CompanyFeatures#employee_portal_enabled?` as `false` for live companies (so do not run pay-stub posting or employee-invitation jobs from a shell with the guard off).
+
 If only the Rails guard was changed and `rls:status` still reports `shadow` with the switch off, restore `log` on staff web and worker using **Save and deploy**. Leave the employee API at `raise`. Verify the recovered surface and stop the rollout.
 
 If any table has flipped, the lead and switch admin coordinate the following steps:

@@ -543,6 +543,34 @@ RSpec.describe Form941x::StatuteEngine do
       expect(check(late_paid, "full_payment_by_filing")[:message]).to include("after the filing date 2026-12-15")
     end
 
+    it "prohibits paired Claim credits from satisfying Adjustment payment and exposes paired_claim_credit_prohibited" do
+      unpaid_paired = underreported(underpayment_paid_on: nil, underpayment_payment_reference: nil, paired_with_claim: true)
+      expect(unpaid_paired.paired_claim_credit_prohibited).to be(true)
+      expect(unpaid_paired.paired_claim_credit_notice).to eq(described_class::PAIRED_CLAIM_CREDIT_PROHIBITED_NOTICE)
+      expect(unpaid_paired.interest_free_eligible).to be(false)
+      expect(unpaid_paired.payload).to include(
+        paired_claim_credit_prohibited: true,
+        paired_claim_credit_notice: described_class::PAIRED_CLAIM_CREDIT_PROHIBITED_NOTICE
+      )
+
+      claim_credit_ref = underreported(
+        underpayment_paid_on: Date.new(2026, 12, 10),
+        underpayment_payment_reference: "Paired Claim credit offset",
+        paired_with_claim: true
+      )
+      expect(claim_credit_ref.interest_free_eligible).to be(false)
+      expect(check(claim_credit_ref, "full_payment_by_filing")[:status]).to eq("fail")
+      expect(check(claim_credit_ref, "full_payment_by_filing")[:message]).to include("cannot cite a paired Claim credit")
+
+      independent_paid = underreported(
+        underpayment_paid_on: Date.new(2026, 12, 10),
+        underpayment_payment_reference: "EFTPS-941X-001",
+        paired_with_claim: true
+      )
+      expect(independent_paid.paired_claim_credit_prohibited).to be(true)
+      expect(independent_paid.interest_free_eligible).to be(true)
+    end
+
     it "fails the timely-filing check when timely mailing lacks proof" do
       result = underreported(postmark_proof: { "relies_on_section_7502" => true })
 

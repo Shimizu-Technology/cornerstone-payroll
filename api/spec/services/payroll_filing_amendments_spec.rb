@@ -1187,7 +1187,7 @@ RSpec.describe "PayrollFilingEvidenceRecorder formal amendments (p1.03)" do
       expect(original.reload.status).to eq("submitted")
 
       event, = call_recorder(original_outcome_attrs(original, occurred_at: "2026-08-01"))
-      expect(event.occurred_at).to eq(Time.zone.parse("2026-08-01"))
+      expect(event.occurred_at).to eq(PayrollBusinessClock.zone.parse("2026-08-01"))
     end
 
     it "raises a storage outage while replaying a pre-deploy event instead of reporting a conflict" do

@@ -229,11 +229,61 @@ RSpec.describe Form941xCorrection, type: :model do
   end
 
   describe ".ready_for_filing_amendment?" do
-    it "stays closed in p1.06 even for a ready, pending correction (federal submission opens in p1.08)" do
-      correction = build_correction(status: "ready_to_file").tap(&:save!)
+    it "returns true for a verified ready/filed pending correction with current inputs_fingerprint and false on drift or gates" do
       args = { filing_type: "federal_941", tax_year: 2026, quarter: 3, agency: "", amendment_track: "adjustment" }
+      correction = build_correction(
+        status: "ready_to_file",
+        baseline_verified_at: Time.current,
+        schedule_b_mode: "not_applicable_monthly",
+        amended_schedule_b: { "depositor_schedule" => "monthly" },
+        cawr_w2_certification: { "line_3_certified" => true, "w2c_required" => false, "explanation" => "Current year." },
+        part4_explanation: "Omitted bonus wages."
+      )
+      correction.inputs_fingerprint = correction.compute_inputs_fingerprint
+      correction.save!
 
-      expect(described_class.ready_for_filing_amendment?(correction, **args)).to be(false)
+      expect(described_class.ready_for_filing_amendment?(correction, **args)).to be(true)
+      expect(described_class.ready_for_filing_amendment?(correction, **args.merge(amendment_track: "claim"))).to be(false)
+      expect(described_class.ready_for_filing_amendment?(correction, **args.merge(quarter: 2))).to be(false)
+      expect(described_class.ready_for_filing_amendment?(correction, **args.merge(filing_type: "w1"))).to be(false)
+
+      # Fingerprint drift rejects readiness
+      correction.update_columns(part4_explanation: "Edited outside workflow")
+      expect(described_class.ready_for_filing_amendment?(correction.reload, **args)).to be(false)
+
+      # Refresh fingerprint, then verify CPA review and missing baseline reject readiness
+      correction.update_columns(inputs_fingerprint: correction.compute_inputs_fingerprint)
+      expect(described_class.ready_for_filing_amendment?(correction.reload, **args)).to be(true)
+
+      correction.update_columns(baseline_verified_at: nil)
+      expect(described_class.ready_for_filing_amendment?(correction.reload, **args)).to be(false)
+
+      correction.update_columns(baseline_verified_at: Time.current, status: "draft")
+      expect(described_class.ready_for_filing_amendment?(correction.reload, **args)).to be(false)
+    end
+
+    it "changes compute_inputs_fingerprint when Schedule B, Part 2, CAWR, linked W-2c, or Part 4 changes" do
+      correction = build_correction(
+        schedule_b_mode: "not_applicable_monthly",
+        amended_schedule_b: { "depositor_schedule" => "monthly" },
+        part2_certifications: {},
+        cawr_w2_certification: { "line_3_certified" => true, "w2c_required" => false, "explanation" => "Current year." },
+        part4_explanation: "Initial explanation."
+      )
+      base_fp = correction.compute_inputs_fingerprint
+
+      [
+        { schedule_b_mode: "omitted_timely_increase" },
+        { amended_schedule_b: { "depositor_schedule" => "semiweekly" } },
+        { part2_certifications: { "line_4b_employer_share_only" => true } },
+        { cawr_w2_certification: { "line_3_certified" => true, "w2c_required" => true, "explanation" => "External." } },
+        { linked_w2c_batch_id: 99 },
+        { part4_explanation: "Changed explanation." }
+      ].each do |change|
+        candidate = correction.dup
+        candidate.assign_attributes(change)
+        expect(candidate.compute_inputs_fingerprint).not_to eq(base_fp), "Expected fingerprint change for #{change.keys.first}"
+      end
     end
   end
 
@@ -253,6 +303,112 @@ RSpec.describe Form941xCorrection, type: :model do
       correction.status = "filed"
       expect(correction.locally_voidable?).to be(false)
       expect(correction.disposition_recordable?).to be(true)
+    end
+
+    it "invalidates compute_inputs_fingerprint when a linked W-2c batch item is edited and allows DB reopen-after-rejection without allowing void or identity mutation" do
+      employee = create(:employee, company: company)
+      batch = W2cCorrectionBatch.create!(
+        company: company, tax_year: 2026, sequence_number: 1,
+        target_agencies: %w[ssa drt], reason_summary: "Q3 FICA fix"
+      )
+      item = W2cCorrectionItem.create!(
+        company: company, w2c_correction_batch: batch, employee: employee, before_ssn: "123456789",
+        before_values: W2c::Fields.empty_values.merge("first_name" => "Ana", "last_name" => "Reyes", "social_security_wages" => "10000.00", "social_security_tax_withheld" => "620.00"),
+        after_values: W2c::Fields.empty_values.merge("first_name" => "Ana", "last_name" => "Reyes", "social_security_wages" => "11000.00", "social_security_tax_withheld" => "682.00")
+      )
+      correction = build_correction(
+        status: "ready_to_file",
+        baseline_verified_at: Time.current,
+        linked_w2c_batch_id: batch.id
+      )
+      correction.inputs_fingerprint = correction.compute_inputs_fingerprint
+      correction.save!
+      args = { filing_type: "federal_941", tax_year: 2026, quarter: 3, agency: "", amendment_track: "adjustment" }
+      expect(described_class.ready_for_filing_amendment?(correction.reload, **args)).to be(true)
+
+      # Editing linked W-2c batch invalidates fingerprint immediately
+      item.update!(after_values: item.after_values.merge("social_security_wages" => "12000.00", "social_security_tax_withheld" => "744.00"))
+      expect(described_class.ready_for_filing_amendment?(correction.reload, **args)).to be(false)
+
+      # DB trigger guard_form_941x_filed_corrections allows status 'filed' -> 'draft' while keeping amendment_filing_record_id
+      rejected_filing = PayrollFilingRecord.create!(
+        company: company, filing_type: "federal_941", filing_kind: "amendment", amendment_track: "adjustment",
+        tax_year: 2026, quarter: 3, sequence_number: 1, status: "rejected",
+        submitted_at: Time.current, resolved_at: Time.current, confirmation_number: "MEF-REJ-1",
+        source_fingerprint: "e" * 64, external_original_reference: { "provider_label" => "Prior", "confirmation_number" => "EXT", "original_filed_on" => "2026-10-30" },
+        lineage_preserved: true
+      )
+      correction.update_columns(status: "filed", amendment_filing_record_id: rejected_filing.id)
+      expect(correction.reload.reopenable_after_rejection?).to be(true)
+      expect(correction.locally_voidable?).to be(false)
+
+      correction.update!(status: "draft")
+      expect(correction.reload).to have_attributes(status: "draft", amendment_filing_record_id: rejected_filing.id, irs_disposition: "pending")
+      expect(correction.editable?).to be(true)
+      expect(correction.locally_voidable?).to be(false)
+
+      # Trigger STILL forbids voided, identity/process_type mutation, and DELETE once amendment_filing_record_id is bound
+      expect {
+        ActiveRecord::Base.transaction(requires_new: true) { correction.update_columns(status: "voided") }
+      }.to raise_error(ActiveRecord::StatementInvalid, /cannot be voided locally/)
+      expect {
+        ActiveRecord::Base.transaction(requires_new: true) { correction.update_columns(process_type: "overreported_adjustment") }
+      }.to raise_error(ActiveRecord::StatementInvalid, /identity cannot be changed/)
+      expect {
+        ActiveRecord::Base.transaction(requires_new: true) { correction.delete }
+      }.to raise_error(ActiveRecord::StatementInvalid, /cannot be deleted/)
+    end
+
+    it "keeps compute_inputs_fingerprint stable when a linked W-2c batch advances from ready_to_file to filed, but changes it if voided" do
+      employee = create(:employee, company: company, department: nil)
+      batch = W2cCorrectionBatch.create!(
+        company: company,
+        tax_year: 2026,
+        sequence_number: 1,
+        target_agencies: %w[ssa],
+        status: "draft",
+        reason_summary: "FICA adjustment",
+        ssa_submission_channel: "bso_direct_entry",
+        ssa_external_original_reference: w2c_external_reference
+      )
+      W2cCorrectionItem.create!(
+        company: company,
+        w2c_correction_batch: batch,
+        employee: employee,
+        before_ssn: "123456789",
+        before_values: w2c_values(social_security_wages: "50000.00"),
+        after_values: w2c_values(social_security_wages: "51000.00")
+      )
+      batch.update!(
+        status: "ready_to_file",
+        baseline_verified_at: Time.current,
+        baseline_verified_by: admin,
+        reviewed_at: Time.current,
+        reviewed_by: admin,
+        ssa_original_complete_verified: true,
+        ssa_original_complete_metadata: { "verified_on" => "2026-02-05", "reference_or_note" => "BSO" },
+        inputs_fingerprint: batch.reload.compute_inputs_fingerprint
+      )
+      correction = build_correction(linked_w2c_batch_id: batch.id).tap(&:save!)
+      ready_fp = correction.compute_inputs_fingerprint
+
+      batch.update!(status: "filed")
+      expect(correction.reload.compute_inputs_fingerprint).to eq(ready_fp)
+
+      other_batch = W2cCorrectionBatch.create!(
+        company: company,
+        tax_year: 2026,
+        sequence_number: 2,
+        target_agencies: %w[ssa],
+        status: "draft",
+        reason_summary: "Second batch",
+        ssa_submission_channel: "bso_direct_entry",
+        ssa_external_original_reference: w2c_external_reference
+      )
+      other_correction = build_correction(quarter: 2, linked_w2c_batch_id: other_batch.id).tap(&:save!)
+      draft_fp = other_correction.compute_inputs_fingerprint
+      other_batch.update!(status: "voided")
+      expect(other_correction.reload.compute_inputs_fingerprint).not_to eq(draft_fp)
     end
   end
 end

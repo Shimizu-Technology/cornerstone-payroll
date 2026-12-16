@@ -196,6 +196,12 @@ RSpec.describe "Portal file requests", type: :request do
     answer = response.parsed_body.dig("message", "id")
 
     as_staff
+    file.update_columns(scan_status: "pending")
+    post "/api/v1/admin/portal_file_requests/#{request_id}/accept", params: { response_message_id: answer }
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body.fetch("error")).to eq("The file that was sent is still being checked for safety. Try accepting again shortly.")
+    expect(PortalFileRequest.find(request_id).status).to eq("responded")
+
     file.update_columns(scan_status: "infected")
     post "/api/v1/admin/portal_file_requests/#{request_id}/accept", params: { response_message_id: answer }
     expect(response).to have_http_status(:conflict)

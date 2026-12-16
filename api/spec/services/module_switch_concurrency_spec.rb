@@ -85,7 +85,7 @@ RSpec.describe "Module switch concurrency", :postgres_concurrency, :portal_notif
           connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
           CompanyModuleSwitch.where(company: @company).delete_all
           connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
-          AuditLog.where(company: @company).delete_all
+          with_audit_log_owner_escape_hatch { AuditLog.where(company: @company).delete_all }
           User.where(company: @company).delete_all
           Company.where(id: @company.id).delete_all
           Organization.where(id: @company.organization_id).delete_all

@@ -1,8 +1,9 @@
 
 
 import { NamedLoanInputs } from '@/components/payroll/NamedLoanInputs';
+import { NativeHoursWorksheetPreview } from '@/components/payroll/NativeHoursWorksheetPreview';
 
-import { Fragment, useContext, type MouseEvent } from 'react';
+import { Fragment, useContext, useState, type MouseEvent } from 'react';
 
 import { UNSAFE_DataRouterContext, Link } from 'react-router';
 
@@ -21,6 +22,7 @@ import { employeePath } from '@/lib/routes';
 
 import { payrollHoursInputLabel, TABLE_STICKY_TOP_CLASS, MAX_HOURS_PER_PERIOD, toNumber } from './payRunSupport';
 import { PayrollFieldAppliedNotice } from './PayrollFieldAppliedNotice';
+import { WorksheetDraftBar } from './WorksheetDraftControls';
 import type { PayRunSectionProps } from './usePayRunController';
 
 export function PayRunHoursWorksheet({
@@ -39,12 +41,13 @@ export function PayRunHoursWorksheet({
   employmentGroupTone,
   estimateWorksheetGross,
   hoursMap,
-  hasStagedWorksheetChanges,
+  hasUnsavedWorksheetChanges,
   hoursSortBy,
   hoursSortDirection,
   hoursTableOpen,
   isCalculated,
   isDraft,
+  loadPayPeriod,
   loansMap,
   namedLoanDrafts,
   namedLoanOptions,
@@ -80,14 +83,18 @@ export function PayRunHoursWorksheet({
   updateTip,
   updateTipsPaidOut,
   updateWageRateHours,
+  worksheetDraftBar,
   worksheetPayrollFields
 }: PayRunSectionProps<'hours'>) {
   const dataRouter = useContext(UNSAFE_DataRouterContext);
+  // Applying Payroll time rewrites hours and reloads the run, so the worksheet
+  // takes no edits until that finishes; none can be lost to the reload.
+  const [payrollTimeApplying, setPayrollTimeApplying] = useState(false);
   const savedHoursSources = new Map(payrollItems.map(item => [item.employee_id, item.hours_source_label]));
   const confirmEmployeeNavigation = (event: MouseEvent<HTMLAnchorElement>): void => {
     if (dataRouter) return;
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (hasStagedWorksheetChanges && !window.confirm('You have unsaved payroll changes. Stay here and calculate payroll to save them. Leave without saving?')) {
+    if (hasUnsavedWorksheetChanges && !window.confirm('You have unsaved payroll changes. Stay here and calculate payroll to save them. Leave without saving?')) {
       event.preventDefault();
     }
   };
@@ -103,6 +110,7 @@ export function PayRunHoursWorksheet({
           })}</ul>
         </section>}
 {(isDraft || isCalculated) && (
+          <fieldset disabled={payrollTimeApplying} className="contents" aria-label="Hours worksheet">
           <Card>
             <div
               role="button"
@@ -229,6 +237,7 @@ export function PayRunHoursWorksheet({
                 )}
               </div>
             </div>
+            {worksheetDraftBar && <WorksheetDraftBar {...worksheetDraftBar} />}
             {hoursTableOpen && (
             <div className="space-y-3 px-3 py-3 sm:hidden" aria-label="Employee payroll entry">
               {displayEmployeesForHours.map((emp) => {
@@ -242,6 +251,8 @@ export function PayRunHoursWorksheet({
                 const name = `${emp.first_name} ${emp.last_name}`;
                 const savedItem = payrollItemByEmployeeId.get(emp.id);
                 const sourceHoursLocked = capturedSourceHoursLocked(savedItem);
+                const certifiedHours = Boolean(savedItem?.certified_hours);
+                const workedHoursLocked = sourceHoursLocked || certifiedHours;
                 const correctionHold = worksheetPayBasisHold(savedItem, emp);
                 const payRate = toNumber(savedItem && (isCalculated || sourceHoursLocked || savedItem.timekeeping_source === 'correction_reference') ? savedItem.pay_rate : emp.pay_rate);
                 const periodsPerYear = ({ weekly: 52, biweekly: 26, semimonthly: 24, monthly: 12 } as Record<string, number>)[emp.pay_frequency] || 26;
@@ -258,11 +269,12 @@ export function PayRunHoursWorksheet({
                   {!hasMultiRate && activeRates.map(({ rate, index }) => capturedSourceContext(rate) && <p key={rate.source_bucket_key || index} className="text-xs text-neutral-600">{capturedSourceContext(rate)}</p>)}
                   {savedHoursSources.get(emp.id) && <p className="text-xs text-neutral-600">Saved hours · {savedHoursSources.get(emp.id)}</p>}
                   {sourceHoursLocked && <p className="text-xs text-neutral-600">Imported work is read-only. Use Source review and the correction workflow to change work.</p>}
+                  {certifiedHours && <p className="text-xs text-neutral-600">From certified hours. Change them on the certified hours grid, or reset certified pay on this paycheck to enter ordinary hours.</p>}
                   {additionalEmployeeIds.has(emp.id) && <p className="text-xs font-medium text-blue-700">New to this payroll</p>}
                   {isFlatContractor && payPeriod.run_purpose === 'off_cycle_tips' && <p className="text-xs font-medium text-primary-700">Flat fee excluded from this tips-only run</p>}
                   {correctionHold ? <p className="text-xs text-warning-800">Review retained source evidence and pay setup before entering new pay.</p> : isVariableSalary ? <label className="block text-xs font-medium text-neutral-600">Pay this period
                     <NumericInput className="mt-1 min-h-11 w-full" value={salaryOverrideMap[String(emp.id)] || null} onValueChange={(value) => updateSalaryOverride(emp.id, value ?? 0)} min={0} fixedDecimalsOnBlur={2} aria-label={`Pay this period for ${name}`} />
-                  </label> : hasMultiRate ? <div className="space-y-3">{activeRates.map(({ rate, index }) => <div key={`${rate.label}-${index}`} className="rounded-xl border border-neutral-200 bg-neutral-50 p-3"><p className="text-sm font-semibold text-neutral-800">{rate.label} · {formatCurrency(toNumber(rate.rate))}/hr</p>{capturedSourceContext(rate) && <p className="mt-1 text-xs text-neutral-600">{capturedSourceContext(rate)}</p>}<div className="mt-3 grid grid-cols-2 gap-3"><label className="text-xs font-medium text-neutral-600">Regular hours<NumericInput className="mt-1 min-h-11 w-full" aria-label={payrollHoursInputLabel(emp, 'Regular', rate)} disabled={sourceHoursLocked || Boolean(correctionHold)} value={toNumber(rate.regular_hours)} onValueChange={(value) => updateWageRateHours(emp.id, index, 'regular_hours', value ?? 0)} min={0} max={MAX_HOURS_PER_PERIOD} /></label><label className="text-xs font-medium text-neutral-600">Overtime hours<NumericInput className="mt-1 min-h-11 w-full" aria-label={payrollHoursInputLabel(emp, 'Overtime', rate)} disabled={sourceHoursLocked || Boolean(correctionHold)} value={toNumber(rate.overtime_hours)} onValueChange={(value) => updateWageRateHours(emp.id, index, 'overtime_hours', value ?? 0)} min={0} max={MAX_HOURS_PER_PERIOD} /></label></div></div>)}</div> : hasHours ? <div className="grid grid-cols-2 gap-3"><label className="text-xs font-medium text-neutral-600">Regular hours<NumericInput className="mt-1 min-h-11 w-full" aria-label={payrollHoursInputLabel(emp, 'Regular')} disabled={sourceHoursLocked || Boolean(correctionHold)} value={hours.regular} onValueChange={(value) => updateHours(emp.id, 'regular', value ?? 0)} min={0} max={MAX_HOURS_PER_PERIOD} /></label><label className="text-xs font-medium text-neutral-600">Overtime hours<NumericInput className="mt-1 min-h-11 w-full" aria-label={payrollHoursInputLabel(emp, 'Overtime')} disabled={sourceHoursLocked || Boolean(correctionHold)} value={hours.overtime} onValueChange={(value) => updateHours(emp.id, 'overtime', value ?? 0)} min={0} max={MAX_HOURS_PER_PERIOD} /></label></div> : <p className="text-xs text-neutral-600">Base pay is calculated from this employee’s pay setup.</p>}
+                  </label> : hasMultiRate ? <div className="space-y-3">{activeRates.map(({ rate, index }) => <div key={`${rate.label}-${index}`} className="rounded-xl border border-neutral-200 bg-neutral-50 p-3"><p className="text-sm font-semibold text-neutral-800">{rate.label} · {formatCurrency(toNumber(rate.rate))}/hr</p>{capturedSourceContext(rate) && <p className="mt-1 text-xs text-neutral-600">{capturedSourceContext(rate)}</p>}<div className="mt-3 grid grid-cols-2 gap-3"><label className="text-xs font-medium text-neutral-600">Regular hours<NumericInput className="mt-1 min-h-11 w-full" aria-label={payrollHoursInputLabel(emp, 'Regular', rate)} disabled={workedHoursLocked || Boolean(correctionHold)} value={toNumber(rate.regular_hours)} onValueChange={(value) => updateWageRateHours(emp.id, index, 'regular_hours', value ?? 0)} min={0} max={MAX_HOURS_PER_PERIOD} /></label><label className="text-xs font-medium text-neutral-600">Overtime hours<NumericInput className="mt-1 min-h-11 w-full" aria-label={payrollHoursInputLabel(emp, 'Overtime', rate)} disabled={workedHoursLocked || Boolean(correctionHold)} value={toNumber(rate.overtime_hours)} onValueChange={(value) => updateWageRateHours(emp.id, index, 'overtime_hours', value ?? 0)} min={0} max={MAX_HOURS_PER_PERIOD} /></label></div></div>)}</div> : hasHours ? <div className="grid grid-cols-2 gap-3"><label className="text-xs font-medium text-neutral-600">Regular hours<NumericInput className="mt-1 min-h-11 w-full" aria-label={payrollHoursInputLabel(emp, 'Regular')} disabled={workedHoursLocked || Boolean(correctionHold)} value={hours.regular} onValueChange={(value) => updateHours(emp.id, 'regular', value ?? 0)} min={0} max={MAX_HOURS_PER_PERIOD} /></label><label className="text-xs font-medium text-neutral-600">Overtime hours<NumericInput className="mt-1 min-h-11 w-full" aria-label={payrollHoursInputLabel(emp, 'Overtime')} disabled={workedHoursLocked || Boolean(correctionHold)} value={hours.overtime} onValueChange={(value) => updateHours(emp.id, 'overtime', value ?? 0)} min={0} max={MAX_HOURS_PER_PERIOD} /></label></div> : <p className="text-xs text-neutral-600">Base pay is calculated from this employee’s pay setup.</p>}
                   <label className="block text-xs font-medium text-neutral-600">Bonus this payroll
                     <NumericInput className="mt-1 min-h-11 w-full" aria-label={`Bonus this payroll for ${name}`} value={bonusMap[String(emp.id)] ?? 0} onValueChange={(value) => { const amount = value ?? 0; if (amount === (bonusMap[String(emp.id)] ?? 0)) return; setBonusMap((previous) => ({ ...previous, [String(emp.id)]: amount })); setBonusEdits((previous) => ({ ...previous, [String(emp.id)]: amount })); }} min={0} max={99999999.99} fixedDecimalsOnBlur={2} />
                   </label>
@@ -324,6 +336,8 @@ export function PayRunHoursWorksheet({
                       const hours = hoursMap[String(emp.id)] || { regular: 0, overtime: 0 };
                       const savedItem = payrollItemByEmployeeId.get(emp.id);
                       const sourceHoursLocked = capturedSourceHoursLocked(savedItem);
+                      const certifiedHours = Boolean(savedItem?.certified_hours);
+                      const workedHoursLocked = sourceHoursLocked || certifiedHours;
                       const correctionHold = worksheetPayBasisHold(savedItem, emp);
                       const payRate = toNumber(savedItem && (isCalculated || sourceHoursLocked || savedItem.timekeeping_source === 'correction_reference') ? savedItem.pay_rate : emp.pay_rate);
                       const isContractorHourly = emp.employment_type === 'contractor' && emp.contractor_pay_type === 'hourly';
@@ -397,6 +411,7 @@ export function PayRunHoursWorksheet({
                             `${formatCurrency(payRate)}/hr`
                           )}
                           {!hasMultiRate && activeWageRates.map(({ rate, index }) => capturedSourceContext(rate) && <p key={rate.source_bucket_key || index} className="mt-1 text-xs text-neutral-600">{capturedSourceContext(rate)}</p>)}
+                          {certifiedHours && <p className="mt-1 text-xs text-neutral-600">From certified hours. Change them on the certified hours grid, or reset certified pay on this paycheck to enter ordinary hours.</p>}
                         </TableCell>
                         <TableCell className={`text-center align-top ${rowTone}`} colSpan={isVariableSalary ? 2 : 1}>
                           {isVariableSalary ? (
@@ -425,7 +440,7 @@ export function PayRunHoursWorksheet({
                                     {capturedSourceContext(rate) && <span className="mt-1 block text-neutral-600">{capturedSourceContext(rate)}</span>}
                                   </span>
                                   <NumericInput
-                                    disabled={sourceHoursLocked || Boolean(correctionHold)}
+                                    disabled={workedHoursLocked || Boolean(correctionHold)}
                                     aria-label={payrollHoursInputLabel(emp, 'Regular', rate)}
                                     value={toNumber(rate.regular_hours)}
                                     onValueChange={(value) => updateWageRateHours(emp.id, index, 'regular_hours', value ?? 0)}
@@ -444,7 +459,7 @@ export function PayRunHoursWorksheet({
                               className="w-20 text-center border border-neutral-300 rounded-md px-2 py-1.5 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:bg-neutral-100 disabled:text-neutral-600"
                               min={0}
                               max={MAX_HOURS_PER_PERIOD}
-                              disabled={noHoursType || sourceHoursLocked || Boolean(correctionHold)}
+                              disabled={noHoursType || workedHoursLocked || Boolean(correctionHold)}
                             />
                           )}
                         </TableCell>
@@ -462,7 +477,7 @@ export function PayRunHoursWorksheet({
                                     {capturedSourceContext(rate) && <span className="mt-1 block text-neutral-600">{capturedSourceContext(rate)}</span>}
                                   </span>
                                   <NumericInput
-                                    disabled={sourceHoursLocked || Boolean(correctionHold)}
+                                    disabled={workedHoursLocked || Boolean(correctionHold)}
                                     aria-label={payrollHoursInputLabel(emp, 'Overtime', rate)}
                                     value={toNumber(rate.overtime_hours)}
                                     onValueChange={(value) => updateWageRateHours(emp.id, index, 'overtime_hours', value ?? 0)}
@@ -481,7 +496,7 @@ export function PayRunHoursWorksheet({
                               className="w-20 text-center border border-neutral-300 rounded-md px-2 py-1.5 text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:bg-neutral-100 disabled:text-neutral-600"
                               min={0}
                               max={MAX_HOURS_PER_PERIOD}
-                              disabled={noHoursType || sourceHoursLocked || Boolean(correctionHold)}
+                              disabled={noHoursType || workedHoursLocked || Boolean(correctionHold)}
                             />
                           )}
                         </TableCell>
@@ -664,6 +679,19 @@ export function PayRunHoursWorksheet({
             </div>
             )}
           </Card>
+          </fieldset>
         )}
-  </>);
+        {(isDraft || isCalculated) && payPeriod.native_hours_preview_available && (
+          <NativeHoursWorksheetPreview
+            payPeriodId={payPeriod.id}
+            payable={payPeriod.native_time_pay_available === true}
+            hasStagedChanges={hasUnsavedWorksheetChanges}
+            excludedEmployeeIds={payPeriod.excluded_employee_ids ?? []}
+            payrollEmployeeIds={payPeriod.run_purpose === 'final' ? payrollItems.map(item => item.employee_id) : null}
+            onApplyingChange={setPayrollTimeApplying}
+            onApplied={() => loadPayPeriod(payPeriod.id, true)}
+          />
+        )}
+    </>
+  );
 }

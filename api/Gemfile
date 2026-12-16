@@ -87,3 +87,7 @@ gem "httparty"
 gem "mini_magick"
 
 gem "pg_query", "~> 6.2"
+
+# Error tracking (switched off unless SENTRY_DSN is set in production/staging)
+gem "sentry-ruby", "~> 7.3"
+gem "sentry-rails", "~> 7.3"

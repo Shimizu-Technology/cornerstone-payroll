@@ -15,6 +15,8 @@
 # account numbers. Filter nested note params (dot-joined paths for parsed JSON
 # and form bodies, plus bracketed query-string keys) without hiding unrelated
 # `body` or `reason` keys on other endpoints.
+# Tax clients' spouse details, business names and refund bank numbers use
+# exact names too (#971).
 # Email recipients: `cc`, `bcc`, `recipients` and `reply_to` hold addresses
 # wherever they appear. A bare `to` or `from` is a date range on report and
 # list endpoints, so those are filtered only inside an email provider
@@ -44,10 +46,10 @@
 # masked too, except under ID, count, version, year, sequence, timestamp,
 # and cents keys.
 SENSITIVE_EXACT_PARAM_NAMES = %w[
-  pin
+  pin pin_confirmation
   tin contractor_ein ein company_ein employer_ein fein tax_id employer_identification_number
-  phone mobile_phone work_phone home_phone contact_phone main_phone
-  address address_line1 address_line2 street street_address mailing_address
+  phone phone_number mobile_phone work_phone home_phone contact_phone main_phone
+  address address_line1 address_line2 ssa_address_line1 ssa_address_line2 street street_address mailing_address
   company_address company_address_line1 company_address_line2 company_city company_state company_zip
   city zip zip_code postal_code
   first_name middle_name last_name name_suffix full_name legal_name preferred_name
@@ -83,17 +85,21 @@ SENSITIVE_EXACT_PARAM_NAMES = %w[
   relationship emergency_contact emergency_contacts emergency_contact_name
   emergency_contact_phone emergency_contact_relationship
   routing_number account_number bank_account bank_name bank_address iban
+  bank_routing_number bank_account_number spouse_name spouse_dob dob business_name
   compliance
   correction_reason reason_summary reference_or_note proof_reference
   confirmation_number provider_label attestation_note void_reason
   form_8508_waiver exception_proof_reference
   drt_sibling_tracking ssa_external_original_reference drt_external_original_reference
   line_values verified_applied_deltas irs_disposition_metadata part4_explanation
+  amended_schedule_b part2_certifications cawr_w2_certification line_43_protective_claim_explanation
   unpaid_assessment_reference prior_claim_reference irs_impermissible_notice_reference distinct_overpayment_note
   statute_extension_authority external_original_reference
   qualifying_postmark_proof tracking_or_receipt_reference underpayment_payment_reference lookback_eligible_payment_total
   statute_extension_recoverable_cap
   irs_disposition_reference disposition_reference
+  mef_submission_id reject_codes mef_rejection
+  location latitude longitude accuracy_meters
 ].freeze
 
 # A separated SSN needs only non-digit boundaries (`ref123-45-6789`). For a
@@ -132,7 +138,7 @@ end
 ActiveSupport::ParameterFilter.prepend(SsnShapedParamFilter::NumberMask)
 
 SENSITIVE_NAME_PARENTS = %w[
-  user emergency_contact emergency_contacts help_contacts entries actor
+  user emergency_contact emergency_contacts help_contacts entries actor dependent dependents
 ].freeze
 
 SENSITIVE_RATE_PARENTS = %w[
@@ -180,6 +186,9 @@ Rails.application.config.filter_parameters += [
   :passw, :email, :secret, :token, :ticket, :_key, :crypt, :salt, :certificate, :otp, :ssn, :cvv, :cvc,
   :invite_nonce, :code, :state, :birth, :upload, :tin_fingerprint, :tin_encrypted, :review_notes, :w4_original_location, :w4_entries, :typed_name, :launch_grant, /\Afiles?\z/i,
   /\Anote\z/,
+  # Tax staff time history imports send a whole export manifest and chunks of
+  # up to 2,000 entries (hours, work dates, client ids and descriptions).
+  /\A(?:chunk|manifest)\z/i,
   :before_values, :after_values, :delta_values, :baseline_adjustments, :suffix,
   /\Avalues\z|(?:\A|\.)baseline_adjustments?(?:\.\d+)*\.values\z/i,
   SENSITIVE_EXACT_PARAM_PATTERN,
@@ -277,3 +286,48 @@ class W2cForm8508WaiverLogPrivacy
 end
 
 Rails.application.config.middleware.insert_before Rails::Rack::Logger, W2cForm8508WaiverLogPrivacy
+
+# Tax Practice and Tax Client Portal requests carry taxpayer details under
+# ordinary keys (a client search's `q`, CSV rows, notes, document names), so
+# every string parameter value on those endpoints, body or query string, is
+# masked in request logs (#971, #983). Public Personal Tax Intake (#987) sends
+# a taxpayer's whole questionnaire (names, birth dates, bank numbers,
+# dependents) anonymously, so it is masked too.
+class TaxPracticeLogPrivacy
+  PATH = %r{\A/api/v1/(?:tax_(?:practice|portal)|public/tax_intake)/}
+  FILTERS = [ ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) } ].freeze
+
+  def initialize(app)
+    @app = app
+  end
+
+  def call(env)
+    if PATH.match?(Rack::Utils.unescape_path(env["PATH_INFO"].to_s))
+      env["action_dispatch.parameter_filter"] = Array(env["action_dispatch.parameter_filter"]) + FILTERS
+    end
+    @app.call(env)
+  end
+end
+
+Rails.application.config.middleware.insert_before Rails::Rack::Logger, TaxPracticeLogPrivacy
+
+# Public Website forms (#988) take visitor names, contact details, and free
+# text that may hold an SSN or bank number until WebsiteSensitivePatternRedactor
+# runs in the controller. Every string value on that endpoint, top-level,
+# nested, or in the query string, is masked in request logs.
+class WebsiteFormLogPrivacy
+  FILTERS = [ ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) } ].freeze
+
+  def initialize(app)
+    @app = app
+  end
+
+  def call(env)
+    if WebsiteFormBodyLimit.form_path?(env)
+      env["action_dispatch.parameter_filter"] = Array(env["action_dispatch.parameter_filter"]) + FILTERS
+    end
+    @app.call(env)
+  end
+end
+
+Rails.application.config.middleware.insert_before Rails::Rack::Logger, WebsiteFormLogPrivacy

@@ -1,11 +1,16 @@
 import { HoursSourceConflictDialog } from '@/components/payroll/HoursSourceConflictDialog';
+import { WorksheetDraftPromptDialog } from '@/components/payroll/WorksheetDraftPromptDialog';
 // Staff surface entry. Vite resolves the employee surface to EmployeeApp.tsx.
-import { Component, lazy, Suspense, useEffect, useRef, type ErrorInfo, type ReactElement, type ReactNode } from 'react';
+import { Suspense, useEffect, useRef, type JSXElementConstructor, type ReactElement, type ReactNode } from 'react';
+import { AppErrorFallback } from '@/components/AppErrorFallback';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useLocation } from 'react-router';
 import { ClerkProvider } from '@clerk/react';
 // Pinned so a Clerk CDN update can't change the sign-in markup our styles target.
 import { ui as clerkUi } from '@clerk/ui';
-import { useSelectedCompanyCapability, type ClientCapability } from '@/hooks/useSelectedCompanyCapability';
+import { CapabilityRoute } from '@/components/routing/CapabilityRoute';
+import { ProtectedRoute } from '@/components/routing/ProtectedRoute';
+import { AppShellLoader, lazyPage, PageLoader } from '@/components/routing/PageLoader';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { CompanyProvider, useCompany } from '@/contexts/CompanyContext';
 import { FinanceBookGate } from '@/contexts/FinanceBookContext';
@@ -14,158 +19,163 @@ import { isAssistedW4Path, registerAnalyticsContext, resetAnalytics, stopAnalyti
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { Layout } from '@/components/layout/Layout';
 import { CompanyScopedRoute } from '@/components/routing/CompanyScopedRoute';
-import { isPublicPath } from '@/lib/public-routes';
-import { clearStoredAuthReturnPath, loginRedirectPath, readStoredAuthReturnPath } from '@/lib/auth-return-url';
+import { isPublicIntakePath, isPublicPath, isPublicWebsitePath } from '@/lib/public-routes';
+import { readStoredAuthReturnPath } from '@/lib/auth-return-url';
 import { LegacyCompanyRedirect } from '@/components/routing/LegacyCompanyRedirect';
-import { AccountAccessNotice } from '@/components/auth/AccountAccessNotice';
 import { EmployeeAppAccessNotice } from '@/components/auth/EmployeeAppAccessNotice';
-import { isMfaRequiredCode } from '@/services/api';
+import { SignOutScreen } from '@/components/auth/SignOutScreen';
+import { TaxOnlyEntry } from '@/components/tax/TaxOnlyEntry';
+import { taxPortalHost } from '@/lib/tax-portal-host';
 
-const ClientOperatingProfile = lazy(() => import('@/pages/ClientOperatingProfile').then(module => ({ default: module.ClientOperatingProfile })));
-const CompanyPolicies = lazy(() => import('@/pages/CompanyPolicies').then(module => ({ default: module.CompanyPolicies })));
-const CompanyCredentials = lazy(() => import('@/pages/CompanyCredentials').then(module => ({ default: module.CompanyCredentials })));
-const EmployeeAppRollout = lazy(() => import('@/pages/EmployeeAppRollout').then(module => ({ default: module.EmployeeAppRollout })));
-const EmployeeAppStatus = lazy(() => import('@/pages/EmployeeAppStatus').then(module => ({ default: module.EmployeeAppStatus })));
-const EmployeeAppSettings = lazy(() => import('@/pages/EmployeeAppSettings').then(module => ({ default: module.EmployeeAppSettings })));
-const TimekeepingAssignments = lazy(() => import('@/pages/TimekeepingAssignments'));
-const TimekeepingKiosks = lazy(() => import('@/pages/TimekeepingKiosks'));
-const TimekeepingShiftReview = lazy(() => import('@/pages/TimekeepingShiftReview'));
-const EmployeeAppSwitch = lazy(() => import('@/pages/EmployeeAppSwitch').then(module => ({ default: module.EmployeeAppSwitch })));
-const ClientInbox = lazy(() => import('@/pages/ClientInbox').then(module => ({ default: module.ClientInbox })));
-const AgencyNotices = lazy(() => import('@/pages/AgencyNotices').then(module => ({ default: module.AgencyNotices })));
-const Form941xCorrections = lazy(() => import('@/pages/Form941xCorrections').then(module => ({ default: module.Form941xCorrections })));
-const W2cCorrections = lazy(() => import('@/pages/W2cCorrections').then(module => ({ default: module.W2cCorrections })));
-const RemittanceQueue = lazy(() => import('@/pages/RemittanceQueue').then(module => ({ default: module.RemittanceQueue })));
-const ClientMessages = lazy(() => import('@/pages/client/ClientMessages').then(module => ({ default: module.ClientMessages })));
-const PayrollPeriodsList = lazy(() => import('@/pages/payroll-submissions/PayrollPeriodsList').then(module => ({ default: module.PayrollPeriodsList })));
-const PayrollPeriodPage = lazy(() => import('@/pages/payroll-submissions/PayrollPeriodPage').then(module => ({ default: module.PayrollPeriodPage })));
-const Dashboard = lazy(() => import('@/pages/Dashboard').then((module) => ({ default: module.Dashboard })));
-const EmployeeList = lazy(() => import('@/pages/employees/EmployeeList').then((module) => ({ default: module.EmployeeList })));
-const EmployeeContactDetails = lazy(() => import('@/pages/employees/EmployeeContactDetails').then((module) => ({ default: module.EmployeeContactDetails })));
-const StaffEmployeeContactDetails = lazy(() => import('@/pages/employees/StaffEmployeeContactDetails').then((module) => ({ default: module.StaffEmployeeContactDetails })));
-const W4ReviewsPage = lazy(() => import('@/pages/employees/W4ReviewsPage').then((module) => ({ default: module.W4ReviewsPage })));
-const W9ReviewsPage = lazy(() => import('@/pages/employees/W9ReviewsPage').then((module) => ({ default: module.W9ReviewsPage })));
-const ClientW4ExemptRenewalsPage = lazy(() => import('@/pages/employees/W4ExemptRenewalsPage').then(module => ({ default: module.ClientW4ExemptRenewalsPage })));
-const W4ExemptRenewalsPage = lazy(() => import('@/pages/employees/W4ExemptRenewalsPage').then((module) => ({ default: module.W4ExemptRenewalsPage })));
-const EmployeeForm = lazy(() => import('@/pages/employees/EmployeeForm').then((module) => ({ default: module.EmployeeForm })));
-const EmployeeWorkspace = lazy(() => import('@/pages/employees/EmployeeWorkspace').then((module) => ({ default: module.EmployeeWorkspace })));
-const ClientEmployeeOverview = lazy(() => import('@/pages/employees/ClientEmployeeOverview').then((module) => ({ default: module.ClientEmployeeOverview })));
-const Departments = lazy(() => import('@/pages/Departments').then((module) => ({ default: module.Departments })));
-const PayPeriods = lazy(() => import('@/pages/PayPeriods').then((module) => ({ default: module.PayPeriods })));
-const PayRunWorkspace = lazy(() => import('@/pages/pay-periods/PayRunWorkspace').then((module) => ({ default: module.PayRunWorkspace })));
-const ImportedPayRunDetail = lazy(() => import('@/pages/pay-periods/ImportedPayRunDetail').then((module) => ({ default: module.ImportedPayRunDetail })));
-const PayrollItemDetail = lazy(() => import('@/pages/payroll-items/PayrollItemDetail').then((module) => ({ default: module.PayrollItemDetail })));
-const Reports = lazy(() => import('@/pages/Reports').then((module) => ({ default: module.Reports })));
-const OverridesReport = lazy(() => import('@/pages/OverridesReport'));
-const ClientProfitability = lazy(() => import('@/pages/ClientProfitability').then((module) => ({ default: module.ClientProfitability })));
-const ChecksPayments = lazy(() => import('@/pages/ChecksPayments').then((module) => ({ default: module.ChecksPayments })));
+const ClientOperatingProfile = lazyPage(() => import('@/pages/ClientOperatingProfile').then(module => ({ default: module.ClientOperatingProfile })));
+const CompanyCloseoutChecklist = lazyPage(() => import('@/pages/CompanyCloseoutChecklist').then(module => ({ default: module.CompanyCloseoutChecklist })));
+const CompanyPackage = lazyPage(() => import('@/pages/CompanyPackage').then(module => ({ default: module.CompanyPackage })));
+const CompanyPolicies = lazyPage(() => import('@/pages/CompanyPolicies').then(module => ({ default: module.CompanyPolicies })));
+const CompanyCredentials = lazyPage(() => import('@/pages/CompanyCredentials').then(module => ({ default: module.CompanyCredentials })));
+const EmployeeAppRollout = lazyPage(() => import('@/pages/EmployeeAppRollout').then(module => ({ default: module.EmployeeAppRollout })));
+const EmployeeAppStatus = lazyPage(() => import('@/pages/EmployeeAppStatus').then(module => ({ default: module.EmployeeAppStatus })));
+const EmployeeAppSettings = lazyPage(() => import('@/pages/EmployeeAppSettings').then(module => ({ default: module.EmployeeAppSettings })));
+const TimekeepingAssignments = lazyPage(() => import('@/pages/TimekeepingAssignments'));
+const TimekeepingToday = lazyPage(() => import('@/pages/TimekeepingToday'));
+const TimekeepingPracticeChoices = lazyPage(() => import('@/pages/TimekeepingPracticeChoices'));
+const TimekeepingStaffTimeHistory = lazyPage(() => import('@/pages/TimekeepingStaffTimeHistory'));
+const TimekeepingKiosks = lazyPage(() => import('@/pages/TimekeepingKiosks'));
+const TimekeepingShiftReview = lazyPage(() => import('@/pages/TimekeepingShiftReview'));
+const ExternalWorkforceHistory = lazyPage(() => import('@/pages/ExternalWorkforceHistory'));
+const TimekeepingSchedule = lazyPage(() => import('@/pages/TimekeepingSchedule'));
+const TimekeepingTeam = lazyPage(() => import('@/pages/TimekeepingTeam'));
+const TimekeepingLeave = lazyPage(() => import('@/pages/TimekeepingLeave'));
+const TimekeepingWorkDetails = lazyPage(() => import('@/pages/TimekeepingWorkDetails'));
+const TimekeepingClockRules = lazyPage(() => import('@/pages/TimekeepingClockRules'));
+const TimekeepingHoursReport = lazyPage(() => import('@/pages/TimekeepingHoursReport'));
+const TimekeepingRolesAccess = lazyPage(() => import('@/pages/TimekeepingRolesAccess'));
+const TimekeepingPayStubs = lazyPage(() => import('@/pages/TimekeepingPayStubs'));
+const TimekeepingLocationRules = lazyPage(() => import('@/pages/TimekeepingLocationRules'));
+const TimekeepingWorkforceExports = lazyPage(() => import('@/pages/TimekeepingWorkforceExports'));
+const TimekeepingActivityHistory = lazyPage(() => import('@/pages/TimekeepingActivityHistory'));
+const SupervisorWorkspace = lazyPage(() => import('@/pages/supervisor/SupervisorWorkspace'));
+const EmployeeAppSwitch = lazyPage(() => import('@/pages/EmployeeAppSwitch').then(module => ({ default: module.EmployeeAppSwitch })));
+const ClientInbox = lazyPage(() => import('@/pages/ClientInbox').then(module => ({ default: module.ClientInbox })));
+const AgencyNotices = lazyPage(() => import('@/pages/AgencyNotices').then(module => ({ default: module.AgencyNotices })));
+const AccountingHandoff = lazyPage(() => import('@/pages/AccountingHandoff').then(module => ({ default: module.AccountingHandoff })));
+const Form941xCorrections = lazyPage(() => import('@/pages/Form941xCorrections').then(module => ({ default: module.Form941xCorrections })));
+const W2cCorrections = lazyPage(() => import('@/pages/W2cCorrections').then(module => ({ default: module.W2cCorrections })));
+const RemittanceQueue = lazyPage(() => import('@/pages/RemittanceQueue').then(module => ({ default: module.RemittanceQueue })));
+const ClientMessages = lazyPage(() => import('@/pages/client/ClientMessages').then(module => ({ default: module.ClientMessages })));
+const PayrollPeriodsList = lazyPage(() => import('@/pages/payroll-submissions/PayrollPeriodsList').then(module => ({ default: module.PayrollPeriodsList })));
+const PayrollPeriodPage = lazyPage(() => import('@/pages/payroll-submissions/PayrollPeriodPage').then(module => ({ default: module.PayrollPeriodPage })));
+const Dashboard = lazyPage(() => import('@/pages/Dashboard').then((module) => ({ default: module.Dashboard })));
+const EmployeeList = lazyPage(() => import('@/pages/employees/EmployeeList').then((module) => ({ default: module.EmployeeList })));
+const EmployeeContactDetails = lazyPage(() => import('@/pages/employees/EmployeeContactDetails').then((module) => ({ default: module.EmployeeContactDetails })));
+const StaffEmployeeContactDetails = lazyPage(() => import('@/pages/employees/StaffEmployeeContactDetails').then((module) => ({ default: module.StaffEmployeeContactDetails })));
+const W4ReviewsPage = lazyPage(() => import('@/pages/employees/W4ReviewsPage').then((module) => ({ default: module.W4ReviewsPage })));
+const W9ReviewsPage = lazyPage(() => import('@/pages/employees/W9ReviewsPage').then((module) => ({ default: module.W9ReviewsPage })));
+const ClientW4ExemptRenewalsPage = lazyPage(() => import('@/pages/employees/W4ExemptRenewalsPage').then(module => ({ default: module.ClientW4ExemptRenewalsPage })));
+const W4ExemptRenewalsPage = lazyPage(() => import('@/pages/employees/W4ExemptRenewalsPage').then((module) => ({ default: module.W4ExemptRenewalsPage })));
+const EmployeeForm = lazyPage(() => import('@/pages/employees/EmployeeForm').then((module) => ({ default: module.EmployeeForm })));
+const EmployeeWorkspace = lazyPage(() => import('@/pages/employees/EmployeeWorkspace').then((module) => ({ default: module.EmployeeWorkspace })));
+const ClientEmployeeOverview = lazyPage(() => import('@/pages/employees/ClientEmployeeOverview').then((module) => ({ default: module.ClientEmployeeOverview })));
+const Departments = lazyPage(() => import('@/pages/Departments').then((module) => ({ default: module.Departments })));
+const PayPeriods = lazyPage(() => import('@/pages/PayPeriods').then((module) => ({ default: module.PayPeriods })));
+const PayRunWorkspace = lazyPage(() => import('@/pages/pay-periods/PayRunWorkspace').then((module) => ({ default: module.PayRunWorkspace })));
+const ImportedPayRunDetail = lazyPage(() => import('@/pages/pay-periods/ImportedPayRunDetail').then((module) => ({ default: module.ImportedPayRunDetail })));
+const PayrollItemDetail = lazyPage(() => import('@/pages/payroll-items/PayrollItemDetail').then((module) => ({ default: module.PayrollItemDetail })));
+const Reports = lazyPage(() => import('@/pages/Reports').then((module) => ({ default: module.Reports })));
+const OverridesReport = lazyPage(() => import('@/pages/OverridesReport'));
+const ClientProfitability = lazyPage(() => import('@/pages/ClientProfitability').then((module) => ({ default: module.ClientProfitability })));
+const ChecksPayments = lazyPage(() => import('@/pages/ChecksPayments').then((module) => ({ default: module.ChecksPayments })));
 import { ClientGrant, ClientSupportView } from '@/support/ClientSupportView';
 import { StartSupportView } from '@/support/StartSupportView';
 import { SupportAccessLogs } from '@/support/SupportAccessLogs';
 import { supportToken } from '@/support/grant';
+import { duplicatePhoneClerkErrors, reverificationCopy } from '@/lib/clerkReverificationCopy';
 
-const ClientDashboard = lazy(() => import('@/pages/client/ClientDashboard').then((module) => ({ default: module.ClientDashboard })));
-const ClientPayPeriods = lazy(() => import('@/pages/client/ClientPayPeriods').then((module) => ({ default: module.ClientPayPeriods })));
-const ClientPayPeriodDetail = lazy(() => import('@/pages/client/ClientPayPeriodDetail').then((module) => ({ default: module.ClientPayPeriodDetail })));
-const ClientReports = lazy(() => import('@/pages/client/ClientReports').then((module) => ({ default: module.ClientReports })));
-const ClientDocuments = lazy(() => import('@/pages/client/ClientDocuments').then((module) => ({ default: module.ClientDocuments })));
-const EmployeeContactChangesToConfirm = lazy(() => import('@/pages/EmployeeContactChangesToConfirm').then((module) => ({ default: module.EmployeeContactChangesToConfirm })));
-const ClientChangeRequests = lazy(() => import('@/pages/client/ClientChangeRequests').then((module) => ({ default: module.ClientChangeRequests })));
-const Form500Page = lazy(() => import('@/pages/Form500Page').then((module) => ({ default: module.Form500Page })));
-const AdminClientDocumentsPage = lazy(() => import('@/pages/AdminClientDocumentsPage').then((module) => ({ default: module.AdminClientDocumentsPage })));
-const AdminClientMessagesPage = lazy(() => import('@/pages/AdminClientMessagesPage').then((module) => ({ default: module.AdminClientMessagesPage })));
-const EmployeeVerificationQueue = lazy(() => import('@/pages/EmployeeVerificationQueue').then(module => ({ default: module.EmployeeVerificationQueue })));
-const AdminEmployeeChangeRequestsPage = lazy(() => import('@/pages/AdminEmployeeChangeRequestsPage').then((module) => ({ default: module.AdminEmployeeChangeRequestsPage })));
-const TaxConfigs = lazy(() => import('@/pages/TaxConfigs'));
-const Users = lazy(() => import('@/pages/Users').then((module) => ({ default: module.Users })));
-const Organizations = lazy(() => import('@/pages/Organizations').then((module) => ({ default: module.Organizations })));
-const AuditLogs = lazy(() => import('@/pages/AuditLogs').then((module) => ({ default: module.AuditLogs })));
-const Activity = lazy(() => import('@/pages/Activity').then((module) => ({ default: module.Activity })));
-const CheckSettingsPage = lazy(() => import('@/pages/CheckSettings').then((module) => ({ default: module.CheckSettingsPage })));
-const EmployeeLoans = lazy(() => import('@/pages/EmployeeLoans'));
-const PayrollFields = lazy(() => import('@/pages/PayrollFields'));
-const Clients = lazy(() => import('@/pages/Clients').then((module) => ({ default: module.Clients })));
-const YearEnd = lazy(() => import('@/pages/YearEnd').then((module) => ({ default: module.YearEnd })));
-const YearEndChecklist = lazy(() => import('@/pages/YearEndChecklist').then((module) => ({ default: module.YearEndChecklist })));
-const TimecardOcrTool = lazy(() => import('@/pages/TimecardOcrTool').then((module) => ({ default: module.TimecardOcrTool })));
-const GeneralTransmittals = lazy(() => import('@/pages/GeneralTransmittals').then((module) => ({ default: module.GeneralTransmittals })));
-const InvoiceMaker = lazy(() => import('@/pages/InvoiceMaker').then((module) => ({ default: module.InvoiceMaker })));
-const InvoiceCenter = lazy(() => import('@/pages/InvoiceCenter').then((module) => ({ default: module.InvoiceCenter })));
-const InvoiceStyleSettings = lazy(() => import('@/pages/InvoiceStyleSettings').then((module) => ({ default: module.InvoiceStyleSettings })));
-const ExpenseLedger = lazy(() => import('@/pages/ExpenseLedger').then((module) => ({ default: module.ExpenseLedger })));
-const FinanceOverview = lazy(() => import('@/pages/FinanceOverview').then((module) => ({ default: module.FinanceOverview })));
-const FinanceAgentAccess = lazy(() => import('@/pages/FinanceAgentAccess').then((module) => ({ default: module.FinanceAgentAccess })));
-const StandingChangesSettings = lazy(() => import('@/pages/StandingChangesSettings'));
-const PayrollReminders = lazy(() => import('@/pages/PayrollReminders'));
-const TimeTrackingSources = lazy(() => import('@/pages/TimeTrackingSources').then((module) => ({ default: module.TimeTrackingSources })));
-const AireHistoryApproval = lazy(() => import('@/pages/AireHistoryApproval').then((module) => ({ default: module.AireHistoryApproval })));
-const AireAccountConnection = lazy(() => import('@/pages/AireAccountConnection').then((module) => ({ default: module.AireAccountConnection })));
-const NotificationSettings = lazy(() => import('@/pages/NotificationSettings').then((module) => ({ default: module.NotificationSettings })));
-const AccountSecurity = lazy(() => import('@/pages/AccountSecurity').then((module) => ({ default: module.AccountSecurity })));
-const PayScheduleSettings = lazy(() => import('@/pages/PayScheduleSettings').then((module) => ({ default: module.PayScheduleSettings })));
-const PriorProviderHistory = lazy(() => import('@/pages/PriorProviderHistory').then(module => ({ default: module.PriorProviderHistory })));
-const HistoricalPayroll = lazy(() => import('@/pages/HistoricalPayroll').then((module) => ({ default: module.HistoricalPayroll })));
-const PayrollGoLive = lazy(() => import('@/pages/PayrollGoLive').then((module) => ({ default: module.PayrollGoLive })));
-const Login = lazy(() => import('@/pages/Login').then((module) => ({ default: module.Login })));
-const Invite = lazy(() => import('@/pages/Invite').then((module) => ({ default: module.Invite })));
-const PublicW9SignPage = lazy(() => import('@/pages/PublicW9SignPage').then((module) => ({ default: module.PublicW9SignPage })));
-const AssistedW4SignPage = lazy(() => import('@/pages/AssistedW4SignPage').then((module) => ({ default: module.AssistedW4SignPage })));
-const PublicHome = lazy(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
-const PrivacyPolicy = lazy(() => import('@/pages/legal/PrivacyPolicy').then((module) => ({ default: module.PrivacyPolicy })));
-const TermsOfService = lazy(() => import('@/pages/legal/TermsOfService').then((module) => ({ default: module.TermsOfService })));
+const ClientDashboard = lazyPage(() => import('@/pages/client/ClientDashboard').then((module) => ({ default: module.ClientDashboard })));
+const ClientPayPeriods = lazyPage(() => import('@/pages/client/ClientPayPeriods').then((module) => ({ default: module.ClientPayPeriods })));
+const ClientPayPeriodDetail = lazyPage(() => import('@/pages/client/ClientPayPeriodDetail').then((module) => ({ default: module.ClientPayPeriodDetail })));
+const ClientReports = lazyPage(() => import('@/pages/client/ClientReports').then((module) => ({ default: module.ClientReports })));
+const ClientDocuments = lazyPage(() => import('@/pages/client/ClientDocuments').then((module) => ({ default: module.ClientDocuments })));
+const EmployeeContactChangesToConfirm = lazyPage(() => import('@/pages/EmployeeContactChangesToConfirm').then((module) => ({ default: module.EmployeeContactChangesToConfirm })));
+const ClientChangeRequests = lazyPage(() => import('@/pages/client/ClientChangeRequests').then((module) => ({ default: module.ClientChangeRequests })));
+const ClientTeamAccess = lazyPage(() => import('@/pages/client/ClientTeamAccess').then((module) => ({ default: module.ClientTeamAccess })));
+const Form500Page = lazyPage(() => import('@/pages/Form500Page').then((module) => ({ default: module.Form500Page })));
+const AdminClientDocumentsPage = lazyPage(() => import('@/pages/AdminClientDocumentsPage').then((module) => ({ default: module.AdminClientDocumentsPage })));
+const AdminClientMessagesPage = lazyPage(() => import('@/pages/AdminClientMessagesPage').then((module) => ({ default: module.AdminClientMessagesPage })));
+const EmployeeVerificationQueue = lazyPage(() => import('@/pages/EmployeeVerificationQueue').then(module => ({ default: module.EmployeeVerificationQueue })));
+const AdminEmployeeChangeRequestsPage = lazyPage(() => import('@/pages/AdminEmployeeChangeRequestsPage').then((module) => ({ default: module.AdminEmployeeChangeRequestsPage })));
+const TaxConfigs = lazyPage(() => import('@/pages/TaxConfigs'));
+const Users = lazyPage(() => import('@/pages/Users').then((module) => ({ default: module.Users })));
+const DemoAccess = lazyPage(() => import('@/pages/DemoAccess').then((module) => ({ default: module.DemoAccess })));
+const Organizations = lazyPage(() => import('@/pages/Organizations').then((module) => ({ default: module.Organizations })));
+const OrganizationPackage = lazyPage(() => import('@/pages/OrganizationPackage').then((module) => ({ default: module.OrganizationPackage })));
+const AuditLogs = lazyPage(() => import('@/pages/AuditLogs').then((module) => ({ default: module.AuditLogs })));
+const Activity = lazyPage(() => import('@/pages/Activity').then((module) => ({ default: module.Activity })));
+const CheckSettingsPage = lazyPage(() => import('@/pages/CheckSettings').then((module) => ({ default: module.CheckSettingsPage })));
+const EmployeeLoans = lazyPage(() => import('@/pages/EmployeeLoans'));
+const PayrollFields = lazyPage(() => import('@/pages/PayrollFields'));
+const Clients = lazyPage(() => import('@/pages/Clients').then((module) => ({ default: module.Clients })));
+const YearEnd = lazyPage(() => import('@/pages/YearEnd').then((module) => ({ default: module.YearEnd })));
+const YearEndChecklist = lazyPage(() => import('@/pages/YearEndChecklist').then((module) => ({ default: module.YearEndChecklist })));
+const TimecardOcrTool = lazyPage(() => import('@/pages/TimecardOcrTool').then((module) => ({ default: module.TimecardOcrTool })));
+const GeneralTransmittals = lazyPage(() => import('@/pages/GeneralTransmittals').then((module) => ({ default: module.GeneralTransmittals })));
+const InvoiceMaker = lazyPage(() => import('@/pages/InvoiceMaker').then((module) => ({ default: module.InvoiceMaker })));
+const InvoiceCenter = lazyPage(() => import('@/pages/InvoiceCenter').then((module) => ({ default: module.InvoiceCenter })));
+const InvoiceStyleSettings = lazyPage(() => import('@/pages/InvoiceStyleSettings').then((module) => ({ default: module.InvoiceStyleSettings })));
+const ExpenseLedger = lazyPage(() => import('@/pages/ExpenseLedger').then((module) => ({ default: module.ExpenseLedger })));
+const FinanceOverview = lazyPage(() => import('@/pages/FinanceOverview').then((module) => ({ default: module.FinanceOverview })));
+const FinanceAgentAccess = lazyPage(() => import('@/pages/FinanceAgentAccess').then((module) => ({ default: module.FinanceAgentAccess })));
+const StandingChangesSettings = lazyPage(() => import('@/pages/StandingChangesSettings'));
+const PayrollReminders = lazyPage(() => import('@/pages/PayrollReminders'));
+const TimeTrackingSources = lazyPage(() => import('@/pages/TimeTrackingSources').then((module) => ({ default: module.TimeTrackingSources })));
+const AireHistoryApproval = lazyPage(() => import('@/pages/AireHistoryApproval').then((module) => ({ default: module.AireHistoryApproval })));
+const AireAccountConnection = lazyPage(() => import('@/pages/AireAccountConnection').then((module) => ({ default: module.AireAccountConnection })));
+const NotificationSettings = lazyPage(() => import('@/pages/NotificationSettings').then((module) => ({ default: module.NotificationSettings })));
+const WhatsNew = lazyPage(() => import('@/pages/WhatsNew').then((module) => ({ default: module.WhatsNew })));
+const EmployeeLegalText = lazyPage(() => import('@/pages/EmployeeLegalText').then((module) => ({ default: module.EmployeeLegalText })));
+const ReleaseNotesAdmin = lazyPage(() => import('@/pages/ReleaseNotesAdmin').then((module) => ({ default: module.ReleaseNotesAdmin })));
+const AccountSecurity = lazyPage(() => import('@/pages/AccountSecurity').then((module) => ({ default: module.AccountSecurity })));
+const PayScheduleSettings = lazyPage(() => import('@/pages/PayScheduleSettings').then((module) => ({ default: module.PayScheduleSettings })));
+const PriorProviderHistory = lazyPage(() => import('@/pages/PriorProviderHistory').then(module => ({ default: module.PriorProviderHistory })));
+const HistoricalPayroll = lazyPage(() => import('@/pages/HistoricalPayroll').then((module) => ({ default: module.HistoricalPayroll })));
+const PayrollGoLive = lazyPage(() => import('@/pages/PayrollGoLive').then((module) => ({ default: module.PayrollGoLive })));
+const TaxPracticeShell = lazyPage(() => import('@/components/tax/TaxPracticeShell').then((module) => ({ default: module.TaxPracticeShell })));
+const TaxAdminRoute = lazyPage(() => import('@/components/tax/TaxPracticeShell').then((module) => ({ default: module.TaxAdminRoute })));
+const TaxHome = lazyPage(() => import('@/pages/tax/TaxHome').then((module) => ({ default: module.TaxHome })));
+const TaxClients = lazyPage(() => import('@/pages/tax/TaxClients').then((module) => ({ default: module.TaxClients })));
+const TaxClientDetail = lazyPage(() => import('@/pages/tax/TaxClientDetail').then((module) => ({ default: module.TaxClientDetail })));
+const TaxClientImport = lazyPage(() => import('@/pages/tax/TaxClientImport').then((module) => ({ default: module.TaxClientImport })));
+const TaxServiceTypes = lazyPage(() => import('@/pages/tax/TaxServiceTypes').then((module) => ({ default: module.TaxServiceTypes })));
+const TaxReturns = lazyPage(() => import('@/pages/tax/TaxReturns').then((module) => ({ default: module.TaxReturns })));
+const TaxReturnDetail = lazyPage(() => import('@/pages/tax/TaxReturnDetail').then((module) => ({ default: module.TaxReturnDetail })));
+const TaxWorkflowStages = lazyPage(() => import('@/pages/tax/TaxWorkflowStages').then((module) => ({ default: module.TaxWorkflowStages })));
+const TaxOperations = lazyPage(() => import('@/pages/tax/TaxOperations').then((module) => ({ default: module.TaxOperations })));
+const TaxDailyTasks = lazyPage(() => import('@/pages/tax/TaxDailyTasks').then((module) => ({ default: module.TaxDailyTasks })));
+const TaxTransmittals = lazyPage(() => import('@/pages/tax/TaxTransmittals').then((module) => ({ default: module.TaxTransmittals })));
+const TaxTransmittalDetail = lazyPage(() => import('@/pages/tax/TaxTransmittalDetail').then((module) => ({ default: module.TaxTransmittalDetail })));
+const TaxPracticeSettings = lazyPage(() => import('@/pages/tax/TaxPracticeSettings').then((module) => ({ default: module.TaxPracticeSettings })));
+const TaxIntakeReview = lazyPage(() => import('@/pages/tax/TaxIntakeReview').then((module) => ({ default: module.TaxIntakeReview })));
+const TaxIntakeSubmissionDetail = lazyPage(() => import('@/pages/tax/TaxIntakeSubmissionDetail').then((module) => ({ default: module.TaxIntakeSubmissionDetail })));
+const TaxAuditLogs = lazyPage(() => import('@/pages/tax/TaxAuditLogs').then((module) => ({ default: module.TaxAuditLogs })));
+const TaxPracticeSetup = lazyPage(() => import('@/pages/TaxPracticeSetup').then((module) => ({ default: module.TaxPracticeSetup })));
+const Login = lazyPage(() => import('@/pages/Login').then((module) => ({ default: module.Login })));
+const Invite = lazyPage(() => import('@/pages/Invite').then((module) => ({ default: module.Invite })));
+const PublicW9SignPage = lazyPage(() => import('@/pages/PublicW9SignPage').then((module) => ({ default: module.PublicW9SignPage })));
+const AssistedW4SignPage = lazyPage(() => import('@/pages/AssistedW4SignPage').then((module) => ({ default: module.AssistedW4SignPage })));
+const PublicWebsitePreview = lazyPage(() => import('@/pages/website/PublicWebsitePreview').then((module) => ({ default: module.PublicWebsitePreview })));
+const PublicTaxIntake = lazyPage(() => import('@/pages/website/PublicTaxIntake').then((module) => ({ default: module.PublicTaxIntake })));
+const CertifiedPayrollProjects = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollProjects').then(module => ({ default: module.CertifiedPayrollProjects })));
+const CertifiedPayrollProject = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollProject').then(module => ({ default: module.CertifiedPayrollProject })));
+const CertifiedPayrollClassifications = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollClassifications').then(module => ({ default: module.CertifiedPayrollClassifications })));
+const CertifiedPayrollHours = lazyPage(() => import('@/pages/certified-payroll/CertifiedPayrollHours').then(module => ({ default: module.CertifiedPayrollHours })));
+const WebsiteAdmin = lazyPage(() => import('@/pages/website/WebsiteAdmin').then((module) => ({ default: module.WebsiteAdmin })));
+const PublicHome = lazyPage(() => import('@/pages/PublicHome').then((module) => ({ default: module.PublicHome })));
+const PrivacyPolicy = lazyPage(() => import('@/pages/legal/PrivacyPolicy').then((module) => ({ default: module.PrivacyPolicy })));
+const TermsOfService = lazyPage(() => import('@/pages/legal/TermsOfService').then((module) => ({ default: module.TermsOfService })));
+const TaxPortalApp = lazyPage(() => import('@/pages/tax-portal/TaxPortalApp'));
 
-// Environment flag to bypass auth in development
-const AUTH_ENABLED = import.meta.env.VITE_AUTH_ENABLED === 'true';
-
-// Protected route wrapper
-function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, isLoading, user, authProblem } = useAuth();
-  const location = useLocation();
-  const mfaBlocked = authProblem?.status === 403 && isMfaRequiredCode(authProblem.code);
-
-  useEffect(() => {
-    if (isAuthenticated && !mfaBlocked) {
-      clearStoredAuthReturnPath();
-    }
-  }, [isAuthenticated, mfaBlocked]);
-
-  if (mfaBlocked) {
-    return <Navigate to={loginRedirectPath(location)} replace />;
-  }
-
-  // Skip auth check if disabled. A refused account still gets an explanation
-  // instead of an empty staff-style workspace.
-  if (!AUTH_ENABLED) {
-    if (!isLoading && !user && authProblem) {
-      return (
-        <div className="flex min-h-screen items-center justify-center bg-gray-50 px-4 py-12">
-          <AccountAccessNotice className="w-full max-w-lg" problem={authProblem} onRetry={() => window.location.reload()} />
-        </div>
-      );
-    }
-    return <>{children}</>;
-  }
-
-  if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <svg className="animate-spin h-8 w-8 text-primary-600 mx-auto" viewBox="0 0 24 24">
-            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
-          </svg>
-          <p className="mt-4 text-gray-500">Loading...</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!isAuthenticated) {
-    return <Navigate to={loginRedirectPath(location)} replace />;
-  }
-
-  return <>{children}</>;
-}
+// A branded Tax Client Portal host (<label>.portal.<base domain>, #990) serves
+// only the portal: never Payroll's workspace, sign-in or analytics.
+const portalHost = taxPortalHost(window.location, import.meta.env.DEV);
 
 function CallbackRedirect(): ReactElement {
   const destination = readStoredAuthReturnPath() ?? '/app';
@@ -210,17 +220,6 @@ function AuditHistoryRoute({ children }: { children: React.ReactNode }): ReactEl
   return <>{children}</>;
 }
 
-function CapabilityRoute({ children, capability, clientCapability }: { children: React.ReactNode; capability: string; clientCapability?: ClientCapability }) {
-  const { hasCapability, isLoading } = useAuth();
-
-  const hasClientCapability = useSelectedCompanyCapability(clientCapability ?? 'manage_client_configuration');
-  const { loading: companyLoading } = useCompany();
-  if (isLoading || (clientCapability && companyLoading)) return <PageLoader />;
-  if (!(clientCapability ? hasClientCapability : hasCapability(capability))) return <Navigate to="/app" replace />;
-
-  return <>{children}</>;
-}
-
 function SuperAdminOnlyRoute({ children }: { children: React.ReactNode }) {
   const { isSuperAdmin, isLoading } = useAuth();
 
@@ -242,6 +241,14 @@ function SuperAdminOnlyRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to="/app" replace />;
   }
 
+  return <>{children}</>;
+}
+
+/** Organization-wide settings that only organization and platform admins manage (never a Payroll-only admin). */
+function OrganizationAdminRoute({ children }: { children: React.ReactNode }): ReactElement {
+  const { user, isLoading } = useAuth();
+  if (isLoading) return <PageLoader />;
+  if (user?.role !== 'org_admin' && user?.role !== 'super_admin') return <Navigate to="/app" replace />;
   return <>{children}</>;
 }
 
@@ -267,6 +274,27 @@ function StaffOnlyRoute({ children }: { children: React.ReactNode }) {
   }
 
   return <>{children}</>;
+}
+
+function CompanyTimeRoute({ page: Page, capability }: {
+  page: JSXElementConstructor<{ audience?: 'staff' | 'client' }>;
+  capability: 'manage_client_configuration' | 'manage_client_administration';
+}) {
+  const { isClient, isLoading, user } = useAuth();
+  const { activeCompany, activeCompanyId, loading } = useCompany();
+  if (isLoading || loading) return <PageLoader />;
+  if (isClient) {
+    if (user?.client_access_level !== 'manager' || !activeCompany?.manage_client_timekeeping || activeCompany.id !== activeCompanyId) {
+      return <Navigate to="/app" replace />;
+    }
+    return <Page key={activeCompany.id} audience="client" />;
+  }
+
+  return (
+    <StaffOnlyRoute>
+      <CapabilityRoute capability={capability} clientCapability={capability}><Page /></CapabilityRoute>
+    </StaffOnlyRoute>
+  );
 }
 
 interface HistoricalPayrollRouteProps {
@@ -335,52 +363,19 @@ export function PostHogSessionSync(): null {
   return null;
 }
 
-function PageLoader(): ReactElement {
+export { PageLoader };
+
+function RouteErrorBoundary({ children }: { children: ReactNode }): ReactElement {
   return (
-    <div className="flex min-h-[320px] items-center justify-center px-6 py-12">
-      <div className="inline-flex items-center gap-3 rounded-full border border-neutral-200 bg-white/85 px-4 py-2 text-sm font-medium text-neutral-600 shadow-sm shadow-neutral-200/70">
-        <span className="h-4 w-4 animate-spin rounded-full border-2 border-primary-200 border-t-primary-600" aria-hidden="true" />
-        Loading workspace
-      </div>
-    </div>
+    <ErrorBoundary
+      fallback={({ error }) => <AppErrorFallback error={error} />}
+      onError={(error, componentStack) => {
+        console.error('Route render failed:', error, { componentStack });
+      }}
+    >
+      {children}
+    </ErrorBoundary>
   );
-}
-
-class RouteErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
-  state = { hasError: false };
-
-  static getDerivedStateFromError() {
-    return { hasError: true };
-  }
-
-  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('Route render failed:', error, errorInfo);
-  }
-
-  render() {
-    if (this.state.hasError) {
-      return (
-        <div className="flex min-h-screen items-center justify-center bg-neutral-50 px-4 py-12">
-          <div className="max-w-md rounded-[1.35rem] border border-neutral-200 bg-white p-6 text-center shadow-[0_18px_45px_-32px_rgba(15,23,42,0.45)]">
-            <p className="text-xs font-bold uppercase tracking-[0.16em] text-primary-700">Cornerstone Payroll</p>
-            <h1 className="mt-3 font-display text-2xl font-extrabold tracking-tight text-neutral-950">Something went wrong</h1>
-            <p className="mt-2 text-sm leading-6 text-neutral-500">
-              Refresh the page to reload the workspace. If this keeps happening, contact support with the page you were opening.
-            </p>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="mt-5 inline-flex items-center justify-center rounded-full bg-primary-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-primary-800"
-            >
-              Reload page
-            </button>
-          </div>
-        </div>
-      );
-    }
-
-    return this.props.children;
-  }
 }
 
 function W4ExemptRenewalsRoute() {
@@ -389,8 +384,30 @@ function W4ExemptRenewalsRoute() {
   return <CapabilityRoute capability="payroll_operations"><W4ExemptRenewalsPage /></CapabilityRoute>;
 }
 
+const taxPracticeRoutes = (
+  <>
+    <Route index element={<TaxHome />} />
+    <Route path="clients" element={<TaxClients />} />
+    <Route path="clients/:clientId/:tab?" element={<TaxClientDetail />} />
+    <Route path="returns" element={<TaxReturns />} />
+    <Route path="returns/:returnId/:tab?" element={<TaxReturnDetail />} />
+    <Route path="stages" element={<TaxWorkflowStages />} />
+    <Route path="import" element={<TaxAdminRoute><TaxClientImport /></TaxAdminRoute>} />
+    <Route path="service-types" element={<TaxAdminRoute><TaxServiceTypes /></TaxAdminRoute>} />
+    <Route path="operations" element={<TaxOperations />} />
+    <Route path="daily-tasks" element={<TaxDailyTasks />} />
+    <Route path="transmittals" element={<TaxTransmittals />} />
+    <Route path="transmittals/:transmittalId" element={<TaxTransmittalDetail />} />
+    <Route path="intake" element={<TaxIntakeReview />} />
+    <Route path="intake/:submissionId" element={<TaxIntakeSubmissionDetail />} />
+    <Route path="settings" element={<TaxAdminRoute><TaxPracticeSettings /></TaxAdminRoute>} />
+    <Route path="audit-logs" element={<TaxAdminRoute><TaxAuditLogs /></TaxAdminRoute>} />
+    <Route path="*" element={<Navigate to="/tax" replace />} />
+  </>
+);
+
 function AppRoutes() {
-  const { isClient } = useAuth();
+  const { isClient, isClientViewer } = useAuth();
 
   return (
     <RouteErrorBoundary>
@@ -399,12 +416,18 @@ function AppRoutes() {
       {/* Public routes */}
       <Route path="/" element={<PublicHome />} />
       <Route path="/login" element={<Login />} />
+      <Route path="/login/invite/:inviteUserId" element={<Login />} />
       <Route path="/invite" element={<Invite />} />
       <Route path="/w9" element={<PublicW9SignPage />} />
       <Route path="/assisted-w4" element={<AssistedW4SignPage />} />
       <Route path="/privacy" element={<PrivacyPolicy />} />
       <Route path="/terms" element={<TermsOfService />} />
       <Route path="/callback" element={<CallbackRedirect />} />
+
+      {/* Tax Practice: its own shell, apart from Payroll's navigation. */}
+      <Route path="/tax" element={<ProtectedRoute><TaxPracticeShell /></ProtectedRoute>}>
+        {taxPracticeRoutes}
+      </Route>
 
       {/* Protected routes */}
       <Route
@@ -422,10 +445,13 @@ function AppRoutes() {
         <Route path="/app/remittance-queue" element={<StaffOnlyRoute><RemittanceQueue /></StaffOnlyRoute>} />
         <Route path="/app/sign-in-as" element={<CapabilityRoute capability="start_view_as"><StartSupportView /></CapabilityRoute>} />
         <Route path="/support-access" element={<ClientOnlyRoute><SupportAccessLogs /></ClientOnlyRoute>} />
+        <Route path="/team-access" element={<ClientOnlyRoute><ClientTeamAccess /></ClientOnlyRoute>} />
+        <Route path="/client/team-access" element={<ClientOnlyRoute><ClientTeamAccess /></ClientOnlyRoute>} />
         <Route path="/messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
         <Route path="/payroll-files" element={<PayrollFilesRoute><PayrollPeriodsList audience="client" /></PayrollFilesRoute>} />
         <Route path="/payroll-files/:ref" element={<PayrollFilesRoute><PayrollPeriodPage audience="client" /></PayrollFilesRoute>} />
         <Route path="/app/notifications" element={<NotificationSettings />} />
+        <Route path="/app/whats-new" element={<WhatsNew />} />
         <Route path="/app/account-security" element={<AccountSecurity />} />
         <Route path="/app/aire-account-connection" element={<CapabilityRoute capability="manage_own_aire_account_link"><AireAccountConnection /></CapabilityRoute>} />
         <Route path="/app/time-account-connection" element={<CapabilityRoute capability="manage_own_aire_account_link"><AireAccountConnection /></CapabilityRoute>} />
@@ -438,22 +464,44 @@ function AppRoutes() {
         <Route path="departments" element={<Departments />} />
         <Route path="pay-periods" element={<LegacyCompanyRedirect destination="pay-runs" />} />
         <Route path="pay-periods/:id" element={<LegacyCompanyRedirect destination="pay-run" clientMode={isClient} />} />
-        <Route path="companies/:companyId" element={<CompanyScopedRoute />}>
+        <Route path="companies/:companyId" element={<CompanyScopedRoute isClientViewer={isClientViewer} />}>
           <Route path="reports" element={<StaffOnlyRoute><Reports /></StaffOnlyRoute>} />
           <Route path="pay-schedule-settings" element={<StaffOnlyRoute><PayScheduleSettings /></StaffOnlyRoute>} />
           <Route path="audit-logs" element={<AuditHistoryRoute><AuditLogs /></AuditHistoryRoute>} />
           <Route path="historical-payroll" element={<HistoricalPayrollRoute><HistoricalPayroll /></HistoricalPayrollRoute>} />
           <Route path="aire-history-approval" element={<CapabilityRoute capability="payroll_operations"><AireHistoryApproval /></CapabilityRoute>} />
           <Route path="operating-profile" element={<StaffOnlyRoute><ClientOperatingProfile /></StaffOnlyRoute>} />
+          <Route path="closeout-checklist" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><CompanyCloseoutChecklist /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="package" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CompanyPackage /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="website" element={<WebsiteAdmin mode="company" />} />
           <Route path="policies" element={<CompanyPolicies />} />
           <Route path="credentials" element={<CompanyCredentials />} />
           <Route path="employee-app" element={<EmployeeAppSettings />} />
           <Route path="employee-app/rollout" element={<EmployeeAppRollout audience={isClient ? 'client' : 'admin'} />} />
           <Route path="employee-app/status" element={<EmployeeAppStatus audience={isClient ? 'client' : 'admin'} />} />
           <Route path="employee-app/switch" element={<StaffOnlyRoute><CapabilityRoute capability="manage_employee_app_switch"><EmployeeAppSwitch /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="timekeeping-assignments" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingAssignments /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="timekeeping-kiosks" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingKiosks /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="timekeeping-review" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingShiftReview /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="certified-payroll/projects" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollProjects /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="certified-payroll/projects/:projectId" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollProject /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="certified-payroll/classifications" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollClassifications /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="certified-payroll/hours" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><CertifiedPayrollHours /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-today" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingToday /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-assignments" element={<CompanyTimeRoute page={TimekeepingAssignments} capability="manage_client_administration" />} />
+          <Route path="timekeeping-practice-choices" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingPracticeChoices /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-staff-time-history" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration" clientCapability="manage_client_administration"><TimekeepingStaffTimeHistory /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-kiosks" element={<CompanyTimeRoute page={TimekeepingKiosks} capability="manage_client_administration" />} />
+          <Route path="timekeeping-review" element={<CompanyTimeRoute page={TimekeepingShiftReview} capability="manage_client_configuration" />} />
+          <Route path="timekeeping-schedule" element={<CompanyTimeRoute page={TimekeepingSchedule} capability="manage_client_administration" />} />
+          <Route path="timekeeping-team" element={<CompanyTimeRoute page={TimekeepingTeam} capability="manage_client_configuration" />} />
+          <Route path="timekeeping-leave" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingLeave /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-work-details" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingWorkDetails /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-clock-rules" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingClockRules /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-hours-report" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingHoursReport /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-roles-access" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration"><TimekeepingRolesAccess /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-pay-stubs" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><TimekeepingPayStubs /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-location-rules" element={<CompanyTimeRoute page={TimekeepingLocationRules} capability="manage_client_configuration" />} />
+          <Route path="timekeeping-workforce-exports" element={<CompanyTimeRoute page={TimekeepingWorkforceExports} capability="manage_client_configuration" />} />
+          <Route path="workforce-history" element={<StaffOnlyRoute><CapabilityRoute capability="manage_external_workforce_history"><ExternalWorkforceHistory /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="timekeeping-activity-history" element={<CompanyTimeRoute page={TimekeepingActivityHistory} capability="manage_client_configuration" />} />
           <Route path="messages" element={<ClientOnlyRoute><ClientMessages /></ClientOnlyRoute>} />
           <Route path="documents" element={<ClientOnlyRoute><ClientDocuments /></ClientOnlyRoute>} />
           <Route path="change-requests" element={<ClientOnlyRoute><ClientChangeRequests /></ClientOnlyRoute>} />
@@ -489,6 +537,7 @@ function AppRoutes() {
         <Route path="reports" element={isClient ? <ClientReports /> : <Reports />} />
         <Route path="reports/overrides" element={<StaffOnlyRoute><CapabilityRoute capability="manage_client_administration"><OverridesReport /></CapabilityRoute></StaffOnlyRoute>} />
         <Route path="reports/client-profitability" element={<CapabilityRoute capability="view_client_profitability"><ClientProfitability /></CapabilityRoute>} />
+        <Route path="reports/accounting-handoff" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><AccountingHandoff /></CapabilityRoute></StaffOnlyRoute>} />
         <Route path="year-end" element={<StaffOnlyRoute><YearEnd /></StaffOnlyRoute>} />
         <Route path="documents" element={<ClientOnlyRoute><ClientDocuments /></ClientOnlyRoute>} />
         <Route path="change-requests" element={<ClientOnlyRoute><ClientChangeRequests /></ClientOnlyRoute>} />
@@ -503,10 +552,17 @@ function AppRoutes() {
         <Route path="tools/invoices/assistant" element={<AdminOnlyRoute><FinanceBookGate><InvoiceMaker /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="tools/invoices/billing-profiles/:profileId/style" element={<AdminOnlyRoute><FinanceBookGate><InvoiceStyleSettings /></FinanceBookGate></AdminOnlyRoute>} />
         <Route path="settings/users" element={<AdminOnlyRoute><Users /></AdminOnlyRoute>} />
+        <Route path="settings/demo-access" element={<AdminOnlyRoute><DemoAccess /></AdminOnlyRoute>} />
         <Route path="settings/organizations" element={<SuperAdminOnlyRoute><Organizations /></SuperAdminOnlyRoute>} />
+        <Route path="settings/tax-practice" element={<OrganizationAdminRoute><TaxPracticeSetup /></OrganizationAdminRoute>} />
+        <Route path="settings/website" element={<OrganizationAdminRoute><WebsiteAdmin mode="organization" /></OrganizationAdminRoute>} />
+        {/* A support view signs in as a client, so it skips the admin gate to show the page's explanation instead of a silent redirect. */}
+        <Route path="settings/organization-package" element={supportToken ? <OrganizationPackage /> : <AdminOnlyRoute><OrganizationPackage /></AdminOnlyRoute>} />
         <Route path="settings/tax-config" element={<AdminOnlyRoute><TaxConfigs /></AdminOnlyRoute>} />
         <Route path="settings/audit-logs" element={<AuditHistoryRoute><AuditLogs /></AuditHistoryRoute>} />
         <Route path="settings/activity" element={<AdminOnlyRoute><Activity /></AdminOnlyRoute>} />
+        <Route path="settings/release-notes" element={<CapabilityRoute capability="manage_release_notes"><ReleaseNotesAdmin /></CapabilityRoute>} />
+        <Route path="settings/employee-legal-text" element={<OrganizationAdminRoute><EmployeeLegalText /></OrganizationAdminRoute>} />
         <Route path="settings/client-documents" element={<StaffOnlyRoute><AdminClientDocumentsPage /></StaffOnlyRoute>} />
         <Route path="settings/client-messages" element={<StaffOnlyRoute><AdminClientMessagesPage /></StaffOnlyRoute>} />
         <Route path="settings/payroll-submissions" element={<StaffOnlyRoute><PayrollPeriodsList audience="staff" /></StaffOnlyRoute>} />
@@ -516,7 +572,7 @@ function AppRoutes() {
         <Route path="payroll-reminders" element={<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><PayrollReminders /></CapabilityRoute>} />
         <Route path="time-tracking-sources" element={<AdminOnlyRoute><TimeTrackingSources /></AdminOnlyRoute>} />
         <Route path="standing-changes" element={<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><StandingChangesSettings /></CapabilityRoute>} />
-        <Route path="pay-schedule-settings" element={<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><PayScheduleSettings /></CapabilityRoute>} />
+        <Route path="pay-schedule-settings" element={<CapabilityRoute capability="payroll_operations" requireCompany><PayScheduleSettings /></CapabilityRoute>} />
         <Route path="settings/clients" element={<StaffOnlyRoute><Clients /></StaffOnlyRoute>} />
       </Route>
 
@@ -528,7 +584,30 @@ function AppRoutes() {
   );
 }
 
+/** A Tax-only login has no Payroll workspace: it lands in Tax Practice and never sees Payroll navigation. */
+function TaxOnlyRoutes(): ReactElement {
+  const { user } = useAuth();
+  return (
+    <FeedbackProvider key={`${user?.id ?? 'signed-out'}:tax`} scopeKey={`${user?.id ?? 'signed-out'}:tax`}>
+      <RouteErrorBoundary>
+        <Suspense fallback={<PageLoader />}>
+          <Routes>
+            <Route path="/tax" element={<ProtectedRoute><TaxPracticeShell /></ProtectedRoute>}>
+              {taxPracticeRoutes}
+            </Route>
+            <Route path="*" element={<Navigate to="/tax" replace />} />
+          </Routes>
+        </Suspense>
+      </RouteErrorBoundary>
+    </FeedbackProvider>
+  );
+}
+
 const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
+const staffClerkLocalization = {
+  reverification: reverificationCopy,
+  unstable__errors: duplicatePhoneClerkErrors,
+};
 
 function AppWithClerk({ children }: { children: React.ReactNode }) {
   if (!clerkPubKey) {
@@ -536,7 +615,7 @@ function AppWithClerk({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
   return (
-    <ClerkProvider publishableKey={clerkPubKey} ui={clerkUi}>
+    <ClerkProvider publishableKey={clerkPubKey} ui={clerkUi} localization={staffClerkLocalization}>
       {children}
     </ClerkProvider>
   );
@@ -546,20 +625,41 @@ function AppFeedback({ children }: { children: ReactNode }) {
   const { user, isLoading: authLoading } = useAuth();
   const { activeCompanyId, activeOrganizationId, loading: companyLoading } = useCompany();
   const { pathname } = useLocation();
-  if (!isPublicPath(pathname) && (authLoading || companyLoading)) return <PageLoader />;
+  if (!isPublicPath(pathname) && (authLoading || companyLoading)) return <AppShellLoader />;
   const financePage = pathname.startsWith('/tools/invoices') || pathname.startsWith('/tools/expenses') || pathname.startsWith('/tools/finance');
   const scope = `${user?.id ?? 'signed-out'}:${activeOrganizationId ?? 'none'}:${financePage ? 'finance' : activeCompanyId ?? 'none'}`;
-  return <FeedbackProvider key={scope} scopeKey={scope}>{children}<HoursSourceConflictDialog /></FeedbackProvider>;
+  return <FeedbackProvider key={scope} scopeKey={scope}>{children}<HoursSourceConflictDialog /><WorksheetDraftPromptDialog /></FeedbackProvider>;
 }
 
 const developmentToken = async () => null;
 
 function StaffWorkspace(): ReactElement {
-  const { user, isAuthenticated } = useAuth();
+  const { user, isAuthenticated, signOutStatus } = useAuth();
   const { pathname } = useLocation();
+  // One "Signing out" screen for every staff surface, including the notices
+  // and supervisor workspace that sit outside ProtectedRoute.
+  if (signOutStatus && signOutStatus !== 'idle' && !isPublicPath(pathname)) {
+    return <SignOutScreen status={signOutStatus} />;
+  }
   const content = <AppFeedback><AppRoutes /></AppFeedback>;
   if (isAuthenticated && user?.role === 'portal_employee') {
     return isPublicPath(pathname) ? content : <EmployeeAppAccessNotice />;
+  }
+  if (isAuthenticated && user?.role === 'tax_only') {
+    if (isPublicPath(pathname)) return content;
+    return <TaxOnlyEntry workspace={<TaxOnlyRoutes />} />;
+  }
+  // A company-scoped time supervisor (#874) gets its own workspace and never
+  // mounts the staff or client shell.
+  if (isAuthenticated && user?.role === 'time_supervisor') {
+    // It mounts no CompanyProvider; SupervisorWorkspace scopes its toasts to the company it selects.
+    return isPublicPath(pathname) ? content : (
+      <RouteErrorBoundary>
+        <Suspense fallback={<PageLoader />}>
+          <SupervisorWorkspace />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
   }
 
   return <CompanyProvider>{content}</CompanyProvider>;
@@ -567,6 +667,13 @@ function StaffWorkspace(): ReactElement {
 
 function AppContents() {
   const { pathname } = useLocation();
+  if (portalHost) {
+    return (
+      <RouteErrorBoundary>
+        <TaxPortalApp host={portalHost} />
+      </RouteErrorBoundary>
+    );
+  }
   // Isolate /assisted-w4 completely from Clerk, AuthProvider, CompanyProvider,
   // Layout, and PostHog so zero manager state or telemetry mounts on the shared device.
   if (isAssistedW4Path(pathname)) {
@@ -575,6 +682,29 @@ function AppContents() {
         <Suspense fallback={<PageLoader />}>
           <AssistedW4SignPage />
         </Suspense>
+      </RouteErrorBoundary>
+    );
+  }
+
+  // Public Personal Tax Intake (with its front-desk kiosk) and the Business
+  // Tax Inquiry at a site's root (#991): same isolation as the templates.
+  if (isPublicIntakePath(pathname)) {
+    return (
+      <RouteErrorBoundary>
+        <PublicTaxIntake />
+      </RouteErrorBoundary>
+    );
+  }
+
+  // The curated public Website templates (#988) render from static site data
+  // only: no Clerk, AuthProvider, CompanyProvider, PostHog, or API call on load.
+  if (isPublicWebsitePath(pathname)) {
+    return (
+      <RouteErrorBoundary>
+        <Routes>
+          <Route path="/website-preview/:templateKey/*" element={<PublicWebsitePreview />} />
+          <Route path="*" element={<Navigate to="/website-preview/accounting_tax_firm" replace />} />
+        </Routes>
       </RouteErrorBoundary>
     );
   }

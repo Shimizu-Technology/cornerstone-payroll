@@ -23,7 +23,7 @@ RSpec.describe PortalFileRequests::Actions, :postgres_concurrency do
     ClientPortalThread.where(company_id: company.id).delete_all
     PortalNotificationDelivery.where(company_id: company.id).delete_all
     PortalNotificationEvent.where(company_id: company.id).delete_all
-    AuditLog.where(company_id: company.id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
     ClientDocument.where(company_id: company.id).delete_all
     User.where(id: [ client.id, *staff.map(&:id) ]).delete_all
     Company.where(id: company.id).delete_all

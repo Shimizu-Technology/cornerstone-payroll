@@ -2,6 +2,9 @@
 
 class PayrollIntakeDocument < ApplicationRecord
   include CompanyFromParent
+  include ScannedUpload
+
+  scans_uploads { storage_reference }
   DOCUMENT_TYPES = %w[pasted_text image pdf other].freeze
   SOURCE_ROLES = %w[pasted_email email_attachment revel_hours supplemental_workbook supporting_document legacy_source].freeze
   VERIFICATION_STATUSES = %w[verified failed legacy_unverified].freeze

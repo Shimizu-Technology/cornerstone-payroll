@@ -33,6 +33,8 @@ class CheckPrintQueueService
         printed: items.count { |item| item.fetch(:eligible) && item.fetch(:status) == "printed" },
         voided: items.count { |item| item.fetch(:status) == "voided" },
         check_stock_type: pay_period.company.check_stock_type,
+        # Saving a number at or past this moves it forward, once confirmed.
+        next_check_number: pay_period.company.next_check_number,
         slot_count: pay_period.company.first_hawaiian_4up_checks? ? FirstHawaiianFourUpCheckGenerator::SLOT_COUNT : 1,
         printer_profile: selected_profile_payload
       }
@@ -60,7 +62,9 @@ class CheckPrintQueueService
   end
 
   def queue_item_for_payroll_item(item)
-    blocker = TimeTracking::FinancialCorrectionService.payment_blocker(item) if !item.voided? && item.net_pay.to_d.positive?
+    if !item.voided? && item.net_pay.to_d.positive?
+      blocker = TimeTracking::FinancialCorrectionService.payment_blocker(item) || source_freshness_blocker
+    end
     eligible = !item.voided? && item.net_pay.to_d.positive? && blocker.nil?
     {
       key: "payroll_item:#{item.id}",
@@ -98,6 +102,14 @@ class CheckPrintQueueService
       eligible: eligible,
       disabled_reason: non_employee_check_disabled_reason(check)
     }
+  end
+
+  # Native time that changed after commit holds every paycheck on the run
+  # until an approved plan covers it, as package generation enforces (p2.10).
+  def source_freshness_blocker
+    return @source_freshness_blocker if defined?(@source_freshness_blocker)
+
+    @source_freshness_blocker = PayrollSourceFreshness.release_blocker(pay_period)
   end
 
   def non_employee_check_disabled_reason(check)

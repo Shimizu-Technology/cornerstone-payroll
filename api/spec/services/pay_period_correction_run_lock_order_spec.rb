@@ -88,7 +88,7 @@ RSpec.describe PayPeriodCorrectionService, :postgres_concurrency do
     PayPeriodCorrectionEvent.where(company_id: company_ids).delete_all
     PayPeriod.where(company_id: company_ids).update_all(superseded_by_id: nil, source_pay_period_id: nil)
     PayPeriod.where(company_id: company_ids).delete_all
-    AuditLog.where(company_id: company_ids).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company_ids).delete_all }
     User.where(company_id: company_ids).delete_all
     Company.where(id: company_ids).delete_all
     Organization.where(id: @organization.id).delete_all

@@ -1,12 +1,24 @@
 # frozen_string_literal: true
 
-# The employee app switch's readiness checks for each demo company, computed
-# in the staff web process's own environment (smoke.sh runs this with
-# staff.env): the real ping to the employee API over HTTPS, its signed
-# attestation, and the database's RLS state. Prints one READINESS line per company.
+# The employee app switch's readiness checks for each employee-app employer
+# that ops/local-prod/fixtures.lock lists (kind employer: Harbor Finch Kitchen
+# and Catering), computed in the staff web process's own environment (smoke.sh
+# runs this with staff.env): the real ping to the employee API over HTTPS, its
+# signed attestation, and the database's RLS state. Other demo companies, such
+# as the office, are not employee-app employers and are not checked. Prints one
+# READINESS line per company.
 
-companies = TenantScope.as_system(reason: "List demo companies for the local smoke check") { Company.active.demo.order(:id).to_a }
-abort "no demo companies" if companies.empty?
+keys = LocalProd::FixtureManifest.load.employer_keys
+abort "ops/local-prod/fixtures.lock lists no employee-app employers" if keys.empty?
+companies = TenantScope.as_system(reason: "List demo companies for the local smoke check") do
+  Company.active.demo.where("test_workspace_manifest ->> 'demo_fixture_key' IN (?)", keys).order(:id).to_a
+end
+missing = keys - companies.map { |company| company.test_workspace_manifest["demo_fixture_key"] }
+abort "no active demo company for employee-app employer(s) #{missing.join(', ')}" if missing.any?
+all_demo = TenantScope.as_system(reason: "List demo companies for the local smoke check") do
+  Company.active.demo.order(:id).map { |company| company.test_workspace_manifest["demo_fixture_key"] }
+end
+puts "DEMO_COMPANIES #{all_demo.join(',')}"
 
 failed = false
 companies.each do |company|

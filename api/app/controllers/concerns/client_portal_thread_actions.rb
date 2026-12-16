@@ -5,6 +5,7 @@ module ClientPortalThreadActions
   include ExplicitCompanyAccess
   include BoundedListPagination
   include PortalAccessTracking
+  include PortalWriteLocks
 
   included do
     before_action :set_portal_thread, only: [ :show, :update, :mark_read, :activity ]
@@ -46,7 +47,7 @@ module ClientPortalThreadActions
     # Serialize per author across conversations, including simultaneous retries,
     # under the canonical company lock chain so attachments never invert locks
     # against document deletion.
-    ModuleSwitch.with_open_locks(current_company, [], expected_organization_id: authorized_company_organization_id) do
+    with_portal_write_locks(current_company) do
       current_user.with_lock do
         created_thread = ClientPortalThread.find_by(company_id: current_company_id, created_by_id: current_user.id, idempotency_key: key) if key
         if created_thread
@@ -92,7 +93,7 @@ module ClientPortalThreadActions
     end
     attrs[:subject] = params[:subject] if params[:subject].present?
 
-    ModuleSwitch.with_open_locks(@thread.company, [], expected_organization_id: authorized_company_organization_id) do
+    with_portal_write_locks(@thread.company) do
       @thread.with_lock do
         @thread.update!(attrs)
         action = case attrs[:status]

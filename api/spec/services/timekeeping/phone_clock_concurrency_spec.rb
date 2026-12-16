@@ -86,6 +86,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       connection = ActiveRecord::Base.connection
       connection.transaction do
         triggers = [
+          [ "timekeeping_shift_attendances", "timekeeping_shift_attendances_append_only" ],
           [ "timekeeping_clock_actions", "timekeeping_clock_actions_append_only" ],
           [ "timekeeping_punches", "timekeeping_punches_append_only" ],
           [ "timekeeping_shifts", "timekeeping_shifts_lifecycle" ],
@@ -97,8 +98,9 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
           connection.execute("ALTER TABLE #{table} DISABLE TRIGGER #{trigger}")
         end
 
-        AuditLog.where(organization_id: organization.id).delete_all
+        with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: organization.id).delete_all }
         EmployeeAppClerkRevocation.where(organization_id: organization.id).delete_all
+        TimekeepingShiftAttendance.where(company_id: company.id).delete_all
         TimekeepingClockAction.where(company_id: company.id).delete_all
         TimekeepingPunch.where(company_id: company.id).delete_all
         TimekeepingShift.where(company_id: company.id).delete_all
@@ -814,10 +816,13 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
       ActiveRecord::Base.connection
     end
 
+    # The handoff launches on the 2026 Form W-4 edition, and Payroll has no final
+    # 2027 edition, so the whole example (fixtures included) stays in 2026
+    # Guam time instead of failing once the calendar reaches January.
     around do |example|
       previous = ENV[AssistedW4ProxyIp::SECRET_ENV]
       ENV[AssistedW4ProxyIp::SECRET_ENV] = "synthetic-assist-proxy"
-      example.run
+      travel_to(Time.find_zone("Pacific/Guam").local(2026, 6, 20, 10)) { example.run }
     ensure
       ENV[AssistedW4ProxyIp::SECRET_ENV] = previous
     end
@@ -851,7 +856,7 @@ RSpec.describe "Timekeeping phone clock concurrency and lock order", :postgres_c
           connection.execute("ALTER TABLE w4_ceremony_versions DISABLE TRIGGER w4_ceremony_versions_append_only")
           W4CeremonyVersion.where(company_id: company_ids).delete_all
           connection.execute("ALTER TABLE w4_ceremony_versions ENABLE TRIGGER w4_ceremony_versions_append_only")
-          AuditLog.where(company_id: other_company.id).delete_all
+          with_audit_log_owner_escape_hatch { AuditLog.where(company_id: other_company.id).delete_all }
           CompanyAssignment.where(user_id: worker.id).delete_all
           ClientOperatingProfile.where(company_id: other_company.id).delete_all
           EmployeeCompensationChange.where(company_id: other_company.id).delete_all

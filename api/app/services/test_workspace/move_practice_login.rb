@@ -52,7 +52,7 @@ module TestWorkspace
         #   -> Company (holds off an archive of the target until the move commits)
         #   -> User (FOR UPDATE)
         org_ids = [ user.organization_id, target_company&.organization_id ].compact.uniq.sort
-        Organization.where(id: org_ids).order(:id).lock("FOR KEY SHARE").load if org_ids.any?
+        OrganizationLock.lock_all!(org_ids, mode: "FOR KEY SHARE", return_records: false) if org_ids.any?
         target_company&.lock!
         user.lock!
         @source_company = user.practice_company

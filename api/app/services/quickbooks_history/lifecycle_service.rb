@@ -100,6 +100,8 @@ module QuickbooksHistory
       return if result.all_verified
 
       raise ArgumentError, "Every original QuickBooks source file must be retained and verified before #{action}"
+    rescue ClientDocumentScanner::Blocked => e
+      raise ArgumentError, e.message
     rescue R2StorageService::ConfigurationError, R2StorageService::DownloadError
       raise ArgumentError, "QuickBooks source files could not be verified before #{action}"
     end

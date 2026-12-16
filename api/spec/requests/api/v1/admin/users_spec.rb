@@ -526,16 +526,6 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
   describe "DELETE /api/v1/admin/users/:id" do
     it "deletes the user while preserving historical records that reference them" do
       document = create(:client_document, company: client_company, uploaded_by: managed_user)
-      invitation = UserInvitation.create!(
-        company: client_company,
-        invited_by: managed_user,
-        email: "pending-client@example.com",
-        name: "Pending Client",
-        role: "client",
-        token: SecureRandom.hex(16),
-        invited_at: Time.current,
-        expires_at: 7.days.from_now
-      )
       change_request = EmployeeChangeRequest.create!(
         company: client_company,
         employee: create(:employee, company: client_company),
@@ -551,7 +541,6 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
 
       expect(response).to have_http_status(:no_content)
       expect(document.reload.uploaded_by_id).to be_nil
-      expect(invitation.reload.invited_by_id).to be_nil
       expect(change_request.reload.requested_by_id).to be_nil
     end
 
@@ -565,6 +554,17 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body).to include("code" => "user_has_retained_history")
       expect(election.reload.created_by_id).to eq(managed_user.id)
+    end
+
+    it "keeps a user who has recorded audit logs, since audit history is append-only" do
+      audit = AuditLog.record!(user: managed_user, company_id: client_company.id,
+        organization_id: organization.id, action: "employees#update", record_type: "employees")
+
+      expect { delete "/api/v1/admin/users/#{managed_user.id}" }.not_to change(User, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "user_has_retained_history")
+      expect(audit.reload.user_id).to eq(managed_user.id)
     end
   end
 
@@ -651,6 +651,16 @@ RSpec.describe "Api::V1::Admin::Users", type: :request do
 
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to include("employee's record")
+    end
+
+    it "refuses a turned-off login that never accepted its invite" do
+      managed_user.update_columns(active: false)
+      expect_any_instance_of(Api::V1::Admin::UsersController).not_to receive(:create_clerk_invitation)
+
+      post "/api/v1/admin/users/#{managed_user.id}/resend_invitation"
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to eq("This login is turned off. Turn it on before resending the invite.")
     end
   end
 

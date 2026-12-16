@@ -15,6 +15,13 @@ class DailyTimeRecordRevisionService
   def call!
     ApplicationRecord.transaction do
       @record.lock!
+      raise Error, "Native clock projections cannot be manually revised here" if @record.native_clock?
+      if @attributes[:source].to_s == DailyTimeRecord::NATIVE_CLOCK_SOURCE ||
+          @attributes[:ledger_key].to_s == DailyTimeRecord::NATIVE_CLOCK_LEDGER_KEY ||
+          @attributes.key?(:projection_fingerprint) ||
+          @attributes.key?(:projection_evidence)
+        raise Error, "Native clock projection attributes cannot be set through manual revision"
+      end
       raise Error, "Only the current time record can be corrected" if @record.superseded_at?
       raise Error, "A correction reason is required" if @attributes[:override_reason].to_s.strip.length < 5
 

@@ -519,9 +519,9 @@ export function ClientReports() {
             <CardContent className="space-y-4 p-4">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-medium text-gray-700">Pay dates</span>
-                <input aria-label="Client report start date" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="h-11 min-w-0 w-full rounded-md border border-gray-300 px-3 text-sm sm:w-auto" />
+                <input aria-label="Client report start date" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="h-11 min-w-0 w-full rounded-md border border-gray-300 px-3 text-sm sm:w-auto sm:min-w-38" />
                 <span className="text-sm text-gray-500">to</span>
-                <input aria-label="Client report end date" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="h-11 min-w-0 w-full rounded-md border border-gray-300 px-3 text-sm sm:w-auto" />
+                <input aria-label="Client report end date" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="h-11 min-w-0 w-full rounded-md border border-gray-300 px-3 text-sm sm:w-auto sm:min-w-38" />
                 <label className="flex min-h-12 items-center gap-2 text-sm text-gray-700">
                   <input type="checkbox" checked={includeZeroPay} onChange={(e) => setIncludeZeroPay(e.target.checked)} className="h-4 w-4 accent-primary" />
                   Include active employees with $0 pay

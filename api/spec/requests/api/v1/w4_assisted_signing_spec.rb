@@ -777,7 +777,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       portal_user = create(:user, role: :portal_employee, organization: company.organization, company: company, clerk_id: "user_later_portal")
       link = EmployeeAccountLink.create!(company: company, employee: employee, user: portal_user, status: "active")
       allow(EmployeeAppSwitch::Enforcement).to receive(:demo_request_allowed?).and_return(true)
-      allow(EmployeeAppSwitch::Enforcement).to receive(:demo_app_open?).and_return(true)
+      allow(EmployeeAppSwitch::Enforcement).to receive(:app_open?).and_return(true)
       allow(EmployeeLinks).to receive(:demo_request_allowed?).and_return(true)
       origin = "https://assisted-w4-demo.shimizu-technology.com"
       get "/api/v1/employee/w4",
@@ -871,7 +871,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(response.parsed_body.fetch("code")).to eq("w4_ssn_attempt_limit")
 
       # Clear lockout audit logs to test W4LockInGuard and timeouts.
-      AuditLog.where(action: W4AssistedSigning::SSN_MISMATCH_ACTION).delete_all
+      with_audit_log_owner_escape_hatch { AuditLog.where(action: W4AssistedSigning::SSN_MISMATCH_ACTION).delete_all }
       allow(W4LockInGuard).to receive(:check!)
         .and_raise(W4LockInGuard::Decrease, W4LockInGuard::DRAFT_MESSAGE)
 
@@ -1018,7 +1018,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       admin_employee = create(:employee, company: company, first_name: "Facilitator", last_name: "Admin", ssn_encrypted: "900-43-4049")
       link = EmployeeAccountLink.create!(company: company, employee: admin_employee, user: admin, status: "active")
       allow(EmployeeAppSwitch::Enforcement).to receive(:demo_request_allowed?).and_return(true)
-      allow(EmployeeAppSwitch::Enforcement).to receive(:demo_app_open?).and_return(true)
+      allow(EmployeeAppSwitch::Enforcement).to receive(:app_open?).and_return(true)
       allow(EmployeeLinks).to receive(:demo_request_allowed?).and_return(true)
       origin = "https://assisted-w4-demo.shimizu-technology.com"
 

@@ -104,6 +104,23 @@ class EmployeeTaxIdHistory < ApplicationRecord
     end
   end
 
+  # Reads every persisted row for encryption readiness under both W-4 and W-9
+  # RLS access scopes without exposing values to logs.
+  def self.each_for_encryption_readiness(attributes, batch_size: 100, &block)
+    Rails.logger.silence do
+      with_access("agency_copy") do
+        scope = unscoped.select(primary_key, *attributes)
+        scope = scope.where(w9_tin_key: nil) if column_names.include?("w9_tin_key")
+        scope.find_each(batch_size: batch_size, &block)
+      end
+      return unless column_names.include?("w9_tin_key")
+
+      with_access("w9_agency_copy") do
+        unscoped.where.not(w9_tin_key: nil).select(primary_key, *attributes).find_each(batch_size: batch_size, &block)
+      end
+    end
+  end
+
   def self.with_access(purpose)
     transaction(requires_new: true) do
       connection = self.connection

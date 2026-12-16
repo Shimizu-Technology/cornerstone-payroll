@@ -208,7 +208,8 @@ interface DialogProps {
   onOpenChange: (open: boolean) => void;
   children: React.ReactNode;
   dismissOnEscape?: boolean;
-  placement?: 'center' | 'left';
+  /** right: a slide-over panel on wide screens and a full-width sheet on phones. */
+  placement?: 'center' | 'left' | 'right';
   returnFocusRef?: React.RefObject<HTMLElement | null>;
   onAfterClose?: () => void;
 }
@@ -366,9 +367,10 @@ export function Dialog({ open, onOpenChange, children, dismissOnEscape = true, p
         onClick={() => onOpenChange(false)}
       />
 
-      <div className={cn('relative z-10 h-full', placement === 'left' ? 'pointer-events-none flex items-stretch' : 'overflow-y-auto p-4 sm:p-6')}
+      <div className={cn('relative z-10 h-full', placement === 'left' ? 'pointer-events-none flex items-stretch' : placement === 'right' ? 'pointer-events-none flex items-stretch justify-end' : 'overflow-y-auto overscroll-contain p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-6')}
         onClick={(event) => { if (event.target === event.currentTarget) onOpenChange(false); }}>
-        {placement === 'left' ? <div className="pointer-events-auto h-full w-[86vw] max-w-[320px]">{children}</div> : (
+        {placement === 'left' ? <div className="pointer-events-auto h-full w-[86vw] max-w-[320px]">{children}</div>
+          : placement === 'right' ? <div className="pointer-events-auto h-full w-full sm:max-w-xl lg:max-w-2xl">{children}</div> : (
           <div className="flex min-h-full items-end justify-center py-0 sm:items-center sm:py-4 [&:has(.dialog-center-mobile)]:items-center [&:has(.dialog-top)]:items-start [&:has(.dialog-top)]:pt-8 sm:[&:has(.dialog-top)]:pt-12"
             onClick={(event) => { if (event.target === event.currentTarget) onOpenChange(false); }}>
             <div className="relative w-full max-w-lg [&:has(.dialog-wide)]:max-w-7xl [&:has(.dialog-full)]:max-w-none">{children}</div>
@@ -446,13 +448,36 @@ export function DialogTitle({
   );
 }
 
+// Base Tailwind text-color classes (e.g. text-neutral-300, text-white/80, text-[#fff], !text-rose-100).
+// Sizes (text-sm), alignment (text-left), opacity-only (text-opacity-50) and responsive variants (sm:text-*) don't count.
+const NAMED_TEXT_COLOR = /^(white|black|inherit|current|transparent)(\/(\d+|\[[^\]]+\]))?$/;
+const SHADED_TEXT_COLOR = /^(?!opacity-)[a-z]+-\d{2,3}(\/(\d+|\[[^\]]+\]))?$/;
+const ARBITRARY_TEXT_COLOR = /^\[(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla|oklch|oklab|hwb|lab|lch|color-mix)\([^)]+\)|color:[^\]]+)\](\/(\d+|\[[^\]]+\]))?$/;
+
+function hasBaseTextColor(className?: string): boolean {
+  if (!className) return false;
+  return className.trim().split(/\s+/).some((rawToken) => {
+    if (!rawToken) return false;
+    // Variant-prefixed classes (e.g. sm:text-neutral-300) only apply inside the variant,
+    // so keep the base default color outside it.
+    if (rawToken.includes(':') && !rawToken.startsWith('text-[') && !rawToken.startsWith('!text-[')) return false;
+    const token = rawToken.startsWith('!') ? rawToken.slice(1) : rawToken;
+    if (!token.startsWith('text-')) return false;
+    const value = token.slice('text-'.length);
+    return NAMED_TEXT_COLOR.test(value) || SHADED_TEXT_COLOR.test(value) || ARBITRARY_TEXT_COLOR.test(value);
+  });
+}
+
 export function DialogDescription({
   className,
   ...props
 }: React.HTMLAttributes<HTMLParagraphElement>) {
+  // cn doesn't merge conflicting classes, and the stylesheet would let the
+  // default grey win over a lighter color on a dark header. A caller's base
+  // color replaces the default instead.
   return (
     <p
-      className={cn('text-sm text-neutral-600', className)}
+      className={cn('text-sm', !hasBaseTextColor(className) && 'text-neutral-600', className)}
       {...props}
     />
   );

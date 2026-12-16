@@ -80,6 +80,14 @@ describe('assignment picker grouping', () => {
     expect(groups.unavailable.map(option => option.selectable)).toEqual([true, false, false]);
   });
 
+  it('never offers a time supervisor a practice copy or test workspace', () => {
+    const groups = groupAssignmentCompanies(all, 'time_supervisor', [10]);
+    expect(ids(groups.production)).toEqual([1]);
+    expect(groups.practice).toEqual([]);
+    expect(groups.unavailable).toEqual([]);
+    expect(assignmentCompanyIdsForRole('time_supervisor', [1, 10], all)).toEqual([1]);
+  });
+
   it('keeps a client login to real clients or exactly one practice copy', () => {
     expect(toggleAssignment('client', [1], ready, all)).toEqual([10]);
     expect(toggleAssignment('client', [10], live, all)).toEqual([1]);

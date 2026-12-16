@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 # Pending records survive queue outages and worker termination. Reconcile a
-# bounded page on the existing scheduler; updated_at is the retry cooldown.
+# bounded page per upload type on the existing scheduler; updated_at is the
+# retry cooldown.
 class ClientDocumentScanRecoveryJob < ApplicationJob
   self.rls_mode = :system
 
@@ -13,16 +14,28 @@ class ClientDocumentScanRecoveryJob < ApplicationJob
   def perform
     return unless ClientDocumentScanner.adapter.initial_status == "pending"
 
-    ClientDocument.where(scan_status: "pending", updated_at: ...STALE_AFTER.ago)
-      .order(:updated_at, :id).limit(BATCH_SIZE).each do |document|
-      claimed = ClientDocument.where(id: document.id, scan_status: "pending", updated_at: document.updated_at)
+    recover(ClientDocument.all) { |document| ScanClientDocumentJob.perform_later(document.id) }
+    ClientDocumentScanner::SCANNED_UPLOAD_TYPES.each do |type|
+      model = type.constantize
+      recover(model.upload_scan_states, column: model.upload_scan_status_column) do |state|
+        ScanUploadJob.perform_later(type, model.upload_scan_record_id(state))
+      end
+    end
+  end
+
+  private
+
+  def recover(states, column: "scan_status")
+    states.where(column => "pending", updated_at: ...STALE_AFTER.ago)
+      .order(:updated_at, :id).limit(BATCH_SIZE).each do |state|
+      claimed = states.where(id: state.id, column => "pending", updated_at: state.updated_at)
         .update_all(updated_at: Time.current)
       next unless claimed == 1
 
       begin
-        ScanClientDocumentJob.perform_later(document.id)
+        yield state
       rescue StandardError => e
-        Rails.logger.error("Client document scan recovery enqueue failed for #{document.id}: #{e.class}")
+        Rails.logger.error("Upload scan recovery enqueue failed for #{state.class.name} #{state.id}: #{e.class}")
       end
     end
   end

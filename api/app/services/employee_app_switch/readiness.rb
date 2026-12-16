@@ -236,7 +236,7 @@ module EmployeeAppSwitch
       name = "The database enforces company separation (row-level security on)"
       if database_state[:enforced]
         # Verified enforcement retires early access for good.
-        Enforcement.retire_windows! if @retire_windows
+        Enforcement.retire_windows! if @retire_windows && !Enforcement.enclosing_transaction?
         return check(:rls_database, name, true, nil)
       end
 

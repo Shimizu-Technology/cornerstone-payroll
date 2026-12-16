@@ -54,9 +54,9 @@ RSpec.describe "TimeTracking::ExactLineCorrectionService concurrent commit recei
     company.assign_check_numbers!([ item ])
     item.reload
     item.update!(check_printed_at: Time.current)
-    item.mark_delivered!(
+    item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay,
       user: actor,
-      delivered_on: database_guam_today,
+      delivered_on: item.pay_period.pay_date,
       delivery_method: "hand_delivery",
       attestation: true,
       evidence_reference: "Synthetic verified delivery #{batch_suffix}"
@@ -344,11 +344,11 @@ RSpec.describe "TimeTracking::ExactLineCorrectionService concurrent commit recei
               connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
               CompanyModuleSwitch.where(company_id: company_ids).delete_all
               connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
-              AuditLog.where(company_id: company_ids).delete_all
+              with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company_ids).delete_all }
               CompanyAssignment.where(company_id: company_ids).delete_all
             end
 
-            AuditLog.where(organization_id: org.id).delete_all if org
+            with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: org.id).delete_all } if org
             User.where(id: users.map(&:id)).delete_all if users.any?
             Organization.where(id: org.id).update_all(primary_company_id: nil) if org
             FinanceBook.where(organization_id: org.id).delete_all if org

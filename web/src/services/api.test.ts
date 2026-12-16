@@ -1,5 +1,6 @@
 import { apiErrorMessage } from './api';
 import { registerHoursSourcePrompt } from './hours-source-choice';
+import { nativeHoursPreviewApi } from './native-hours-preview';
 import { errorRecovery } from '@/lib/error-recovery';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -14,7 +15,7 @@ vi.hoisted((): void => {
   });
 });
 
-import { adminClientDocumentsApi, clientDocumentsApi, apiClient, companyAssignmentsApi, employeesApi, nonEmployeeChecksApi, payPeriodsApi, payrollItemsApi, payrollLiabilityCenterApi, reportsApi, resolveApiUrl, setAuthToken, setAuthTokenProvider, timeTrackingSourcesApi } from './api';
+import { adminClientDocumentsApi, clientDocumentsApi, apiClient, companyAssignmentsApi, employeesApi, nonEmployeeChecksApi, payPeriodsApi, payrollItemsApi, payrollLiabilityCenterApi, reportsApi, resolveApiUrl, setAuthToken, setAuthTokenProvider, taxStaffAccessGrantsApi, timeTrackingSourcesApi } from './api';
 
 describe('API URL resolution', (): void => {
   it('resolves a same-origin API path against the current origin', (): void => {
@@ -37,6 +38,23 @@ describe('ApiClient company identity', (): void => {
     apiClient.setActiveCompanyId(null);
     apiClient.setActiveOrganizationId(null);
     vi.restoreAllMocks();
+  });
+
+  it('reads and generates native-hours previews at the versioned payroll endpoint', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}));
+    apiClient.setActiveCompanyId(7);
+
+    await nativeHoursPreviewApi.getPreview(42, 9);
+    await nativeHoursPreviewApi.generatePreview(42);
+
+    const calls = fetchMock.mock.calls.map(([input, options]) => {
+      const url = new URL(String(input));
+      return [options?.method, url.pathname, url.search, new Headers(options?.headers).get('X-Company-Id')];
+    });
+    expect(calls).toEqual([
+      ['GET', '/api/v1/admin/pay_periods/42/native_hours_preview', '?employee_id=9', '7'],
+      ['POST', '/api/v1/admin/pay_periods/42/native_hours_preview', '', '7'],
+    ]);
   });
 
   it('retries the original write with accumulated source decisions and the same tenant', async () => {
@@ -102,6 +120,25 @@ describe('ApiClient company identity', (): void => {
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(`?host=${host}`), { credentials: 'omit', cache: 'no-store', signal });
   });
 
+  it('asks for tax portal branding as a simple request: no token, cookies, headers or company (#990)', async () => {
+    const host = 'sample-firm.portal.portal-base.example.test';
+    const tokenProvider = vi.fn().mockResolvedValue('portal-token');
+    const signal = new AbortController().signal;
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ name: 'Sample Tax Firm', portal_host_label: 'sample-firm' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'tax_isolation_unavailable' }), { status: 503 }));
+    apiClient.setActiveCompanyId(7);
+    setAuthTokenProvider(tokenProvider);
+
+    await expect(apiClient.getTaxPortalBranding(host, signal)).resolves.toEqual({ name: 'Sample Tax Firm', portal_host_label: 'sample-firm' });
+    await expect(apiClient.getTaxPortalBranding(host, signal)).resolves.toBeNull();
+    await expect(apiClient.getTaxPortalBranding(host, signal)).rejects.toMatchObject({ status: 503 });
+    expect(tokenProvider).not.toHaveBeenCalled();
+    // No headers at all, so no Content-Type: a closed portal host needs no CORS preflight.
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(`/public/tax_portal_branding?host=${host}`), { credentials: 'omit', cache: 'no-store', signal });
+  });
+
   it('keeps the initiating company while auth token resolution is pending', async (): Promise<void> => {
     let markTokenRequested: (() => void) | undefined;
     const tokenRequested = new Promise<void>((resolve): void => {
@@ -157,6 +194,37 @@ describe('ApiClient company identity', (): void => {
     expect(new Headers(fetchMock.mock.calls[1][1]?.headers).has('X-Organization-Id')).toBe(false);
   });
 
+  it('sends the selected organization, but never the finance book, on Tax Practice requests', async (): Promise<void> => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const sendTaxRequests = async () => {
+      await apiClient.get('/tax_practice/context');
+      await apiClient.postForm('/tax_practice/imports', new FormData());
+      await apiClient.getBlobWithParams('/tax_practice/returns/1/export', { year: 2026 });
+    };
+
+    apiClient.setActiveOrganizationId(3);
+    apiClient.setActiveFinanceBookId(9);
+    await sendTaxRequests();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const call of fetchMock.mock.calls) {
+      const headers = new Headers(call[1]?.headers);
+      expect(headers.get('X-Organization-Id')).toBe('3');
+      expect(headers.has('X-Finance-Book-Id')).toBe(false);
+    }
+
+    // A Tax-only login has no organization list, so the server uses its own organization.
+    fetchMock.mockClear();
+    apiClient.setActiveOrganizationId(null);
+    await sendTaxRequests();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const call of fetchMock.mock.calls) {
+      const headers = new Headers(call[1]?.headers);
+      expect(headers.has('X-Organization-Id')).toBe(false);
+      expect(headers.has('X-Finance-Book-Id')).toBe(false);
+    }
+  });
+
   it('sends the selected organization, but not the finance book, for client profitability', async (): Promise<void> => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
@@ -173,6 +241,65 @@ describe('ApiClient company identity', (): void => {
       expect(headers.has('X-Finance-Book-Id')).toBe(false);
       expect(headers.has('X-Company-Id')).toBe(false);
     }
+  });
+
+  it('sends the selected organization (without company or finance book) on all admin release-note requests', async (): Promise<void> => {
+    const { adminReleaseNotesApi, releaseNotesApi } = await import('./release-notes-api');
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if ((init?.method || 'GET').toUpperCase() === 'GET' && url.endsWith('/screenshots/9')) {
+        return new Response(new Blob(['png'], { type: 'image/png' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    apiClient.setActiveCompanyId(77);
+    apiClient.setActiveOrganizationId(2);
+    apiClient.setActiveFinanceBookId(9);
+
+    const payload = {
+      title: 'Org B update',
+      what_changed: 'Changed',
+      why: 'Why',
+      where_label: null,
+      where_path: null,
+      who_it_affects: null,
+      audience: 'firm_staff' as const,
+      category: 'new' as const,
+      released_on: '2026-12-08',
+      module_switch_key: null,
+      platform_module_key: null,
+      required_capability: null,
+      major: false,
+    };
+
+    await adminReleaseNotesApi.list();
+    await adminReleaseNotesApi.create(payload);
+    await adminReleaseNotesApi.update(1, payload, 3);
+    await adminReleaseNotesApi.approve(1, 4);
+    await adminReleaseNotesApi.publish(1, 5);
+    await adminReleaseNotesApi.unpublish(1, 6);
+    await adminReleaseNotesApi.uploadScreenshot(1, new File(['png'], 'shot.png', { type: 'image/png' }), 'Demo shot', 7);
+    await adminReleaseNotesApi.deleteScreenshot(1, 9, 8);
+    await adminReleaseNotesApi.destroy(1, 9);
+    await releaseNotesApi.fetchScreenshotBlob('/api/v1/admin/release_notes/1/screenshots/9', null);
+
+    expect(fetchMock).toHaveBeenCalledTimes(10);
+    for (const call of fetchMock.mock.calls) {
+      const headers = new Headers(call[1]?.headers);
+      expect(headers.get('X-Organization-Id')).toBe('2');
+      expect(headers.has('X-Finance-Book-Id')).toBe(false);
+      expect(headers.has('X-Company-Id')).toBe(false);
+    }
+
+    // Confirm lock_version is transmitted on update, approve, publish, unpublish, upload, delete screenshot, and destroy
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body)).lock_version).toBe(3);
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body)).lock_version).toBe(4);
+    expect(JSON.parse(String(fetchMock.mock.calls[4][1]?.body)).lock_version).toBe(5);
+    expect(JSON.parse(String(fetchMock.mock.calls[5][1]?.body)).lock_version).toBe(6);
+    expect((fetchMock.mock.calls[6][1]?.body as FormData).get('lock_version')).toBe('7');
+    expect(JSON.parse(String(fetchMock.mock.calls[7][1]?.body)).lock_version).toBe(8);
+    expect(JSON.parse(String(fetchMock.mock.calls[8][1]?.body)).lock_version).toBe(9);
   });
 
   it('keeps the initiating organization on downloads while the auth token is pending', async (): Promise<void> => {
@@ -196,6 +323,19 @@ describe('ApiClient company identity', (): void => {
     for (const call of fetchMock.mock.calls) expect(new Headers(call[1]?.headers).get('X-Organization-Id')).toBe('2');
     expect(new Headers(fetchMock.mock.calls[0][1]?.headers).has('X-Finance-Book-Id')).toBe(false);
     for (const call of fetchMock.mock.calls.slice(1)) expect(new Headers(call[1]?.headers).get('X-Finance-Book-Id')).toBe('9');
+  });
+
+  it('lets one request name its own financial book without changing the active one', async (): Promise<void> => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+
+    apiClient.setActiveOrganizationId(2);
+    apiClient.setActiveFinanceBookId(9);
+    await apiClient.get('/admin/invoice_recipients', { active: true }, { financeBookId: 10 });
+    await apiClient.get('/admin/invoice_recipients', { active: true });
+
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('X-Finance-Book-Id')).toBe('10');
+    expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('X-Finance-Book-Id')).toBe('9');
   });
 
   it('sends the selected book on finance JSON, upload, and download requests', async (): Promise<void> => {
@@ -571,6 +711,17 @@ describe('API failure feedback across request types', () => {
 });
 
 describe('actionable API errors', () => {
+  it('keeps changed-employee-time conflicts free of the generic reload advice', () => {
+    const client = 'Employee time changed after this payroll was prepared. Cornerstone needs to recheck the updated time before you can approve it.';
+    expect(apiErrorMessage({ code: 'payroll_time_changed', error: client }, 409)).toBe(client);
+    expect(apiErrorMessage({ code: 'payroll_source_changed', error: 'Time changed after Cornerstone approval.' }, 409)).toBe('Time changed after Cornerstone approval.');
+    expect(apiErrorMessage({ error: 'Record changed.' }, 409)).toContain('Reload the record');
+  });
+  it('keeps Payroll time apply conflicts free of the generic reload advice', () => {
+    for (const code of ['stale_manifest', 'already_on_another_run', 'projection_pending', 'payroll_approved', 'payroll_committed']) {
+      expect(apiErrorMessage({ code, error: 'Specific next step.' }, 409)).toBe('Specific next step.');
+    }
+  });
   it('retains validation details with readable field labels and deduplicates messages', () => {
     expect(apiErrorMessage({ error: 'Validation failed', errors: ['Validation failed'], details: { prior_year_fica_wages: ['must be verified'], plan_source_reference: ['is required'] } }, 422))
       .toBe('Validation failed; Prior-year Social Security wages: must be verified; Plan document or administrator reference: is required');
@@ -661,5 +812,33 @@ describe('MoSa import upload', () => {
   it('sends the tip fallback only when the upload step offered it', async () => {
     expect(await sentFields(false)).toContain('tips_paid_out_from_tips');
     expect(await sentFields(undefined)).not.toContain('tips_paid_out_from_tips');
+  });
+});
+
+describe('taxStaffAccessGrantsApi.update organization scoping', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('sends X-Organization-Id header when organizationId is provided and omits it otherwise', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ data: { id: 41 } }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    );
+
+    await taxStaffAccessGrantsApi.update(41, { tax_role: 'admin', tax_user_id: 901, expected_updated_at: '2026-12-06T00:00:00.123456Z' }, 77);
+    await taxStaffAccessGrantsApi.update(41, { tax_role: 'employee' });
+
+    const [firstUrl, firstOptions] = fetchMock.mock.calls[0];
+    expect(String(firstUrl)).toContain('/admin/tax_staff_access_grants/41');
+    expect(firstOptions?.method).toBe('PATCH');
+    expect(new Headers(firstOptions?.headers).get('X-Organization-Id')).toBe('77');
+    expect(JSON.parse(String(firstOptions?.body))).toEqual({
+      tax_staff_access_grant: {
+        tax_role: 'admin',
+        tax_user_id: 901,
+        expected_updated_at: '2026-12-06T00:00:00.123456Z',
+      },
+    });
+
+    const [, secondOptions] = fetchMock.mock.calls[1];
+    expect(new Headers(secondOptions?.headers).has('X-Organization-Id')).toBe(false);
   });
 });

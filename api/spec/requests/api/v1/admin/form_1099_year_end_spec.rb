@@ -3,7 +3,7 @@
 require "rails_helper"
 require "pdf/reader"
 
-RSpec.describe "1099 payees, sign-off and official copies", type: :request do
+RSpec.describe "1099 payees, sign-off and official copies", :check_write_guard, type: :request do
   let!(:company) do
     create(:company, name: "Tumon Bakery", ein: "98-7654321", address_line1: "123 Marine Corps Dr", city: "Tamuning",
       state: "GU", zip: "96913", phone: "671-555-0100", email: "office@tumonbakery.example")

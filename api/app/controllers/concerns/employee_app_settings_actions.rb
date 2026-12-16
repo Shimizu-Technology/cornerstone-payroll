@@ -235,7 +235,8 @@ module EmployeeAppSettingsActions
       previous_variants = current_company.brand_logo_variants
       branding = current_company.branding.is_a?(Hash) ? current_company.branding.except("logo_url") : {}
       current_company.update!(brand_logo_storage_key: nil, brand_logo_content_type: nil, brand_logo_sha256: nil,
-                              brand_logo_byte_size: nil, brand_logo_variants: {}, branding: branding)
+                              brand_logo_byte_size: nil, brand_logo_variants: {}, branding: branding,
+                              brand_logo_scan_status: "not_scanned")
       record_settings_audit!("employee_app_settings#remove_logo", before, logo_values(current_company))
     end
     TenantLogoStorageService.new.delete_logo_objects(previous_key, previous_variants) if previous_key

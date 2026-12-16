@@ -39,6 +39,26 @@ export function ReadinessOverrideActions(props: ReadinessActionsProps) {
   return <AuthorizedReadinessActions key={`${props.companyId}:${props.employeeId}:${props.payPeriodId ?? "profile"}`} {...props} />;
 }
 
+// Focuses the target once the closing dialog has released the page. The
+// dialog keeps the page inert until it unmounts, which a slow device may not
+// have done by the next frame, so this tries each frame until the target can
+// take focus. It runs on its own, so it still works when the save unmounts
+// this component (a pay run row that leaves the roster).
+const FOCUS_FRAMES = 60;
+function focusOnceReleased(target: () => HTMLElement | null | undefined): void {
+  let frames = 0;
+  const attempt = (): void => {
+    const element = target();
+    if (element?.isConnected && !element.closest('[inert]')) {
+      element.focus();
+      return;
+    }
+    frames += 1;
+    if (frames < FOCUS_FRAMES) requestAnimationFrame(attempt);
+  };
+  requestAnimationFrame(attempt);
+}
+
 function AuthorizedReadinessActions({ companyId, employeeId, employeeName, gateEnforced, payPeriodId, disabled, fallbackFocusRef, onUpdated }: ReadinessActionsProps) {
   const [action, setAction] = useState<ReadinessAction | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -104,7 +124,7 @@ function AuthorizedReadinessActions({ companyId, employeeId, employeeName, gateE
         setAttempt(current => current + 1);
         onUpdated(action.type);
         if (action.type !== 'grant' || payPeriodId) {
-          requestAnimationFrame(() => (fallbackFocusRef?.current ?? noticeRef.current ?? triggerRef.current)?.focus());
+          focusOnceReleased(() => fallbackFocusRef?.current ?? noticeRef.current ?? triggerRef.current);
         }
       }} />}
   </div>;

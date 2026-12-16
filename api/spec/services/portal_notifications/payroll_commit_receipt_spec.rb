@@ -632,11 +632,11 @@ RSpec.describe "PortalNotifications.enqueue_commit_receipt_after_commit! outer-t
           ActiveRecord::Base.connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
           CompanyModuleSwitch.where(company_id: company.id).delete_all
           ActiveRecord::Base.connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
-          AuditLog.where(company_id: company.id).delete_all
+          with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
           CompanyAssignment.where(company_id: company.id).delete_all
         end
 
-        AuditLog.where(organization_id: org.id).delete_all if org
+        with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: org.id).delete_all } if org
         User.where(id: staff.id).delete_all if staff
         Organization.where(id: org.id).update_all(primary_company_id: nil) if org
         FinanceBook.where(organization_id: org.id).delete_all if org
@@ -903,9 +903,9 @@ RSpec.describe "PortalNotifications.enqueue_commit_receipt_after_commit! outer-t
         company.assign_check_numbers!([ item ])
         item.reload
         item.update!(check_printed_at: Time.current)
-        item.mark_delivered!(
+        item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay,
           user: staff,
-          delivered_on: database_guam_today,
+          delivered_on: item.pay_period.pay_date,
           delivery_method: "hand_delivery",
           attestation: true,
           evidence_reference: "Synthetic verified delivery #{suffix}"

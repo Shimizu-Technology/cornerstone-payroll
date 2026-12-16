@@ -47,8 +47,8 @@ RSpec.describe "W-2c filing evidence canonical lock order concurrency", :postgre
         PayrollFilingEvent.where(company_id: @company.id).delete_all
         PayrollFilingRecord.where(company_id: @company.id).delete_all
         ClientDocument.where(company_id: @company.id).delete_all
-        AuditLog.where(company_id: @company.id).delete_all
-        AuditLog.where(organization_id: @organization.id).delete_all
+        with_audit_log_owner_escape_hatch { AuditLog.where(company_id: @company.id).delete_all }
+        with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: @organization.id).delete_all }
         CompanyModuleSwitch.where(company_id: @company.id).delete_all
         Employee.where(company_id: @company.id).delete_all
         Department.where(company_id: @company.id).delete_all

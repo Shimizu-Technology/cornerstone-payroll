@@ -20,6 +20,9 @@ module Api
         before_action :authenticate_token!
         before_action :require_explicit_scope!
         include CompanyRlsScoped
+        include FirmOperationsWriteGuard
+        before_action :require_draft_write!, only: %i[create_invoice update_invoice]
+        before_action :enforce_firm_ops_entitlement!
 
         def context
           render_scoped(book: @book.as_json(only: %i[id organization_id company_id name legal_name kind active]),
@@ -55,7 +58,7 @@ module Api
         end
 
         def recipients
-          rows = InvoiceRecipient.where(finance_book_id: @book.id, organization_id: @token.organization_id).active.alphabetical
+          rows = InvoiceRecipient.payroll_visible.where(finance_book_id: @book.id, organization_id: @token.organization_id).active.alphabetical
           render_scoped(recipients: rows.as_json(only: %i[id name email active]))
         end
 
@@ -65,8 +68,6 @@ module Api
         end
 
         def create_invoice
-          return unless require_draft_write!
-
           attributes, items = draft_input
           raise ArgumentError, "Choose an invoice recipient" if attributes[:invoice_recipient_id].blank?
           raise ArgumentError, "Choose a billing profile" if attributes[:invoice_billing_profile_id].blank?
@@ -101,8 +102,6 @@ module Api
         end
 
         def update_invoice
-          return unless require_draft_write!
-
           invoice = invoice_scope.find(params[:id])
           attributes, items = draft_input
           validate_party!(InvoiceRecipient, attributes[:invoice_recipient_id], "Invoice recipient", current_id: invoice.invoice_recipient_id) if attributes[:invoice_recipient_id].present?
@@ -153,6 +152,10 @@ module Api
           "Finance book token can write organization-scoped audit events"
         end
 
+        def firm_ops_organization
+          @token.organization
+        end
+
         def require_draft_write!
           return true if @token.scopes.include?("draft_write")
 
@@ -181,8 +184,10 @@ module Api
           [ attributes, items ]
         end
 
+        # A Tax Practice recipient reads as not found (#976).
         def validate_party!(model, id, label, current_id: nil)
-          party = model.find_by(id: id, organization_id: @token.organization_id, finance_book_id: @book.id)
+          relation = model == InvoiceRecipient ? InvoiceRecipient.payroll_visible : model
+          party = relation.find_by(id: id, organization_id: @token.organization_id, finance_book_id: @book.id)
           raise ArgumentError, "#{label} not found in this book" unless party
           raise ArgumentError, "#{label} is archived" unless party.active? || party.id == current_id
         end
@@ -278,8 +283,10 @@ module Api
           render json: data.merge(scope: { organization_id: @token.organization_id, finance_book_id: @book.id })
         end
 
+        # Finance API tokens never see a Tax Practice invoice (#976): a guessed
+        # ID is a 404.
         def invoice_scope
-          Invoice.where(organization_id: @token.organization_id, finance_book_id: @book.id)
+          Invoice.payroll_visible.where(organization_id: @token.organization_id, finance_book_id: @book.id)
         end
 
         def expense_scope

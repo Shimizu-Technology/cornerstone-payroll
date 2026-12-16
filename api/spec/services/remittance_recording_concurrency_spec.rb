@@ -45,7 +45,7 @@ RSpec.describe "Remittance recording locks", :postgres_concurrency do
           CompanyModuleSwitch.where(company: @company).delete_all
         end
         PayPeriod.where(company: @company).delete_all
-        AuditLog.where(company: @company).delete_all
+        with_audit_log_owner_escape_hatch { AuditLog.where(company: @company).delete_all }
         User.where(company: @company).delete_all
         Company.where(id: @company.id).delete_all
         Organization.where(id: @company.organization_id).delete_all

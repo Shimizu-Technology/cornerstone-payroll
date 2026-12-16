@@ -41,7 +41,9 @@ module Api
           result = AuditedClientDocumentUpload.call(
             company_id: current_company_id, current_user: current_user,
             params: params.merge(visible_to_client: true),
-            expected_organization_id: authorized_company_organization_id
+            expected_organization_id: authorized_company_organization_id,
+            organization_lock: "FOR SHARE",
+            on_locked: ->(locked) { PlatformEntitlements.require_module!(locked, CLIENT_PORTAL_MODULE) }
           ) do |uploaded|
             next if uploaded.replayed
 
@@ -112,7 +114,7 @@ module Api
         def destroy
           file_keys = nil
           disposition = nil
-          ModuleSwitch.with_open_locks(@document.company, [],
+          client_portal_write_locks(@document.company,
             expected_organization_id: authorized_company_organization_id,
             company_lock: "FOR NO KEY UPDATE") do
             @document.with_lock do

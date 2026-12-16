@@ -2,7 +2,7 @@
 
 **Related docs:** [Technical Recovery Drill (M3)](RECOVERY_DRILL.md) · [Staging environment](../STAGING_ENVIRONMENT.md) · [Payroll write maintenance](WRITE_MAINTENANCE.md)
 
-Both capabilities are **off by default (no-op)** until Leon sets the environment variables below on Render. Nothing writes to the backup bucket or sends alert emails without explicit configuration.
+Backups and error alerts are configured in Oregon. Both are off by default in a new environment until the Render variables below are set.
 
 > **Privacy rule:** Never place real SSNs, EINs, bank/routing numbers, employee names, tokens, or personal credentials in Git, PRs, or chat. Error alert emails scrub messages automatically and never include request params, headers, bodies, user names, or record contents.
 
@@ -12,18 +12,18 @@ Both capabilities are **off by default (no-op)** until Leon sets the environment
 
 ### A. Daily Document Backup (`StorageBackupJob`)
 
-Scheduled daily at **3:30 AM ChST** (`30 3 * * * Pacific/Guam`) in `api/config/recurring.yml`. It reads from the primary Cloudflare R2 bucket using the existing `R2_*` credentials and copies missing or changed objects to a **separate provider-neutral S3 backup bucket** (AWS S3 in `ap-southeast-1` with bucket versioning, Object Lock in governance mode with 30-day default retention, and bucket-default SSE-S3 encryption) using independent credentials.
+At **3:30 AM ChST** daily (`30 3 * * * Pacific/Guam` in `api/config/recurring.yml`), the job reads `cornerstone-payroll-wnam` in Cloudflare R2 with the existing `R2_*` credentials. It uses separate credentials to copy missing or changed objects to AWS S3 `cornerstone-payroll-backups-usw2` in `us-west-2` (Oregon). The bucket has versioning, Object Lock in governance mode with 30-day default retention, and SSE-S3 encryption.
 
 - **Primary R2 bucket:** read-only (`ListObjectsV2`, `GetObject`). Never writes to or deletes from the primary bucket.
 - **Backup S3 bucket:** append / new-version only (`ListObjectsV2`, `HeadObject`, `PutObject`). Never calls `DeleteObject`. Overwriting a changed object creates a new S3 version; deleted primary objects remain preserved in the backup bucket.
 - **Encryption:** uses bucket-default SSE-S3 (`AES256`); no client-side encryption is required.
 
-Set on **`cornerstone-payroll-background-worker`** (and optionally **`cornerstone-payroll`** if you want to run `operations:storage_backup:run` from the web service shell):
+Set on **`cornerstone-payroll-usw-worker`** (and optionally **`cornerstone-payroll-usw`** if you want to run `operations:storage_backup:run` from the web service shell):
 
 | Variable | Required to activate | Example / Default | Purpose |
 |---|---|---|---|
-| `BACKUP_S3_BUCKET` | Yes | `cornerstone-payroll-backups` | Separate private AWS S3 backup bucket (versioning + Object Lock governance 30-day default retention + SSE-S3). |
-| `BACKUP_S3_REGION` | Yes | `ap-southeast-1` | AWS S3 region for the backup bucket. |
+| `BACKUP_S3_BUCKET` | Yes | `cornerstone-payroll-backups-usw2` | Separate private AWS S3 backup bucket (versioning + Object Lock governance 30-day default retention + SSE-S3). |
+| `BACKUP_S3_REGION` | Yes | `us-west-2` | AWS S3 region for the backup bucket. |
 | `BACKUP_S3_ACCESS_KEY_ID` | Yes | `<backup-iam-access-key-id>` | Separate IAM user/key scoped to the backup bucket only (`s3:ListBucket`, `s3:GetObject`, `s3:PutObject`; no `s3:DeleteObject`). |
 | `BACKUP_S3_SECRET_ACCESS_KEY` | Yes | `<backup-iam-secret-access-key>` | Secret for the dedicated backup S3 IAM key. |
 | `BACKUP_S3_ENDPOINT` | No | Unset (AWS S3 default) | Optional custom S3-compatible endpoint URL. Leave unset for AWS S3. |
@@ -40,9 +40,9 @@ Set on **`cornerstone-payroll-background-worker`** (and optionally **`cornerston
 
 Cornerstone Payroll uses **two independent alert paths**:
 1. **External uptime monitoring (already live):** AWS Route 53 health checks + CloudWatch alarms delivering notifications through AWS SNS when health endpoints fail.
-2. **Application error alert emails (this PR, off until configured):** `ErrorAlertSubscriber` subscribes to `Rails.error` and Solid Queue job failures (`SolidQueue::ClaimedExecution#failed_with`), scrubbing messages and delivering plain-text alerts through `StagingMailTransport` / Resend. Alerts are throttled to at most **1 email per `(exception class, location)` fingerprint per hour** plus a daily cap.
+2. **Application error alert emails (enabled in production):** `ErrorAlertSubscriber` subscribes to `Rails.error` and Solid Queue job failures (`SolidQueue::ClaimedExecution#failed_with`), scrubbing messages and delivering plain-text alerts through `StagingMailTransport` / Resend. Alerts are throttled to at most **1 email per `(exception class, location)` fingerprint per hour** plus a daily cap.
 
-Set on **all three production Render services** (`cornerstone-payroll`, `cornerstone-payroll-background-worker`, `cornerstone-payroll-employee-api`):
+Set on **all three production Render services** (`cornerstone-payroll-usw`, `cornerstone-payroll-usw-worker`, `cornerstone-payroll-usw-employee-api`):
 
 | Variable | Required to activate | Example / Default | Purpose |
 |---|---|---|---|
@@ -50,6 +50,13 @@ Set on **all three production Render services** (`cornerstone-payroll`, `corners
 | `ERROR_ALERT_FROM_EMAIL` | No | Falls back to `RESEND_FROM_EMAIL`, then `MAILER_FROM_EMAIL` | Optional sender override on a verified Resend domain. |
 | `ERROR_ALERT_FINGERPRINT_WINDOW_SECONDS` | No | `3600` (1 hour) | Cooldown per `(exception class, controller#action or job class)`. |
 | `ERROR_ALERT_DAILY_CAP` | No | `50` | Maximum alert emails sent per UTC day. |
+| `ERROR_ALERT_INCLUDE_RUNNER` | No | Unset (off) | Set to `true` to also email uncaught `rails runner` errors. Leave unset on the web, worker and employee API services. Set it only on a service whose scheduled work runs through `rails runner`. |
+
+**Skipped by default:**
+- Uncaught errors from `rails runner` (Rails source `application.runner.railties`). Every production runner is an interactive session, so the person running it already sees the exception. Set `ERROR_ALERT_INCLUDE_RUNNER=true` to email them. Errors reported explicitly with their own source still email when run inside a runner, including the `operations:error_alert:test` drill.
+- `SystemExit` and signals (`SignalException`, including `Interrupt`) from any source. Calling `exit` or pressing Ctrl-C is never a fault.
+
+Web requests, Solid Queue jobs, the Tax document scanner alerts and the recovery drill are unaffected.
 
 Uses the existing `RESEND_API_KEY` and `RESEND_FROM_EMAIL` already configured on Render. Use dedicated operational alert addresses rather than vendor login/recovery addresses.
 

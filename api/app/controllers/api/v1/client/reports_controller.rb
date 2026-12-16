@@ -81,6 +81,9 @@ module Api
               end_date: pp.end_date,
               period_description: pp.period_description,
               pay_date: pp.pay_date,
+              cycle: pp.cycle,
+              run_purpose: pp.run_purpose,
+              correction_status: pp.correction_status,
               employee_count: pp.payroll_items.reportable.select(&:payroll_included?).size,
               total_net: pp.payroll_items.reportable.select(&:payroll_included?).sum(&:net_pay)
             }

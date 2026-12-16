@@ -20,6 +20,10 @@ function withReturnContext(path: string, context: ReturnContext = {}): string {
   return contextualPath.length <= MAX_APP_URL_LENGTH ? contextualPath : path;
 }
 
+export function accountingHandoffPath(): string {
+  return '/reports/accounting-handoff';
+}
+
 export function companyPath(companyId: number): string {
   return `/companies/${companyId}`;
 }
@@ -111,6 +115,45 @@ export function employeeAppSwitchPath(companyId: number): string {
   return `${companyPath(companyId)}/employee-app/switch`;
 }
 
+/** The company's plan, add-ons, payer and enforcement mode (Company package). */
+export function companyPackagePath(companyId: number): string {
+  return `${companyPath(companyId)}/package`;
+}
+
+export const ORGANIZATION_PACKAGE_PATH = '/settings/organization-package';
+
+/** The firm's own website (org.website): address, pages, publishing, domains and leads. */
+export const FIRM_WEBSITE_PATH = '/settings/website';
+
+/** A client company's own website (company.website). */
+export function companyWebsitePath(companyId: number): string {
+  return `${companyPath(companyId)}/website`;
+}
+
+/** Organization Package & Firm Defaults: one tab per area, kept in ?tab= (the first tab has none). */
+export function organizationPackagePath(tab?: string): string {
+  return tab ? `${ORGANIZATION_PACKAGE_PATH}?${new URLSearchParams({ tab })}` : ORGANIZATION_PACKAGE_PATH;
+}
+
+/** The Organization Package tabs other screens link straight to. */
+export const FIRM_DEFAULTS_TAB = 'firm-defaults';
+export const FIRM_CHECKLISTS_TAB = 'checklists';
+
+/** How this client runs (Company Operating Profile). */
+export function companyOperatingProfilePath(companyId: number): string {
+  return `${companyPath(companyId)}/operating-profile`;
+}
+
+/** The client's close-out checklist: inherited firm items, its changes to them, and its own items. */
+export function companyCloseoutChecklistPath(companyId: number): string {
+  return `${companyPath(companyId)}/closeout-checklist`;
+}
+
+/** The Modules card on How this client runs, where switches are turned on and off. */
+export function companyModulesPath(companyId: number): string {
+  return `${companyPath(companyId)}/operating-profile#company-modules`;
+}
+
 export function payrollGoLivePath(companyId: number): string {
   return `${companyPath(companyId)}/payroll-go-live`;
 }
@@ -180,6 +223,20 @@ export function safeInternalReturnPath(value: string | null, fallback: string): 
   } catch {
     return fallback;
   }
+}
+
+/** Safe internal return path for Check printing setup, excluding setup itself. */
+export function safeCheckPrintingReturnPath(value: string | null | undefined): string {
+  const safeReturn = value ? safeInternalReturnPath(value, '') : '';
+  if (!safeReturn) return '';
+  const pathname = safeReturn.split(/[?#]/, 1)[0];
+  return pathname === '/check-settings' || pathname.startsWith('/check-settings/') ? '' : safeReturn;
+}
+
+/** Check printing setup, with a way back when it is opened from another page. */
+export function checkPrintingSetupPath(returnTo?: string): string {
+  const back = safeCheckPrintingReturnPath(returnTo) || undefined;
+  return withReturnContext('/check-settings', { returnTo: back });
 }
 
 export function currentAppPath(pathname: string, search = ''): string {

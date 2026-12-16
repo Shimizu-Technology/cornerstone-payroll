@@ -3,12 +3,10 @@
 module PayrollSubmissions
   # Which pay periods a company is offered for submissions.
   #
-  # The company's active pay schedule decides. With an anchored weekly or
-  # biweekly rule (or a semimonthly rule, which needs no anchor) periods are
-  # derived from the schedule. A manual schedule, or a biweekly one with no
-  # anchor date yet, offers the regular pay periods Cornerstone has created.
-  # Periods already used for a submission stay listed either way. Dates are
-  # never hard-coded per client.
+  # The company's active pay schedule decides. Weekly, anchored biweekly,
+  # and semimonthly rules can supply their own periods. Manual or incomplete
+  # rules offer the regular pay periods Cornerstone has created. Periods
+  # already used for a submission stay listed either way.
   class Catalog
     TIME_ZONE = "Pacific/Guam"
     DERIVED_PAST_PERIODS = 4
@@ -54,8 +52,10 @@ module PayrollSubmissions
       return false unless target
 
       case target.period_rule
-      when "weekly", "biweekly" then target.period_anchor_date.present?
+      when "weekly" then target.period_anchor_date.present? || (0..6).cover?(target.period_start_weekday)
+      when "biweekly" then target.period_anchor_date.present?
       when "semimonthly" then true
+      when "semimonthly_nth_weekdays" then PaySchedule::NthWeekdayCalendar.configured?(target)
       else false
       end
     end
@@ -70,11 +70,36 @@ module PayrollSubmissions
         return if target.ends_on && end_date > target.ends_on
         if start_date >= target.effective_on
           return Entry.new(start_date: start_date, end_date: end_date,
-            pay_date: target.scheduled_pay_date_for(end_date), schedule: target, source: "schedule")
+            pay_date: PaydayRule.proposed_pay_date(target, end_date), schedule: target, source: "schedule")
         end
 
         reference = end_date.next_day
       end
+    end
+
+    # Derived cycles of one schedule that overlap from..through, oldest first.
+    # Reads only the given schedule, so callers can preload schedules for many
+    # companies (the firm run board) without a query per company.
+    def scheduled_cycles(target, from:, through:)
+      return [] unless derivable?(target)
+
+      ranges = []
+      reference = through
+      loop do
+        batch = derived_ranges(target, reference)
+        ranges.concat(batch)
+        oldest_start = batch.map(&:first).min
+        break if oldest_start <= from
+
+        reference = oldest_start - 1
+      end
+      ranges.uniq.filter_map do |start_date, end_date|
+        next if end_date < from || start_date > through
+        next if start_date < target.effective_on || (target.ends_on && end_date > target.ends_on)
+
+        Entry.new(start_date: start_date, end_date: end_date, schedule: target, source: "schedule",
+          pay_date: target.scheduled_pay_date_for(end_date))
+      end.sort_by(&:end_date)
     end
 
     # Newest first: saved periods and offered ones, without duplicates.
@@ -214,11 +239,24 @@ module PayrollSubmissions
         next if pay_period.nil? && target.payday_exception_expired_for?(end_date)
 
         Entry.new(start_date: start_date, end_date: end_date, schedule: target, source: "schedule", pay_period: pay_period,
-          pay_date: pay_period&.pay_date || target.scheduled_pay_date_for(end_date))
+          pay_date: pay_period&.pay_date || PaydayRule.proposed_pay_date(target, end_date))
       end
     end
 
     def derived_ranges(target, reference)
+      if target.period_rule == "semimonthly_nth_weekdays"
+        ranges = []
+        cursor = reference
+        (DERIVED_PAST_PERIODS + 1).times do
+          period = PaySchedule::NthWeekdayCalendar.period_containing(target, cursor)
+          break unless period
+
+          ranges << period
+          cursor = period.first - 1
+        end
+        return ranges
+      end
+
       if target.period_rule == "semimonthly"
         cursor = reference.day <= 15 ? reference.beginning_of_month : reference.change(day: 16)
         ranges = []
@@ -230,7 +268,9 @@ module PayrollSubmissions
       end
 
       length = target.period_rule == "weekly" ? 7 : 14
-      anchor = target.period_anchor_date
+      # A weekday fixes the start of every weekly cycle. Biweekly rules
+      # still need an anchor to identify which of the two weeks starts it.
+      anchor = target.period_anchor_date || (reference - ((reference.wday - target.period_start_weekday) % 7))
       current = anchor + (((reference - anchor).to_i / length).floor * length)
       (0..DERIVED_PAST_PERIODS).map do |offset|
         start_date = current - (offset * length)

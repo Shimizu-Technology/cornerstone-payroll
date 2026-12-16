@@ -2,32 +2,59 @@
 
 class CheckNumberCorrectionService
   class Error < StandardError; end
+  # Saving would move the client's next check number forward unconfirmed,
+  # or was confirmed against a next check number that has since changed.
+  NextCheckNumberAdvanceConfirmationRequired = NextCheckNumberAdvance::ConfirmationRequired
+  NextCheckNumberChanged = NextCheckNumberAdvance::Changed
 
   attr_reader :payroll_item, :new_check_number, :actor, :ip_address, :reason
 
-  def initialize(payroll_item:, new_check_number:, actor:, ip_address: nil, reason: nil)
+  def initialize(payroll_item:, new_check_number:, actor:, ip_address: nil, reason: nil,
+                 confirm_next_check_number_advance: nil, expected_next_check_number: nil, confirmed_next_check_number: nil)
     @payroll_item = payroll_item
     @new_check_number = normalize_check_number(new_check_number)
     @actor = actor
     @ip_address = ip_address
     @reason = reason.to_s.strip.presence
+    @advance_confirmation = {
+      confirm_next_check_number_advance: confirm_next_check_number_advance,
+      expected_next_check_number: expected_next_check_number,
+      confirmed_next_check_number: confirmed_next_check_number
+    }
   end
 
   def call
     validate_state!
 
     old_check_number = payroll_item.check_number.to_s
-    return payroll_item if old_check_number == new_check_number
+    unchanged = old_check_number == new_check_number
+    # Nothing to write; but a confirmation that came with it is checked under the lock first.
+    return payroll_item if unchanged && !NextCheckNumberAdvance.confirmation_submitted?(**@advance_confirmation)
 
     ApplicationRecord.transaction do
-      company.lock!
+      CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ pay_period.id ])
+      company.reload
       payroll_item.lock!
+      # The number this correction was asked from must still be the check's
+      # number now that it is locked; a reissue or another correction in
+      # between would make the audit trail name the wrong number.
+      unless payroll_item.check_number.to_s == old_check_number
+        raise Error, "This check's number changed to ##{payroll_item.check_number} since it was opened. Refresh and try again."
+      end
+
+      advance = NextCheckNumberAdvance.new(company: company, numbers: [ new_check_number ], **@advance_confirmation)
+      # The check already has this number. A confirmation sent anyway must
+      # still be current, or the person decided against numbers that are gone.
+      next advance.verify_current! if unchanged
 
       validate_state!
       validate_uniqueness!
+      # Only once the number is valid: moving the next check number forward
+      # needs this exact change confirmed, or nothing is written.
+      advance.confirm!
 
       payroll_item.update!(check_number: new_check_number)
-      advance_next_check_number!
+      advance.apply!(actor: actor, pay_period_id: pay_period.id, reason: reason, ip_address: ip_address)
 
       payroll_item.check_events.create!(
         user: actor,
@@ -63,21 +90,14 @@ class CheckNumberCorrectionService
     raise Error, "No check number assigned to this payroll item" if payroll_item.check_number.blank?
   end
 
+  # By number identity (CheckNumberIdentity): a padded copy of a used or
+  # retired number is the same number.
   def validate_uniqueness!
-    if PayrollItem.where(company_id: company.id, check_number: new_check_number).where.not(id: payroll_item.id).exists?
-      raise Error, "Check number #{new_check_number} is already used by another payroll check"
+    case company.check_number_conflicts([ new_check_number ], excluding_payroll_item_ids: [ payroll_item.id ])[new_check_number]
+    when :retired then raise Error, Company.retired_check_number_message(new_check_number)
+    when :payroll then raise Error, "Check number #{new_check_number} is already used by another payroll check"
+    when :standalone then raise Error, "Check number #{new_check_number} is already used by a non-employee check"
     end
-
-    if NonEmployeeCheck.where(company_id: company.id, check_number: new_check_number).exists?
-      raise Error, "Check number #{new_check_number} is already used by a non-employee check"
-    end
-  end
-
-  def advance_next_check_number!
-    next_number = new_check_number.to_i + 1
-    return unless next_number > company.next_check_number
-
-    company.update!(next_check_number: next_number)
   end
 
   def sync_transmittal!(old_check_number)

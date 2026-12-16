@@ -38,6 +38,7 @@ jobs:
       backend: ${{ steps.detect.outputs.backend }}
       frontend: ${{ steps.detect.outputs.frontend }}
       browser: ${{ steps.detect.outputs.browser }}
+      kiosk: ${{ steps.detect.outputs.kiosk }}
       web_deps_changed: ${{ steps.detect.outputs.web_deps_changed }}
       api_deps_changed: ${{ steps.detect.outputs.api_deps_changed }}
       reason: ${{ steps.detect.outputs.reason }}
@@ -141,6 +142,12 @@ jobs:
         run: bash .github/scripts/check-operator-artifact-safety.sh
       - if: needs.changes.outputs.backend != 'false'
         run: python3 -m unittest discover -s .github/scripts/tests -v
+      # Not required yet: ops/local-prod's shell suite (stubbed pg_ctl, psql, curl,
+      # dev-lifecycle and lsof). Becomes required once it has been stable.
+      - name: Local production copy shell tests (not required yet)
+        if: needs.changes.outputs.backend != 'false'
+        continue-on-error: true
+        run: bash ops/local-prod/test/run.sh
       - name: Download backend spec results
         if: needs.changes.outputs.backend != 'false'
         env:
@@ -160,7 +167,9 @@ jobs:
           name: backend-coverage-proof
           path: tmp/quality-rspec
 
-  # Two runner groups x three isolated workers = six balanced shards.
+  # Two runner groups x three isolated workers = six balanced shards. Four workers per 4-vCPU runner
+  # was measured (PR #1047): the slowest shard only improved 14.8 -> 14.1 min because Postgres, YJIT
+  # and the workers contend for the same vCPUs, so it is not worth the extra load.
   # Each runner loads the schema and collects --dry-run inventory once, clones
   # disposable tmpfs worker DBs via createdb -T, and runs Ruby 3.3 with YJIT.
   backend-specs:
@@ -306,12 +315,12 @@ jobs:
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.api_deps_changed != 'false' }}
         run: bundle exec bundler-audit check --update --config config/bundler-audit.yml
 
-  # Stable required context: gates frontend-gate and frontend-e2e (Chromium + WebKit)
-  # in parallel. Requires `changes` to succeed, and accepts a skip only for a
-  # documented pull_request fast-path reason valid for frontend.
+  # Stable required context: gates frontend-gate, frontend-e2e (Chromium + WebKit)
+  # and kiosk-e2e in parallel. Requires `changes` to succeed, and accepts a skip only
+  # for a documented pull_request fast-path reason valid for frontend.
   frontend:
     if: ${{ always() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.result == 'success' && needs.changes.outputs.frontend == 'false' && needs.changes.outputs.reason == 'main-push-merge-queue') }}
-    needs: [changes, frontend-gate, frontend-e2e]
+    needs: [changes, prepare-playwright-image, frontend-gate, frontend-e2e, kiosk-e2e]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 3
     steps:
@@ -320,31 +329,42 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           LANE_NEEDED: ${{ needs.changes.outputs.frontend }}
+          KIOSK_NEEDED: ${{ needs.changes.outputs.kiosk }}
           SKIP_REASON: ${{ needs.changes.outputs.reason }}
+          PREPARE_RESULT: ${{ needs.prepare-playwright-image.result }}
           GATE_RESULT: ${{ needs.frontend-gate.result }}
           E2E_RESULT: ${{ needs.frontend-e2e.result }}
+          KIOSK_RESULT: ${{ needs.kiosk-e2e.result }}
         run: |
           set -euo pipefail
           if [[ "$CHANGES_RESULT" != "success" ]]; then
-            echo "::error::Frontend lane failed: changes job did not succeed (changes=$CHANGES_RESULT, gate=$GATE_RESULT, e2e=$E2E_RESULT)."
+            echo "::error::Frontend lane failed: changes job did not succeed (changes=$CHANGES_RESULT, gate=$GATE_RESULT, e2e=$E2E_RESULT, kiosk=$KIOSK_RESULT)."
             exit 1
           fi
           if [[ "$LANE_NEEDED" == "false" ]]; then
             if [[ "$EVENT_NAME" == "pull_request" && "$SKIP_REASON" == "pr-docs-only" ]]; then
-              if [[ "$GATE_RESULT" == "skipped" && "$E2E_RESULT" == "skipped" ]]; then
+              if [[ "$GATE_RESULT" == "skipped" && "$E2E_RESULT" == "skipped" && "$KIOSK_RESULT" == "skipped" ]]; then
                 echo "Frontend lane skipped cleanly ($SKIP_REASON)."
                 exit 0
               fi
-              echo "::error::Frontend lane marked skipped ($SKIP_REASON), but upstream results were gate=$GATE_RESULT e2e=$E2E_RESULT."
+              echo "::error::Frontend lane marked skipped ($SKIP_REASON), but upstream results were gate=$GATE_RESULT e2e=$E2E_RESULT kiosk=$KIOSK_RESULT."
               exit 1
             fi
             echo "::error::Frontend lane skip rejected for event='$EVENT_NAME' reason='${SKIP_REASON:-<empty>}'."
             exit 1
           fi
           if [[ "$LANE_NEEDED" == "true" && "$GATE_RESULT" == "success" && "$E2E_RESULT" == "success" ]]; then
-            exit 0
+            if [[ "$KIOSK_RESULT" == "success" ]]; then
+              exit 0
+            fi
+            # Only a pull_request whose diff touches no kiosk path may skip kiosk-e2e; an empty
+            # or unknown KIOSK_NEEDED, merge_group and push all still require success.
+            if [[ "$EVENT_NAME" == "pull_request" && "${KIOSK_NEEDED:-}" == "false" && "$KIOSK_RESULT" == "skipped" ]]; then
+              echo "Kiosk E2E skipped: no kiosk-relevant path changed."
+              exit 0
+            fi
           fi
-          echo "::error::Frontend lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} gate=$GATE_RESULT e2e=$E2E_RESULT."
+          echo "::error::Frontend lane failed: changes=$CHANGES_RESULT event=$EVENT_NAME lane_needed=${LANE_NEEDED:-<empty>} kiosk_needed=${KIOSK_NEEDED:-<empty>} reason=${SKIP_REASON:-<empty>} prepare=$PREPARE_RESULT gate=$GATE_RESULT e2e=$E2E_RESULT kiosk=$KIOSK_RESULT."
           exit 1
 
   frontend-gate:
@@ -372,46 +392,207 @@ jobs:
         env:
           DEPLOYMENT_ENV: production
           VITE_DEPLOYMENT_ENV: production
-          VITEST_MAX_WORKERS: "3"
+          VITEST_MAX_WORKERS: "4"
+
+  # Pulls the pinned Playwright image from mcr.microsoft.com ONCE per run and saves it to
+  # the Actions cache, so the frontend and kiosk E2E shards (up to 8 jobs) restore it
+  # instead of all pulling from MCR at the same moment, which stalled every attempt
+  # (#1314). The key carries the Playwright version, so a version bump misses once and
+  # re-warms. A hit does no pull and no save (lookup-only downloads nothing; the save is an
+  # explicit step because a lookup-only restore never saves). Not run on
+  # the self-hosted runner, which keeps the image locally. If this job fails the E2E jobs
+  # are skipped and the `frontend` check fails, rather than 8 shards stalling on MCR too.
+  prepare-playwright-image:
+    name: Prepare Playwright image
+    needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' && vars.PAYROLL_CI_RUNNER != 'asus' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.61.1-noble
+    steps:
+      - name: Look up the cached Playwright image
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/playwright-image-cache
+          key: playwright-docker-image-linux-x64-v1.61.1-noble-v1
+          lookup-only: true
+      - uses: actions/checkout@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Pull Playwright image (bounded, retried)
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 7
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: bash .github/scripts/pull-playwright-image.sh "$PLAYWRIGHT_IMAGE"
+      - name: Save Playwright image for the cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        timeout-minutes: 2
+        run: bash .github/scripts/save-playwright-image.sh "$PLAYWRIGHT_IMAGE" /tmp/playwright-image-cache
+      # Explicit save: a lookup-only restore never saves in its post step.
+      - name: Save Playwright image to the Actions cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/playwright-image-cache
+          key: playwright-docker-image-linux-x64-v1.61.1-noble-v1
 
   # Runs both public/employee Chromium E2E and employee iPhone WebKit E2E inside
-  # the official Playwright container so browsers and system packages are preinstalled
-  # with no apt fetch or Playwright cache churn.
+  # the official Playwright image so browsers and system packages are preinstalled
+  # with no apt fetch or Playwright cache churn. The image is pulled in a bounded,
+  # retried step and the tests run through `docker run` (not the job-level `container:`
+  # option, whose pull has no timeout and no retry: a stalled layer burned 20 minutes
+  # of a merge-queue slot, #1314). Node comes from .node-version on the host and is
+  # mounted into the container; the container runs as the runner's uid so artifacts
+  # and workspace cleanup never meet root-owned files. Each test step has its own
+  # timeout and a Playwright globalTimeout set below its step timeout, so a hung run
+  # fails with Playwright's own report instead of the job kill.
   frontend-e2e:
     name: Frontend E2E (Chromium + WebKit)
-    needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' }}
+    needs: [changes, prepare-playwright-image]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' && (needs.prepare-playwright-image.result == 'success' || needs.prepare-playwright-image.result == 'skipped') }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 15
-    container:
-      image: mcr.microsoft.com/playwright:v1.61.1-noble
-      options: --ipc=host
+    # The public lane alone takes 8-11 minutes and the iPhone WebKit lane (incl. the
+    # phone-width no-sideways-scroll checks) 2-3 more; the step timeouts below are the
+    # real bounds, this is the backstop (image 8 + public 18 + WebKit 10 + setup).
+    # The run steps `exec` the wrapper so the runner's cancel signal reaches its trap.
+    timeout-minutes: 40
+    env:
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.61.1-noble
     defaults:
       run:
         working-directory: web
-        # Container steps default to sh (dash); use bash explicitly.
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Verify Playwright container matches package-lock.json
-        env:
-          PLAYWRIGHT_IMAGE_VERSION: "1.61.1"
-        run: sh ../.github/scripts/check-playwright-container-version.sh "$PLAYWRIGHT_IMAGE_VERSION" package-lock.json
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
           cache: npm
           cache-dependency-path: web/package-lock.json
+      - name: Verify Playwright image matches package-lock.json
+        env:
+          PLAYWRIGHT_IMAGE_VERSION: "1.61.1"
+        run: sh ../.github/scripts/check-playwright-container-version.sh "$PLAYWRIGHT_IMAGE_VERSION" package-lock.json
       - run: npm ci
+      - name: Restore Playwright image from the Actions cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/playwright-image-cache
+          key: playwright-docker-image-linux-x64-v1.61.1-noble-v1
+      - name: Load or pull Playwright image (bounded, retried)
+        timeout-minutes: 8
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          PLAYWRIGHT_IMAGE_CACHE_DIR: /tmp/playwright-image-cache
+        run: bash ../.github/scripts/pull-playwright-image.sh "$PLAYWRIGHT_IMAGE"
       - name: Public and employee mobile Chromium E2E
-        run: npm run test:e2e:public
+        timeout-minutes: 18
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:public
         env:
           VITE_AUTH_ENABLED: "false"
           VITE_CLERK_PUBLISHABLE_KEY: ""
+          E2E_GLOBAL_TIMEOUT_MS: "960000"
       - name: Employee mobile WebKit E2E
-        run: npm run test:e2e:employee-webkit
+        timeout-minutes: 10
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npm run test:e2e:employee-webkit
         env:
           VITE_CLERK_PUBLISHABLE_KEY: ""
+          E2E_GLOBAL_TIMEOUT_MS: "480000"
+      - name: Upload frontend E2E failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-e2e-failure-evidence
+          path: |
+            web/test-results
+            web/playwright-report
+          if-no-files-found: warn
+          retention-days: 14
+
+  # The redesigned time clock (kiosk spec 11.4): the landing map for every
+  # transition, the double/triple-tap matrix, the journeys and the layout and axe
+  # checks, at five viewports and +40% text, with every kiosk API call mocked, a fake
+  # clock and the fonts served from web/e2e/fonts (no internet). It runs beside
+  # frontend-e2e, so the frontend lane's wall time doesn't grow: kiosk-phone, the
+  # largest project (Safari viewport sizes included), in three shards, kiosk-tablet and
+  # kiosk-ipad-webkit in two each. A matrix
+  # job reports one result: success only if every shard passed. A pull_request whose
+  # diff touches no kiosk path (the `kiosk` output of `changes`) skips it; merge_group
+  # and every other event always run it.
+  kiosk-e2e:
+    name: Kiosk E2E (${{ matrix.project }} ${{ matrix.shard }})
+    needs: [changes, prepare-playwright-image]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.frontend != 'false' && needs.changes.outputs.kiosk != 'false' && (needs.prepare-playwright-image.result == 'success' || needs.prepare-playwright-image.result == 'skipped') }}
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    # The slowest shards take 10-16 minutes; the step timeouts below are the real
+    # bounds, this is the backstop (pull 8 + test 20 + setup).
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { project: kiosk-tablet, shard: 1/2 }
+          - { project: kiosk-tablet, shard: 2/2 }
+          - { project: kiosk-phone, shard: 1/3 }
+          - { project: kiosk-phone, shard: 2/3 }
+          - { project: kiosk-phone, shard: 3/3 }
+          - { project: kiosk-ipad-webkit, shard: 1/2 }
+          - { project: kiosk-ipad-webkit, shard: 2/2 }
+    # Pulled and run the same way as frontend-e2e; see the comment there.
+    env:
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.61.1-noble
+    defaults:
+      run:
+        working-directory: web
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Verify Playwright image matches package-lock.json
+        env:
+          PLAYWRIGHT_IMAGE_VERSION: "1.61.1"
+        run: sh ../.github/scripts/check-playwright-container-version.sh "$PLAYWRIGHT_IMAGE_VERSION" package-lock.json
+      - run: npm ci
+      - name: Restore Playwright image from the Actions cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/playwright-image-cache
+          key: playwright-docker-image-linux-x64-v1.61.1-noble-v1
+      - name: Load or pull Playwright image (bounded, retried)
+        timeout-minutes: 8
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          PLAYWRIGHT_IMAGE_CACHE_DIR: /tmp/playwright-image-cache
+        run: bash ../.github/scripts/pull-playwright-image.sh "$PLAYWRIGHT_IMAGE"
+      - name: Kiosk E2E
+        timeout-minutes: 20
+        run: exec bash ../.github/scripts/run-in-playwright-container.sh --env E2E_KIOSK_ONLY --env VITE_AUTH_ENABLED --env VITE_CLERK_PUBLISHABLE_KEY --env E2E_GLOBAL_TIMEOUT_MS -- npx playwright test --project="${{ matrix.project }}" --shard="${{ matrix.shard }}"
+        env:
+          E2E_KIOSK_ONLY: "1"
+          VITE_AUTH_ENABLED: "false"
+          VITE_CLERK_PUBLISHABLE_KEY: ""
+          E2E_GLOBAL_TIMEOUT_MS: "1080000"
+      - name: Upload kiosk failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiosk-e2e-${{ matrix.project }}-${{ strategy.job-index }}
+          path: |
+            web/test-results
+            web/playwright-report
+          if-no-files-found: warn
+          retention-days: 14
 
   # Stable required context: keeps `browser` reporting success on documented fast
   # paths and failing closed if `changes` did not succeed or if cancelled/skipped
@@ -623,114 +804,21 @@ jobs:
           path: tmp/quality-browser
           if-no-files-found: warn
 
+  # The staging v2 gate: Quality runs on staging-v2 pushes, staging-v2 pull requests and exact-pair
+  # dispatches, and ops/staging-v2/pair_evidence.py requires this job by name. Pushes to main run the
+  # same checks from the path-filtered staging-v2-config.yml instead, only when staging files change.
   staging-v2-configuration:
     name: Staging v2 configuration
-    if: github.event_name == 'push' || github.base_ref == 'staging-v2' || (github.event_name == 'workflow_dispatch' && (inputs.payroll_sha != '' || inputs.aire_sha != ''))
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/staging-v2') || github.base_ref == 'staging-v2' || (github.event_name == 'workflow_dispatch' && (inputs.payroll_sha != '' || inputs.aire_sha != ''))
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Validate Compose configuration
-        env:
-          AIRE_POSTGRES_PASSWORD: validation-only
-          PAYROLL_POSTGRES_PASSWORD: validation-only
-          AIRE_SECRET_KEY_BASE: validation-only
-          PAYROLL_SECRET_KEY_BASE: validation-only
-          AIRE_ENCRYPTION_PRIMARY_KEY: validation-only
-          AIRE_ENCRYPTION_DETERMINISTIC_KEY: validation-only
-          AIRE_ENCRYPTION_KEY_DERIVATION_SALT: validation-only
-          PAYROLL_ENCRYPTION_PRIMARY_KEY: validation-only
-          PAYROLL_ENCRYPTION_DETERMINISTIC_KEY: validation-only
-          PAYROLL_ENCRYPTION_KEY_DERIVATION_SALT: validation-only
-          AIRE_CLERK_SECRET_KEY: sk_test_validation
-          PAYROLL_CLERK_SECRET_KEY: sk_test_validation
-          PAYROLL_CLERK_PUBLISHABLE_KEY: pk_test_validation
-          PAYROLL_SHARED_SECRET: validation-only
-          AIRE_IMAGE_TAG: validation
-          PAYROLL_IMAGE_TAG: validation
-          AIRE_PUBLIC_URL: https://aire-staging-v2.example.test
-          AIRE_PUBLIC_HOST: aire-staging-v2.example.test
-          PAYROLL_PUBLIC_URL: https://payroll-staging-v2.example.test
-          AIRE_CLERK_JWKS_URL: https://clerk.example.test/.well-known/jwks.json
-          AIRE_CLERK_ISSUER: https://clerk.example.test
-          AIRE_STAGING_ADMIN_CLERK_ID: user_validation
-          PAYROLL_STAGING_ADMIN_CLERK_ID: user_validation
-          STAGING_ADMIN_EMAIL: staging@example.test
-        run: docker compose -f ops/staging-v2/compose.yml config --quiet
-      - name: Check staging v2 isolation boundaries
-        env:
-          AIRE_POSTGRES_PASSWORD: validation-only
-          PAYROLL_POSTGRES_PASSWORD: validation-only
-          AIRE_SECRET_KEY_BASE: validation-only
-          PAYROLL_SECRET_KEY_BASE: validation-only
-          AIRE_ENCRYPTION_PRIMARY_KEY: validation-only
-          AIRE_ENCRYPTION_DETERMINISTIC_KEY: validation-only
-          AIRE_ENCRYPTION_KEY_DERIVATION_SALT: validation-only
-          PAYROLL_ENCRYPTION_PRIMARY_KEY: validation-only
-          PAYROLL_ENCRYPTION_DETERMINISTIC_KEY: validation-only
-          PAYROLL_ENCRYPTION_KEY_DERIVATION_SALT: validation-only
-          AIRE_CLERK_SECRET_KEY: sk_test_validation
-          PAYROLL_CLERK_SECRET_KEY: sk_test_validation
-          PAYROLL_CLERK_PUBLISHABLE_KEY: pk_test_validation
-          PAYROLL_SHARED_SECRET: validation-only
-          AIRE_IMAGE_TAG: validation
-          PAYROLL_IMAGE_TAG: validation
-          AIRE_PUBLIC_URL: https://aire-staging-v2.example.test
-          AIRE_PUBLIC_HOST: aire-staging-v2.example.test
-          PAYROLL_PUBLIC_URL: https://payroll-staging-v2.example.test
-          AIRE_CLERK_JWKS_URL: https://clerk.example.test/.well-known/jwks.json
-          AIRE_CLERK_ISSUER: https://clerk.example.test
-          AIRE_STAGING_ADMIN_CLERK_ID: user_validation
-          PAYROLL_STAGING_ADMIN_CLERK_ID: user_validation
-          STAGING_ADMIN_EMAIL: staging@example.test
-        run: |
-          docker compose -f ops/staging-v2/compose.yml config --format json | jq -e '
-            (.name == "aire-payroll-staging-v2") and
-            (.networks.backend.internal == true) and
-            (.networks.integration.internal == true) and
-            (.networks.egress.internal != true) and
-            ((.services."aire-db".ports // []) | length == 0) and
-            ((.services."payroll-db".ports // []) | length == 0) and
-            ((.services."aire-api".ports // []) | length == 0) and
-            ((.services."payroll-api".ports // []) | length == 0) and
-            (.services."aire-web".ports[0].host_ip == "127.0.0.1") and
-            (.services."aire-web".ports[0].published == "8889") and
-            (.services."payroll-web".ports[0].host_ip == "127.0.0.1") and
-            (.services."payroll-web".ports[0].published == "8890") and
-            (.services."aire-api".environment.DEPLOYMENT_ENV == "staging") and
-            (.services."payroll-api".environment.DEPLOYMENT_ENV == "staging") and
-            (.services."payroll-api".environment.R2_STORAGE_BACKEND == "local") and
-            (.services."payroll-worker".environment.R2_STORAGE_BACKEND == "local")
-          '
-      - name: Check deployment scripts
-        run: bash -n ops/staging-v2/*.sh
-      - name: Test connected deployment gates
-        working-directory: ops/staging-v2
-        run: python3 -m unittest discover -p "test_*.py"
-      - name: Validate staging v2 LaunchAgent
-        run: python3 -c 'import plistlib; plistlib.load(open("ops/staging-v2/launchd/com.shimizutechnology.aire-payroll-staging-v2.plist", "rb"))'
-      - name: Build staging API image
-        run: docker build --file api/Dockerfile --tag cornerstone-payroll-api:ci api
-      - name: Build staging web image
-        env:
-          STAGING_CLERK_PUBLISHABLE_KEY: ${{ secrets.STAGING_CLERK_PUBLISHABLE_KEY }}
-        run: >-
-          docker build --file web/Dockerfile --tag cornerstone-payroll-web:ci
-          --build-arg DEPLOYMENT_ENV=staging
-          --build-arg VITE_DEPLOYMENT_ENV=staging
-          --build-arg VITE_STAGING_SNAPSHOT_AT=1970-01-01T00:00:00Z
-          --build-arg VITE_STAGING_CODE_SHA="${{ github.sha }}"
-          --build-arg VITE_STAGING_AIRE_FRONTEND_ORIGIN=https://aire-staging.example.test
-          --build-arg VITE_API_URL=https://payroll-api-staging.example.test/api/v1
-          --build-arg VITE_AUTH_ENABLED=true
-          --build-arg VITE_CLERK_PUBLISHABLE_KEY="${STAGING_CLERK_PUBLISHABLE_KEY}"
-          web
-      - name: Validate staging Caddyfile
-        run: >-
-          docker run --rm --entrypoint caddy cornerstone-payroll-web:ci
-          validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - uses: ./.github/actions/staging-v2-config
+        with:
+          clerk_publishable_key: ${{ secrets.STAGING_CLERK_PUBLISHABLE_KEY }}
 
   publish-staging-v2-images:
     name: Publish staging v2 images

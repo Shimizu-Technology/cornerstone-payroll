@@ -38,7 +38,7 @@ RSpec.describe "QuickBooks bootstrap authorization at delayed boundaries", :post
     PayrollFieldDefinition.where(company_id: company.id).delete_all
     EmployeeCompensationChange.where(employee_id: employee_ids).delete_all
     Employee.where(id: employee_ids).delete_all
-    AuditLog.where(company_id: company.id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
     CompanyAssignment.where(company_id: company.id).delete_all
     User.where(id: [ actor.id, admin.id ]).delete_all
     Company.where(id: company.id).delete_all

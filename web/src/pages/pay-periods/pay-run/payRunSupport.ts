@@ -337,3 +337,13 @@ export type EmploymentGroup = 'w2' | 'contractor';
 export function preservesWorksheetJobHours(employee: Employee | undefined, rows: PayrollItemWageRateHours[]) {
   return rows.length > 1 || (employee?.wage_rates || []).filter(rate => rate.active !== false).length > 1;
 }
+
+// A pay-period response from a settings change (such as a run-method change)
+// updates the run's status and settings. The loaded paychecks always stay:
+// the workspace keeps its own paycheck state, and a reload replaces both.
+// Keys the response leaves undefined don't clear what's loaded.
+export function applySavedPayPeriodMetadata(previous: PayPeriod | null, saved: PayPeriod): PayPeriod | null {
+  if (!previous || previous.id !== saved.id) return previous;
+  const defined = Object.fromEntries(Object.entries(saved).filter(([, value]) => value !== undefined));
+  return { ...previous, ...defined, payroll_items: previous.payroll_items };
+}

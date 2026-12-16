@@ -9,7 +9,16 @@
 #   -> User(s) (sorted by id: target with user_lock, actor/extra with FOR KEY SHARE)
 #   -> CompanyAssignment / AuditLog
 module UserCompanyAccessLocks
-  def self.with_locks(user:, actor:, company_ids: [], include_user_companies: true, user_lock: "FOR NO KEY UPDATE", user_ids: nil)
+  def self.with_locks(
+    user:,
+    actor:,
+    company_ids: [],
+    include_user_companies: true,
+    user_lock: "FOR NO KEY UPDATE",
+    user_ids: nil,
+    organization_lock: "FOR KEY SHARE"
+  )
+    normalized_org_lock = OrganizationLock.normalize_mode(organization_lock)
     locked_company_ids = Array(company_ids)
     if include_user_companies
       locked_company_ids += [ user.company_id ] + user.company_assignments.pluck(:company_id)
@@ -27,7 +36,20 @@ module UserCompanyAccessLocks
     end
 
     ApplicationRecord.transaction do
-      Organization.where(id: expected_org_ids).order(:id).lock("FOR KEY SHARE").load if expected_org_ids.any?
+      if expected_org_ids.any?
+        if normalized_org_lock == "FOR KEY SHARE"
+          OrganizationLock.lock_all!(expected_org_ids, mode: "FOR KEY SHARE", return_records: false)
+        else
+          # Acquire locks strictly in ascending organizations.id order, applying
+          # the stronger organization_lock ONLY to the target user's organization
+          # while keeping any other referenced organization (e.g. a super_admin
+          # actor's own organization) on FOR KEY SHARE.
+          expected_org_ids.each do |org_id|
+            mode = org_id == user.organization_id ? normalized_org_lock : "FOR KEY SHARE"
+            OrganizationLock.acquire!(org_id, mode: mode)
+          end
+        end
+      end
       locked_companies = if locked_company_ids.any?
         Company.where(id: locked_company_ids).order(:id).lock("FOR KEY SHARE").to_a
       else
@@ -58,6 +80,10 @@ module UserCompanyAccessLocks
           raise ModuleSwitch::OrganizationChanged,
             "User ##{locked_record.id} organization changed while acquiring user/assignment locks"
         end
+      end
+      if normalized_org_lock != "FOR KEY SHARE" && locked_user.organization_id != user.organization_id
+        raise ModuleSwitch::OrganizationChanged,
+          "User ##{locked_user.id} organization changed while acquiring user/assignment locks"
       end
 
       yield locked_user, locked_companies.index_by(&:id)

@@ -28,6 +28,7 @@ module Api
 
         def create
           return head :forbidden if request.headers[ViewAsGrant::HEADER]
+          return render_live_protections_unavailable if live_origin_protections_refused?
 
           return render_unavailable if WriteMaintenance.enabled?
 
@@ -62,6 +63,29 @@ module Api
 
         def render_refusal(message, code)
           render json: { error: message, code: code }, status: :unprocessable_content
+        end
+
+        def live_origin_protections_refused?
+          reasons = EmployeeAppSwitch::Enforcement.live_runtime_reasons
+          return false if reasons.empty?
+
+          company_id = TenantSubdomainRegistry.enabled_origin_company_id(request.headers["Origin"])
+          return false unless company_id
+
+          company = Company.find_by(id: company_id)
+          return false if company.nil? || company.demo?
+
+          EmployeeAppSwitch::Enforcement.record_live_denial!(
+            company: company,
+            surface: "employee_activation",
+            reasons: reasons,
+            request: request
+          )
+          true
+        end
+
+        def render_live_protections_unavailable
+          render json: EmployeeAppSwitch::Enforcement.unavailability_payload, status: :forbidden
         end
 
         def render_unavailable

@@ -2,7 +2,7 @@
 
 class TimekeepingRecoveryEvent < ApplicationRecord
   RECOVERY_KINDS = %w[outage_shift missed_clock_out].freeze
-  RECOVERY_SOURCES = %w[outage missed_punch device_offline].freeze
+  RECOVERY_SOURCES = %w[outage missed_punch device_offline location_blocked].freeze
 
   belongs_to :company
   belongs_to :clock_subject, class_name: "TimekeepingClockSubject"

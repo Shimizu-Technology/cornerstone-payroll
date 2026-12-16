@@ -16,7 +16,7 @@ RSpec.describe CheckReconciliationEventService do
 
   def issue_employee_check!
     payroll_item.mark_printed!(user: actor)
-    payroll_item.mark_delivered!(
+    payroll_item.mark_delivered!(expected_fingerprint: payroll_item.issue_fingerprint, expected_check_number: payroll_item.check_number, expected_net_pay: payroll_item.net_pay,
       user: actor,
       delivered_on: "2026-08-20",
       delivery_method: "hand_delivery",

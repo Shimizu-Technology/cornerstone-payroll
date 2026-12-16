@@ -1779,4 +1779,93 @@ RSpec.describe "Portal-origin MoSa import review", type: :request do
       expect(run.payroll_items).to be_empty
     end
   end
+
+  describe "upload scan gates across PayrollImportsController rescues and ImportBridge carried workbooks" do
+    include UploadScanHelpers
+
+    it "returns 422 with scan error copy across all five PayrollImportsController rescues when uploads are blocked" do
+      # Seed a non-portal two-file MoSa review (Revel PDF + changes workbook) while enforcement is off.
+      revel_bytes = File.binread(build_revel_pdf([ { name: "Example, Avery", regular_hours: 40, overtime_hours: 2, regular_pay: 420 } ],
+        period_start: run.start_date, period_end: run.end_date))
+      post "#{url}/preview_import", params: {
+        pdf_file: portal_upload("revel.pdf", revel_bytes, "application/pdf"),
+        excel_file: workbook_upload
+      }
+      expect(response).to have_http_status(:ok), response.body
+      seeded = response.parsed_body
+      seeded_import = PayrollImportRecord.find(seeded.fetch("import_id"))
+      revel_doc = seeded_import.payroll_intake_session.documents.find_by!(source_role: "revel_hours")
+
+      # Mark the retained Revel PDF infected -> rematch, remove_source (carries forward revel_hours), and apply all rescue Blocked -> 422.
+      PayrollIntakeDocument.where(id: revel_doc.id).update_all(scan_status: "infected")
+
+      # 1. rematch (:129)
+      post "#{url}/rematch_import", as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("safety check")
+
+      # 2. remove_source (:176)
+      post "#{url}/remove_import_source", params: { source_role: "supplemental_workbook", reason: "Wrong workbook" }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("safety check")
+
+      # 3. apply (:460)
+      post "#{url}/apply_import", params: { import_id: seeded_import.id }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("safety check")
+      expect(run.payroll_items).to be_empty
+
+      # Enable enforcement with pending-first scanner for direct preview and portal-submission preview.
+      enforce_upload_scans!
+
+      # 4. direct preview (:94)
+      post "#{url}/preview_import", params: { pdf_file: portal_upload("revel.pdf", revel_bytes, "application/pdf") }
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to eq(ClientDocumentScanner::SYNCHRONOUS_UPLOAD_ENFORCEMENT_ERROR)
+
+      # 5. preview_portal_submission (:527)
+      blocked_source = revision(bytes: revel_bytes)
+      expect(blocked_source.revel_document.client_document.scan_status).to eq("pending")
+      post "#{url}/preview_import", params: { submission_id: blocked_source.id }, as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("safety check")
+    end
+
+    it "carries forward a clean staff-attached workbook through ImportBridge under UPLOAD_SCAN_ENFORCEMENT=true" do
+      company.update!(payroll_intake_settings: {})
+      returning = create(:employee, company: company, first_name: "Blake", last_name: "Returning", pay_rate: 12, status: "inactive")
+      bytes = File.binread(build_revel_pdf([ { name: "Example, Avery", regular_hours: 40, regular_pay: 400 },
+        { name: "Returning, Blake", regular_hours: 12, regular_pay: 144 } ], period_start: run.start_date, period_end: run.end_date))
+      source = revision(bytes: bytes)
+      source.update_columns(workbook_choice: "link", changes_link_url: "https://example.test/workbook")
+
+      # Initial staff workbook attach while enforcement is off (or pre-existing clean review).
+      post "#{url}/preview_import", params: { submission_id: source.id, staff_workbook: workbook_upload }
+      expect(response).to have_http_status(:ok), response.body
+      first = response.parsed_body
+      attached = PayrollSubmissionImport.find(first.dig("portal_source", "selection_id"))
+      first_import = PayrollImportRecord.find(first.fetch("import_id"))
+
+      # Mark portal source and retained staff workbook clean, then turn enforcement ON.
+      ClientDocument.where(id: source.submission_documents.select(:client_document_id)).update_all(scan_status: "clean")
+      first_import.payroll_intake_session.documents.update_all(scan_status: "clean")
+      enforce_upload_scans!
+
+      # Reactivating a worker forces PreviewService to build a new revision carrying the clean staff workbook via scanned_documents.
+      EmployeeStatusTransitionService.reactivate!(employee: returning, actor: staff, attributes: { effective_date: run.start_date.iso8601 })
+      second = preview(source, supersedes_package_id: first.dig("source_package", "package_id"),
+        supersession_reason: "Matched again after Blake Returning was reactivated")
+      expect(response).to have_http_status(:ok), response.body
+
+      selection = PayrollSubmissionImport.find(second.dig("portal_source", "selection_id"))
+      expect(selection.id).not_to eq(attached.id)
+      expect(selection.staff_workbook_document.sha256).to eq(attached.staff_workbook_document.sha256)
+      expect(second.dig("preview", "matched").map { |row| row["employee_id"] }).to include(returning.id)
+
+      # Once the new revision's documents finish scanning clean, apply succeeds.
+      PayrollImportRecord.find(second.fetch("import_id")).payroll_intake_session.documents.update_all(scan_status: "clean")
+      apply(second)
+      expect(response).to have_http_status(:ok), response.body
+    end
+  end
 end

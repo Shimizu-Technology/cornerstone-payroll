@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactElement } from 'react';
 import { Navigate } from 'react-router';
-import { EmployeeApiError, StepUpCancelledError, StepUpRequiredError } from './api';
+import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError, StepUpRequiredError } from './api';
 import { useEmployeeAuth, useReadySession } from './contexts';
 import { focusHeadingOnNextScreen } from './focus';
 import { longDate } from './format';
@@ -78,6 +78,7 @@ function w4Message(error: unknown): string {
     return 'We couldn’t reach the server. Check your connection and try again.';
   }
   if (error instanceof EmployeeApiError && error.kind === 'rate_limited') return 'Too many attempts. Wait a moment and try again.';
+  if (error instanceof EmployeeApiError && error.kind === 'employee_app_unavailable') return EMPLOYEE_APP_UNAVAILABLE_MESSAGE;
   if (error instanceof EmployeeApiError && error.kind === 'resource_not_found') return 'Online W-4 signing is unavailable. You can give your employer a paper Form W-4.';
   return 'We couldn’t finish that step. Try again or check Withholding for a signed copy.';
 }

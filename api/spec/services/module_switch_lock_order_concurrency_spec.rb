@@ -138,13 +138,14 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
             connection.execute("ALTER TABLE company_module_switches DISABLE TRIGGER company_module_switches_close_once")
             CompanyModuleSwitch.where(company_id: company_ids).delete_all
             connection.execute("ALTER TABLE company_module_switches ENABLE TRIGGER company_module_switches_close_once")
-            AuditLog.where(organization_id: org_ids).delete_all
-            AuditLog.where(company_id: company_ids).delete_all
+            with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: org_ids).delete_all }
+            with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company_ids).delete_all }
             CompanyAssignment.where(user_id: user_ids).delete_all
             CompanyAssignment.where(company_id: company_ids).delete_all
             User.where(id: user_ids).delete_all
             Organization.where(id: org_ids).update_all(primary_company_id: nil)
             FinanceBook.where(organization_id: org_ids).delete_all
+            OrganizationEntitlement.where(organization_id: org_ids).delete_all
             Company.where(id: company_ids).where.not(migration_source_company_id: nil).delete_all
             Company.where(id: company_ids).delete_all
             Organization.where(id: org_ids).delete_all
@@ -608,8 +609,8 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
       @live_company.assign_check_numbers!([ original_item ])
       original_item.reload
       original_item.update!(check_printed_at: Time.current)
-      original_item.mark_delivered!(
-        user: @actor, delivered_on: database_guam_today, delivery_method: "hand_delivery",
+      original_item.mark_delivered!(expected_fingerprint: original_item.issue_fingerprint, expected_check_number: original_item.check_number, expected_net_pay: original_item.net_pay,
+        user: @actor, delivered_on: original_item.pay_period.pay_date, delivery_method: "hand_delivery",
         attestation: true, evidence_reference: "Synthetic verified original delivery"
       )
 
@@ -688,7 +689,7 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
 
     holder_pid = pop(holding)
 
-    # Verify ExactLineCorrectionService#confirm! already holds Organization (FOR KEY SHARE),
+    # Verify ExactLineCorrectionService#confirm! already holds Organization (FOR SHARE),
     # Company (FOR UPDATE), and open CompanyModuleSwitch (FOR SHARE) locks BEFORE locking pay_periods.
     pool.with_connection do |conn|
       held_relation_locks = conn.select_rows(<<~SQL).group_by(&:first).transform_values { |rows| rows.map(&:last) }
@@ -706,7 +707,7 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
       expect(held_relation_locks.fetch("pay_periods", [])).not_to include("RowShareLock")
 
       TenantScope.as_system(reason: "Probe exact row lock modes held by ExactLineCorrectionService#confirm!") do
-        # Exact Organization row is locked FOR KEY SHARE (blocks FOR UPDATE, allows FOR NO KEY UPDATE and FOR KEY SHARE).
+        # Exact Organization row is locked FOR SHARE (blocks FOR UPDATE and FOR NO KEY UPDATE, allows FOR SHARE and FOR KEY SHARE).
         expect do
           conn.transaction(requires_new: true) do
             conn.execute("SELECT id FROM organizations WHERE id = #{Integer(@organization.id)} FOR UPDATE NOWAIT")
@@ -715,6 +716,11 @@ RSpec.describe "Phase 1 canonical lock chain and retained evidence concurrency",
         expect do
           conn.transaction(requires_new: true) do
             conn.execute("SELECT id FROM organizations WHERE id = #{Integer(@organization.id)} FOR NO KEY UPDATE NOWAIT")
+          end
+        end.to raise_error(ActiveRecord::LockWaitTimeout)
+        expect do
+          conn.transaction(requires_new: true) do
+            conn.execute("SELECT id FROM organizations WHERE id = #{Integer(@organization.id)} FOR SHARE NOWAIT")
           end
         end.not_to raise_error
         expect do

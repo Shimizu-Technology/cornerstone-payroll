@@ -36,7 +36,8 @@ class ExpenseArtifactStorageService
       filename: filename,
       content_type: content_type,
       byte_size: bytes.bytesize,
-      sha256: Digest::SHA256.hexdigest(bytes)
+      sha256: Digest::SHA256.hexdigest(bytes),
+      scan_status: ClientDocumentScanner.adapter.initial_status
     )
   rescue StandardError
     if key.present?
@@ -50,6 +51,7 @@ class ExpenseArtifactStorageService
   end
 
   def download(artifact)
+    artifact.ensure_upload_usable!
     bytes = @storage.download(artifact.storage_key)
     raise R2StorageService::DownloadError, "Expense receipt is unavailable" if bytes.nil?
     raise R2StorageService::DownloadError, "Expense receipt failed integrity verification" unless Digest::SHA256.hexdigest(bytes) == artifact.sha256

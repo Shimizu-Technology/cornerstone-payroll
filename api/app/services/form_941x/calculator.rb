@@ -42,7 +42,7 @@ module Form941x
     GUAM_W1_GUIDANCE = "Guam employers skip Form 941-X Lines 6-7 unless employees are subject to U.S. federal income tax " \
       "withholding. Correct Guam territorial income tax withholding on the Guam W-1 / Form 500 track instead."
     MIXED_ERRORS_GUIDANCE = "Mixed underreported and overreported errors must be split into a paired Adjustment and Claim " \
-      "(paired corrections are not available yet)."
+      "correction group."
     FORM_941SS_FIT_MESSAGE = "Form 941-X Lines 6-7 do not apply to a Form 941-SS original. Turn off U.S. income tax " \
       "withholding for this correction."
     MIXED_SHARE_GUIDANCE = "IRS Form 941-X instructions: for an overreported decrease, the employer share covers the " \
@@ -51,7 +51,7 @@ module Form941x
     MIXED_RECOVERY_REASON = "Paid recovery versus unpaid abatement is mixed or uncertain; route to manual CPA review"
 
     Result = Struct.new(:lines, :totals, :errors, :readiness_blockers, :warnings, :cpa_review_reasons, :claim_bar_errors,
-      keyword_init: true) do
+      :mixed_errors_detected, keyword_init: true) do
       def valid?
         errors.empty?
       end
@@ -146,6 +146,7 @@ module Form941x
       @readiness_blockers = []
       @warnings = []
       @cpa_review_reasons = []
+      @mixed_errors_detected = false
 
       lines = LINE_KEYS.each_with_object({}) do |key, acc|
         next unless @raw_lines.key?(key)
@@ -164,7 +165,8 @@ module Form941x
         readiness_blockers: @readiness_blockers.uniq,
         warnings: @warnings.uniq,
         cpa_review_reasons: @cpa_review_reasons.uniq,
-        claim_bar_errors: claim_bar_errors(lines)
+        claim_bar_errors: claim_bar_errors(lines),
+        mixed_errors_detected: @mixed_errors_detected
       )
     end
 
@@ -391,6 +393,7 @@ module Form941x
     def validate_direction!(lines)
       positive = lines.values.select { |line| line[:tax_correction].positive? }
       negative = lines.values.select { |line| line[:tax_correction].negative? }
+      @mixed_errors_detected = positive.any? && negative.any?
 
       if @process_type == "underreported" && negative.any?
         @errors << "Underreported corrections cannot include tax decreases (Lines #{line_numbers(negative)}). #{MIXED_ERRORS_GUIDANCE}"

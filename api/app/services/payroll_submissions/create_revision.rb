@@ -65,9 +65,9 @@ module PayrollSubmissions
       files.upload!
       submission = nil
       outcome = :created
-      ModuleSwitch.with_open_locks(
+      PlatformEntitlements.with_portal_write_locks(
         @company,
-        [],
+        actor: @actor,
         expected_organization_id: @expected_organization_id || @company.organization_id
       ) do |locked|
         @company = locked.fetch(:company)

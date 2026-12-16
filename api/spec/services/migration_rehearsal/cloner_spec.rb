@@ -380,4 +380,30 @@ RSpec.describe MigrationRehearsal::Cloner do
 
     expect(target.reload.migration_rehearsal_status).to eq("ready")
   end
+
+  %w[pending infected error].each do |scan_status|
+    it "refuses to copy #{scan_status} source files, leaves no rehearsal uploads, and marks the rehearsal failed" do
+      HistoricalImportSourceFile.where(id: @source_file.id).update_all(scan_status: scan_status)
+      target = Company.create!(
+        organization: organization,
+        name: "Example Payroll Blocked #{scan_status}",
+        payroll_environment: "migration_rehearsal",
+        migration_source_company: source_company,
+        migration_source_batch: batch,
+        migration_rehearsal_status: "pending"
+      )
+      guarded_storage = instance_double(R2StorageService)
+      allow(guarded_storage).to receive(:list).and_return([])
+      expect(guarded_storage).not_to receive(:download_with_limit)
+      expect(guarded_storage).not_to receive(:upload)
+
+      expect {
+        described_class.new(company: target, source_batch: batch, actor: actor, storage: guarded_storage).call
+      }.to raise_error(ClientDocumentScanner::Blocked, /safety check/)
+
+      expect(target.reload.migration_rehearsal_status).to eq("failed")
+      expect(target.historical_import_batches).to be_empty
+      expect(target.historical_import_source_files).to be_empty
+    end
+  end
 end

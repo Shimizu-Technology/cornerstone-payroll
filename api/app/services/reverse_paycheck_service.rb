@@ -26,11 +26,19 @@ class ReversePaycheckService
 
     TimeTracking::PaymentCancellationBridge.with_item_lock(item.id) do
       ApplicationRecord.transaction do
-        company = Company.lock.find(item.company_id)
+        # Organization FOR SHARE first, then Company, as a whole-run void takes
+        # them (docs/certified-payroll/CALCULATION_DESIGN.md §5.4).
+        unlocked = Company.find(item.company_id)
+        company = ModuleSwitch.with_open_locks(unlocked, [ ModuleSwitch::CERTIFIED_PAYROLL_KEY ], organization_lock: "FOR SHARE",
+          lock_organization: unlocked.organization_id.present?) { |locked| locked.fetch(:company) }
         period = PayPeriod.lock.find(item.pay_period_id)
         item.lock!
         raise ArgumentError, "This paycheck has already been reversed" unless item.payroll_included?
         raise ArgumentError, "Only a committed paycheck can be reversed" unless period.committed?
+        CertifiedPayroll::FinalGate.new(pay_period: period, error_class: ArgumentError).require_switch_for_certified_pay!(
+          employee_ids: [ item.employee_id ],
+          message: "Turn certified payroll back on to reverse this paycheck; its certified pay must stay on record with the switch on."
+        )
         raise ArgumentError, "Review the linked source accounting correction before reversing this paycheck" if item.source_accounting_correction_linked?
         raise ArgumentError, "Review the duplicate check reconciliation before reversing this paycheck" if item.duplicate_check_linked?
         if item.correction_entry? || item.correction_payroll_items.joins(:pay_period).merge(PayPeriod.reportable_committed).exists?
@@ -52,34 +60,39 @@ class ReversePaycheckService
         PayrollLiabilityPaymentGuard.ensure_clear!(pay_period: period,
           error_class: ArgumentError, action: "reversing this paycheck", retirement_preflight: payments)
 
-        year = period.pay_date.year
-        employee_ytd = EmployeeYtdTotal.lock.find_by(employee_id: item.employee_id, year: year)
-        company_ytd = CompanyYtdTotal.lock.find_by(company: company, year: year)
-        unless employee_ytd && company_ytd && item.legacy_disposition.nil?
-          raise ArgumentError, "Review the historical payroll and YTD ledgers before reversing this paycheck"
+        # Under a native_active period ownership fence a prior-period reversal
+        # is late legacy work (p4.02, #893). After every row lock above, so
+        # the guard's advisory locks come last.
+        reverse_under_cutover_guard!(company, period) do
+          year = period.pay_date.year
+          employee_ytd = EmployeeYtdTotal.lock.find_by(employee_id: item.employee_id, year: year)
+          company_ytd = CompanyYtdTotal.lock.find_by(company: company, year: year)
+          unless employee_ytd && company_ytd && item.legacy_disposition.nil?
+            raise ArgumentError, "Review the historical payroll and YTD ledgers before reversing this paycheck"
+          end
+          # Capture legacy liabilities before recording the item offset. Period
+          # reversal later reverses both the original posting and this offset.
+          # A liability-free paycheck in a legacy-unposted period has nothing to
+          # offset; capturing would post the other paychecks' historical (often
+          # already paid) obligations for the first time, so the period stays
+          # unposted. A later capture omits this reversed paycheck.
+          unless item_liability_free && !period.payroll_liability_postings.exists?
+            PayrollLiabilityPostingService.post!(pay_period: period, actor: actor) unless period.payroll_liability_postings.exists?
+            reverse_liabilities!(period)
+          end
+          item.void!(user: actor, reason: reason, payroll_obligation_retained: false) if item.check_number.present? && !item.voided?
+          employee_ytd.subtract_payroll_item!(item)
+          company_ytd.subtract_payroll_item!(item)
+          LoanTransaction.payments.where(payroll_item_id: item.id, source: "payroll").order(:employee_loan_id, :id).each do |payment|
+            payment.employee_loan.reverse_payroll_payment!(payment, actor: actor, reason: reason)
+          end
+          item.update!(payroll_reversed_at: Time.current, payroll_reversed_by_id: actor.id, payroll_reversal_reason: reason)
+          PayrollYtdSnapshotRefresh.call(pay_period: period, employee_ids: [ item.employee_id ])
+          AuditLog.record!(user: actor, company_id: company.id, action: "payroll_item#reversed",
+            record_type: "PayrollItem", record_id: item.id, subject_name: item.employee_full_name,
+            metadata: { reason: reason, pay_period_id: period.id, gross_pay: item.gross_pay, net_pay: item.net_pay })
+          item
         end
-        # Capture legacy liabilities before recording the item offset. Period
-        # reversal later reverses both the original posting and this offset.
-        # A liability-free paycheck in a legacy-unposted period has nothing to
-        # offset; capturing would post the other paychecks' historical (often
-        # already paid) obligations for the first time, so the period stays
-        # unposted. A later capture omits this reversed paycheck.
-        unless item_liability_free && !period.payroll_liability_postings.exists?
-          PayrollLiabilityPostingService.post!(pay_period: period, actor: actor) unless period.payroll_liability_postings.exists?
-          reverse_liabilities!(period)
-        end
-        item.void!(user: actor, reason: reason, payroll_obligation_retained: false) if item.check_number.present? && !item.voided?
-        employee_ytd.subtract_payroll_item!(item)
-        company_ytd.subtract_payroll_item!(item)
-        LoanTransaction.payments.where(payroll_item_id: item.id, source: "payroll").order(:employee_loan_id, :id).each do |payment|
-          payment.employee_loan.reverse_payroll_payment!(payment, actor: actor, reason: reason)
-        end
-        item.update!(payroll_reversed_at: Time.current, payroll_reversed_by_id: actor.id, payroll_reversal_reason: reason)
-        PayrollYtdSnapshotRefresh.call(pay_period: period, employee_ids: [ item.employee_id ])
-        AuditLog.record!(user: actor, company_id: company.id, action: "payroll_item#reversed",
-          record_type: "PayrollItem", record_id: item.id, subject_name: item.employee_full_name,
-          metadata: { reason: reason, pay_period_id: period.id, gross_pay: item.gross_pay, net_pay: item.net_pay })
-        item
       end
     end
   rescue PayPeriodCorrectionService::CorrectionError => e
@@ -89,6 +102,22 @@ class ReversePaycheckService
   private
 
   attr_reader :item, :actor, :reason
+
+  # Organization and Company are already held from the top of #call; this
+  # only marks them for the guard.
+  def reverse_under_cutover_guard!(company, period, &)
+    Timekeeping::Cutover::LiveLegacyWork.with_company_lock(company) { cutover_guard(company, period, &) }
+  end
+
+  def cutover_guard(company, period, &)
+    Timekeeping::Cutover::LiveLegacyWork.call(company: company, period: period, action_type: "cancellation",
+      obligation_key: "payroll_item:#{item.id}", key_parts: [ item.id, "paycheck_reversal" ], payment_key_parts: [ item.id, "paycheck" ],
+      evidence_sha256: Timekeeping::Cutover::LiveLegacyWork.digest({ "payroll_item_id" => item.id, "reason_sha256" => Digest::SHA256.hexdigest(reason) }),
+      outcome: lambda { |reversed|
+        { "status" => "cancelled", "payroll_item_id" => reversed.id, "pay_period_id" => period.id, "result_code" => "cancelled_in_full" }
+      },
+      replay: ->(_outcome) { item.reload }, prior_only: true, &)
+  end
 
   # True only when the paycheck has no liability source at all. Anything that
   # cannot be shown to be zero (including an unexplained gross/net difference)

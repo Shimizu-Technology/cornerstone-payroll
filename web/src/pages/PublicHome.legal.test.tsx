@@ -91,7 +91,7 @@ describe('PublicHome', () => {
     const text = container.textContent ?? '';
     expect(text).toContain('Employees do not sign in on this page.');
     expect(text).toContain(
-      'Two-step sign-in is rolling out for staff and manager accounts, adding a verification code step alongside your password.',
+      'Two-step sign-in is required for every account. After you sign in, you also enter a verification code.',
     );
   });
 
@@ -116,6 +116,7 @@ describe('PublicHome', () => {
     expect(text).toContain('W-2GU');
     expect(text).toContain('Form 500');
     expect(text).toContain('1099s');
+    expect(text).not.toMatch(/rolling out/i);
     expect(text).not.toMatch(/shimizutechnology\.com/i);
     expect(text).not.toMatch(/shimizutechnology@gmail\.com/i);
     expect(text).not.toMatch(/941-GU/i);

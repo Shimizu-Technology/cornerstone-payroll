@@ -1,0 +1,326 @@
+import type { ReactElement, ReactNode } from 'react';
+import type { KioskBreakType, KioskWorker, KioskWorkCategoryOption } from '../kiosk-api';
+import { useMediaQuery } from '../useMediaQuery';
+import { t } from './i18n';
+import { Icon } from './icons';
+import { BottomRow, ExitButton, NoticePanel } from './parts';
+import type { WorkerState } from './state';
+import { breakPayLabel, breakTiles, sinceLine, tilesPerPage, useHeadingFocus, workerHoursTotals } from './view';
+
+const PHONE = '(max-width: 599px)';
+const SHORT_PHONE = '(max-width: 599px) and (max-height: 740px)';
+const LANDSCAPE = '(min-width: 600px) and (orientation: landscape)';
+/** A phone turned sideways, or any landscape screen 600 px tall or less (tokens.css): two short columns. */
+const COMPACT_LANDSCAPE = '(min-width: 600px) and (orientation: landscape) and (max-height: 600px)';
+const SHORT_LANDSCAPE = '(min-width: 600px) and (orientation: landscape) and (max-height: 360px)';
+
+
+
+
+export function HoursSummaryBlock({ worker, serverNow }: { worker: KioskWorker; serverNow: number | null }): ReactElement | null {
+  const totals = workerHoursTotals(worker, serverNow);
+  if (!totals) return null;
+  return (
+    <div className="k-metrics" data-kiosk-hours="">
+      <div className="k-metric">
+        <span className="k-metric-lbl">{t('summary.today')}</span>
+        <span className="k-metric-val" data-kiosk-today-hours="">{totals.today}</span>
+      </div>
+      <div className="k-metric">
+        <span className="k-metric-lbl">{t('summary.week')}</span>
+        <span className="k-metric-val" data-kiosk-week-hours="">{totals.week}</span>
+      </div>
+    </div>
+  );
+}
+
+export function StatusBlock({ worker, serverNow, timeZone }: { worker: KioskWorker; serverNow: number | null; timeZone: string }): ReactElement {
+  if (worker.status === 'clocked_out') {
+    return <div className="k-status k-st-out" data-status="out"><Icon name="circle" /> {t('status.out')}</div>;
+  }
+  if (worker.status === 'working') {
+    return (
+      <>
+        <div className="k-status k-st-in" data-status="in"><Icon name="play" /> {t('status.in')}</div>
+        <p className="k-detail" data-kiosk-since="">{sinceLine(worker.active_shift?.clocked_in_at, serverNow, timeZone)}</p>
+      </>
+    );
+  }
+  const type = worker.active_break?.break_type;
+  const label = type === 'paid_rest' ? t('status.rest') : type === 'on_duty_meal' ? t('status.onDutyMeal') : t('status.meal');
+  return (
+    <>
+      <div className="k-status k-st-brk" data-status="break"><Icon name="pause" /> {label}</div>
+      <p className="k-detail" data-kiosk-since="">{sinceLine(worker.active_break?.started_at, serverNow, timeZone)}</p>
+    </>
+  );
+}
+
+function JobTiles({
+  categories,
+  page,
+  size,
+  onClockIn,
+  onPage,
+}: {
+  categories: KioskWorkCategoryOption[];
+  page: number;
+  size: number;
+  onClockIn: (id: string, name: string) => void;
+  onPage: (delta: 1 | -1) => void;
+}): ReactElement {
+  const pages = Math.max(1, Math.ceil(categories.length / size));
+  const current = Math.min(page, pages - 1);
+  const shown = categories.slice(current * size, current * size + size);
+  // Every page keeps the full page's height, so the pager and Exit stay put between pages (4.7).
+  const fill = pages > 1 ? size - shown.length : 0;
+  // Each pager button reserves the size of both labels, so the row is the same height on every page (UI-07).
+  const label = (text: string) => (
+    <span className="k-pg-label">
+      <span>{text}</span>
+      <span className="k-pg-size" aria-hidden="true">{t('actions.prevWork')}</span>
+      <span className="k-pg-size" aria-hidden="true">{t('actions.moreWork')}</span>
+    </span>
+  );
+  const prev = current > 0 ? (
+    <button type="button" className="k-btn k-btn-line k-btn-small" data-lock="fwd" data-kiosk-page="prev" aria-label={t('actions.prevWork')} onClick={() => onPage(-1)}>
+      <Icon name="up" /> {label(t('actions.prevWork'))}
+    </button>
+  ) : <span />;
+  const next = current < pages - 1 ? (
+    <button type="button" className="k-btn k-btn-line k-btn-small" data-lock="fwd" data-kiosk-page="next" aria-label={t('actions.moreWork')} onClick={() => onPage(1)}>
+      <Icon name="down" /> {label(t('actions.moreWork'))}
+    </button>
+  ) : <span />;
+  return (
+    <>
+      <h2 className="k-section-h">{t('actions.pickWork')}</h2>
+      <div className="k-tiles" data-kiosk-tiles="">
+        {shown.map((cat) => (
+          <button key={cat.id} type="button" className="k-tile k-tile-in" data-lock="fwd" data-kiosk-tile={cat.id} onClick={() => onClockIn(cat.id, cat.name)}>
+            <Icon name="right" />
+            <span>
+              {cat.name}
+              <span className="k-sr">,</span>{' '}
+              <span className="k-t-sub">{t('actions.tileSub')}</span>
+            </span>
+          </button>
+        ))}
+        {Array.from({ length: fill }, (_, i) => (
+          // The same element as a tile, so its box is the same to the pixel; invisible, so nothing can tap it.
+          <button key={`fill-${i}`} type="button" className="k-tile k-tile-in k-tile-fill" aria-hidden="true" tabIndex={-1} disabled>
+            <Icon name="right" />
+            <span>
+              {shown[0]?.name ?? ''}
+              <span className="k-sr">,</span>{' '}
+              <span className="k-t-sub">{t('actions.tileSub')}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+      {pages > 1 ? (
+        <div className="k-pager-wrap">
+          {/* Previous jobs sits where More jobs was on the page before; More jobs takes the other half (4.22). */}
+          <div className="k-pager">{current % 2 === 0 ? <>{prev}{next}</> : <>{next}{prev}</>}</div>
+          <p className="k-pg">{t('actions.page', { n: current + 1, of: pages })}</p>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+/** Quiet like Exit: it changes nothing about the shift, and its answer goes in the notice slot. */
+function PayStubButton({ busy, onClick }: { busy: boolean; onClick: () => void }): ReactElement {
+  return (
+    <button type="button" className="k-btn k-btn-exit" data-kiosk-action="payStub" disabled={busy} aria-busy={busy} onClick={onClick}>
+      <Icon name="info" />
+      <span className="k-btn-col">
+        {t('actions.payStub')}{' '}
+        <span className="k-sub">{t('actions.payStubSub')}</span>
+      </span>
+    </button>
+  );
+}
+
+/**
+ * The worker screen (4.5 to 4.7): greeting, status chip and the notice slot in the information
+ * column; band A holds the actions; band B holds Exit in its right half. Nothing on this screen
+ * sits where the tap that opened it landed (4.22).
+ */
+export function WorkerScreen({
+  state,
+  serverNow,
+  timeZone,
+  breakTypes,
+  leaving,
+  focusSeq,
+  onClockIn,
+  onClockOut,
+  onStartBreak,
+  onStartBreakType,
+  onEndBreak,
+  onLeaving,
+  onPage,
+  onExit,
+  onPayStub,
+  payStubBusy = false,
+  cutoffNotice = null,
+}: {
+  state: WorkerState;
+  serverNow: number | null;
+  timeZone: string;
+  breakTypes: KioskBreakType[];
+  /** "I'm going home now" is offered (4.6). */
+  leaving: boolean;
+  focusSeq: number;
+  onClockIn: (categoryId: string | null, categoryName: string | null) => void;
+  onClockOut: () => void;
+  onStartBreak?: () => void;
+  onStartBreakType?: (type: KioskBreakType) => void;
+  onEndBreak: (clockOut: boolean) => void;
+  onLeaving: () => void;
+  onPage: (delta: 1 | -1) => void;
+  onExit: () => void;
+  /** "Send me my pay stub" (#880), when the company offers it. */
+  onPayStub?: () => void;
+  payStubBusy?: boolean;
+  /** The cutoff notice (#879): in the information column where notices sit above band A, below it on portrait tablets, so it never moves band A. */
+  cutoffNotice?: ReactNode;
+}): ReactElement {
+  const headingRef = useHeadingFocus(focusSeq);
+  const phone = useMediaQuery(PHONE);
+  const shortPhone = useMediaQuery(SHORT_PHONE);
+  const landscape = useMediaQuery(LANDSCAPE);
+  const compact = useMediaQuery(COMPACT_LANDSCAPE);
+  const shortLandscape = useMediaQuery(SHORT_LANDSCAPE);
+  const worker = state.session.data.worker;
+  const notice = state.notice ? <NoticePanel notice={state.notice} /> : null;
+  // With three options on a sideways phone, Clock out and Rest share
+  // the first row so the pay text and Exit both stay in view.
+  const allowedBreaks = breakTiles(breakTypes);
+  const threeBreaks = worker.status === 'working' && allowedBreaks.length === 3;
+  const splitRow = compact && threeBreaks;
+  const busy = worker.status !== 'clocked_out';
+  // Notices sit in the information column on landscape tablets and above band A on phones
+  // (where margin-top: auto absorbs the notice height); under band A on portrait tablets (4.5).
+  const noticeAbove = landscape || phone;
+
+  let actions: ReactNode;
+  if (worker.status === 'clocked_out') {
+    const cats = worker.allowed_work_categories;
+    const leave = leaving ? (
+      <button type="button" className="k-btn k-btn-out" data-lock="fwd" data-kiosk-action="leaving" onClick={onLeaving}>
+        <Icon name="left" />
+        <span className="k-btn-col">
+          {t('actions.leaving')}
+          <span className="k-sr">,</span>{' '}<span className="k-sub">{t('actions.leavingSub')}</span>
+        </span>
+      </button>
+    ) : null;
+    if (cats.length >= 2) {
+      const size = tilesPerPage({
+        phone,
+        shortPhone,
+        compact: shortLandscape ? 'short' : compact,
+        leaving,
+        notice: notice !== null || cutoffNotice !== null,
+      });
+      actions = <>{leave}<JobTiles categories={cats} page={state.page} size={size} onClockIn={onClockIn} onPage={onPage} /></>;
+    } else {
+      const only = cats[0] ?? null;
+      actions = (
+        <>
+          {leave}
+          <button
+            type="button"
+            className="k-btn k-btn-in"
+            data-lock="fwd"
+            data-kiosk-action="clockIn"
+            onClick={() => onClockIn(only?.id ?? null, only?.name ?? null)}
+          >
+            <Icon name="right" />
+            <span className="k-btn-col">
+              {t('actions.clockIn')}
+              {only ? <><span className="k-sr">,</span>{' '}<span className="k-sub">{t('actions.workingAs', { cat: only.name })}</span></> : null}
+            </span>
+          </button>
+        </>
+      );
+    }
+  } else if (worker.status === 'working') {
+    const chooseBreak = (type: KioskBreakType) => {
+      if (onStartBreakType) onStartBreakType(type);
+      else onStartBreak?.();
+    };
+    actions = (
+      <>
+        <button type="button" className="k-btn k-btn-out" data-lock="fwd" data-kiosk-action="clockOut" onClick={onClockOut}>
+          <Icon name="left" /> {t('actions.clockOut')}
+        </button>
+        {allowedBreaks.length > 0 ? (
+          <div style={shortPhone && threeBreaks ? { gap: 4 } : undefined} className={allowedBreaks.length > 1 ? 'k-break-row' : 'k-break-single'} data-kiosk-break-buttons="">
+            {allowedBreaks.map((type) => (
+              <button
+                key={type}
+                type="button"
+                className="k-btn k-btn-brk"
+                data-lock="fwd"
+                data-kiosk-action={type === 'paid_rest' ? 'startRestBreak' : type === 'on_duty_meal' ? 'startOnDutyMeal' : 'startMealBreak'}
+                style={splitRow && type !== 'paid_rest' ? { gridColumn: '1 / -1' } : undefined}
+                data-kiosk-break-type={type}
+                onClick={() => chooseBreak(type)}
+              >
+                <Icon name={type === 'paid_rest' ? 'cup' : 'meal'} />
+                <span className="k-btn-col">
+                  {type === 'paid_rest' ? t('actions.startRestBreak') : type === 'on_duty_meal' ? t('actions.onDutyMeal') : t('actions.startMealBreak')}
+                  <span className="k-sr">,</span>{' '}
+                  <span className="k-sub">{breakPayLabel(type, worker)}</span>
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </>
+    );
+  } else {
+    // Two different first words, so a reader who stops after one still picks right (CU2-S9).
+    actions = (
+      <>
+        <button type="button" className="k-btn k-btn-in" data-lock="fwd" data-kiosk-action="endBreak" onClick={() => onEndBreak(false)}>
+          <Icon name="right" />
+          <span className="k-btn-col">
+            {t('actions.endBreak')}
+            <span className="k-sr">,</span>{' '}<span className="k-sub">{t('actions.endBreakSub')}</span>
+          </span>
+        </button>
+        <button type="button" className="k-btn k-btn-out" data-lock="fwd" data-kiosk-action="endBreakOut" onClick={() => onEndBreak(true)}>
+          <Icon name="left" />
+          <span className="k-btn-col">
+            {t('actions.endBreakOut')}
+            <span className="k-sr">,</span>{' '}<span className="k-sub">{t('actions.endBreakOutSub')}</span>
+          </span>
+        </button>
+      </>
+    );
+  }
+
+  return (
+    <main className={`k-body k-wk k-wk-actions${busy ? ' k-wk-busy' : ''}`} data-kiosk-screen="worker" data-view="actions">
+      <section className="k-info" data-kiosk-zone="info">
+        <h1 ref={headingRef} tabIndex={-1} className="k-hi">{t('worker.hi', { name: worker.display_name })}</h1>
+        <StatusBlock worker={worker} serverNow={serverNow} timeZone={timeZone} />
+        {!((!landscape || compact) && !busy && leaving) ? <HoursSummaryBlock worker={worker} serverNow={serverNow} /> : null}
+        {notice && noticeAbove ? <div className="k-notice" data-kiosk-notice="">{notice}</div> : null}
+        {noticeAbove ? cutoffNotice : null}
+      </section>
+      <section className="k-act" aria-label={t('region.actions')} data-kiosk-zone="action">
+        <div className="k-band-a" data-band="A" style={splitRow ? { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' } : undefined}>{actions}</div>
+        {notice && !noticeAbove ? <div className="k-notice k-notice-act" data-kiosk-notice="">{notice}</div> : null}
+        {!noticeAbove && cutoffNotice ? <div className="k-notice-act" data-kiosk-cutoff-zone="act">{cutoffNotice}</div> : null}
+        <div className="k-a-lift" aria-hidden="true" />
+        {/* Band B's empty left half, so the actions above never move for it (4.22, UI-07). */}
+        <BottomRow left={onPayStub ? <PayStubButton busy={payStubBusy} onClick={onPayStub} /> : undefined} right={<ExitButton onClick={onExit} />} />
+      </section>
+    </main>
+  );
+}

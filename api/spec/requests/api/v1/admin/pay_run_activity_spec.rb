@@ -22,7 +22,7 @@ RSpec.describe "Pay run activity feed", type: :request do
   let(:feed_url) { "/api/v1/admin/record_activities/pay_periods/#{pay_period.id}" }
 
   before do
-    AuditLog.delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.delete_all }
     stub_portal_user(Api::V1::Admin::RecordActivitiesController, staff, company)
   end
 

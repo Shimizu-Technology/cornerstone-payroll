@@ -4,11 +4,14 @@ class ApplicationController < ActionController::API
   rescue_from StagingOutboundPolicy::Blocked do |error|
     render json: { error: error.message, staging: true }, status: :service_unavailable
   end
-  rescue_from ModuleSwitch::OrganizationChanged do
+  rescue_from ModuleSwitch::OrganizationChanged, PayPeriod::OrganizationChanged do
     render json: {
       error: "This company's organization changed while your request was being processed. Refresh and retry.",
       code: "organization_changed"
     }, status: :conflict
+  end
+  rescue_from PlatformEntitlements::ModuleNotEntitled do |error|
+    render json: error.as_json, status: :forbidden
   end
   E2E_USER_EMAIL_HEADER = "X-E2E-User-Email"
 
@@ -59,6 +62,11 @@ class ApplicationController < ActionController::API
   def track_authenticated_user_activity
     return if view_as_requested?
     return unless current_user.is_a?(User)
+    if !current_user.tax_client? &&
+        (@tax_portal_only_auth_session == true ||
+          TaxPortalOriginRegistry.portal_origin?(@clerk_token_payload&.fetch("azp", nil)))
+      return
+    end
 
     session_id = @clerk_token_payload&.fetch("sid", nil)
     return unless current_user.authenticated_activity_write_due?(session_id: session_id)
@@ -73,20 +81,40 @@ class ApplicationController < ActionController::API
         # Keep the session marker and its durable sign-in evidence atomic. If
         # the audit insert fails, the digest rolls back so the next request can
         # retry instead of silently losing this session's sign-in event.
-        AuditLog.record!(
-          user: current_user,
-          organization_id: current_user.organization_id,
-          company_id: nil,
-          action: "authentication#signed_in",
-          record_type: "users",
-          record_id: current_user.id,
-          subject_name: current_user.name,
-          metadata: { source: "clerk_session" },
-          event_category: "security"
-        )
+        # tax_client sign-ins route strictly to tax_audit_logs so taxpayer names
+        # never appear in Payroll admin audit_logs (#982).
+        if current_user.tax_client?
+          TaxAuditLog.append!(
+            organization_id: current_user.organization_id,
+            actor_type: "tax_client",
+            actor_user_id: current_user.id,
+            event_category: "security",
+            action: "authentication#signed_in",
+            outcome: "success",
+            http_status: 200,
+            resource_type: "User",
+            resource_id: current_user.id.to_s,
+            ip_address: request.remote_ip,
+            user_agent: request.user_agent,
+            request_id: request.request_id,
+            metadata: { source: "clerk_session" }
+          )
+        else
+          AuditLog.record!(
+            user: current_user,
+            organization_id: current_user.organization_id,
+            company_id: nil,
+            action: "authentication#signed_in",
+            record_type: "users",
+            record_id: current_user.id,
+            subject_name: current_user.name,
+            metadata: { source: "clerk_session" },
+            event_category: "security"
+          )
+        end
       end
     end
-  rescue ActiveRecord::ActiveRecordError => e
+  rescue ActiveRecord::ActiveRecordError, TaxAuditLog::AppendFailed => e
     Rails.logger.warn("[UserActivity] Failed to record activity for user=#{current_user&.id}: #{e.message}")
   end
 
@@ -107,8 +135,8 @@ class ApplicationController < ActionController::API
                         .find_by(email: request.headers[E2E_USER_EMAIL_HEADER].to_s.downcase)
         candidate if candidate&.payroll_access_allowed?
       else
-        preferred = User.includes(:organization).where(role: %w[super_admin admin org_admin]).find(&:payroll_access_allowed?)
-        preferred || User.includes(:organization).find(&:payroll_access_allowed?)
+        preferred = User.includes(:organization).where(role: %w[super_admin admin org_admin]).order(:id).find(&:payroll_access_allowed?)
+        preferred || User.includes(:organization).order(:id).find(&:payroll_access_allowed?)
       end
     end
   end
@@ -141,7 +169,7 @@ class ApplicationController < ActionController::API
   end
 
   def finance_request?
-    controller_path.start_with?("api/v1/admin/invoice", "api/v1/admin/expense", "api/v1/admin/finance_")
+    controller_path.start_with?(*PlatformEntitlements::FirmOperations::FINANCE_CONTROLLER_PREFIXES)
   end
 
   def current_organization_id
@@ -231,7 +259,8 @@ class ApplicationController < ActionController::API
   def resolve_company_id
     return current_user&.company_id unless current_user
 
-    return if current_user.employee? || current_user.portal_employee?
+    return if current_user.employee? || current_user.portal_employee? || current_user.tax_only? ||
+      current_user.tax_client? || current_user.time_supervisor?
 
     requested_company = request.headers["X-Company-Id"]
     return authorized_explicit_company_id(requested_company) unless requested_company.nil?

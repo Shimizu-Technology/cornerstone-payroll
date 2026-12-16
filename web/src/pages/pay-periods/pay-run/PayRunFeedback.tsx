@@ -8,10 +8,10 @@ import { Button } from '@/components/ui/button';
 
 import type { PayRunSectionProps } from './usePayRunController';
 import { NewHireDocumentLinks } from './NewHireDocumentsNotice';
+import { payRunErrorHasDetail } from './payRunFeedbackDetail';
 
 export function PayRunFeedback({
   calculationFailures,
-  calculationNotice,
   calendarRefreshError,
   companyId,
   currentPath,
@@ -27,18 +27,11 @@ export function PayRunFeedback({
   worksheetRefreshWarning
 }: PayRunSectionProps<'feedback'>) {
   return (<>
-{error && <Alert tone="error">
-        {documentBlockedEmployees.length > 0 ? <>
-          <p className="font-semibold">Payroll can't be approved until these new-hire documents are verified or waived.</p>
-          <NewHireDocumentLinks gaps={documentBlockedEmployees} companyId={companyId} returnTo={currentPath} />
-        </> : <p>{error}</p>}
-        {calculationFailures.length > 0 && <Button variant="outline" className="mt-3" onClick={() => {
-          const section = document.getElementById('payroll-calculation-issues');
-          section?.scrollIntoView({ block: 'start' });
-          section?.focus({ preventScroll: true });
-        }}>Review affected employees</Button>}
+{/* Every failure is a toast (usePayRunController); this names the employees to fix. */}
+{error && payRunErrorHasDetail({ documentBlockedEmployees }) && <Alert tone="error">
+        <p className="font-semibold">Payroll can't be approved until these new-hire documents are verified or waived.</p>
+        <NewHireDocumentLinks gaps={documentBlockedEmployees} companyId={companyId} returnTo={currentPath} />
       </Alert>}
-{calculationNotice && <Alert tone="success">{calculationNotice}</Alert>}
 {savedImportReloadRequired && <Alert>
         <p>Saved source hours need a current payroll reload before processing. The last saved payroll remains visible for context.</p>
         <Button className="mt-3 min-h-11" variant="outline" disabled={processing || timeTrackingImportOpen} onClick={() => void reloadSavedSourceImport()}>Reload saved payroll</Button>

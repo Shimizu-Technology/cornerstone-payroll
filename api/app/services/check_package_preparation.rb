@@ -22,16 +22,25 @@ class CheckPackagePreparation
     end
   end
 
-  def initialize(source)
+  # runs: the pay period's prepared packages, when the caller loaded them
+  # once for many checks. cache: shared rendered-input digests (see
+  # CheckPrintRenderFingerprint.for_record).
+  def initialize(source, runs: nil, cache: nil)
     @source = source
+    @runs = runs
+    @cache = cache
   end
 
   def current?
     return false unless source.pay_period&.committed?
 
     key = source.is_a?(PayrollItem) ? "payroll_item:#{source.id}" : "non_employee_check:#{source.id}"
-    runs = CheckPrintRun.where(pay_period_id: source.pay_period_id, company_id: source.company_id, status: "prepared")
-      .order(generated_at: :desc, id: :desc)
+    runs = if @runs
+      @runs.select { |run| run.company_id == source.company_id && run.status == "prepared" }
+    else
+      CheckPrintRun.where(pay_period_id: source.pay_period_id, company_id: source.company_id, status: "prepared")
+        .order(generated_at: :desc, id: :desc)
+    end
 
     runs.any? do |run|
       entry = run.manifest.find { |candidate| candidate["key"] == key }
@@ -55,7 +64,7 @@ class CheckPackagePreparation
       printer_profile: nil
     ).apply_to(run.company)
     CheckPrintRenderFingerprint.matches_saved_record?(source, run: run,
-      company: render_company, stored_digest: entry["render_input_digest"])
+      company: render_company, stored_digest: entry["render_input_digest"], cache: @cache)
   rescue KeyError, ArgumentError
     false
   end

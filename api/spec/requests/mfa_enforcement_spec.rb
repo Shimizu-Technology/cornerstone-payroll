@@ -135,6 +135,26 @@ RSpec.describe "Clerk MFA enforcement", type: :request do
     expect(jwks_fetch).to have_received(:call).once
   end
 
+  it "keeps refusing a session's repeat auth/me calls while auditing them once, and opens after reverification" do
+    allow(Rails).to receive(:cache).and_return(ActiveSupport::Cache::MemoryStore.new)
+
+    expect do
+      3.times do
+        get "/api/v1/auth/me", headers: headers(fva: [ 5, -1 ], enrollment: true)
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body).to eq("mfa_required" => true, "mfa_verified" => false,
+          "code" => "mfa_required", "error" => MfaPolicy::ERROR_MESSAGE)
+      end
+      get "/api/v1/companies", headers: headers(fva: [ 5, -1 ], enrollment: true)
+      expect(response).to have_http_status(:forbidden)
+    end.to change(denials, :count).by(1)
+
+    # Clerk's second_factor reverification sets fva[1] to 0 on the same session.
+    expect { get "/api/v1/auth/me", headers: headers(fva: [ 5, 0 ], enrollment: true) }.not_to change(denials, :count)
+    expect(response.parsed_body).to include("mfa_required" => true, "mfa_verified" => true)
+    expect(response.parsed_body.dig("user", "id")).to eq(user.id)
+  end
+
   it "mirrors GET for HEAD auth/me, with the expected empty response body" do
     [ [ 5, -1 ], [ 5, 0 ] ].each do |ages|
       get "/api/v1/auth/me", headers: headers(fva: ages, enrollment: true)

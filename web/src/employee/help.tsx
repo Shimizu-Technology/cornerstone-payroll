@@ -11,7 +11,7 @@ import { useBrand, useReadySession } from './contexts';
 import { formatPhone } from '@/lib/display-phone';
 import { smsHref, telHref } from './format';
 import { Card, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
-import { isSessionError } from './useEmployeeData';
+import { isSessionError, type LoadErrorKind } from './useEmployeeData';
 
 function CallCompany({ variant = 'primary' }: { variant?: 'primary' | 'secondary' }): ReactElement | null {
   const brand = useBrand();
@@ -89,7 +89,7 @@ const QUESTIONS: ReadonlyArray<{ q: string; a: (company: string) => ReactElement
   },
 ];
 
-type ContactsState = { status: 'loading' } | { status: 'ready'; contacts: HelpContact[] } | { status: 'error'; kind: 'offline' | 'network' | 'rate_limited' | 'server' };
+type ContactsState = { status: 'loading' } | { status: 'ready'; contacts: HelpContact[] } | { status: 'error'; kind: LoadErrorKind };
 
 /**
  * Help contacts are optional on the API until M4-9 serves them, so only a 404
@@ -109,7 +109,12 @@ function useHelpContacts(): { state: ContactsState; reload: () => void } {
       if (error instanceof EmployeeApiError && error.kind === 'not_found') setContacts({ status: 'ready', contacts: [] });
       else if (isSessionError(error)) reportError(error);
       else {
-        const kind = error instanceof EmployeeApiError && (error.kind === 'offline' || error.kind === 'network' || error.kind === 'rate_limited') ? error.kind : 'server';
+        const kind: LoadErrorKind = error instanceof EmployeeApiError && (
+          error.kind === 'offline'
+          || error.kind === 'network'
+          || error.kind === 'rate_limited'
+          || error.kind === 'employee_app_unavailable'
+        ) ? error.kind : 'server';
         setContacts({ status: 'error', kind });
       }
     });

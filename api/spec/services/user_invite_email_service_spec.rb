@@ -4,6 +4,8 @@ require "rails_helper"
 require "webmock/rspec"
 
 RSpec.describe UserInviteEmailService do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:user) { create(:user, role: "client", email: "owner+invite@client.example") }
   let(:logged) { [] }
 
@@ -92,10 +94,12 @@ RSpec.describe UserInviteEmailService do
     expect(user.reload.invite_email_status).to eq("failed")
   end
 
-  it "logs the Resend message id returned by Resend::Emails.send" do
+  it "logs the Resend message id returned by Resend::Emails.send and sends the Idempotency-Key header" do
     saved_key = Resend.api_key
     Resend.api_key = "re_test_synthetic"
+    expected_key = described_class.idempotency_key(user: user, invitation_url: invitation_url)
     stub_request(:post, "https://api.resend.com/emails")
+      .with(headers: { "Idempotency-Key" => expected_key })
       .to_return(status: 200, body: { id: "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794" }.to_json,
         headers: { "Content-Type" => "application/json" })
 
@@ -103,6 +107,41 @@ RSpec.describe UserInviteEmailService do
     expect(logged.join).to include("id=49a3999c-0ce1-4ea6-ab68-afcd6dc2e794")
   ensure
     Resend.api_key = saved_key
+  end
+
+  it "derives the same idempotency key on retry and different keys when the invite is regenerated" do
+    user.update_columns(
+      clerk_invitation_id: "inv_1",
+      invite_nonce_digest: Digest::SHA256.hexdigest("nonce-1")
+    )
+    keys = []
+    allow(StagingMailTransport).to receive(:deliver) do |_payload, options: {}|
+      keys << options.fetch(:idempotency_key)
+      { "id" => "em_idem" }
+    end
+
+    travel_to(Time.utc(2026, 12, 6, 8, 0, 0)) do
+      expect(described_class.send_invite(user: user, invited_by: nil, invitation_url: invitation_url, clerk_invitation_id: "inv_1")).to be(true)
+    end
+    travel_to(Time.utc(2026, 12, 6, 15, 0, 0)) do
+      expect(described_class.send_invite(user: user, invited_by: nil, invitation_url: invitation_url, clerk_invitation_id: "inv_1")).to be(true)
+    end
+
+    expect(keys.first).to eq(keys.second)
+    expect(keys.first).to start_with(described_class::IDEMPOTENCY_KEY_PREFIX)
+
+    regenerated_url = "https://clerk.payroll.example.test/v1/tickets/accept?ticket=tk_synthetic_456"
+    user.update_columns(
+      clerk_invitation_id: "inv_2",
+      invite_nonce_digest: Digest::SHA256.hexdigest("nonce-2")
+    )
+    expect(described_class.send_invite(user: user, invited_by: nil, invitation_url: regenerated_url, clerk_invitation_id: "inv_2")).to be(true)
+    expect(keys.third).not_to eq(keys.first)
+
+    # Even changing only the nonce digest produces a distinct key.
+    user.update_columns(invite_nonce_digest: Digest::SHA256.hexdigest("nonce-3"))
+    expect(described_class.send_invite(user: user, invited_by: nil, invitation_url: regenerated_url, clerk_invitation_id: "inv_2")).to be(true)
+    expect(keys.fourth).not_to eq(keys.third)
   end
 
   it "uses Client manager/viewer and humanized staff role labels in the invite copy" do
@@ -126,5 +165,42 @@ RSpec.describe UserInviteEmailService do
       expect(html).not_to include("Super_admin")
       expect(html).not_to include("Org_admin")
     end
+  end
+
+  it "sends dedicated Cornerstone Tax staff setup + MFA copy for tax_only users while keeping Payroll emails untouched" do
+    saved_env = ENV.to_h.slice("TAX_STAFF_ENTRANCE_URL", "TAX_STAFF_ALLOWED_ORIGINS")
+    ENV["TAX_STAFF_ALLOWED_ORIGINS"] = "https://tax.example.test"
+    ENV["TAX_STAFF_ENTRANCE_URL"] = "https://tax.example.test/staff/sign-in"
+    sent = []
+    allow(StagingMailTransport).to receive(:deliver) { |payload| sent << payload && { "id" => "em_tax_only" } }
+
+    tax_only_user = create(:user, role: "tax_only", email: "tax-invite@staff.example")
+    TenantScope.as_system(reason: "Create active grant for tax_only invite email test") do
+      TaxStaffAccessGrant.create!(
+        organization: tax_only_user.organization,
+        user: tax_only_user,
+        tax_role: "admin",
+        status: "active",
+        granted_at: Time.current
+      )
+    end
+
+    expect(described_class.send_invite(user: tax_only_user, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    payload = sent.sole
+    expect(payload[:subject]).to eq("You're invited to Cornerstone Tax Staff Access")
+    expect(payload[:html]).to include(%(href="#{CGI.escapeHTML(invitation_url)}"))
+    expect(payload[:html]).to include("Cornerstone Tax Staff (Admin)")
+    expect(payload[:html]).to include("two-step sign-in (MFA)")
+    expect(payload[:html]).to include("Cornerstone Tax staff entrance")
+    expect(payload[:html]).to include("https://tax.example.test/staff/sign-in")
+    expect(payload[:html]).to include("does not open the Payroll console")
+
+    # Payroll staff & client invites keep the original Cornerstone Payroll subject & copy.
+    sent.clear
+    expect(described_class.send_invite(user: user, invited_by: nil, invitation_url: invitation_url)).to be(true)
+    expect(sent.sole[:subject]).to eq("You're invited to Cornerstone Payroll")
+    expect(sent.sole[:html]).not_to include("Cornerstone Tax staff entrance")
+  ensure
+    %w[TAX_STAFF_ENTRANCE_URL TAX_STAFF_ALLOWED_ORIGINS].each { |key| ENV[key] = saved_env[key] }
   end
 end

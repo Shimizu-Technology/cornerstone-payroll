@@ -126,6 +126,30 @@ RSpec.describe "W-2c request log filtering" do
     expect(filtered).to include("reference" => "[FILTERED]", "uuid" => uuid, "digest" => digest, "tail" => "x123456789y")
   end
 
+  it "masks Form 941-X Schedule B, Part 2 certifications, CAWR certification, Part 4 explanation, and MeF rejection parameters" do
+    filtered = filter.filter(
+      "amended_schedule_b" => { "depositor_schedule" => "semiweekly", "target_total_liability" => "10124.00" },
+      "part2_certifications" => { "near_expiration_protective_claim" => true, "line_43_protective_claim_explanation" => "Pending consent" },
+      "cawr_w2_certification" => { "line_3_certified" => true, "explanation" => "Current year W-2s not filed" },
+      "part4_explanation" => "Omitted bonus wages",
+      "mef_submission_id" => "MEF-SUB-9901",
+      "reject_codes" => [ "F941X-001" ],
+      "mef_rejection" => { "mef_submission_id" => "MEF-SUB-9901", "reject_codes" => [ "F941X-001" ] },
+      "schedule_b_mode" => "reconciled_amended_schedule_b"
+    )
+
+    expect(filtered).to include(
+      "amended_schedule_b" => "[FILTERED]",
+      "part2_certifications" => "[FILTERED]",
+      "cawr_w2_certification" => "[FILTERED]",
+      "part4_explanation" => "[FILTERED]",
+      "mef_submission_id" => "[FILTERED]",
+      "reject_codes" => "[FILTERED]",
+      "mef_rejection" => "[FILTERED]",
+      "schedule_b_mode" => "reconciled_amended_schedule_b"
+    )
+  end
+
   it "masks reference and approved_on on /w2c_correction_batches/:id/form_8508_waiver while leaving bare reference readable elsewhere" do
     captured_env = nil
     middleware = W2cForm8508WaiverLogPrivacy.new(->(env) { captured_env = env; [ 200, {}, [ "ok" ] ] })
@@ -160,5 +184,96 @@ RSpec.describe "W-2c request log filtering" do
 
     expect(other_request.filtered_path).to include("reference=keep-me")
     expect(other_request.filtered_parameters).to include("reference" => "keep-me")
+  end
+end
+
+RSpec.describe "Internal Tax staff verification request log filtering" do
+  it "redacts token in JSON body while keeping origin readable" do
+    environment = Rails.application.env_config.merge(
+      Rack::MockRequest.env_for(
+        "/api/v1/internal/tax_staff_access/verify",
+        method: "POST",
+        "CONTENT_TYPE" => "application/json",
+        input: { token: "eyJhbGciOiJSUzI1NiJ9.synthetic-jwt-payload.signature", origin: "https://tax.example.test" }.to_json
+      )
+    )
+    request = ActionDispatch::Request.new(environment)
+
+    expect(request.filtered_parameters).to include(
+      "token" => "[FILTERED]",
+      "origin" => "https://tax.example.test"
+    )
+  end
+end
+
+RSpec.describe "Phone clock location request log filtering" do
+  it "masks location coordinates in filtered parameters and query strings while leaving request parameters intact" do
+    filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
+    filtered = filter.filter(
+      "site_id" => "31",
+      "work_category_id" => "7",
+      "location_label" => "Harbor Yard",
+      "location" => { "status" => "captured", "latitude" => 13.4746, "longitude" => 144.7506, "accuracy_meters" => 12 }
+    )
+
+    expect(filtered).to eq(
+      "site_id" => "31",
+      "work_category_id" => "7",
+      "location_label" => "Harbor Yard",
+      "location" => "[FILTERED]"
+    )
+
+    direct = filter.filter("latitude" => 13.4746, "longitude" => 144.7506, "accuracy_meters" => 12, "radius_meters" => 150)
+    expect(direct).to eq("latitude" => "[FILTERED]", "longitude" => "[FILTERED]", "accuracy_meters" => "[FILTERED]", "radius_meters" => 150)
+
+    environment = Rails.application.env_config.merge(
+      Rack::MockRequest.env_for(
+        "/api/v1/employee/clock/in?location%5Blatitude%5D=13.4746&location%5Blongitude%5D=144.7506&site_id=31",
+        method: "POST",
+        "CONTENT_TYPE" => "application/json",
+        input: {
+          site_id: "31",
+          work_category_id: "7",
+          location: { status: "captured", latitude: 13.4746, longitude: 144.7506, accuracy_meters: 12 }
+        }.to_json
+      )
+    )
+    request = ActionDispatch::Request.new(environment)
+
+    expect(request.filtered_path).not_to include("13.4746", "144.7506")
+    expect(request.filtered_path).to include("site_id=31")
+    expect(request.filtered_parameters).to include("site_id" => "31", "work_category_id" => "7", "location" => "[FILTERED]")
+    expect(request.request_parameters["location"]).to eq(
+      "status" => "captured", "latitude" => 13.4746, "longitude" => 144.7506, "accuracy_meters" => 12
+    )
+  end
+end
+
+RSpec.describe "Phone number lookup request log filtering" do
+  it "masks phone_number in JSON request bodies and query strings without altering the parsed value" do
+    environment = Rails.application.env_config.merge(
+      Rack::MockRequest.env_for(
+        "/api/v1/admin/users/lookup_phone_number?phone_number=%2B16715550108",
+        method: "POST",
+        "CONTENT_TYPE" => "application/json",
+        input: { phone_number: "+16715550108" }.to_json
+      )
+    )
+    request = ActionDispatch::Request.new(environment)
+
+    expect(request.filtered_path).not_to include("6715550108")
+    expect(request.filtered_path).to include("phone_number=[FILTERED]")
+    expect(request.filtered_parameters).to include("phone_number" => "[FILTERED]")
+    expect(request.request_parameters["phone_number"]).to eq("+16715550108")
+  end
+end
+
+RSpec.describe "SSA filing address request log filtering" do
+  it "redacts the Address for SSA filing lines in bodies and query strings" do
+    raw_query = "employee%5Bssa_address_line1%5D=777+PSV+Rd+%23305&ssa_address_line2=Unit+9&lock_version=1"
+    request = ActionDispatch::Request.new(Rails.application.env_config.merge(Rack::MockRequest.env_for("/api/v1/test?#{raw_query}")))
+    expect(request.filtered_path).not_to include("PSV", "Unit+9")
+    expect(request.filtered_parameters).to include("employee" => { "ssa_address_line1" => "[FILTERED]" },
+                                                    "ssa_address_line2" => "[FILTERED]", "lock_version" => "1")
   end
 end

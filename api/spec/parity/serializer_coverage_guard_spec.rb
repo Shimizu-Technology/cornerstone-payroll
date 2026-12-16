@@ -46,6 +46,7 @@ module Parity
     # Non-controller surfaces explicitly outside the paycheck/report parity boundary.
     EXEMPT_SURFACES = {
       "app/services/form_941x/serializer.rb" => "Staff Form 941-X correction worksheet JSON (quarter-level Column 1-4 line amounts entered and verified by staff against the filed return; no per-employee paycheck figures)",
+      "app/services/form_941x_worksheet_pdf_generator.rb" => "Staff Guam-adjusted Form 941-X worksheet PDF (quarter-level Column 1-4 amounts, Schedule B liabilities, and certifications entered and verified by staff; no calculated per-employee paycheck figures)",
       "app/services/deductions_contributions_report_pdf_generator.rb" => "Operational deductions/contributions workbook PDF (outside paycheck statement parity boundary)",
       "app/services/non_employee_check_generator.rb" => "Non-employee / FIT deposit vendor check PDF",
       "app/services/paycheck_history_pdf_generator.rb" => "QuickBooks-style paycheck history ledger PDF (outside paycheck statement parity boundary)",
@@ -118,7 +119,7 @@ module Parity
     EXEMPT_CONTROLLER_ACTIONS = {}.merge(
       exempt_actions("app/controllers/api/v1/admin/checks_controller.rb", {
         "Check printing workflow list/status/mutations" => %w[
-          index confirm_direct_deposit_payment mark_all_printed mark_delivered mark_printed
+          index issue_review confirm_direct_deposit_payment mark_all_delivered mark_all_printed mark_delivered mark_printed
           replace_check replace_preview reprint reverse_paycheck update_check_number void
         ],
         "Check stock calibration, alignment, and rehearsal preview utilities" => %w[
@@ -142,8 +143,12 @@ module Parity
           create_correction_run generate_fit_check override_client_approval
           payroll_field_inputs prepare_promoted_payment promoted_payment_preview
           record_client_approval refresh_setup reopen_unpaid retry_stuck_job
-          review_wage_warning supplemental_pay_periods
-        ]
+          review_wage_warning supplemental_pay_periods supplemental_withholding_method
+          save_worksheet_draft discard_worksheet_draft
+        ],
+        # docs/certified-payroll/CALCULATION_DESIGN.md §1.4 step 8: removes certified hours input; returns a count and the
+        # pay period summary, no paycheck money figures.
+        "Certified hours removal (input only; figures covered via #show)" => %w[discard_certified_hours]
       }),
       exempt_actions("app/controllers/api/v1/admin/reports_controller.rb", {
         "Dashboard summary and saved-document index" => %w[dashboard saved_documents],

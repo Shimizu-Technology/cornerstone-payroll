@@ -172,7 +172,7 @@ module PayPeriodDetailReadFixture
     # Duplicate check link.
     duplicate = detail_read_item(state)
     duplicate.mark_printed!(user: actor)
-    duplicate.mark_delivered!(user: actor, delivered_on: PayrollBusinessClock.today, delivery_method: "hand_delivery", attestation: true)
+    duplicate.mark_delivered!(expected_fingerprint: duplicate.issue_fingerprint, expected_check_number: duplicate.check_number, expected_net_pay: duplicate.net_pay, user: actor, delivered_on: duplicate.pay_period.pay_date, delivery_method: "hand_delivery", attestation: true)
     CheckSupersessionRolloutApproval.find_or_create_by!(company: company) do |approval|
       approval.assign_attributes(approved_by: create(:user, company: company, role: "org_admin"),
         reason: "Approved for isolated duplicate-link read regression", approved_at: Time.current)
