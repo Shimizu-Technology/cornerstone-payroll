@@ -481,9 +481,14 @@ def digest(p, name):
     return line.strip()
 
 
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
 def storage_files(state):
+    """Stored objects by path, with the random UUID segments bootstrap's
+    uploads get replaced, so two builds of the same fixtures compare equal."""
     root = Path(state) / "storage"
-    return sorted(str(path.relative_to(root)) for path in root.rglob("*") if path.is_file())
+    return sorted(UUID.sub("<uuid>", str(path.relative_to(root))) for path in root.rglob("*") if path.is_file())
 
 
 def mail_subjects(state):

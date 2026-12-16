@@ -4,15 +4,17 @@
 # test compares across homes. Every table in public except Solid Queue,
 # Cache and Cable and Rails' own bookkeeping, with what differs between two
 # builds of the same data removed: ids and foreign keys, timestamps, generated
-# tokens, keys and digests, and encrypted ciphertext (read back as plaintext
-# instead). Rows are sorted by their normalized content, which is their
+# tokens, keys, digests, checksums and fingerprints (the seeded QuickBooks
+# sample files embed their build time; PIN verifiers are salted), and
+# encrypted ciphertext (read back as plaintext instead). Rows are sorted by their normalized content, which is their
 # natural key once ids are gone. ARGV[0] is where the normalized rows go, for
 # a diff; prints FIXTURE_DIGEST and one TABLE line per table.
 require "digest"
 
 SKIP_TABLES = /\A(schema_migrations|ar_internal_metadata|solid_(queue|cache|cable)_.*)\z/
 DROP_COLUMN = /\A(id|.*_id|.*_ids|.*_at|.*_token|.*token_digest|.*_digest|.*_key|.*_secret|.*_nonce|.*_salt|.*_fingerprint|.*_hash|
-  key|checksum|signature|request_id|ip_address|user_agent|session_.*|.*_session_id|sid|jti|version_token|lock_version)\z/x
+  key|checksum|.*_checksum|sha256|.*_sha256|fingerprint|verifier|.*_verifier|signature|request_id|ip_address|user_agent|
+  session_.*|.*_session_id|sid|jti|version_token|lock_version)\z/x
 TIMESTAMP = /\A\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/
 
 def normalize(value)
