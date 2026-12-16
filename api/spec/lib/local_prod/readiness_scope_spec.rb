@@ -16,8 +16,8 @@ RSpec.describe "ops/local-prod/readiness.rb" do
 
   def check(key, status) = EmployeeAppSwitch::Readiness::Check.new(key: key, name: key, status: status, detail: nil)
 
-  def readiness_for(company, status)
-    instance_double(EmployeeAppSwitch::Readiness, platform_checks: [ check("api_ping", status), check("mfa", "waived") ], counsel_checks: {})
+  def readiness_for(company, status, mfa: "passed")
+    instance_double(EmployeeAppSwitch::Readiness, platform_checks: [ check("api_ping", status), check("mfa", mfa) ], counsel_checks: {})
   end
 
   def run_script
@@ -55,6 +55,14 @@ RSpec.describe "ops/local-prod/readiness.rb" do
   it "fails when a listed employer fails" do
     allow(EmployeeAppSwitch::Readiness).to receive(:new) do |company:|
       readiness_for(company, company.id == catering.id ? "failed" : "passed")
+    end
+
+    expect(run_script.first).to eq(1)
+  end
+
+  it "fails when a listed employer's mfa check is waived (MFA is enforced in the mirror)" do
+    allow(EmployeeAppSwitch::Readiness).to receive(:new) do |company:|
+      readiness_for(company, "passed", mfa: company.id == kitchen.id ? "waived" : "passed")
     end
 
     expect(run_script.first).to eq(1)
