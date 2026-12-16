@@ -382,6 +382,103 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
     end
   end
 
+  describe "genuine AIRE batches whose export rendered the numbers differently" do
+    # AIRE hashes Payroll::CanonicalPayload: sorted keys, every hours value a Ruby Float.
+    let(:aire_inner) do
+      {
+        "schema_version" => "2.0", "batch_id" => "AIRE-PAY-20261120-REAL", "source" => "aire_services",
+        "overtime_policy" => { "schema_version" => "2.0", "calculation" => "weekly_only", "weekly_threshold_hours" => 40.0,
+                               "workweek_start" => "sunday", "time_zone" => "Pacific/Guam" },
+        "employees" => [ { "source_user_id" => "11", "display_name" => "Ana Cruz", "total_hours" => 37.5, "regular_hours" => 37.5, "overtime_hours" => 0.0,
+                           "adjustments" => [ { "line_key" => "category:4|user:11|date:2026-11-03", "total_hours" => 8.0, "regular_hours" => 8.0,
+                                                "overtime_hours" => 0.0, "source_time_entry_version" => 0 } ] } ],
+        "exclusions" => [ { "reason" => "denied_approval", "held_total_hours" => 5.25, "held_regular_hours" => 5.25, "held_overtime_hours" => 0.0 } ],
+        "issues" => { "denied_approval_count" => 1, "missing_category_count" => 0 },
+        "summary" => { "employee_count" => 1, "total_hours" => 37.5, "regular_hours" => 37.5, "overtime_hours" => 0.0 }
+      }
+    end
+    let(:aire_checksum) { TimeTracking::CanonicalPayload.checksum(aire_inner) }
+
+    # Re-renders every Float the way an exporter might: whole numbers as integers, or BigDecimal#to_s.
+    def rendered(value, &render)
+      case value
+      when Hash then value.transform_values { |child| rendered(child, &render) }
+      when Array then value.map { |child| rendered(child, &render) }
+      when Float then render.call(value)
+      else value
+      end
+    end
+
+    def tamper(inner)
+      inner.deep_dup.tap { |copy| copy["employees"][0]["adjustments"][0]["total_hours"] = copy["employees"][0]["adjustments"][0]["total_hours"].is_a?(String) ? "0.9e1" : 9 }
+    end
+
+    def batch_rows(snapshot_key)
+      snapshot_id = import_snapshot!(yield, snapshot_key: snapshot_key)
+      TenantScope.with_company(company.id) do
+        converter.convert!(company: company, snapshot_id: snapshot_id, authorize: ->(_locked) { admin })
+        ExternalWorkforceStatementRecord.where(company_id: company.id, record_kind: "payroll_batch").index_by(&:source_record_id)
+      end
+    end
+
+    it "verifies whole-number hours exported as integers, BigDecimal text and a JSON-text payload, and still refuses each one tampered" do
+      as_integers = rendered(aire_inner) { |float| float == float.floor ? float.to_i : float.to_s }
+      # Plain Ruby's BigDecimal#to_s (an exporter without ActiveSupport) prints scientific form.
+      as_bigdecimal_text = rendered(aire_inner) { |float| BigDecimal(float.to_s).to_s("E") }
+      expect(as_bigdecimal_text.dig("summary", "total_hours")).to eq("0.375e2")
+      as_json_text = JSON.generate(aire_inner)
+
+      rows = batch_rows("aire-batch-renderings") do
+        [
+          bundle_record("payroll_batch", aire_payroll_batch(201, public_id: "b_integers", inner_payload: as_integers, checksum: aire_checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(202, public_id: "b_bigdecimal", inner_payload: as_bigdecimal_text, checksum: aire_checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(203, public_id: "b_json_text", inner_payload: as_json_text, checksum: aire_checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(211, public_id: "b_integers_tampered", inner_payload: tamper(as_integers), checksum: aire_checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(212, public_id: "b_bigdecimal_tampered", inner_payload: tamper(as_bigdecimal_text), checksum: aire_checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(213, public_id: "b_json_text_tampered", inner_payload: JSON.generate(tamper(aire_inner)), checksum: aire_checksum))
+        ]
+      end
+
+      %w[201 202 203].each do |id|
+        expect(rows["payroll_batch:#{id}"]).to have_attributes(checksum_status: "verified", disposition: "converted", reconciliation_status: "reconciled")
+        expect(rows["payroll_batch:#{id}"].summary_evidence["batch_checksum_verification"]).to eq("verified_via_canonical_float")
+        expect(rows["payroll_batch:#{id}"].summary_evidence["checksum_mismatch_reasons"]).to be_blank
+      end
+      %w[211 212 213].each do |id|
+        expect(rows["payroll_batch:#{id}"]).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+        expect(rows["payroll_batch:#{id}"].summary_evidence["checksum_mismatch_reasons"]).to include("batch_payload_checksum_mismatch")
+      end
+    end
+
+    it "verifies a non-empty payload against the batch Cornerstone already received and checked, and refuses it once a value differs" do
+      # A float key outside the known list and a decimal-looking text value defeat both float re-renderings.
+      inner = aire_inner.merge("late_hours" => 1.5, "policy_revision" => "1.0")
+      checksum = TimeTracking::CanonicalPayload.checksum(inner)
+      exported = rendered(inner, &:to_s)
+      stored = ->(public_id) { instance_double(TimeTrackingImport, external_batch_id: public_id, external_batch_checksum: checksum, raw_payload: inner.merge("export" => { "checksum" => checksum })) }
+      chain = double("TimeTrackingImportChain")
+      allow(TimeTrackingImport).to receive(:where).with(company_id: company.id).and_return(chain)
+      allow(chain).to receive_message_chain(:where, :not, :select, :index_by).and_return(
+        "b_import" => stored.call("b_import"), "b_import_tampered" => stored.call("b_import_tampered")
+      )
+
+      rows = batch_rows("aire-batch-import-backed") do
+        [
+          bundle_record("payroll_batch", aire_payroll_batch(301, public_id: "b_import", inner_payload: exported, checksum: checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(302, public_id: "b_import_tampered", inner_payload: exported.merge("late_hours" => "2.5"), checksum: checksum)),
+          bundle_record("payroll_batch", aire_payroll_batch(303, public_id: "b_no_import", inner_payload: exported, checksum: checksum))
+        ]
+      end
+
+      expect(rows["payroll_batch:301"]).to have_attributes(checksum_status: "verified", disposition: "converted")
+      expect(rows["payroll_batch:301"].summary_evidence["batch_checksum_verification"]).to eq("verified_via_cornerstone_import")
+      expect(rows["payroll_batch:302"]).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+      expect(rows["payroll_batch:302"].summary_evidence["checksum_mismatch_reasons"]).to include("batch_payload_checksum_mismatch")
+      # Without Cornerstone's own copy there is nothing to check it against, so it still fails closed.
+      expect(rows["payroll_batch:303"]).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+    end
+  end
+
   it "allows normal AIRE metadata and forward lifecycle transitions without false mismatches and refuses stale-snapshot rollback" do
     settlement_public_id = SecureRandom.uuid
     snapshot_v1 = import_snapshot!([
