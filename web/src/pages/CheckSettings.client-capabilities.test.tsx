@@ -43,7 +43,7 @@ describe('selected client check controls', () => {
     expect(number.value).toBe('709');
     expect(mocks.next).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
-    expect(mocks.next).toHaveBeenCalledWith(709);
+    expect(mocks.next).toHaveBeenCalledWith(709, 1001);
   });
   it('preserves an edited next number when a printer profile refreshes settings', async () => {
     const user = userEvent.setup();
@@ -275,5 +275,113 @@ describe('#1340 cold-user polish', () => {
     const stockLine = screen.getByText(/Stock: Top-of-page check/);
     expect(stockLine.className).toContain('text-gray-600');
     expect(stockLine.className).not.toContain('text-gray-400');
+  });
+});
+describe('setting the next check number', () => {
+  const raised = { ...settings, next_check_number: 5005 };
+
+  it('explains that it can move forward or be set back down, above every used number', async () => {
+    render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+    await screen.findByLabelText('Next Check Number');
+    expect(screen.getByText(/You can move it forward, or set it back down if it was moved too far by mistake\./).textContent)
+      .toContain('It must stay higher than every check number this client has already issued, used, voided, or retired.');
+  });
+
+  it('sets the number back down from 5005 to 1041 and says so in plain words', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    mocks.get.mockResolvedValue({ check_settings: raised });
+    mocks.next.mockResolvedValue({ check_settings: { ...settings, next_check_number: 1041 }, next_check_number_before: 5005, next_check_number_after: 1041 });
+    render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    await vi.waitFor(() => expect(number.value).toBe('5005'));
+    await user.clear(number);
+    await user.type(number, '1041');
+    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+
+    expect(confirm).toHaveBeenCalledWith('Set the next check number back down from 5005 to 1041? Future checks will start at 1041.');
+    expect(mocks.next).toHaveBeenCalledWith(1041, 5005);
+    const done = await screen.findByText('Next check number changed from 5005 to 1041.');
+    expect(done.getAttribute('role')).toBe('status');
+    expect(number.value).toBe('1041');
+  });
+
+  it('shows why the server would not set it that low, and keeps the number', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    mocks.get.mockResolvedValue({ check_settings: raised });
+    mocks.next.mockRejectedValue(new Error('Next check number must be higher than the highest issued, used, or retired check number (3001). Enter 3002 or higher.'));
+    render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    await vi.waitFor(() => expect(number.value).toBe('5005'));
+    await user.clear(number);
+    await user.type(number, '1041');
+    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+
+    expect((await screen.findByRole('alert')).textContent)
+      .toBe('Next check number must be higher than the highest issued, used, or retired check number (3001). Enter 3002 or higher.');
+    expect(screen.getByText('5005', { selector: 'span' })).toBeTruthy();
+  });
+
+  it('says plainly when the number moved forward', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    mocks.next.mockResolvedValue({ check_settings: { ...settings, next_check_number: 1050 }, next_check_number_before: 1001, next_check_number_after: 1050 });
+    render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    await user.clear(number);
+    await user.type(number, '1050');
+    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    expect(await screen.findByText('Next check number changed from 1001 to 1050.')).toBeTruthy();
+  });
+
+  it.each([
+    ['0', 'The next check number must be greater than 0.'],
+    ['', 'Enter the next check number.'],
+    ['-5', 'The next check number must be greater than 0.'],
+    ['1041.5', 'Use a whole number for the next check number, like 1041, with no decimals.'],
+    ['abc', 'Use digits only for the next check number, like 1041, with no letters or symbols.'],
+    ['1041abc', 'Use digits only for the next check number, like 1041, with no letters or symbols.'],
+    ['10000000', 'The next check number cannot be more than 9,999,999.'],
+  ])('keeps %j exactly as typed and says what is wrong, without saving', async (typed, message) => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    await vi.waitFor(() => expect(number.value).toBe('1001'));
+    await user.clear(number);
+    if (typed) await user.type(number, typed);
+    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+
+    expect((await screen.findByRole('alert')).textContent).toBe(message);
+    expect(number.value).toBe(typed);
+    expect(number.getAttribute('aria-invalid')).toBe('true');
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mocks.next).not.toHaveBeenCalled();
+  });
+
+  it('saves nothing when someone else changed the number first, and shows the number they saved', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const message = "Someone changed this client's next check number to 1200 while you were working. Nothing was saved. Review the number, then update it again.";
+    mocks.next.mockRejectedValueOnce(Object.assign(new Error(message), {
+      status: 409, data: { code: 'next_check_number_changed', error: message, current_next_check_number: 1200 },
+    }));
+    render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    await vi.waitFor(() => expect(number.value).toBe('1001'));
+    await user.clear(number);
+    await user.type(number, '1100');
+    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+
+    expect((await screen.findByRole('alert')).textContent).toBe(message);
+    expect(mocks.next).toHaveBeenCalledWith(1100, 1001);
+    expect(screen.getByText('1200', { selector: 'span' })).toBeTruthy();
+    expect(number.value).toBe('1100');
+
+    // The next try starts from the number now saved, and says it moves it down.
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    expect(confirm).toHaveBeenCalledWith('Set the next check number back down from 1200 to 1100? Future checks will start at 1100.');
   });
 });

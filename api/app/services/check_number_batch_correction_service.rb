@@ -2,11 +2,16 @@
 
 class CheckNumberBatchCorrectionService
   class Error < StandardError; end
+  # Saving would move the client's next check number forward unconfirmed,
+  # or was confirmed against a next check number that has since changed.
+  NextCheckNumberAdvanceConfirmationRequired = NextCheckNumberAdvance::ConfirmationRequired
+  NextCheckNumberChanged = NextCheckNumberAdvance::Changed
 
   SOURCE_TYPES = %w[payroll_item non_employee_check].freeze
   MAX_CHECK_NUMBER = 9_999_999
 
-  def initialize(pay_period:, changes:, actor:, ip_address: nil, user_agent: nil, request_id: nil, reason: nil)
+  def initialize(pay_period:, changes:, actor:, ip_address: nil, user_agent: nil, request_id: nil, reason: nil,
+                 confirm_next_check_number_advance: nil, expected_next_check_number: nil, confirmed_next_check_number: nil)
     @pay_period = pay_period
     @company = pay_period.company
     @changes = normalize_changes(changes)
@@ -15,11 +20,17 @@ class CheckNumberBatchCorrectionService
     @user_agent = user_agent
     @request_id = request_id
     @reason = reason.to_s.strip.presence || "Saved from the check-number worksheet"
+    @advance_confirmation = {
+      confirm_next_check_number_advance: confirm_next_check_number_advance,
+      expected_next_check_number: expected_next_check_number,
+      confirmed_next_check_number: confirmed_next_check_number
+    }
   end
 
   def call
     validate_request!
-    return { updated_count: 0 } if changes.empty?
+    # Nothing to write; but a confirmation that came with it is checked under the lock first.
+    return { updated_count: 0 } if changes.empty? && !NextCheckNumberAdvance.confirmation_submitted?(**advance_confirmation)
 
     updated_count = 0
     ApplicationRecord.transaction do
@@ -35,6 +46,10 @@ class CheckNumberBatchCorrectionService
 
       if effective_changes.any?
         validate_final_numbers!(effective_changes)
+        # Only once the numbers are valid: moving the next check number
+        # forward needs this exact change confirmed, or nothing is written.
+        advance = NextCheckNumberAdvance.new(company: company, numbers: effective_changes.map { |change| change[:check_number] }, **advance_confirmation)
+        advance.confirm!
         snapshots = snapshot_targets(effective_changes, targets)
 
         # Clear every changed source before assigning final values. This allows a
@@ -52,7 +67,12 @@ class CheckNumberBatchCorrectionService
         end
 
         sync_documents!(snapshots)
-        advance_company_sequence!(effective_changes)
+        advance.apply!(actor: actor, pay_period_id: pay_period.id, reason: reason,
+          ip_address: ip_address, user_agent: user_agent, request_id: request_id)
+      else
+        # Every check already has its number. A confirmation sent anyway must
+        # still be current, or the person decided against numbers that are gone.
+        NextCheckNumberAdvance.new(company: company, numbers: [], **advance_confirmation).verify_current!
       end
 
       updated_count = effective_changes.length
@@ -65,7 +85,7 @@ class CheckNumberBatchCorrectionService
 
   private
 
-  attr_reader :pay_period, :company, :changes, :actor, :ip_address, :user_agent, :request_id, :reason
+  attr_reader :pay_period, :company, :changes, :actor, :ip_address, :user_agent, :request_id, :reason, :advance_confirmation
 
   def normalize_changes(raw_changes)
     Array(raw_changes).map do |raw|
@@ -241,12 +261,6 @@ class CheckNumberBatchCorrectionService
       change ? normalized.merge("check_number" => change.last) : normalized
     end
     sheet.update!(entries: entries)
-  end
-
-  def advance_company_sequence!(effective_changes)
-    highest = effective_changes.filter_map { |change| change[:check_number]&.to_i }.max
-    return unless highest && highest + 1 > company.next_check_number
-    company.update!(next_check_number: highest + 1)
   end
 
   def sorted_numbers(numbers)

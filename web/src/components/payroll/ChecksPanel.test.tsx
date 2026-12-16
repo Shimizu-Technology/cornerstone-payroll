@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompanyListItem } from '@/services/api';
 import type { CheckItem, EarningsStatementItem, PayPeriod, PaymentCancellationSync } from '@/types';
@@ -21,10 +22,11 @@ const apiMocks = vi.hoisted(() => ({
   reversePaycheck: vi.fn(),
   batchPdf: vi.fn(),
   directDepositStubsPdf: vi.fn(),
+  updateCheckNumbers: vi.fn(),
 }));
 
 vi.mock('@/services/api', () => ({
-  checksApi: { reversePaycheck: apiMocks.reversePaycheck, checkPdf: apiMocks.checkPdf, list: apiMocks.list, markDelivered: apiMocks.markDelivered, issueReview: apiMocks.issueReview, markAllDelivered: apiMocks.markAllDelivered, confirmDirectDepositPayment: apiMocks.confirmDirectDepositPayment },
+  checksApi: { reversePaycheck: apiMocks.reversePaycheck, checkPdf: apiMocks.checkPdf, list: apiMocks.list, markDelivered: apiMocks.markDelivered, issueReview: apiMocks.issueReview, markAllDelivered: apiMocks.markAllDelivered, confirmDirectDepositPayment: apiMocks.confirmDirectDepositPayment, updateCheckNumbers: apiMocks.updateCheckNumbers },
   payStubsApi: { batchPdf: apiMocks.batchPdf, directDepositStubsPdf: apiMocks.directDepositStubsPdf },
 }));
 
@@ -647,5 +649,176 @@ describe('explicit paycheck reversal', () => {
     expect((await within(dialog).findByText('Review issued payment evidence first')).textContent).toContain('issued payment evidence');
     expect((within(dialog).getByRole('textbox') as HTMLTextAreaElement).value).toBe('Erroneous duplicate earned wages');
     expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  });
+});
+
+describe('ChecksPanel next check number confirmation', () => {
+  afterEach(cleanup);
+  const askFirst = () => Object.assign(new Error('Next check number will change from 8102 to 9001. Confirm to save these check numbers.'), {
+    status: 409,
+    data: { code: 'next_check_number_advance_confirmation_required', current_next_check_number: 8102, proposed_next_check_number: 9001 },
+  });
+  const panel = (props: Partial<import('react').ComponentProps<typeof ChecksPanel>> = {}) => (
+    <ChecksPanel payPeriod={{ id: 8, company_id: 1, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} {...props} />
+  );
+
+  async function askAboutNumber(view: ReturnType<typeof render>) {
+    const field = (await screen.findAllByRole('textbox', { name: 'Check number for Avery Example' }))[0];
+    fireEvent.change(field, { target: { value: '9000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+    return view;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMocks.list.mockResolvedValue({ checks: [check], direct_deposit_items: [], meta });
+  });
+
+  it('drops the question when the payroll search changes', async () => {
+    apiMocks.updateCheckNumbers.mockRejectedValue(askFirst());
+    const view = await askAboutNumber(render(panel()));
+    expect(await screen.findByText('Next check number will change from 8102 to 9001.')).toBeTruthy();
+
+    view.rerender(panel({ searchTerm: 'Avery' }));
+    expect(screen.queryByText(/Next check number will change/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Confirm and save check numbers' })).toBeNull();
+  });
+
+  it('says plainly that someone else moved the next check number, without asking again', async () => {
+    const message = "This client's next check number changed to 9500 before you confirmed. Your check numbers were not saved—review the updated list and save again.";
+    apiMocks.updateCheckNumbers.mockRejectedValueOnce(askFirst()).mockRejectedValueOnce(Object.assign(new Error(message), {
+      status: 409, data: { code: 'next_check_number_changed', error: message, current_next_check_number: 9500, proposed_next_check_number: null },
+    }));
+    await askAboutNumber(render(panel()));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm and save check numbers' }));
+
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(screen.queryByText(/Next check number will change/)).toBeNull();
+    expect(screen.queryByText(/9001/)).toBeNull();
+    expect(apiMocks.updateCheckNumbers).toHaveBeenLastCalledWith(8, [{ source_type: 'payroll_item', source_id: 42, check_number: '9000' }],
+      'Saved from the pay period Checks worksheet',
+      { confirm_next_check_number_advance: true, expected_next_check_number: 8102, confirmed_next_check_number: 9001 });
+  });
+
+  it('ignores an answer that arrives after the panel moved to another pay run', async () => {
+    let answer!: (value: unknown) => void;
+    apiMocks.updateCheckNumbers.mockImplementation(() => new Promise((_resolve, reject) => { answer = () => reject(new Error('Check number 9000 is already used by another payroll check')); }));
+    const view = await askAboutNumber(render(panel()));
+    await waitFor(() => expect(apiMocks.updateCheckNumbers).toHaveBeenCalledOnce());
+
+    apiMocks.list.mockResolvedValue({ checks: [{ ...check, id: 77, pay_period_id: 9, employee_name: 'Other Run Payee', check_number: '7001' }], direct_deposit_items: [], meta });
+    view.rerender(panel({ payPeriod: { id: 9, company_id: 1, status: 'committed', pay_date: '2026-10-22' } as PayPeriod }));
+    expect((await screen.findAllByRole('textbox', { name: 'Check number for Other Run Payee' }))[0]).toBeTruthy();
+
+    await act(async () => { answer(undefined); });
+    expect(screen.queryByText(/already used by another payroll check/)).toBeNull();
+    expect(screen.queryByText('Saving…')).toBeNull();
+  });
+
+  it('asks with Cancel focused, Tab goes on to Confirm, and Cancel returns focus to Save', async () => {
+    const user = userEvent.setup();
+    apiMocks.updateCheckNumbers.mockRejectedValue(askFirst());
+    await askAboutNumber(render(panel()));
+
+    const cancel = await screen.findByRole('button', { name: 'Cancel — review numbers' });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Confirm and save check numbers' }));
+    await user.tab({ shift: true });
+    await user.keyboard('{Enter}');
+    expect(screen.queryByText(/Next check number will change/)).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Save check numbers' })));
+  });
+
+  it('does not open the question when its answer arrives after the payroll search changed', async () => {
+    let answer!: () => void;
+    apiMocks.updateCheckNumbers.mockImplementation(() => new Promise((_resolve, reject) => { answer = () => reject(askFirst()); }));
+    const view = await askAboutNumber(render(panel()));
+    await waitFor(() => expect(apiMocks.updateCheckNumbers).toHaveBeenCalledOnce());
+
+    view.rerender(panel({ searchTerm: 'nobody here' }));
+    await act(async () => { answer(); });
+    expect(screen.queryByText(/Next check number will change/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Confirm and save check numbers' })).toBeNull();
+    expect(screen.queryByText('Saving…')).toBeNull();
+  });
+
+  describe('when the panel moves between pay runs while a save is in flight', () => {
+    const runA = { id: 8, company_id: 1, status: 'committed', pay_date: '2026-10-08' } as PayPeriod;
+    const runB = { id: 9, company_id: 1, status: 'committed', pay_date: '2026-10-22' } as PayPeriod;
+    const checkB = { ...check, id: 77, pay_period_id: 9, employee_name: 'Bea Other', check_number: '7001' };
+    const fieldFor = async (name: string) => (await screen.findAllByRole('textbox', { name: `Check number for ${name}` }))[0] as HTMLInputElement;
+
+    it('keeps a number typed after coming back (A → B → A) when the first visit\'s save finishes late', async () => {
+      let finishSave!: () => void;
+      apiMocks.list.mockImplementation(async (id: number) => ({ checks: [id === 9 ? checkB : check], direct_deposit_items: [], meta }));
+      apiMocks.updateCheckNumbers.mockImplementationOnce(() => new Promise<void>((resolve) => { finishSave = resolve; }));
+      const onA = vi.fn();
+      const view = render(panel({ payPeriod: runA, onChecksChanged: onA }));
+      fireEvent.change(await fieldFor('Avery Example'), { target: { value: '9000' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await waitFor(() => expect(apiMocks.updateCheckNumbers).toHaveBeenCalledOnce());
+
+      view.rerender(panel({ payPeriod: runB, onChecksChanged: onA }));
+      expect(await fieldFor('Bea Other')).toBeTruthy();
+      view.rerender(panel({ payPeriod: runA, onChecksChanged: onA }));
+      const field = await fieldFor('Avery Example');
+      await waitFor(() => expect(field.disabled).toBe(false));
+      fireEvent.change(field, { target: { value: '9444' } });
+
+      const listCalls = apiMocks.list.mock.calls.length;
+      await act(async () => { finishSave(); });
+      expect((await fieldFor('Avery Example')).value).toBe('9444');
+      expect(apiMocks.list.mock.calls.length).toBe(listCalls);
+      expect(onA).not.toHaveBeenCalled();
+    });
+
+    it("ignores the first run's late refresh: B's pending save stays pending and A's callback is not called", async () => {
+      let finishRefreshA!: () => void;
+      let listCallsForA = 0;
+      apiMocks.list.mockImplementation((id: number) => {
+        if (id === 9) return Promise.resolve({ checks: [checkB], direct_deposit_items: [], meta });
+        listCallsForA += 1;
+        if (listCallsForA === 1) return Promise.resolve({ checks: [check], direct_deposit_items: [], meta });
+        return new Promise((resolve) => { finishRefreshA = () => resolve({ checks: [{ ...check, check_number: '9000' }], direct_deposit_items: [], meta }); });
+      });
+      apiMocks.updateCheckNumbers
+        .mockResolvedValueOnce({ updated_count: 1 })
+        .mockImplementationOnce(() => new Promise(() => {}));
+      const onA = vi.fn();
+      const onB = vi.fn();
+      const view = render(panel({ payPeriod: runA, onChecksChanged: onA }));
+      fireEvent.change(await fieldFor('Avery Example'), { target: { value: '9000' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await waitFor(() => expect(listCallsForA).toBe(2));
+
+      view.rerender(panel({ payPeriod: runB, onChecksChanged: onB }));
+      const fieldB = await fieldFor('Bea Other');
+      await waitFor(() => expect(fieldB.disabled).toBe(false));
+      fireEvent.change(fieldB, { target: { value: '7002' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await waitFor(() => expect(apiMocks.updateCheckNumbers).toHaveBeenCalledTimes(2));
+      expect((await fieldFor('Bea Other')).disabled).toBe(true);
+
+      await act(async () => { finishRefreshA(); });
+      expect((await fieldFor('Bea Other')).disabled).toBe(true);
+      expect(screen.getByText('Saving…')).toBeTruthy();
+      expect(onA).not.toHaveBeenCalled();
+      expect(onB).not.toHaveBeenCalled();
+    });
+
+    it('clears a check-number refusal when switching to another pay run', async () => {
+      const refusal = 'Check number 9000 is already used by another payroll check';
+      apiMocks.list.mockImplementation(async (id: number) => ({ checks: [id === 9 ? checkB : check], direct_deposit_items: [], meta }));
+      apiMocks.updateCheckNumbers.mockRejectedValueOnce(new Error(refusal));
+      const view = render(panel({ payPeriod: runA }));
+      fireEvent.change(await fieldFor('Avery Example'), { target: { value: '9000' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      expect(await screen.findByText(refusal)).toBeTruthy();
+
+      view.rerender(panel({ payPeriod: runB }));
+      expect(await fieldFor('Bea Other')).toBeTruthy();
+      expect(screen.queryByText(refusal)).toBeNull();
+    });
   });
 });

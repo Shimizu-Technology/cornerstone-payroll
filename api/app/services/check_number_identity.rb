@@ -27,6 +27,8 @@ module CheckNumberIdentity
 
   # The check-number columns an identity can be taken of.
   COLUMNS = %i[check_number reprint_of_check_number replaced_check_number].freeze
+  # An identity, or a trimmed value, that is a number.
+  ALL_DIGITS = "^[0-9]+$"
   # The characters Ruby's String#strip removes.
   WHITESPACE = " \t\n\v\f\r"
 
@@ -42,7 +44,16 @@ module CheckNumberIdentity
     stripped = Arel::Nodes::NamedFunction.new("LTRIM", [ trimmed, zero ])
     numeric = Arel::Nodes::NamedFunction.new("COALESCE",
       [ Arel::Nodes::NamedFunction.new("NULLIF", [ stripped, Arel::Nodes.build_quoted("") ]), zero ])
-    Arel::Nodes::Case.new.when(Arel::Nodes::Regexp.new(trimmed, Arel::Nodes.build_quoted("^[0-9]+$"))).then(numeric).else(trimmed)
+    Arel::Nodes::Case.new.when(Arel::Nodes::Regexp.new(trimmed, Arel::Nodes.build_quoted(ALL_DIGITS))).then(numeric).else(trimmed)
+  end
+
+  # The highest all-digit identity of column among the rows of scope, as an
+  # Integer of any size (compared as SQL numeric, so no integer overflow), or
+  # nil when no row's identity is all digits.
+  def self.maximum_numeric(scope, column)
+    identity = expression(scope, column)
+    all_digits = Arel::Nodes::Regexp.new(identity, Arel::Nodes.build_quoted(ALL_DIGITS))
+    scope.where(all_digits).maximum(Arel::Nodes::NamedFunction.new("CAST", [ identity.as("numeric") ]))&.to_i
   end
 
   # Rows of scope whose column (a column of the scope's own table) has the

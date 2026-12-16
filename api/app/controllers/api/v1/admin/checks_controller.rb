@@ -607,10 +607,13 @@ module Api
             new_check_number: params[:check_number],
             reason: params[:reason],
             actor: current_user,
-            ip_address: request.remote_ip
+            ip_address: request.remote_ip,
+            **NextCheckNumberAdvance.confirmation_from(params)
           ).call
 
           render json: { payroll_item: check_item_json(updated_item) }
+        rescue NextCheckNumberAdvance::Conflict => e
+          render json: e.payload, status: :conflict
         rescue CheckNumberCorrectionService::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
@@ -801,43 +804,37 @@ module Api
 
         # -----------------------------------------------------------------------
         # PATCH /api/v1/admin/companies/:company_id/next_check_number
-        # Admin-only: manually set the next blank check number.
-        # If checks already exist, the next number can move forward but cannot
-        # move backward into an already-issued range.
+        # Sets the next blank check number, forward or back down, as long as it
+        # stays above every issued, used or retired check number.
         # -----------------------------------------------------------------------
         def update_next_check_number
-          new_number = params[:next_check_number].to_i
-          if new_number < 1
-            return render json: { error: "Check number must be a positive integer" }, status: :unprocessable_entity
-          end
-
-          if new_number > 9_999_999
-            return render json: { error: "Check number cannot exceed 9,999,999" }, status: :unprocessable_entity
-          end
-
-          if new_number < @company.next_check_number.to_i
-            return render json: {
-              error: "Next check number cannot move backward. Current next check number is #{@company.next_check_number}."
-            }, status: :unprocessable_entity
-          end
-
-          issued_numbers = issued_check_numbers_for_company(@company)
-          highest_issued_number = issued_numbers.max
-          if highest_issued_number && new_number <= highest_issued_number
-            return render json: {
-              error: "Next check number must be higher than the highest issued check number " \
-                     "(#{highest_issued_number}). Enter #{highest_issued_number + 1} or higher."
-            }, status: :unprocessable_entity
-          end
-
-          @company.with_lock do
+          result = ApplicationRecord.transaction do
+            # The check write lock (organization, then company), then access,
+            # judged on the company as it is now that it is locked.
+            CheckWriteLock.lock!(company_id: @company.id)
+            @company.reload
             revalidate_current_company_write_access!(company: @company, capability: :manage_client_check_settings)
-            if new_number < @company.next_check_number.to_i
-              return render json: { error: "Next check number cannot move backward" }, status: :unprocessable_entity
-            end
-            @company.update!(next_check_number: new_number)
+            UpdateCompanyNextCheckNumberService.new(
+              company: @company,
+              next_check_number: params[:next_check_number],
+              expected_next_check_number: params.key?(:expected_next_check_number) ? params[:expected_next_check_number] : UpdateCompanyNextCheckNumberService::UNSET,
+              actor: current_user,
+              ip_address: request.remote_ip,
+              user_agent: request.user_agent,
+              request_id: request.request_id
+            ).call
           end
-          render json: { check_settings: company_check_settings_json(@company) }
+
+          skip_default_audit_log!
+          render json: {
+            check_settings: company_check_settings_json(@company),
+            next_check_number_before: result.fetch(:before),
+            next_check_number_after: result.fetch(:after)
+          }
+        rescue UpdateCompanyNextCheckNumberService::Changed => e
+          render json: e.payload, status: :conflict
+        rescue UpdateCompanyNextCheckNumberService::Error => e
+          render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
           render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
         end
@@ -905,23 +902,6 @@ module Api
           next_number = normalized.to_i + 1
           company.update!(next_check_number: next_number) if next_number > company.next_check_number.to_i
           normalized
-        end
-
-        def issued_check_numbers_for_company(company)
-          payroll_max = PayrollItem
-            .joins(:pay_period)
-            .where(pay_periods: { company_id: company.id })
-            .where.not(check_number: nil)
-            .where("payroll_items.check_number ~ ?", "^[0-9]+$")
-            .maximum(Arel.sql("CAST(payroll_items.check_number AS integer)"))
-
-          non_employee_max = NonEmployeeCheck
-            .where(company_id: company.id)
-            .where.not(check_number: nil)
-            .where("non_employee_checks.check_number ~ ?", "^[0-9]+$")
-            .maximum(Arel.sql("CAST(non_employee_checks.check_number AS integer)"))
-
-          [ payroll_max, non_employee_max ].compact
         end
 
         # -----------------------------------------------------------------------

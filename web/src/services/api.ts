@@ -800,6 +800,7 @@ import type {
   CheckItem,
   CheckLayoutResponse,
   CheckSettings,
+  NextCheckNumberAdvanceConfirmation,
   CheckRegister,
   CheckRegisterSourceType,
   CheckStockType,
@@ -4865,10 +4866,12 @@ export const checksApi = {
   updateCheckNumbers: (
     payPeriodId: number,
     changes: Array<{ source_type: 'payroll_item' | 'non_employee_check'; source_id: number; check_number: string | null }>,
-    reason?: string
+    reason?: string,
+    // Sent only after the person confirmed moving the next check number forward.
+    confirmation?: NextCheckNumberAdvanceConfirmation
   ) => api.patch<{ updated_count: number; check_print_queue: CheckPrintQueueResponse }>(
     `/admin/pay_periods/${payPeriodId}/check_numbers`,
-    { changes, reason }
+    { changes, reason, ...confirmation }
   ),
 
   createPrintGeneration: (
@@ -4956,10 +4959,11 @@ export const checksApi = {
   ),
 
   // Correct an assigned check number without changing payroll values
-  updateCheckNumber: (payrollItemId: number, checkNumber: string, reason?: string) =>
+  updateCheckNumber: (payrollItemId: number, checkNumber: string, reason?: string, confirmation?: NextCheckNumberAdvanceConfirmation) =>
     api.patch<{ payroll_item: CheckItem }>(`/admin/payroll_items/${payrollItemId}/check_number`, {
       check_number: checkNumber,
       reason,
+      ...confirmation,
     }),
 
   // Void a check
@@ -5012,8 +5016,12 @@ export const checksApi = {
   updateSettings: (settings: Partial<CheckSettings> & { printer_profile_lock_version?: number | null }) =>
     api.patch<{ check_settings: CheckSettings }>('/admin/companies/check_settings', settings),
 
-  updateNextCheckNumber: (next_check_number: number) =>
-    api.patch<{ check_settings: CheckSettings }>('/admin/companies/next_check_number', { next_check_number }),
+  // expected_next_check_number: the number this change starts from; if someone
+  // else changed it first, the server saves nothing and answers 409.
+  updateNextCheckNumber: (next_check_number: number, expected_next_check_number?: number) =>
+    api.patch<{ check_settings: CheckSettings; next_check_number_before: number; next_check_number_after: number }>(
+      '/admin/companies/next_check_number', { next_check_number, expected_next_check_number }
+    ),
 
   // Download alignment test PDF through authenticated API client
   alignmentTestPdf: (checkSettings: {

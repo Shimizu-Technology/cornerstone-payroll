@@ -86,6 +86,8 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
   end
 
   it "does not deadlock commit against the check-number worksheet" do
+    # Renumbers below the next check number, so no counter confirmation is asked.
+    company.update_columns(next_check_number: 3000)
     commit_at_check_assignment, release_commit = pause_commit_at_check_assignment
     worksheet_at_company_lock = observe_worksheet_company_lock
     results = Queue.new
