@@ -190,6 +190,7 @@ describe('UnifiedCheckPrintDialog', () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -1180,14 +1181,21 @@ describe('UnifiedCheckPrintDialog', () => {
   });
 
   it('ends a stalled switch after the time limit, and Try again finishes it', async () => {
-    const user = userEvent.setup();
+    // The test drives the clock: the limit is far longer than any real run, so
+    // only the explicit advances below can reach it, here or during Try again.
+    const limit = 20_000;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     apiMocks.listPrinterProfiles.mockResolvedValue({ printer_profiles: [printerProfile, officePrinter], selections: [], active_printer_profile_id: 8 });
     apiMocks.printQueue.mockResolvedValueOnce(queue).mockResolvedValue(queueOn(9, 'Office Printer'));
     apiMocks.selectPrinterProfile.mockReturnValueOnce(new Promise(() => {})).mockResolvedValue({ selection: { id: 9 } });
-    renderDialog({ printerStepTimeoutMs: 50 });
+    renderDialog({ printerStepTimeoutMs: limit });
 
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Printer profile' }), '9');
-    expect((await screen.findByRole('alert')).textContent).toContain('The printer did not answer in time.');
+    await act(async () => { await vi.advanceTimersByTimeAsync(limit - 1_000); });
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(screen.getByRole('alert').textContent).toContain('The printer did not answer in time.');
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Try again' }));
 
     await user.click(screen.getByRole('button', { name: 'Try again' }));

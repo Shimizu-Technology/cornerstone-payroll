@@ -4,7 +4,7 @@
 2. Checks it against a process profile (common, maint, staff, worker,
    employee): every generated key the profile needs is present with its
    expected value; reserved keys (PATH, HOME, RBENV_VERSION, the Ruby and
-   loader settings) are absent; every database setting is the mirror's own.
+   loader settings, LOCAL_PROD_PROBE_*) are absent; every database setting is the mirror's own.
 3. Builds the process environment from scratch: the file's values plus a
    fixed HOME, USER, LANG, TMPDIR and PATH (the Ruby bin directory up.sh
    chose, then system directories), nothing from the caller.
@@ -65,7 +65,9 @@ DATABASE_OTHER = {"DB_POOL_MAX", "RACK_ATTACK_REDIS_URL"}
 DATABASE_RELATED = re.compile(r"DATABASE|\APG|\ADB_|POSTGRES|SQL|REDIS")
 # Set by this script, never by an env file.
 RESERVED = re.compile(r"\A(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z]+|TMPDIR|RBENV_[A-Z_]+|RUBY[A-Z_]*|GEM_[A-Z_]+"
-                      r"|BUNDLE_[A-Z_]+|BUNDLER_[A-Z_]+|BOOTSNAP_[A-Z_]+|DYLD_[A-Z_]+|LD_[A-Z_]+|NODE_OPTIONS|SPRING_[A-Z_]+)\Z")
+                      r"|BUNDLE_[A-Z_]+|BUNDLER_[A-Z_]+|BOOTSNAP_[A-Z_]+|DYLD_[A-Z_]+|LD_[A-Z_]+|NODE_OPTIONS|SPRING_[A-Z_]+"
+                      # The probe's launcher pid and its test-only readiness file (rails_probe.rb writes that path).
+                      r"|LOCAL_PROD_PROBE_[A-Z_]+)\Z")
 LINE = re.compile(r"""\A([A-Z_][A-Z0-9_]*)=(?:'([^']*)'|"([^"$`\\]*)"|([^\s'"$`\\]*))\Z""")
 # The only KEY=VALUE arguments a command may carry (env assignments for
 # bootstrap, rake's BATCH_PAUSE): anything else could change what the probe

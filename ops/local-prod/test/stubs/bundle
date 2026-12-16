@@ -31,4 +31,26 @@ PY
   exit 0
 fi
 printf 'bundle %s db=%s\n' "$*" "${DATABASE_URL##*@}" >>"$STUB_LOG"
+# A running Puma (bundle exec puma ... -b tcp://...) or Solid Queue
+# (bundle exec jobs), for ownership tests ($STUB_DIR/serve names its log): it
+# keeps this pid, records its working directory and stdout for the lsof stub,
+# and runs under a Puma- or Solid Queue-like command line until killed. When
+# $STUB_DIR/retitle.<pid> appears, it takes that file's line as its command
+# line: the same pid and start time, as when Puma or Solid Queue retitle.
+if [[ -f "$STUB_DIR/serve" ]]; then
+  title=""
+  if [[ " $* " == *" puma "* && " $* " =~ (tcp://127\.0\.0\.1:[0-9]+) ]]; then
+    title="puma ${BASH_REMATCH[1]}"
+  elif [[ " $* " == *" jobs "* ]]; then
+    title="solid-queue-supervisor(1.3.1)"
+  fi
+  if [[ -n "$title" ]]; then
+    pwd -P >"$STUB_DIR/cwd.$$"
+    cat "$STUB_DIR/serve" >"$STUB_DIR/stdout.$$"
+    # With $STUB_DIR/serve.ignore-term it ignores SIGTERM, noting it in termed.<pid>.
+    termed=""; [[ ! -f "$STUB_DIR/serve.ignore-term" ]] || termed="$STUB_DIR/termed.$$"
+    exec -a "$title" bash -c '[[ -z "$2" ]] || trap "touch \"\$2\"" TERM
+      until [[ -f "$1" ]]; do sleep 0.1; done; exec -a "$(cat "$1")" sleep 600' bash "$STUB_DIR/retitle.$$" "$termed"
+  fi
+fi
 exit "$(cat "$STUB_DIR/bundle.exit" 2>/dev/null || echo 0)"

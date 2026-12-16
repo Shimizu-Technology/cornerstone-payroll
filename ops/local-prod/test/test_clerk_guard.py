@@ -394,6 +394,35 @@ class ReconcileTest(GuardTest):
                 self.run_setup(mode, FakeClerk(users=copy.deepcopy(users)))
         self.assertEqual(json.loads(self.inventory.read_text())["totp_required"], {"qa-admin": "2026-12-01T00:00:00Z"})
 
+    def test_a_pending_totp_enrollment_whose_user_was_replaced_refuses_until_forgotten(self):
+        # Clerk verified the code, then the finishing inventory write failed; the user was replaced since.
+        inventory, users = self.inventory_with()
+        pending = {"user_id": inventory["identities"]["qa-admin"]["user_id"], "started_at": "2026-12-16T00:00:00Z"}
+        inventory["totp_pending"] = {"qa-admin": pending}
+        guard.save_inventory(inventory)
+        users = [entry for entry in users if entry["external_id"] != "cplp:qa-admin"]
+        for mode in ("provision", "reconcile"):
+            with self.assertRaisesRegex(guard.Refused, "qa-admin had TOTP and no longer has it"):
+                self.run_setup(mode, FakeClerk(users=copy.deepcopy(users)))
+        saved = json.loads(self.inventory.read_text())
+        self.assertEqual(saved["totp_required"], {"qa-admin": "2026-12-16T00:00:00Z"})
+        self.assertEqual(saved["totp_pending"], {})
+
+    def test_a_pending_totp_enrollment_settles_on_whether_its_user_has_totp(self):
+        inventory, users = self.inventory_with()
+        started = {"started_at": "2026-12-16T00:00:00Z"}
+        inventory["totp_pending"] = {key: {**started, "user_id": inventory["identities"][key]["user_id"]}
+                                     for key in ("qa-admin", "qa-manager")}
+        guard.save_inventory(inventory)
+        # qa-admin's verification took (its user has TOTP); qa-manager's never did.
+        for entry in users:
+            entry["totp_enabled"] = entry["external_id"] == "cplp:qa-admin"
+        self.run_setup("reconcile", FakeClerk(users=users))
+        saved = json.loads(self.inventory.read_text())
+        self.assertEqual(saved["totp_required"], {"qa-admin": "2026-12-16T00:00:00Z"})
+        self.assertEqual(list(saved["totp_pending"]), ["qa-manager"])
+        self.assertTrue(self.output.exists())
+
     def test_a_pending_invitation_outside_the_manifest_refuses_before_any_write(self):
         inventory, users = self.inventory_with()
         guard.save_inventory(inventory)
