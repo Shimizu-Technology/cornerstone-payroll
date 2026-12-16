@@ -446,9 +446,11 @@ class PayrollSourceFreshness
       # Applications before contractor support recorded no pay basis: hourly.
       recorded_basis = line&.fetch("employment_type", "hourly")
       # The calculator follows the worker's period-end pay basis, which can
-      # change without the paycheck's own employment_type moving with it.
-      current_basis = employees[item.employee_id]&.payroll_compensation_on(pay_period.end_date)&.employment_type
-      line.nil? || item.employment_type != recorded_basis || current_basis != recorded_basis ||
+      # change without the paycheck's own employment_type moving with it. A
+      # contractor is paid from the applied hours only while paid by the hour.
+      current = employees[item.employee_id]&.payroll_compensation_on(pay_period.end_date)
+      line.nil? || item.employment_type != recorded_basis || current&.employment_type != recorded_basis ||
+        (recorded_basis == "contractor" && current.contractor_pay_type != "hourly") ||
         item.pay_rate.to_d != line["pay_rate"].to_d ||
         Timekeeping::NativePayApply.saved_buckets(item.wage_rate_hours) !=
           Timekeeping::NativePayApply.saved_buckets(line["wage_rate_hours"])

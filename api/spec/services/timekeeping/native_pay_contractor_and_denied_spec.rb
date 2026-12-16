@@ -553,6 +553,31 @@ RSpec.describe Timekeeping::NativePayApply do
       end
     end
 
+    it "marks applied contractor time stale when the contractor moves to a flat fee after the apply" do
+      kai = contractor!("Kai", { "Flight Hours" => 30 })
+      reviewed_shifts!(kai, [ [ d("11-17"), "Flight Hours", "3" ] ])
+      period = nov_period
+      apply_native_time!(period, admin)
+      calculate_native_period!(period, admin)
+      TenantScope.with_company(company.id) do
+        expect(period.payroll_items.find_by!(employee_id: kai.id).gross_pay.to_d).to eq(90)
+        expect(PayrollSourceFreshness.new(period.reload).applied_time_problem).to be_nil
+      end
+
+      # Same rate and buckets, but a flat fee is paid as the rate itself.
+      change_pay_basis!(kai, d("11-25"), { "contractor_pay_type" => "flat_fee" }, 30)
+      calculate_native_period!(period, admin)
+      TenantScope.with_company(company.id) do
+        item = period.payroll_items.find_by!(employee_id: kai.id)
+        expect(item.employment_type).to eq("contractor")
+        expect(item.gross_pay.to_d).to eq(30)
+        code, message, = PayrollSourceFreshness.new(period.reload).applied_time_problem
+        expect(code).to eq("payroll_time_stale")
+        expect(message).to eq(PayrollSourceFreshness::APPLIED_TIME_PAY_CHANGED_MESSAGE)
+        expect { native_lifecycle(period.reload, admin).approve! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError)
+      end
+    end
+
     it "keeps a denied shift spanning Guam midnight out of both days" do
       kai = contractor!("Kai", rates)
       reviewed_shifts!(kai, [
