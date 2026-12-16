@@ -24,14 +24,21 @@ module Api
           end
 
           # PATCH /api/v1/admin/companies/:company_id/checklist_items
+          # expected_revision (optional): the revision the editor loaded; a
+          # stale one answers 409 and saves nothing.
           def update
             skip_default_audit_log!
             unless params.key?(:items)
               return render json: { error: "Send the company's checklist items as a list" }, status: :unprocessable_content
             end
 
-            CloseoutChecklists::CompanyOverridesService.update!(@checklist_company, actor: current_user, items: params[:items])
-            render json: CloseoutChecklists::CompanyOverridesService.status_for(@checklist_company.reload)
+            service = CloseoutChecklists::CompanyOverridesService
+            expected_revision = params.key?(:expected_revision) ? params[:expected_revision] : service::UNCHECKED
+            service.update!(@checklist_company, actor: current_user, items: params[:items], expected_revision: expected_revision)
+            render json: service.status_for(@checklist_company.reload)
+          rescue CloseoutChecklists::CompanyOverridesService::StaleRevision => error
+            render json: { code: "stale_closeout_checklist_revision", error: error.message, current_revision: error.current_revision },
+              status: :conflict
           rescue CloseoutChecklists::CompanyOverridesService::Forbidden => error
             render json: { error: error.message }, status: :forbidden
           rescue CloseoutChecklists::CompanyOverridesService::Invalid, ActiveRecord::RecordInvalid => error

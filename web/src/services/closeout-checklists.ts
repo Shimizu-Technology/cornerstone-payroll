@@ -76,6 +76,8 @@ export interface CompanyChecklist {
   company_id: number;
   company_name: string;
   organization_id: number;
+  /** Fingerprint of the company's saved changes; send it back as expected_revision so a stale save is refused. */
+  revision: string;
   generation: ChecklistGeneration;
   items: CompanyChecklistItem[];
   firm_templates: CustomItemTemplate[];
@@ -203,8 +205,10 @@ export const closeoutChecklistsApi = {
   /** The company in the URL is also the X-Company-Id, so the API never sees a stale selection. */
   getCompany: (companyId: number, signal?: AbortSignal) =>
     api.get<CompanyChecklist>(companyPath(companyId), undefined, { companyId, signal }),
-  updateCompany: (companyId: number, items: CompanyChecklistItemInput[]) =>
-    api.patch<CompanyChecklist>(companyPath(companyId), { items }, { companyId }),
+  /** With expectedRevision, a save made after someone else's answers 409 stale_closeout_checklist_revision and changes nothing. */
+  updateCompany: (companyId: number, items: CompanyChecklistItemInput[], expectedRevision?: string) =>
+    api.patch<CompanyChecklist>(companyPath(companyId),
+      expectedRevision === undefined ? { items } : { items, expected_revision: expectedRevision }, { companyId }),
   getRun: (companyId: number, payPeriodId: number, signal?: AbortSignal) =>
     api.get<RunChecklist>(runPath(payPeriodId), undefined, { companyId, signal }),
   updateRunItem: (companyId: number, payPeriodId: number, itemId: number, change: { status: 'pending' | 'completed'; proof_notes?: string | null }) =>
