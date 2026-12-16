@@ -1,102 +1,238 @@
-"""Configure the "Cornerstone Payroll Local" Clerk development instance.
+"""Provision and reconcile the mirror's identities in the "Cornerstone Payroll Local"
+Clerk development instance, only through clerk_guard.py.
 
-Backend API only (never the dashboard), and only this mirror's development
-instance. Before writing it refuses an instance that isn't a development one,
-and one it can't recognise as this mirror's. Recognised means its id matches
-CLERK_INSTANCE_ID in the keys file, or it already allows at least one origin
-and every one is under .localhost. An instance with no allowed origins needs
-CLERK_INSTANCE_ID. So a staging or shared test instance is never repointed.
-It sets the allowed origins to the local HTTPS hosts and makes sure the staff
-login exists. It writes non-secret ids to the output file. Keys and passwords
-are read from files and never printed.
+  clerk_setup.py provision KEYS_FILE OUTPUT.json ORIGIN [ORIGIN ...]
+  clerk_setup.py reconcile KEYS_FILE OUTPUT.json ORIGIN [ORIGIN ...]
 
-usage: clerk_setup.py KEYS_FILE SECRETS_FILE OUTPUT.json ORIGIN [ORIGIN ...]
+Both verify the target (clerk_guard.verify) and read every page of users first;
+an unknown user anywhere stops the run before anything is changed. Then:
+
+provision (a plain up.sh): set the allowed origins to the local HTTPS hosts,
+adopt an identity's own user whose inventory entry is gone, create the
+identities identities.json lists that don't exist yet (external_id
+cplp:<key>), record each in ~/.cplp/clerk-inventory.json.
+
+reconcile (every audit run's start and reset), each step followed by a re-read:
+  1. delete mirror-owned surplus fixture users, each re-read first to confirm it
+     is still one, and confirmed gone after;
+  2. revoke pending invitations;
+  3. remove extra email addresses and phone numbers, and reset names, the primary
+     address and external_id to the manifest;
+  4. revoke all sessions;
+  5. then provision as above, re-read every user and invitation and compare them
+     with the manifest, and refuse to finish while an identity the inventory
+     recorded with TOTP has lost it (re-enroll: README).
+
+OUTPUT.json gets non-secret ids only: the instance, each identity's user id and
+the staff login. Keys never leave the keys file.
 """
 
 import json
 import os
 import sys
-import urllib.error
 import urllib.parse
-import urllib.request
+from datetime import datetime, timezone
 
-API = "https://api.clerk.com/v1"
-STAFF_EMAIL = "payroll.admin+clerk_test@example.com"
+# Run with python3 -I, which leaves this directory off sys.path.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import clerk_guard as guard  # noqa: E402
+from clerk_guard import Refused  # noqa: E402
 
-
-def load_keys(path):
-    keys = {}
-    with open(path, encoding="utf-8") as handle:
-        for line in handle:
-            name, sep, value = line.strip().partition("=")
-            if sep:
-                keys[name] = value.strip().strip("'\"")
-    return keys
+STAFF_KEY = "payroll-admin"
 
 
-def call(secret, method, path, body=None):
-    data = json.dumps(body).encode() if body is not None else None
-    request = urllib.request.Request(f"{API}{path}", data=data, method=method)
-    request.add_header("Authorization", f"Bearer {secret}")
-    request.add_header("Content-Type", "application/json")
-    # Clerk's edge refuses urllib's default agent.
-    request.add_header("User-Agent", "cornerstone-local-prod/1")
-    try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            text = response.read().decode()
-            return json.loads(text) if text else {}
-    except urllib.error.HTTPError as error:
-        detail = error.read().decode()[:300]
-        sys.exit(f"Clerk {method} {path} failed: {error.code} {detail}")
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def local_origin(origin):
-    host = urllib.parse.urlsplit(origin).hostname or ""
-    return host.endswith(".localhost")
+def write_output(path, pin, inventory, identities):
+    users = {key: inventory["identities"][key]["user_id"] for key in (i["key"] for i in identities["identities"])}
+    staff = next(i for i in identities["identities"] if i["key"] == STAFF_KEY)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump({"instance_id": pin["instance_id"], "identities": users, "staff_user_id": users[STAFF_KEY],
+                   "staff_email": staff["email"], "mode": "real"}, handle, indent=2)
+    os.chmod(path, 0o600)
+
+
+def set_origins(client, origins):
+    instance = client.get("/instance")
+    if sorted(instance.get("allowed_origins") or []) != sorted(origins):
+        client.call("PATCH", "/instance", {"allowed_origins": origins}, allow=(200, 204))
+        if sorted(client.get("/instance").get("allowed_origins") or []) != sorted(origins):
+            raise Refused("the instance's allowed origins did not take")
+
+
+def delete_surplus(client, user_id, identities, inventory):
+    """Re-read, confirm it is still surplus, delete, confirm it is gone."""
+    status, user = client.call("GET", f"/users/{user_id}", allow=(200, 404))
+    if status == 404:
+        return
+    kind, _ = guard.classify(user, identities, inventory)
+    if kind != "surplus":
+        raise Refused(f"user {user_id} is no longer a mirror-owned surplus fixture user ({kind}); not deleting it")
+    client.call("DELETE", f"/users/{user_id}", allow=(200, 404))
+    if client.call("GET", f"/users/{user_id}", allow=(200, 404))[0] != 404:
+        raise Refused(f"user {user_id} still exists after deletion")
+
+
+def pending_invitations(client):
+    return client.pages("/invitations", status="pending")
+
+
+def revoke_invitations(client):
+    for invitation in pending_invitations(client):
+        client.call("POST", f"/invitations/{invitation['id']}/revoke", allow=(200, 400, 404))
+    left = pending_invitations(client)
+    if left:
+        raise Refused(f"{len(left)} invitation(s) are still pending after revocation")
+
+
+def reset_identity(client, identity, user_id):
+    """Only the manifest address (primary), no phone, the manifest names and external_id."""
+    user = client.get(f"/users/{user_id}")
+    want = identity["email"].lower()
+    mine = next((a for a in user.get("email_addresses") or [] if (a.get("email_address") or "").lower() == want), None)
+    if mine is None:
+        _, mine = client.call("POST", "/email_addresses",
+                              {"user_id": user_id, "email_address": identity["email"], "verified": True, "primary": True})
+    client.call("PATCH", f"/users/{user_id}", {
+        "first_name": identity["first_name"], "last_name": identity["last_name"],
+        "external_id": guard.EXTERNAL_PREFIX + identity["key"], "primary_email_address_id": mine["id"],
+    })
+    user = client.get(f"/users/{user_id}")
+    for address in user.get("email_addresses") or []:
+        if address["id"] != mine["id"]:
+            client.call("DELETE", f"/email_addresses/{address['id']}", allow=(200, 404))
+    for phone in user.get("phone_numbers") or []:
+        client.call("DELETE", f"/phone_numbers/{phone['id']}", allow=(200, 404))
+    problems = identity_problems(client.get(f"/users/{user_id}"), identity)
+    if problems:
+        raise Refused(f"{identity['key']}: {', '.join(problems)} after the reset")
+
+
+def identity_problems(user, identity):
+    problems = []
+    if guard.primary_email(user) != identity["email"].lower():
+        problems.append("its primary address differs")
+    if len(user.get("email_addresses") or []) != 1:
+        problems.append("it has extra addresses")
+    if user.get("phone_numbers"):
+        problems.append("it has phone numbers")
+    if (user.get("first_name"), user.get("last_name")) != (identity["first_name"], identity["last_name"]):
+        problems.append("its name differs")
+    if user.get("external_id") != guard.EXTERNAL_PREFIX + identity["key"]:
+        problems.append("its external_id differs")
+    return problems
+
+
+def active_sessions(client, user_id):
+    return client.pages("/sessions", user_id=user_id, status="active")
+
+
+def revoke_sessions(client, user_id):
+    for session in active_sessions(client, user_id):
+        client.call("POST", f"/sessions/{session['id']}/revoke", allow=(200, 400, 404))
+    if active_sessions(client, user_id):
+        raise Refused(f"user {user_id} still has active sessions after revocation")
+
+
+def adopt(client, identity, user_id, inventory):
+    client.call("PATCH", f"/users/{user_id}", {"external_id": guard.EXTERNAL_PREFIX + identity["key"]})
+    inventory["identities"][identity["key"]] = {"user_id": user_id, "email": identity["email"], "adopted_at": now()}
+    guard.save_inventory(inventory)
+
+
+def create(client, identity, inventory):
+    _, user = client.call("POST", "/users", {
+        "email_address": [identity["email"]], "first_name": identity["first_name"], "last_name": identity["last_name"],
+        "external_id": guard.EXTERNAL_PREFIX + identity["key"], "skip_password_requirement": True,
+    })
+    inventory["identities"][identity["key"]] = {"user_id": user["id"], "email": identity["email"], "created_at": now()}
+    guard.save_inventory(inventory)
+
+
+def provision(client, identities, inventory, classified):
+    for user, kind, key in classified:
+        if kind == "adoptable":
+            adopt(client, by_key(identities, key), user["id"], inventory)
+    present = {key for _, kind, key in classified if kind in ("managed", "adoptable")}
+    for identity in identities["identities"]:
+        if identity["key"] not in present:
+            create(client, identity, inventory)
+
+
+def by_key(identities, key):
+    return next(identity for identity in identities["identities"] if identity["key"] == key)
+
+
+def final_check(client, identities, inventory, full):
+    """Re-read every user (and, in a reconcile, invitations); compare with the manifest."""
+    classified = client.scan_users(identities, inventory)
+    managed = {key: user for user, kind, key in classified if kind == "managed"}
+    missing = [i["key"] for i in identities["identities"] if i["key"] not in managed]
+    if missing:
+        raise Refused(f"identities missing after provisioning: {', '.join(missing)}")
+    if full:
+        extra = [user["id"] for user, kind, _ in classified if kind != "managed"]
+        if extra:
+            raise Refused(f"{len(extra)} user(s) beyond the managed identities remain: {', '.join(extra[:5])}")
+        for identity in identities["identities"]:
+            problems = identity_problems(managed[identity["key"]], identity)
+            if problems:
+                raise Refused(f"{identity['key']}: {', '.join(problems)}")
+        if pending_invitations(client):
+            raise Refused("pending invitations remain")
+    return managed
+
+
+def lost_totp(managed, inventory):
+    return [key for key, user in managed.items()
+            if inventory["identities"].get(key, {}).get("totp_enrolled_at") and not user.get("totp_enabled")]
+
+
+def run(mode, keys_file, output, origins, transport=None, pin_file=guard.PIN_FILE, env=os.environ):
+    pin, client = guard.connect(keys_file, transport, pin_file, env)
+    identities = guard.load_identities()
+    inventory = guard.load_inventory(pin["instance_id"])
+    if mode == "reconcile":
+        # Read before anything changes, so an unreadable list changes nothing.
+        pending_invitations(client)
+    classified = client.scan_users(identities, inventory)
+
+    set_origins(client, origins)
+    if mode == "reconcile":
+        for user, kind, _ in classified:
+            if kind == "surplus":
+                delete_surplus(client, user["id"], identities, inventory)
+        revoke_invitations(client)
+        classified = client.scan_users(identities, inventory)
+    provision(client, identities, inventory, classified)
+    if mode == "reconcile":
+        for identity in identities["identities"]:
+            user_id = inventory["identities"][identity["key"]]["user_id"]
+            reset_identity(client, identity, user_id)
+            revoke_sessions(client, user_id)
+    managed = final_check(client, identities, inventory, full=mode == "reconcile")
+    lost = lost_totp(managed, inventory)
+    if lost and mode == "reconcile":
+        raise Refused(f"TOTP was removed from {', '.join(lost)}; re-enroll before this reset can finish "
+                      "(ops/local-prod/qa_signin.mjs enroll <key>, README)")
+    write_output(output, pin, inventory, identities)
+    unenrolled = [key for key in managed if not managed[key].get("totp_enabled")]
+    if unenrolled:
+        print(f"[local-prod] identities without TOTP yet (enrolled on first sign-in): {', '.join(sorted(unenrolled))}")
 
 
 def main():
-    keys_file, secrets_file, output, origins = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
-    keys = load_keys(keys_file)
-    secret = keys.get("CLERK_SECRET_KEY", "")
-    if not secret.startswith("sk_test_"):
-        sys.exit("Refusing: CLERK_SECRET_KEY is not a development (sk_test_) key")
-
-    instance = call(secret, "GET", "/instance")
-    if instance.get("environment_type") != "development":
-        sys.exit("Refusing: the Clerk instance is not a development instance")
-    expected = keys.get("CLERK_INSTANCE_ID")
-    existing = instance.get("allowed_origins") or []
-    if expected:
-        if instance.get("id") != expected:
-            sys.exit("Refusing: the Clerk instance id does not match CLERK_INSTANCE_ID")
-    elif not existing or not all(local_origin(origin) for origin in existing):
-        sys.exit("Refusing: can't tell this Clerk instance is the local copy's (it allows no origins, or non-local ones); "
-                 "add CLERK_INSTANCE_ID=ins_... to the keys file")
-
-    if sorted(existing) != sorted(origins):
-        call(secret, "PATCH", "/instance", {"allowed_origins": origins})
-
-    query = urllib.parse.urlencode({"email_address": STAFF_EMAIL})
-    users = call(secret, "GET", f"/users?{query}")
-    password = load_keys(secrets_file).get("LP_STAFF_PASSWORD", "")
-    if not password:
-        sys.exit("missing LP_STAFF_PASSWORD in the secrets file")
-    if users:
-        user = users[0]
-        call(secret, "PATCH", f"/users/{user['id']}", {"password": password, "skip_password_checks": True})
-    else:
-        user = call(secret, "POST", "/users", {
-            "email_address": [STAFF_EMAIL],
-            "first_name": "Payroll",
-            "last_name": "Admin",
-            "password": password,
-            "skip_password_checks": True,
-        })
-
-    with open(output, "w", encoding="utf-8") as handle:
-        json.dump({"instance_id": instance["id"], "staff_user_id": user["id"], "staff_email": STAFF_EMAIL}, handle, indent=2)
-    os.chmod(output, 0o600)
+    if len(sys.argv) < 5 or sys.argv[1] not in ("provision", "reconcile"):
+        sys.exit("usage: clerk_setup.py provision|reconcile KEYS_FILE OUTPUT.json ORIGIN [ORIGIN ...]")
+    origins = sys.argv[4:]
+    if any(not urllib.parse.urlsplit(origin).hostname.endswith(".localhost") for origin in origins):
+        sys.exit("[local-prod] FAIL allowed origins must be local .localhost origins")
+    try:
+        run(sys.argv[1], sys.argv[2], sys.argv[3], origins)
+    except Refused as error:
+        sys.exit(f"[local-prod] FAIL Clerk {sys.argv[1]}: {error}")
 
 
 if __name__ == "__main__":
