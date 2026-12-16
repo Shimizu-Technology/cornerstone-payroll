@@ -91,7 +91,7 @@ module ViewAsEnforcement
     if grant.employee_view?
       TenantSubdomainRegistry.enabled_origin_company_id(azp) == grant.company_id
     else
-      !TenantSubdomainRegistry.client_origin?(azp)
+      !TenantSubdomainRegistry.client_origin?(azp) && !TaxPortalOriginRegistry.portal_origin?(azp)
     end
   end
 
@@ -108,7 +108,10 @@ module ViewAsEnforcement
       return is_a?(Api::V1::EmployeePortal::BaseController) &&
         !is_a?(Api::V1::EmployeePortal::AccountController) &&
         !is_a?(Api::V1::EmployeePortal::ClockController) &&
-        !is_a?(Api::V1::EmployeePortal::ScheduleController)
+        !is_a?(Api::V1::EmployeePortal::ScheduleController) &&
+        !is_a?(Api::V1::EmployeePortal::WorkspacesController) &&
+        !is_a?(Api::V1::EmployeePortal::TimeOnlyController) &&
+        !is_a?(Api::V1::EmployeePortal::WorkSummaryController)
     end
 
     controller_path.start_with?("api/v1/client/") ||

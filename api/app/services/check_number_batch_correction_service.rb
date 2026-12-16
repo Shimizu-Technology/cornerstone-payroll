@@ -2,11 +2,16 @@
 
 class CheckNumberBatchCorrectionService
   class Error < StandardError; end
+  # Saving would move the client's next check number forward unconfirmed,
+  # or was confirmed against a next check number that has since changed.
+  NextCheckNumberAdvanceConfirmationRequired = NextCheckNumberAdvance::ConfirmationRequired
+  NextCheckNumberChanged = NextCheckNumberAdvance::Changed
 
   SOURCE_TYPES = %w[payroll_item non_employee_check].freeze
   MAX_CHECK_NUMBER = 9_999_999
 
-  def initialize(pay_period:, changes:, actor:, ip_address: nil, user_agent: nil, request_id: nil, reason: nil)
+  def initialize(pay_period:, changes:, actor:, ip_address: nil, user_agent: nil, request_id: nil, reason: nil,
+                 confirm_next_check_number_advance: nil, expected_next_check_number: nil, confirmed_next_check_number: nil)
     @pay_period = pay_period
     @company = pay_period.company
     @changes = normalize_changes(changes)
@@ -15,16 +20,23 @@ class CheckNumberBatchCorrectionService
     @user_agent = user_agent
     @request_id = request_id
     @reason = reason.to_s.strip.presence || "Saved from the check-number worksheet"
+    @advance_confirmation = {
+      confirm_next_check_number_advance: confirm_next_check_number_advance,
+      expected_next_check_number: expected_next_check_number,
+      confirmed_next_check_number: confirmed_next_check_number
+    }
   end
 
   def call
     validate_request!
-    return { updated_count: 0 } if changes.empty?
+    # Nothing to write; but a confirmation that came with it is checked under the lock first.
+    return { updated_count: 0 } if changes.empty? && !NextCheckNumberAdvance.confirmation_submitted?(**advance_confirmation)
 
     updated_count = 0
     ApplicationRecord.transaction do
-      company.lock!
-      pay_period.lock!
+      CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ pay_period.id ])
+      company.reload
+      pay_period.reload
       validate_pay_period!
 
       targets = load_and_lock_targets!
@@ -34,6 +46,10 @@ class CheckNumberBatchCorrectionService
 
       if effective_changes.any?
         validate_final_numbers!(effective_changes)
+        # Only once the numbers are valid: moving the next check number
+        # forward needs this exact change confirmed, or nothing is written.
+        advance = NextCheckNumberAdvance.new(company: company, numbers: effective_changes.map { |change| change[:check_number] }, **advance_confirmation)
+        advance.confirm!
         snapshots = snapshot_targets(effective_changes, targets)
 
         # Clear every changed source before assigning final values. This allows a
@@ -51,7 +67,12 @@ class CheckNumberBatchCorrectionService
         end
 
         sync_documents!(snapshots)
-        advance_company_sequence!(effective_changes)
+        advance.apply!(actor: actor, pay_period_id: pay_period.id, reason: reason,
+          ip_address: ip_address, user_agent: user_agent, request_id: request_id)
+      else
+        # Every check already has its number. A confirmation sent anyway must
+        # still be current, or the person decided against numbers that are gone.
+        NextCheckNumberAdvance.new(company: company, numbers: [], **advance_confirmation).verify_current!
       end
 
       updated_count = effective_changes.length
@@ -64,7 +85,7 @@ class CheckNumberBatchCorrectionService
 
   private
 
-  attr_reader :pay_period, :company, :changes, :actor, :ip_address, :user_agent, :request_id, :reason
+  attr_reader :pay_period, :company, :changes, :actor, :ip_address, :user_agent, :request_id, :reason, :advance_confirmation
 
   def normalize_changes(raw_changes)
     Array(raw_changes).map do |raw|
@@ -109,8 +130,8 @@ class CheckNumberBatchCorrectionService
     payroll_ids = changes.filter_map { |change| change[:source_id] if change[:source_type] == "payroll_item" }
     non_employee_ids = changes.filter_map { |change| change[:source_id] if change[:source_type] == "non_employee_check" }
 
-    payroll_items = pay_period.payroll_items.where(id: payroll_ids).includes(:employee).lock.index_by(&:id)
-    non_employee_checks = pay_period.non_employee_checks.where(id: non_employee_ids).lock.index_by(&:id)
+    payroll_items = pay_period.payroll_items.where(id: payroll_ids).includes(:employee).order(:id).lock.index_by(&:id)
+    non_employee_checks = pay_period.non_employee_checks.where(id: non_employee_ids).order(:id).lock.index_by(&:id)
     if payroll_items.length != payroll_ids.uniq.length || non_employee_checks.length != non_employee_ids.uniq.length
       raise Error, "One or more checks no longer belong to this pay period"
     end
@@ -138,17 +159,22 @@ class CheckNumberBatchCorrectionService
 
   def validate_final_numbers!(effective_changes)
     final_numbers = effective_changes.filter_map { |change| change[:check_number] }
-    duplicate_number = final_numbers.group_by(&:itself).find { |_number, rows| rows.length > 1 }&.first
+    # By number identity (CheckNumberIdentity): 03128 and 3128 are one number.
+    duplicate_number = final_numbers.group_by { |number| CheckNumberIdentity.normalize(number) }.find { |_identity, rows| rows.length > 1 }&.last&.first
     raise Error, "Check number #{duplicate_number} is entered more than once" if duplicate_number
 
     payroll_ids = effective_changes.filter_map { |change| change[:source_id] if change[:source_type] == "payroll_item" }
     non_employee_ids = effective_changes.filter_map { |change| change[:source_id] if change[:source_type] == "non_employee_check" }
+    conflicts = company.check_number_conflicts(final_numbers, excluding_payroll_item_ids: payroll_ids, excluding_non_employee_check_ids: non_employee_ids)
+    %i[retired payroll standalone].each do |reason|
+      number = final_numbers.find { |candidate| conflicts[candidate] == reason }
+      next unless number
 
-    used_payroll = PayrollItem.where(company_id: company.id, check_number: final_numbers).where.not(id: payroll_ids).pick(:check_number)
-    raise Error, "Check number #{used_payroll} is already used by another payroll check" if used_payroll
+      raise Error, Company.retired_check_number_message(number) if reason == :retired
+      raise Error, "Check number #{number} is already used by another payroll check" if reason == :payroll
 
-    used_non_employee = NonEmployeeCheck.where(company_id: company.id, check_number: final_numbers).where.not(id: non_employee_ids).pick(:check_number)
-    raise Error, "Check number #{used_non_employee} is already used by another non-employee check" if used_non_employee
+      raise Error, "Check number #{number} is already used by another non-employee check"
+    end
   end
 
   def snapshot_targets(effective_changes, targets)
@@ -235,12 +261,6 @@ class CheckNumberBatchCorrectionService
       change ? normalized.merge("check_number" => change.last) : normalized
     end
     sheet.update!(entries: entries)
-  end
-
-  def advance_company_sequence!(effective_changes)
-    highest = effective_changes.filter_map { |change| change[:check_number]&.to_i }.max
-    return unless highest && highest + 1 > company.next_check_number
-    company.update!(next_check_number: highest + 1)
   end
 
   def sorted_numbers(numbers)

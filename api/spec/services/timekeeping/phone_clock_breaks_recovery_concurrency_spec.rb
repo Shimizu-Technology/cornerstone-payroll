@@ -59,6 +59,7 @@ RSpec.describe "Timekeeping breaks and recovery concurrency", :postgres_concurre
       connection = ActiveRecord::Base.connection
       connection.transaction do
         triggers = [
+          [ "timekeeping_shift_attendances", "timekeeping_shift_attendances_append_only" ],
           [ "timekeeping_recovery_events", "timekeeping_recovery_events_append_only" ],
           [ "timekeeping_shift_exceptions", "timekeeping_shift_exceptions_append_only" ],
           [ "timekeeping_breaks", "timekeeping_breaks_lifecycle" ],
@@ -71,6 +72,7 @@ RSpec.describe "Timekeeping breaks and recovery concurrency", :postgres_concurre
         ]
         triggers.each { |table, trigger| connection.execute("ALTER TABLE #{table} DISABLE TRIGGER #{trigger}") }
         with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: organization.id).delete_all }
+        TimekeepingShiftAttendance.where(company_id: company.id).delete_all
         TimekeepingRecoveryEvent.where(company_id: company.id).delete_all
         TimekeepingShiftException.where(company_id: company.id).delete_all
         TimekeepingBreak.where(company_id: company.id).delete_all

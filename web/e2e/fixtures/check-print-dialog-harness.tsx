@@ -25,7 +25,7 @@ function CheckPrintDialogHarness(): ReactNode {
         open={open}
         payPeriodId={703}
         onOpenChange={setOpen}
-        onConfirmed={(): void => undefined}
+        onPackageGenerated={(): void => undefined}
       />
     </MemoryRouter>
   );

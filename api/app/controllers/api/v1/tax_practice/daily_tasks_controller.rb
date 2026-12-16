@@ -49,16 +49,19 @@ module Api
           tasks = scope.includes(:tax_client).order(:task_date, :position, :id).limit(MAX_PER_DATE).to_a
           tax_audit("read", resource_type: "PracticeDailyTask", metadata: { result_count: tasks.size,
             from: @from.iso8601, to: @to.iso8601, scope: board_scope })
-          render json: { daily_tasks: tasks.map { |task| PracticeOperationsPayload.daily_task(task) },
+          render json: {
+            daily_tasks: serialize_daily_tasks(tasks),
+            staff_members: active_staff_members,
             meta: { from: @from, to: @to, scope: board_scope, today: PayrollBusinessClock.today },
             statuses: PracticeDailyTask::STATUSES, done_statuses: PracticeDailyTask::DONE_STATUSES,
-            priorities: PracticeDailyTask::PRIORITIES }
+            priorities: PracticeDailyTask::PRIORITIES
+          }
         end
 
         # GET /api/v1/tax_practice/daily_tasks/:id
         def show
           tax_audit("read", resource: @task)
-          render json: { daily_task: PracticeOperationsPayload.daily_task(@task) }
+          render json: { daily_task: serialize_daily_task(@task) }
         end
 
         # POST /api/v1/tax_practice/daily_tasks
@@ -70,7 +73,7 @@ module Api
 
           task = build_task(task_params, date)
           save_tasks!([ task ], date, created: true) { |tasks| append_positions!(tasks, date) }
-          render json: { daily_task: PracticeOperationsPayload.daily_task(task) }, status: :created unless performed?
+          render json: { daily_task: serialize_daily_task(task) }, status: :created unless performed?
         end
 
         # PATCH /api/v1/tax_practice/daily_tasks/:id
@@ -94,7 +97,7 @@ module Api
           return if performed?
 
           tax_audit("read", resource: @task, metadata: { unchanged: true }) unless @task.saved_changes?
-          render json: { daily_task: PracticeOperationsPayload.daily_task(@task) }
+          render json: { daily_task: serialize_daily_task(@task) }
         end
 
         # DELETE /api/v1/tax_practice/daily_tasks/:id
@@ -137,7 +140,7 @@ module Api
               error: "task_ids must list each of the date's tasks exactly once", metadata: { task_date: date.iso8601 })
           end
 
-          render json: { daily_tasks: tasks.map { |task| PracticeOperationsPayload.daily_task(task) } }
+          render json: { daily_tasks: serialize_daily_tasks(tasks) }
         end
 
         # POST /api/v1/tax_practice/daily_tasks/bulk_create
@@ -157,8 +160,7 @@ module Api
           save_tasks!(tasks, date, created: true) { |all| append_positions!(all, date) }
           return if performed?
 
-          render json: { daily_tasks: tasks.map { |task| PracticeOperationsPayload.daily_task(task) },
-            created_count: tasks.size }, status: :created
+          render json: { daily_tasks: serialize_daily_tasks(tasks), created_count: tasks.size }, status: :created
         end
 
         # POST /api/v1/tax_practice/daily_tasks/copy_to_date
@@ -206,7 +208,7 @@ module Api
           end
 
           tax_audit("read", resource_type: "PracticeDailyTask", metadata: { copied_to: date.iso8601, skipped_count: skipped.size }) if copies.empty?
-          render json: { daily_tasks: copies.map { |task| PracticeOperationsPayload.daily_task(task) },
+          render json: { daily_tasks: serialize_daily_tasks(copies),
             created_count: copies.size, skipped_ids: skipped }, status: copies.any? ? :created : :ok
         rescue ActiveRecord::RecordInvalid => error
           render_tax_refused(code: "daily_task_invalid", record: error.record)
@@ -223,6 +225,58 @@ module Api
         def set_task
           @task = find_tax_record!(PracticeDailyTask, params[:id])
           @tax_audit_tax_client_id = @task&.tax_client_id
+        end
+
+        def serialize_daily_task(task)
+          serialize_daily_tasks([ task ]).first
+        end
+
+        # Batch-resolves assignee display names and linked return reviewer names
+        # in at most two queries (linked returns + users), avoiding N+1 lookups.
+        def serialize_daily_tasks(tasks)
+          return [] if tasks.empty?
+
+          return_ids = tasks.filter_map(&:tax_return_id).uniq
+          returns_by_id = if return_ids.empty?
+            {}
+          else
+            TaxReturn.for_organization(tax_organization)
+              .where(id: return_ids)
+              .select(:id, :reviewed_by_id, :legacy_reviewed_actor_name)
+              .index_by(&:id)
+          end
+
+          user_ids = (tasks.filter_map(&:assigned_to_id) + returns_by_id.values.filter_map(&:reviewed_by_id)).uniq
+          user_names = if user_ids.empty?
+            {}
+          else
+            User.where(id: user_ids, organization_id: tax_organization.id).pluck(:id, :name).to_h
+          end
+
+          tasks.map do |task|
+            linked_return = returns_by_id[task.tax_return_id]
+            reviewer_name = if linked_return
+              user_names[linked_return.reviewed_by_id] || linked_return.legacy_reviewed_actor_name.presence
+            end
+            PracticeOperationsPayload.daily_task(
+              task,
+              assigned_to_name: user_names[task.assigned_to_id],
+              reviewed_by_name: reviewer_name
+            )
+          end
+        end
+
+        # Active Tax staff grant holders in this organization (active users only),
+        # read via the SECURITY DEFINER tax_staff_grant_lookup function so every
+        # staff role can see teammate names without exposing emails or cross-org data.
+        def active_staff_members
+          ActiveRecord::Base.uncached do
+            User.active
+              .where(organization_id: tax_organization.id)
+              .where("EXISTS (SELECT 1 FROM tax_staff_grant_lookup(users.id, ?))", tax_organization.id)
+              .order(Arel.sql("LOWER(users.name), users.id"))
+              .pluck(:id, :name)
+          end.map { |id, name| { id: id, name: name } }
         end
 
         def task_params

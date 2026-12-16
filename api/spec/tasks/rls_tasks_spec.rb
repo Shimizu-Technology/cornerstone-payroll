@@ -205,23 +205,32 @@ RSpec.describe "RLS owner tasks", :rls do
     end
   end
 
-  it "never disables an isolated Tax table, even when it shares the public schema with enforced Payroll tables" do
-    probe = "tax_rls_disable_probes"
-    stub_const("RlsTables::RLS_TAX_PROTECTED_TABLES", [ probe ].freeze)
+  it "never disables an isolated Tax or Website table, even when it shares the public schema with enforced Payroll tables" do
+    tax_probe = "tax_rls_disable_probes"
+    website_probe = "website_rls_disable_probes"
+    stub_const("RlsTables::RLS_TAX_PROTECTED_TABLES", [ tax_probe ].freeze)
+    stub_const("RlsTables::RLS_WEBSITE_PROTECTED_TABLES", [ website_probe ].freeze)
+    stub_const("RlsTables::RLS_WEBSITE_POLICY_SIGNATURES", { website_probe => RlsDatabase.website_policy_signatures }.freeze)
     pool = ActiveRecord::Base.connection_pool
     pool.with_connection do |connection|
-      connection.execute("CREATE TABLE #{probe} (id bigserial PRIMARY KEY, organization_id bigint NOT NULL)")
-      RlsDatabase.install_tax_policy!(connection, probe)
+      connection.execute("CREATE TABLE #{tax_probe} (id bigserial PRIMARY KEY, organization_id bigint NOT NULL)")
+      connection.execute("CREATE TABLE #{website_probe} (id bigserial PRIMARY KEY, organization_id bigint NOT NULL, company_id bigint)")
+      RlsDatabase.install_tax_policy!(connection, tax_probe)
+      RlsDatabase.install_website_policy!(connection, website_probe)
       TenantScope.as_system(reason: "Enable one test-only policy") do
         connection.execute("ALTER TABLE departments ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE departments FORCE ROW LEVEL SECURITY")
       end
       with_migration_url { expect { invoke("rls:disable") }.to output(/Disabled RLS on departments/).to_stdout }
       expect(RlsDatabase.isolated_table_status(connection))
-        .to contain_exactly(include("table" => probe, "enabled" => true, "forced" => true, "policy" => true))
-      expect { invoke("rls:status") }.to output(/"isolated_runtime": \{\s+"ready": true,\s+"failures": \[\],\s+"tax_tables": 1/).to_stdout
+        .to contain_exactly(
+          include("table" => tax_probe, "enabled" => true, "forced" => true, "policy" => true),
+          include("table" => website_probe, "enabled" => true, "forced" => true, "policy" => true)
+        )
+      expect { invoke("rls:status") }.to output(/"isolated_runtime": \{\s+"ready": true,\s+"failures": \[\],\s+"tax_tables": 1,\s+"website_tables": 1/).to_stdout
     ensure
-      connection.execute("DROP TABLE IF EXISTS #{probe}")
+      connection.execute("DROP TABLE IF EXISTS #{tax_probe}")
+      connection.execute("DROP TABLE IF EXISTS #{website_probe}")
       TenantScope.as_system(reason: "Restore test-only policy flags") do
         connection.execute("ALTER TABLE departments NO FORCE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE departments DISABLE ROW LEVEL SECURITY")

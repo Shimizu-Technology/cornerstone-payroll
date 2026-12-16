@@ -35,7 +35,7 @@ class TaxReturnConsent < ApplicationRecord
   TERM_ATTRIBUTES = %i[
     tax_client_id tax_return_id tax_year consent_kind purpose_key recipient_name disclosure_version disclosure_text_sha256
     signature_method signer_name signer_user_id signer_ip_hash signer_user_agent signature_evidence_document_id granted_at
-    expires_at copy_delivered_at copy_delivery_channel created_by_id
+    expires_at copy_delivered_at copy_delivery_channel created_by_id rendered_disclosure_text
   ].freeze
 
   belongs_to :tax_client
@@ -68,9 +68,10 @@ class TaxReturnConsent < ApplicationRecord
   validate :kind_matches_purpose
   validate :recipient_matches_kind
   validate :scope_is_coherent
-  validate :signature_evidence_present
+  validate :signature_evidence_present, on: :create
   validate :dates_are_coherent
   validate :revocation_is_coherent
+  validate :rendered_text_matches, on: :create
 
   scope :ordered, -> { order(granted_at: :desc, id: :desc) }
   scope :revoked, -> { where.not(revoked_at: nil) }
@@ -191,6 +192,19 @@ class TaxReturnConsent < ApplicationRecord
 
     errors.add(:copy_delivered_at, "can't be before the signing time") if copy_delivered_at < granted_at
     errors.add(:copy_delivered_at, "can't be in the future") if new_record? && copy_delivered_at > SIGNING_CLOCK_SKEW.from_now
+  end
+
+  # A portal e-signed consent keeps the exact text the taxpayer signed (#985),
+  # hashed into disclosure_text_sha256; a staff consent's signed copy is its
+  # evidence document instead.
+  def rendered_text_matches
+    if signature_method != "portal_esign"
+      errors.add(:rendered_disclosure_text, "is kept only for a portal e-signed consent") if rendered_disclosure_text
+    elsif rendered_disclosure_text.blank?
+      errors.add(:rendered_disclosure_text, "is required for a portal e-signed consent")
+    elsif Digest::SHA256.hexdigest(rendered_disclosure_text) != disclosure_text_sha256
+      errors.add(:rendered_disclosure_text, "must match disclosure_text_sha256")
+    end
   end
 
   def revocation_is_coherent

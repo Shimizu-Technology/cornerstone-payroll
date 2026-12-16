@@ -29,6 +29,9 @@ require "pg"
 #   tax_return_documents): a vault file that is a consent's signed document is
 #   never deleted, so the evidence outlives the consent.
 # - payroll_app, where it exists, holds no DELETE on tax_return_consents.
+# - With include_rendered_text (p3.04, #985): rendered_disclosure_text, the
+#   portal e-signed text the taxpayer saw, is one of the immutable terms, and
+#   on INSERT its SHA-256 must equal disclosure_text_sha256.
 module TaxReturnConsentGuards
   TABLE = "tax_return_consents"
   TABLES = [ TABLE ].freeze
@@ -55,16 +58,25 @@ module TaxReturnConsentGuards
     signature_evidence_document_id granted_at expires_at copy_delivered_at copy_delivery_channel created_by_id created_at
   ].freeze
   REVOCATION_COLUMNS = %w[revoked_at revoked_by_id revocation_reason].freeze
+  RENDERED_TEXT_COLUMN = "rendered_disclosure_text"
 
   def self.organization_trigger_name(table = TABLE)
     "#{table}_organization_pinned"
   end
 
-  def self.schema_sql(schema)
+  def self.schema_sql(schema, include_rendered_text: false)
     target = PG::Connection.quote_ident(schema)
     tax_system = "COALESCE(current_setting('app.rls_mode', true), '') = 'tax_system' " \
       "AND #{target}.app_try_tax_scope() IS NOT DISTINCT FROM 'system'"
-    terms = ->(row) { "(#{TERM_COLUMNS.map { |column| "#{row}.#{column}" }.join(', ')})" }
+    term_columns = include_rendered_text ? TERM_COLUMNS + [ RENDERED_TEXT_COLUMN ] : TERM_COLUMNS
+    terms = ->(row) { "(#{term_columns.map { |column| "#{row}.#{column}" }.join(', ')})" }
+    rendered_text_check = <<~SQL.strip.gsub("\n", "\n    ") if include_rendered_text
+      IF NEW.#{RENDERED_TEXT_COLUMN} IS NOT NULL
+          AND encode(sha256(convert_to(NEW.#{RENDERED_TEXT_COLUMN}, 'UTF8')), 'hex') <> NEW.disclosure_text_sha256 THEN
+        RAISE EXCEPTION '#{GUARD_ERROR}: the signed text must match its SHA-256'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    SQL
     revocation = ->(row) { "(#{REVOCATION_COLUMNS.map { |column| "#{row}.#{column}" }.join(', ')})" }
     <<~SQL
       CREATE OR REPLACE TRIGGER #{organization_trigger_name}
@@ -83,6 +95,7 @@ module TaxReturnConsentGuards
         END IF;
 
         IF TG_OP = 'INSERT' THEN
+          #{rendered_text_check}
           IF NEW.signature_evidence_document_id IS NOT NULL THEN
             -- FOR NO KEY UPDATE serializes consents citing one document and
             -- waits out a concurrent delete's FOR UPDATE, yet never blocks

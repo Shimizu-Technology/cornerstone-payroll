@@ -48,8 +48,8 @@
 SENSITIVE_EXACT_PARAM_NAMES = %w[
   pin pin_confirmation
   tin contractor_ein ein company_ein employer_ein fein tax_id employer_identification_number
-  phone mobile_phone work_phone home_phone contact_phone main_phone
-  address address_line1 address_line2 street street_address mailing_address
+  phone phone_number mobile_phone work_phone home_phone contact_phone main_phone
+  address address_line1 address_line2 ssa_address_line1 ssa_address_line2 street street_address mailing_address
   company_address company_address_line1 company_address_line2 company_city company_state company_zip
   city zip zip_code postal_code
   first_name middle_name last_name name_suffix full_name legal_name preferred_name
@@ -186,6 +186,9 @@ Rails.application.config.filter_parameters += [
   :passw, :email, :secret, :token, :ticket, :_key, :crypt, :salt, :certificate, :otp, :ssn, :cvv, :cvc,
   :invite_nonce, :code, :state, :birth, :upload, :tin_fingerprint, :tin_encrypted, :review_notes, :w4_original_location, :w4_entries, :typed_name, :launch_grant, /\Afiles?\z/i,
   /\Anote\z/,
+  # Tax staff time history imports send a whole export manifest and chunks of
+  # up to 2,000 entries (hours, work dates, client ids and descriptions).
+  /\A(?:chunk|manifest)\z/i,
   :before_values, :after_values, :delta_values, :baseline_adjustments, :suffix,
   /\Avalues\z|(?:\A|\.)baseline_adjustments?(?:\.\d+)*\.values\z/i,
   SENSITIVE_EXACT_PARAM_PATTERN,
@@ -284,11 +287,14 @@ end
 
 Rails.application.config.middleware.insert_before Rails::Rack::Logger, W2cForm8508WaiverLogPrivacy
 
-# Tax Practice requests carry taxpayer details under ordinary keys (a client
-# search's `q`, CSV rows, notes), so every string parameter value on those
-# endpoints, body or query string, is masked in request logs (#971).
+# Tax Practice and Tax Client Portal requests carry taxpayer details under
+# ordinary keys (a client search's `q`, CSV rows, notes, document names), so
+# every string parameter value on those endpoints, body or query string, is
+# masked in request logs (#971, #983). Public Personal Tax Intake (#987) sends
+# a taxpayer's whole questionnaire (names, birth dates, bank numbers,
+# dependents) anonymously, so it is masked too.
 class TaxPracticeLogPrivacy
-  PATH = %r{\A/api/v1/tax_practice/}
+  PATH = %r{\A/api/v1/(?:tax_(?:practice|portal)|public/tax_intake)/}
   FILTERS = [ ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) } ].freeze
 
   def initialize(app)
@@ -304,3 +310,24 @@ class TaxPracticeLogPrivacy
 end
 
 Rails.application.config.middleware.insert_before Rails::Rack::Logger, TaxPracticeLogPrivacy
+
+# Public Website forms (#988) take visitor names, contact details, and free
+# text that may hold an SSN or bank number until WebsiteSensitivePatternRedactor
+# runs in the controller. Every string value on that endpoint, top-level,
+# nested, or in the query string, is masked in request logs.
+class WebsiteFormLogPrivacy
+  FILTERS = [ ->(_key, value) { value.replace("[FILTERED]") if value.is_a?(String) } ].freeze
+
+  def initialize(app)
+    @app = app
+  end
+
+  def call(env)
+    if WebsiteFormBodyLimit.form_path?(env)
+      env["action_dispatch.parameter_filter"] = Array(env["action_dispatch.parameter_filter"]) + FILTERS
+    end
+    @app.call(env)
+  end
+end
+
+Rails.application.config.middleware.insert_before Rails::Rack::Logger, WebsiteFormLogPrivacy

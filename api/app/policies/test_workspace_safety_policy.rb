@@ -5,6 +5,7 @@ class TestWorkspaceSafetyPolicy
     "api/v1/admin/filing_submitters" => %w[update],
     # These records are shared across live companies, rather than copied into a workspace.
     "api/v1/admin/annual_retirement_limits" => %w[create update],
+    "api/v1/admin/employee_legal_texts" => %w[create update destroy publish],
     "api/v1/admin/employee_contact_hygiene" => %w[mark_placeholder_email unmark_placeholder_email],
     "api/v1/admin/tax_configs" => %w[
       create update destroy activate verify replace_withholding update_filing_status update_brackets
@@ -13,8 +14,9 @@ class TestWorkspaceSafetyPolicy
       commit void reopen_unpaid create_correction_run correct_pay_date generate_fit_check corrective_paychecks
     ],
     "api/v1/admin/time_tracking_imports" => %w[correction_confirm correction_delivery_retry],
+    "api/v1/admin/payroll_source_freshness" => %w[create_disposition create_delivery],
     "api/v1/admin/check_numbers" => %w[update],
-    "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered void reprint update_check_number replace_check],
+    "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered mark_all_delivered void reprint update_check_number replace_check],
     "api/v1/admin/check_print_runs" => %w[create pdf confirm],
     "api/v1/admin/check_print_generations" => %w[create],
     "api/v1/admin/check_register" => %w[create_event],
@@ -47,8 +49,10 @@ class TestWorkspaceSafetyPolicy
     # postings, FIT deposit checks and AIRE are skipped by company in the
     # services, so nothing reaches the firm's ledger or a provider.
     "api/v1/admin/pay_periods" => %w[commit void reopen_unpaid create_correction_run correct_pay_date corrective_paychecks],
+    # A late-correction plan decides which demo payroll pays a native time change.
+    "api/v1/admin/payroll_source_freshness" => %w[create_disposition create_delivery],
     # Plain-paper checks only; preprinted bank stock refuses a demo.
-    "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered void reprint update_check_number replace_check],
+    "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered mark_all_delivered void reprint update_check_number replace_check],
     "api/v1/admin/check_print_runs" => %w[create pdf confirm],
     "api/v1/admin/check_print_generations" => %w[create],
     "api/v1/admin/check_register" => %w[create_event],

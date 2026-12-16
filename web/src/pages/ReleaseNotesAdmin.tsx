@@ -939,7 +939,7 @@ export function ReleaseNotesAdmin(): ReactElement {
     <div>
       <Header
         organizationWide
-        title="Release Notes"
+        title="Release notes"
         description="Write, preview, approve, and publish updates for firm staff and client portal users."
         mobileSticky={false}
         actions={

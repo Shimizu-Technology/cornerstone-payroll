@@ -33,10 +33,25 @@ production:
     queue: default
     schedule: "30 3 * * * Pacific/Guam"
 
+  # Daily copy of clean Tax Documents Vault files to the dedicated write-only
+  # Tax S3 backup bucket. No-op until TAX_BACKUP_S3_* and TAX_DOCUMENTS_BUCKET
+  # env vars are set.
+  backup_tax_documents:
+    class: TaxDocumentBackupJob
+    queue: default
+    schedule: "45 3 * * * Pacific/Guam"
+
   send_credential_expiry_reminders:
     class: SendCredentialExpiryRemindersJob
     queue: default
     schedule: "45 3 * * * Pacific/Guam"
+
+  # Native timekeeping cutoff approver reminders (p3.06). Demo companies with
+  # timekeeping.cutoff_controls on only; each reminder is sent once.
+  send_timekeeping_cutoff_reminders:
+    class: SendTimekeepingCutoffRemindersJob
+    queue: default
+    schedule: every 30 minutes
 
   # The demo early-access rule ends on its own after its expiry date (M4-9d).
   close_expired_demo_early_access:
@@ -62,13 +77,20 @@ production:
     queue: default
     schedule: every 10 minutes
 
-  # Retries any employee-link activation security notices left pending or failed.
   # Sends notices to an employee's previous email that are still pending.
   retry_employee_email_change_notices:
     class: SendEmployeeEmailChangeNoticeJob
     queue: default
     schedule: every 15 minutes
 
+  # Sends withdrawal confirmations for electronic-delivery consents that are
+  # still pending or due a retry.
+  retry_delivery_consent_withdrawal_confirmations:
+    class: SendDeliveryConsentWithdrawalConfirmationJob
+    queue: default
+    schedule: every 15 minutes
+
+  # Retries any employee-link activation security notices left pending or failed.
   retry_employee_activation_notices:
     class: SendEmployeeActivationNoticeJob
     queue: default
@@ -149,6 +171,20 @@ production:
     queue: default
     schedule: every day at 2am
 
+  # Keeps the practice clock's client, category and task choices in step with
+  # Cornerstone Tax. Only companies that have refreshed once and have Phone
+  # clock on; no-op until Tax is connected.
+  refresh_timekeeping_practice_choices:
+    class: TimekeepingPracticeChoicesRefreshJob
+    queue: default
+    schedule: every 15 minutes
+
+  # Closes shifts left open 12 hours into manager review (p2.09). Only
+  # companies with Phone clock on; a no-op everywhere else.
+  close_overdue_timekeeping_shifts:
+    class: TimekeepingStuckShiftsSweepJob
+    queue: default
+    schedule: every 10 minutes
   # Operations Board cycles for the new ChST day (#977). No-op, touching no
   # Tax table, until an organization turns on org.tax_practice.workspace.
   generate_practice_operation_cycles:
@@ -190,6 +226,22 @@ production:
     class: ClientDocumentScanRecoveryJob
     queue: default
     schedule: every 5 minutes
+
+  # Recovers Tax Documents Vault rows stuck in pending scan status (>15m) and
+  # emits scrubbed alerts (>30m). No-op until UPLOAD_SCANNER and Tax storage
+  # are configured.
+  recover_pending_tax_document_scans:
+    class: TaxDocumentScanRecoveryJob
+    queue: default
+    schedule: every 5 minutes
+
+  # Daily purge of abandoned public intake uploads and leftover infected Tax
+  # quarantine objects (#987). Inert until Tax storage is configured; fails
+  # closed if the isolated Tax runtime isn't verified.
+  purge_tax_quarantine:
+    class: TaxQuarantineCleanupJob
+    queue: default
+    schedule: "15 4 * * * Pacific/Guam"
 
   # Records portal alert outcomes. Email sends only when
   # PORTAL_EMAIL_NOTIFICATIONS_ENABLED=true; otherwise due rows are skipped.

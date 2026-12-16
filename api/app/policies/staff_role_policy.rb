@@ -10,6 +10,9 @@ class StaffRolePolicy
   CAPABILITY_ROLES = {
     break_glass: %w[super_admin org_admin admin],
     override_client_approval: %w[super_admin org_admin admin],
+    # Pay a time change found after approval or commit through one later
+    # payroll instead of recalculating (p2.10).
+    approve_late_time_correction: %w[super_admin org_admin admin],
     override_employee_readiness: %w[super_admin org_admin],
     manage_source_delegations: %w[super_admin org_admin admin manager],
     manage_payroll_go_live_setup: %w[super_admin org_admin admin manager],
@@ -71,12 +74,21 @@ class StaffRolePolicy
     manage_release_notes: %w[super_admin org_admin],
     # Approve client-facing "What's new" release notes before they can be published.
     approve_release_notes: %w[super_admin],
+    # Read the shared Employee app legal text; only manage_platform changes it.
+    view_employee_legal_text: %w[super_admin org_admin],
+    # External workforce history snapshots and worker identity decisions
+    # (p3.12): firm admins only, never managers, accountants or supervisors.
+    manage_external_workforce_history: %w[super_admin org_admin admin],
+    # Dated period ownership fence (p3.16): who may hand a company's pay
+    # periods between the external time source and native timekeeping.
+    manage_period_ownership_fence: %w[super_admin org_admin admin],
     manage_platform: %w[super_admin]
   }.freeze
 
   CAPABILITY_ERRORS = {
     break_glass: "Admin access required",
     override_client_approval: "Admin access required",
+    approve_late_time_correction: "Admin access required to approve a late-correction plan",
     override_employee_readiness: "Organization or platform admin access required",
     manage_source_delegations: "Manager or admin access required",
     manage_payroll_go_live_setup: "Manager or admin access required",
@@ -113,10 +125,19 @@ class StaffRolePolicy
     manage_tax_staff_access: "Only organization admins can manage Tax staff access",
     manage_release_notes: "Only organization or platform admins can manage release notes",
     approve_release_notes: "Only super admins can approve client-facing release notes",
+    view_employee_legal_text: "Only an administrator can view the employee app legal text.",
+    manage_external_workforce_history: "Firm admin access required for external workforce history",
+    manage_period_ownership_fence: "Firm admin access required to hand pay periods between timekeeping writers",
     manage_platform: "Super admin access required"
   }.freeze
 
   CONTROLLER_CAPABILITIES = {
+    "api/v1/admin/employee_legal_texts" => :view_employee_legal_text,
+    "api/v1/admin/external_workforce_history" => :manage_external_workforce_history,
+    "api/v1/admin/external_workforce_conversions" => :manage_external_workforce_history,
+    "api/v1/admin/external_workforce_cutoff_carries" => :manage_external_workforce_history,
+    "api/v1/admin/timekeeping_period_ownership_fences" => :manage_period_ownership_fence,
+    "api/v1/admin/timekeeping_handoff_rehearsals" => :manage_period_ownership_fence,
     "api/v1/admin/overrides_report" => :manage_client_administration,
     "api/v1/admin/payroll_entry_resolutions" => :payroll_operations,
     "api/v1/admin/payroll_standing_changes" => :manage_client_configuration,
@@ -134,6 +155,7 @@ class StaffRolePolicy
     "api/v1/admin/organizations" => :manage_platform,
     "api/v1/admin/organizations/entitlements" => :manage_organization,
     "api/v1/admin/organizations/module_switches" => :manage_organization_modules,
+    "api/v1/admin/organizations/portal_host" => :manage_organization_modules,
     "api/v1/admin/organizations/compliance_clearances" => :manage_platform,
     "api/v1/admin/organizations/config_defaults" => :manage_organization_modules,
     "api/v1/admin/companies/entitlements" => :manage_client_administration,
@@ -142,6 +164,7 @@ class StaffRolePolicy
     "api/v1/admin/fulfillment_step_defaults" => :manage_client_configuration,
     "api/v1/admin/pay_periods/custom_checklist_items" => :payroll_operations,
     "api/v1/admin/pay_periods/fulfillment_steps" => :payroll_operations,
+    "api/v1/admin/pay_periods/loan_schedules" => :payroll_operations,
     "api/v1/admin/platform/catalog" => :staff_workspace,
     "api/v1/admin/employee_app_switches" => :manage_employee_app_switch,
     "api/v1/admin/users" => :manage_organization,
@@ -154,12 +177,27 @@ class StaffRolePolicy
     "api/v1/admin/employee_app_settings" => :manage_client_administration,
     "api/v1/admin/timekeeping_assignments" => :manage_client_administration,
     "api/v1/admin/timekeeping_kiosks" => :manage_client_administration,
+    "api/v1/admin/timekeeping_practice_choices" => :manage_client_administration,
+    "api/v1/admin/timekeeping_staff_time_history" => :manage_client_administration,
+    # Explicit firm authorization for time-only contributors (p2.01).
+    "api/v1/admin/timekeeping_time_only_grants" => :manage_organization,
     "api/v1/admin/timekeeping_policy_settings" => :manage_client_administration,
     "api/v1/admin/timekeeping_kiosk_pins" => :manage_client_administration,
+    "api/v1/admin/timekeeping_statements" => :manage_client_configuration,
     "api/v1/admin/timekeeping_reviews" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_work_details" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_hours_reports" => :manage_client_configuration,
     "api/v1/admin/timekeeping_roles_access" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_cutoffs" => :manage_client_configuration,
     "api/v1/admin/timekeeping_location_rules" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_clock_rules" => :manage_client_configuration,
     "api/v1/admin/timekeeping_native_hours_previews" => :manage_client_configuration,
+    "api/v1/admin/native_time_pay_applications" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_schedule_boards" => :manage_client_administration,
+    "api/v1/admin/timekeeping_team_views" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_today" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_leave_requests" => :manage_client_configuration,
+    "api/v1/admin/timekeeping_period_locks" => :manage_client_configuration,
     "api/v1/admin/timekeeping_activity_history" => :manage_client_configuration,
     "api/v1/admin/timekeeping_workforce_exports" => :manage_client_configuration,
     "api/v1/admin/employee_tax_forms" => :manage_client_administration,
@@ -176,6 +214,7 @@ class StaffRolePolicy
     "api/v1/admin/payroll_filing_responsibilities" => :payroll_operations,
     "api/v1/admin/payroll_filing_records" => :payroll_operations,
     "api/v1/admin/agency_notices" => :payroll_operations,
+    "api/v1/admin/accounting_handoff_measurements" => :payroll_operations,
     "api/v1/admin/form_941x_corrections" => :payroll_operations,
     "api/v1/admin/w2c_correction_batches" => :payroll_operations,
     "api/v1/admin/year_end" => :payroll_operations,
@@ -208,7 +247,19 @@ class StaffRolePolicy
     "api/v1/admin/activity" => :view_system_activity,
     "api/v1/admin/client_operating_profiles" => :payroll_operations,
     "api/v1/admin/employee_contact_hygiene" => :manage_client_configuration,
-    "api/v1/admin/release_notes" => :manage_release_notes
+    "api/v1/admin/release_notes" => :manage_release_notes,
+    # Certified payroll setup (CP-0.3): reading is payroll operations, changing it is client configuration.
+    "api/v1/admin/certified_payroll/projects" => :manage_client_configuration,
+    "api/v1/admin/certified_payroll/regimes" => :manage_client_configuration,
+    "api/v1/admin/certified_payroll/wage_determinations" => :manage_client_configuration,
+    "api/v1/admin/certified_payroll/wd_rates" => :manage_client_configuration,
+    "api/v1/admin/certified_payroll/classifications" => :manage_client_configuration,
+    # Certified hours (CP-1.1) are payroll input, like time tracking imports.
+    "api/v1/admin/certified_payroll/time_entries" => :payroll_operations,
+    # Worker lifecycle and final-pay rehearsal (p3.11): administrators only,
+    # never a time supervisor, and no pay figures outside the admin workspace.
+    "api/v1/admin/employee_separation_previews" => :manage_client_administration,
+    "api/v1/admin/employee_final_pay_rehearsals" => :manage_client_administration
   }.freeze
 
   ACTION_CAPABILITIES = {
@@ -226,6 +277,11 @@ class StaffRolePolicy
     "api/v1/admin/company_policies#publish_version" => :manage_client_configuration,
     "api/v1/admin/employee_policies#index" => :payroll_operations,
     "api/v1/admin/employee_policies#create_acknowledgment" => :payroll_operations,
+    "api/v1/admin/certified_payroll/projects#index" => :payroll_operations,
+    "api/v1/admin/certified_payroll/projects#show" => :payroll_operations,
+    "api/v1/admin/certified_payroll/classifications#index" => :payroll_operations,
+    "api/v1/admin/certified_payroll/wage_determinations#index" => :payroll_operations,
+    "api/v1/admin/certified_payroll/wage_determinations#download_document" => :payroll_operations,
     "api/v1/admin/company_credential_types#index" => :payroll_operations,
     "api/v1/admin/company_credential_types#create" => :manage_client_configuration,
     "api/v1/admin/company_credential_types#update" => :manage_client_configuration,
@@ -235,14 +291,23 @@ class StaffRolePolicy
     "api/v1/admin/company_module_switches#show" => :payroll_operations,
     "api/v1/admin/company_module_switches#update" => :manage_organization,
     "api/v1/admin/pay_periods#retry_stuck_job" => :break_glass,
+    # Scheduled loan deductions (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §6.1).
+    "api/v1/admin/pay_periods/loan_schedules#create_decision" => :manage_loan_schedule_exceptions,
+    "api/v1/admin/pay_periods/loan_schedules#revoke_decision" => :manage_loan_schedule_exceptions,
+    "api/v1/admin/employee_loans#waive_scheduled_carry" => :manage_loan_schedule_exceptions,
     "api/v1/admin/pay_periods#complete_rollback_review" => :payroll_operations,
     "api/v1/admin/pay_periods#review_wage_warning" => :payroll_operations,
     "api/v1/admin/pay_periods#supplemental_withholding_method" => :payroll_operations,
+    "api/v1/admin/pay_periods#save_worksheet_draft" => :payroll_operations,
+    "api/v1/admin/pay_periods#discard_worksheet_draft" => :payroll_operations,
     "api/v1/admin/pay_periods#void" => :break_glass,
     "api/v1/admin/pay_periods#reopen_unpaid" => :break_glass,
     "api/v1/admin/pay_periods#correction_preflight" => :break_glass,
     "api/v1/admin/pay_periods#override_client_approval" => :override_client_approval,
     "api/v1/admin/pay_periods#record_client_approval" => :override_client_approval,
+    "api/v1/admin/payroll_source_freshness#show" => :payroll_operations,
+    "api/v1/admin/payroll_source_freshness#create_disposition" => :approve_late_time_correction,
+    "api/v1/admin/payroll_source_freshness#create_delivery" => :approve_late_time_correction,
     "api/v1/admin/payroll_run_receipts#show" => :payroll_operations,
     "api/v1/admin/payroll_run_receipts#pdf" => :payroll_operations,
     "api/v1/admin/users#lookup_clerk_id" => :recover_clerk_invitation,
@@ -250,9 +315,14 @@ class StaffRolePolicy
     "api/v1/admin/users#two_step_setup" => :reset_two_step_sign_in,
     "api/v1/admin/users#reset_two_step" => :reset_two_step_sign_in,
     "api/v1/admin/users#sign_out_everywhere" => :reset_two_step_sign_in,
+    "api/v1/admin/users#lookup_phone_number" => :reset_two_step_sign_in,
     "api/v1/admin/pay_periods#corrected_hours" => :payroll_operations,
     "api/v1/admin/pay_periods#connect_corrected_hours" => :payroll_operations,
     "api/v1/admin/annual_retirement_limits#create" => :manage_platform,
+    "api/v1/admin/employee_legal_texts#create" => :manage_platform,
+    "api/v1/admin/employee_legal_texts#update" => :manage_platform,
+    "api/v1/admin/employee_legal_texts#destroy" => :manage_platform,
+    "api/v1/admin/employee_legal_texts#publish" => :manage_platform,
     "api/v1/admin/annual_retirement_limits#update" => :manage_platform,
     "api/v1/admin/employee_retirement_year_inputs#create" => :manage_client_configuration,
     "api/v1/admin/employee_retirement_elections#create" => :manage_client_configuration,
@@ -288,6 +358,7 @@ class StaffRolePolicy
     "api/v1/admin/aire_payroll_calendars#publish" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_calendars#retry_delivery" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_calendars#change_cutoff" => :manage_time_tracking_lock,
+    "api/v1/admin/timekeeping_cutoffs#change" => :manage_time_tracking_lock,
     "api/v1/admin/aire_payroll_cockpits#approve_time_entry" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_cockpits#approve_time_entry_overtime" => :manage_client_configuration,
     "api/v1/admin/aire_payroll_cockpits#correct_time_entry" => :manage_client_configuration,
@@ -320,6 +391,10 @@ class StaffRolePolicy
     "api/v1/admin/agency_notices#create_note" => :manage_filing_review,
     "api/v1/admin/agency_notices#attach_document" => :manage_filing_review,
     "api/v1/admin/agency_notices#unlink_document" => :manage_filing_review,
+    "api/v1/admin/accounting_handoff_measurements#index" => :payroll_operations,
+    "api/v1/admin/accounting_handoff_measurements#availability" => :payroll_operations,
+    "api/v1/admin/accounting_handoff_measurements#create" => :manage_filing_review,
+    "api/v1/admin/accounting_handoff_measurements#destroy" => :manage_filing_review,
     "api/v1/admin/form_941x_corrections#index" => :payroll_operations,
     "api/v1/admin/form_941x_corrections#show" => :payroll_operations,
     "api/v1/admin/form_941x_corrections#preview" => :payroll_operations,
@@ -378,6 +453,9 @@ class StaffRolePolicy
     "api/v1/admin/checks#reverse_paycheck" => :payroll_operations,
     "api/v1/admin/non_employee_checks#mark_paid" => :payroll_operations,
     "api/v1/admin/payroll_items#update_payment_method" => :payroll_operations,
+    # Certified payroll removals (docs/certified-payroll/CALCULATION_DESIGN.md §1.4 steps 3 and 8).
+    "api/v1/admin/payroll_items#reset_certified_pay" => :payroll_operations,
+    "api/v1/admin/pay_periods#discard_certified_hours" => :payroll_operations,
     "api/v1/admin/pay_periods#promoted_payment_preview" => :manage_organization,
     "api/v1/admin/pay_periods#prepare_promoted_payment" => :manage_organization,
     "api/v1/admin/pay_periods#adopt_confirmed_workweek" => :manage_client_configuration,
@@ -408,6 +486,7 @@ class StaffRolePolicy
     "api/v1/admin/employee_verification_items#return_to_client" => :manage_client_configuration,
     "api/v1/admin/employee_app_rollouts#change" => :manage_client_configuration,
     "api/v1/admin/employee_app_rollouts#bulk_invite" => :manage_client_configuration,
+    "api/v1/admin/employee_app_rollouts#bulk_resend" => :manage_client_configuration,
     "api/v1/admin/employee_intake_settings#update" => :manage_client_administration,
     "api/v1/admin/reports#update_federal_deposit_schedule_determination" => :manage_filing_review,
     "api/v1/admin/reports#confirm_federal_deposit_schedule_determination" => :manage_client_administration,

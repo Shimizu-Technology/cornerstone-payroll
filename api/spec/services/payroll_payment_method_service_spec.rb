@@ -2,7 +2,7 @@
 
 require "rails_helper"
 
-RSpec.describe PayrollPaymentMethodService do
+RSpec.describe PayrollPaymentMethodService, :check_write_guard do
   let(:company) { create(:company, next_check_number: 2001) }
   let(:department) { create(:department, company: company) }
   let(:employee) { create(:employee, company: company, department: department) }
@@ -76,7 +76,7 @@ RSpec.describe PayrollPaymentMethodService do
   end
 end
 
-RSpec.describe 'Audited payment delivery changes' do
+RSpec.describe 'Audited payment delivery changes', :check_write_guard do
   let(:company) { create(:company, next_check_number: 9001) }
   let(:employee) { create(:employee, company: company, payment_delivery_method: 'paper_check') }
   let(:actor) { create(:user, company: company, organization: company.organization) }

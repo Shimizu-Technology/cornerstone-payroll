@@ -52,7 +52,7 @@ RSpec.describe "Employee identity access", type: :request do
   it "counts only eligible links behind the company flag without granting staff or client access" do
     get "/api/v1/auth/me", headers: headers
     expect(response.parsed_body.fetch("roles")).to eq("staff" => false, "client" => false, "employee_links_count" => 0, "tax_staff" => false,
-      "tax_workspace_active" => false)
+      "tax_workspace_active" => false, "tax_client_links_count" => 0)
     expect(response.parsed_body.dig("user", "company_id")).to be_nil
 
     allow_any_instance_of(CompanyFeatures).to receive(:employee_portal_enabled?).and_return(true)

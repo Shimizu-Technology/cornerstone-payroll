@@ -28,8 +28,9 @@ module TaxPracticeAccessGuards
   }.freeze
   SYSTEM_RLS_MODES = %w[system tax_system website_system].freeze
   # users.role values (User.roles) that never hold Tax staff access:
-  # employee, client and portal_employee.
-  INELIGIBLE_ROLE_VALUES = [ 2, 4, 7 ].freeze
+  # employee, client, portal_employee, time_supervisor and tax_client.
+  INELIGIBLE_ROLE_VALUES = [ 2, 4, 7, 9, 10 ].freeze
+  PREVIOUS_INELIGIBLE_ROLE_VALUES = [ 2, 4, 7 ].freeze
 
   def self.schema_sql(schema)
     "#{demo_guard_sql}\n#{grant_lookup_sql(schema)}"
@@ -57,7 +58,7 @@ module TaxPracticeAccessGuards
     SQL
   end
 
-  def self.grant_lookup_sql(schema)
+  def self.grant_lookup_sql(schema, ineligible_role_values: INELIGIBLE_ROLE_VALUES)
     target = PG::Connection.quote_ident(schema)
     signature = "#{target}.#{GRANT_LOOKUP_SIGNATURE}"
     <<~SQL
@@ -72,7 +73,7 @@ module TaxPracticeAccessGuards
         SELECT g.id, g.organization_id, g.user_id, g.tax_role::text, g.status::text
         FROM #{target}.tax_staff_access_grants g
         JOIN #{target}.users u ON u.id = g.user_id AND u.organization_id = g.organization_id AND u.active
-          AND u.role NOT IN (#{INELIGIBLE_ROLE_VALUES.join(', ')})
+          AND u.role NOT IN (#{ineligible_role_values.join(', ')})
         WHERE p_user_id IS NOT NULL AND p_organization_id IS NOT NULL
           AND g.user_id = p_user_id AND g.organization_id = p_organization_id
           AND g.status = 'active' AND g.revoked_at IS NULL

@@ -131,7 +131,7 @@ function AssignmentDialog({ assignment, templates, onClose, onSaved }: {
             )}
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Input label="Starts (Guam, ChST)" type="date" value={form.active_from} onChange={(event) => update({ active_from: event.target.value })} />
+            <Input label="Starts" type="date" value={form.active_from} onChange={(event) => update({ active_from: event.target.value })} />
             <Input label="Ends (optional)" type="date" value={form.active_until} onChange={(event) => update({ active_until: event.target.value })} />
           </div>
           <CheckboxRow label="Generate this client’s checklists on their own" checked={form.auto_generate} onChange={(value) => update({ auto_generate: value })} />

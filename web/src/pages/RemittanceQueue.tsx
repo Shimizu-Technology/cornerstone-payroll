@@ -63,16 +63,16 @@ function RemittanceQueueView() {
 
   if (unavailable) return <div className="space-y-4 p-6">
     <p>This view is unavailable for your accessible clients.</p>
-    <Link className="text-sm font-semibold text-primary-800 underline underline-offset-4" to="/app/client-inbox">Back to Client Inbox</Link>
+    <Link className="text-sm font-semibold text-primary-800 underline underline-offset-4" to="/app/client-inbox">Back to Inbox</Link>
   </div>;
 
   const nextCursor = page?.meta.next_cursor;
   return <>
-    <Header contextLabel="Workspace" contextValue="Client Inbox" title="Withheld money"
+    <Header contextLabel="Workspace" contextValue="All clients" title="Withheld money"
       description="Open obligations and the last 90 days for eligible live clients." />
     <div className="space-y-5 p-4 sm:p-6 lg:p-8" aria-busy={busy}>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <Link className="text-sm font-semibold text-primary-800 underline underline-offset-4" to="/app/client-inbox">Back to Client Inbox</Link>
+        <Link className="text-sm font-semibold text-primary-800 underline underline-offset-4" to="/app/client-inbox">Back to Inbox</Link>
         <Button variant="outline" disabled={busy} onClick={() => load([null])}>Refresh</Button>
       </div>
       {busy && <p role="status">Loading withheld money…</p>}

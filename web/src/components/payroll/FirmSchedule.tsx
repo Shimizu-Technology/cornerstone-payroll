@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactElement } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
@@ -69,6 +70,7 @@ export function FirmDeadlineOverrideForm({ dates, minDate, onSave }: OverridePro
   );
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ tone: 'error' | 'success'; text: string } | null>(null);
+  const { notify } = useFeedback();
   const maxDate = dates.pay_date ?? undefined;
 
   const submit = async (event: FormEvent) => {
@@ -81,9 +83,9 @@ export function FirmDeadlineOverrideForm({ dates, minDate, onSave }: OverridePro
     setMessage(null);
     try {
       await onSave({ files_due_on: filesDue, approval_due_on: approvalDue });
-      setMessage({ tone: 'success', text: 'Firm dates saved for this period.' });
+      notify({ tone: 'success', message: 'Firm dates saved for this period.' });
     } catch (err) {
-      setMessage({ tone: 'error', text: err instanceof Error ? err.message : 'Those dates did not save. Try again.' });
+      notify({ tone: 'error', message: err instanceof Error ? err.message : 'Those dates did not save. Try again.' });
     } finally {
       setSaving(false);
     }
@@ -97,7 +99,7 @@ export function FirmDeadlineOverrideForm({ dates, minDate, onSave }: OverridePro
         onChange={event => { setApprovalDue(event.target.value); setMessage(null); }} helperText="Leave blank to use the schedule." className="min-h-11" />
     </fieldset>
     <Button type="submit" variant="outline" disabled={saving} aria-busy={saving}>Save firm dates</Button>
-    {/* Reserved so the result never moves the button above it. */}
+    {/* Validation; reserved so it never moves the button above it. Save results are toasts. */}
     <p role={message?.tone === 'error' ? 'alert' : 'status'} className={`min-h-5 text-sm ${message?.tone === 'error' ? 'text-danger-700' : 'text-success-800'}`}>
       {message?.text}
     </p>

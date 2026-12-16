@@ -128,12 +128,14 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
           </section>
 
           <section aria-label="Filters" className="space-y-3">
-            <div className="flex flex-wrap gap-2" role="group" aria-label="Show only">
-              <FilterChip label="All active employees" count={summary.total} pressed={filter === null} onClick={() => setFilter(null)} />
-              {STATUS_FILTERS.map(([key, label]) => (
-                <FilterChip key={key} label={label} count={summary[key]} pressed={filter === key}
-                  onClick={() => setFilter((current) => (current === key ? null : key))} />
-              ))}
+            <div>
+              <div className="-m-2 flex flex-nowrap gap-2 overflow-x-auto p-2" role="group" aria-label="Show only" data-scroll-row>
+                <FilterChip label="All active employees" count={summary.total} pressed={filter === null} onClick={() => setFilter(null)} />
+                {STATUS_FILTERS.map(([key, label]) => (
+                  <FilterChip key={key} label={label} count={summary[key]} pressed={filter === key}
+                    onClick={() => setFilter((current) => (current === key ? null : key))} />
+                ))}
+              </div>
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
@@ -189,7 +191,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                     {(row.department || row.role) && <p className="mt-1 text-sm text-neutral-600">{[row.department?.name, row.role].filter(Boolean).join(' · ')}</p>}
                     <div className="mt-3 grid grid-cols-2 gap-3">
                       <MobileField label="App account" value={<AccountCell account={row.account} showLastOpened />} className="col-span-2" />
-                      <MobileField label="Terms" value={<TermsFact terms={row.terms} />} className="col-span-2" />
+                      <MobileField label="Terms" value={<TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} />} className="col-span-2" />
                       <MobileField label="Pay stubs" value={<AnswerCell fact={row.pay_statements} />} />
                       <MobileField label="W-2GU" value={<AnswerCell fact={row.w2gu} />} />
                     </div>
@@ -218,7 +220,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                         </div>
                       </TableCell>
                       <TableCell className="whitespace-normal"><AccountCell account={row.account} showLastOpened /></TableCell>
-                      <TableCell><TermsFact terms={row.terms} /></TableCell>
+                      <TableCell><TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} /></TableCell>
                       <TableCell><AnswerCell fact={row.pay_statements} /></TableCell>
                       <TableCell><AnswerCell fact={row.w2gu} /></TableCell>
                     </TableRow>
@@ -236,7 +238,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
 function FilterChip({ label, count, pressed, onClick }: { label: string; count: number; pressed: boolean; onClick: () => void }) {
   return (
     <button type="button" aria-pressed={pressed} onClick={onClick}
-      className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-sm font-semibold transition-colors ${pressed
+      className={`inline-flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 ${pressed
         ? 'border-primary-700 bg-primary-700 text-white'
         : 'border-neutral-300 bg-white text-neutral-800 hover:border-primary-300'}`}>
       {label}{' '}

@@ -51,7 +51,7 @@ module Api
         end
 
         def require_module_enabled!
-          return if current_company&.demo? &&
+          return if current_company&.active? && current_company.operating? && !current_company.practice_copy? &&
             ModuleSwitch.on?(current_company, Timekeeping::NativeHoursWorksheetPreview::SWITCH_KEY)
 
           render_module_switched_off

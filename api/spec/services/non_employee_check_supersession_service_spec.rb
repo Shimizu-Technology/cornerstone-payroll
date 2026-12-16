@@ -190,9 +190,10 @@ RSpec.describe NonEmployeeCheckSupersessionService do
     item
     create(:check_event, payroll_item: item, user: actor, event_type: "delivered",
                          effective_on: PayrollBusinessClock.today)
-    allow_any_instance_of(PayrollItem).to receive(:with_lock).and_wrap_original do |original, *args, &block|
+    # The change lands just before the paycheck's row lock, which reloads it.
+    allow_any_instance_of(PayrollItem).to receive(:lock!).and_wrap_original do |original, *args|
       original.receiver.update_columns(voided: true, voided_at: Time.current)
-      original.call(*args, &block)
+      original.call(*args)
     end
 
     expect { described_class.new(check: check, actor: actor).supersede!(

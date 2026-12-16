@@ -43,6 +43,18 @@ describe('employee API contracts', () => {
     expect(parseContext({})).not.toHaveProperty('supervisorWorkspaceUrl');
   });
 
+  it('offers email-to-self only when the server says so (#880)', () => {
+    expect(parseContext({ features: { statement_email: true } }).features.statementEmail).toBe(true);
+    expect(parseContext({ features: { statement_email: 'yes' } }).features).not.toHaveProperty('statementEmail');
+    expect(parseContext({}).features).not.toHaveProperty('statementEmail');
+  });
+
+  it('offers time off only when the server says so (#878)', () => {
+    expect(parseContext({ features: { phone_clock: true, leave_requests: true } }).features.leaveRequests).toBe(true);
+    expect(parseContext({ features: { phone_clock: true } }).features).not.toHaveProperty('leaveRequests');
+    expect(parseContext({ features: { leave_requests: 'yes' } }).features).not.toHaveProperty('leaveRequests');
+  });
+
   it('reads the AIRE presenter summary and QuickBooks rows into one list', () => {
     const page = parseStatementPage({
       statements: [
@@ -274,5 +286,19 @@ describe('sign-up helpers', () => {
     expect(birthDate({ month: '2', day: '30', year: '1990' }, now)).toBeNull();
     expect(birthDate({ month: '', day: '7', year: '1990' }, now)).toBeNull();
     expect(birthDate({ month: '1', day: '1', year: '2025' }, now)).toBeNull();
+  });
+});
+
+describe('parseContext terms', () => {
+  it('reads the terms in effect and whether this employee agreed', () => {
+    expect(parseContext({ terms: { version: '2026-12-11.terms-v1.privacy-static', title: 'Employee App Terms',
+      terms_url: '/legal/terms/1', privacy_url: '/privacy', accepted: false } }).terms).toEqual({
+      version: '2026-12-11.terms-v1.privacy-static', title: 'Employee App Terms', termsUrl: '/legal/terms/1', privacyUrl: '/privacy', accepted: false,
+    });
+  });
+
+  it('drops terms with an unsafe address, so nothing is asked from a bad payload', () => {
+    expect(parseContext({ terms: { version: 'v1', title: 'Terms', terms_url: 'javascript:alert(1)', privacy_url: '/privacy', accepted: false } }).terms)
+      .toBeUndefined();
   });
 });

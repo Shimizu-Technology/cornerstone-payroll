@@ -41,6 +41,12 @@ module Api
         @hr_checklists_company_ids = hr_checklists_enabled_company_ids(companies)
         @form_941x_company_ids = form_941x_workspace_company_ids(companies)
         @firm_ops_company_ids = firm_ops_enabled_company_ids(companies)
+        @time_menu_company_ids = time_menu_company_ids(companies)
+        @employee_portal_enabled_company_ids = employee_portal_enabled_company_ids(
+          companies,
+          preloaded_profiles: preloaded_profiles,
+          today: today
+        )
 
         render json: {
           companies: companies.map do |company|
@@ -110,6 +116,10 @@ module Api
           # The switch's own company rule, so a "turn it on" step only
           # appears where the employee app can be switched on.
           employee_app_switch_eligible: EmployeeAppSwitch.eligible_company?(company),
+          employee_portal_enabled: @employee_portal_enabled_company_ids.include?(company.id),
+          # Authoritative p3.11 demo gate (raw demo flag true and not a practice
+          # copy; excludes real clients, practice copies, and legacy demos).
+          final_pay_rehearsal_enabled: Timekeeping::FinalPayRehearsal.demo_gate?(company),
           # A client viewer reads everything and writes nothing (ClientPortalAccess).
           client_view_only: current_user.client_viewer?,
           workspace_can_write: company_write_allowed?(company),
@@ -129,6 +139,16 @@ module Api
         summary[:hr_checklists_enabled] = true if @hr_checklists_company_ids&.include?(company.id)
         summary[:form_941x_workspace_available] = true if @form_941x_company_ids&.include?(company.id)
         summary[:firm_ops_enabled] = true if @firm_ops_company_ids&.include?(company.id)
+        if current_user.client?
+          summary[:manage_client_timekeeping] = Timekeeping::ClientAccess.available?(current_user, company, history: true)
+        end
+        if @time_menu_company_ids
+          summary[:timekeeping_used] = @time_menu_company_ids[:timekeeping].include?(company.id)
+          summary[:phone_clock_on] = @time_menu_company_ids[:phone_clock_on].include?(company.id)
+          summary[:cutoff_controls_on] = @time_menu_company_ids[:cutoff_controls_on].include?(company.id)
+          summary[:timekeeping_practice_company] = @time_menu_company_ids[:practice].include?(company.id)
+          summary[:aire_source_active] = @time_menu_company_ids[:aire].include?(company.id)
+        end
         if @active_employee_lifecycle_company_ids
           if preloaded_profile&.client_portal_enabled? && preloaded_profile.lifecycle_mode_activation_failed_at.present? &&
               preloaded_profile.lifecycle_mode_activated_at.nil? && preloaded_profile.option_value("client_portal.employee_lifecycle_mode") == "client_managed"
@@ -271,6 +291,32 @@ module Api
         ModuleSwitch.enabled_company_ids(live_companies, HrTaskSources::KEY).to_set
       end
 
+      # Display hint for the staff Time & shifts menu: the timekeeping pages
+      # once the phone clock has ever been on (its history stays reviewable),
+      # pages that need the clock on right now (phone_clock_on), the leave and
+      # pay stub pages a real company opts into with cutoff notices
+      # (cutoff_controls_on, Timekeeping::RealCompanyRollout), and time history
+      # review while an AIRE connection is active.
+      def time_menu_company_ids(companies)
+        return nil if current_user.client? || Current.view_as_grant
+
+        key = Timekeeping::PhoneClock::SWITCH_KEY
+        {
+          timekeeping: ModuleSwitch.ever_activated_company_ids(companies, key).to_set,
+          phone_clock_on: ModuleSwitch.enabled_company_ids(companies, key).to_set,
+          cutoff_controls_on: ModuleSwitch.enabled_company_ids(companies, Timekeeping::RealCompanyRollout::SWITCH_KEY).to_set,
+          # Client & task choices and Tax time history answer only the organization's practice company.
+          practice: practice_company_ids(companies),
+          aire: TimeTrackingSource.active.where(company_id: companies.map(&:id), source_type: "aire_services").distinct.pluck(:company_id).to_set
+        }
+      end
+
+      def practice_company_ids(companies)
+        organization_ids = companies.filter_map(&:organization_id).uniq
+        ClientProfitabilitySetting.where(organization_id: organization_ids).includes(:practice_company)
+          .filter_map { |setting| setting.effective_practice_company&.id }.to_set
+      end
+
       # Display hint for client Team Access and the staff Client Inbox Payroll Run
       # Board tab; each endpoint re-checks access and the switch itself.
       def firm_ops_enabled_company_ids(companies)
@@ -280,6 +326,28 @@ module Api
         return Set.new if operating.empty?
 
         ModuleSwitch.enabled_company_ids(operating, ModuleSwitch::FIRM_OPS_KEY).to_set
+      end
+
+      # Batch-resolves EmployeeAccountLink.portal_enabled_for? (active company & org,
+      # non-practice-copy, today's profile flag, open switch activation, and runtime gate).
+      def employee_portal_enabled_company_ids(companies, preloaded_profiles:, today:)
+        candidates = companies.select do |company|
+          company.active? &&
+            company.organization&.active? &&
+            !company.practice_copy? &&
+            preloaded_profiles[company.id]&.employee_portal_enabled == true
+        end
+        return Set.new if candidates.empty?
+
+        activated_ids = EmployeeAppActivation.open
+          .where(company_id: candidates.map(&:id), part: EmployeeAppSwitch::MASTER)
+          .distinct
+          .pluck(:company_id)
+          .to_set
+        return Set.new if activated_ids.empty?
+
+        activated = candidates.select { |company| activated_ids.include?(company.id) }
+        EmployeeAppSwitch::Enforcement.open_company_ids(activated, today: today, retire_windows: false)
       end
     end
   end

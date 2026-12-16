@@ -27,13 +27,18 @@ module EnforcedRlsHelpers
       connection.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO #{quoted_role}")
       connection.execute("REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.audit_logs FROM #{quoted_role}")
       connection.execute("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.tax_audit_logs FROM #{quoted_role}")
+      connection.execute("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.website_audit_logs FROM #{quoted_role}")
+      connection.execute("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.certified_payroll_rule_sets FROM #{quoted_role}")
+      connection.execute("REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.guam_ccpwr_schedules FROM #{quoted_role}")
       connection.execute("REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.tax_return_workflow_events FROM #{quoted_role}")
       connection.execute("REVOKE DELETE ON TABLE public.tax_return_consents FROM #{quoted_role}")
+      connection.execute("REVOKE DELETE ON TABLE public.tax_client_account_links FROM #{quoted_role}")
       connection.execute("REVOKE DELETE ON TABLE public.companies FROM #{quoted_role}")
       connection.execute("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO #{quoted_role}")
       connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::LOGIN_LINK_DECISION} TO #{quoted_role}")
       connection.execute("GRANT EXECUTE ON FUNCTION #{RlsDatabase::REHOME_AUDIT_LOGS} TO #{quoted_role}")
       connection.execute("GRANT EXECUTE ON FUNCTION #{DemoEmailApproval::FUNCTION} TO #{quoted_role}")
+      connection.execute("GRANT EXECUTE ON FUNCTION #{DemoOrganizationEmailApproval::FUNCTION} TO #{quoted_role}")
       RlsDatabase::ISOLATED_SECURITY_DEFINER_FUNCTIONS.each_key do |signature|
         connection.execute("GRANT EXECUTE ON FUNCTION #{signature} TO #{quoted_role}")
       end

@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { CheckboxRow } from '@/components/tax/TaxFormParts';
 import { useTaxPractice } from '@/components/tax/TaxPracticeContext';
-import { IMPORT_MODE_LABELS, IMPORT_TEMPLATE_COLUMNS, TAX_HOME_PATH, errorCode, importTemplateCsv } from '@/lib/tax-practice';
+import { IMPORT_MODE_LABELS, IMPORT_TEMPLATE_COLUMNS, TAX_CLIENTS_PATH, errorCode, importTemplateCsv } from '@/lib/tax-practice';
 import { ApiError } from '@/services/api';
 import { taxPracticeApi, type TaxImportMode, type TaxImportSummary } from '@/services/tax-practice';
 
@@ -29,8 +29,8 @@ function refusalMessage(error: unknown): string {
     case 'csv_headers_missing': return 'The first row needs column names: first_name and last_name for individuals, or business_name for businesses. Download the template to see them.';
     case 'csv_headers_unknown': return `${server.replace(/\.$/, '')}. Rename or remove those columns to match the template.`;
     case 'csv_headers_duplicate': return `${server.replace(/\.$/, '')}. Keep one of each column.`;
-    case 'live_migration_refused_on_demo': return 'This is a demo organization, so real client records from another system can’t be imported here. Use “Add my client list” or “Sample or practice list”, without a legacy ID column.';
-    case 'legacy_source_id_requires_live_migration': return 'The file has a legacy ID column, which is only for moving clients from another system. Choose “Move clients from another system”, or remove that column.';
+    case 'live_migration_refused_on_demo': return 'This is a demo organization, so real client records from another system can’t be imported here. Use “Add my client list” or “Sample or practice list”, without the old system’s ID column.';
+    case 'legacy_source_id_requires_live_migration': return 'The file has the old system’s ID column, which is only for moving clients from another system. Choose “Move clients from another system”, or remove that column.';
     case 'import_mode_invalid': return 'Choose what kind of list this is, then try again.';
     default: break;
   }
@@ -136,7 +136,7 @@ export function TaxClientImport(): ReactElement {
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
-      <Link to={TAX_HOME_PATH} className="inline-flex min-h-11 items-center gap-1.5 rounded-full pr-3 text-sm font-semibold text-neutral-700 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
+      <Link to={TAX_CLIENTS_PATH} className="inline-flex min-h-11 items-center gap-1.5 rounded-full pr-3 text-sm font-semibold text-neutral-700 hover:text-neutral-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300">
         <ArrowLeft aria-hidden="true" className="h-4 w-4" />All clients
       </Link>
       <div>
@@ -326,7 +326,7 @@ export function TaxClientImport(): ReactElement {
             <p className="text-sm text-neutral-600">{summary.invalid_rows} {summary.invalid_rows === 1 ? 'row was' : 'rows were'} skipped. Fix them and import them in a new file.</p>
           )}
           <div className="flex flex-col justify-center gap-2 sm:flex-row">
-            <Link to={TAX_HOME_PATH} className="inline-flex min-h-11 items-center justify-center rounded-full bg-primary-700 px-4 text-sm font-semibold text-white hover:bg-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2">See your clients</Link>
+            <Link to={TAX_CLIENTS_PATH} className="inline-flex min-h-11 items-center justify-center rounded-full bg-primary-700 px-4 text-sm font-semibold text-white hover:bg-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2">See your clients</Link>
             <Button type="button" variant="outline" onClick={startOver}>Import another file</Button>
           </div>
         </section>

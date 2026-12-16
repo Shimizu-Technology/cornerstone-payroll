@@ -21,7 +21,7 @@ RSpec.describe OrganizationCompanyTransfer do
     [
       "Selected billing profile has Tax Practice invoices",
       "Selected invoices bill a Tax Practice recipient",
-      "Company is linked from Tax Practice clients; unlink them in Tax Practice first"
+      "Company is linked from Tax Practice clients or a Website site; unlink or tear down first"
     ]
   end
 
@@ -93,7 +93,7 @@ RSpec.describe OrganizationCompanyTransfer do
   it "refuses while a Tax client links to the company, and transfers once it is unlinked" do
     client = link_tax_client!(company)
 
-    expect(blockers).to include("Company is linked from Tax Practice clients; unlink them in Tax Practice first")
+    expect(blockers).to include("Company is linked from Tax Practice clients or a Website site; unlink or tear down first")
     expect { transfer! }.to raise_error(described_class::Conflict, /linked from Tax Practice clients/)
     expect(company.reload.organization_id).to eq(source.id)
 

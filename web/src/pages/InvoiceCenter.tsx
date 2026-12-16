@@ -912,7 +912,7 @@ export function InvoiceCenter() {
   return (
     <div className="space-y-6">
       <Header
-        title="Invoice Center"
+        title="Invoices"
         description="Create invoices, preserve outside invoices, and track each book's receivables from issue through payment."
         contextLabel="Organization"
         contextValue={invoiceOrganizationName || 'Organization-wide finance'}

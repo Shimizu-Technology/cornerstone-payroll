@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { build } from 'vite';
 import { REAL_BUILD_TIMEOUT_MS } from '../test-support/timeouts';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,8 @@ import {
   clerkFrontendOrigin,
   contentSecurityPolicy,
   finalizeEmployeeDist,
+  finalizeStaffDist,
+  hashedStaffAssets,
   main,
   posthogOrigins,
   renderHeaders,
@@ -213,6 +215,39 @@ describe('employee site deploy files', () => {
     expect(rendered).not.toContain('{{');
   });
 
+  // Phone clock-in and staff site-pin setup ("Use my current location") ask
+  // navigator.geolocation; a blanket geolocation=() makes the browser refuse
+  // it and breaks clock-in (409 location_refused) and site-pin capture.
+  const permissionsPolicies = (headers: string): string[] =>
+    headers.split('\n').map((line) => line.trim()).filter((line) => line.startsWith('Permissions-Policy:'));
+
+  it('lets the employee site read its own location while the other powerful features stay denied', () => {
+    const policies = permissionsPolicies(read('deploy', 'employee', '_headers.template'));
+    expect(policies).toHaveLength(1);
+    const [policy] = policies;
+    expect(policy).toContain('geolocation=(self)');
+    for (const feature of ['camera', 'microphone', 'payment', 'usb']) expect(policy).toContain(`${feature}=()`);
+    expect(policy).not.toMatch(/geolocation=(\(\)|\*|\(\*\))/);
+  });
+
+  it('keeps geolocation=(self) in the generated employee headers', () => {
+    const dist = tempDir();
+    writeFileSync(path.join(dist, 'index.html'), '<html></html>');
+    finalizeEmployeeDist({ distDir: dist, deployDir, env });
+    const policies = permissionsPolicies(readFileSync(path.join(dist, '_headers'), 'utf8'));
+    expect(policies).toEqual(['Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=(), usb=()']);
+  });
+
+  it('lets the staff site read its own location in both default and generated headers while other features stay denied', () => {
+    const expected = 'Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=(), usb=()';
+    expect(permissionsPolicies(read('public', '_headers'))).toEqual([expected]);
+
+    const dist = tempDir();
+    writeFileSync(path.join(dist, 'index.html'), '<html></html>');
+    finalizeStaffDist({ distDir: dist, env: {} });
+    expect(permissionsPolicies(readFileSync(path.join(dist, '_headers'), 'utf8'))).toEqual([expected]);
+  });
+
   it('serves the versioned legal documents before the app shell rewrite', () => {
     const dist = tempDir();
     writeFileSync(path.join(dist, 'index.html'), 'app shell');
@@ -221,9 +256,10 @@ describe('employee site deploy files', () => {
     const rules = readFileSync(path.join(dist, '_redirects'), 'utf8').split('\n')
       .filter((line) => line.trim() && !line.startsWith('#'));
     expect(rules.map((rule) => rule.split(/\s+/))).toEqual([
-      ['/terms', '/legal/employee-terms-2026-12-01-draft.html', '200'],
-      ['/privacy', '/legal/employee-privacy-2026-12-01-draft.html', '200'],
+      ['/terms', '/legal/employee-terms-2026-12-11.html', '200'],
+      ['/privacy', '/legal/employee-privacy-2026-12-15.html', '200'],
       ['/manifest/*', 'https://employee-api.example.test/api/v1/public/tenant_branding/manifest/:splat', '200'],
+      ['/assets/*', '/404.html', '404'],
       ['/*', '/index.html', '200'],
     ]);
 
@@ -303,6 +339,41 @@ describe('employee site deploy files', () => {
     expect(redirects).not.toContain('{{API_ORIGIN}}');
   });
 
+  it('caches each hashed staff asset for a year by its exact path, so a missing chunk 404 is never long-cached', () => {
+    const dist = tempDir();
+    writeFileSync(path.join(dist, 'index.html'), 'app shell');
+    mkdirSync(path.join(dist, 'assets'));
+    for (const file of ['index-BATJMwIS.js', 'index-DhB0z_XP.css', 'pdf.worker-a1B2c3D4.mjs', 'unhashed.js']) {
+      writeFileSync(path.join(dist, 'assets', file), 'asset');
+    }
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    main({ VITE_APP_SURFACE: 'staff', VITE_API_URL: 'https://api-staging.example.test/api/v1' }, { distDir: dist });
+    log.mockRestore();
+
+    const blocks = readFileSync(path.join(dist, '_headers'), 'utf8').split(/\n(?=\/)/).map((block) => block.trim());
+    const assetRules = blocks.filter((block) => block.startsWith('/assets/'));
+    expect(assetRules).toEqual(['index-BATJMwIS.js', 'index-DhB0z_XP.css', 'pdf.worker-a1B2c3D4.mjs']
+      .map((file) => `/assets/${file}\n  Cache-Control: public, max-age=31536000, immutable`));
+    // Netlify applies a wildcard by request path even to a 404, so none may exist.
+    expect(blocks.some((block) => block.startsWith('/assets/*'))).toBe(false);
+    // Netlify merges overlapping rules, so the catch-all must not set its own Cache-Control.
+    expect(blocks.find((block) => block.startsWith('/*'))).not.toContain('Cache-Control');
+    expect(read('public', '_headers')).not.toContain('Cache-Control');
+  });
+
+  it('only counts Vite-hashed build files as immutable, never maps, folders or files copied from public/assets', () => {
+    const dist = tempDir();
+    const publicAssets = tempDir();
+    mkdirSync(path.join(dist, 'assets', 'nested-abcdefgh.js'), { recursive: true });
+    const built = ['Home-Ab12_cD3.js', 'inter-Zx9Yw8Vu.woff2', 'hero-q1W2e3R4.webp'];
+    const notHashed = ['index-BATJMwIS.js.map', 'short-abc12.js', 'toolong-abcdefghij.js', 'nohash.js', 'inter-semibold.woff2'];
+    for (const file of [...built, ...notHashed]) writeFileSync(path.join(dist, 'assets', file), 'asset');
+    writeFileSync(path.join(publicAssets, 'inter-semibold.woff2'), 'font');
+    expect(hashedStaffAssets(dist, publicAssets)).toEqual([...built].sort());
+    expect(hashedStaffAssets(dist, path.join(publicAssets, 'missing'))).toEqual([...built, 'inter-semibold.woff2'].sort());
+    expect(existsSync(path.join(webDir, 'public', 'assets'))).toBe(false);
+  });
+
   it('keeps the staff template when no external API origin is configured', () => {
     const dist = tempDir();
     writeFileSync(path.join(dist, 'index.html'), 'app shell');
@@ -360,6 +431,8 @@ describe('shared Netlify configuration', () => {
     expect(reportOnlyLine).toContain('https://img.clerk.com');
     expect(reportOnlyLine).toContain('https://cornerstone-payroll.onrender.com');
     expect(reportOnlyLine).toContain('wss://cornerstone-payroll.onrender.com');
+    expect(reportOnlyLine).toContain('https://cornerstone-payroll-usw.onrender.com');
+    expect(reportOnlyLine).toContain('wss://cornerstone-payroll-usw.onrender.com');
     expect(reportOnlyLine).not.toContain('cornerstone-payroll-api.onrender.com');
     expect(reportOnlyLine).toContain('https://*.r2.cloudflarestorage.com');
     expect(reportOnlyLine).toContain('https://us.i.posthog.com');

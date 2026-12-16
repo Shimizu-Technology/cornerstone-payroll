@@ -25,11 +25,13 @@ class MfaPolicy
     TRUTHY_VALUES.include?(env.fetch("REQUIRE_MFA", "false").to_s.strip.downcase)
   end
 
-  def self.required_for?(user:, env: ENV)
+  def self.required_for?(user:, env: ENV, surface: nil)
     return false unless user.present?
+    return true if surface == :tax_portal
     return true if enabled?(env: env)
 
-    user.respond_to?(:tax_only?) && user.tax_only?
+    (user.respond_to?(:tax_only?) && user.tax_only?) ||
+      (user.respond_to?(:tax_client?) && user.tax_client?)
   end
 
   # The Clerk reverification level a step-up action asks for.
@@ -134,6 +136,14 @@ class MfaPolicy
     key = denial_audit_key(user, source, payload, ip_address, cache)
     return unless key.nil? || first_denial_in_window?(key, cache)
 
+    if user.respond_to?(:tax_client?) && user.tax_client?
+      record_tax_client_denial!(
+        user: user, source: source, payload: payload,
+        request_id: request_id, ip_address: ip_address, user_agent: user_agent
+      )
+      return
+    end
+
     # Denial is an organization security event with no tenant context.
     TenantScope.as_system(reason: "Record organization MFA denial") do
       AuditLog.record!(
@@ -151,11 +161,32 @@ class MfaPolicy
         user_agent: user_agent
       )
     end
-  rescue ActiveRecord::ActiveRecordError
+  rescue ActiveRecord::ActiveRecordError, TaxAuditLog::AppendFailed
     # Let the next denial try again rather than waiting out the window.
     forget_denial_audit_key(key, cache)
     Rails.logger.warn("[MFA] Could not audit authentication#mfa_required_denied for user=#{user.id} source=#{source}")
   end
+
+  def self.record_tax_client_denial!(user:, source:, payload:, request_id:, ip_address:, user_agent:)
+    code = denial_body(payload).fetch(:code)
+    TaxAuditLog.append!(
+      organization_id: user.organization_id,
+      actor_type: "tax_client",
+      actor_user_id: user.id,
+      event_category: "security",
+      action: "authentication#mfa_required_denied",
+      outcome: "denied",
+      http_status: 403,
+      resource_type: "User",
+      resource_id: user.id.to_s,
+      reason: "Tax client requires a verified second factor",
+      ip_address: ip_address,
+      user_agent: user_agent,
+      request_id: request_id,
+      metadata: { source: source, code: code }
+    )
+  end
+  private_class_method :record_tax_client_denial!
 
   # nil when repeats can't be collapsed (no session id, or no real cache), so
   # every denial is recorded. The same session from another address is a

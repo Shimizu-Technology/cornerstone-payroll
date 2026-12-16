@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { AlertTriangle, Pencil } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -62,6 +63,7 @@ export function EmployeeContactCard({
   employee, companyId, audience, canEdit, viewOnly = false, editRequest = 0, onRecordChange,
 }: EmployeeContactCardProps): ReactElement {
   const [record, setRecord] = useState<ContactEmployee>(() => toContactRecord(employee));
+  const { notify } = useFeedback();
   const [editing, setEditing] = useState(false);
   const [drafts, setDrafts] = useState<RowFieldDrafts | undefined>(undefined);
   const [state, setState] = useState<RowSaveState>(INITIAL_ROW_STATE);
@@ -203,6 +205,7 @@ export function EmployeeContactCard({
       });
       closeEditor();
       shareRecord(updated, changedKeys);
+      notify({ tone: 'success', message: changeRequest ? 'Address change sent for review.' : 'Contact details saved.' });
     } catch (caught) {
       const conflict = extractConflictPayload(caught);
       if (conflict) {
@@ -219,6 +222,8 @@ export function EmployeeContactCard({
         return;
       }
       const parsed = extractContactValidation(caught);
+      // Field problems stay beside their fields; the toast says the save did not go through.
+      notify({ tone: 'error', message: parsed.message || 'Contact details were not saved. Try again.' });
       setState((prev) => ({
         ...INITIAL_ROW_STATE,
         error: parsed.message,
@@ -328,7 +333,7 @@ export function EmployeeContactCard({
               </div>
             </dl>
             {state.saved && (
-              <p role="status" className="inline-flex items-center gap-1 text-sm font-semibold text-success-700">
+              <p className="inline-flex items-center gap-1 text-sm font-semibold text-success-700">
                 <ContactSaveResult request={state.submittedRequest} />
               </p>
             )}

@@ -13,14 +13,17 @@ import {
 } from 'lucide-react';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
 import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
+import { useAccountingHandoffAvailability } from '@/hooks/useAccountingHandoffAvailability';
+import { useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvailability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import { useEntitlements } from '@/hooks/useEntitlements';
+import { clientLabels, isUnreadyTestWorkspace, organizationClients } from '@/lib/client-switch-labels';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
 import { newEmployeePath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
-import { buildNavigationContext, getVisibleNavigationGroups } from './navigation';
+import { buildNavigationContext, getVisibleNavigationGroups, type NavigationScope } from './navigation';
 
 type CommandPaletteMode = 'all' | 'companies';
 
@@ -30,6 +33,8 @@ interface CommandPaletteProps {
   mode?: CommandPaletteMode;
   onModeChange?: (mode: CommandPaletteMode) => void;
   w2cCorrectionsAvailable?: boolean;
+  accountingHandoffAvailable?: boolean;
+  remittanceQueueAvailable?: boolean;
 }
 
 type CommandKind = 'navigation' | 'company';
@@ -40,6 +45,8 @@ interface CommandItem {
   description: string;
   group: string;
   keywords: string[];
+  /** The page's name before the menu cleanup, shown when someone searches for it. */
+  formerLabel?: string;
   icon: ReactNode;
   kind: CommandKind;
   href?: string;
@@ -50,12 +57,12 @@ const MAX_COMMAND_RESULTS = 20;
 const RESERVED_CLIENT_SLOTS = 3;
 
 const EMPTY_QUERY_PRIORITY: readonly string[] = [
+  'client-inbox',
   'home',
   'portal-dashboard',
   'employees',
   'pay-periods',
   'portal-pay-periods',
-  'client-inbox',
   'portal-payroll-files',
   'portal-messages',
   'reports',
@@ -78,6 +85,20 @@ const EMPTY_QUERY_PRIORITY: readonly string[] = [
 
 const EMPTY_QUERY_RANK = new Map(EMPTY_QUERY_PRIORITY.map((id, index) => [id, index]));
 
+/** The badge on each ⌘K result says what the page acts on, matching the sidebar's headings. */
+function scopeBadge(scope: NavigationScope, clientName: string | undefined, isClient: boolean): string {
+  if (scope === 'personal') return 'Just you';
+  if (scope === 'platform') return 'Platform';
+  if (scope === 'tax') return 'Tax Practice';
+  if (scope === 'firm') return 'All clients';
+  return isClient ? 'Your company' : clientName ?? 'This client';
+}
+
+function showsFormerLabel(command: CommandItem, query: string): boolean {
+  if (!query || !command.formerLabel) return false;
+  return command.formerLabel.toLowerCase().includes(query) && !command.label.toLowerCase().includes(query);
+}
+
 function normalize(value: string) {
   return value.trim().toLowerCase();
 }
@@ -85,7 +106,7 @@ function normalize(value: string) {
 function scoreCommand(command: CommandItem, query: string) {
   if (!query) return 1;
 
-  const haystack = [command.label, command.description, command.group, ...command.keywords]
+  const haystack = [command.label, command.formerLabel ?? '', command.description, command.group, ...command.keywords]
     .join(' ')
     .toLowerCase();
   const label = command.label.toLowerCase();
@@ -105,6 +126,8 @@ export function CommandPalette({
   mode = 'all',
   onModeChange,
   w2cCorrectionsAvailable: w2cCorrectionsAvailableProp,
+  accountingHandoffAvailable: accountingHandoffAvailableProp,
+  remittanceQueueAvailable: remittanceQueueAvailableProp,
 }: CommandPaletteProps) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -117,8 +140,18 @@ export function CommandPalette({
     w2cCorrectionsAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
   );
   const w2cCorrectionsAvailable = w2cCorrectionsAvailableProp ?? fetchedW2cCorrectionsAvailable;
+  const fetchedAccountingHandoffAvailable = useAccountingHandoffAvailability(
+    activeOrganizationId ?? user?.organization_id,
+    accountingHandoffAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
+  );
+  const accountingHandoffAvailable = accountingHandoffAvailableProp ?? fetchedAccountingHandoffAvailable;
+  const fetchedRemittanceQueueAvailable = useRemittanceQueueAvailability(
+    `${user?.id}:${activeOrganizationId}`,
+    remittanceQueueAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
+  );
+  const remittanceQueueAvailable = remittanceQueueAvailableProp ?? fetchedRemittanceQueueAvailable;
   // Same /auth/me rules as the sidebar: shortcuts leave only when an enforced plan lacks the module.
-  const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule } = useEntitlements();
+  const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule } = useEntitlements();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -145,18 +178,22 @@ export function CommandPalette({
       staffEntitlements,
       permitsCompanyModule,
       permitsOrganizationModule,
+      entitlesCompanyModule,
       w2cCorrectionsAvailable,
+      accountingHandoffAvailable,
+      remittanceQueueAvailable,
     });
 
-    for (const { group, entries } of getVisibleNavigationGroups(navContext, { includeAccountMenu: true })) {
+    for (const { entries } of getVisibleNavigationGroups(navContext, { includeAccountMenu: true, includeSearchOnly: true })) {
       for (const entry of entries) {
         const Icon = entry.icon;
         add({
           id: entry.id,
           label: entry.commandLabel ?? entry.label,
           description: entry.description,
-          group: group.commandLabel,
+          group: scopeBadge(entry.scope, activeCompany?.name, navContext.isClient),
           keywords: entry.keywords,
+          formerLabel: entry.formerLabel,
           icon: <Icon className="h-4 w-4" />,
           kind: 'navigation',
           href: entry.href(navContext),
@@ -210,11 +247,15 @@ export function CommandPalette({
       });
     }
 
-    if (canSwitchCompany && companies.length > 1) {
-      companies.forEach((company) => {
+    // Same rules as the sidebar switcher: the active organization's clients, duplicate
+    // names with their client number, and no test workspaces that aren't ready.
+    const switchableClients = organizationClients(companies, activeOrganizationId);
+    if (canSwitchCompany && switchableClients.length > 1) {
+      const { clientLabel } = clientLabels(switchableClients);
+      switchableClients.filter((company) => !isUnreadyTestWorkspace(company)).forEach((company) => {
         add({
           id: `company-${company.id}`,
-          label: company.name,
+          label: clientLabel(company),
           description: `${company.active_employees} active employees · ${company.pay_frequency}`,
           group: 'Switch client',
           keywords: ['client', 'company', 'switch', company.name],
@@ -226,7 +267,7 @@ export function CommandPalette({
     }
 
     return items;
-  }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, w2cCorrectionsAvailable, canSwitchCompany]);
+  }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule, w2cCorrectionsAvailable, accountingHandoffAvailable, remittanceQueueAvailable, canSwitchCompany]);
 
   const visibleCommands = useMemo(
     () => mode === 'companies' ? commands.filter((command) => command.kind === 'company') : commands,
@@ -324,16 +365,17 @@ export function CommandPalette({
   if (!open || typeof document === 'undefined') return null;
 
   const isCompanyMode = mode === 'companies';
-  const emptyTitle = isCompanyMode ? 'No matching clients' : 'No matching commands';
+  const emptyTitle = isCompanyMode ? 'No matching clients' : 'Nothing matches';
   const emptyDescription = isCompanyMode
     ? 'Try searching by client or company name.'
-    : 'Try searching for payroll, reports, employees, or a client name.';
+    : 'Try another word, like payroll, printer, W-2, or a client name.';
+  const normalizedQuery = normalize(query);
 
   return createPortal(
-    <div className="fixed inset-0 z-[140] overflow-hidden" role="dialog" aria-modal="true" aria-label={isCompanyMode ? 'Switch client' : 'Command palette'}>
+    <div className="fixed inset-0 z-[140] overflow-hidden" role="dialog" aria-modal="true" aria-label={isCompanyMode ? 'Switch client' : 'Find a page or client'}>
       <button
         type="button"
-        aria-label="Close command palette"
+        aria-label="Close search"
         className="absolute inset-0 bg-neutral-950/35 backdrop-blur-[2px]"
         onClick={() => onOpenChange(false)}
       />
@@ -375,7 +417,8 @@ export function CommandPalette({
                     runCommand(filteredCommands[safeSelectedIndex]);
                   }
                 }}
-                placeholder={isCompanyMode ? 'Search clients...' : 'Search sidebar pages, reports, actions, or clients...'}
+                aria-label={isCompanyMode ? 'Search clients' : 'Find a page or client'}
+                placeholder={isCompanyMode ? 'Search clients…' : 'Type a page, a client, or a word like “printer”'}
                 className="h-10 flex-1 bg-transparent text-base font-medium text-neutral-950 outline-none placeholder:text-neutral-400"
               />
               <div className="hidden items-center gap-1 rounded-lg border border-neutral-200 bg-white px-2 py-1 text-xs font-semibold text-neutral-600 sm:flex">
@@ -385,7 +428,7 @@ export function CommandPalette({
                 type="button"
                 className="rounded-full p-2 text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700"
                 onClick={() => onOpenChange(false)}
-                aria-label="Close command palette"
+                aria-label="Close search"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -427,7 +470,9 @@ export function CommandPalette({
                           {command.group}
                         </span>
                       </span>
-                      <span className="mt-0.5 block truncate text-xs text-neutral-600">{command.description}</span>
+                      <span className="mt-0.5 block truncate text-xs text-neutral-600">
+                        {showsFormerLabel(command, normalizedQuery) ? `Used to be called “${command.formerLabel}”. ` : ''}{command.description}
+                      </span>
                     </span>
                   </button>
                 ))}

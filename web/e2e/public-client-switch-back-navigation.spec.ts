@@ -24,7 +24,8 @@ async function fixture(page: Page) {
 
 async function switchToSecondClient(page: Page, width: number) {
   if (width < 1024) await page.getByRole('button', { name: 'Open navigation' }).click();
-  await page.getByRole('button', { name: /First client/ }).first().click();
+  const menu = width < 1024 ? page.getByRole('dialog', { name: 'Navigation' }) : page.getByRole('navigation', { name: 'Main menu' });
+  await menu.getByRole('button', { name: /First client/ }).click();
   await page.getByRole('button', { name: 'Second client' }).click();
 }
 
@@ -34,7 +35,7 @@ for (const width of [1280, 390]) {
     const seen = await fixture(page);
     const expectOpen = async (companyId: number) => {
       await expect(page).toHaveURL(new RegExp(`/companies/${companyId}/pay-runs`));
-      await expect(page.getByRole('heading', { name: 'Pay Periods' }).first()).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Pay periods' }).first()).toBeVisible();
       await expect(page.getByText('Opening client workspace')).toHaveCount(0);
       // The page loads the client in the URL, and the sidebar agrees with it.
       await expect.poll(() => seen.historyCompanyId).toBe(String(companyId));
@@ -56,11 +57,11 @@ for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
     const seen = await fixture(page);
     await page.goto('/companies/1/pay-runs');
-    await expect(page.getByRole('heading', { name: 'Pay Periods' }).first()).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Pay periods' }).first()).toBeVisible();
     await switchToSecondClient(page, width);
     await page.goBack();
     await expect(page).toHaveURL(/\/companies\/1\/pay-runs/);
-    await expect(page.getByRole('heading', { name: 'Pay Periods' }).first()).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Pay periods' }).first()).toBeVisible();
     await expect(page.getByText('Opening client workspace')).toHaveCount(0);
     await expect.poll(() => seen.historyCompanyId).toBe('1');
   });

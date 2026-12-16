@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactElement, type React
 import { useNavigate } from 'react-router';
 import { AlertTriangle, CalendarClock, CheckCircle2, Download, ExternalLink, FileText, Link2, Lock, Upload } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
@@ -89,6 +90,18 @@ interface FulfillmentChecklistProps {
   hideOnUnavailable?: boolean;
 }
 
+// Follows the saved value into a draft without an effect. A mount effect could run after the
+// first keystroke and wipe it; this only resets the draft when the saved value really changes.
+function useSavedDraft(saved: string): [string, (value: string) => void] {
+  const [draft, setDraft] = useState(saved);
+  const [lastSaved, setLastSaved] = useState(saved);
+  if (saved !== lastSaved) {
+    setLastSaved(saved);
+    setDraft(saved);
+  }
+  return [draft, setDraft];
+}
+
 function httpStatus(error: unknown): number | null {
   if (!error || typeof error !== 'object' || !('status' in error)) return null;
   const status = (error as { status?: unknown }).status;
@@ -106,7 +119,19 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
   const [unavailable, setUnavailable] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<Feedback>(null);
+  // Step results are toasts, like every other save, so nothing here moves (UI-07).
+  const { notify, dismiss } = useFeedback();
+  // A new attempt withdraws the last error; the new result replaces it.
+  const lastError = useRef<string | null>(null);
+  const setFeedback = useCallback((feedback: Feedback): void => {
+    if (!feedback) {
+      if (lastError.current) dismiss({ tone: 'error', message: lastError.current });
+      lastError.current = null;
+      return;
+    }
+    lastError.current = feedback.tone === 'error' ? feedback.message : null;
+    notify(feedback);
+  }, [dismiss, notify]);
   const request = useRef(0);
   const hasView = useRef(false);
   const navigate = useNavigate();
@@ -232,11 +257,6 @@ export function FulfillmentChecklist({ companyId, payPeriodId, onChanged, onOpen
         </div>
       )}
 
-      {/* Reserved status height so feedback never moves the controls (UI-07). */}
-      <p role="status" aria-live="polite" data-testid="fulfillment-feedback"
-        className={cn('min-h-6 text-sm [overflow-wrap:anywhere]', feedback?.tone === 'error' ? 'text-danger-800' : 'text-success-800')}>
-        {feedback?.message ?? ''}
-      </p>
 
       {view.steps.length === 0 ? (
         <div className="rounded-xl border border-neutral-200 bg-white p-4">
@@ -295,8 +315,8 @@ interface StepCardProps {
 
 function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, onFeedback }: StepCardProps): ReactElement {
   const [blocking, setBlocking] = useState(false);
-  const [blocker, setBlocker] = useState(step.blocker_reason ?? '');
-  const [receipt, setReceipt] = useState(step.proof_note ?? '');
+  const [blocker, setBlocker] = useSavedDraft(step.blocker_reason ?? '');
+  const [receipt, setReceipt] = useSavedDraft(step.proof_note ?? '');
   const [linking, setLinking] = useState(false);
   const [linkable, setLinkable] = useState<LinkableProofDocument[] | null>(null);
   const [linkChoice, setLinkChoice] = useState('');
@@ -308,9 +328,6 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
   const waiting = step.prerequisite && !step.prerequisite.satisfied;
   const failedProof = proofFailed(step.proof_document);
   const needsProof = step.proof_required && (!step.proof_document || failedProof) && !receipt.trim();
-
-  useEffect(() => { setBlocker(step.blocker_reason ?? ''); }, [step.blocker_reason]);
-  useEffect(() => { setReceipt(step.proof_note ?? ''); }, [step.proof_note]);
 
   const loadLinkable = async (search?: string): Promise<void> => {
     const current = ++linkRequest.current;
@@ -538,8 +555,7 @@ function StepCard({ step, view, companyId, payPeriodId, busy, onUpdate, onRun, o
 }
 
 function CustomItemRow({ item, busy, onSave }: { item: FulfillmentCustomItem; busy: string | null; onSave: (changes: { status: 'pending' | 'completed'; proof_notes?: string | null }, success: string) => Promise<boolean> }): ReactElement {
-  const [notes, setNotes] = useState(item.proof_notes ?? '');
-  useEffect(() => { setNotes(item.proof_notes ?? ''); }, [item.proof_notes]);
+  const [notes, setNotes] = useSavedDraft(item.proof_notes ?? '');
   const pending = item.status === 'pending';
   const completeLabel = item.signal_status === 'met' ? 'Confirm complete' : item.signal_status === 'not_met' ? 'Mark complete anyway' : 'Mark complete';
   const needsNotes = item.proof_required && !notes.trim();

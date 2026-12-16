@@ -7,9 +7,10 @@ class TenantScope
   class ConflictingContextError < StandardError; end
 
   # isolated holds RlsConnection::ISOLATED_SETTINGS values for a Tax or
-  # Website scope, and nil for a Payroll scope.
-  Context = Data.define(:company_id, :mode, :isolated) do
-    def initialize(company_id:, mode:, isolated: nil)
+  # Website scope, and nil for a Payroll scope. link_id records the acting
+  # TaxClientAccountLink ID inside a Tax Client Portal scope (#983).
+  Context = Data.define(:company_id, :mode, :isolated, :link_id) do
+    def initialize(company_id:, mode:, isolated: nil, link_id: nil)
       super
     end
 
@@ -24,6 +25,7 @@ class TenantScope
   ISOLATED_SETTING_KEYS = RlsConnection::ISOLATED_SETTINGS.to_h do |name|
     [ name == "app.current_organization_id" ? :organization_id : name.delete_prefix("app.").to_sym, name ]
   end.freeze
+  PORTAL_LINK_SETTING = ISOLATED_SETTING_KEYS.keys.index(:tax_portal_link_id)
 
   def self.with_company(company_id, &)
     refuse_inside_isolated_scope!
@@ -53,12 +55,15 @@ class TenantScope
     enter_isolated("tax_staff", isolated_settings(organization_id: positive_id!(organization_id, "organization"), tax_scope: "staff"), &)
   end
 
-  def self.with_tax_portal(organization_id, tax_client_id, &)
+  # link_id also sets app.tax_portal_link_id, which pins the portal's
+  # tax_client_account_links UPDATE policy to the acting link (#984).
+  def self.with_tax_portal(organization_id, tax_client_id, link_id: nil, &)
+    resolved_link_id = link_id.nil? ? nil : positive_id!(link_id, "tax portal link").to_i
     settings = isolated_settings(
       organization_id: positive_id!(organization_id, "organization"), tax_scope: "portal",
-      tax_client_id: positive_id!(tax_client_id, "tax client")
+      tax_client_id: positive_id!(tax_client_id, "tax client"), tax_portal_link_id: resolved_link_id.to_s
     )
-    enter_isolated("tax_portal", settings, &)
+    enter_isolated("tax_portal", settings, link_id: resolved_link_id, &)
   end
 
   def self.with_public_tax_intake(organization_id, submission_uuid, &)
@@ -100,6 +105,66 @@ class TenantScope
     end
   end
 
+  # Website scopes (#986). Like Tax scopes, they always lease their settings
+  # whether or not RlsContextGuard is enabled, never consult the kill switch,
+  # and NEVER set app.current_company_id so every Payroll company-scoped and
+  # organization-scoped table fails closed at the database level inside every
+  # Website scope (company sites use the dedicated app.website_company_id GUC).
+  def self.with_website_org(organization_id, &)
+    settings = isolated_settings(
+      organization_id: positive_id!(organization_id, "organization"),
+      website_org_scope: "true"
+    )
+    enter_isolated("website_org", settings, &)
+  end
+
+  def self.with_website_company(organization_id, company_id, &)
+    org_id = positive_id!(organization_id, "organization")
+    comp_id = positive_id!(company_id, "company")
+    settings = isolated_settings(
+      organization_id: org_id,
+      website_company_id: comp_id,
+      website_company_scope: "true"
+    )
+    enter_isolated("website_company", settings, &)
+  end
+
+  def self.with_website_public_write(tenant_site_id, &)
+    settings = isolated_settings(website_public_site_id: positive_id!(tenant_site_id, "tenant site"))
+    enter_isolated("website_public_write", settings, &)
+  end
+
+  # Sets app.rls_mode = 'website_system' with app.website_scope = 'system', the
+  # only combination Website system policies accept. Plain Payroll as_system
+  # ('system') and Tax as_tax_system ('tax_system') never match Website tables,
+  # and Payroll/Tax tables fail closed inside this scope. Every entry writes a
+  # mandatory website_audit_logs row via website_audit_log_append before yielding.
+  def self.as_website_system(reason:, actor:, organization_id:, company_id: nil, action: "website_system_scope", metadata: {}, &)
+    raise ArgumentError, "TenantScope requires a Website system reason" if reason.blank?
+    raise ArgumentError, "TenantScope requires a Website system actor" if actor.blank?
+    raise ArgumentError, "TenantScope requires a Website system action" if action.blank?
+    raise ArgumentError, "TenantScope requires a saved Website system actor" if actor.is_a?(User) && actor.id.blank?
+
+    org_id = positive_id!(organization_id, "organization")
+    comp_id = company_id.nil? ? nil : positive_id!(company_id, "company")
+    enter_isolated("website_system", isolated_settings(website_scope: "system"), rls_mode: "website_system") do
+      WebsiteAuditLog.append!(
+        organization_id: org_id,
+        company_id: comp_id,
+        event_category: "system_scope",
+        action: action,
+        outcome: "success",
+        reason: reason,
+        request_id: Current.request_id,
+        metadata: metadata,
+        **website_system_audit_actor(actor)
+      )
+      PayrollTelemetry.log(:info, "website_system_scope", reason: reason, actor_type: actor_type(actor),
+        actor_id: actor.try(:id), organization_id: org_id.to_i, company_id: comp_id&.to_i, request_id: Current.request_id)
+      yield
+    end
+  end
+
   def self.current
     ActiveSupport::IsolatedExecutionState[STATE_KEY]
   end
@@ -121,10 +186,16 @@ class TenantScope
   end
   private_class_method :enter
 
-  def self.enter_isolated(mode, settings, rls_mode: "")
-    context = Context.new(nil, mode, settings)
+  def self.enter_isolated(mode, settings, rls_mode: "", link_id: nil)
+    context = Context.new(nil, mode, settings, link_id)
     if (active = current)
-      return yield if active == context
+      # A nested portal scope without a link_id runs inside the acting link's.
+      inherited = context.link_id.nil? && active.isolated && settings[PORTAL_LINK_SETTING].empty?
+      active_settings = inherited ? active.isolated.dup.tap { |values| values[PORTAL_LINK_SETTING] = "" } : active.isolated
+      same_scope = active.company_id == context.company_id && active.mode == context.mode &&
+        active_settings == context.isolated &&
+        (context.link_id.nil? || active.link_id == context.link_id)
+      return yield if same_scope
 
       raise ConflictingContextError, "Cannot change tenant scope inside an active scope"
     end
@@ -177,4 +248,14 @@ class TenantScope
     { actor_type: "system", actor_label: label }
   end
   private_class_method :tax_system_audit_actor
+
+  def self.website_system_audit_actor(actor)
+    if actor.is_a?(User)
+      return { actor_type: actor.client? ? "client" : "staff", actor_user_id: actor.id }
+    end
+
+    label = actor.is_a?(String) || actor.is_a?(Symbol) ? actor.to_s : [ actor.class.name, actor.try(:id) ].compact.join("#")
+    { actor_type: "system", actor_label: label }
+  end
+  private_class_method :website_system_audit_actor
 end

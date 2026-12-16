@@ -153,7 +153,7 @@ RSpec.describe "Timekeeping long-break corrections (p1.08 B6)", type: :request d
           end_work_date: PayrollBusinessClock.date_for(b[:ended_at]),
           workweek_started_on: start_date - (start_date.wday % 7).days, timezone: "Pacific/Guam",
           start_action_key: "b6-brk-s-#{shift.id}-#{idx}", end_action_key: "b6-brk-e-#{shift.id}-#{idx}",
-          duration_seconds: durations[idx]
+          minimum_unpaid_meal_seconds: b.fetch(:minimum, 1800), duration_seconds: durations[idx]
         )
       end
       [ shift, rows ]
@@ -162,12 +162,12 @@ RSpec.describe "Timekeeping long-break corrections (p1.08 B6)", type: :request d
 
   # Spec 8.13 worked example: Mon 9:30 PM to Tue 6:00 AM Guam, a 15-minute paid rest, and a meal
   # recorded 11:30 PM to 4:05 AM (16 500 s) that the long-break rule saved as paid.
-  def create_overnight_example!(worker_said_relieved: false)
+  def create_overnight_example!(worker_said_relieved: false, minimum: 1800)
     shift, (rest, meal) = create_completed_shift!(
       in_at: guam_ts("2026-12-07", "21:30:00"), out_at: guam_ts("2026-12-08", "06:00:00"),
       breaks: [
         { break_type: "paid_rest", paid: true, started_at: guam_ts("2026-12-07", "22:30:00"), ended_at: guam_ts("2026-12-07", "22:45:00") },
-        { break_type: "unpaid_meal", paid: true, fully_relieved: nil,
+        { break_type: "unpaid_meal", paid: true, fully_relieved: nil, minimum: minimum,
           started_at: guam_ts("2026-12-07", "23:30:00"), ended_at: guam_ts("2026-12-08", "04:05:00") }
       ]
     )
@@ -343,6 +343,17 @@ RSpec.describe "Timekeeping long-break corrections (p1.08 B6)", type: :request d
         corrected_paid_break_seconds: 900, corrected_unpaid_break_seconds: 2700)
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("ambiguous_cross_date_unpaid_break")
+    end
+
+    it "uses the source break minimum for corrections and the review payload" do
+      ex = create_overnight_example!(minimum: 2700)
+      shift, meal = ex.values_at(:shift, :meal)
+      expect(shift_detail(shift).fetch("breaks").last["minimum_unpaid_meal_seconds"]).to eq(2700)
+      times = { clocked_in_at: iso("2026-12-07", "21:30:00"), clocked_out_at: iso("2026-12-08", "06:00:00") }
+      post_correction(shift, action_key: "short-45", **times, unpaid_meal_intervals: [ real_meal(meal, to: "2026-12-08 00:14:59.9") ])
+      expect(response.parsed_body["code"]).to eq("meal_interval_too_short")
+      post_correction(shift, action_key: "exact-45", **times, unpaid_meal_intervals: [ real_meal(meal) ])
+      expect(response).to have_http_status(:created)
     end
 
     it "refuses every interval the rule doesn't allow" do

@@ -257,6 +257,32 @@ RSpec.describe MigrationPromotion::Apply do
     expect(AuditLog.where(action: "migration_promotion#completed", company: target_company)).to exist
   end
 
+  # Issue #1119: the floor-cut record names rehearsal loans. Commit's loan
+  # guard must find it under the promoted loan, or promotion is refused.
+  it "remaps a floor-cut loan record to the promoted loan" do
+    floor_item = second_source_period.payroll_items.find_by!(employee: source_employee)
+    floor_item.payroll_item_deductions.where(employee_loan: source_loan).delete_all
+    floor_item.update_columns(
+      loan_deduction: 50, net_pay: 0,
+      custom_columns_data: {
+        "requested_loan_deduction" => "50.0",
+        PayrollItem::FLOOR_CAPPED_LOANS_KEY => {
+          source_loan.id.to_s => { "requested" => "100.0", "reason" => PayrollItem::NET_PAY_FLOOR_REASON }
+        }
+      }
+    )
+
+    expect { apply }.not_to raise_error
+
+    promoted_loan = target_company.employee_loans.find_by!(name: source_loan.name)
+    promoted_item = target_company.pay_periods.find_by!(promotion_source_pay_period_id: second_source_period.id)
+      .payroll_items.find_by!(employee: target_employee)
+    expect(promoted_item.floor_capped_loan_payments.keys).to eq([ promoted_loan.id.to_s ])
+    expect(promoted_item.custom_columns_data["requested_loan_deduction"]).to eq("50.0")
+    expect(promoted_loan.reload.current_balance).to eq(400.to_d)
+    expect(promoted_loan.loan_transactions.payments.count).to eq(1)
+  end
+
   it "keeps unpaid payrolls in the normal live review workflow without applying financial effects" do
     promoted = described_class.new(
       rehearsal: rehearsal,

@@ -23,6 +23,8 @@ RSpec.describe TimekeepingPolicySetting do
     described_class::BOUNDS.each do |field, range|
       other = field == "unscheduled_long_shift_hours" ? { "stale_shift_hours" => 24 } : {}
       other = { "unscheduled_long_shift_hours" => 8 } if field == "stale_shift_hours"
+      other = { "long_rest_threshold_minutes" => 60 } if field == "rest_break_minutes"
+      other = { "long_meal_threshold_minutes" => 180 } if field == "minimum_unpaid_meal_minutes"
       [ range.min, range.max ].each do |value|
         expect(build_setting(**other, field => value)).to be_valid, "#{field}=#{value}"
       end
@@ -66,7 +68,7 @@ RSpec.describe TimekeepingPolicySetting do
   end
 
   it "needs when, who and which wording revision together, and a note of at most 500 characters" do
-    approved = { kiosk_wording_approved_at: Time.current, kiosk_wording_approved_by_user: user, kiosk_wording_approved_revision: "revision-5" }
+    approved = { kiosk_wording_approved_at: Time.current, kiosk_wording_approved_by_user: user, kiosk_wording_approved_revision: "revision-6" }
     expect(build_setting(**approved.slice(:kiosk_wording_approved_at))).not_to be_valid
     expect(build_setting(**approved.slice(:kiosk_wording_approved_by_user))).not_to be_valid
     expect(build_setting(**approved.slice(:kiosk_wording_approved_revision))).not_to be_valid
@@ -109,7 +111,7 @@ RSpec.describe TimekeepingPolicySetting do
         .to raise_error(ActiveRecord::StatementInvalid, /tk_policy_settings_unscheduled_long_shift_check/)
       expect { insert!(kiosk_wording_approved_at: Time.current) }
         .to raise_error(ActiveRecord::StatementInvalid, /tk_policy_settings_wording_approval_pair_check/)
-      expect { insert!(kiosk_wording_approved_revision: "revision-5") }
+      expect { insert!(kiosk_wording_approved_revision: "revision-6") }
         .to raise_error(ActiveRecord::StatementInvalid, /tk_policy_settings_wording_approval_pair_check/)
       expect { insert!(kiosk_wording_approved_at: Time.current, kiosk_wording_approved_by_user_id: user.id) }
         .to raise_error(ActiveRecord::StatementInvalid, /tk_policy_settings_wording_approval_pair_check/)
@@ -117,7 +119,7 @@ RSpec.describe TimekeepingPolicySetting do
                        kiosk_wording_approved_revision: "  ") }
         .to raise_error(ActiveRecord::StatementInvalid, /tk_policy_settings_wording_approval_pair_check/)
       expect { insert!(kiosk_wording_approved_at: Time.current, kiosk_wording_approved_by_user_id: user.id,
-                       kiosk_wording_approved_revision: "revision-5") }.not_to raise_error
+                       kiosk_wording_approved_revision: "revision-6") }.not_to raise_error
       expect { insert!(kiosk_wording_approval_note: "x" * 501) }
         .to raise_error(ActiveRecord::StatementInvalid, /tk_policy_settings_wording_note_check/)
     end

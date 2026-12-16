@@ -20,6 +20,10 @@ function withReturnContext(path: string, context: ReturnContext = {}): string {
   return contextualPath.length <= MAX_APP_URL_LENGTH ? contextualPath : path;
 }
 
+export function accountingHandoffPath(): string {
+  return '/reports/accounting-handoff';
+}
+
 export function companyPath(companyId: number): string {
   return `/companies/${companyId}`;
 }
@@ -118,6 +122,14 @@ export function companyPackagePath(companyId: number): string {
 
 export const ORGANIZATION_PACKAGE_PATH = '/settings/organization-package';
 
+/** The firm's own website (org.website): address, pages, publishing, domains and leads. */
+export const FIRM_WEBSITE_PATH = '/settings/website';
+
+/** A client company's own website (company.website). */
+export function companyWebsitePath(companyId: number): string {
+  return `${companyPath(companyId)}/website`;
+}
+
 /** Organization Package & Firm Defaults: one tab per area, kept in ?tab= (the first tab has none). */
 export function organizationPackagePath(tab?: string): string {
   return tab ? `${ORGANIZATION_PACKAGE_PATH}?${new URLSearchParams({ tab })}` : ORGANIZATION_PACKAGE_PATH;
@@ -211,6 +223,20 @@ export function safeInternalReturnPath(value: string | null, fallback: string): 
   } catch {
     return fallback;
   }
+}
+
+/** Safe internal return path for Check printing setup, excluding setup itself. */
+export function safeCheckPrintingReturnPath(value: string | null | undefined): string {
+  const safeReturn = value ? safeInternalReturnPath(value, '') : '';
+  if (!safeReturn) return '';
+  const pathname = safeReturn.split(/[?#]/, 1)[0];
+  return pathname === '/check-settings' || pathname.startsWith('/check-settings/') ? '' : safeReturn;
+}
+
+/** Check printing setup, with a way back when it is opened from another page. */
+export function checkPrintingSetupPath(returnTo?: string): string {
+  const back = safeCheckPrintingReturnPath(returnTo) || undefined;
+  return withReturnContext('/check-settings', { returnTo: back });
 }
 
 export function currentAppPath(pathname: string, search = ''): string {

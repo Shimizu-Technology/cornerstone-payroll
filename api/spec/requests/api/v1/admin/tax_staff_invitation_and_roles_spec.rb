@@ -99,7 +99,7 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
       captured_metadata = nil
       expect(clerk_provider).to receive(:create_invitation) do |email:, redirect_url:, public_metadata:, ignore_existing:|
         expect(email).to eq("new-tax-staff@example.test")
-        expect(redirect_url).to end_with("/login")
+        expect(redirect_url).to end_with("/login/invite/#{public_metadata.fetch(:payroll_user_id)}")
         expect(ignore_existing).to be(false)
         expect(public_metadata[:role]).to eq("tax_only")
         expect(public_metadata[:organization_id]).to eq(organization.id)
@@ -443,16 +443,21 @@ RSpec.describe "Tax staff first-time invitation and role changes (#868)", type: 
         invite_nonce_digest: nil
       )
       expect(response.parsed_body["roles"]).to eq("staff" => false, "client" => false, "employee_links_count" => 0, "tax_staff" => true,
-        "tax_workspace_active" => false)
+        "tax_workspace_active" => false, "tax_client_links_count" => 0)
       expect(response.parsed_body.dig("user", "tax_staff_entrance_url")).to eq("#{tax_origin}/staff/sign-in")
       expect(response.parsed_body).to include("mfa_required" => true, "mfa_verified" => true)
 
-      # Still blocked from Payroll console, client portal, and employee portal routes
+      # Still blocked from Payroll console, client portal, and any unowned employee portal link/grant
       get "/api/v1/admin/employees", headers: { "Authorization" => "Bearer #{mfa_payroll_jwt}" }
       expect(response).to have_http_status(:forbidden)
       get "/api/v1/client/employees", headers: { "Authorization" => "Bearer #{mfa_payroll_jwt}" }
       expect(response).to have_http_status(:forbidden)
       get "/api/v1/employee/links", headers: { "Authorization" => "Bearer #{mfa_payroll_jwt}" }
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to eq("links" => [])
+      get "/api/v1/employee/context", headers: { "Authorization" => "Bearer #{mfa_payroll_jwt}", "X-Employee-Link-Id" => "1" }
+      expect(response).to have_http_status(:not_found)
+      get "/api/v1/employee/time_only", headers: { "Authorization" => "Bearer #{mfa_payroll_jwt}", "X-Time-Only-Grant-Id" => "1" }
       expect(response).to have_http_status(:not_found)
 
       # 6. Tax verify now succeeds with exact tax_role and tax_user_id!

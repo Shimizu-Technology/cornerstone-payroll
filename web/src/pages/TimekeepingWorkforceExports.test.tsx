@@ -197,4 +197,18 @@ describe('TimekeepingWorkforceExports', () => {
     await screen.findByRole('table');
     expect((screen.getByLabelText('Review group') as HTMLSelectElement).value).toBe('');
   });
+
+  it('renders embedded inside Review shifts without a duplicate h1 while keeping totals, Approved vs Paid clarity, and downloads', async () => {
+    const api = fakeApi();
+    vi.mocked(api.preview).mockResolvedValue(preview());
+    render(<TimekeepingWorkforceExports embedded exportsApi={api} />);
+
+    expect(await screen.findByRole('heading', { level: 2, name: /Period hours & payroll readiness/ })).toBeTruthy();
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+    expect(screen.getByText(/Approved hours are ready for payroll; paid hours are finalized when you run and commit the pay period/)).toBeTruthy();
+    const table = await screen.findByRole('table');
+    expect(within(table).getByText('Ana Cruz')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Hours summary/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Detailed shifts/ })).toBeTruthy();
+  });
 });

@@ -120,6 +120,25 @@ describe('ApiClient company identity', (): void => {
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(`?host=${host}`), { credentials: 'omit', cache: 'no-store', signal });
   });
 
+  it('asks for tax portal branding as a simple request: no token, cookies, headers or company (#990)', async () => {
+    const host = 'sample-firm.portal.portal-base.example.test';
+    const tokenProvider = vi.fn().mockResolvedValue('portal-token');
+    const signal = new AbortController().signal;
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ name: 'Sample Tax Firm', portal_host_label: 'sample-firm' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'tax_isolation_unavailable' }), { status: 503 }));
+    apiClient.setActiveCompanyId(7);
+    setAuthTokenProvider(tokenProvider);
+
+    await expect(apiClient.getTaxPortalBranding(host, signal)).resolves.toEqual({ name: 'Sample Tax Firm', portal_host_label: 'sample-firm' });
+    await expect(apiClient.getTaxPortalBranding(host, signal)).resolves.toBeNull();
+    await expect(apiClient.getTaxPortalBranding(host, signal)).rejects.toMatchObject({ status: 503 });
+    expect(tokenProvider).not.toHaveBeenCalled();
+    // No headers at all, so no Content-Type: a closed portal host needs no CORS preflight.
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(`/public/tax_portal_branding?host=${host}`), { credentials: 'omit', cache: 'no-store', signal });
+  });
+
   it('keeps the initiating company while auth token resolution is pending', async (): Promise<void> => {
     let markTokenRequested: (() => void) | undefined;
     const tokenRequested = new Promise<void>((resolve): void => {
@@ -173,6 +192,37 @@ describe('ApiClient company identity', (): void => {
 
     expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('X-Organization-Id')).toBe('2');
     expect(new Headers(fetchMock.mock.calls[1][1]?.headers).has('X-Organization-Id')).toBe(false);
+  });
+
+  it('sends the selected organization, but never the finance book, on Tax Practice requests', async (): Promise<void> => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const sendTaxRequests = async () => {
+      await apiClient.get('/tax_practice/context');
+      await apiClient.postForm('/tax_practice/imports', new FormData());
+      await apiClient.getBlobWithParams('/tax_practice/returns/1/export', { year: 2026 });
+    };
+
+    apiClient.setActiveOrganizationId(3);
+    apiClient.setActiveFinanceBookId(9);
+    await sendTaxRequests();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const call of fetchMock.mock.calls) {
+      const headers = new Headers(call[1]?.headers);
+      expect(headers.get('X-Organization-Id')).toBe('3');
+      expect(headers.has('X-Finance-Book-Id')).toBe(false);
+    }
+
+    // A Tax-only login has no organization list, so the server uses its own organization.
+    fetchMock.mockClear();
+    apiClient.setActiveOrganizationId(null);
+    await sendTaxRequests();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const call of fetchMock.mock.calls) {
+      const headers = new Headers(call[1]?.headers);
+      expect(headers.has('X-Organization-Id')).toBe(false);
+      expect(headers.has('X-Finance-Book-Id')).toBe(false);
+    }
   });
 
   it('sends the selected organization, but not the finance book, for client profitability', async (): Promise<void> => {
@@ -661,6 +711,17 @@ describe('API failure feedback across request types', () => {
 });
 
 describe('actionable API errors', () => {
+  it('keeps changed-employee-time conflicts free of the generic reload advice', () => {
+    const client = 'Employee time changed after this payroll was prepared. Cornerstone needs to recheck the updated time before you can approve it.';
+    expect(apiErrorMessage({ code: 'payroll_time_changed', error: client }, 409)).toBe(client);
+    expect(apiErrorMessage({ code: 'payroll_source_changed', error: 'Time changed after Cornerstone approval.' }, 409)).toBe('Time changed after Cornerstone approval.');
+    expect(apiErrorMessage({ error: 'Record changed.' }, 409)).toContain('Reload the record');
+  });
+  it('keeps Payroll time apply conflicts free of the generic reload advice', () => {
+    for (const code of ['stale_manifest', 'already_on_another_run', 'projection_pending', 'payroll_approved', 'payroll_committed']) {
+      expect(apiErrorMessage({ code, error: 'Specific next step.' }, 409)).toBe('Specific next step.');
+    }
+  });
   it('retains validation details with readable field labels and deduplicates messages', () => {
     expect(apiErrorMessage({ error: 'Validation failed', errors: ['Validation failed'], details: { prior_year_fica_wages: ['must be verified'], plan_source_reference: ['is required'] } }, 422))
       .toBe('Validation failed; Prior-year Social Security wages: must be verified; Plan document or administrator reference: is required');

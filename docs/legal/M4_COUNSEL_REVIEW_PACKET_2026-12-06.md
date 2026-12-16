@@ -1,26 +1,29 @@
 # Cornerstone Payroll employee app: review packet for [Firm]
 
-**Status:** **DRAFT for Leon and Dafne to review before sending to [Firm].** Nothing has been sent to any law firm or agency.
-**Date:** December 6, 2026 (refreshes the November 24, 2026 draft from PR #547).
+**Status:** **PARALLEL SPECIALIST REVIEW — NOT A LAUNCH GATE.** Per Shimizu Technology's December 11, 2026 operating decision, outside legal and agency reviews run in parallel and no longer block the MoSa's Hotbox Milestone 4 employee-app pilot. Every question in §5.1 and §5.2 now has a researched working position in [M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md](M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md), every pilot document has been finalized in `docs/legal/final/` (versioned and editable), and all remaining specialist/agency questions are prioritized by risk in [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md).
+**Date:** December 6, 2026 (status updated December 11, 2026; refreshes the November 24, 2026 draft from PR #547).
 **Prepared by:** Shimizu Technology, for Cornerstone Accounting and Business Management.
-**Codebase baseline:** `Shimizu-Technology/cornerstone-payroll` `origin/main` at `3f963cc08` (December 6, 2026).
+**Codebase baseline:** `Shimizu-Technology/cornerstone-payroll` `origin/main` at `3f963cc08` (December 6, 2026); finalized companion documents verified against `78df1e56d` (December 11, 2026).
 **Sources:** [Milestone 4 build plan](../MILESTONE_4_EMPLOYEE_APP_BUILD_PLAN_2026-11-24.md), [Milestone 3 build plan](../MILESTONE_3_FOUNDATIONS_BUILD_PLAN_2026-11-22.md) §5.1, [Guam legal compliance research](../GUAM_PAYROLL_HR_LEGAL_COMPLIANCE_RESEARCH_2026-11-19.md), [Product architecture decision](../PRODUCT_ARCHITECTURE_DECISION_2026-11-19.md) §6, [Two-step sign-in rollout runbook](../rollout/MFA_ROLLOUT_RUNBOOK.md), and [Employee app go-live runbook](../rollout/M4_GO_LIVE_RUNBOOK.md).
 
 This packet sets out facts, questions, and drafting requirements for counsel. It is not legal advice and does not draw legal conclusions. Statutory references come from our research brief (attachment 1), which marks verification status for each source; where the brief marks a source `[Primary, not re-read]` or `[Not found]`, this packet preserves that mark.
 
-> **Draft vs. sign-off map**
+> **Parallel review & sign-off map (updated December 11, 2026)**
 >
-> - **Drafts for counsel review (not live for real employees):** this packet, the draft Employee App Terms and Privacy Notice (`web/deploy/employee/legal/employee-terms-2026-12-01-draft.html` and `employee-privacy-2026-12-01-draft.html`), the draft electronic-delivery disclosures (`api/app/services/delivery_disclosures/draft_seeds.rb`), the draft PostHog analytics paragraph (`web/src/pages/legal/PrivacyPolicy.tsx`), and the legal questions on breach-notice roles, retention, § 7216, and Safeguards Rule scope.
-> - **For Dafne (Cornerstone) to edit, sign, or adopt:** the three agency inquiry letters ([M4_AGENCY_INQUIRY_DRAFTS.md](M4_AGENCY_INQUIRY_DRAFTS.md)), Cornerstone's Qualified Individual designation and WISP adoption with Shimizu's platform addendum ([WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md](../security/WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md)), and internal Milestone 4 acceptance sign-off before any client admin invite.
+> - **Finalized & ready for pilot activation (editable and versioned; parallel specialist review tracked in [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md)):** our researched answers to §5.1 and §5.2 ([M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md](M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md)), final Employee App Terms and Privacy Notice (`Version 2026-12-11` in `docs/legal/final/` and `web/deploy/employee/legal/employee-terms-2026-12-11.html` / `employee-privacy-2026-12-11.html`), final electronic-delivery consents (`docs/legal/final/electronic-pay-statement-consent-2026-12-11.md` and `electronic-w2gu-consent-2026-12-11.md`; `delivery_consent` remains off for live clients while paper continues in M4), and final written pilot carve-out for MoSa's first admin (`docs/legal/final/pilot-carve-out-first-admin-2026-12-11.md`).
+> - **For Cornerstone's CPA / Qualified Individual to sign or send (final quality, ready now):** the three agency inquiry letters ([agency-inquiry-letters-2026-12-11.md](final/agency-inquiry-letters-2026-12-11.md)), Cornerstone's Qualified Individual designation and WISP adoption with Shimizu's finalized platform addendum ([WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md](../security/WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md)), and internal Milestone 4 acceptance sign-off before any client admin invite.
+> - **Parallel outside-counsel review (non-blocking for Wave 0 pilot):** long-form Client Service Agreement / DPA (§6.1), IRC § 7216 & Singapore hosting review (HIGH priority), Guam DRT/GDOL written replies before electronic-only delivery, and validation of our working positions in [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md).
 
 ---
 
-## 1. What we're asking [Firm] to do
+## 1. What we're asking [Firm] to do (parallel review)
 
-1. Answer the questions in §5.1 and §5.2 before any employee other than the pilot client's day-to-day admin (Emma) uses the app — and advise early on B2 (the written pilot carve-out for Emma).
-2. Draft or finalize the four documents in §6.
-3. Review the written agency answers Cornerstone collects (§7) and advise whether we can rely on them.
-4. Send a fee quote and rough timeline against the target in §8.
+Per our December 11, 2026 operating decision, outside review runs **in parallel** with the MoSa's pilot rather than acting as a launch gate. Our researched working positions and finalized versioned documents are already prepared so counsel can review, redline, and prioritize efficiently:
+
+1. Prioritize the **HIGH-risk** items in [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md) first — especially IRC § 7216 / Singapore hosting (A4), the long-form Client Service Agreement & Data Processing Addendum (§6.1 / A5 / A6), and FTC Safeguards Rule scope (A3).
+2. Review our researched positions on §5.1 and §5.2 ([M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md](M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md)) and flag any wording edits needed to our versioned Employee App Terms, Privacy Notice, electronic-delivery consents, or Wave 0 pilot carve-out (`docs/legal/final/`).
+3. Review the written agency answers Cornerstone collects from Guam DRT, Guam DOL, and CSED (§7) before electronic-only delivery (tax year 2027) or Milestone 5 turns on.
+4. Send a fee quote and rough timeline focused on the prioritized items in [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md).
 
 The questions in §5.3 do not block Milestone 4 and are included only so counsel can see what comes next.
 
@@ -30,9 +33,9 @@ The questions in §5.3 do not block Milestone 4 and are included only so counsel
 
 | Party | Role |
 |---|---|
-| **Cornerstone Accounting and Business Management** ("Cornerstone") | A Guam CPA firm. Cornerstone runs payroll for its client employers: calculates pay, prepares returns, assists with EFTPS/Guam deposits, and prepares W-2GUs. Clients sign their own Form 941s; our research found no Form 8655 on file, so it treats Cornerstone as a payroll service provider rather than an IRS reporting agent (research Part 5). Cornerstone also prepares tax returns, which our research treats as covered by the FTC Safeguards Rule (research Q8). On December 6, 2026, Leon asked Dafne to serve as Cornerstone's Qualified Individual under 16 CFR 314.4(a) and asked whether Cornerstone already has a WISP; her reply is pending. |
+| **Cornerstone Accounting and Business Management** ("Cornerstone") | A Guam CPA firm. Cornerstone runs payroll for its client employers: calculates pay, prepares returns, assists with EFTPS/Guam deposits, and prepares W-2GUs. Clients sign their own Form 941s; our research found no Form 8655 on file, so it treats Cornerstone as a payroll service provider rather than an IRS reporting agent (research Part 5). Cornerstone also prepares tax returns, which our research treats as covered by the FTC Safeguards Rule (research Q8). On December 6, 2026, Shimizu Technology asked Cornerstone's CPA / Qualified Individual to confirm Qualified Individual designation under 16 CFR 314.4(a) and whether Cornerstone already has a WISP; confirmation is recorded in WISP Addendum §13. |
 | **Shimizu Technology** | Builds and operates Cornerstone Payroll (`payroll.shimizu-technology.com`, API, worker, employee API, and employee site) and hosts data through the sub-processors in §4. |
-| **MoSa's Hotbox** ("MoSa's") | Cornerstone's live client and the first pilot employer for the employee app. MoSa's pays employees through its own bank's ACH; neither Cornerstone nor Shimizu holds MoSa's payroll funds (research Part 5; M4 plan §2). Three MoSa's admins will use the client portal and are also on MoSa's payroll: Emma (day-to-day manager, first pilot user) and Sara and Mo (owners). |
+| **MoSa's Hotbox** ("MoSa's") | Cornerstone's live client and the first pilot employer for the employee app. MoSa's pays employees through its own bank's ACH; neither Cornerstone nor Shimizu holds MoSa's payroll funds (research Part 5; M4 plan §2). Three MoSa's admins will use the client portal and are also on MoSa's payroll: the pilot client's day-to-day admin (first pilot user) and the two pilot client owners. |
 | **MoSa's employees** | Sign in to view only their own payroll records. Their employer owns the payroll record. |
 
 ---
@@ -46,12 +49,12 @@ The app is a phone-friendly web application on MoSa's own address (`mosas.shimiz
 - **Mandatory two-step sign-in (MFA) for every user.** Enforced in production since December 5, 2026, 6:00 PM ChST (`REQUIRE_MFA=true` on Payroll web, worker, and employee API; Clerk "Require multi-factor authentication" ON; `api/app/services/mfa_policy.rb:22-53`, `docs/rollout/MFA_ROLLOUT_RUNBOOK.md`). Default second factor is a **Clerk SMS verification code** (Guam is on Clerk's SMS allowlist) plus single-use backup codes, with optional authenticator app (TOTP) and optional passkey once SMS or TOTP is enrolled. Passkey-only sign-in without SMS or TOTP enrolled is refused by the API (`mfa_policy.rb:47-53`). Every protected action (contact edits, link claim/reactivation, switch changes, support view) requires a fresh second factor within 10 minutes (`mfa_policy.rb:31-45,65-67`). An authorized `super_admin` or `org_admin` can reset another user's two-step sign-in in-app after an out-of-band identity check and a fresh second factor (`api/app/services/two_step_sign_in_reset.rb`, live December 6, 2026 via PR #905).
 - **Database-level company separation (PostgreSQL RLS).** Enforced in production since December 1, 2026 across all 213 protected tables (203 directly scoped + 10 parent-scoped; `api/lib/rls_tables.rb:7-103`).
 - **Pay stubs.** Each paycheck, the same PDF stub Cornerstone prints (`api/app/services/pay_stub_generator.rb:182`, SSN truncated to last 4 digits), frozen when posted so later downloads match what the employee first saw. Corrections post as a separate "Corrected" stub.
-- **Earlier 2026 QuickBooks pay history.** For January–August 2026 checks before MoSa's moved to Cornerstone Payroll, staff upload the original QuickBooks stub PDFs, match each page by hand to the employee and check, and post them as "Original QuickBooks stub" (`api/app/controllers/api/v1/admin/quickbooks_stub_uploads_controller.rb`). Unmatched or duplicate pages cannot be posted. Leon confirmed on November 24 that MoSa's QuickBooks stub PDFs do not print full SSNs; the automated SSN scan stays on as a safeguard (M4 plan §0).
+- **Earlier 2026 QuickBooks pay history.** For January–August 2026 checks before MoSa's moved to Cornerstone Payroll, staff upload the original QuickBooks stub PDFs, match each page by hand to the employee and check, and post them as "Original QuickBooks stub" (`api/app/controllers/api/v1/admin/quickbooks_stub_uploads_controller.rb`). Unmatched or duplicate pages cannot be posted. Shimizu Technology's owner confirmed on November 24 that MoSa's QuickBooks stub PDFs do not print full SSNs; the automated SSN scan stays on as a safeguard (M4 plan §0).
 - **2026 Form W-2GU copies.** Copies B and C post in the app **alongside** paper W-2GUs, which are still furnished on paper as usual. Copies post only once the company's W-2 readiness is marked current (`api/app/services/w2_gu_official_copies.rb`). The notice email uses the subject line `IMPORTANT TAX RETURN DOCUMENT AVAILABLE`, contains no amounts or SSNs, and links to `/taxes` (`api/app/services/employee_documents/tax_form_notice.rb:19,147-160`). Copies remain posted at least through October 15, 2027.
 - **Contact changes and employer-approved address changes.** Employees can update mobile phone, personal email (with code verification), and emergency contacts after a fresh second-factor check. Home-address changes create a request reviewed by a client manager (nobody can approve their own address request; `api/app/controllers/api/v1/client/employee_change_requests_controller.rb:116,145`). Cornerstone sees every applied change on **Changes to confirm** (`api/app/controllers/api/v1/admin/employee_contact_changes_to_confirm_controller.rb`).
 - **Role-separated client portal and staff-only printed codes.** Client logins now have `client_access_level` of `manager` (full client writes, email invites/resends, address approvals) or `viewer` (read-only; `api/app/models/user.rb:9,196-198`, `api/app/controllers/concerns/client_portal_access.rb:13-53`). Only Cornerstone staff can issue printed one-time sign-up codes, because printed codes bypass the email-on-file check at activation (`api/app/services/employee_links.rb:69-78`).
 - **View-only "Sign in as" support access.** Restricted to `super_admin` users with `view_as_allowed` (`api/app/models/view_as_grant.rb:28-30`). Requires a fresh second-factor check and a written reason, lasts at most 30 minutes, shows a persistent "View only" banner, blocks all HTTP writes and database writes (`while_preventing_writes`), logs every start/read/end attributed to `real_user_id`, and appears in the client's **Support access** log (`docs/security/M4_SECURITY_VERIFICATION.md` §2.3).
-- **Legal clickwrap and help links.** Sign-up and link claim require accepting the server-published Terms version and record the accepted version and digest (`web/src/employee/signup.tsx`, `docs/rollout/M4_EMPLOYEE_APP_SWITCH.md` "Loading the Terms version"). Current draft HTML files are at `web/deploy/employee/legal/employee-terms-2026-12-01-draft.html` and `employee-privacy-2026-12-01-draft.html`.
+- **Legal clickwrap and help links.** Sign-up and link claim require accepting the server-published Terms version and record the accepted version and digest (`web/src/employee/signup.tsx`, `docs/rollout/M4_EMPLOYEE_APP_SWITCH.md` "Loading the Terms version"). Current finalized HTML files (`Version 2026-12-11`) are at `web/deploy/employee/legal/employee-terms-2026-12-11.html` and `employee-privacy-2026-12-11.html` (and mirrored in `docs/legal/final/`).
 
 **What Milestone 4 does not do:**
 
@@ -64,9 +67,9 @@ The app is a phone-friendly web application on MoSa's own address (`mosas.shimiz
 
 ### Rollout order (updated for February 2027 pilot)
 
-1. **Cornerstone internal sign-off (G6a + G8a):** Mark and Benjo independently run the desktop and phone acceptance scripts on the isolated production demo companies (**Harbor Finch Kitchen**, ID 14, and **Harbor Finch Catering**, ID 15; `demo: true`) with enforced RLS and global MFA on. Leon and Dafne run a read-only View-As check on MoSa's with zero invites sent. Dafne signs off internal G8a.
-2. **Emma first (G6b / G8b):** After G2 (WISP) is adopted and either full G1 or a counsel-cleared pilot carve-out (signed by MoSa's owners and Emma) is signed, Emma is invited as client manager and claims her own employee record.
-3. **Sara and Mo (wave 0):** After full G1, Sara and Mo are invited as client admins and claim their own employee records. All three admins use the app through **one full pay period**.
+1. **Cornerstone internal sign-off (G6a + G8a):** Cornerstone staff reviewers independently run the desktop and phone acceptance scripts on the isolated production demo companies (**Harbor Finch Kitchen**, ID 14, and **Harbor Finch Catering**, ID 15; `demo: true`) with enforced RLS and global MFA on. Shimizu Technology's owner and Cornerstone's CPA / Qualified Individual run a read-only View-As check on MoSa's with zero invites sent. Cornerstone's CPA / Qualified Individual signs off internal G8a.
+2. **Pilot client's day-to-day admin first (G6b / G8b):** After G2 (WISP) is adopted and the Wave 0 written pilot carve-out (signed by pilot client owners, the pilot client's day-to-day admin, Cornerstone, and Shimizu) is executed, the pilot client's day-to-day admin is invited as client manager and claims their own employee record.
+3. **Pilot client owners (wave 0):** Next, the pilot client owners are invited as client admins and claim their own employee records. All three admins use the app through **one full pay period**.
 4. **MoSa's employees (wave 1):** Target February 2027 (after 2026 year-end filings close by Feb 1), once all nine gates (G1–G9) and contact details (G7) are complete.
 
 ---
@@ -93,7 +96,7 @@ The app is a phone-friendly web application on MoSa's own address (`mosas.shimiz
 | **PostHog** | Optional privacy-scrubbed anonymous device-level usage analytics (`VITE_PUBLIC_POSTHOG_ENABLED`; mounted on both staff and employee builds in `web/src/employee-main.tsx:20`, off in staging and support sessions, `#token=` stripped first, IP discarded, no names/emails/IDs/amounts/text/recordings, honors DNT/GPC; pending counsel review per tracker #11) | United States (default `https://us.i.posthog.com`, `web/src/lib/analytics.ts:7`) |
 | **OpenRouter** (and upstream model provider) | Optional AI-assisted tools for Cornerstone staff only (timecard images, pasted payroll emails, invoice drafts), only when enabled and invoked by staff | United States or other countries |
 
-**Note for counsel on PostHog and Google/OpenRouter:** Unlike the November 24 draft, the employee web build now mounts the shared privacy-scrubbed PostHog module behind `VITE_PUBLIC_POSTHOG_ENABLED` (`web/src/employee-main.tsx:13-24`; see [COUNSEL_REVIEW_TRACKER.md](COUNSEL_REVIEW_TRACKER.md) item #11). Please confirm required notice disclosures for PostHog (before enabling it for real users), Google, and OpenRouter, as well as the separate Cornerstone Tax app's hosting region and work-hour/return-data boundary (G2 check).
+**Note for counsel on PostHog and Google/OpenRouter:** Unlike the November 24 draft, the employee web build now mounts the shared privacy-scrubbed PostHog module behind `VITE_PUBLIC_POSTHOG_ENABLED` (`web/src/employee-main.tsx:13-24`; see [COUNSEL_REVIEW_TRACKER.md](COUNSEL_REVIEW_TRACKER.md) item #11). Please confirm required notice disclosures for PostHog (before enabling it for real users), Sentry, Google, and OpenRouter, as well as the separate Cornerstone Tax app's hosting region and work-hour/return-data boundary (G2 check).
 
 ---
 
@@ -142,21 +145,20 @@ Six of the twelve launch questions in our research brief apply to Milestone 4:
   1. Does this two-step setup satisfy 16 CFR 314.4(c)(5) and 314.2(k) (two distinct factor categories) for staff, client admins, and employees — including when a user enrolls SMS plus a passkey?
   2. Does Clerk sending transactional SMS verification codes for two-step sign-in require specific SMS consent wording in the Employee App Terms / Privacy Notice (note that the current December 1 drafts say *"The app does not send text messages today"* and should be reconciled with Clerk SMS MFA), or trigger FCC/TCPA requirements (see also C3)?
 
-**B2. Emma (MoSa's day-to-day admin) entering first under a written pilot carve-out.**
-Emma runs MoSa's day to day and is on its payroll. After Cornerstone finishes internal acceptance (G6a + G8a) and adopts the WISP (G2), we plan to invite Emma first — before Sara, Mo, and other employees — under a counsel-cleared written pilot carve-out signed by MoSa's owners and Emma if full G1 review is still underway. All technical gates (G3 MFA, G4 RLS, G5 employee platform, G9 security checks) will already be closed.
+**B2. Pilot client's day-to-day admin entering first under a written pilot carve-out.**
+The pilot client's day-to-day admin manages MoSa's day to day and is on its payroll. After Cornerstone finishes internal acceptance (G6a + G8a) and adopts the WISP (G2), we plan to invite the pilot client's day-to-day admin first — before the pilot client owners and other employees — under a written pilot carve-out signed by the pilot client owners, the pilot client's day-to-day admin, Cornerstone, and Shimizu while parallel counsel review continues. All pre-invitation gates (G2 WISP, G3 MFA, G4 RLS, G5 employee platform, G8a acceptance, G9 security scan) are required before invitations go out.
 
-- Is a limited first-user carve-out for Emma acceptable while full G1 documents are being finalized?
-- What must the carve-out say (e.g., signed by MoSa's owners and Emma, terms are not final, paper continues, revocable at any time, scope limited to Emma's own record and client-portal review)?
-- Does Cornerstone need a signed CSA/DPA with Shimizu Technology (§6.1) before Emma accesses her own record, or can an interim agreement cover her?
+- Is our finalized first-user carve-out ([pilot-carve-out-first-admin-2026-12-11.md](final/pilot-carve-out-first-admin-2026-12-11.md)), including its Section 8 liability cap, warranty disclaimer, and limited mutual indemnity, enforceable under Guam law while the long-form CSA/DPA is being finalized?
+- What edits (if any) are needed before expanding from Wave 0 to Wave 1?
 
 **B3. Support "Sign in as" (view-only now; acting-for-user later in M4-13).**
-View-only "Sign in as" is built for `super_admin` users with `view_as_allowed` (fresh second factor, written reason, 30-minute limit, persistent banner, all writes refused, logged and visible in the client's **Support access** page; `api/app/models/view_as_grant.rb`). After wave 1, M4-13 plans an acting-for-user mode controlled by a per-company client setting ("Allow Cornerstone support to act for our users"), with dual attribution ("Changed by Leon Shimizu for Emma"), user notification, and hard blocks on personal legal acts (terms, delivery consents, W-4/policy signatures, payroll approval, bank changes, sign-in security, user access).
+View-only "Sign in as" is built for `super_admin` users with `view_as_allowed` (fresh second factor, written reason, 30-minute limit, persistent banner, all writes refused, logged and visible in the client's **Support access** page; `api/app/models/view_as_grant.rb`). After wave 1, M4-13 plans an acting-for-user mode controlled by a per-company client setting ("Allow Cornerstone support to act for our users"), with dual attribution ("Changed by [Staff] for [Employee]"), user notification, and hard blocks on personal legal acts (terms, delivery consents, W-4/policy signatures, payroll approval, bank changes, sign-in security, user access).
 
 - Does view-only "Sign in as" need explicit disclosure in the Employee Privacy Notice and CSA/DPA, given that Cornerstone staff already see payroll data in the admin app?
 - For future acting-for-user mode (M4-13): is the client company toggle plus privacy notice and recorded reason enough, or is per-action employee consent required? What notice timing (before/during/after), audit attribution, and list of non-delegable acts should apply?
 
 **B4. Original QuickBooks stubs (January–August 2026).**
-Leon confirmed on November 24 that MoSa's QuickBooks stub PDFs do not print full SSNs, and the upload tool keeps an automated SSN scan safeguard.
+Shimizu Technology's owner confirmed on November 24 that MoSa's QuickBooks stub PDFs do not print full SSNs, and the upload tool keeps an automated SSN scan safeguard.
 
 - Anything to watch in posting historical QuickBooks stub PDFs that employees already received on paper?
 - If another client's QuickBooks PDFs ever show more than 4 SSN digits, must they be redacted (Guam 9 GCA ch. 48 treats ≤ 5 digits as redacted; our stubs show 4) before posting, and should a redacted copy carry a different label than "Original QuickBooks stub"?
@@ -201,25 +203,25 @@ Client managers (not Cornerstone) approve or reject employee address requests, a
 
 ### 6.2 Employee App Terms of Use and Employee Privacy Notice
 
-Draft HTML files already live in the repo (`web/deploy/employee/legal/employee-terms-2026-12-01-draft.html` and `employee-privacy-2026-12-01-draft.html`) for demo testing only (`data-status="draft"`). Counsel's approved versions will be published as immutable versioned HTML files before any real employee is invited (`docs/rollout/M4_EMPLOYEE_APP_SWITCH.md`).
+Finalized `Version 2026-12-11` HTML files live in `web/deploy/employee/legal/employee-terms-2026-12-11.html` and `employee-privacy-2026-12-11.html` (mirrored in `docs/legal/final/employee-terms-2026-12-11.md` and `employee-privacy-2026-12-11.md`), replacing the December 1 drafts (kept in git history only). They become user-facing when published to `EmployeeTermsVersion` (`bin/rails employee_terms:publish`), and any later counsel edits ship cleanly as a new immutable version.
 
 **Must cover:** eligibility and employer control of records; no employment contract; acceptable use and account security (including mandatory two-step sign-in and Clerk SMS verification codes — reconciling the current draft's "does not send text messages" line); data collected and why; who sees it (employer, Cornerstone, Shimizu, sub-processors in §4, government agencies, Singapore data location); view-only support sessions (and future acting-as rules per B3); PostHog analytics disclosure (tracker #11); retention and former-employee read-only access (A2); how to correct data (self-service contacts, employer-approved address, Cornerstone for legal name/SSN); security and breach notice (A5); separate consents for electronic-only delivery; accurate contact details (FTC Act § 5 accuracy requirement).
 
 ### 6.3 Electronic pay statement consent (Guam UETA)
 
-Draft seed text lives at `api/app/services/delivery_disclosures/draft_seeds.rb` (`delivery_consent` switch stays off for live clients until approved). Must cover explicit separate opt-in, right to decline and paper availability (18 GCA § 91105(c); A1), unrestricted download/print/retention (§ 91108), one-tap withdrawal restoring paper, and audit fields recorded (account, employee, disclosure version/digest, timestamp, IP/device, withdrawal time).
+Finalized `Version 2026-12-11` text lives at [docs/legal/final/electronic-pay-statement-consent-2026-12-11.md](final/electronic-pay-statement-consent-2026-12-11.md) (fixing the earlier draft seed's erroneous `14 GCA Ch. 10` citation to **18 GCA Chapter 91**). `delivery_consent` stays off for live clients while paper continues in Milestone 4; when enabled, the finalized text inserts as a new immutable `DeliveryDisclosure` row.
 
 ### 6.4 Electronic Form W-2GU consent disclosure (26 CFR 31.6051-1(j))
 
-Draft seed text lives at `api/app/services/delivery_disclosures/draft_seeds.rb` (not used for 2026 W-2GUs, which go on paper; earliest use is 2027 W-2GUs). Must cover all 26 CFR 31.6051-1(j) disclosures [Confirmed] (paper furnished absent consent, scope/duration, paper copy request, withdrawal effect, termination of electronic furnishing, contact updates, hardware/software requirements, posting end date), matching our "open test PDF" affirmative demonstration, `IMPORTANT TAX RETURN DOCUMENT AVAILABLE` notice email, 30-day mail/in-person fallback on bounced email, and October 15 posting floor. Pending DRT written confirmation (§7.1).
+Finalized `Version 2026-12-11` template lives at [docs/legal/final/electronic-w2gu-consent-2026-12-11.md](final/electronic-w2gu-consent-2026-12-11.md) (not used for 2026 W-2GUs, which go on paper; earliest use is 2027 W-2GUs pending: building the withdrawal-confirmation email per `(j)(3)(v)(B)`, DRT written confirmation in §7.1, employer furnisher authorization, and populating the "Fill Before Activation" employer/Cornerstone business contact fields). Addresses `26 CFR 31.6051-1(a)/(d)` and `(j)(2)–(7)`, including paper absent consent (`(j)(3)(ii)`), scope/duration (`(j)(3)(iii)`), paper copy requests (`(j)(3)(iv)`), written withdrawal contact block (`(j)(3)(v)(A)`), written email confirmation with effective date (`(j)(3)(v)(B)`), employer contact-change notice (`(j)(3)(vii)`), print-and-attach notice (`(j)(3)(viii)`), material hardware/software change re-consent (`(j)(2)(iii)`), test-PDF affirmative demonstration (`(j)(2)(i)`), `IMPORTANT TAX RETURN DOCUMENT AVAILABLE` notice email, 30-day mail/in-person fallback on bounced email or withdrawal, and October 15 / 90-day posting floor.
 
 ---
 
-## 7. Agency inquiries (drafts for Dafne to send on Cornerstone's behalf)
+## 7. Agency inquiries (final letters ready for Cornerstone's CPA / Qualified Individual to send)
 
-Draft letters are in [M4_AGENCY_INQUIRY_DRAFTS.md](M4_AGENCY_INQUIRY_DRAFTS.md) (attachment 5). Dafne edits, signs, and sends them on Cornerstone's letterhead so counsel can rely on written replies.
+Finalized letters are in [docs/legal/final/agency-inquiry-letters-2026-12-11.md](final/agency-inquiry-letters-2026-12-11.md) (attachment 5). Cornerstone's CPA / Qualified Individual places them on Cornerstone letterhead, signs, and sends them in parallel with the pilot so written replies are in hand before 2027 electronic-only delivery or Milestone 5.
 
-1. **Guam Department of Revenue and Taxation (DRT, research Part 4B):** Part 1 (Milestone 4) asks whether DRT accepts electronic W-2GU employee copies with consent under 26 CFR 31.6051-1(j) and whether employee copies (B, C, 2) may truncate SSNs to the last 4 digits. Part 2 covers year-end filing questions (items 3–8).
+1. **Guam Department of Revenue and Taxation (DRT, research Part 4B):** Part 1 (Milestone 4) asks whether DRT accepts electronic W-2GU employee copies (**Copies B and C**) with consent under 26 CFR 31.6051-1(j) and whether employee Copies B and C may truncate SSNs to the last 4 digits. Part 2 covers year-end filing questions (items 3–8).
 2. **Guam DOL, Wage & Hour Division (research Part 4D):** Electronic pay statements and expected consent under 22 GCA § 3212(a), the regulation behind GDOL's 6-year retention period and whether online access satisfies "in or about the premises", plus later pay-practice items (direct deposit, meal waivers, frequency, minimum wage, late-wage statement, H-2B).
 3. **Office of the Attorney General, Child Support Enforcement Division (research Part 4C):** Electronic new-hire reporting portal/file specification under 5 GCA §§ 34303, 34305(b) (needed for Milestone 5, not Milestone 4).
 
@@ -228,21 +230,21 @@ Draft letters are in [M4_AGENCY_INQUIRY_DRAFTS.md](M4_AGENCY_INQUIRY_DRAFTS.md) 
 ## 8. Timeline
 
 - **Year-end filing comes first:** DRT filing (January 29, 2027 target) and SSA filing / paper W-2GU furnishing (February 1, 2027 statutory deadline) take priority whenever schedules compete.
-- **Pilot target:** Internal Cornerstone acceptance (G6a + G8a) in early February 2027 (or sooner as staff time allows), then Emma first, then Sara and Mo, then one full admin pay period, then MoSa's wave 1 employees in **February 2027**. Dates move if counsel review or acceptance slips.
-- **Technical gates already closed on our side:** Clerk Pro and global mandatory MFA (`REQUIRE_MFA=true`, live December 5, 2026) with in-app admin two-step reset (#905, live December 6, 2026); PostgreSQL RLS enforced on 213/213 tables (live December 1, 2026; normal enforced payroll observation in progress).
-- **What would help most from [Firm]:** a quote, estimated turnaround for §5.1–§5.2 and §6, and whether B2 (Emma's pilot carve-out) can be cleared ahead of the full package.
+- **Pilot target:** Internal Cornerstone acceptance (G6a + G8a) in early February 2027 (or sooner as staff time allows), then pilot client's day-to-day admin first, then pilot client owners, then one full admin pay period, then MoSa's wave 1 employees in **February 2027**. Dates move if acceptance slips.
+- **Technical gates already closed on our side:** Clerk Pro and global mandatory MFA (`REQUIRE_MFA=true`, live December 5, 2026) with in-app admin two-step reset (#905, live December 6, 2026); PostgreSQL RLS enforced on all protected payroll tables (live December 1, 2026; normal enforced payroll observation in progress).
+- **What would help most from [Firm]:** a quote and estimated turnaround prioritized around the HIGH-risk items in [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md) (IRC § 7216 / `48 U.S.C. § 1421i`, interim pilot carve-out liability terms, and long-form CSA/DPA).
 
 ---
 
 ## 9. Attachments to export as PDFs
 
-1. [Guam legal compliance research](../GUAM_PAYROLL_HR_LEGAL_COMPLIANCE_RESEARCH_2026-11-19.md) (whole brief; Parts 3 and 4 focus).
+1. [Guam legal compliance research](../GUAM_PAYROLL_HR_LEGAL_COMPLIANCE_RESEARCH_2026-11-19.md) (whole brief; Parts 3 and 4 focus) and [Researched counsel positions](M4_COUNSEL_RESEARCH_POSITIONS_2026-12-11.md) + [Specialist review list](SPECIALIST_REVIEW_LIST.md).
 2. [Milestone 4 build plan](../MILESTONE_4_EMPLOYEE_APP_BUILD_PLAN_2026-11-24.md) (§0 decisions, §3 gates, M4-9, M4-13).
-3. [Shimizu Technology Platform Security Addendum draft](../security/WISP_PLATFORM_SECURITY_ADDENDUM_DRAFT_2026-12-06.md), after Dafne reviews it.
+3. [Shimizu Technology Platform Security Addendum (final 2026-12-11)](../security/WISP_PLATFORM_SECURITY_ADDENDUM_2026-12-11.md), once Cornerstone's CPA / Qualified Individual and Shimizu Technology's Qualified Individual sign §13.
 4. [Milestone 3 build plan](../MILESTONE_3_FOUNDATIONS_BUILD_PLAN_2026-11-22.md) §5 only (legal and WISP prerequisites).
-5. [Agency inquiry drafts](M4_AGENCY_INQUIRY_DRAFTS.md) (or the letters as sent and any written replies received).
+5. [Finalized agency inquiry letters](final/agency-inquiry-letters-2026-12-11.md) (or the letters as sent and any written replies received).
 6. [Product architecture decision](../PRODUCT_ARCHITECTURE_DECISION_2026-11-19.md) §6 (release acceptance).
-7. Current draft employee legal pages (`web/deploy/employee/legal/employee-terms-2026-12-01-draft.html` and `employee-privacy-2026-12-01-draft.html`) and published `payroll.shimizu-technology.com/privacy` and `/terms`.
-8. From Cornerstone, if Dafne approves: MoSa's December 2024 direct-deposit memo/form (for C1), Cornerstone's current MoSa's engagement letter, and Cornerstone's WISP (if already adopted).
+7. Finalized employee legal documents (`docs/legal/final/` and `web/deploy/employee/legal/employee-terms-2026-12-11.html` / `employee-privacy-2026-12-11.html`), written Wave 0 pilot carve-out (`docs/legal/final/pilot-carve-out-first-admin-2026-12-11.md`), and published `payroll.shimizu-technology.com/privacy` and `/terms`.
+8. From Cornerstone, if Cornerstone's CPA / Qualified Individual approves: MoSa's December 2024 direct-deposit memo/form (for C1), Cornerstone's current MoSa's engagement letter, and Cornerstone's WISP (if already adopted).
 
-**Before sending:** Leon and Dafne pick `[Firm]`, fill in the brackets, confirm Dafne's WISP/Qualified Individual answer, and decide whether to include attachment 8.
+**Parallel review note:** Outside counsel review runs in parallel and no longer blocks the MoSa's pilot; prioritize the HIGH-risk items in [SPECIALIST_REVIEW_LIST.md](SPECIALIST_REVIEW_LIST.md) once `[Firm]` is engaged.
