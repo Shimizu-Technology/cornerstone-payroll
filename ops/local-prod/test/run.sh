@@ -448,6 +448,8 @@ test_a_suspended_launcher_escalated_to_sigkill_leaves_no_descendants() {
 
 # -- ownership across the window between exec and the claim -------------------
 
+command_of() { ps -ww -o command= -p "$1" 2>/dev/null || true; }
+
 # Starts staff (a stub Puma that keeps running) under session-1, pauses its
 # dev-lifecycle claim (after validated_env.py exec'd it, before up.sh claimed
 # it) and SIGKILLs up.sh there. Sets SERVICE_PID: the unclaimed service.
@@ -472,7 +474,6 @@ interrupt_before_the_claim() {
   assert_contains "$record" "claim=pending"
   assert_contains "$record" "pid=$SERVICE_PID"
   assert_contains "$record" "started=$(process_started "$SERVICE_PID")"
-  assert_contains "$record" "command=puma tcp://127.0.0.1:3110"
   assert_not_contains "$(stub_log)" "dev-lifecycle claim"
 }
 
@@ -482,9 +483,6 @@ test_a_service_left_unclaimed_by_a_killed_up_sh_is_claimed_by_the_next_up_sh() {
   prepare_home
   write_process_envs
   interrupt_before_the_claim
-  # Killed before the command line was recorded (between exec and that
-  # record): the start time and the service's own checks still identify it.
-  sed -i.bak '/^command=/d' "$RUN/staff.identity"
   # What the next up.sh runs before anything else starts.
   DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims >/dev/null 2>&1 || fail "reconcile_pending_claims failed"
   assert_contains "$(stub_log)" "dev-lifecycle claim --session session-2 --reason local-prod staff process $SERVICE_PID"
@@ -528,7 +526,7 @@ test_a_service_left_unclaimed_in_a_new_sessions_baseline_is_stopped_not_claimed(
   assert_contains "$(dev-lifecycle claim --session session-2 --reason x process "$PPID" 2>&1)" "it existed in the session baseline"
 }
 
-test_a_claimed_service_keeps_its_record_without_a_pending_claim() {
+test_a_claimed_service_keeps_its_pid_and_start_time_record() {
   load_up "$HOME/.cplp/abcdef01"
   prepare_home
   write_process_envs
@@ -538,16 +536,66 @@ test_a_claimed_service_keeps_its_record_without_a_pending_claim() {
   local pid; pid="$(cat "$RUN/staff.pid")"
   echo "$pid" >>"$T/pids"
   assert_contains "$(stub_log)" "dev-lifecycle claim --session session-1 --reason local-prod staff process $pid"
-  assert_contains "$(cat "$RUN/staff.identity")" "command=puma tcp://127.0.0.1:3110"
-  assert_not_contains "$(cat "$RUN/staff.identity")" "claim=pending"
+  [[ "$(cat "$RUN/staff.identity")" == "pid=$pid"$'\n'"started=$(process_started "$pid")" ]] ||
+    fail "unexpected record: $(cat "$RUN/staff.identity")"
+}
+
+# -- retitles keep the identity ----------------------------------------------
+
+# Waits for the stub service $1 to take the command line $2 (same pid, same start).
+retitle() {
+  local started; started="$(process_started "$1")"
+  echo "$2" >"$STUB_DIR/retitle.$1"
+  for _ in {1..40}; do [[ "$(command_of "$1")" == "$2"* ]] && break; sleep 0.1; done
+  [[ "$(command_of "$1")" == "$2"* ]] || fail "pid $1 did not retitle: $(command_of "$1")"
+  [[ "$(process_started "$1")" == "$started" ]] || fail "the retitle changed the start time"
+}
+
+# Puma retitles itself after up.sh recorded and claimed it.
+test_down_sh_stops_a_service_that_retitled_after_its_claim() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/staff.log" >"$STUB_DIR/serve"
+  DEV_LIFECYCLE_SESSION=session-1 start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110 >/dev/null 2>&1 ||
+    fail "start_rails failed: $(cat "$LOGS/staff.log")"
+  local pid out; pid="$(cat "$RUN/staff.pid")"
+  echo "$pid" >>"$T/pids"
+  retitle "$pid" "puma 7.1.0 (tcp://127.0.0.1:3110) [api]"
+  out="$(DEV_LIFECYCLE_SESSION=session-1 LOCAL_PROD_HOME="$STATE" bash "$LP_SRC/down.sh" 2>&1)" || fail "down.sh failed: $out"
+  assert_contains "$out" "stopping staff ($pid)"
+  assert_contains "$out" "down."
+  ! kill -0 "$pid" 2>/dev/null || fail "down.sh reported success and left the retitled service ($pid) running"
+  assert_contains "$(stub_log)" "dev-lifecycle release --session session-1 process $pid"
+  assert_no_file "$RUN/staff.identity"
+}
+
+# Solid Queue's supervisor lists its children's pids in its title, which
+# changes whenever a child is replaced. The restart still stops that copy.
+test_a_restart_after_a_solid_queue_child_retitle_leaves_one_worker() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/worker.log" >"$STUB_DIR/serve"
+  DEV_LIFECYCLE_SESSION=session-1 start_rails worker "" bundle exec jobs >/dev/null 2>&1 || fail "start_rails failed: $(cat "$LOGS/worker.log")"
+  local first second; first="$(cat "$RUN/worker.pid")"
+  echo "$first" >>"$T/pids"
+  retitle "$first" "solid-queue-supervisor(1.3.1): supervising 4242, 4251"
+  DEV_LIFECYCLE_SESSION=session-1 start_rails worker "" bundle exec jobs >/dev/null 2>&1 || fail "the restart failed: $(tail -5 "$LOGS/worker.log")"
+  second="$(cat "$RUN/worker.pid")"
+  echo "$second" >>"$T/pids"
+  [[ "$second" != "$first" ]] || fail "the restart did not start a new worker"
+  ! kill -0 "$first" 2>/dev/null || fail "the restart left the first worker ($first) running beside $second"
+  kill -0 "$second" 2>/dev/null || fail "the new worker is not running"
+  assert_contains "$(stub_log)" "dev-lifecycle release --session session-1 process $first"
 }
 
 # -- a decoy at the recorded pid is never signalled -----------------------------
 
-# A process that passes every service check (Puma's command line for :3110,
-# the checkout's api directory, the staff log as its stdout) at the pid the
-# staff pid file and record name, but whose start time ($1 = time) or command
-# line ($1 = command) differs from the record: pid reuse. $2 adds a pending claim.
+# A process that runs from the checkout's api directory with the staff log as
+# its stdout, under Puma's command line for :3110, at the pid the staff pid
+# file and record name, but whose start time differs from the record: a
+# reused pid. $1 adds a pending claim.
 plant_decoy() {
   mkdir -p "$RUN"
   (cd "$API_DIR" && exec -a "puma tcp://127.0.0.1:3110" sleep 600) >>"$LOGS/staff.log" 2>&1 </dev/null &
@@ -555,72 +603,60 @@ plant_decoy() {
   echo "$DECOY" >>"$T/pids"
   (cd "$API_DIR" && pwd -P) >"$STUB_DIR/cwd.$DECOY"
   echo "$LOGS/staff.log" >"$STUB_DIR/stdout.$DECOY"
-  for _ in {1..20}; do [[ "$(process_command "$DECOY")" == puma* ]] && break; sleep 0.05; done
-  is_our_service staff "$DECOY" || fail "the decoy does not pass the service checks"
-  local started command
-  started="$(process_started "$DECOY")" command="$(process_command "$DECOY")"
-  [[ "$1" == time ]] && started="Thu Jan  1 00:00:00 2026"
-  [[ "$1" == command ]] && command="$command --other"
+  for _ in {1..20}; do [[ "$(command_of "$DECOY")" == puma* ]] && break; sleep 0.05; done
+  runs_here staff "$DECOY" || fail "the decoy does not run from the checkout with the staff log"
   echo "$DECOY" >"$RUN/staff.pid"
-  { [[ -z "${2:-}" ]] || echo "claim=pending"; printf 'pid=%s\nstarted=%s\ncommand=%s\n' "$DECOY" "$started" "$command"; } >"$RUN/staff.identity"
+  { [[ -z "${1:-}" ]] || echo "claim=pending"; printf 'pid=%s\nstarted=%s\n' "$DECOY" "Thu Jan  1 00:00:00 2026"; } >"$RUN/staff.identity"
   rm -f "$RUN/staff.rejected"
 }
 
 assert_decoy_untouched() {
   kill -0 "$DECOY" 2>/dev/null || fail "the decoy ($DECOY) was signalled"
   assert_no_file "$RUN/staff.identity"
-  assert_contains "$(cat "$RUN/staff.rejected")" "pid=$DECOY"
+  assert_contains "$(cat "$RUN/staff.rejected")" "recorded.pid=$DECOY"
   assert_not_contains "$(stub_log)" "process $DECOY"
 }
 
-test_down_sh_never_signals_a_decoy_at_the_recorded_pid() {
+# down.sh never signals it, and fails rather than report a clean stop.
+test_down_sh_never_signals_a_decoy_and_does_not_report_success() {
   load_up "$HOME/.cplp/abcdef01"
   prepare_home
-  local mismatch out
-  for mismatch in time command; do
-    plant_decoy "$mismatch"
-    out="$(DEV_LIFECYCLE_SESSION=session-2 LOCAL_PROD_HOME="$STATE" bash "$LP_SRC/down.sh" 2>&1)" || fail "down.sh failed: $out"
-    assert_contains "$out" "pid $DECOY in the staff pid file doesn't have the start time and command recorded"
-    assert_not_contains "$out" "stopping staff"
-    assert_decoy_untouched
-    assert_no_file "$RUN/staff.pid"
-  done
+  plant_decoy
+  local out
+  out="$(DEV_LIFECYCLE_SESSION=session-2 LOCAL_PROD_HOME="$STATE" bash "$LP_SRC/down.sh" 2>&1)" && fail "down.sh reported success: $out"
+  assert_contains "$out" "pid $DECOY, recorded for staff, now has another start time"
+  assert_contains "$out" "not stopped, since no record vouches for them (check each and stop it by hand): staff (pid $DECOY)"
+  assert_not_contains "$out" "stopping staff"
+  assert_not_contains "$out" "down."
+  assert_decoy_untouched
+  assert_file "$RUN/staff.pid"
 }
 
-test_the_up_sh_restart_never_signals_a_decoy_at_the_recorded_pid() {
+# The restart neither signals it nor starts a second copy beside it.
+test_the_up_sh_restart_never_signals_a_decoy_or_starts_a_second_copy() {
   load_up "$HOME/.cplp/abcdef01"
   prepare_home
   write_process_envs
   echo "$LOGS/staff.log" >"$STUB_DIR/serve"
-  local mismatch pid
-  for mismatch in time command; do
-    plant_decoy "$mismatch"
-    DEV_LIFECYCLE_SESSION=session-2 start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110 >/dev/null 2>&1 ||
-      fail "start_rails failed: $(tail -5 "$LOGS/staff.log")"
-    pid="$(cat "$RUN/staff.pid")"
-    echo "$pid" >>"$T/pids"
-    [[ "$pid" != "$DECOY" ]] || fail "the restart adopted the decoy"
-    kill -0 "$DECOY" 2>/dev/null || fail "the restart signalled the decoy ($DECOY)"
-    assert_contains "$(cat "$RUN/staff.rejected")" "pid=$DECOY"
-    assert_not_contains "$(stub_log)" "process $DECOY"
-    kill "$pid"
-    for _ in {1..20}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-  done
+  plant_decoy
+  expect_refusal "pid $DECOY holds staff's pid file and runs from this checkout, but no record matches its start time; not starting a second copy" \
+    start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110
+  assert_decoy_untouched
+  assert_not_contains "$(stub_log)" "bundle exec puma"
+  [[ "$(cat "$RUN/staff.pid")" == "$DECOY" ]] || fail "the pid file changed"
 }
 
 test_a_pending_claim_on_a_decoy_is_neither_claimed_nor_stopped() {
   load_up "$HOME/.cplp/abcdef01"
   prepare_home
-  local mismatch out
-  for mismatch in time command; do
-    plant_decoy "$mismatch" pending
-    out="$(DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims 2>&1)" || fail "reconcile_pending_claims failed: $out"
-    assert_contains "$out" "names no live process with its recorded start time and command"
-    assert_decoy_untouched
-  done
+  local out
+  plant_decoy pending
+  out="$(DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims 2>&1)" || fail "reconcile_pending_claims failed: $out"
+  assert_contains "$out" "names no live process with its recorded start time"
+  assert_decoy_untouched
   # Not even under a session whose baseline holds it (the stop path).
   dev-lifecycle begin --project "$LP_SRC"
-  plant_decoy time pending
+  plant_decoy pending
   DEV_LIFECYCLE_SESSION=session-3 reconcile_pending_claims >/dev/null 2>&1 || fail "reconcile_pending_claims failed"
   assert_decoy_untouched
 }

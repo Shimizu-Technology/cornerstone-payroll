@@ -561,13 +561,17 @@ check_caddy_listeners() {
 start_rails() {
   local name="$1" port="$2" envfile="$ENVS/$1.env" pidfile="$RUN/$1.pid" record; shift 2
   record="$(identity_file "$name")"
-  # Only a pid with the start time and command recorded when it started.
+  # The running copy, by its recorded pid and start time, is stopped first.
   local old; old="$(service_pid "$name")"
   if [[ -n "$old" ]]; then
     stop_rails_service "$name" "$old" || die "$name ($old) did not stop; not starting a second copy"
     release "$old"
   fi
-  rm -f "${RUN:?}/${name:?}.pid" "${RUN:?}/${name:?}.identity"
+  # Never a second copy beside one no record vouches for.
+  local holder; holder="$(pid_file_holder "$name")"
+  [[ -z "$holder" ]] ||
+    die "pid $holder holds $name's pid file and runs from this checkout, but no record matches its start time; not starting a second copy. Check it and stop it by hand."
+  rm -f "${RUN:?}/${name:?}.pid" "${RUN:?}/${name:?}.identity" "${RUN:?}/${name:?}.rejected"
   [[ -z "$port" ]] || require_free_port "$port" "$name"
   # The record (identity_file in lib.sh) starts with the pending claim, so if
   # this script dies before claiming, the next up.sh or down.sh reconciles it.
@@ -580,8 +584,8 @@ start_rails() {
     nohup python3 -I "$LP_DIR/validated_env.py" --profile "$name" ${RUBY_BIN:+--ruby-bin "$RUBY_BIN"} --cache "$RUN/probe" \
       --probe-timeout "$PROBE_TIMEOUT" --supervisor "$$" --pidfile "$pidfile" "$envfile" -- "$@") \
     >>"$LOGS/$name.log" 2>&1 </dev/null &
-  # The launcher's pid is the eventual server's (exec all the way down). Wait
-  # longer than its probe may take; give up only after stopping it.
+  # The launcher's pid and start time are the eventual server's (exec all the
+  # way down). Wait longer than its probe may take; give up only after stopping it.
   PENDING_LAUNCHER=$!
   printf 'pid=%s\nstarted=%s\n' "$PENDING_LAUNCHER" "$(process_started "$PENDING_LAUNCHER")" >>"$record"
   for ((waited = 0; waited < LAUNCH_WAIT; waited++)); do
@@ -595,20 +599,12 @@ start_rails() {
     die "$name did not start within ${LAUNCH_WAIT}s, or its settings were refused (see $LOGS/$name.log)"
   fi
   PENDING_LAUNCHER=""
-  service_alive "$name" || die "$name did not start (see $LOGS/$name.log)"
-  # dev-lifecycle ties a claim to the exact command line, and so does the
-  # record: Puma retitles itself and Solid Queue renames its supervisor once
-  # they boot, so record and claim the final name.
-  local pid final='puma *'
-  [[ "$name" == worker ]] && final='solid-queue*'
-  for _ in {1..60}; do
-    pid="$(service_pid "$name")"
-    [[ -n "$pid" ]] || die "$name exited while starting (see $LOGS/$name.log)"
-    # shellcheck disable=SC2053
-    [[ "$(process_command "$pid")" == $final ]] && break
-    sleep 1
-  done
-  printf 'command=%s\n' "$(process_command "$pid")" >>"$record"
+  local pid; pid="$(service_pid "$name")"
+  [[ -n "$pid" ]] || die "$name did not start (see $LOGS/$name.log)"
+  # A check at record time only: the pid file names the recorded launch, and
+  # it runs from this checkout with this service's log.
+  [[ "$(head -1 "$pidfile" | tr -d '[:space:]')" == "$pid" ]] && runs_here "$name" "$pid" ||
+    die "$name's pid file or process ($pid) is not the launch up.sh recorded; stop it with down.sh"
   claim "$pid" "local-prod $name"
   record_claimed "$name"
 }

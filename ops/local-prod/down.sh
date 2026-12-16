@@ -17,18 +17,26 @@ esac
 [[ $# -le 1 ]] || die "down.sh takes at most one option (--purge)"
 
 # Stops one service and removes its pid file only once the process is gone.
-# A Rails service is signalled only while it has its recorded identity
-# (stop_rails_service, rails_identity_matches in lib.sh).
+# A Rails service is signalled only while it has its recorded pid and start
+# time (stop_rails_service in lib.sh). A process still holding a Rails pid
+# file that no record vouches for is never signalled; it goes in UNVERIFIED,
+# and down.sh fails at the end rather than report a clean stop.
+UNVERIFIED=()
 stop_service() {
   local name="$1" pid
   pid="$(service_pid "$name")"
+  if is_rails_service "$name"; then
+    if [[ -n "$pid" ]]; then
+      log "stopping $name ($pid)"
+      stop_rails_service "$name" "$pid" || die "$name ($pid) is still running; stop it by hand and rerun down.sh"
+      release "$pid"
+    fi
+    pid="$(pid_file_holder "$name")"
+    [[ -z "$pid" ]] || UNVERIFIED+=("$name (pid $pid)")
+    return 0
+  fi
   [[ -n "$pid" ]] || return 0
   log "stopping $name ($pid)"
-  if is_rails_service "$name"; then
-    stop_rails_service "$name" "$pid" || die "$name ($pid) is still running; stop it by hand and rerun down.sh"
-    release "$pid"
-    return
-  fi
   if [[ "$name" == caddy ]]; then
     clean_env caddy stop --address "$CADDY_ADMIN" >/dev/null 2>&1 || kill "$pid" 2>/dev/null || true
   else
@@ -115,5 +123,7 @@ if pid="$(service_pid postgres)" && [[ -n "$pid" ]]; then
   release "$pid"
 fi
 
+((${#UNVERIFIED[@]} == 0)) ||
+  die "not stopped, since no record vouches for them (check each and stop it by hand): ${UNVERIFIED[*]}"
 $purge && purge_state
 log "down."
