@@ -46,6 +46,7 @@ module Timekeeping
         "proof for this exact check before voiding it."
       ORIGINAL_STOP_LAPSED = "This replacement check is held: the bank's stop payment on the original check it replaced has " \
         "expired. Renew the stop payment before printing, downloading or delivering the replacement."
+      CHECK_CLEARED = "the bank reports this check cleared, so it cannot be reversed with the payroll"
       ORIGINAL_CLEARED = "This replacement check is held: the original check it replaced has cleared the bank. Review the " \
         "payment history before releasing the replacement."
       SNAPSHOT_RECORD_TYPE = "payroll_entry_processing_event"
@@ -150,6 +151,7 @@ module Timekeeping
           if (problem = replacement_release_problem(item))
             next "#{label}: #{problem}"
           end
+          next "#{label}: #{CHECK_CLEARED}" if item.check_number.present? && cleared?(item, item.check_number)
           covered = item.voided? ? active_retirement(item).present? : whole_payroll_proof?(item)
           next if covered
 
@@ -159,12 +161,12 @@ module Timekeeping
 
       # A replacement check is released (printed, downloaded, prepared or
       # delivered) only while every original check it replaced is still
-      # blocked: its proof, renewals included, still in force today, and no
-      # unreversed clearing. Checked after a reissue changed the paycheck's
-      # check number, so the current number alone would miss it.
+      # blocked: the tip of its proof's renewal chain still in force today,
+      # and no unreversed clearing. Checked after a reissue changed the
+      # paycheck's check number, so the current number alone would miss it.
+      # Not gated by the flag: once a reissue exists its hold stays, even if
+      # the flag is later turned off (callers limit it to the gate's scope).
       def verify_replacement_release!(item, on: PayrollBusinessClock.today)
-        return unless Gate.flag_on?
-
         problem = replacement_release_problem(item, on: on)
         raise Refusal, problem if problem
       end

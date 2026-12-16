@@ -137,7 +137,7 @@ module TimeTracking
       allocation = link.original_allocation
       validate_frozen!(allocation)
       proof = financial_proof(link.predecessor_payroll_item, link.payroll_item, committing: false)
-      receipt = original_void_receipt!(allocation, link.predecessor_payroll_item)
+      receipt = original_void_receipt!(allocation, link.predecessor_payroll_item, link: link)
       command = link.payload.fetch("obligation_correction")
       line = OriginalAllocationProof.new(payroll_item: allocation.payroll_item, source: allocation.time_tracking_source,
         source_user_id: allocation.source_user_id, source_user_uuid: allocation.verified_source_user_uuid).call[:lines]
@@ -199,7 +199,7 @@ module TimeTracking
           ensure_successor_unissued!(item) unless link&.accepted?
           proof = financial_proof(predecessor, item, committing: committing)
           validate_frozen!(allocation)
-          receipt = original_void_receipt!(allocation, predecessor)
+          receipt = original_void_receipt!(allocation, predecessor, link: link)
           { allocation: allocation, item: item, predecessor: predecessor, proof: proof, void_receipt: receipt, link: link }
         end
         if detached && rows.map { |row| row[:predecessor].id }.uniq.size != 1
@@ -304,17 +304,21 @@ module TimeTracking
       raise Error, "The frozen Source work version is missing" unless line && line["source_time_entry_version"].is_a?(Integer) && line["source_time_entry_version"] >= 0
     end
 
-    def original_void_receipt!(allocation, predecessor)
+    def original_void_receipt!(allocation, predecessor, link: nil)
       receipt = AirePayrollEntryAcknowledgement.where(payroll_item: predecessor, time_tracking_import_id: allocation.time_tracking_import_id,
         source_time_entry_id: allocation.source_time_entry_id, source_line_key: allocation.line_key, status: "payment_voided").order(:id).last
       valid = receipt && receipt.line_contract? && receipt.source_user_uuid == allocation.verified_source_user_uuid &&
         receipt.total_hours == allocation.total_hours && receipt.regular_hours == allocation.regular_hours && receipt.overtime_hours == allocation.overtime_hours
       if detached?(allocation.time_tracking_source)
-        # p5.04: a void AIRE confirmed before it was detached stands as it
-        # was; any other needs local evidence (an undelivered outbox row is
-        # not AIRE's confirmation).
-        return receipt if valid && receipt.delivered_at.present?
+        # p5.04: only a correction AIRE itself accepted before it was
+        # detached keeps the void AIRE confirmed then. Every new detached
+        # correction needs local void evidence (an undelivered outbox row is
+        # never AIRE's confirmation).
+        if link&.accepted? && !Timekeeping::Retirement::OfflineReceiptVerifier.local?(link.accepted_receipt)
+          raise Error, "The prior exact Source void receipt is missing" unless valid && receipt.delivered_at.present?
 
+          return receipt
+        end
         return Timekeeping::Retirement::DetachedFinancialCorrectionService.local_void_evidence!(allocation, predecessor, error_class: Error)
       end
       raise Error, "The prior exact Source void receipt is missing" unless valid
@@ -391,12 +395,13 @@ module TimeTracking
         Timekeeping::Retirement::DetachedFinancialCorrectionService.detached_source?(source, @period.company)
     end
 
-    # p5.04: unvoided manual allocations on a retired source, while the gate is on.
+    # p5.04: manual allocations (in any state) on a retired source, while the gate is on.
     def detached_manual?(origin)
       return false unless Timekeeping::Retirement::DetachedCheckCorrectionGate.flag_on? &&
         Timekeeping::Retirement::DetachedCheckCorrectionGate.enabled_for?(@period.company)
 
-      origin.time_tracking_manual_allocations.not_voided.joins(:time_tracking_source).where(time_tracking_sources: { active: false }).exists?
+      # Voided ones too: manual provenance stays manual after its reversal.
+      origin.time_tracking_manual_allocations.joins(:time_tracking_source).where(time_tracking_sources: { active: false }).exists?
     end
 
     def validate_receipt!(source, link)

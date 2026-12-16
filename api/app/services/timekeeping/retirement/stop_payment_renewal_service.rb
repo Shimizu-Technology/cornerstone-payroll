@@ -36,6 +36,9 @@ module Timekeeping
             prior.original_amount_cents == @request.original_amount_cents
           raise Refusal, "A renewal must extend proof of the same check, number and amount"
         end
+        if CheckNonClearingProof.exists?(company_id: company.id, prior_proof_id: prior.id)
+          raise Refusal, "This stop payment was already renewed. Renew the latest one."
+        end
         unless @request.stop_payment?
           raise Refusal, "Renew a stop payment with the bank's stop-payment confirmation"
         end

@@ -721,12 +721,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_100000) do
     t.index ["company_id", "idempotency_key"], name: "idx_cncp_idempotency", unique: true
     t.index ["company_id", "pay_period_id", "payroll_item_id", "created_at"], name: "idx_cncp_lookup"
     t.index ["company_id", "payroll_item_id", "normalized_check_number"], name: "idx_cncp_one_retirement_per_instrument", unique: true, where: "((operation_kind)::text = ANY ((ARRAY['detached_check_reissue'::character varying, 'detached_whole_payroll_void'::character varying])::text[]))"
+    t.index ["company_id", "prior_proof_id"], name: "idx_cncp_one_renewal_per_proof", unique: true, where: "(prior_proof_id IS NOT NULL)"
     t.index ["confirmed_by_user_id"], name: "idx_cncp_confirmed_by"
     t.index ["external_workforce_snapshot_id", "company_id", "source_system"], name: "idx_cncp_snapshot"
     t.index ["id", "company_id"], name: "idx_cncp_tenant_key", unique: true
     t.index ["pay_period_id", "company_id"], name: "idx_cncp_pay_period"
     t.index ["payroll_item_id", "company_id"], name: "idx_cncp_payroll_item"
-    t.index ["prior_proof_id", "company_id"], name: "idx_cncp_prior_proof", where: "(prior_proof_id IS NOT NULL)"
     t.check_constraint "((proof_kind::text <> ALL (ARRAY['bank_stop_payment_confirmed'::character varying, 'bank_dishonored_and_stop_placed'::character varying]::text[])) OR stop_payment_expires_on IS NOT NULL) AND (stop_payment_expires_on IS NULL OR stop_payment_expires_on >= confirmed_on)", name: "cncp_stop_payment_expiry_check"
     t.check_constraint "(operation_kind::text = 'detached_check_reissue'::text) = (replacement_check_number IS NOT NULL AND btrim(replacement_check_number::text) <> ''::text)", name: "cncp_replacement_check"
     t.check_constraint "(operation_kind::text = 'stop_payment_renewal'::text) = (prior_proof_id IS NOT NULL)", name: "cncp_prior_proof_check"

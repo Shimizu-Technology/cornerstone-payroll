@@ -161,6 +161,46 @@ RSpec.describe "Detached legacy check corrections", :check_write_guard, :detache
         expect(response).to have_http_status(:ok)
       end
 
+      it "judges only the renewal tip: a newer, shorter renewal replaces an older, longer expiry" do
+        today = PayrollBusinessClock.today
+        reissue!(check, stop_payment_expires_on: (today + 180).iso8601)
+        root = CheckNonClearingProof.sole
+        renewal = stop_payment_params(check, original_check_number: "9000", original_amount_cents: "51234",
+          prior_proof_id: root.id.to_s, stop_payment_expires_on: (today + 10).iso8601)
+        post_proof("stop_payment_renewal", renewal)
+        expect(response).to have_http_status(:created), response.body
+        tip = CheckNonClearingProof.where(prior_proof_id: root.id).sole
+        expect(root.renewal_tip).to eq(tip)
+        expect(root.effective_stop_payment_expires_on).to eq(today + 10)
+        expect(root.active_on?(today + 20)).to be(false)
+
+        allow(PayrollBusinessClock).to receive(:today).and_return(today + 20)
+        expect(released?(item)).to be(false)
+        expect { item.reload.ensure_financial_source_payment_ready! }.to raise_error(policy::Refusal, policy::ORIGINAL_STOP_LAPSED)
+
+        # The root is no longer the tip, so it cannot be renewed again.
+        post_proof("stop_payment_renewal", renewal.merge(idempotency_key: "renew-the-root-again", stop_payment_expires_on: (today + 200).iso8601))
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["error"]).to match(/already renewed/)
+      end
+
+      it "keeps the hold after the flag is turned off in a demo or rehearsal scope" do
+        today = PayrollBusinessClock.today
+        reissue!(check, stop_payment_expires_on: today.iso8601)
+        enable_detached_gate!("false")
+        allow(PayrollBusinessClock).to receive(:today).and_return(today + 1)
+        expect(Timekeeping::Retirement::DetachedCheckCorrectionGate.eligible_scope?(check.company)).to be(true)
+        expect { item.reload.ensure_financial_source_payment_ready! }.to raise_error(policy::Refusal, policy::ORIGINAL_STOP_LAPSED)
+      end
+
+      it "never runs the proof check for a live real company in production, even with the flag on" do
+        allow(Rails.env).to receive(:production?).and_return(true)
+        expect(Timekeeping::Retirement::DetachedCheckCorrectionGate.eligible_scope?(check.company)).to be(false)
+        expect(policy).not_to receive(:verify_replacement_release!)
+        expect(CheckNonClearingProof).not_to receive(:where)
+        item.reload.ensure_financial_source_payment_ready!
+      end
+
       it "holds the replacement once the original shows an unreversed clearing" do
         reissue!(check)
         allow(policy).to receive(:cleared?).and_call_original

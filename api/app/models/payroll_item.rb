@@ -481,8 +481,10 @@ class PayrollItem < ApplicationRecord
   def ensure_financial_source_payment_ready!
     TimeTracking::FinancialCorrectionService.require_payment_ready!(self)
     PayrollSourceFreshness.require_release_ready!(pay_period)
-    # p5.04: a replacement check is released only while the check it replaced is still blocked.
-    if Timekeeping::Retirement::DetachedCheckCorrectionGate.flag_on?
+    # p5.04: a replacement check is released only while the check it replaced
+    # is still blocked, even after the flag is turned off; never queried for
+    # a live real company in production.
+    if Timekeeping::Retirement::DetachedCheckCorrectionGate.eligible_scope?(company)
       Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.verify_replacement_release!(self)
     end
   rescue TimeTracking::FinancialCorrectionService::Error, PayrollSourceFreshness::Error => e

@@ -97,7 +97,8 @@ class CreateCheckNonClearingProofs < ActiveRecord::Migration[8.1]
       t.index %i[pay_period_id company_id], name: :idx_cncp_pay_period
       t.index %i[external_workforce_snapshot_id company_id source_system], name: :idx_cncp_snapshot
       t.index :confirmed_by_user_id, name: :idx_cncp_confirmed_by
-      t.index %i[prior_proof_id company_id], where: "prior_proof_id IS NOT NULL", name: :idx_cncp_prior_proof
+      # Strictly linear renewals: each proof is renewed at most once.
+      t.index %i[company_id prior_proof_id], unique: true, where: "prior_proof_id IS NOT NULL", name: :idx_cncp_one_renewal_per_proof
 
       t.check_constraint "source_system = 'aire'", name: :cncp_source_system_check
       t.check_constraint "operation_kind IN (#{quoted(OPERATION_KINDS)})", name: :cncp_operation_kind_check

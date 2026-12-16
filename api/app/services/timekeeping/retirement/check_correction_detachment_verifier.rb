@@ -319,8 +319,10 @@ module Timekeeping
             PayrollItem.where(id: target.id).update_all(voided: true, voided_at: Time.current)
             raise "status did not hide the clearing" unless CheckReconciliationStatus.for(PayrollItem.find(target.id)) == "voided"
 
+            # This paycheck's own clearing refusal, read from its clearing
+            # history, never another paycheck's missing proof.
             blockers = PayrollRevisionPaymentPreflight.new(pay_period: target.pay_period).call[:blockers]
-            raise Policy::Refusal, "preflight refused" if blockers.any? { |blocker| blocker.include?("record verified bank non-clearing proof") }
+            raise Policy::Refusal, "preflight refused" if blockers.include?("Employee check #{target.check_number}: #{Policy::CHECK_CLEARED}")
           },
           "partial_allocations" => lambda {
             target = item
@@ -451,14 +453,16 @@ module Timekeeping
         imports = TimeTrackingImport.where(id: target.time_tracking_entry_allocations.select(:time_tracking_import_id)).to_a
         evidence = EmployeeHoursEvidence.new(employee: target.employee, actor: @actor).call
         PaymentCancellationSyncState.for(target)
-        links = TimeTrackingFinancialCorrectionLink.where(company_id: company.id).where.not(accepted_at: nil).order(id: :desc).limit(50).to_a
+        accepted_links = TimeTrackingFinancialCorrectionLink.where(company_id: company.id).where.not(accepted_at: nil)
+        verified = 0
+        accepted_links.find_each { |link| verified += 1 if OfflineReceiptVerifier.verify!(link) }
         detail = {
           "receipts_read" => target.aire_payroll_entry_acknowledgements.count,
           "status_summaries_read" => imports.count { |import| TimeTracking::AllocationStatusSummary.call(import).is_a?(Hash) },
           "payment_sync_read" => true,
           "hours_evidence_saved_only" => %w[unavailable not_linked].include?(evidence[:status].to_s),
-          "accepted_receipts_verified" => links.count { |link| OfflineReceiptVerifier.verify!(link) },
-          "accepted_receipts" => links.size
+          "accepted_receipts_verified" => verified,
+          "accepted_receipts" => accepted_links.count
         }
         passed = detail["receipts_read"].positive? && detail["status_summaries_read"] == imports.size && imports.any? &&
           detail["hours_evidence_saved_only"] && detail["accepted_receipts_verified"] == detail["accepted_receipts"]

@@ -70,21 +70,35 @@ class CheckNonClearingProof < ApplicationRecord
     retirements.where(company_id: item.company_id, payroll_item_id: item.id, normalized_check_number: identity)
   end
 
-  # The latest stop-payment expiry in this proof's renewal chain: its own and
-  # every renewal appended after it for the same instrument.
-  def effective_stop_payment_expires_on
-    renewals = self.class.where(company_id: company_id, payroll_item_id: payroll_item_id,
-      normalized_check_number: normalized_check_number, original_amount_cents: original_amount_cents, operation_kind: RENEWAL)
-      .where("id > ?", id)
-    [ stop_payment_expires_on, *renewals.pluck(:stop_payment_expires_on) ].compact.max
+  # The current tip of this proof's renewal chain. Renewals are strictly
+  # linear (each proof is renewed at most once, a unique index and the
+  # insert guard), so the chain is walked one renewal at a time to its end.
+  def renewal_tip
+    tip = self
+    seen = Set[id]
+    while (renewal = self.class.find_by(company_id: company_id, prior_proof_id: tip.id))
+      raise ActiveRecord::RecordInvalid, renewal if seen.include?(renewal.id)
+
+      seen << renewal.id
+      tip = renewal
+    end
+    tip
   end
 
-  # Whether this proof still blocks presentment on the given Guam business
-  # date. A stop payment that has lapsed no longer proves anything.
-  def active_on?(date)
-    return true unless STOP_PAYMENT_KINDS.include?(proof_kind)
+  # The bank's current answer is the tip's: a later renewal with a shorter
+  # expiry replaces an earlier, longer one.
+  def effective_stop_payment_expires_on
+    renewal_tip.stop_payment_expires_on
+  end
 
-    (expires = effective_stop_payment_expires_on).present? && expires >= date
+  # Whether this proof's chain still blocks presentment on the given Guam
+  # business date, judged by its tip alone. A lapsed stop payment no longer
+  # proves anything.
+  def active_on?(date)
+    tip = renewal_tip
+    return true unless STOP_PAYMENT_KINDS.include?(tip.proof_kind)
+
+    tip.stop_payment_expires_on.present? && tip.stop_payment_expires_on >= date
   end
 
   def readonly?

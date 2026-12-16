@@ -25,7 +25,14 @@ module Timekeeping
       end
 
       def enabled_for?(company, env: ENV)
-        return false unless flag_on?(env) && company
+        flag_on?(env) && eligible_scope?(company, env: env)
+      end
+
+      # Where detached corrections could ever have run, flag aside: a demo
+      # company, a non-production build or a validated rehearsal. Never a
+      # live real company in production.
+      def eligible_scope?(company, env: ENV)
+        return false unless company
 
         company.demo? || !Rails.env.production? || validated_rehearsal?(env)
       end

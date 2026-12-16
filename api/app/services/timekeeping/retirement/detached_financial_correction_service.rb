@@ -74,12 +74,35 @@ module Timekeeping
       end
 
       # Unchanged work in v1: the corrected paycheck keeps the original's rate,
-      # employment type and frozen timekeeping context.
+      # employment type, frozen timekeeping context, its hours in each priced
+      # rate bucket, its earnings lines and custom earnings, and its gross pay
+      # to the cent. Moving the same REG/OT between differently priced
+      # buckets, or changing a frozen earning, fails closed.
       def self.verify_unchanged_work!(origin, item, error_class:)
         return if item.pay_rate.to_d == origin.pay_rate.to_d && item.employment_type == origin.employment_type &&
-          item.timekeeping_context_snapshot.to_h == origin.timekeeping_context_snapshot.to_h
+          item.timekeeping_context_snapshot.to_h == origin.timekeeping_context_snapshot.to_h &&
+          wage_buckets(item) == wage_buckets(origin) && frozen_earnings(item) == frozen_earnings(origin) &&
+          DetachedInstrumentRetirementPolicy.cents(item.gross_pay) == DetachedInstrumentRetirementPolicy.cents(origin.gross_pay)
 
-        raise error_class, "Changed wages need their separate reviewed workflow; a detached correction keeps the original rate"
+        raise error_class, "Changed wages need their separate reviewed workflow; a detached correction keeps the original pay"
+      end
+
+      # Each priced bucket with hours, by its rate identity: label, exact
+      # rate and exact hours of each kind.
+      def self.wage_buckets(item)
+        item.wage_rate_hours.filter_map do |bucket|
+          hours = %w[regular_hours overtime_hours holiday_hours pto_hours].map { |key| BigDecimal(bucket[key].to_s) }
+          next if hours.all?(&:zero?)
+
+          [ bucket["employee_wage_rate_id"].to_s, bucket["label"].to_s, BigDecimal(bucket["rate"].to_s).to_s("F"), *hours.map { |value| value.to_s("F") } ]
+        end.sort
+      end
+
+      def self.frozen_earnings(item)
+        lines = item.payroll_item_earnings.map do |earning|
+          [ earning.category.to_s, earning.label.to_s, earning.hours.to_d.to_s("F"), earning.rate.to_d.to_s("F"), earning.amount.to_d.to_s("F") ]
+        end
+        [ lines.sort, TimeTracking::CanonicalPayload.canonicalize(Array(item.custom_earnings)) ]
       end
 
       Succession = Data.define(:predecessor_id, :successor_id, :accepted, :superseded)
@@ -132,6 +155,7 @@ module Timekeeping
       # newest verified AIRE snapshot.
       def self.local_acceptance(payload:, predecessor:, evidence:, actor:, company:, error_class:)
         raise error_class, "A payroll admin must commit a detached correction" unless actor && actor.organization_id == company.organization_id
+        raise error_class, "A detached correction needs local evidence of the prior check's void" unless evidence.is_a?(LocalVoidEvidence)
 
         proof = evidence.detail["proof_id"] && CheckNonClearingProof.find_by(id: evidence.detail["proof_id"], company_id: company.id)
         snapshot = proof&.external_workforce_snapshot ||

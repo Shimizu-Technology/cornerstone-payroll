@@ -123,16 +123,16 @@ RSpec.describe Timekeeping::Retirement::DetachedCheckReissueService, :check_writ
 
     it "takes a padded copy of the number as the same check, and keeps the paycheck's own spelling" do
       check.item.update_columns(check_number: "009000")
-      receipts = AirePayrollEntryAcknowledgement.where(id: check.receipts.map(&:id)).order(:id).map(&:attributes)
       AirePayrollEntryAcknowledgement.where(id: check.receipts.map(&:id)).update_all(payment_reference: "009000")
+      receipts = AirePayrollEntryAcknowledgement.where(id: check.receipts.map(&:id)).order(:id).map(&:attributes)
       reissue!(check, original_check_number: "9000")
       proof = CheckNonClearingProof.sole
       expect(proof).to have_attributes(original_check_number: "009000", normalized_check_number: "9000")
       expect(proof.result_payload).to include("original_check_number" => "009000", "normalized_check_number" => "9000")
       expect(item.reload.reprint_of_check_number).to eq("009000")
-      # The original AIRE receipts are never touched.
-      expect(AirePayrollEntryAcknowledgement.where(id: check.receipts.map(&:id)).order(:id).map { |row| row.attributes.except("payment_reference") })
-        .to eq(receipts.map { |row| row.except("payment_reference") })
+      # The original AIRE receipts are never touched, their check reference included.
+      expect(AirePayrollEntryAcknowledgement.where(id: check.receipts.map(&:id)).order(:id).map(&:attributes)).to eq(receipts)
+      expect(receipts.map { |row| row["payment_reference"] }.uniq).to eq([ "009000" ])
     end
 
     it "refuses a cleared check" do
@@ -209,7 +209,7 @@ RSpec.describe Timekeeping::Retirement::DetachedCheckReissueService, :check_writ
     end
 
     {
-      "status" => "payment_cancelled", "external_payroll_item_id" => "0", "source_time_entry_id" => "999",
+      "event_id" => "not-the-receipt-event", "status" => "payment_cancelled", "external_payroll_item_id" => "0", "source_time_entry_id" => "999",
       "source_line_key" => "flight:999", "source_user_uuid" => "00000000-0000-0000-0000-000000000000",
       "regular_hours" => "4.00", "overtime_hours" => "2.00", "total_hours" => "7.00", "source_kind" => "carryover",
       "payment_method" => "direct_deposit", "payment_reference" => "9999"

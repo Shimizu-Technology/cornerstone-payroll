@@ -135,6 +135,18 @@ RSpec.describe CreateCheckNonClearingProofs, :detached_check_corrections do
         original_check_number: "9001", normalized_check_number: "9001")
     end
 
+    it "keeps renewals strictly linear: only the current tip can be renewed" do
+      insert!(idempotency_key: "root")
+      root = CheckNonClearingProof.sole
+      insert!(operation_kind: "stop_payment_renewal", prior_proof_id: root.id, idempotency_key: "first-renewal")
+      refused(/current tip/, operation_kind: "stop_payment_renewal", prior_proof_id: root.id, idempotency_key: "second-from-root")
+      tip = CheckNonClearingProof.find_by!(idempotency_key: "first-renewal")
+      expect { insert!(operation_kind: "stop_payment_renewal", prior_proof_id: tip.id, idempotency_key: "from-tip") }
+        .to change(CheckNonClearingProof, :count).by(1)
+      index = ApplicationRecord.connection.indexes(:check_non_clearing_proofs).find { |row| row.name == "idx_cncp_one_renewal_per_proof" }
+      expect(index).to have_attributes(unique: true, columns: %w[company_id prior_proof_id], where: "(prior_proof_id IS NOT NULL)")
+    end
+
     it "allows one retirement per instrument, and appended renewals" do
       insert!
       refused(/idx_cncp_one_retirement_per_instrument/, operation_kind: "detached_check_reissue", replacement_check_number: "9100")

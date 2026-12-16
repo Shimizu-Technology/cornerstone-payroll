@@ -140,22 +140,36 @@ RSpec.describe Timekeeping::Retirement::DetachedFinancialCorrectionService, :che
       .to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Changed wages/)
   end
 
-  it "fails closed on manual-only work on the retired source" do
-    worker = create(:employee, company: company, pay_rate: 25)
-    manual_only = create(:payroll_item, company: company, employee: worker, pay_period: original_period, net_pay: 0, gross_pay: 0,
-      check_number: nil, hours_worked: 0, overtime_hours: 0)
-    TimeTrackingManualAllocation.insert!({ company_id: company.id, time_tracking_source_id: source.id, pay_period_id: original_period.id,
-      payroll_item_id: manual_only.id, employee_id: worker.id, created_by_id: actor.id, source_user_uuid: SecureRandom.uuid,
-      source_time_entry_id: "77", source_time_entry_version: 1, original_work_date: original_period.start_date, regular_hours: 2,
-      overtime_hours: 0, status: "committed", reconciliation_note: "Synthetic manual work on the retired source",
-      commit_command_id: SecureRandom.uuid, issue_command_id: SecureRandom.uuid, void_command_id: SecureRandom.uuid,
-      created_at: Time.current, updated_at: Time.current })
+  [ "committed", "voided" ].each do |manual_status|
+    it "fails closed on manual-only work on the retired source (#{manual_status})" do
+      worker = create(:employee, company: company, pay_rate: 25)
+      manual_only = create(:payroll_item, company: company, employee: worker, pay_period: original_period, net_pay: 0, gross_pay: 0,
+        check_number: nil, hours_worked: 0, overtime_hours: 0)
+      TimeTrackingManualAllocation.insert!({ company_id: company.id, time_tracking_source_id: source.id, pay_period_id: original_period.id,
+        payroll_item_id: manual_only.id, employee_id: worker.id, created_by_id: actor.id, source_user_uuid: SecureRandom.uuid,
+        source_time_entry_id: "77", source_time_entry_version: 1, original_work_date: original_period.start_date, regular_hours: 2,
+        overtime_hours: 0, status: manual_status, reconciliation_note: "Synthetic manual work on the retired source",
+        commit_command_id: SecureRandom.uuid, issue_command_id: SecureRandom.uuid, void_command_id: SecureRandom.uuid,
+        created_at: Time.current, updated_at: Time.current })
+      record_proof!
+      void_original!
+      correction = PayPeriodCorrectionService.create_correction_run!(source_pay_period: original_period.reload, actor: actor,
+        reason: "Correct the mistaken deduction")
+      copy = correction.payroll_items.find_by!(employee: worker)
+      expect { TimeTracking::FinancialCorrectionService.new(pay_period: correction, actor: actor).plans(committing: true, item: copy) }
+        .to raise_error(TimeTracking::FinancialCorrectionService::Error, /Manual AIRE allocations/)
+    end
+  end
+
+  it "fails closed when a frozen earning line changed, even with the same amounts" do
     record_proof!
     void_original!
-    correction = PayPeriodCorrectionService.create_correction_run!(source_pay_period: original_period.reload, actor: actor,
-      reason: "Correct the mistaken deduction")
-    expect { TimeTracking::FinancialCorrectionService.new(pay_period: correction, actor: actor).plans(committing: true) }
-      .to raise_error(TimeTracking::FinancialCorrectionService::Error, /Manual AIRE allocations/)
+    expect do
+      corrective_run! do |item|
+        earning = item.payroll_item_earnings.order(:id).first
+        earning.update_columns(hours: earning.hours.to_d + 1)
+      end
+    end.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Changed wages/)
   end
 
   it "records the locally accepted link when a demo company commits the correction" do
@@ -167,6 +181,28 @@ RSpec.describe Timekeeping::Retirement::DetachedFinancialCorrectionService, :che
     expect(link).to be_accepted
     expect(Timekeeping::Retirement::OfflineReceiptVerifier.local?(link.accepted_receipt)).to be(true)
     expect(link.aire_payroll_entry_acknowledgements).to be_empty
+  end
+
+  context "with work in two differently priced rate buckets" do
+    let!(:night_rate) { create(:employee_wage_rate, employee: employee, rate: 40, label: "Night Hours", is_primary: false) }
+    let(:original_wage_rate_hours) do
+      [ { "employee_wage_rate_id" => rate.id, "label" => "Flight Hours", "rate" => 25, "regular_hours" => 2, "overtime_hours" => 0 },
+        { "employee_wage_rate_id" => night_rate.id, "label" => "Night Hours", "rate" => 40, "regular_hours" => 2, "overtime_hours" => 0 } ]
+    end
+
+    it "keeps the same buckets, and fails closed when the same hours move between them" do
+      record_proof!
+      void_original!
+      expect do
+        corrective_run! do |item|
+          moved = item.wage_rate_hours.map do |bucket|
+            bucket.merge("regular_hours" => bucket["label"] == "Flight Hours" ? 3 : 1)
+          end
+          item.update_columns(custom_columns_data: item.custom_columns_data.merge("wage_rate_hours" => moved))
+        end
+      end.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Changed wages/)
+      expect(described_class.wage_buckets(original_item.reload).size).to eq(2)
+    end
   end
 
   describe "succession of the frozen work" do
@@ -245,5 +281,35 @@ RSpec.describe "A pre-detachment AIRE correction read offline", :detached_check_
     expect(service.accepted_chain_proof!(link.reload)).to include(void_event_id: rows.sole[:void_receipt].event_id)
     expect(TimeTracking::FinancialCorrectionService.require_payment_ready!(item.reload)).to be(true)
     expect(CheckNonClearingProof.count).to eq(0)
+  end
+end
+
+# p5.04 (#901): a payroll voided while AIRE was connected, corrected for the
+# first time only after AIRE is detached, needs local bank proof for its
+# check. The AIRE void receipt alone never stands in, and the refusal is a
+# clean error.
+RSpec.describe "A new detached correction after a remote-only void", :detached_check_corrections do
+  include_context "detached AIRE correction fixtures"
+
+  it "refuses cleanly instead of taking the remote void as local evidence" do
+    allocation
+    PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: original_period,
+      actor: actor, reason: "Correct the mistaken deduction")
+    AirePayrollEntryAcknowledgement.where(company_id: company.id).find_each { |receipt| receipt.mark_delivered!(at: Time.current) }
+    expect(AirePayrollEntryAcknowledgement.where(payroll_item: original_item, status: "payment_voided")).to exist
+    source.update!(active: false)
+    enable_detached_gate!
+    allow(TimeTracking::Client).to receive(:new).and_raise("TimeTracking::Client must not be built while AIRE is detached")
+
+    correction = PayPeriodCorrectionService.create_correction_run!(source_pay_period: original_period.reload, actor: actor,
+      reason: "Correct the mistaken deduction")
+    item = correction.payroll_items.find_by!(employee: employee)
+    PayrollCalculator.for(employee, item).calculate
+    item.save!
+    correction.update!(status: "calculated")
+    lifecycle = PayPeriodLifecycleService.new(pay_period: correction, actor: actor)
+    lifecycle.approve!
+    expect { lifecycle.commit! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /active bank non-clearing proof/)
+    expect(TimeTrackingFinancialCorrectionLink.where(payroll_item: item)).to be_empty
   end
 end
