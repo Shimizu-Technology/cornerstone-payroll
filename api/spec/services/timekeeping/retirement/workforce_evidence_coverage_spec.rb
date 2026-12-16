@@ -103,6 +103,20 @@ RSpec.describe "Retained workforce evidence hold coverage (p5.01)" do
     expect(holds_over(later, scope_kind: "date_range", covers_from: "2027-01-07", covers_through: "2027-01-07")).to be(false)
   end
 
+  it "keeps every record whose dates fall either side of a hold in the SQL prefilter, as the exact check does" do
+    split = aire_pay_document_item(907, pay_document_delivery_id: 901, reference: "stmt-split",
+      document_date: "2026-10-19", period_start: "2026-10-05", period_end: "2026-10-19").merge("snapshot" => { "source_work_date" => "2026-10-01" })
+    later = later_snapshot!([ bundle_record("pay_document_item", split) ], key: "aire-later-split")
+    from = Date.new(2026, 10, 3)
+    expect(Timekeeping::Retirement::WorkforceEvidenceDates.overlaps?(split, from, from)).to be(true)
+    candidates = TenantScope.with_company(company.id) do
+      ExternalWorkforceSnapshotRecord.where(snapshot_id: later.id).where(Timekeeping::Retirement::WorkforceEvidenceDates.candidate_sql(from, from)).count
+    end
+    expect(candidates).to eq(1)
+    expect(holds_over(later, scope_kind: "date_range", covers_from: "2026-10-03", covers_through: "2026-10-03")).to be(true)
+    expect(holds_over(later, scope_kind: "date_range", covers_from: "2026-10-21", covers_through: "2026-10-21")).to be(false)
+  end
+
   it "holds by a worker only within the worker hold's dates, when it has them" do
     expect(holds_over(first_snapshot, scope_kind: "employee", employee_id: ana.id)).to be(true)
     expect(holds_over(first_snapshot, scope_kind: "employee", employee_id: ana.id, covers_from: "2026-11-01", covers_through: "2026-11-30"))
@@ -118,8 +132,18 @@ RSpec.describe "Retained workforce evidence hold coverage (p5.01)" do
     ], key: "aire-later-future")
     retain_until = retention.retain_until(later)
     expect(retain_until).to be > later.completed_at + described_retention
-    expect(retain_until.in_time_zone("Pacific/Guam").to_date).to eq(Date.new(2034, 7, 1))
+    expect(retain_until.in_time_zone("Pacific/Guam").to_date).to eq(Date.new(2034, 6, 30))
     expect(retention.retain_until(first_snapshot)).to eq(first_snapshot.completed_at + described_retention)
+  end
+
+  it "runs retention from the latest valid date, never a malformed one, with no extra day for a calendar date" do
+    later = later_snapshot!([
+      bundle_record("pay_document_item", aire_pay_document_item(906, pay_document_delivery_id: 901, reference: "stmt-malformed",
+        document_date: "2030-06-15", period_start: "2030-06-01", period_end: "2030-06-15").merge("pay_date" => "2031-99-99"))
+    ], key: "aire-later-malformed")
+    retain_until = retention.retain_until(later).in_time_zone("Pacific/Guam")
+    expect(retain_until.to_date).to eq(Date.new(2034, 6, 15))
+    expect(retain_until).to eq(Time.find_zone("Pacific/Guam").local(2030, 6, 15).end_of_day + described_retention)
   end
 
   def described_retention

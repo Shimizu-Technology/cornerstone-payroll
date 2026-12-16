@@ -59,6 +59,25 @@ RSpec.describe "Retained workforce evidence restore integrity (p5.01)" do
       expect(report.dig("sections", "audit_links")).to include("snapshot_audit_recorded" => false, "intact" => false)
     end
 
+    it "fails closed, without raising, on a completion record count that is not strictly a whole number" do
+      total = in_company { ExternalWorkforceSnapshotRecord.where(snapshot_id: snapshot.id).count }
+      [ "\"#{total}junk\"", "{}", "[]", "true", "null", "#{total}.5" ].each do |json|
+        tamper! do
+          AuditLog.where(company_id: company.id, record_type: "ExternalWorkforceSnapshot", record_id: snapshot.id,
+            action: "external_workforce_history#snapshot_completed")
+            .update_all([ "metadata = jsonb_set(metadata, '{record_total}', ?::jsonb)", json ])
+        end
+        report = restorer.restore(snapshot_id: snapshot.id)
+        expect(report.dig("sections", "audit_links")).to include("snapshot_audit_recorded" => false, "intact" => false), json
+      end
+      tamper! do
+        AuditLog.where(company_id: company.id, record_type: "ExternalWorkforceSnapshot", record_id: snapshot.id,
+          action: "external_workforce_history#snapshot_completed")
+          .update_all([ "metadata = jsonb_set(metadata, '{record_total}', ?::jsonb)", "\"#{total}\"" ])
+      end
+      expect(restorer.restore(snapshot_id: snapshot.id).dig("sections", "audit_links", "snapshot_audit_recorded")).to be(true)
+    end
+
     it "restores both snapshots after a later one legitimately updates a statement, and checks both lines of provenance (P1-3)" do
       converter = ExternalWorkforceHistory::StatementObligationConverter.new
       original = in_company { ExternalWorkforceStatementRecord.find_by!(source_record_id: "pay_document_item:802") }
@@ -330,6 +349,19 @@ RSpec.describe "Retained workforce evidence restore integrity (p5.01)" do
         event_id: "cornerstone:entry:legacy-501", source_time_entry_id: "501", source_user_id: "11", status: "imported",
         occurred_at: Time.current)
       expect(receipts).to include("entry_acknowledgements_missing" => 0, "entry_acknowledgements_unreconciled" => 0, "intact" => true)
+    end
+
+    it "compares allocation hours to the payload line rounded to cents, as the allocation was recorded" do
+      tamper! do
+        payload = import.raw_payload.deep_dup
+        payload["employees"].first["adjustments"].first.merge!("total_hours" => "6.004", "regular_hours" => "5.004", "overtime_hours" => "1.0")
+        payload["export"]["checksum"] = TimeTracking::CanonicalPayload.checksum(payload.except("export"))
+        import.update_columns(raw_payload: payload, external_batch_checksum: payload["export"]["checksum"],
+          source_payload_hash: payload["export"]["checksum"])
+      end
+      payable_line!
+      acknowledge!("imported")
+      expect(receipts).to include("payable_lines_hours_mismatch" => 0, "intact" => true)
     end
 
     it "fails when an allocation and its acknowledgement both drift from the checksummed payload line's hours" do

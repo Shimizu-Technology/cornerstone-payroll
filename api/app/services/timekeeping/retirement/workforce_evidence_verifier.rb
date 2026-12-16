@@ -353,12 +353,13 @@ module Timekeeping
 
         search = WorkforceEvidenceSearch.new(company: company)
         audits_before = retrieval_audits(record)
-        # Within the record's own snapshot, so a source ID or worker repeated
-        # across more snapshots than a page holds can't push it off page 1.
+        # Within the record's own snapshot and type, so a source ID or worker
+        # repeated across snapshots, or other records of that worker on that
+        # day, can't push it off page 1.
         by_id = search.search(actor: owner, filters: { record_type: record.record_type, source_id: record.source_id,
                                                        snapshot_id: record.snapshot_id })
         by_worker = search.search(actor: owner, filters: { employee_id: employee_id, work_from: work_date, work_through: work_date,
-                                                           snapshot_id: record.snapshot_id })
+                                                           snapshot_id: record.snapshot_id, record_type: record.record_type })
         opened = search.retrieve(actor: owner, record_id: record.id)
         revisions = opened.dig(:source_revisions, :revisions)
         expected_revisions = in_company do

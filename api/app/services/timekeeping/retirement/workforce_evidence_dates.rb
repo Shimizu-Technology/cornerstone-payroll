@@ -27,18 +27,25 @@ module Timekeeping
       # Clock times, not instants, on a record that has a work_date.
       CLOCK_KEYS = %w[start_time end_time].freeze
       RANGE_PAIRS = [ %w[start_date end_date], %w[period_start period_end], %w[work_period_start work_period_end] ].freeze
-      # Intervals whose ends may fall either side of a hold: a time entry's
-      # clock-in and clock-out, a break's start and end.
-      INTERVAL_PAIRS = [ %w[clock_in_at clock_out_at], %w[start_time end_time] ].freeze
       NESTED = "snapshot"
-      DATE_PATHS = [ nil, NESTED ].flat_map do |prefix|
-        (DATE_KEYS + RANGE_PAIRS.flatten + INSTANT_KEYS).uniq.map { |key| "canonical_payload::jsonb #>> '{#{[ prefix, key ].compact.join(',')}}'" }
-      end.freeze
-      # The latest ISO date any dated key of a record names, before reading
-      # it in Guam (a UTC instant or overnight work may reach a day later).
-      LATEST_DATE_SQL = "max(GREATEST(#{DATE_PATHS.map { |path|
-        "CASE WHEN left(#{path}, 10) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN left(#{path}, 10) END"
-      }.join(', ')}))".freeze
+      # Every date-shaped value a record carries, at the top level or in its
+      # embedded snapshot (a UTC instant reads as its UTC date here).
+      SHAPED_DATES = [ nil, NESTED ].flat_map do |prefix|
+        (DATE_KEYS + RANGE_PAIRS.flatten + INSTANT_KEYS).uniq.map do |key|
+          path = "canonical_payload::jsonb #>> '{#{[ prefix, key ].compact.join(',')}}'"
+          "CASE WHEN left(#{path}, 10) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN left(#{path}, 10) END"
+        end
+      end.join(", ").freeze
+      # A record's span (span) runs from its earliest valid date to its
+      # latest, one Guam day later at most for an instant or overnight work.
+      # Its earliest and latest date-shaped strings bound that span (a
+      # malformed or placeholder one only widens them), so this keeps every
+      # record whose span could touch [:low + 1, :high].
+      CANDIDATE_SQL = "LEAST(#{SHAPED_DATES}) <= :high AND GREATEST(#{SHAPED_DATES}) >= :low".freeze
+      # Records that carry any key a date can come from, at the top level or
+      # in their embedded snapshot.
+      DATED_KEYS_SQL = "jsonb_exists_any(canonical_payload::jsonb, ARRAY[:keys]) OR " \
+                       "jsonb_exists_any(canonical_payload::jsonb -> 'snapshot', ARRAY[:keys])"
       ISO_DATE = /\A\d{4}-\d{2}-\d{2}/
       ISO_INSTANT = /\A\d{4}-\d{2}-\d{2}T/
 
@@ -59,31 +66,30 @@ module Timekeeping
       end
 
       # Records that could touch [from, through], read in SQL before the
-      # exact check: each date or instant widened a day on either side (a UTC
-      # instant's date, overnight work), and each range by its ends.
+      # exact check (overlaps?), always a superset of it: the record's
+      # earliest date-shaped value is on or before the last day, and its
+      # latest, a day later for a UTC instant or overnight work, on or after
+      # the first. The same whole-span semantics as span, so a record whose
+      # dates fall either side of a hold (a nested work date before it, a
+      # period after it) is kept.
       def candidate_sql(from, through)
-        low = (from - 1).iso8601
-        high = (through + 1).iso8601
-        clauses = [ nil, NESTED ].flat_map do |prefix|
-          path = ->(key) { "canonical_payload::jsonb #>> '{#{[ prefix, key ].compact.join(',')}}'" }
-          singles = (DATE_KEYS + INSTANT_KEYS).map do |key|
-            ActiveRecord::Base.sanitize_sql_array([ "left(#{path.call(key)}, 10) BETWEEN ? AND ?", low, high ])
-          end
-          ranges = (RANGE_PAIRS + INTERVAL_PAIRS).map do |first, last|
-            ActiveRecord::Base.sanitize_sql_array([ "(left(#{path.call(first)}, 10) <= ? AND left(#{path.call(last)}, 10) >= ?)", high, low ])
-          end
-          singles + ranges
-        end
-        clauses.join(" OR ")
+        ActiveRecord::Base.sanitize_sql_array([ CANDIDATE_SQL, { low: (from - 1).iso8601, high: through.iso8601 } ])
       end
 
-      # The latest Guam date the scope's records name, a day later for UTC
-      # instants and overnight work, or nil.
+      # The latest Guam date any of the scope's records touches, read exactly
+      # as holds read it (span): only real calendar dates count, so a
+      # malformed one never outranks a valid one, and only a UTC instant or
+      # overnight work reaches the next Guam day. nil when none is dated.
       def latest_date(scope)
-        latest = scope.pick(Arel.sql(LATEST_DATE_SQL))
-        latest && Date.iso8601(latest) + 1
-      rescue Date::Error
-        nil
+        keys = (DATE_KEYS + RANGE_PAIRS.flatten + INSTANT_KEYS).uniq
+        latest = nil
+        scope.where(DATED_KEYS_SQL, keys: keys).find_each(batch_size: 500) do |record|
+          last = span(record.payload)&.last
+          latest = last if last && (latest.nil? || last > latest)
+        rescue JSON::ParserError
+          next
+        end
+        latest
       end
 
       def days(payload)

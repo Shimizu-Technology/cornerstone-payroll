@@ -460,8 +460,10 @@ module Timekeeping
           end
       end
 
+      # Rounded to cents, as TimeTracking::EntryAllocationRecorder stores the
+      # allocation it records from the same line.
       def decimal(value)
-        BigDecimal(value.to_s.presence || "0")
+        BigDecimal(value.to_s.presence || "0").round(2)
       rescue ArgumentError
         nil
       end
@@ -528,7 +530,15 @@ module Timekeeping
         completed = AuditLog.where(company_id: company.id, record_type: "ExternalWorkforceSnapshot", record_id: snapshot.id,
           action: "external_workforce_history#snapshot_completed").order(:id).last
         metadata = completed&.metadata
-        metadata.is_a?(Hash) && metadata["bundle_sha256"] == snapshot.bundle_sha256 && metadata["record_total"].to_i == record_total
+        metadata.is_a?(Hash) && metadata["bundle_sha256"] == snapshot.bundle_sha256 && strict_count(metadata["record_total"]) == record_total
+      end
+
+      # A whole number, or a string of digits only; anything else (a suffix,
+      # an object, an array, a boolean, nil) is no count at all.
+      def strict_count(value)
+        return value if value.is_a?(Integer)
+
+        value.is_a?(String) && value.match?(/\A\d+\z/) ? Integer(value, 10) : nil
       end
 
       def conversion_reconciliation(snapshot, run)

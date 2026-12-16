@@ -166,6 +166,15 @@ RSpec.describe Timekeeping::Retirement::WorkforceEvidenceVerifier do
     expect(entry["detail"]).to include("found_by_type_and_id" => true, "found_by_worker_and_date" => true)
   end
 
+  # The worker's batch entry on the same day sorts ahead of the time entry;
+  # with one record a page it would fill page 1 without the type filter.
+  it "finds its time entry by worker and date ahead of the worker's other records that day" do
+    stub_const("Timekeeping::Retirement::WorkforceEvidenceSearch::PER_PAGE", 1)
+    entry = check(verifier.verify, "authorized_search_and_retrieval")
+    expect(entry["status"]).to eq("pass"), entry.inspect
+    expect(entry["detail"]).to include("found_by_worker_and_date" => true)
+  end
+
   it "verifies an entry's revisions by their total when more exist than a retrieval lists" do
     stub_const("Timekeeping::Retirement::WorkforceEvidenceSearch::MAX_LINKED", 1)
     entry = check(verifier.verify, "authorized_search_and_retrieval")
