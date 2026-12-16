@@ -64,8 +64,10 @@ module Api
         def create_with_phone(terms_version)
           phone = link_body_param(:phone)
           unless User.normalize_sign_in_phone(phone).then { |normalized| normalized && PhoneSignInRegions.allowed?(normalized) }
-            return render json: { error: "We can't text that number. Use a mobile number from: #{PhoneSignInRegions.labels.join(', ')}.",
-                                  code: "phone_number_unsupported", regions: PhoneSignInRegions.labels }, status: :unprocessable_content
+            places = PhoneSignInRegions.labels
+            message = places.any? ? "We can't text that number. Use a mobile number from: #{places.join(', ')}." : "Phone sign-up isn't available right now."
+            return render json: { error: message,
+                                  code: "phone_number_unsupported", regions: places }, status: :unprocessable_content
           end
 
           result = EmployeeLinks::ActivateByPhone.call(

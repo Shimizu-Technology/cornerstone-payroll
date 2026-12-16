@@ -196,31 +196,41 @@ describe('Employee app panel', () => {
     expect(screen.queryByRole('link', { name: 'Edit contact details' })).toBeNull();
   });
 
-  it('lets staff replace a phone login only after an in-person check and a reason, then prints the new code', async () => {
+  it('lets staff replace a phone login only after an in-person check and a reason, with their own step-up, then prints the new code', async () => {
     const active = { ...employee, status: 'active' as const, staff_actions: true, can_print_codes: true, activated_at: '2026-12-01T00:00:00Z',
       sign_in_method: 'phone' as const, sign_in_phone_last4: '0123' };
-    const user = openPanel(active, 'admin');
-    mocks.post.mockResolvedValue({
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({
       data: { ...active, status: 'invited' },
       print: { name: employee.name, code: 'ABCDEFGHJK', url: 'https://employees.example.test/activate', expires_at: employee.invite_expires_at },
-    });
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const user = openPanel(active, 'admin');
     expect(await screen.findByText('Signs in with phone ending 0123')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Replace phone login' }));
     const dialog = screen.getByRole('dialog');
     const submit = within(dialog).getByRole('button', { name: 'Replace and create code' });
-    await user.type(within(dialog).getByLabelText('Reason'), 'New number');
+    await user.type(within(dialog).getByLabelText('Reason (required)'), 'New number');
     expect((submit as HTMLButtonElement).disabled).toBe(true);
     await user.click(within(dialog).getByRole('checkbox', { name: 'I checked who this employee is in person.' }));
     await user.click(submit);
 
     expect(await screen.findByRole('dialog', { name: 'Print sign-up code' })).toBeTruthy();
-    expect(mocks.post).toHaveBeenCalledWith('/admin/employees/5/employee_app/replace_phone_login',
-      expect.objectContaining({ access_id: 10, reason: 'New number', identity_check_method: 'in_person' }), { companyId: 1 });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(/\/admin\/employees\/5\/employee_app\/replace_phone_login$/);
+    expect(JSON.parse(String(init?.body))).toEqual({ access_id: 10, reason: 'New number', identity_check_method: 'in_person' });
+    expect(mocks.post).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
-  it('never offers Replace phone login for an email login or to a client', async () => {
+  it('never offers Replace phone login on the client portal', async () => {
+    openPanel({ ...employee, status: 'active', staff_actions: true, can_print_codes: true, sign_in_method: 'phone' }, 'client');
+    await screen.findByText('Signs in with phone');
+    expect(screen.queryByRole('button', { name: 'Replace phone login' })).toBeNull();
+  });
+
+  it('never offers Replace phone login for an email login', async () => {
     openPanel({ ...employee, status: 'active', staff_actions: true, sign_in_method: 'email' }, 'admin');
-    await screen.findByRole('button', { name: 'Revoke access' });
+    await screen.findByRole('button', { name: 'Turn off app access' });
     expect(screen.queryByRole('button', { name: 'Replace phone login' })).toBeNull();
   });
 

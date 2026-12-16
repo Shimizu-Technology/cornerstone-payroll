@@ -338,6 +338,14 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       get "/api/v1/employee/links", headers: bearer("user_phone_1", sid: "sess_text_only")
       expect(response).to have_http_status(:forbidden)
       expect(MfaPolicy.step_up_level(user: invite.link.user)).to eq("second_factor")
+      # A live-update ticket too: refused without the second step, issued with it.
+      expect do
+        CableTicketService.issue!(user: invite.link.user, company_id: company.id, clerk_token_payload: { "sub" => "user_phone_1", "fva" => [ 0, -1 ] })
+      end.to raise_error(MfaPolicy::VerificationRequired)
+      ticket = CableTicketService.issue!(user: invite.link.user, company_id: company.id,
+        clerk_token_payload: { "sub" => "user_phone_1", "sid" => "sess_cable", "fva" => [ 0, 0 ], "two_factor_enabled" => true,
+                               "iat" => Time.current.to_i, "exp" => 5.minutes.from_now.to_i })
+      expect(ticket).to be_present
       expect(MfaPolicy.recently_step_up_verified?({ "fva" => [ 0, -1 ], "iat" => Time.current.to_i }, user: invite.link.user)).to be(false)
     end
 
@@ -394,9 +402,10 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(fresh.link.reload.user_id).to be_nil
 
       allow(clerk).to receive(:create_phone_user).and_return(success: true, user_id: "user_phone_9")
+      employee.update_columns(first_name: "Rylee")
       phone_activation(employee, code: fresh.code)
       expect_sign_in_phone
-      expect(pending.reload).to have_attributes(active: true, pending_clerk_user_id: "user_phone_9")
+      expect(pending.reload).to have_attributes(active: true, pending_clerk_user_id: "user_phone_9", name: employee.reload.display_name)
       expect(fresh.link.reload.user_id).to eq(pending.id)
     end
 
@@ -431,20 +440,37 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(invite.link.reload).to be_active
     end
 
-    def replace!(**options)
+    let(:org_admin) { create(:user, role: :org_admin, company: company, clerk_id: "user_org_admin") }
+
+    def replace!(actor: org_admin, **options)
       as_staff_in(company) do
-        EmployeeLinks::ReplacePhoneLogin.call(link: invite.link.reload, actor: staff, reason: "New number",
+        EmployeeLinks::ReplacePhoneLogin.call(link: invite.link.reload, actor: actor, reason: "New number",
           identity_check_method: "in_person", **options)
       end
     end
 
-    it "needs an in-person check and a reason" do
+    def replace_request(as: org_admin, headers: nil, namespace: "admin")
+      post "/api/v1/#{namespace}/employees/#{employee.id}/employee_app/replace_phone_login",
+        params: { access_id: invite.link.id, reason: "New number", identity_check_method: "in_person" }.to_json,
+        headers: (headers || bearer(as.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true))
+          .merge("CONTENT_TYPE" => "application/json", "X-Company-Id" => company.id.to_s)
+    end
+
+    it "needs an organization admin, an in-person check and a reason" do
+      expect { replace!(actor: staff) }.to raise_error(EmployeeLinks::Forbidden, /organization admins/)
       expect { replace!(identity_check_method: "phone_call_on_file") }.to raise_error(EmployeeLinks::Error, /in person/)
       expect { replace!(reason: " ") }.to raise_error(EmployeeLinks::Error, /reason/)
       expect(clerk).not_to have_received(:delete_user)
+      expect(invite.link.reload).to be_active
     end
 
-    it "ends the old login, frees its number, and prints a code for a fresh sign-up with the new number" do
+    it "closes the old login in Payroll first, frees its number, removes it from Clerk, and prints a fresh code" do
+      allow(clerk).to receive(:revoke_user_sessions) do
+        # Payroll already closed it by the time Clerk is asked.
+        expect(login.reload).to have_attributes(active: false, clerk_id: nil)
+        { success: true, revoked: 1 }
+      end
+
       result = replace!
 
       expect(clerk).to have_received(:revoke_user_sessions).with("user_phone_1")
@@ -452,11 +478,12 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(invite.link.reload).to be_revoked
       expect(login.reload).to have_attributes(active: false, deactivation_reason: "phone_login_replaced", clerk_id: nil,
         sign_in_phone_e164: nil, email: nil)
+      expect(AuditLog.where(action: "authentication#employee_login_deactivated", record_id: login.id)).to be_empty
       expect(result.code).to be_present
       expect(result.path).to eq("sign_up")
       expect(result.link.claim_user_id).to be_nil
       expect(AuditLog.where(action: "authentication#phone_login_replaced", record_id: login.id).sole.metadata)
-        .to include("clerk_id" => "user_phone_1", "identity_check_method" => "in_person")
+        .to include("clerk_id" => "user_phone_1", "identity_check_method" => "in_person", "phone_last4" => "0123")
 
       get "/api/v1/employee/links", headers: phone_session
       expect(response).not_to have_http_status(:ok)
@@ -467,30 +494,51 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(result.link.user_id).not_to eq(login.id)
     end
 
-    it "changes nothing when Clerk can't remove the old login" do
+    it "keeps the replacement when Clerk can't remove the old Clerk user, which then opens nothing" do
       allow(clerk).to receive(:delete_user).and_return(success: false)
 
-      expect { replace! }.to raise_error(EmployeeLinks::Error, EmployeeLinks::ReplacePhoneLogin::CLERK_FAILED)
-      expect(invite.link.reload).to be_active
-      expect(login.reload).to have_attributes(active: true, clerk_id: "user_phone_1", sign_in_phone_e164: PHONE)
+      result = replace!
+
+      expect(result.code).to be_present
+      expect(invite.link.reload).to be_revoked
+      expect(login.reload).to have_attributes(active: false, clerk_id: nil, sign_in_phone_e164: nil)
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).not_to have_http_status(:ok)
     end
 
-    it "refuses an email login, and a phone login that also opens another employer" do
-      other = create(:employee, company: company, first_name: "Alex", last_name: "Cruz", email: nil, date_of_birth: Date.new(1988, 1, 2))
-      second = printed_code!(other)
-      second.link.update_columns(user_id: login.id, status: "active", activated_at: Time.current)
+    it "changes nothing when a new invite couldn't be issued" do
+      allow(EmployeeLinks::AppUrl).to receive(:origin_for).and_return(nil)
 
-      expect { replace! }.to raise_error(EmployeeLinks::Error, EmployeeLinks::ReplacePhoneLogin::OTHER_ACCESS)
+      expect { replace! }.to raise_error(EmployeeLinks::Error, EmployeeLinks::ReplacePhoneLogin::NO_ADDRESS)
+      expect(invite.link.reload).to be_active
+      expect(login.reload).to have_attributes(active: true, clerk_id: "user_phone_1", sign_in_phone_e164: PHONE)
       expect(clerk).not_to have_received(:delete_user)
     end
 
-    it "is a staff action on the employee app panel endpoint that prints the new code" do
-      staff.update_columns(clerk_id: "user_staff_admin")
-      post "/api/v1/admin/employees/#{employee.id}/employee_app/replace_phone_login",
-        params: { access_id: invite.link.id, reason: "New number", identity_check_method: "in_person" }.to_json,
-        headers: bearer("user_staff_admin", fva: [ 0, 0 ], two_factor_enabled: true)
-          .merge("CONTENT_TYPE" => "application/json", "X-Company-Id" => company.id.to_s)
+    it "refuses a phone login that also opens another employer, even one this company can't see" do
+      other_company = create(:company, organization: company.organization, name: "Second Diner")
+      other_employee = create(:employee, company: other_company, first_name: "Riley", last_name: "Santos", email: nil,
+        date_of_birth: Date.new(1990, 4, 12))
+      EmployeeAccountLink.create!(company: other_company, employee: other_employee, user: login, status: "active",
+        activated_at: Time.current, invite_generation: 1)
 
+      expect { replace! }.to raise_error(EmployeeLinks::Error, EmployeeLinks::ReplacePhoneLogin::OTHER_ACCESS)
+      expect(clerk).not_to have_received(:delete_user)
+      expect(login.reload).to be_active
+    end
+
+    it "is an admin panel action that needs the admin's own fresh second factor, and never a client's" do
+      replace_request(headers: bearer("user_org_admin", fva: [ 30, 30 ], two_factor_enabled: true))
+      expect(response).to have_http_status(:forbidden)
+      expect(invite.link.reload).to be_active
+
+      client = create(:user, role: :client, company: company, clerk_id: "user_client_manager")
+      CompanyAssignment.create!(user: client, company: company) if defined?(CompanyAssignment)
+      replace_request(as: client, namespace: "client")
+      expect(response).not_to have_http_status(:ok)
+      expect(invite.link.reload).to be_active
+
+      replace_request
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body.dig("print", "code")).to be_present
       expect(invite.link.reload).to be_revoked

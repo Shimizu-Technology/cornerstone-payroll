@@ -7,8 +7,10 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Textarea } from '@/components/ui/textarea';
 import { employeeAppRolloutPath, employeeAppStatusPath, employeeEditPath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
+import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
+import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import {
-  employeeAppOff, employeeAppRolloutApi, formatEmployeeAppDate, inviteEmailMessages,
+  employeeAppOff, employeeAppRolloutApi, formatEmployeeAppDate, inviteEmailMessages, sendReplacePhoneLogin,
   type EmployeeAppAccess, type EmployeeAppOperation, type EmployeeAppStatus, type InviteDelivery, type PrintedInvite,
 } from '@/services/employee-app-rollout-api';
 import { accountTone } from '@/services/employee-app-status-api';
@@ -57,6 +59,16 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
   const location = useLocation();
   const viewOnly = useClientViewOnly() && audience === 'client';
   const getAccess = useCallback(() => employeeAppRolloutApi(companyId, audience).employee(employeeId), [companyId, audience, employeeId]);
+  // Replacing a phone login asks for the staff member's own second factor first (the API's step-up).
+  const sendReplace = useOptionalStepUpRequest(sendReplacePhoneLogin, { notifyMfaRequired: false });
+  const replacePhoneLogin = useCallback(async (payload: Parameters<Change>[2]): Promise<ChangeResponse> => {
+    const response = await sendReplace(companyId, employeeId, {
+      access_id: payload.access_id, reason: payload.reason ?? '', identity_check_method: 'in_person',
+    });
+    const body: unknown = await response.json().catch(() => null);
+    if (!response.ok) throw new ApiError(stepUpErrorMessage(body, 'Could not replace the phone login. Try again.'), response.status, undefined, body);
+    return body as ChangeResponse;
+  }, [companyId, employeeId, sendReplace]);
 
   useEffect(() => {
     const generation = ++accessReadGeneration.current;
@@ -79,7 +91,9 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
   const canRevoke = !viewOnly && (access?.can_revoke ?? access?.staff_actions) === true;
   if (canUnlock && access?.status === 'locked' && !access.reset_pending) actions.push('unlock');
   if (canInvite && access.staff_actions && open) actions.push('reset_sign_up');
-  if (!viewOnly && canInvite && access.staff_actions && access.status === 'active' && access.sign_in_method === 'phone') actions.push('replace_phone_login');
+  if (audience === 'admin' && !viewOnly && canInvite && access.staff_actions && access.status === 'active' && access.sign_in_method === 'phone') {
+    actions.push('replace_phone_login');
+  }
   if (canRevoke && (open || access?.status === 'active' || access?.status === 'former')) actions.push('revoke');
   // Resetting a sign-up and printed codes stay with Cornerstone.
   const askCornerstone = access && audience === 'client' && access.enabled && !viewOnly && access.can_manage_invites && !access.staff_actions;
@@ -161,7 +175,9 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
               access={access}
               operation={operation}
               onClose={() => setOperation(null)}
-              submit={(payload) => employeeAppRolloutApi(companyId, audience).change(employeeId, operation, payload)}
+              submit={(payload) => operation === 'replace_phone_login'
+                ? replacePhoneLogin(payload)
+                : employeeAppRolloutApi(companyId, audience).change(employeeId, operation, payload)}
               refresh={() => setLoadAttempt((attempt) => attempt + 1)}
               onSuccess={(result) => {
                 accessReadGeneration.current += 1;

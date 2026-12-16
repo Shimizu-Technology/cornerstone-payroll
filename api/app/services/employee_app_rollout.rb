@@ -49,7 +49,9 @@ class EmployeeAppRollout
   def sign_in_method_of(user)
     return unless user
 
-    user.phone_sign_in? ? "phone" : "email"
+    return "phone" if user.phone_sign_in?
+
+    "email" if user.email.present?
   end
 
   # Each employee's latest access, keyed by employee id. DISTINCT ON returns

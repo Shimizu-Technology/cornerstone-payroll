@@ -165,12 +165,14 @@ class PayrollInvitation
         # The same phone again, after the check passed again: keep its Clerk
         # user and start a new binding window with a new nonce.
         if previous && !attach && user.email.blank? && user.sign_in_phone_e164 == phone
-          next invitation_changed if commit && !commit.call(user)
-
+          # Clerk first, so the link's lock (taken by the block) is never
+          # held across the call. A refused block leaves Clerk with a nonce
+          # nobody saved, which only makes the person retry.
           nonce = SecureRandom.hex(32)
           unless @clerk.update_public_metadata(previous_id, payroll_invite_nonce: nonce)[:success]
             return { success: false, error: "Could not renew the phone sign-up" }
           end
+          next invitation_changed if commit && !commit.call(user)
 
           user.update!(invite_nonce_digest: Digest::SHA256.hexdigest(nonce), invite_nonce_expires_at: PHONE_NONCE_LIFETIME.from_now)
           next { success: true, existing: true }

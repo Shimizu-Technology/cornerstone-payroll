@@ -1,9 +1,23 @@
+import { sendPayrollApprovalRequest } from '@/services/payroll-approval-api';
 import { apiClient } from '@/services/api';
 import type { EmployeeAgreements } from '@/services/employee-app-status-api';
 
 export type EmployeeAppStatus = 'not_invited' | 'invited' | 'active' | 'locked' | 'former' | 'revoked';
 export type InviteDelivery = 'email' | 'code';
 export type EmailStatus = 'sent' | 'captured' | 'skipped' | 'failed';
+/**
+ * Replace phone login, sent with a fresh token so the staff member's own
+ * second factor can be asked for first (useOptionalStepUpRequest).
+ */
+export function sendReplacePhoneLogin(
+  token: string,
+  companyId: number,
+  employeeId: number,
+  body: { access_id: number | null; reason: string; identity_check_method: 'in_person' },
+): Promise<Response> {
+  return sendPayrollApprovalRequest(token, companyId, `/admin/employees/${employeeId}/employee_app/replace_phone_login`, 'POST', body);
+}
+
 export type EmployeeAppOperation = 'invite' | 'resend' | 'unlock' | 'revoke' | 'reset_sign_up' | 'replace_phone_login';
 
 interface EmployeeName {

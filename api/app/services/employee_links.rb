@@ -8,6 +8,11 @@
 # (invite, resend, reset, sign-up, bind, claim, and later retire, revoke and
 # the expiry sweep), and on contact edits:
 #
+# Clerk calls happen outside transactions, with two exceptions that hold one
+# login's row lock (never a link's) across them so a binding can't race:
+# PayrollInvitation#send_invite and #start_phone_sign_up, and Resend's
+# close_phone_sign_up!.
+#
 #   0. the company row, always first when a path takes it:
 #      - contact edits (staff, client, bulk hygiene): company.lock!, FOR UPDATE;
 #      - invite and resend (lock_for_issuance!): FOR SHARE for a demo, which
@@ -143,11 +148,21 @@ module EmployeeLinks
   # signed in (never bound, closed with their link), so the number can sign
   # up again anywhere. Their Clerk users can't bind (no nonce, no pointer).
   # True when one was freed.
+  #
+  # The sign-up check already holds the link (step 3), so these other logins
+  # are taken without waiting (as Bind.locked_email_on_file does): while
+  # another request holds one, nothing is freed and the sign-up answers
+  # sign_in, rather than waiting out of lock order.
   def self.release_closed_phone_sign_ups!(phone, keep_user_id: nil)
     scope = User.portal_employee.where(sign_in_phone_e164: phone, active: false, clerk_id: nil, email: nil,
       deactivation_reason: "pending_sign_up_closed")
     scope = scope.where.not(id: keep_user_id) if keep_user_id
-    scope.update_all(sign_in_phone_e164: nil, updated_at: Time.current).positive?
+    User.transaction(requires_new: true) do
+      ids = scope.lock("FOR NO KEY UPDATE NOWAIT").pluck(:id)
+      ids.any? && User.where(id: ids).update_all(sign_in_phone_e164: nil, updated_at: Time.current).positive?
+    end
+  rescue ActiveRecord::LockWaitTimeout
+    false
   end
 
   def self.login_phone_taken?(phone, except_user_id: nil)

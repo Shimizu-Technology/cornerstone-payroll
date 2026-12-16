@@ -10,13 +10,19 @@
 # which is never texted), reserves the number for the second factor, starts a
 # sign-in, tries the password, and deletes the user. Refuses live keys and
 # never prints a key.
-import base64, json, os, secrets, sys, urllib.request, urllib.error
+import base64, http.cookiejar, json, os, secrets, sys, urllib.parse, urllib.request, urllib.error
 
 sk = os.environ.get("CLERK_SECRET_KEY", "")
 pk = os.environ.get("CLERK_PUBLISHABLE_KEY", "")
 if not (sk.startswith("sk_test_") and pk.startswith("pk_test_")):
     sys.exit("Set CLERK_SECRET_KEY and CLERK_PUBLISHABLE_KEY to a development instance (sk_test_/pk_test_).")
 fapi = base64.b64decode(pk.split("_", 2)[2] + "==").decode().rstrip("$")
+
+# One Clerk client across the Frontend API calls: its cookies (and the
+# Authorization header Clerk returns to non-browser clients) carry the sign-in.
+JAR = http.cookiejar.CookieJar()
+OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(JAR))
+CLIENT = {}
 
 def call(method, url, body=None, headers=None, form=False):
     data = None
@@ -26,14 +32,18 @@ def call(method, url, body=None, headers=None, form=False):
             data = "&".join(f"{k}={urllib.parse.quote(str(v))}" for k, v in body.items()).encode(); h["Content-Type"] = "application/x-www-form-urlencoded"
         else:
             data = json.dumps(body).encode(); h["Content-Type"] = "application/json"
+    client_call = "/v1/client" in url
+    if CLIENT.get("auth") and client_call:
+        h["Authorization"] = CLIENT["auth"]
     req = urllib.request.Request(url, data=data, method=method, headers=h)
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with (OPENER.open if client_call else urllib.request.urlopen)(req, timeout=20) as r:
+            if r.headers.get("Authorization") and client_call:
+                CLIENT["auth"] = r.headers["Authorization"]
             return r.status, json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         try: return e.code, json.loads(e.read() or b"{}")
         except Exception: return e.code, {}
-import urllib.parse
 B = {"Authorization": f"Bearer {sk}"}
 api = "https://api.clerk.com/v1"
 
@@ -42,9 +52,13 @@ st, db = call("POST", f"https://{fapi}/v1/dev_browser")
 dbt = db.get("token") or db.get("id")
 q = f"?__clerk_db_jwt={dbt}" if dbt else ""
 st, env = call("GET", f"https://{fapi}/v1/environment{q}")
+if st >= 300 or "user_settings" not in env:
+    sys.exit(f"Couldn't read the instance settings (HTTP {st}).")
 us = env.get("user_settings", {})
 attrs = us.get("attributes", {})
 pn = attrs.get("phone_number", {}); pw = attrs.get("password", {}); em = attrs.get("email_address", {})
+print("reset password strategies:", [f for f in (us.get("first_factors") or []) if f.startswith("reset_password")] or "none listed",
+      "| password settings:", us.get("password_settings", {}).get("allowed_special_characters") is not None)
 print("phone_number:", {k: pn.get(k) for k in ("enabled","required","used_for_first_factor","first_factors","used_for_second_factor","second_factors","verifications","verify_at_sign_up")})
 print("password:", {k: pw.get(k) for k in ("enabled","required")})
 print("email:", {k: em.get(k) for k in ("enabled","required","used_for_first_factor","first_factors")})
@@ -74,6 +88,8 @@ try:
     resp = si.get("response", si)
     print("sign-in start:", st, (si.get("errors") or [{}])[0].get("code") if st >= 300 else
           {"status": resp.get("status"), "first_factors": [f.get("strategy") for f in resp.get("supported_first_factors") or []]})
+    # Wanted: "password" and no "phone_code"; any "reset_password_phone_code"
+    # means a text code alone can set a new password (possession only).
     if st < 300:
         sid = resp["id"]
         st, a = call("POST", f"https://{fapi}/v1/client/sign_ins/{sid}/attempt_first_factor{q}", {"strategy": "password", "password": pwd}, form=True)

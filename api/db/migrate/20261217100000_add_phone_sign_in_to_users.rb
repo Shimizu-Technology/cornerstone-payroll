@@ -44,7 +44,8 @@ class AddPhoneSignInToUsers < ActiveRecord::Migration[8.1]
     execute "SET LOCAL lock_timeout = '5s'"
     if select_value("SELECT EXISTS (SELECT 1 FROM users WHERE email IS NULL)")
       raise ActiveRecord::IrreversibleMigration,
-        "Phone-only employee logins exist. Close them, or give each an email and clear its sign-in phone, before rolling back."
+        "Employee logins without an email exist (phone sign-ins, and closed or replaced ones). Give each an email and clear " \
+        "its sign-in phone before rolling back."
     end
 
     if select_value("SELECT EXISTS (SELECT 1 FROM users WHERE deactivation_reason = 'phone_login_replaced')")
