@@ -1,46 +1,50 @@
-# 2027 Payroll Tax Tables — CPA Review Packet (Draft Prep)
+# 2027 Payroll Tax Tables — CPA Review Packet
 
 **To:** Dafne Shimizu, CPA  
 **From:** Shimizu Technology (Cornerstone Payroll)  
-**Date:** December 9, 2026 (ChST)  
-**Status:** **PRELIMINARY REVIEW ONLY — DRAFT IRS TABLES. NOT VERIFIED. NOT LIVE.**
+**Date:** December 16, 2026 (ChST)  
+**Status:** **FINAL IRS TABLES. AWAITING YOUR SIGN-OFF. NOT VERIFIED. NOT LIVE.**
 
 ---
 
 ## Summary
 
-The IRS posted a revised early-release draft of **2027 Publication 15-T** (`p15t--dft.pdf`, dated December 2, 2026; updated December 9, 2026 ChST). Unlike the earlier November 12 draft, which still used 2026 example figures, this release prints the actual 2027 Annual Percentage Method withholding tables (printed page 12) and Worksheet 1A (printed page 10).
+The IRS posted the **final 2027 Publication 15-T** on **December 9, 2026** (IRS forms list: revision 2027, posted 12/09/2026). The cover reads "For use in 2027" and carries no draft marks. The same file is served at `https://www.irs.gov/pub/irs-pdf/p15t.pdf` and at the year archive `https://www.irs.gov/pub/irs-prior/p15t--2027.pdf` (SHA-256 `5479773e0a48a8c68ccd435dd2bfb341bdbb94024fca07b3af07f273d22aed58`, 72 pages).
 
-The document is still stamped **"DRAFT — NOT FOR FILING."** The IRS's official final link (`irs-pdf/p15t.pdf`) still serves the 2026 edition.
+**The final tables are identical to the December 2 draft we prepared from.** We checked this three ways:
 
-**Nothing has been marked verified or enabled in production.** Cornerstone Payroll blocks 2027 live payroll and refuses to verify from a draft IRS link. We prepared the draft tables, audit worksheets, and sample paycheck comparisons now so that once the IRS posts the final edition, all that remains is confirming no numbers changed, staging the final tables as a draft, and recording your sign-off.
+1. The day-of diff script (`scripts/tax/diff_final_pub15t.rb`) parsed Worksheet 1A line 1g and all 48 printed rows of the final PDF: **0 differences** from the draft.
+2. A separate check read printed page 12 of the final PDF straight from its text and compared every cell of Attachment A (48 rows × 5 columns = 240 values): **0 differences**.
+3. The full text of the final PDF matches the draft word for word. The only change is the removal of the "TREASURY/IRS AND OMB USE ONLY DRAFT" watermark.
+
+The independent auditor (`audit_worksheet_1a_manifest.rb`, run in final mode, without `--allow-draft`) passed the final manifest against the final PDF. Its rule dataset SHA-256 is the same as the draft's (`e8e77ed2…`), which confirms that the rates, brackets, line 1g amounts and FICA figures are unchanged.
+
+The final **2027 Form W-4** is still a draft (IRS draft list, posted 12/10/2026). The current final link still serves the 2026 form. That affects electronic W-4 signing (PR #811), not the withholding tables.
+
+**Nothing has been marked verified or enabled.** 2027 payroll stays blocked until you sign off and we follow the activation runbook (PR #941).
 
 ## What changed from 2026 to 2027
 
 - **Worksheet 1A mechanics and Line 1g:** Unchanged. Line 1g remains **$12,900** for Married Filing Jointly and **$8,600** for Single, Married Filing Separately, and Head of Household (and **$0** when the Form W-4 Step 2 checkbox is checked). Annualization factors (`52 / 26 / 24 / 12`) and Steps 1–4 are unchanged.
-- **Income tax withholding brackets (48 rows):** Indexed upward for inflation under **IRS Rev. Proc. 2026-35** (2027 standard deductions: $16,600 Single/MFS, $33,200 Married Filing Jointly, $24,925 Head of Household). Tax rates (0% and 10% through 37%) are unchanged. All 48 printed rows match the Rev. Proc. 2026-35 projection with zero discrepancies. Because the brackets widened, employees with the same pay and W-4 elections will have slightly **less** income tax withheld per paycheck in 2027 (about $1 to $12 less per check at typical Guam wages, and up to about $23 less for a $204,000/yr earner; see Attachment B).
-- **FICA (Social Security & Medicare):** The Social Security wage base increases from $184,500 to **$192,300** (final per SSA; confirmed in IRS draft 2027 Pub. 15, Oct. 14, 2026). Rates are unchanged: Social Security **6.2%** each for employee and employer (annual maximum **$11,922.60** each, up $483.60 from 2026); Medicare **1.45%** each with no wage cap; Additional Medicare Tax **0.9%** employee-only on wages above **$200,000**.
+- **Income tax withholding brackets (48 rows):** Indexed upward for inflation under **IRS Rev. Proc. 2026-35** (2027 standard deductions: $16,600 Single/MFS, $33,200 Married Filing Jointly, $24,925 Head of Household). Tax rates (0% and 10% through 37%) are unchanged. Because the brackets widened, employees with the same pay and W-4 elections will have slightly **less** income tax withheld per paycheck in 2027 (about $1 to $12 less per check at typical Guam wages, and up to about $23 less for a $204,000/yr earner; see Attachment B).
+- **FICA (Social Security & Medicare):** The Social Security wage base increases from $184,500 to **$192,300** (final per SSA). Rates are unchanged: Social Security **6.2%** each for employee and employer (annual maximum **$11,922.60** each, up $483.60 from 2026); Medicare **1.45%** each with no wage cap; Additional Medicare Tax **0.9%** employee-only on wages above **$200,000**.
 - **2027 401(k) limits (final — IRS Notice 2026-66, Nov. 12, 2026):** Elective deferral **$25,500** (+$1,000); age 50+ catch-up **$8,500** (+$500); age 60–63 enhanced catch-up **$11,750** (+$500); prior-year (2026) FICA wage threshold for mandatory Roth catch-up strictly over **$155,000** (+$5,000); §415(c) annual additions **$75,000** (+$3,000); §401(a)(17) compensation cap **$375,000** (+$15,000).
 
 ## What we are asking you to confirm
 
-**For advance review now (nothing goes live from this step):**
+Please confirm each item in writing. Your sign-off is what allows 2027 to be marked verified.
 
-1. **Guam / DRT applicability:** Confirm the mirror-code items in Attachment D (application of 2027 Pub. 15-T and Form W-4, exempt W-4 renewal dates, $2,100 Form 1099-NEC threshold, and keeping 2027 Box 12 TP/TT native proposals off pending DRT rules).
-2. **Already-final limits:** Confirm approval to load the final 2027 Notice 2026-66 401(k) limits into Tax Configuration ahead of final Pub. 15-T, and confirm the $192,300 SSA Social Security wage base.
-3. **Reasonableness check:** Review the 2026 vs. 2027 sample paycheck comparisons in Attachment B and flag anything unexpected.
-4. **Dec 24 fallback trigger:** Confirm that if final 2027 Pub. 15-T is not posted by **December 24, 2026**, we hold Cornerstone's 2027 payroll blocked and follow your approved alternate procedure (with written DRT escalation if needed) for clients with a Jan 1–2, 2027 payday (processed around Dec 28, 2026).
-
-**After the final 2027 Pub. 15-T posts (before any 2027 payroll runs):**
-
-- We will run our day-of diff check against the final IRS PDF, have Benjo verify the final PDF rows and 30-case formula spreadsheet, stage the final tables as a **draft** in Tax Configuration, and send you the exact final PDF hash and review digest for written sign-off.
-- **No 2027 table will be marked verified or used for live payroll until the final edition posts and you sign.**
+1. **Withholding tables:** The 48 rows and line 1g amounts in Attachment A, taken from final 2027 Pub. 15-T (printed pages 10 and 12, PDF SHA-256 above).
+2. **FICA and 401(k):** The Social Security wage base of $192,300 and the rates in Attachment C, and the Notice 2026-66 401(k) limits.
+3. **Reasonableness check:** The 2026 vs. 2027 sample paycheck comparisons in Attachment B look as expected.
+4. **Guam / DRT applicability:** The items in Attachment D.
+5. **Staged digest:** After we stage the final tables as a draft in Tax Configuration, the **review digest** shown there matches the one we send you. We will send the digest and the release commit as soon as they are staged. They do not exist yet.
 
 ---
 
-## Attachment A — All 48 Printed Rows (2027 Draft Pub. 15-T, Printed Page 12)
+## Attachment A — All 48 Printed Rows (Final 2027 Pub. 15-T, Printed Page 12)
 
-Source: Early-release draft 2027 IRS Publication 15-T (`https://www.irs.gov/pub/irs-dft/p15t--dft.pdf`, Dec. 2, 2026, printed pages 10 and 12).  
+Source: Final 2027 IRS Publication 15-T (`https://www.irs.gov/pub/irs-prior/p15t--2027.pdf`, cover dated Dec. 2, 2026, posted Dec. 9, 2026, printed pages 10 and 12, SHA-256 `5479773e0a48a8c68ccd435dd2bfb341bdbb94024fca07b3af07f273d22aed58`). Every cell below was compared with the final PDF: 0 differences.  
 **Important:** For the Step 2 checkbox schedules, Cornerstone preserves the exact rounded thresholds and base-tax amounts printed by the IRS, which are what employers are required to use.
 
 ### Married Filing Jointly
@@ -141,11 +145,11 @@ Source: Early-release draft 2027 IRS Publication 15-T (`https://www.irs.gov/pub/
 
 ---
 
-## Attachment B — Example Paycheck Comparisons (2026 Final vs. 2027 Draft)
+## Attachment B — Example Paycheck Comparisons (2026 vs. 2027)
 
-All examples below use **synthetic employees** with standard 2020+ Form W-4 elections (Steps 3, 4(a), 4(b), and 4(c) all `$0`) so the table isolates the pure effect of the 2027 tax-table inflation update. Figures were calculated directly by Cornerstone's Worksheet 1A engine (`GuamTaxCalculatorV2`) and cross-checked against the independent auditor.
+All examples below use **synthetic employees** with standard 2020+ Form W-4 elections (Steps 3, 4(a), 4(b), and 4(c) all `$0`) so the table isolates the pure effect of the 2027 tax-table inflation update. Figures were calculated directly by Cornerstone's Worksheet 1A engine (`GuamTaxCalculatorV2`) and cross-checked against the independent auditor. On Dec 16, 2026 every 2027 figure was recomputed from the final manifest with a separate formula: all 11 match to the cent.
 
-| Synthetic Example | Filing Status | Pay Frequency | Step 2 Box | Gross / Check | Annualized Gross | 2026 Withholding | 2027 Draft Withholding | Change / Check | Change / Year |
+| Synthetic Example | Filing Status | Pay Frequency | Step 2 Box | Gross / Check | Annualized Gross | 2026 Withholding | 2027 Withholding | Change / Check | Change / Year |
 | --- | --- | --- | :---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Hourly retail / hospitality | Single | Biweekly (26) | No | $1,000.00 | $26,000.00 | $38.08 | $36.15 | -$1.93 | -$50.18 |
 | Hourly office / admin | Single | Biweekly (26) | No | $1,600.00 | $41,600.00 | $108.15 | $105.54 | -$2.61 | -$67.86 |
@@ -163,17 +167,17 @@ All examples below use **synthetic employees** with standard 2020+ Form W-4 elec
 On every paycheck up to the wage cap, Social Security tax is still 6.2% (`$527.00` on an `$8,500` check). Because the Social Security wage base rises from `$184,500` to `$192,300`, an employee earning `$204,000/yr` reaches the cap one check later in the year and pays **$483.60 more** in annual Social Security tax in 2027 (`$11,922.60` vs. `$11,439.00`), matched by `$483.60` from the employer. Medicare (1.45%) and Additional Medicare Tax (0.9% above `$200,000`, or `$36.00/yr` on `$204,000`) are unchanged.
 
 **Engine cross-check (30 golden test cases):**  
-In addition to the 11 examples above, we ran Cornerstone's Worksheet 1A engine across all 30 golden test cases covering all 6 schedules, all 4 pay frequencies (weekly, biweekly, semimonthly, monthly), W-4 Steps 2/3/4(a)/4(b)/4(c), and zero-floor boundaries. All **30 of 30 cases** matched the independent formula auditor to the exact penny (`$0.00` difference).
+In addition to the 11 examples above, we ran Cornerstone's Worksheet 1A engine across all 30 golden test cases covering all 6 schedules, all 4 pay frequencies (weekly, biweekly, semimonthly, monthly), W-4 Steps 2/3/4(a)/4(b)/4(c), and zero-floor boundaries. All **30 of 30 cases** matched the independent formula auditor to the exact penny (`$0.00` difference). On Dec 16, 2026 the auditor recomputed all 30 from the final manifest (same cents), and the engine passed them again (`worksheet_1a_final_2027_spec.rb`, 4/4, PR #941).
 
 ---
 
 ## Attachment C — 2027 FICA, 401(k), and Related Tax Parameters
 
-### FICA (SSA Final / IRS Draft 2027 Pub. 15, Oct. 14, 2026)
+### FICA (SSA Final)
 
 | Parameter | 2026 | 2027 | Status |
 | --- | ---: | ---: | --- |
-| Social Security wage base | $184,500 | **$192,300** | Final (SSA); confirmed in draft 2027 Pub. 15 |
+| Social Security wage base | $184,500 | **$192,300** | Final (SSA) |
 | Social Security rate (employee / employer) | 6.20% / 6.20% | **6.20% / 6.20%** | Unchanged |
 | Social Security annual max (each) | $11,439.00 | **$11,922.60** | Final (+$483.60 each) |
 | Medicare rate (employee / employer) | 1.45% / 1.45% | **1.45% / 1.45%** | Unchanged (no wage cap) |
@@ -211,26 +215,27 @@ Per the day-of runbook (`docs/tax/2027_FINAL_TABLES_DAY_OF.md`), please confirm 
 
 ---
 
-## Attachment E — Draft Prep Audit Trail & Final-Day Process
+## Attachment E — Audit Trail (Final Edition) & Remaining Steps
 
-> **DO NOT USE THESE HASHES FOR PRODUCTION VERIFICATION.**  
-> These hashes identify the **December 2, 2026 early-release draft** prepared for advance review. Final verification must use the hashes generated from the official final IRS PDF.
+Regenerated on December 16, 2026 from the final IRS PDF. The draft-edition values are kept below for comparison only. **Do not use them for verification.**
 
-| Artifact (held in local/restricted prep folder) | Value / Status |
-| --- | --- |
-| Draft source PDF (`p15t--dft.pdf`, 73 pages) | `https://www.irs.gov/pub/irs-dft/p15t--dft.pdf` (cover Dec 2, 2026; modified Dec 9, 2026 ChST) |
-| Draft PDF SHA-256 | `2a75936d3a14a520b75ca699cc8d95ab07071b7270d54d7972a7211a9d78d6b3` |
-| Draft manifest (`manifest_2027_draft.json`) SHA-256 | `6673cf6dd1bb524eec20c852a48fa54e517bf878051aafcc2bc5e288f4871dc2` |
-| Rule dataset SHA-256 (all 48 rows + FICA + line 1g) | `e8e77ed282025373326f718ecfeda527c4d3c195d75415806cb36795fe8035a9` |
-| Independent auditor check (`audit_worksheet_1a_manifest.rb`) | Passed with `--allow-draft`; `source_pdf_matched: true`; 48 rows (`8/8` × 3); `matches_2026_standard: false`; 0 math warnings |
-| Benjo's prep CSVs (generated for advance review) | `benjo_2027_rows_48.csv` (48 rows) and `benjo_2027_golden_30.csv` (30 cases with live Excel formulas) |
-| Cornerstone engine verification (`GuamTaxCalculatorV2`) | **30 / 30** golden cases matched (`$0.00` diff); **11 / 11** synthetic Guam paycheck comparisons computed |
+| Artifact | Final edition (use these) | Dec 2 draft (reference only) |
+| --- | --- | --- |
+| Source PDF | `https://www.irs.gov/pub/irs-prior/p15t--2027.pdf` (same bytes as `irs-pdf/p15t.pdf`), 72 pages, posted Dec 9, 2026 | `https://www.irs.gov/pub/irs-dft/p15t--dft.pdf`, 73 pages |
+| PDF SHA-256 | `5479773e0a48a8c68ccd435dd2bfb341bdbb94024fca07b3af07f273d22aed58` | `2a75936d3a14a520b75ca699cc8d95ab07071b7270d54d7972a7211a9d78d6b3` |
+| Manifest SHA-256 | `49e07f5acbf39b9d10f070fa3bed033d9fcf607d64d16b01e0fc5c3bbbbde100` (`manifest_2027_final.json`, also committed as `api/spec/fixtures/worksheet_1a/final_2027.json` in PR #941) | `6673cf6dd1bb524eec20c852a48fa54e517bf878051aafcc2bc5e288f4871dc2` |
+| Rule dataset SHA-256 (48 rows + FICA + line 1g) | `e8e77ed282025373326f718ecfeda527c4d3c195d75415806cb36795fe8035a9` | same |
+| Day-of diff (`diff_final_pub15t.rb`) | `FINAL (no draft markers)`, cover and tables say 2027, 48 rows (`8/8` × 3), **0 diffs** | — |
+| Independent auditor (`audit_worksheet_1a_manifest.rb`, final mode) | `source_pdf_matched: true`, 48 rows, `matches_2026_standard: false`, 0 warnings | passed with `--allow-draft` |
+| Benjo's CSVs | `benjo_2027_rows_48.csv` and `benjo_2027_golden_30.csv` regenerated from the final PDF; **Benjo's row and formula check still to come** | prep copies |
+| Engine (`GuamTaxCalculatorV2`) | 30/30 golden cases and every band boundary to the cent (`worksheet_1a_final_2027_spec.rb`, 4/4); a $10 typo in one base tax makes it fail | 30/30, 11/11 |
+| Review digest (Tax Configuration) | **Not yet.** Produced when the final manifest is staged as a draft (runbook Step 5) | — |
 
-### What happens on final release day
+The manifest's revision text is `IRS Publication 15-T (For use in 2027), Dec 2, 2026`, the printed cover date of the final edition.
 
-Once the IRS posts the final 2027 Publication 15-T:
+### What happens next
 
-1. **One-command final diff:** Run `ruby scripts/tax/diff_final_pub15t.rb --draft-manifest tmp/tax-2027/manifest_2027_draft.json --write-final-manifest tmp/tax-2027/manifest_2027_final.json`. The script downloads the final PDF, verifies there are no draft marks and the cover/tables say 2027, compares Line 1g and all 48 rows against this draft, and writes the final manifest JSON only if all checks pass.
-2. **Benjo's final sign-off (Step 3–4):** Re-run `scripts/tax/audit_worksheet_1a_manifest.rb` (without `--allow-draft`) against the final PDF and final manifest; Benjo signs off on the final PDF hash, 48 rows, and 30-case formula sheet.
-3. **Stage as draft in Tax Configuration (Step 5):** Import the final manifest into production as a **draft** (live 2027 payroll stays blocked) and capture the live `review_digest`.
-4. **Dafne's final sign-off & go-live (Step 6–9):** You inspect the staged 2027 rows and `review_digest` in Tax Configuration, sign off in writing, we deploy the supported-year switch PR (`year.to_i <= 2027`), mark 2027 verified with your signed source note, and run a Test Workspace rehearsal per client before live 2027 payroll.
+1. **Benjo's check (runbook Steps 3–4):** Benjo checks the 48 rows and the 30-case formula sheet against his own copy of the final PDF, and initials both.
+2. **Stage as a draft (Step 5):** We import the final manifest into production as a **draft**. 2027 payroll stays blocked. We record the `review_digest` and send it to you.
+3. **Your sign-off (Step 6):** You confirm the items under "What we are asking you to confirm" and the digest, in writing.
+4. **Activation (Steps 7–9, PR #941):** We merge and deploy the supported-year switch, mark 2027 verified with your signed note, and rehearse each client in a Test Workspace before its first live 2027 payroll.
