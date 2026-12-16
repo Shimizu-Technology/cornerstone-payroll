@@ -182,6 +182,7 @@ RSpec.describe "Retained workforce evidence (p5.01)" do
     it "bounds the holds listed on a retrieval and counts them all" do
       retention = Timekeeping::Retirement::WorkforceEvidenceRetention.new(company: company)
       stub_const("#{described_class}::MAX_HOLDS", 2)
+      expect_any_instance_of(Timekeeping::Retirement::WorkforceEvidenceRetention).not_to receive(:covering_holds)
       3.times { |index| retention.place_hold!(authorize: ->(_locked) { owner }, scope_kind: "company", reason: "Hold number #{index} for this check") }
       opened = search.retrieve(actor: owner, record_id: record("time_entry", "501").id)
       expect(opened[:holds].size).to eq(2)

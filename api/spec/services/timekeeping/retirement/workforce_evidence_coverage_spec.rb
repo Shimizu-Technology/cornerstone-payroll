@@ -83,6 +83,17 @@ RSpec.describe "Retained workforce evidence hold coverage (p5.01)" do
     expect(Timekeeping::Retirement::WorkforceEvidenceDates.span(overnight)).to eq([ Date.new(2026, 12, 31), Date.new(2027, 1, 1) ])
   end
 
+  it "holds overnight work whose clock times sit on a placeholder date, as AIRE's interval reads them (P1-2)" do
+    overnight = aire_time_entry(702, user_id: 11, work_date: "2026-12-31")
+      .merge("clock_in_at" => nil, "clock_out_at" => nil, "start_time" => "2000-01-01T12:00:00.000Z", "end_time" => "2000-01-01T20:00:00.000Z")
+    later = later_snapshot!([ bundle_record("time_entry", overnight) ], key: "aire-later-placeholder")
+
+    expect(Timekeeping::Retirement::WorkforceEvidenceDates.span(overnight)).to eq([ Date.new(2026, 12, 31), Date.new(2027, 1, 1) ])
+    expect(holds_over(later, scope_kind: "date_range", covers_from: "2027-01-01", covers_through: "2027-01-01")).to be(true)
+    # The placeholder date never dates the work.
+    expect(holds_over(later, scope_kind: "date_range", covers_from: "2000-01-01", covers_through: "2000-01-01")).to be(false)
+  end
+
   it "keeps an expiration refused while such a hold is active (P1-2)" do
     later = later_snapshot!([
       bundle_record("pay_document_item", aire_pay_document_item(904, pay_document_delivery_id: 901, reference: "stmt-held",

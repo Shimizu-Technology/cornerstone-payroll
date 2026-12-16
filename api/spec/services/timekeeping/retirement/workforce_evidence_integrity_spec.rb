@@ -86,6 +86,60 @@ RSpec.describe "Retained workforce evidence restore integrity (p5.01)" do
     end
   end
 
+  context "with a converted obligation and a later conflicting snapshot" do
+    let(:company) { aire_demo_company(name: "Obligation Integrity Demo", organization: organization) }
+    let!(:snapshot) do
+      enable_phone_clock_for!(company, owner)
+      import_history!(company, owner, [
+        bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test")),
+        bundle_record("payroll_batch", aire_payroll_batch(101)),
+        bundle_record("pay_document_delivery", aire_pay_document_delivery(801, user_id: 11)),
+        bundle_record("pay_document_item", aire_pay_document_item(802, pay_document_delivery_id: 801, reference: "stmt-obl-001")),
+        bundle_record("payroll_settlement_case", aire_settlement_case(601, origin_payroll_batch_id: 101, source_user_id: 11))
+      ], key: "aire-obligations-v1").tap do |imported|
+        match_worker!(company, owner, 11, ana)
+        in_company do
+          ExternalWorkforceHistory::StatementObligationConverter.new.convert!(company: company, snapshot_id: imported.id,
+            authorize: ->(_locked) { owner })
+        end
+      end
+    end
+
+    it "restores a snapshot holding a verified obligation, reading its evidence_summary (P1-3)" do
+      obligation = in_company { ExternalWorkforcePayrollObligation.where(company_id: company.id).sole }
+      expect(obligation).to have_attributes(checksum_status: "verified", obligation_kind: "open_settlement_case")
+
+      report = restorer.restore(snapshot_id: snapshot.id)
+      expect(report.dig("sections", "obligations")).to include("total" => 1, "checksum_verified" => 1, "failure_count" => 0, "intact" => true)
+      expect(report).to include("intact" => true), report.inspect
+
+      tamper! do
+        evidence = obligation.evidence_summary.merge("reconciliation_metadata" => { "latest_snapshot_record_id" => 0 })
+        obligation.update_columns(evidence_summary: evidence)
+      end
+      broken = restorer.restore(snapshot_id: snapshot.id)
+      expect(broken.dig("sections", "obligations", "failures")).to include("id" => obligation.id, "problem" => "latest_provenance_missing")
+    end
+
+    it "ties a row an incoming snapshot conflicted with to that snapshot, so its restore fails (P1-3)" do
+      later = import_history!(company, owner, [
+        bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test")),
+        bundle_record("pay_document_delivery", aire_pay_document_delivery(801, user_id: 11)),
+        bundle_record("pay_document_item", aire_pay_document_item(802, pay_document_delivery_id: 801, reference: "stmt-obl-REWRITTEN"))
+      ], key: "aire-obligations-v2", exported_at: "2026-12-08T09:00:00Z")
+      in_company do
+        ExternalWorkforceHistory::StatementObligationConverter.new.convert!(company: company, snapshot_id: later.id, authorize: ->(_locked) { owner })
+      end
+      conflicted = in_company { ExternalWorkforceStatementRecord.find_by!(source_record_id: "pay_document_item:802") }
+      expect(conflicted).to have_attributes(checksum_status: "mismatch", external_workforce_snapshot_id: snapshot.id)
+      expect(conflicted.summary_evidence.dig("checksum_conflict", "conflicting_snapshot_id")).to eq(later.id)
+
+      report = restorer.restore(snapshot_id: later.id)
+      expect(report).to include("intact" => false)
+      expect(report.dig("sections", "statements", "failures")).to include("id" => conflicted.id, "problem" => "unresolved_checksum_mismatch")
+    end
+  end
+
   context "with a finished native conversion" do
     let(:company) { aire_demo_company(name: "Conversion Integrity Demo", organization: organization) }
     let(:history) do
@@ -144,7 +198,10 @@ RSpec.describe "Retained workforce evidence restore integrity (p5.01)" do
       create(:payroll_item, :with_check, company: company, employee: ana, pay_period: committed, check_number: "7001",
         payment_delivery_method: "paper_check", hours_worked: 5, overtime_hours: 1)
     end
-    let(:raw) { { "batch_id" => "AIRE-PAY-P501", "cutoff_at" => "2026-10-15T23:59:00Z", "employees" => [], "schema_version" => "2.0" } }
+    let(:raw) do
+      { "batch_id" => "AIRE-PAY-P501", "cutoff_at" => "2026-10-15T23:59:00Z", "schema_version" => "2.0",
+        "employees" => [ { "source_user_id" => "11", "adjustments" => [ { "source_time_entry_id" => "501", "line_key" => "current:501" } ] } ] }
+    end
     let(:checksum) { TimeTracking::CanonicalPayload.checksum(raw) }
     let!(:import) do
       create(:time_tracking_import, :finalized_aire_batch, pay_period: committed, time_tracking_source: source, status: "applied",
@@ -152,33 +209,72 @@ RSpec.describe "Retained workforce evidence restore integrity (p5.01)" do
         raw_payload: raw.merge("export" => { "checksum" => checksum, "checksum_algorithm" => "SHA-256" }))
     end
 
-    def payable_line!(entry_id)
+    def payable_line!(entry_id = "501")
       TimeTrackingEntryAllocation.create!(company: company, time_tracking_source: source, time_tracking_import: import, pay_period: committed,
         payroll_item: item, employee: ana, source_user_id: "11", source_user_uuid: SecureRandom.uuid, source_time_entry_id: entry_id,
         line_key: "current:#{entry_id}", source_kind: "current", original_work_date: committed.start_date,
         total_hours: 6, regular_hours: 5, overtime_hours: 1)
     end
 
+    # What applying (imported) or reconciling a committed batch (committed) records.
+    def acknowledge!(status, prefix: "import")
+      AirePayrollAcknowledgement.record!(time_tracking_import: import, status: status, occurred_at: Time.current)
+      AirePayrollEntryAcknowledgement.record_for_import!(time_tracking_import: import, status: status, occurred_at: Time.current,
+        source_event_prefix: prefix)
+    end
+
     def receipts
       restorer.restore(snapshot_id: snapshot.id).dig("sections", "receipts")
     end
 
-    it "recomputes the batch checksum and finds every payable line acknowledged (P1-4)" do
-      payable_line!("41")
-      AirePayrollEntryAcknowledgement.record_for_import!(time_tracking_import: import, status: "imported", occurred_at: Time.current)
+    it "recomputes the batch checksum and finds every payable line the payload names allocated and acknowledged (P1-4)" do
+      payable_line!
+      acknowledge!("imported")
 
-      expect(receipts).to include("time_tracking_imports_finalized" => 1, "time_tracking_imports_checksum_mismatch" => 0, "payable_lines" => 1,
-        "entry_acknowledgements_missing" => 0, "entry_acknowledgements_unreconciled" => 0, "intact" => true)
+      expect(receipts).to include("time_tracking_imports_finalized" => 1, "time_tracking_imports_checksum_mismatch" => 0,
+        "payable_lines_expected" => 1, "payable_lines_unallocated" => 0, "payable_lines_unreconciled" => 0,
+        "entry_acknowledgements_missing" => 0, "entry_acknowledgements_unreconciled" => 0, "batch_acknowledgements_missing" => 0,
+        "intact" => true)
     end
 
-    it "fails when a payable line has no acknowledgement (P1-4)" do
-      payable_line!("41")
-      expect(receipts).to include("entry_acknowledgements_missing" => 1, "intact" => false)
+    it "passes a reconciled committed batch whose acknowledgements are only committed (P1-4)" do
+      payable_line!
+      acknowledge!("committed", prefix: "reconciliation")
+      expect(AirePayrollEntryAcknowledgement.where(time_tracking_import: import).pluck(:status)).to eq([ "committed" ])
+      expect(receipts).to include("entry_acknowledgements_missing" => 0, "batch_acknowledgements_missing" => 0, "intact" => true)
+    end
+
+    it "fails when a payable line the payload names has no allocation and no acknowledgement (P1-4)" do
+      AirePayrollAcknowledgement.record!(time_tracking_import: import, status: "imported", occurred_at: Time.current)
+      expect(receipts).to include("payable_lines_expected" => 1, "payable_lines_unallocated" => 1, "entry_acknowledgements_missing" => 1,
+        "intact" => false)
+    end
+
+    it "fails when a payable line has no acknowledgement or the batch has none (P1-4)" do
+      payable_line!
+      expect(receipts).to include("entry_acknowledgements_missing" => 1, "batch_acknowledgements_missing" => 1, "intact" => false)
+    end
+
+    it "fails on an allocation the stored payload doesn't name (P1-4)" do
+      payable_line!
+      payable_line!("599")
+      acknowledge!("imported")
+      expect(receipts).to include("payable_lines_unreconciled" => 1, "intact" => false)
+    end
+
+    it "keeps receipt searches inside the snapshot asked for" do
+      payable_line!
+      acknowledge!("imported")
+      search = Timekeeping::Retirement::WorkforceEvidenceSearch.new(company: company)
+      other = import_history!(company, owner, [ bundle_record("worker", aire_worker(12, first_name: "Bo", last_name: "Else")) ],
+        key: "aire-receipts-other", exported_at: "2026-12-09T09:00:00Z")
+      expect(search.search(actor: owner, filters: { source_id: "501", snapshot_id: snapshot.id })[:receipts].size).to eq(1)
+      expect(search.search(actor: owner, filters: { source_id: "501", snapshot_id: other.id })[:receipts]).to be_empty
     end
 
     it "fails when an acknowledgement no longer matches its payable line (P1-4)" do
-      payable_line!("41")
-      ack = AirePayrollEntryAcknowledgement.record_for_import!(time_tracking_import: import, status: "imported", occurred_at: Time.current).sole
+      payable_line!
+      ack = acknowledge!("imported").sole
       tamper! { ack.update_columns(total_hours: 9, regular_hours: 8) }
       expect(receipts).to include("entry_acknowledgements_unreconciled" => 1, "intact" => false)
     end

@@ -139,6 +139,21 @@ RSpec.describe Timekeeping::Retirement::WorkforceEvidenceVerifier do
     expect(check(report, "unauthorized_denial")["detail"]["reason"]).to eq("no_wage_time_evidence")
   end
 
+  it "is incomplete when only batch, receipt, exclusion or correction rows remain, never taking one for a statement (P1-5)" do
+    TenantScope.with_company(company.id) do
+      ActiveRecord::Base.transaction do
+        ActiveRecord::Base.connection.execute("SET LOCAL session_replication_role = replica")
+        ExternalWorkforceStatementRecord.where(company_id: company.id, record_kind: "original_statement").update_all(record_kind: "payroll_receipt")
+      end
+      expect(ExternalWorkforceStatementRecord.where(company_id: company.id).pluck(:record_kind)).not_to include("original_statement")
+      expect(ExternalWorkforceStatementRecord.where(company_id: company.id)).to exist
+    end
+    report = verifier.verify
+    expect(check(report, "authorized_search_and_retrieval")).to include("status" => "not_applicable")
+    expect(check(report, "authorized_search_and_retrieval")["detail"]["reason"]).to eq("no_statement_evidence")
+    expect(report).to include("passed" => false, "incomplete" => true)
+  end
+
   it "fails a write probe refused by anything but its own database guard (P1-7)" do
     allow(ExternalWorkforceEvidenceHold).to receive(:where).and_wrap_original do |original, *args, **kwargs|
       relation = original.call(*args, **kwargs)

@@ -201,8 +201,9 @@ module Timekeeping
 
       # Payroll's own acknowledgements of the prior service's time entries:
       # by worker through the payroll item, by pay period or dates through
-      # the item's pay period, by time entry ID. Only asked for when a worker,
-      # dates or a time entry are, and never for another record type.
+      # the item's pay period, by time entry ID, and within a snapshot to the
+      # time entries it holds. Only asked for when a worker, dates or a time
+      # entry are, and never for another record type.
       def acknowledgement_scope(criteria)
         none = AirePayrollEntryAcknowledgement.none
         return none if criteria[:record_type] && criteria[:record_type] != "time_entry"
@@ -218,6 +219,10 @@ module Timekeeping
         end
         scope = AirePayrollEntryAcknowledgement.where(company_id: company.id, payroll_item_id: items.select(:id))
         scope = scope.where(source_time_entry_id: criteria[:source_id]) if criteria[:source_id]
+        if criteria[:snapshot_id]
+          entries = ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: criteria[:snapshot_id], record_type: "time_entry")
+          scope = scope.where(source_time_entry_id: entries.select(:source_id))
+        end
         scope.includes(:payroll_item).order(:id)
       end
 
@@ -264,11 +269,11 @@ module Timekeeping
         end
       end
 
-      # The holds over the record's snapshot, the first MAX_HOLDS listed.
+      # The holds over the record's snapshot, the first MAX_HOLDS listed and
+      # all of them counted.
       def holds_payload(snapshot)
-        holding = WorkforceEvidenceRetention.new(company: company).covering_holds(snapshot)
-        { holds: holding.first(MAX_HOLDS).map { |hold| { id: hold.id, scope_kind: hold.scope_kind, placed_at: hold.placed_at.iso8601 } },
-          holds_total: holding.size }
+        holding, total = WorkforceEvidenceRetention.new(company: company).first_covering_holds(snapshot, limit: MAX_HOLDS)
+        { holds: holding.map { |hold| { id: hold.id, scope_kind: hold.scope_kind, placed_at: hold.placed_at.iso8601 } }, holds_total: total }
       end
 
       def worker_payload(snapshot, source_worker_id)

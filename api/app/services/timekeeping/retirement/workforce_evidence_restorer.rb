@@ -203,13 +203,19 @@ module Timekeeping
       #   reconciliation metadata after a lifecycle update, else the same
       #   source record in that snapshot), with the checksum it expects.
       # An unresolved checksum conflict (checksum_status "mismatch") is never
-      # intact. Workers and pay periods must be this company's.
+      # intact, and a row an incoming snapshot conflicted with (named only in
+      # its checksum_conflict or reconciliation metadata) is tied to that
+      # snapshot too, so its restore fails. Workers and pay periods must be
+      # this company's.
       def converted(model, snapshot)
         table = model.table_name
+        summary = "#{table}.#{summary_column(model)}"
         rows = model.where(company_id: company.id).where(
           "#{table}.external_workforce_snapshot_id = :snapshot OR #{table}.snapshot_record_id IN " \
-          "(SELECT id FROM external_workforce_snapshot_records WHERE company_id = :company AND snapshot_id = :snapshot)",
-          snapshot: snapshot.id, company: company.id
+          "(SELECT id FROM external_workforce_snapshot_records WHERE company_id = :company AND snapshot_id = :snapshot) " \
+          "OR #{summary} #>> '{checksum_conflict,conflicting_snapshot_id}' = :snapshot_text " \
+          "OR #{summary} #>> '{reconciliation_metadata,latest_snapshot_id}' = :snapshot_text",
+          snapshot: snapshot.id, company: company.id, snapshot_text: snapshot.id.to_s
         )
         finished = ExternalWorkforceSnapshot.where(company_id: company.id, status: %w[completed verified]).pluck(:id).to_set
         tally = Hash.new(0)
@@ -242,6 +248,12 @@ module Timekeeping
         }
       end
 
+      # Statements keep their evidence in summary_evidence, obligations in
+      # evidence_summary.
+      def summary_column(model)
+        model.column_names.include?("summary_evidence") ? "summary_evidence" : "evidence_summary"
+      end
+
       def provenance_problem(row, finished)
         return "unresolved_checksum_mismatch" if row.checksum_status != "verified"
 
@@ -251,7 +263,8 @@ module Timekeeping
         return "recomputed_checksum_mismatch" unless row.recomputed_checksum == original.computed_sha256 && original.checksum_verified?
         return "latest_snapshot_unfinished" unless finished.include?(row.external_workforce_snapshot_id)
 
-        meta = row.summary_evidence.is_a?(Hash) ? row.summary_evidence["reconciliation_metadata"] : nil
+        evidence = row.public_send(summary_column(row.class))
+        meta = evidence.is_a?(Hash) ? evidence["reconciliation_metadata"] : nil
         meta = {} unless meta.is_a?(Hash)
         latest = if meta["latest_snapshot_record_id"].present?
           ExternalWorkforceSnapshotRecord.find_by(id: meta["latest_snapshot_record_id"], company_id: company.id)
@@ -274,9 +287,14 @@ module Timekeeping
       #   stored payload (the export's own scope, payload without export) and
       #   must equal the checksum, payload hash and batch ID it was stored
       #   with (PayrollBatchPayloadValidator and OriginalAllocationProof's rule);
-      # - every payable line of an applied finalized import must have its
-      #   "imported" acknowledgement, and every line acknowledgement must
-      #   match a payable line of its import (item, time entry, line, hours);
+      # - the payable lines an applied finalized import must have are read
+      #   from its stored payload (each employee's adjustments), not from the
+      #   rows that survive: each needs its allocation and at least one line
+      #   acknowledgement in any lifecycle status (imported at apply,
+      #   committed at reconciliation, then payment), and an allocation the
+      #   payload doesn't name is a stray; every line acknowledgement must
+      #   match its line's hours; a non-supplemental batch needs its batch
+      #   acknowledgement;
       # - every receipt resolves to this company's source, items and periods.
       def receipts
         items = PayrollItem.where(company_id: company.id).select(:id)
@@ -296,7 +314,7 @@ module Timekeeping
             .where.not("external_batch_checksum ~ '^[0-9a-f]{64}$'").count
         }
         detail.merge!(import_checksums(imports), acknowledgement_reconciliation(imports, acknowledgements))
-        broken = detail.select { |name, _count| name.end_with?("_unresolved", "_malformed", "_mismatch", "_missing", "_unreconciled") }
+        broken = detail.select { |name, _count| name.end_with?("_unresolved", "_malformed", "_mismatch", "_missing", "_unreconciled", "_unallocated") }
         detail.merge("intact" => broken.values.all?(&:zero?))
       end
 
@@ -318,24 +336,54 @@ module Timekeeping
       end
 
       def acknowledgement_reconciliation(imports, acknowledgements)
-        applied = imports.where(status: "applied").select(&:finalized_batch?).map(&:id)
+        applied = imports.where(status: "applied").to_a.select(&:finalized_batch?)
+        expected = applied.flat_map do |import|
+          payload_lines(import).map { |entry_id, line_key| [ import.id.to_s, entry_id, line_key ] }
+        end
+        applied_ids = applied.map { |import| import.id.to_s }.to_set
         lines = TimeTrackingEntryAllocation.where(company_id: company.id, time_tracking_import_id: imports.select(:id))
           .pluck(:time_tracking_import_id, :payroll_item_id, :source_time_entry_id, :line_key, :total_hours, :regular_hours, :overtime_hours)
+        allocated = lines.to_set { |line| [ line[0], line[2], line[3] ].map(&:to_s) }
+        line_acks = acknowledgements.where(financial_correction_link_id: nil)
+        acked = line_acks.pluck(:time_tracking_import_id, :source_time_entry_id, :source_line_key).to_set { |key| key.map(&:to_s) }
+        expected_set = expected.to_set
+        stray = lines.count { |line| applied_ids.include?(line[0].to_s) && !expected_set.include?([ line[0], line[2], line[3] ].map(&:to_s)) }
+        batches = applied.reject(&:supplemental_batch?).map(&:id)
+        batch_acked = AirePayrollAcknowledgement.where(time_tracking_import_id: batches).distinct.pluck(:time_tracking_import_id)
+        {
+          "payable_lines_expected" => expected.size,
+          "payable_lines_unallocated" => expected.count { |key| !allocated.include?(key) },
+          "payable_lines_unreconciled" => stray,
+          "entry_acknowledgements_missing" => expected.count { |key| !acked.include?(key) },
+          "entry_acknowledgements_unreconciled" => unreconciled_acknowledgements(line_acks, lines),
+          "batch_acknowledgements_missing" => (batches - batch_acked).size
+        }
+      end
+
+      # The [time entry ID, line key] of every adjustment line the stored
+      # batch payload pays.
+      def payload_lines(import)
+        payload = import.raw_payload.is_a?(Hash) ? import.raw_payload : {}
+        Array(payload["employees"]).flat_map { |employee| employee.is_a?(Hash) ? Array(employee["adjustments"]) : [] }
+          .select { |line| line.is_a?(Hash) }.map { |line| [ line["source_time_entry_id"].to_s, line["line_key"].to_s ] }
+      end
+
+      # A line acknowledgement must match its payable line: the item, time
+      # entry and line, and (on the line contract) the line's hours.
+      def unreconciled_acknowledgements(line_acks, lines)
         by_line = lines.index_by { |line| line.first(4).map(&:to_s) }
-        imported = acknowledgements.where(status: "imported", financial_correction_link_id: nil)
-          .pluck(:time_tracking_import_id, :payroll_item_id, :source_time_entry_id, :source_line_key).map { |key| key.map(&:to_s) }.to_set
-        missing = lines.count { |line| applied.include?(line.first) && !imported.include?(line.first(4).map(&:to_s)) }
-        unreconciled = 0
-        acknowledgements.where(financial_correction_link_id: nil).find_each(batch_size: BATCH) do |ack|
-          line = by_line[[ ack.time_tracking_import_id, ack.payroll_item_id, ack.source_time_entry_id, ack.source_line_key ].map(&:to_s)]
+        by_entry = lines.group_by { |line| line.first(3).map(&:to_s) }
+        count = 0
+        line_acks.find_each(batch_size: BATCH) do |ack|
           if ack.contract_version.nil?
-            line ||= lines.find { |candidate| candidate.first(3).map(&:to_s) == [ ack.time_tracking_import_id, ack.payroll_item_id, ack.source_time_entry_id ].map(&:to_s) }
-            unreconciled += 1 unless line
-          elsif line.nil? || [ ack.total_hours, ack.regular_hours, ack.overtime_hours ].map { |hours| hours&.to_d } != line.last(3).map(&:to_d)
-            unreconciled += 1
+            count += 1 unless by_entry.key?([ ack.time_tracking_import_id, ack.payroll_item_id, ack.source_time_entry_id ].map(&:to_s))
+          else
+            line = by_line[[ ack.time_tracking_import_id, ack.payroll_item_id, ack.source_time_entry_id, ack.source_line_key ].map(&:to_s)]
+            hours = [ ack.total_hours, ack.regular_hours, ack.overtime_hours ].map { |value| value&.to_d }
+            count += 1 if line.nil? || hours != line.last(3).map(&:to_d)
           end
         end
-        { "payable_lines" => lines.size, "entry_acknowledgements_missing" => missing, "entry_acknowledgements_unreconciled" => unreconciled }
+        count
       end
 
       # The snapshot's conversion links, items and mappings must resolve, and a

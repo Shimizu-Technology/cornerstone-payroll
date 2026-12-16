@@ -9,12 +9,13 @@ module Timekeeping
     #   period_start..period_end, start_date..end_date, pay and document
     #   dates), at the top level and in a record's embedded snapshot (a
     #   revision's entry, an exclusion's held line);
-    # - clock instants (clock_in_at, clock_out_at, a break's start and end),
-    #   read in Guam;
-    # - a time entry's UTC clock times on its work_date, as AIRE's payable
-    #   interval reads them (Conversion::Parsing.guam_interval): an end at or
-    #   before the start rolls into the next Guam day, so overnight work
-    #   touches both days.
+    # - clock instants (clock_in_at, clock_out_at, and a break's start and
+    #   end, which carry no work_date), read in Guam;
+    # - a time entry's start_time and end_time on its work_date: UTC clock
+    #   times, bare ("22:00:00") or on a placeholder date
+    #   ("2000-01-01T22:00:00Z"), read as AIRE's payable interval reads them
+    #   (Conversion::Parsing): an end at or before the start rolls into the
+    #   next Guam day, so overnight work touches both days.
     # The span runs from the earliest of these days to the latest. A record
     # with none is undated.
     module WorkforceEvidenceDates
@@ -23,6 +24,8 @@ module Timekeeping
         document_date effective_on
       ].freeze
       INSTANT_KEYS = %w[clock_in_at clock_out_at start_time end_time].freeze
+      # Clock times, not instants, on a record that has a work_date.
+      CLOCK_KEYS = %w[start_time end_time].freeze
       RANGE_PAIRS = [ %w[start_date end_date], %w[period_start period_end], %w[work_period_start work_period_end] ].freeze
       NESTED = "snapshot"
       ISO_DATE = /\A\d{4}-\d{2}-\d{2}/
@@ -67,7 +70,10 @@ module Timekeeping
         return [] unless payload.is_a?(Hash)
 
         dates = (DATE_KEYS + RANGE_PAIRS.flatten).uniq.filter_map { |key| date(payload[key]) }
+        clock_times = date(payload["work_date"]).present?
         INSTANT_KEYS.each do |key|
+          next if clock_times && CLOCK_KEYS.include?(key)
+
           value = payload[key].to_s
           dates << Parsing.instant(value)&.in_time_zone(Parsing.zone)&.to_date if ISO_INSTANT.match?(value)
         end
@@ -79,10 +85,12 @@ module Timekeeping
         ISO_DATE.match?(value.to_s) && !ISO_INSTANT.match?(value.to_s) ? Parsing.date(value) : nil
       end
 
-      # A time entry kept as UTC clock times on its Guam work_date.
+      # A time entry kept as UTC clock times on its Guam work_date. Only the
+      # time of day is read, as Conversion::Parsing reads it, so a
+      # placeholder date never dates the work.
       def overnight_days(payload)
         work = date(payload["work_date"])
-        return [] unless work && !ISO_INSTANT.match?(payload["start_time"].to_s) && !ISO_INSTANT.match?(payload["end_time"].to_s)
+        return [] unless work
 
         start_seconds = Parsing.guam_seconds_of_utc_clock(payload["start_time"])
         end_seconds = Parsing.guam_seconds_of_utc_clock(payload["end_time"])

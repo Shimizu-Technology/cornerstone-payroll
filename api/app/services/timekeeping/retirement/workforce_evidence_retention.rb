@@ -121,9 +121,23 @@ module Timekeeping
       # hold reaches a snapshot holding anything of that worker's, whatever
       # its dates; a date hold reaches one holding anything dated within it.
       def covering_holds(snapshot)
+        first_covering_holds(snapshot, limit: nil).first
+      end
+
+      # [the first `limit` covering holds by ID, how many cover in all]. The
+      # active holds are read in batches, and only the first `limit` kept.
+      def first_covering_holds(snapshot, limit:)
+        kept = []
+        total = 0
         in_company do
-          ExternalWorkforceEvidenceHold.active.where(company_id: company.id).order(:id).select { |hold| covers?(hold, snapshot) }
+          ExternalWorkforceEvidenceHold.active.where(company_id: company.id).find_each(batch_size: 100) do |hold|
+            next unless covers?(hold, snapshot)
+
+            total += 1
+            kept << hold if limit.nil? || kept.size < limit
+          end
         end
+        [ kept, total ]
       end
 
       def retain_until(snapshot)

@@ -312,11 +312,14 @@ module Timekeeping
         end
       end
 
-      # Converted statement evidence whose original is in a finished snapshot.
+      # An original pay statement converted from a record in a finished
+      # snapshot. A batch, receipt, exclusion or late correction row is not a
+      # statement and never stands in for one.
       def representative_statement
         in_company do
           originals = ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: snapshots.select(:id)).select(:id)
-          ExternalWorkforceStatementRecord.where(company_id: company.id, snapshot_record_id: originals).order(:id).first
+          ExternalWorkforceStatementRecord.where(company_id: company.id, record_kind: "original_statement", snapshot_record_id: originals)
+            .order(:id).first
         end
       end
 
