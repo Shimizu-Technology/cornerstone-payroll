@@ -56,6 +56,7 @@ class CheckNonClearingProof < ApplicationRecord
   validate :normalized_identity
   validate :result_payload_shape
 
+  before_create :require_check_write_lock
   before_update :refuse_change
   before_destroy :refuse_change
 
@@ -122,6 +123,12 @@ class CheckNonClearingProof < ApplicationRecord
     return if result_payload.is_a?(Hash) && result_payload.present? && result_payload.key?("final_disposition")
 
     errors.add(:result_payload, "must record the final disposition")
+  end
+
+  # Proof is a check-row write: it is inserted only under the paycheck's
+  # CheckWriteLock (organization, company, pay period).
+  def require_check_write_lock
+    CheckWriteLock.require_held!(company_id: company_id, pay_period_id: pay_period_id)
   end
 
   def refuse_change

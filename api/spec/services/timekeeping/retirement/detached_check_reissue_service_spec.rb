@@ -121,9 +121,18 @@ RSpec.describe Timekeeping::Retirement::DetachedCheckReissueService, :check_writ
       refused(/number changed/, Timekeeping::Retirement::DetachedInstrumentRetirementPolicy::Refusal, original_check_number: "9100")
     end
 
-    it "takes a padded copy of the number as the same check" do
-      reissue!(check, original_check_number: "009000")
-      expect(CheckNonClearingProof.sole).to have_attributes(original_check_number: "009000", normalized_check_number: "9000")
+    it "takes a padded copy of the number as the same check, and keeps the paycheck's own spelling" do
+      check.item.update_columns(check_number: "009000")
+      receipts = AirePayrollEntryAcknowledgement.where(id: check.receipts.map(&:id)).order(:id).map(&:attributes)
+      AirePayrollEntryAcknowledgement.where(id: check.receipts.map(&:id)).update_all(payment_reference: "009000")
+      reissue!(check, original_check_number: "9000")
+      proof = CheckNonClearingProof.sole
+      expect(proof).to have_attributes(original_check_number: "009000", normalized_check_number: "9000")
+      expect(proof.result_payload).to include("original_check_number" => "009000", "normalized_check_number" => "9000")
+      expect(item.reload.reprint_of_check_number).to eq("009000")
+      # The original AIRE receipts are never touched.
+      expect(AirePayrollEntryAcknowledgement.where(id: check.receipts.map(&:id)).order(:id).map { |row| row.attributes.except("payment_reference") })
+        .to eq(receipts.map { |row| row.except("payment_reference") })
     end
 
     it "refuses a cleared check" do
@@ -195,11 +204,26 @@ RSpec.describe Timekeeping::Retirement::DetachedCheckReissueService, :check_writ
     it "accepts an undelivered receipt the verified snapshot corroborates" do
       AirePayrollEntryAcknowledgement.where(id: check.receipts.map(&:id)).update_all(delivered_at: nil)
       receipt = AirePayrollEntryAcknowledgement.where(id: check.receipts.map(&:id)).order(:id).last
-      snapshot = verified_snapshot!(check.company, check.admin, records: [ {
-        "event_id" => receipt.event_id, "status" => receipt.status, "external_payroll_item_id" => item.id.to_s,
-        "source_time_entry_id" => receipt.source_time_entry_id, "payment_reference" => receipt.payment_reference
-      } ])
+      snapshot = verified_snapshot!(check.company, check.admin, records: [ snapshot_event(receipt, item) ])
       expect(reissue!(check, external_workforce_snapshot_id: snapshot.id.to_s).replayed).to be(false)
+    end
+
+    {
+      "status" => "payment_cancelled", "external_payroll_item_id" => "0", "source_time_entry_id" => "999",
+      "source_line_key" => "flight:999", "source_user_uuid" => "00000000-0000-0000-0000-000000000000",
+      "regular_hours" => "4.00", "overtime_hours" => "2.00", "total_hours" => "7.00", "source_kind" => "carryover",
+      "payment_method" => "direct_deposit", "payment_reference" => "9999"
+    }.each do |field, wrong|
+      it "refuses snapshot corroboration with a mismatched #{field}, and with #{field} missing" do
+        AirePayrollEntryAcknowledgement.where(id: check.receipts.map(&:id)).update_all(delivered_at: nil)
+        receipt = AirePayrollEntryAcknowledgement.where(id: check.receipts.map(&:id)).order(:id).last
+        [ snapshot_event(receipt, item).merge(field => wrong), snapshot_event(receipt, item).except(field) ].each do |event|
+          snapshot = verified_snapshot!(check.company, check.admin, records: [ event ])
+          expect { reissue!(check, external_workforce_snapshot_id: snapshot.id.to_s) }
+            .to raise_error(Timekeeping::Retirement::DetachedInstrumentRetirementPolicy::Refusal, /never confirmed/)
+        end
+        expect(CheckNonClearingProof.count).to eq(0)
+      end
     end
 
     it "refuses a receipt later cancelled" do

@@ -44,9 +44,15 @@ module Timekeeping
       RETIRED_PDF = "This check number was retired with bank non-clearing proof and can never be printed again."
       VOID_NEEDS_PROOF = "This paycheck's time came from the detached AIRE service. Record verified bank non-clearing " \
         "proof for this exact check before voiding it."
+      ORIGINAL_STOP_LAPSED = "This replacement check is held: the bank's stop payment on the original check it replaced has " \
+        "expired. Renew the stop payment before printing, downloading or delivering the replacement."
+      ORIGINAL_CLEARED = "This replacement check is held: the original check it replaced has cleared the bank. Review the " \
+        "payment history before releasing the replacement."
       SNAPSHOT_RECORD_TYPE = "payroll_entry_processing_event"
       ORIGINAL_RECEIPT_STATUSES = TimeTracking::PaymentCancellationBridge::ORIGINAL_RECEIPT_STATUSES
       LATER_RECEIPT_STATUSES = %w[payment_cancelled payment_voided].freeze
+      SNAPSHOT_TEXT_FIELDS = %w[event_id status source_time_entry_id source_line_key source_user_uuid source_kind].freeze
+      SNAPSHOT_HOUR_FIELDS = %w[regular_hours overtime_hours total_hours].freeze
 
       module_function
 
@@ -122,17 +128,54 @@ module Timekeeping
       end
 
       # PayrollRevisionPaymentPreflight's extra blockers for a detached legacy
-      # payroll: every paycheck that still has a check needs active
-      # whole-payroll proof. Zero-net statements with no instrument need none.
-      def whole_payroll_void_blockers(pay_period, items)
+      # payroll. Every detached paycheck of the payroll (voided, unnumbered
+      # and dispositioned ones too) must either be a genuine zero-net
+      # statement with no instrument evidence at all, or have its check
+      # covered: active whole-payroll proof for a live check, active proof of
+      # any retirement for a check already voided, and every earlier check it
+      # replaced still stopped and never cleared.
+      #
+      # A payroll already voided released its obligations at that void; what
+      # reads it later checks its own void evidence (local_void_evidence!, or
+      # the void AIRE confirmed before it was detached).
+      def whole_payroll_void_blockers(pay_period, _items = nil)
         return [] unless Gate.flag_on? && Gate.enabled_for?(pay_period.company)
+        return [] if pay_period.voided?
 
-        items.filter_map do |item|
-          next if item.voided? || item.check_number.blank? || !detached_legacy?(item)
-          next if TimeTracking::FinancialCorrectionService.instrumentless?(item) || whole_payroll_proof?(item)
+        pay_period.payroll_items.order(:id).filter_map do |item|
+          next unless detached_legacy?(item)
+          next if TimeTracking::FinancialCorrectionService.instrumentless?(item)
 
-          "Employee check #{item.check_number}: record verified bank non-clearing proof before voiding this detached AIRE payroll"
+          label = item.check_number.present? ? "Employee check #{item.check_number}" : "Paycheck #{item.id}"
+          if (problem = replacement_release_problem(item))
+            next "#{label}: #{problem}"
+          end
+          covered = item.voided? ? active_retirement(item).present? : whole_payroll_proof?(item)
+          next if covered
+
+          "#{label}: record verified bank non-clearing proof before voiding this detached AIRE payroll"
         end
+      end
+
+      # A replacement check is released (printed, downloaded, prepared or
+      # delivered) only while every original check it replaced is still
+      # blocked: its proof, renewals included, still in force today, and no
+      # unreversed clearing. Checked after a reissue changed the paycheck's
+      # check number, so the current number alone would miss it.
+      def verify_replacement_release!(item, on: PayrollBusinessClock.today)
+        return unless Gate.flag_on?
+
+        problem = replacement_release_problem(item, on: on)
+        raise Refusal, problem if problem
+      end
+
+      def replacement_release_problem(item, on: PayrollBusinessClock.today)
+        CheckNonClearingProof.where(company_id: item.company_id, payroll_item_id: item.id, operation_kind: CheckNonClearingProof::REISSUE)
+          .order(:id).each do |proof|
+            return ORIGINAL_CLEARED if cleared?(item, proof.normalized_check_number)
+            return ORIGINAL_STOP_LAPSED unless proof.active_on?(on)
+          end
+        nil
       end
 
       # Whether a delivered check is covered by active whole-payroll proof, so
@@ -180,26 +223,37 @@ module Timekeeping
         end
       end
 
-      # A print run's package, before its stored bytes are served. Takes the
-      # check write lock itself; the manifest's check numbers and amounts are
-      # what the package printed.
+      # Whether a print run holds a detached legacy paycheck, so its package
+      # is served only after verify_print_run!.
+      def print_run_applies?(run)
+        return false unless Gate.flag_on? && Gate.enabled_for?(run.pay_period.company)
+
+        PayrollItem.where(id: print_run_item_ids(run), company_id: run.company_id).any? { |item| detached_legacy?(item) }
+      end
+
+      # A print run's package, after its stored bytes were read and checked
+      # and under the caller's check write lock (taken before the release
+      # fence). Every paycheck entry of the manifest, its ID coerced from the
+      # stored JSON (never skipped), must still be the live, unretired check
+      # it printed, with its replaced checks still blocked.
       def verify_print_run!(run)
-        return unless Gate.flag_on? && Gate.enabled_for?(run.pay_period.company)
-
+        CheckWriteLock.require_held!(company_id: run.company_id, pay_period_id: run.pay_period_id)
         entries = run.manifest.select { |entry| entry["source_type"] == "payroll_item" }
-        items = PayrollItem.where(id: entries.map { |entry| entry["source_id"] }, company_id: run.company_id).to_a
-        detached = items.select { |item| detached_legacy?(item) }.index_by(&:id)
-        return if detached.empty?
-
-        CheckWriteLock.lock!(company_id: run.company_id, pay_period_ids: [ run.pay_period_id ])
-        locked = PayrollItem.where(id: detached.keys).order(:id).lock.index_by(&:id)
-        entries.each do |entry|
-          next unless detached.key?(entry["source_id"])
-
+        ids = print_run_item_ids(run)
+        locked = PayrollItem.where(id: ids, company_id: run.company_id).order(:id).lock.index_by(&:id)
+        entries.zip(ids).each do |entry, id|
           amount = BigDecimal(entry["amount"].to_s, exception: false)
-          raise Refusal, STALE_PDF unless amount
+          raise Refusal, STALE_PDF unless amount && (item = locked[id])
 
-          verify_rendered!(locked.fetch(entry["source_id"]), check_number: entry["check_number"], net_pay: amount, voided: false)
+          verify_rendered!(item, check_number: entry["check_number"], net_pay: amount, voided: false)
+        end
+      end
+
+      def print_run_item_ids(run)
+        run.manifest.select { |entry| entry["source_type"] == "payroll_item" }.map do |entry|
+          Integer(entry["source_id"].to_s, 10)
+        rescue ArgumentError, TypeError
+          raise Refusal, STALE_PDF
         end
       end
 
@@ -215,6 +269,7 @@ module Timekeeping
           raise Refusal, STALE_PDF
         end
         raise Refusal, RETIRED_PDF if CheckNonClearingProof.retiring(locked, check_number).exists?
+        verify_replacement_release!(locked)
       end
 
       # --- Eligibility for recording proof (under the caller's locks) ---
@@ -315,15 +370,24 @@ module Timekeeping
         false
       end
 
+      # The verified snapshot holds exactly one AIRE entry-processing event
+      # for this receipt, and it states every field of the original line:
+      # event, status, paycheck, entry, line, worker, kind, exact hours, and a
+      # paper check under this check number. A missing field is a mismatch.
       def snapshot_corroborates?(snapshot, receipt, item)
-        snapshot.records.where(record_type: SNAPSHOT_RECORD_TYPE)
-          .where("canonical_payload::jsonb ->> 'event_id' = ?", receipt.event_id).limit(2).to_a.then do |records|
-            records.one? && JSON.parse(records.first.canonical_payload).then do |payload|
-              payload["status"] == receipt.status && payload["external_payroll_item_id"].to_s == item.id.to_s &&
-                payload["source_time_entry_id"].to_s == receipt.source_time_entry_id &&
-                payload["payment_reference"].to_s == receipt.payment_reference.to_s
-            end
-          end
+        return false unless snapshot
+
+        records = snapshot.records.where(record_type: SNAPSHOT_RECORD_TYPE)
+          .where("canonical_payload::jsonb ->> 'event_id' = ?", receipt.event_id).limit(2).to_a
+        return false unless records.one?
+
+        payload = JSON.parse(records.first.canonical_payload)
+        SNAPSHOT_TEXT_FIELDS.all? { |field| payload[field].is_a?(String) && payload[field] == receipt.public_send(field).to_s } &&
+          SNAPSHOT_HOUR_FIELDS.all? { |field| OfflineReceiptVerifier.exact_decimal?(payload[field], receipt.public_send(field)) } &&
+          payload["external_payroll_item_id"].to_s == item.id.to_s &&
+          payload["payment_method"] == "paper_check" && payload["payment_reference"] == item.check_number.to_s
+      rescue JSON::ParserError
+        false
       end
 
       # --- Shared ---

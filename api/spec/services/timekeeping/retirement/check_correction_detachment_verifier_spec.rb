@@ -36,6 +36,29 @@ RSpec.describe Timekeeping::Retirement::CheckCorrectionDetachmentVerifier, :chec
     expect(CheckNonClearingProof.count).to eq(proofs)
     expect(original_item.reload.check_number).to eq(original_item.check_number)
     expect(report["digest_sha256"]).to eq(described_class.digest(report.except("digest_sha256")))
+    gate = report["checks"].find { |check| check["key"] == "non_clearing_proof_gate" }
+    expect(gate.dig("detail", "refused").keys).to include("cleared_then_voided_check", "partial_allocations", "mixed_sources",
+      "manual_allocations")
+    expect(gate.dig("detail", "refused").values).to all(be(true))
+    readers = report["checks"].find { |check| check["key"] == "detached_historical_readers" }
+    expect(readers["detail"]).to include("hours_evidence_saved_only" => true, "payment_sync_read" => true)
+    expect(readers.dig("detail", "receipts_read")).to be_positive
+  end
+
+  it "counts only the proof table's own guard as a database refusal" do
+    enable_detached_gate!
+    verifier = described_class.new(company: company, actor: actor)
+    other = ActiveRecord::StatementInvalid.new("PG::CheckViolation: ERROR: some other constraint")
+    expect { verifier.send(:refused?) { raise other } }.to raise_error(ActiveRecord::StatementInvalid)
+    expect(verifier.send(:refused?) { raise Timekeeping::Retirement::DetachedInstrumentRetirementPolicy::Refusal, "no" }).to be(true)
+    guard = begin
+      ActiveRecord::Base.transaction(requires_new: true) do
+        ApplicationRecord.connection.execute("TRUNCATE check_non_clearing_proofs")
+      end
+    rescue ActiveRecord::StatementInvalid => error
+      error
+    end
+    expect(verifier.send(:refused?) { raise guard }).to be(true)
   end
 
   it "carries no name, reference text or amount" do

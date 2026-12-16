@@ -30,10 +30,10 @@ module Timekeeping
       private
 
       def renew!(user, company, digest)
-        prior = CheckNonClearingProof.where(id: @request.prior_proof_id, company_id: company.id, payroll_item_id: @item.id)
-          .order(:id).lock("FOR SHARE").first
+        DetachedProofWrite.require_lock!(@item)
+        prior = CheckNonClearingProof.where(id: @request.prior_proof_id, company_id: company.id, payroll_item_id: @item.id).first
         unless prior && prior.normalized_check_number == @request.normalized_check_number &&
-            prior.original_check_number == @request.original_check_number && prior.original_amount_cents == @request.original_amount_cents
+            prior.original_amount_cents == @request.original_amount_cents
           raise Refusal, "A renewal must extend proof of the same check, number and amount"
         end
         unless @request.stop_payment?
@@ -48,9 +48,10 @@ module Timekeeping
         audit = AuditLog.record!(user: user, company_id: company.id, action: AUDIT_ACTION, record_type: "PayrollItem",
           record_id: @item.id, metadata: DetachedProofWrite.audit_metadata(@request, digest), ip_address: @ip_address)
         CheckNonClearingProof.create!(
-          DetachedProofWrite.proof_attributes(@request, item: @item, user: user, company: company, digest: digest).merge(
+          DetachedProofWrite.proof_attributes(@request, item: @item, user: user, company: company, digest: digest,
+            original_check_number: prior.original_check_number).merge(
             result_payload: DetachedProofWrite.result_payload(@request, user: user, final_disposition: FINAL_DISPOSITION,
-              audit_log_id: audit.id)
+              original_check_number: prior.original_check_number, audit_log_id: audit.id)
           )
         )
       end

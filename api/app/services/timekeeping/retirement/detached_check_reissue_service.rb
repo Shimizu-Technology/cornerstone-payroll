@@ -40,6 +40,7 @@ module Timekeeping
 
       def reissue!(user, company, digest)
         item = @item
+        DetachedProofWrite.require_lock!(item)
         raise Refusal, "Check actions are only available for committed pay periods" unless item.pay_period.committed?
 
         snapshot = DetachedProofWrite.snapshot_for(@request, company)
@@ -64,10 +65,11 @@ module Timekeeping
           record_id: item.id, metadata: DetachedProofWrite.audit_metadata(@request, digest).merge(replacement_check_number: replacement),
           ip_address: @ip_address)
         proof = CheckNonClearingProof.create!(
-          DetachedProofWrite.proof_attributes(@request, item: item, user: user, company: company, digest: digest).merge(
+          DetachedProofWrite.proof_attributes(@request, item: item, user: user, company: company, digest: digest,
+            original_check_number: original).merge(
             replacement_check_number: replacement,
             result_payload: DetachedProofWrite.result_payload(@request, user: user, final_disposition: FINAL_DISPOSITION,
-              replacement_check_number: replacement, void_check_event_id: void_event.id,
+              original_check_number: original, replacement_check_number: replacement, void_check_event_id: void_event.id,
               reprint_check_event_id: reprint_event.id, audit_log_id: audit.id)
           )
         )

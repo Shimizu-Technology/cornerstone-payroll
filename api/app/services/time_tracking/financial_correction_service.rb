@@ -166,6 +166,10 @@ module TimeTracking
         next [] unless origin
         allocations = origin.time_tracking_entry_allocations.includes(:time_tracking_import, :time_tracking_source).to_a
         allocations += self.class.links_for(origin).map(&:original_allocation) if allocations.empty?
+        # p5.04: manual-only work on a retired source never passes as "no frozen work".
+        if allocations.empty? && detached_manual?(origin)
+          raise Error, "Manual AIRE allocations need their separate reviewed workflow"
+        end
         if allocations.empty?
           raise Error, "The original frozen Source allocation is missing; review payroll history" if expected_frozen_source?(origin)
           next []
@@ -184,6 +188,10 @@ module TimeTracking
         end
         unless allocations.sum(&:regular_hours) == item.hours_worked.to_d && allocations.sum(&:overtime_hours) == item.overtime_hours.to_d
           raise Error, "Corrected REG and OT must preserve the exact frozen work; use the Source work correction workflow for changed hours"
+        end
+        if detached
+          Timekeeping::Retirement::DetachedFinancialCorrectionService.verify_unchanged_work!(origin, item, error_class: Error)
+          Timekeeping::Retirement::DetachedFinancialCorrectionService.verify_succession!(allocations, item, error_class: Error)
         end
         rows = allocations.map do |allocation|
           link = TimeTrackingFinancialCorrectionLink.find_by(original_allocation: allocation, payroll_item: item)
@@ -297,15 +305,20 @@ module TimeTracking
     end
 
     def original_void_receipt!(allocation, predecessor)
-      if detached?(allocation.time_tracking_source)
-        return Timekeeping::Retirement::DetachedFinancialCorrectionService.local_void_evidence!(allocation, predecessor, error_class: Error)
-      end
       receipt = AirePayrollEntryAcknowledgement.where(payroll_item: predecessor, time_tracking_import_id: allocation.time_tracking_import_id,
         source_time_entry_id: allocation.source_time_entry_id, source_line_key: allocation.line_key, status: "payment_voided").order(:id).last
-      unless receipt && receipt.line_contract? && receipt.source_user_uuid == allocation.verified_source_user_uuid &&
+      valid = receipt && receipt.line_contract? && receipt.source_user_uuid == allocation.verified_source_user_uuid &&
         receipt.total_hours == allocation.total_hours && receipt.regular_hours == allocation.regular_hours && receipt.overtime_hours == allocation.overtime_hours
-        raise Error, "The prior exact Source void receipt is missing"
+      if detached?(allocation.time_tracking_source)
+        # p5.04: a void AIRE confirmed before it was detached stands as it
+        # was; any other needs local evidence (an undelivered outbox row is
+        # not AIRE's confirmation).
+        return receipt if valid && receipt.delivered_at.present?
+
+        return Timekeeping::Retirement::DetachedFinancialCorrectionService.local_void_evidence!(allocation, predecessor, error_class: Error)
       end
+      raise Error, "The prior exact Source void receipt is missing" unless valid
+
       receipt
     end
 
@@ -376,6 +389,14 @@ module TimeTracking
     def detached?(source)
       Timekeeping::Retirement::DetachedCheckCorrectionGate.flag_on? &&
         Timekeeping::Retirement::DetachedFinancialCorrectionService.detached_source?(source, @period.company)
+    end
+
+    # p5.04: unvoided manual allocations on a retired source, while the gate is on.
+    def detached_manual?(origin)
+      return false unless Timekeeping::Retirement::DetachedCheckCorrectionGate.flag_on? &&
+        Timekeeping::Retirement::DetachedCheckCorrectionGate.enabled_for?(@period.company)
+
+      origin.time_tracking_manual_allocations.not_voided.joins(:time_tracking_source).where(time_tracking_sources: { active: false }).exists?
     end
 
     def validate_receipt!(source, link)

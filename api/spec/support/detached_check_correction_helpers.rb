@@ -127,6 +127,16 @@ module DetachedCheckCorrectionHelpers
     end
   end
 
+  # A verified snapshot's AIRE entry-processing event for an original
+  # receipt, every per-line field stated.
+  def snapshot_event(receipt, item)
+    { "event_id" => receipt.event_id, "status" => receipt.status, "external_payroll_item_id" => item.id.to_s,
+      "source_time_entry_id" => receipt.source_time_entry_id, "source_line_key" => receipt.source_line_key,
+      "source_user_uuid" => receipt.source_user_uuid, "regular_hours" => receipt.regular_hours.to_s("F"),
+      "overtime_hours" => receipt.overtime_hours.to_s("F"), "total_hours" => receipt.total_hours.to_s("F"),
+      "source_kind" => receipt.source_kind, "payment_method" => "paper_check", "payment_reference" => item.check_number }
+  end
+
   def reissue!(check, actor: check.admin, **params)
     Timekeeping::Retirement::DetachedCheckReissueService.new(payroll_item: PayrollItem.find(check.item.id), actor: actor,
       params: stop_payment_params(check, **params)).call

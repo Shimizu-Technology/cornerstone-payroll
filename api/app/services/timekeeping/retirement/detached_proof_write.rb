@@ -7,7 +7,8 @@ module Timekeeping
     #
     #   [Organization FOR SHARE, for whole-payroll work] -> CheckWriteLock
     #   (organization, company, pay period) -> the native-time release fence
-    #   -> the paycheck's row lock -> the dark gate and the actor's Payroll
+    #   -> the paycheck's row lock -> its frozen allocations, corrected-hours
+    #   links and proof rows, each in ascending id -> the dark gate and the actor's Payroll
     #   authority -> the canonical request digest -> the idempotency lookup
     #   -> the caller's writes.
     #
@@ -33,9 +34,9 @@ module Timekeeping
           CheckWriteLock.lock!(company_id: item.company_id, pay_period_ids: [ item.pay_period_id ])
           item.with_source_release_fence do
             item.lock!
+            allocation_ids = lock_children!(item)
             company = Company.find(item.company_id)
             user = DetachedCheckCorrectionGate.authorize!(company, actor)
-            allocation_ids = TimeTrackingEntryAllocation.where(payroll_item_id: item.id).order(:id).pluck(:id)
             digest = request.digest(item: item, allocation_ids: allocation_ids)
             existing = CheckNonClearingProof.find_by(company_id: company.id, idempotency_key: request.idempotency_key)
             if existing
@@ -53,13 +54,31 @@ module Timekeeping
         outcome
       end
 
-      # The proof's own columns, shared by every operation.
-      def proof_attributes(request, item:, user:, company:, digest:)
+      # The paycheck's frozen allocations, its corrected-hours links (as
+      # successor or predecessor) and its proof rows, each locked in
+      # ascending id after the paycheck. Returns the allocation ids.
+      def lock_children!(item)
+        allocation_ids = TimeTrackingEntryAllocation.where(payroll_item_id: item.id).order(:id).lock.pluck(:id)
+        TimeTrackingFinancialCorrectionLink.where(payroll_item_id: item.id)
+          .or(TimeTrackingFinancialCorrectionLink.where(predecessor_payroll_item_id: item.id)).order(:id).lock.pluck(:id)
+        CheckNonClearingProof.where(company_id: item.company_id, payroll_item_id: item.id).order(:id).lock.pluck(:id)
+        allocation_ids
+      end
+
+      # Every proof writer runs under the paycheck's check write lock.
+      def require_lock!(item)
+        CheckWriteLock.require_held!(company_id: item.company_id, pay_period_id: item.pay_period_id)
+      end
+
+      # The proof's own columns, shared by every operation. The original
+      # check number is stored as the locked paycheck (or prior proof) spells
+      # it; a request may name it padded, by identity.
+      def proof_attributes(request, item:, user:, company:, digest:, original_check_number:)
         {
           company_id: company.id, pay_period_id: item.pay_period_id, payroll_item_id: item.id,
           source_system: CheckNonClearingProof::SOURCE_SYSTEM, external_workforce_snapshot_id: request.external_workforce_snapshot_id,
           confirmed_by_user_id: user.id, operation_kind: request.operation_kind, prior_proof_id: request.prior_proof_id,
-          original_check_number: request.original_check_number, normalized_check_number: request.normalized_check_number,
+          original_check_number: original_check_number, normalized_check_number: CheckNumberIdentity.normalize(original_check_number),
           original_amount_cents: request.original_amount_cents, proof_kind: request.proof_kind,
           pending_presentment_disposition: request.pending_presentment_disposition, evidence_reference: request.evidence_reference,
           destruction_attestation_reference: request.destruction_attestation_reference, confirmed_on: request.confirmed_on,
@@ -102,10 +121,10 @@ module Timekeeping
         end
       end
 
-      def result_payload(request, user:, final_disposition:, **ids)
+      def result_payload(request, user:, final_disposition:, original_check_number:, **ids)
         {
           "proof_kind" => request.proof_kind, "operation_kind" => request.operation_kind,
-          "original_check_number" => request.original_check_number, "normalized_check_number" => request.normalized_check_number,
+          "original_check_number" => original_check_number, "normalized_check_number" => CheckNumberIdentity.normalize(original_check_number),
           "original_amount_cents" => request.original_amount_cents, "replacement_check_number" => ids[:replacement_check_number],
           "void_check_event_id" => ids[:void_check_event_id], "reprint_check_event_id" => ids[:reprint_check_event_id],
           "audit_log_id" => ids[:audit_log_id], "prior_proof_id" => request.prior_proof_id, "actor_user_id" => user.id,

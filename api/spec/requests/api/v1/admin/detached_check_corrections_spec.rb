@@ -126,6 +126,168 @@ RSpec.describe "Detached legacy check corrections", :check_write_guard, :detache
       expect(policy.cleared?(item, "009000")).to be(true)
     end
 
+    describe "a replacement released only while the original stays blocked" do
+      def released?(target)
+        target.reload.ensure_financial_source_payment_ready!
+        true
+      rescue policy::Refusal
+        false
+      end
+
+      it "holds the replacement's PDF, print mark and delivery once the original's stop payment lapses, until it is renewed" do
+        reissue!(check, stop_payment_expires_on: PayrollBusinessClock.today.iso8601)
+        proof = CheckNonClearingProof.sole
+        today = PayrollBusinessClock.today
+        expect(released?(item)).to be(true)
+
+        allow(PayrollBusinessClock).to receive(:today).and_return(today + 1)
+        get "/api/v1/admin/payroll_items/#{item.id}/check"
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["error"]).to eq(policy::ORIGINAL_STOP_LAPSED)
+        expect { item.reload.mark_printed!(user: check.admin) }.to raise_error(ArgumentError, policy::ORIGINAL_STOP_LAPSED)
+        expect do
+          item.reload.mark_delivered!(user: check.admin, delivered_on: today.iso8601, delivery_method: "hand_delivery", attestation: true,
+            expected_check_number: item.check_number, expected_net_pay: item.net_pay.to_s, expected_fingerprint: item.issue_fingerprint)
+        end.to raise_error(ArgumentError, policy::ORIGINAL_STOP_LAPSED)
+        expect { PayrollItem.record_batch_download!(check.period, [ item.reload ], user: check.admin) }
+          .to raise_error(ArgumentError, policy::ORIGINAL_STOP_LAPSED)
+        expect(item.reload.check_events.where(check_number: item.check_number, event_type: %w[printed delivered batch_downloaded])).to be_empty
+
+        post_proof("stop_payment_renewal", stop_payment_params(check, original_check_number: "9000", original_amount_cents: "51234",
+          prior_proof_id: proof.id.to_s, confirmed_on: today.iso8601, stop_payment_expires_on: (today + 90).iso8601))
+        expect(response).to have_http_status(:created), response.body
+        expect(released?(item)).to be(true)
+        get "/api/v1/admin/payroll_items/#{item.id}/check"
+        expect(response).to have_http_status(:ok)
+      end
+
+      it "holds the replacement once the original shows an unreversed clearing" do
+        reissue!(check)
+        allow(policy).to receive(:cleared?).and_call_original
+        allow(policy).to receive(:cleared?).with(have_attributes(id: item.id), "9000").and_return(true)
+        get "/api/v1/admin/payroll_items/#{item.id}/check"
+        expect(response.parsed_body["error"]).to eq(policy::ORIGINAL_CLEARED)
+        expect(released?(item)).to be(false)
+      end
+    end
+
+    describe "the whole-payroll void never skips a voided or unnumbered paycheck" do
+      def blockers(period)
+        PayrollRevisionPaymentPreflight.new(pay_period: period).call[:blockers]
+      end
+
+      it "refuses a check voided earlier without bank proof" do
+        item.update_columns(voided: true, voided_at: Time.current)
+        expect(blockers(check.period)).to include("Employee check 9000: record verified bank non-clearing proof before voiding this detached AIRE payroll")
+        expect do
+          PayPeriodCorrectionService.void!(authorization: AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION), pay_period: check.period,
+            actor: check.admin, reason: "Correct the detached legacy payroll")
+        end.to raise_error(PayPeriodCorrectionService::InvalidStateError, /non-clearing proof/)
+        expect(check.period.reload).not_to be_voided
+      end
+
+      it "refuses a zero-net statement that still carries check evidence, and passes a true zero-net statement" do
+        zero = build_legacy_check!(company: check.company, check_number: "9080", delivered: false, fence: false)
+        zero.item.update_columns(net_pay: 0, check_number: nil, check_prepared_at: nil, check_printed_at: nil)
+        expect(blockers(zero.period)).to include("Paycheck #{zero.item.id}: record verified bank non-clearing proof before voiding this detached AIRE payroll")
+
+        clean = create(:payroll_item, pay_period: check.period, employee: create(:employee, company: check.company), company: check.company,
+          net_pay: 0, gross_pay: 0, check_number: nil, hours_worked: 1, overtime_hours: 0)
+        TimeTrackingEntryAllocation.create!(check.allocation.attributes.except("id", "created_at", "updated_at").merge(
+          "payroll_item_id" => clean.id, "employee_id" => clean.employee_id, "source_time_entry_id" => "42", "line_key" => "flight:42",
+          "regular_hours" => 1, "overtime_hours" => 0, "total_hours" => 1))
+        expect(TimeTracking::FinancialCorrectionService.instrumentless?(clean)).to be(true)
+        expect(blockers(check.period).grep(/Paycheck #{clean.id}/)).to be_empty
+      end
+    end
+
+    describe "print runs" do
+      let(:bytes) { "%PDF-1.4 detached package" }
+
+      def print_run(source_id, check_number: item.check_number, amount: "512.34")
+        CheckPrintRun.create!(company: check.company, pay_period: check.period, created_by: check.admin, status: "confirmed",
+          check_stock_type: check.company.check_stock_type, starting_slot: 1, selected_count: 1,
+          manifest: [ { "source_type" => "payroll_item", "source_id" => source_id, "check_number" => check_number, "amount" => amount } ],
+          storage_key: "check-print-runs/p504-#{SecureRandom.hex(4)}.pdf", filename: "p504.pdf", sha256: Digest::SHA256.hexdigest(bytes),
+          byte_size: bytes.bytesize, generated_at: Time.current, confirmed_at: Time.current, confirmed_by: check.admin)
+      end
+
+      before { allow_any_instance_of(R2StorageService).to receive(:download).and_return(bytes) }
+
+      it "reads the stored bytes first, then the check write lock before the release fence, and verifies a string manifest ID" do
+        run = print_run(item.id.to_s)
+        storage = instance_double(R2StorageService)
+        allow(R2StorageService).to receive(:new).and_return(storage)
+        expect(storage).to receive(:download).ordered.and_return(bytes)
+        expect(CheckWriteLock).to receive(:lock!).ordered.and_call_original
+        expect(PayrollSourceFreshness).to receive(:fence_release!).ordered.and_call_original
+        get "/api/v1/admin/check_print_runs/#{run.id}/pdf"
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.body).to eq(bytes)
+      end
+
+      it "refuses a confirmed run whose string-ID paycheck was reissued since, and one with an unreadable ID" do
+        run = print_run(item.id.to_s)
+        reissue!(check)
+        get "/api/v1/admin/check_print_runs/#{run.id}/pdf"
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["error"]).to eq(policy::STALE_PDF)
+
+        broken = print_run(item.id.to_s)
+        broken.update_columns(manifest: [ { "source_type" => "payroll_item", "source_id" => "#{item.id}x", "check_number" => "9001", "amount" => "512.34" } ])
+        get "/api/v1/admin/check_print_runs/#{broken.id}/pdf"
+        expect(response).to have_http_status(:conflict)
+      end
+    end
+
+    describe "lock order" do
+      it "locks organization, company, period, paycheck, allocations, links and proofs in that order before writing proof" do
+        statements = []
+        counter = lambda do |*, payload|
+          table = payload[:sql][/FROM "(\w+)".* FOR (?:KEY SHARE|SHARE|NO KEY UPDATE|UPDATE)/m, 1]
+          statements << table if table
+        end
+        ActiveSupport::Notifications.subscribed(counter, "sql.active_record") { reissue!(check) }
+        order = %w[organizations companies pay_periods payroll_items time_tracking_entry_allocations
+          time_tracking_financial_correction_links check_non_clearing_proofs]
+        positions = order.map { |table| statements.index(table) }
+        expect(positions).to all(be_present), statements.inspect
+        expect(positions).to eq(positions.sort), statements.inspect
+      end
+
+      it "refuses a proof written outside the check write lock" do
+        attributes = { company_id: check.company.id, pay_period_id: check.period.id, payroll_item_id: item.id }
+        expect { CheckNonClearingProof.new(attributes).send(:require_check_write_lock) }
+          .to raise_error(CheckWriteLock::Error, /CheckWriteLock first/)
+      end
+    end
+
+    describe "the AIRE cockpit with the source detached" do
+      let(:reviewer) { create(:user, company: check.company, organization: check.company.organization, role: "org_admin") }
+
+      before do
+        create(:aire_payroll_calendar_period, company: check.company, time_tracking_source: check.source, pay_period: check.period)
+        allow_any_instance_of(Api::V1::Admin::AirePayrollCockpitsController).to receive(:current_company_id).and_return(check.company.id)
+        allow_any_instance_of(Api::V1::Admin::AirePayrollCockpitsController).to receive(:current_user).and_return(reviewer)
+        expect(TimeTracking::Client).not_to receive(:new)
+        expect(TimeTracking::Client).not_to receive(:for_payroll_actor)
+      end
+
+      it "serves saved history and refuses live reads without building a client" do
+        get "/api/v1/admin/pay_periods/#{check.period.id}/aire_payroll_cockpit"
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["error"]).to include("detached")
+
+        get "/api/v1/admin/pay_periods/#{check.period.id}/aire_payroll_cockpit/manual_review"
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body).to include("source_available" => false)
+
+        get "/api/v1/admin/pay_periods/#{check.period.id}/aire_payroll_cockpit/payment_evidence"
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body).to include("source_available" => false)
+      end
+    end
+
     describe "check PDFs" do
       it "refuses a stale single check, batch package or print run after the check is reissued" do
         stale = PayrollItem.find(item.id)
@@ -139,7 +301,12 @@ RSpec.describe "Detached legacy check corrections", :check_write_guard, :detache
         end.to raise_error(policy::Refusal, policy::STALE_PDF)
         run = instance_double(CheckPrintRun, company_id: check.company.id, pay_period_id: check.period.id, pay_period: check.period,
           manifest: [ { "source_type" => "payroll_item", "source_id" => item.id, "check_number" => "9000", "amount" => "512.34" } ])
-        expect { ApplicationRecord.transaction { policy.verify_print_run!(run) } }.to raise_error(policy::Refusal, policy::STALE_PDF)
+        expect do
+          ApplicationRecord.transaction do
+            CheckWriteLock.lock!(company_id: check.company.id, pay_period_ids: [ check.period.id ])
+            policy.verify_print_run!(run)
+          end
+        end.to raise_error(policy::Refusal, policy::STALE_PDF)
         expect(CheckEvent.where(event_type: "batch_downloaded")).to be_empty
       end
 

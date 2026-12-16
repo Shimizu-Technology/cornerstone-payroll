@@ -32,7 +32,9 @@ module Timekeeping
     # counts, dates and digests: never a name, a reference's text or an amount.
     class CheckCorrectionDetachmentVerifier
       CONTRACT = "timekeeping_retirement_check_corrections.v1"
-      REHEARSAL_CHECKS = %w[non_clearing_proof_gate detached_void_reissue detached_financial_correction].freeze
+      REHEARSAL_CHECKS = %w[
+        non_clearing_proof_gate detached_void_reissue detached_financial_correction detached_historical_readers
+      ].freeze
       ISOLATION_CHECK = "detached_legacy_isolation_and_rollback"
       MANDATORY_CHECKS = (REHEARSAL_CHECKS + [ ISOLATION_CHECK ]).freeze
       MAX_CANDIDATES = 200
@@ -46,6 +48,20 @@ module Timekeeping
         time_tracking_financial_correction_links aire_payroll_entry_acknowledgements audit_logs
       ].freeze
 
+      # The proof table's own guard (CheckNonClearingProofGuards), by message.
+      PROOF_GUARD_MESSAGES = Regexp.union(
+        "cannot be confirmed after today's Guam business date", "must be the identity of the original check number",
+        "Paycheck must belong to the company and pay period", "exact net pay in cents", "Confirming user must belong",
+        "The original check already cleared", "must name the paycheck's current check number",
+        "A delivered check cannot be proven destroyed", "must extend proof of the same instrument", "needs its new expiry",
+        "at least 180 days after the check date", "Check non-clearing proof is append-only"
+      )
+      # One static statement per table: the SHA-256 of every row of the
+      # company's, read in the database. Only the digest leaves it.
+      FINGERPRINT_SQL = FINGERPRINT_TABLES.to_h do |table|
+        [ table, "SELECT encode(sha256(convert_to(coalesce(string_agg(to_jsonb(t)::text, ',' ORDER BY t.id), ''), 'UTF8')), 'hex') " \
+          "FROM #{table} t WHERE t.company_id = ?" ]
+      end.freeze
       Isolation = Cutover::LegacyContinuityGuard::Isolation
       NetworkFence = StatementSupportVerifier::NetworkFence
       Policy = DetachedInstrumentRetirementPolicy
@@ -141,6 +157,8 @@ module Timekeeping
 
       # True when the block was refused (a refusal, an invalid request or a
       # database guard), rolled back either way. Any other error propagates.
+      # A database refusal counts only when it is the proof table's own guard,
+      # by its message; any other database error is a failure, not a refusal.
       def refused?
         ActiveRecord::Base.transaction(requires_new: true) do
           yield
@@ -148,8 +166,12 @@ module Timekeeping
         end
         false
       rescue Policy::Refusal, NonClearingProofRequest::Invalid, DetachedCheckCorrectionGate::Refused,
-        DetachedProofWrite::IdempotencyConflict, ActiveRecord::StatementInvalid, TimeTracking::FinancialCorrectionService::Error,
+        DetachedProofWrite::IdempotencyConflict, TimeTracking::FinancialCorrectionService::Error,
         PayPeriodCorrectionService::CorrectionError
+        true
+      rescue ActiveRecord::StatementInvalid => error
+        raise unless error.cause.is_a?(PG::CheckViolation) && PROOF_GUARD_MESSAGES.match?(error.message)
+
         true
       end
 
@@ -203,7 +225,8 @@ module Timekeeping
               [
                 rehearsal("non_clearing_proof_gate") { proof_gate_check },
                 rehearsal("detached_void_reissue") { reissue_check },
-                rehearsal("detached_financial_correction") { correction_check }
+                rehearsal("detached_financial_correction") { correction_check },
+                rehearsal("detached_historical_readers") { historical_readers_check }
               ]
             end
           end
@@ -255,7 +278,15 @@ module Timekeeping
         DetachedCheckReissueService.new(payroll_item: target, actor: @actor, params: params).call
       end
 
+      # A delivery, inside the probe, so the bank can report the check cleared.
+      def ensure_delivered!(target)
+        return if CheckNumberIdentity.matching(target.check_events.deliveries, :check_number, [ target.check_number ]).exists?
+
+        target.check_events.create!(event_type: "delivered", check_number: target.check_number, user: @actor)
+      end
+
       def reconcile_cleared!(target)
+        ensure_delivered!(target)
         CheckReconciliationEvent.create!(company: company, pay_period: target.pay_period, payroll_item: target, recorded_by: @actor,
           event_type: "cleared", check_number: target.check_number, amount: target.net_pay, effective_on: PayrollBusinessClock.date_for(@now),
           idempotency_key: "rehearsal-cleared-#{SecureRandom.hex(6)}", evidence_type: "bank_statement", evidence_reference: LABEL)
@@ -278,12 +309,31 @@ module Timekeeping
           "expired_stop_payment" => -> { reissue(proof_params(confirmed_on: (today - 10).iso8601, stop_payment_expires_on: (today - 1).iso8601)) },
           "future_confirmation" => -> { reissue(proof_params(confirmed_on: (today + 1).iso8601)) },
           "cleared_check" => -> { reconcile_cleared!(item) && reissue(proof_params) },
+          # Proof first, then the bank reports the check cleared, then the
+          # check is voided: the status reads "voided", and the whole-payroll
+          # void's own preflight must still refuse it from the clearing history.
           "cleared_then_voided_check" => lambda {
             target = item
+            DetachedFinancialCorrectionService.new(payroll_item: target, actor: @actor, params: proof_params(target)).record_void_proof!
             reconcile_cleared!(target)
             PayrollItem.where(id: target.id).update_all(voided: true, voided_at: Time.current)
-            hidden = CheckReconciliationStatus.for(PayrollItem.find(target.id)) == "voided" && Policy.cleared?(target, target.check_number)
-            raise Policy::Refusal, "cleared" if hidden
+            raise "status did not hide the clearing" unless CheckReconciliationStatus.for(PayrollItem.find(target.id)) == "voided"
+
+            blockers = PayrollRevisionPaymentPreflight.new(pay_period: target.pay_period).call[:blockers]
+            raise Policy::Refusal, "preflight refused" if blockers.any? { |blocker| blocker.include?("record verified bank non-clearing proof") }
+          },
+          "partial_allocations" => lambda {
+            target = item
+            PayrollItem.where(id: target.id).update_all(hours_worked: target.hours_worked.to_d + 1)
+            reissue(proof_params(target))
+          },
+          "mixed_sources" => lambda {
+            target = item
+            reissue(proof_params(target)) if mixed_allocation!(target)
+          },
+          "manual_allocations" => lambda {
+            target = item
+            reissue(proof_params(target)) if manual_allocation!(target)
           },
           "mismatched_check_number" => -> { reissue(proof_params(original_check_number: "#{item.check_number}9")) },
           "mismatched_cents" => -> { reissue(proof_params(original_amount_cents: (Policy.cents(item.net_pay) + 1).to_s)) }
@@ -292,6 +342,33 @@ module Timekeeping
         proofs_after = CheckNonClearingProof.where(company_id: company.id).count
         passed = outcomes.values.all? && proofs_after == proofs_before
         result(key, passed ? "pass" : "fail", "refused" => outcomes, "proofs_written" => proofs_after - proofs_before)
+      end
+
+      # A second retired AIRE source owning one more line of the paycheck.
+      def mixed_allocation!(target)
+        row = target.time_tracking_entry_allocations.order(:id).first
+        other = TimeTrackingSource.new(company_id: company.id, name: "#{LABEL} second source", source_type: "aire_services",
+          base_url: "https://retired.invalid", shared_secret: SecureRandom.hex(16), active: false,
+          expected_source_instance_id: SecureRandom.uuid, source_protocol: TimeTracking::ConnectionIdentity::PROTOCOL,
+          source_protocol_version: "1.0", identity_verified_at: Time.current,
+          cutoff_enforcement_starts_on: row.time_tracking_source.cutoff_enforcement_starts_on)
+        other.save!(validate: false)
+        TimeTrackingEntryAllocation.insert!(row.attributes.except("id").merge(
+          "time_tracking_source_id" => other.id, "source_time_entry_id" => "#{row.source_time_entry_id}-rehearsal",
+          "created_at" => Time.current, "updated_at" => Time.current
+        ))
+      end
+
+      # An unvoided manual allocation on the paycheck.
+      def manual_allocation!(target)
+        row = target.time_tracking_entry_allocations.order(:id).first
+        TimeTrackingManualAllocation.insert!({ company_id: company.id, time_tracking_source_id: row.time_tracking_source_id,
+          pay_period_id: target.pay_period_id, payroll_item_id: target.id, employee_id: target.employee_id, created_by_id: @actor.id,
+          source_user_uuid: row.verified_source_user_uuid, source_time_entry_id: "#{row.source_time_entry_id}-manual",
+          source_time_entry_version: 1, original_work_date: row.original_work_date, regular_hours: 1, overtime_hours: 0,
+          status: "committed", reconciliation_note: "#{LABEL}: manual allocation probe", commit_command_id: SecureRandom.uuid,
+          issue_command_id: SecureRandom.uuid, void_command_id: SecureRandom.uuid,
+          created_at: Time.current, updated_at: Time.current })
       end
 
       # (2) Void and reissue, replay, a second attempt and a stale PDF.
@@ -364,6 +441,30 @@ module Timekeeping
         result(key, detail.except("checks_proven", "corrected_links").values.all? ? "pass" : "fail", detail)
       end
 
+      # (4) Receipts, status and time evidence read with AIRE detached: the
+      # retained receipts and their lines, the allocation status summary,
+      # payment cancellation sync, employee hours evidence (saved history
+      # only) and every accepted corrected-hours receipt, verified offline.
+      def historical_readers_check
+        key = "detached_historical_readers"
+        target = item
+        imports = TimeTrackingImport.where(id: target.time_tracking_entry_allocations.select(:time_tracking_import_id)).to_a
+        evidence = EmployeeHoursEvidence.new(employee: target.employee, actor: @actor).call
+        PaymentCancellationSyncState.for(target)
+        links = TimeTrackingFinancialCorrectionLink.where(company_id: company.id).where.not(accepted_at: nil).order(id: :desc).limit(50).to_a
+        detail = {
+          "receipts_read" => target.aire_payroll_entry_acknowledgements.count,
+          "status_summaries_read" => imports.count { |import| TimeTracking::AllocationStatusSummary.call(import).is_a?(Hash) },
+          "payment_sync_read" => true,
+          "hours_evidence_saved_only" => %w[unavailable not_linked].include?(evidence[:status].to_s),
+          "accepted_receipts_verified" => links.count { |link| OfflineReceiptVerifier.verify!(link) },
+          "accepted_receipts" => links.size
+        }
+        passed = detail["receipts_read"].positive? && detail["status_summaries_read"] == imports.size && imports.any? &&
+          detail["hours_evidence_saved_only"] && detail["accepted_receipts_verified"] == detail["accepted_receipts"]
+        result(key, passed ? "pass" : "fail", detail)
+      end
+
       def pay_digest(target)
         Digest::SHA256.hexdigest(JSON.generate(target.attributes.slice("gross_pay", "net_pay", "withholding_tax", "social_security_tax",
           "medicare_tax", "total_deductions", "hours_worked", "overtime_hours").transform_values(&:to_s)))
@@ -377,10 +478,8 @@ module Timekeeping
       def fingerprints
         in_company do
           connection = ActiveRecord::Base.connection
-          digests = FINGERPRINT_TABLES.index_with do |table|
-            sql = "SELECT encode(sha256(convert_to(coalesce(string_agg(to_jsonb(t)::text, ',' ORDER BY t.id), ''), 'UTF8')), 'hex') " \
-              "FROM #{connection.quote_table_name(table)} t WHERE t.company_id = #{Integer(company.id)}"
-            connection.select_value(sql)
+          digests = FINGERPRINT_SQL.transform_values do |sql|
+            connection.select_value(ActiveRecord::Base.sanitize_sql_array([ sql, company.id ]))
           end
           digests.merge("companies.next_check_number" =>
             Digest::SHA256.hexdigest(Company.where(id: company.id).pick(:next_check_number).to_s))

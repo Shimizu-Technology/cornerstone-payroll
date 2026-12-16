@@ -38,12 +38,13 @@ RSpec.describe Timekeeping::Retirement::DetachedFinancialCorrectionService, :che
     PayPeriodCorrectionService.void!(authorization: rollback, pay_period: original_period, actor: actor, reason: "Correct the mistaken deduction")
   end
 
-  def corrective_run!
+  def corrective_run!(&adjust)
     correction = PayPeriodCorrectionService.create_correction_run!(source_pay_period: original_period.reload, actor: actor,
       reason: "Correct the mistaken deduction")
     item = correction.payroll_items.find_by!(employee: employee)
     PayrollCalculator.for(employee, item).calculate
     item.save!
+    adjust&.call(item)
     correction.update!(status: "calculated")
     lifecycle = PayPeriodLifecycleService.new(pay_period: correction, actor: actor)
     lifecycle.approve!
@@ -132,9 +133,117 @@ RSpec.describe Timekeeping::Retirement::DetachedFinancialCorrectionService, :che
     expect { corrective_run! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Manual or mixed/)
   end
 
+  it "fails closed when the corrected paycheck's wage rate changed" do
+    record_proof!
+    void_original!
+    expect { corrective_run! { |item| item.update_columns(pay_rate: item.pay_rate.to_d + 1) } }
+      .to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Changed wages/)
+  end
+
+  it "fails closed on manual-only work on the retired source" do
+    worker = create(:employee, company: company, pay_rate: 25)
+    manual_only = create(:payroll_item, company: company, employee: worker, pay_period: original_period, net_pay: 0, gross_pay: 0,
+      check_number: nil, hours_worked: 0, overtime_hours: 0)
+    TimeTrackingManualAllocation.insert!({ company_id: company.id, time_tracking_source_id: source.id, pay_period_id: original_period.id,
+      payroll_item_id: manual_only.id, employee_id: worker.id, created_by_id: actor.id, source_user_uuid: SecureRandom.uuid,
+      source_time_entry_id: "77", source_time_entry_version: 1, original_work_date: original_period.start_date, regular_hours: 2,
+      overtime_hours: 0, status: "committed", reconciliation_note: "Synthetic manual work on the retired source",
+      commit_command_id: SecureRandom.uuid, issue_command_id: SecureRandom.uuid, void_command_id: SecureRandom.uuid,
+      created_at: Time.current, updated_at: Time.current })
+    record_proof!
+    void_original!
+    correction = PayPeriodCorrectionService.create_correction_run!(source_pay_period: original_period.reload, actor: actor,
+      reason: "Correct the mistaken deduction")
+    expect { TimeTracking::FinancialCorrectionService.new(pay_period: correction, actor: actor).plans(committing: true) }
+      .to raise_error(TimeTracking::FinancialCorrectionService::Error, /Manual AIRE allocations/)
+  end
+
+  it "records the locally accepted link when a demo company commits the correction" do
+    record_proof!
+    void_original!
+    allow_any_instance_of(Company).to receive(:demo?).and_return(true)
+    _correction, item = corrective_run!
+    link = item.time_tracking_financial_correction_links.sole
+    expect(link).to be_accepted
+    expect(Timekeeping::Retirement::OfflineReceiptVerifier.local?(link.accepted_receipt)).to be(true)
+    expect(link.aire_payroll_entry_acknowledgements).to be_empty
+  end
+
+  describe "succession of the frozen work" do
+    let(:step) { described_class::Succession }
+
+    def path(steps, item: 30)
+      described_class.succession_path(10, steps, item)
+    end
+
+    it "accepts the original owner alone, and a superseded accepted predecessor ending at this paycheck" do
+      expect(path([])).to eq([ [ 10 ], nil ])
+      steps = [ step.new(predecessor_id: 10, successor_id: 20, accepted: true, superseded: true),
+        step.new(predecessor_id: 20, successor_id: 30, accepted: true, superseded: false) ]
+      expect(path(steps)).to eq([ [ 10, 20, 30 ], nil ])
+    end
+
+    it "refuses an ambiguous, cyclic, pending, competing or disconnected succession" do
+      expect(path([ step.new(predecessor_id: 10, successor_id: 20, accepted: true, superseded: true),
+        step.new(predecessor_id: 10, successor_id: 21, accepted: true, superseded: true) ]).last).to match(/ambiguous/)
+      expect(path([ step.new(predecessor_id: 10, successor_id: 20, accepted: true, superseded: true),
+        step.new(predecessor_id: 20, successor_id: 10, accepted: true, superseded: true) ]).last).to match(/cycle/)
+      expect(path([ step.new(predecessor_id: 10, successor_id: 20, accepted: false, superseded: true) ]).last).to match(/pending/)
+      expect(path([ step.new(predecessor_id: 10, successor_id: 20, accepted: true, superseded: false) ]).last).to match(/already owns/)
+      expect(path([ step.new(predecessor_id: 10, successor_id: 20, accepted: true, superseded: true),
+        step.new(predecessor_id: 55, successor_id: 56, accepted: true, superseded: true) ]).last).to match(/disconnected/)
+    end
+  end
+
   it "stays on the connected-source path with the gate off" do
     enable_detached_gate!("false")
     expect { record_proof! }.to raise_error(Timekeeping::Retirement::DetachedCheckCorrectionGate::Refused)
     expect { void_original! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /issued or clearing evidence/)
+  end
+end
+
+# p5.04 (#901): a correction AIRE accepted before it was detached keeps working
+# afterwards, read offline: its remote void receipt and remote acceptance,
+# with no new local proof and no client.
+RSpec.describe "A pre-detachment AIRE correction read offline", :detached_check_corrections do
+  include_context "detached AIRE correction fixtures"
+
+  let(:rollback) { AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION) }
+
+  def accepted_response(link)
+    payload = link.payload
+    { "entry_processing" => payload.except("obligation_correction").merge("metadata" => payload.fetch("metadata").deep_dup),
+      "obligation_correction" => { "binding_id" => link.id.to_s, "request_digest" => link.request_digest,
+        "command" => payload.fetch("obligation_correction") },
+      "integration" => { "protocol" => "shimizu_time_payroll", "protocol_version" => "1.0", "source_type" => "aire_services",
+        "source_instance_id" => instance_id, "capabilities" => source.source_capabilities } }
+  end
+
+  it "plans, proves the accepted chain and releases payment after the source is detached" do
+    allocation
+    PayPeriodCorrectionService.void!(authorization: rollback, pay_period: original_period, actor: actor, reason: "Correct the mistaken deduction")
+    correction = PayPeriodCorrectionService.create_correction_run!(source_pay_period: original_period.reload, actor: actor,
+      reason: "Correct the mistaken deduction")
+    item = correction.payroll_items.find_by!(employee: employee)
+    PayrollCalculator.for(employee, item).calculate
+    item.save!
+    correction.update!(status: "calculated")
+    lifecycle = PayPeriodLifecycleService.new(pay_period: correction, actor: actor)
+    lifecycle.approve!
+    lifecycle.commit!
+    link = item.reload.time_tracking_financial_correction_links.sole
+    link.accept!(accepted_response(link))
+    AirePayrollEntryAcknowledgement.where(company_id: company.id).find_each { |receipt| receipt.mark_delivered!(at: Time.current) }
+
+    source.update!(active: false)
+    enable_detached_gate!
+    allow(TimeTracking::Client).to receive(:new).and_raise("TimeTracking::Client must not be built while AIRE is detached")
+
+    service = TimeTracking::FinancialCorrectionService.new(pay_period: correction.reload)
+    rows = service.plans
+    expect(rows.sole[:void_receipt]).to be_a(AirePayrollEntryAcknowledgement)
+    expect(service.accepted_chain_proof!(link.reload)).to include(void_event_id: rows.sole[:void_receipt].event_id)
+    expect(TimeTracking::FinancialCorrectionService.require_payment_ready!(item.reload)).to be(true)
+    expect(CheckNonClearingProof.count).to eq(0)
   end
 end

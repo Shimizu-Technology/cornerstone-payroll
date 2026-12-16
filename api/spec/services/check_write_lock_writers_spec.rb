@@ -61,6 +61,8 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "app/services/replace_check_service.rb#replace!" => [ 2, "spec/services/replace_check_service_spec.rb" ],
     "app/services/time_tracking/verified_history_rollout.rb#apply_deliveries!" =>
       [ 1, "Operator-run rollout of owner-attested history under the time source lock, before live check work begins." ],
+    "app/services/timekeeping/retirement/check_correction_detachment_verifier.rb#ensure_delivered!" =>
+      [ 1, "spec/services/timekeeping/retirement/check_correction_detachment_verifier_spec.rb" ],
     "app/services/timekeeping/retirement/check_correction_detachment_verifier.rb#proof_gate_check" =>
       [ 1, "spec/services/timekeeping/retirement/check_correction_detachment_verifier_spec.rb" ],
     "app/services/timekeeping/retirement/detached_check_reissue_service.rb#reissue!" =>

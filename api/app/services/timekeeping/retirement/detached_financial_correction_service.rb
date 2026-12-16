@@ -73,6 +73,60 @@ module Timekeeping
                     "original_receipt_event_id" => receipt.event_id })
       end
 
+      # Unchanged work in v1: the corrected paycheck keeps the original's rate,
+      # employment type and frozen timekeeping context.
+      def self.verify_unchanged_work!(origin, item, error_class:)
+        return if item.pay_rate.to_d == origin.pay_rate.to_d && item.employment_type == origin.employment_type &&
+          item.timekeeping_context_snapshot.to_h == origin.timekeeping_context_snapshot.to_h
+
+        raise error_class, "Changed wages need their separate reviewed workflow; a detached correction keeps the original rate"
+      end
+
+      Succession = Data.define(:predecessor_id, :successor_id, :accepted, :superseded)
+
+      # The complete frozen allocation union has one linear succession: from
+      # each line's original paycheck, one accepted link at a time, every
+      # earlier successor already voided, no cycle, nothing disconnected,
+      # the same path for every line, ending where this paycheck takes over.
+      def self.verify_succession!(allocations, item, error_class:)
+        links = TimeTrackingFinancialCorrectionLink.where(original_allocation_id: allocations.map(&:id)).includes(payroll_item: :pay_period)
+          .order(:id).to_a
+        paths = allocations.map do |allocation|
+          steps = links.select { |link| link.original_allocation_id == allocation.id }.map do |link|
+            Succession.new(predecessor_id: link.predecessor_payroll_item_id, successor_id: link.payroll_item_id,
+              accepted: link.accepted?, superseded: link.payroll_item.pay_period.voided?)
+          end
+          path, problem = succession_path(allocation.payroll_item_id, steps, item.id)
+          raise error_class, problem if problem
+
+          path
+        end
+        raise error_class, "Frozen work has mixed financial successors; review its whole allocation union" unless paths.uniq.one?
+      end
+
+      # [path, problem] for one line's links. Pure, so each failure is
+      # provable on its own.
+      def self.succession_path(owner_id, steps, item_id)
+        path = [ owner_id ]
+        loop do
+          successors = steps.select { |step| step.predecessor_id == path.last }
+          break if successors.empty?
+          return [ path, "Financial successor is ambiguous" ] unless successors.one?
+
+          step = successors.first
+          return [ path, "Financial succession contains a cycle" ] if path.include?(step.successor_id)
+          if step.successor_id != item_id
+            return [ path, "Financial successor is pending confirmation" ] unless step.accepted
+            return [ path, "Another corrective payroll already owns these hours" ] unless step.superseded
+          end
+          path << step.successor_id
+        end
+        return [ path, "Financial succession contains disconnected or foreign ownership" ] unless path.size == steps.size + 1
+        return [ path, "Another corrective payroll already owns these hours" ] if path[0..-2].include?(item_id)
+
+        [ path, nil ]
+      end
+
       # The local acceptance receipt recorded with a detached corrected-hours
       # link, in place of AIRE's. snapshot: the proof's, or else the company's
       # newest verified AIRE snapshot.
@@ -114,6 +168,7 @@ module Timekeeping
 
       def record!(user, company, digest)
         item = @item
+        DetachedProofWrite.require_lock!(item)
         snapshot = DetachedProofWrite.snapshot_for(@request, company)
         rows = DetachedInstrumentRetirementPolicy.verify_eligible!(item, snapshot: snapshot)
         DetachedProofWrite.verify_instrument!(@request, item)
@@ -122,9 +177,10 @@ module Timekeeping
         audit = AuditLog.record!(user: user, company_id: company.id, action: AUDIT_ACTION, record_type: "PayrollItem",
           record_id: item.id, metadata: DetachedProofWrite.audit_metadata(@request, digest), ip_address: @ip_address)
         CheckNonClearingProof.create!(
-          DetachedProofWrite.proof_attributes(@request, item: item, user: user, company: company, digest: digest).merge(
+          DetachedProofWrite.proof_attributes(@request, item: item, user: user, company: company, digest: digest,
+            original_check_number: item.check_number).merge(
             result_payload: DetachedProofWrite.result_payload(@request, user: user, final_disposition: FINAL_DISPOSITION,
-              audit_log_id: audit.id)
+              original_check_number: item.check_number, audit_log_id: audit.id)
           )
         )
       end
