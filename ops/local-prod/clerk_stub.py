@@ -1,8 +1,8 @@
 """Stand-in for clerk_setup.py when LOCAL_PROD_CLERK_MODE=stub.
 
 Makes no Clerk request. It writes the same non-secret output file
-clerk_setup.py would (a fictional staff user id), and a record of the setup
-it stood in for. Every socket in this process is replaced by a recorder that
+clerk_setup.py would (a fictional user id for every identity in fixtures.json),
+and a record of the setup it stood in for. Every socket in this process is replaced by a recorder that
 refuses the connection, so the record's clerk_requests lists anything that
 tried to reach Clerk; up.sh and smoke.sh require it to be empty.
 
@@ -15,7 +15,11 @@ import secrets
 import socket
 import sys
 
-STAFF_EMAIL = "payroll.admin+clerk_test@example.com"
+# Run with python3 -I, which leaves this directory off sys.path.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import clerk_guard  # noqa: E402  (reads files only; it opens no connection on import)
+
+STAFF_KEY = "payroll-admin"
 ATTEMPTS = []
 
 
@@ -46,12 +50,16 @@ def main():
     if os.path.exists(output):
         with open(output, encoding="utf-8") as handle:
             existing = json.load(handle)
-    # Kept across reruns, so bootstrap's staff login stays bound to one id.
-    staff_user_id = existing.get("staff_user_id") or f"user_stub{secrets.token_hex(8)}"
-    write_private(output, {"instance_id": "ins_localprodstub", "staff_user_id": staff_user_id,
-                           "staff_email": STAFF_EMAIL, "mode": "stub"})
+    identities = clerk_guard.load_identities()["identities"]
+    # Kept across reruns, so bootstrap's logins stay bound to one id each. A
+    # record from before identities existed keeps its staff id for payroll-admin.
+    known = {**({STAFF_KEY: existing["staff_user_id"]} if existing.get("staff_user_id") else {}), **existing.get("identities", {})}
+    ids = {identity["key"]: known.get(identity["key"]) or f"user_stub{secrets.token_hex(8)}" for identity in identities}
+    staff = next(identity for identity in identities if identity["key"] == STAFF_KEY)
+    write_private(output, {"instance_id": "ins_localprodstub", "identities": ids, "staff_user_id": ids[STAFF_KEY],
+                           "staff_email": staff["email"], "mode": "stub"})
     write_private(record, {"mode": "stub", "stood_in_for": "clerk_setup.py", "allowed_origins": origins,
-                           "staff_email": STAFF_EMAIL, "clerk_requests": ATTEMPTS})
+                           "identities": sorted(ids), "clerk_requests": ATTEMPTS})
     if ATTEMPTS:
         sys.exit(f"Clerk stub mode: {len(ATTEMPTS)} Clerk request(s) were attempted")
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for ops/local-prod's shell scripts. pg_ctl, psql, initdb, curl,
-# dev-lifecycle, lsof and bundle are stubs (test/stubs) that log their calls;
+# dev-lifecycle, lsof, bundle and security are stubs (test/stubs) that log their calls;
 # nothing here starts PostgreSQL, Redis, Caddy or Rails, or reaches a network.
 # Each test runs in its own subshell with a temporary HOME. Fake background
 # processes (a "postgres", a "caddy", a lock holder) never hold the test's
@@ -119,7 +119,7 @@ UP
   git -C "$repo" init -q
   git -C "$repo" -c user.email=test@example.com -c user.name=test add -A
   git -C "$repo" -c user.email=test@example.com -c user.name=test commit -qm fixture
-  export FAKE_UP_LOG="$T/up.log" DEV_LIFECYCLE_SESSION=test-session
+  export FAKE_UP_LOG="$T/up.log" DEV_LIFECYCLE_SESSION=test-session LOCAL_PROD_CLERK_MODE=stub
   # audit.sh refuses path overrides; its fake up.sh runs no Rails.
   unset LOCAL_PROD_RUBY_BIN
   AUDIT="$lp/audit.sh"
@@ -352,7 +352,7 @@ test_commands_cannot_retarget_rails_after_the_probe() {
   assert_not_contains "$(stub_log)" "bundle exec"
   # What up.sh itself passes is allowed.
   with_env maint "$ENVS/maint.env" bundle exec rails rls:enforce BATCH_PAUSE=0 >/dev/null || fail "BATCH_PAUSE=0 refused"
-  with_env maint "$ENVS/maint.env" env LP_CLERK_STAFF_USER_ID=user_x LP_TENANT_ORIGIN_SUFFIX=.cornerstone.localhost:8443 \
+  with_env maint "$ENVS/maint.env" env LP_CLERK_JSON="$STATE/clerk.json" LP_TENANT_ORIGIN_SUFFIX=.cornerstone.localhost:8443 \
     bundle exec rails local_prod:synthetic:bootstrap >/dev/null || fail "bootstrap's settings refused"
   assert_contains "$(stub_log)" "bundle exec rails rls:enforce BATCH_PAUSE=0 db=127.0.0.1:55432/cornerstone_payroll"
 }
@@ -723,12 +723,186 @@ test_caddy_listeners_are_loopback_only() {
   expect_refusal "caddy listens on 100.94.1.2:8443 (UDP)" check_caddy_listeners
 }
 
-test_audit_mode_requires_clerk_stub_and_a_lifecycle_session() {
+test_audit_mode_enforces_mfa_and_a_lifecycle_session_in_either_clerk_mode() {
   unset LOCAL_PROD_RUBY_BIN
-  expect_refusal "audit mode requires LOCAL_PROD_CLERK_MODE=stub" \
-    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" DEV_LIFECYCLE_SESSION=s bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
+  expect_refusal "LOCAL_PROD_REQUIRE_MFA=false is refused" \
+    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" DEV_LIFECYCLE_SESSION=s LOCAL_PROD_REQUIRE_MFA=false bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
   expect_refusal "audit mode requires DEV_LIFECYCLE_SESSION" \
     env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" LOCAL_PROD_CLERK_MODE=stub bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
+  # Real Clerk mode is allowed past here; the Clerk target guard decides.
+  env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" DEV_LIFECYCLE_SESSION=s bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC" ||
+    fail "real Clerk mode refused before the guard"
+  expect_refusal "CLERK_ENV_FILE is refused in audit mode" \
+    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" CLERK_ENV_FILE=/tmp/other.env bash -c 'source "$1/lib.sh"' _ "$LP_SRC"
+}
+
+# -- Clerk target guard, MFA and fixtures (M1.2) --------------------------------
+
+test_clerk_guard_python_suite() {
+  local out
+  out="$(python3 -I "$TEST_DIR/test_clerk_guard.py" 2>&1)" || fail "clerk_guard tests failed: $(tail -20 <<<"$out")"
+  assert_contains "$out" "OK"
+}
+
+test_every_browser_and_journey_script_parses() {
+  local script
+  for script in "$LP_SRC"/*.mjs "$LP_SRC"/journeys/*.mjs "$TEST_DIR"/*.mjs; do
+    node --check "$script" 2>&1 || fail "node --check failed for ${script#"$LP_SRC/"}"
+  done
+}
+
+test_qa_browser_refuses_an_empty_pin_or_another_loaded_host() {
+  local out
+  out="$(node "$TEST_DIR/test_qa_browser.mjs" 2>&1)" || fail "qa_browser tests failed: $(tail -20 <<<"$out")"
+  assert_contains "$out" "qa_browser: all passed"
+}
+
+# The builds take the publishable key from the verified snapshot only, and
+# refuse one that doesn't decode to the verified host (before npm runs).
+test_the_builds_refuse_a_publishable_key_for_another_host_than_verified() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  CLERK_MODE=""
+  local verified=pinned-local-1.clerk.accounts.dev other=other-dev-2.clerk.accounts.dev
+  local pk_verified pk_other
+  pk_verified="pk_test_$(printf '%s$' "$verified" | base64 | tr -d '=')"
+  pk_other="pk_test_$(printf '%s$' "$other" | base64 | tr -d '=')"
+  CLERK_SNAPSHOT_ENV="$T/clerk-target.env" CLERK_SNAPSHOT_RECORD="$T/clerk-target.json"
+  printf '{"instance_id": "ins_pinnedlocal", "frontend_host": "%s", "secret_sha256": "x"}\n' "$verified" >"$CLERK_SNAPSHOT_RECORD"
+  printf "VITE_CLERK_PUBLISHABLE_KEY='%s'\n" "$pk_other" >"$CLERK_SNAPSHOT_ENV"
+  # The keys file says the verified host; the build must not go back to it.
+  printf "VITE_CLERK_PUBLISHABLE_KEY='%s'\n" "$pk_verified" >"$T/keys.env"
+  CLERK_ENV_FILE="$T/keys.env"
+  expect_refusal "doesn't name the verified Clerk frontend host" build_web
+  printf "VITE_CLERK_PUBLISHABLE_KEY='%s'\n" "$pk_verified" >"$CLERK_SNAPSHOT_ENV"
+  [[ "$(snapshot_value VITE_CLERK_PUBLISHABLE_KEY)" == "$pk_verified" ]] || fail "the snapshot value did not read back"
+  check_publishable_host "$pk_verified" || fail "the verified host was refused"
+  printf "VITE_CLERK_PUBLISHABLE_KEY='%s'\nVITE_CLERK_PUBLISHABLE_KEY='%s'\n" "$pk_verified" "$pk_other" >"$CLERK_SNAPSHOT_ENV"
+  expect_refusal "the Clerk snapshot has no VITE_CLERK_PUBLISHABLE_KEY" build_web
+}
+
+test_real_clerk_mode_refuses_an_unapproved_pin_before_anything_starts() {
+  # A copy of the scripts with an unapproved pin, so this holds after the
+  # operator fills in the checkout's real one.
+  mkdir -p "$T/lp"
+  cp "$LP_SRC"/*.sh "$LP_SRC"/*.py "$LP_SRC"/*.json "$LP_SRC"/fixtures.lock "$T/lp/"
+  printf '# operator setup pending\n' >"$T/lp/clerk-instance.pin"
+  export LOCAL_PROD_HOME="$HOME/.cplp/abcdef01"
+  # shellcheck disable=SC1091
+  source "$T/lp/up.sh"
+  set +e
+  CLERK_MODE=""
+  expect_refusal "operator-approved clerk-instance.pin" check_clerk_pin
+  [[ "$(stub_log)" == "" ]] || fail "something ran before the pin check: $(stub_log)"
+}
+
+test_shadow_phase_records_activation_as_skipped() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  CLERK_MODE="" PHASE=shadow activate_tenants >/dev/null
+  assert_contains "$(cat "$STATE/activation.json")" '"mode": "shadow"'
+  assert_not_contains "$(stub_log)" "node"
+}
+
+test_a_home_seeded_before_the_fixtures_is_refused_with_a_recovery_path() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  touch "$STATE/seeded"
+  expect_refusal "seeded before the managed identities and timekeeping fixtures; purge it with down.sh --purge" check_home_state
+  touch "$STATE/fixtures-applied"
+  check_home_state || fail "a home with its fixtures applied was refused"
+}
+
+test_real_mode_needs_playwrights_chromium_before_building() {
+  load_up "$HOME/.cplp/abcdef01"
+  CLERK_MODE=""
+  expect_refusal "npx playwright install chromium" check_chromium
+  mkdir -p "$HOME/Library/Caches/ms-playwright/chromium-1234"
+  check_chromium || fail "an installed Chromium was refused"
+  CLERK_MODE=stub
+  rm -rf "$HOME/Library/Caches/ms-playwright"
+  check_chromium || fail "stub mode needs no browser"
+}
+
+test_clerk_stub_keeps_a_legacy_staff_id() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  printf '{"instance_id": "ins_localprodstub", "staff_user_id": "user_stublegacy", "mode": "stub"}\n' >"$STATE/clerk.json"
+  configure_clerk >/dev/null
+  python3 -I - "$STATE/clerk.json" <<'PY' || fail "the legacy staff id was not kept"
+import json, sys
+clerk = json.load(open(sys.argv[1]))
+assert clerk["identities"]["payroll-admin"] == "user_stublegacy" == clerk["staff_user_id"], clerk
+PY
+}
+
+test_mfa_is_enforced_in_both_service_environments() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  PHASE=enforced write_process_envs
+  local file
+  for file in staff employee; do
+    assert_contains "$(cat "$ENVS/$file.env")" "REQUIRE_MFA='true'"
+    assert_contains "$(cat "$ENVS/$file.env")" "CLERK_MFA_ATTESTED_INSTANCE_ID='ins_localprodstub'"
+    assert_contains "$(cat "$ENVS/$file.env")" "CLERK_MFA_EVIDENCE_REF='stub mode: no Clerk instance (LOCAL_PROD_CLERK_MODE=stub)'"
+  done
+  # Real mode writes the pin's attestation, from clerk_guard.py mfa-env.
+  CLERK_MODE="" MFA_ENV="CLERK_MFA_ATTESTED_INSTANCE_ID='ins_pinned'
+CLERK_MFA_EVIDENCE_REF='/x/clerk-payroll-local-mfa-2026-12-16.png sha256:abc'"
+  printf "CLERK_SECRET_KEY='sk_test_x'\nCLERK_PUBLISHABLE_KEY='pk_test_x'\nCLERK_ISSUER='https://x.clerk.accounts.dev'\n" >"$T/snapshot.env"
+  # Rails' Clerk settings come from the verified snapshot, never the keys file.
+  printf "CLERK_SECRET_KEY='sk_test_unverified'\n" >"$T/keys.env"
+  CLERK_ENV_FILE="$T/keys.env" CLERK_SNAPSHOT_ENV="$T/snapshot.env" write_envs
+  assert_contains "$(cat "$ENVS/common.env")" "CLERK_SECRET_KEY='sk_test_x'"
+  assert_not_contains "$(cat "$ENVS/common.env")" "sk_test_unverified"
+  assert_contains "$(cat "$ENVS/common.env")" "CLERK_MFA_ATTESTED_INSTANCE_ID='ins_pinned'"
+  assert_not_contains "$(cat "$ENVS/common.env")" "ins_localprodstub"
+  validate_db_settings "common.env" "common=$ENVS/common.env" >/dev/null || fail "the MFA settings broke the env grammar"
+}
+
+test_clerk_stub_binds_every_identity_and_keeps_its_ids() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  configure_clerk >/dev/null
+  local first
+  first="$(cat "$STATE/clerk.json")"
+  python3 -I - "$STATE/clerk.json" "$LP_SRC/fixtures.json" <<'PY' || fail "the stub did not bind every identity"
+import json, sys
+clerk, fixtures = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+keys = {identity["key"] for identity in fixtures["identities"]}
+assert set(clerk["identities"]) == keys, clerk
+assert all(value.startswith("user_stub") for value in clerk["identities"].values())
+assert clerk["staff_user_id"] == clerk["identities"]["payroll-admin"]
+PY
+  configure_clerk >/dev/null
+  [[ "$(cat "$STATE/clerk.json")" == "$first" ]] || fail "a rerun changed the stub's user ids"
+}
+
+test_kiosk_pins_go_to_keychain_and_reach_bootstrap_on_stdin_only() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  fake_cluster
+  configure_clerk >/dev/null
+  bootstrap_data >/dev/null || fail "bootstrap_data failed: $(cat "$LOGS/bootstrap.log")"
+  local stored pin
+  stored="$(cat "$STUB_DIR/security.stdin")"
+  assert_contains "$stored" "add-generic-password -U -a cornerstone-local-prod -s cornerstone-local-kiosk-pin-employee-02 -w "
+  pin="$(sed -n 's/.* -w \([0-9]*\)$/\1/p' <<<"$stored")"
+  [[ "$pin" =~ ^[0-9]{6}$ ]] || fail "no 6-digit PIN was stored"
+  # Never on a command line or in a log.
+  assert_not_contains "$(stub_log)" "$pin"
+  assert_not_contains "$(cat "$LOGS/bootstrap.log")" "$pin"
+  assert_contains "$(stub_log)" "bundle exec rails local_prod:synthetic:bootstrap"
+  # Read back only through a pipe (qa_secrets.py refuses a terminal).
+  [[ "$(clean_env python3 -I "$LP_SRC/qa_secrets.py" kiosk-pin employee-02 | cat)" == "$pin" ]] || fail "the stored PIN did not read back"
+}
+
+test_stub_mode_records_activation_as_skipped() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  activate_tenants >/dev/null
+  assert_contains "$(cat "$STATE/activation.json")" '"mode": "stub"'
+  assert_not_contains "$(stub_log)" "node"
 }
 
 test_symlinked_data_directory_is_refused_before_initdb_or_pg_ctl() {
@@ -788,6 +962,30 @@ test_audit_start_reset_abort() {
   assert_no_file "$current"
   local verb
   for verb in checkpoint finish verify; do expect_refusal "not implemented (M1.4)" "$AUDIT" "$verb"; done
+}
+
+test_audit_passes_its_clerk_mode_through_and_reset_keeps_it() {
+  fake_repo
+  unset LOCAL_PROD_CLERK_MODE
+  "$AUDIT" start >/dev/null 2>&1 || fail "a real-mode start failed: $("$AUDIT" start 2>&1)"
+  assert_contains "$(cat "$FAKE_UP_LOG")" "clerk= fd9=closed"
+  assert_contains "$(cat "$HOME/.cplp/current.json")" '"clerk_mode": "real"'
+  local home
+  home="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["home"])' "$HOME/.cplp/current.json")"
+  assert_contains "$(cat "$home/run.json")" '"clerk_mode": "real"'
+  expect_refusal "uses Clerk mode real" env LOCAL_PROD_CLERK_MODE=stub "$AUDIT" reset
+  assert_file "$home"
+  "$AUDIT" abort >/dev/null 2>&1 || fail "abort failed"
+}
+
+test_audit_reset_refuses_mfa_off_before_purging() {
+  fake_repo
+  "$AUDIT" start >/dev/null 2>&1 || fail "start failed"
+  local home
+  home="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["home"])' "$HOME/.cplp/current.json")"
+  expect_refusal "LOCAL_PROD_REQUIRE_MFA=false is refused" env LOCAL_PROD_REQUIRE_MFA=false "$AUDIT" reset
+  assert_file "$home"
+  "$AUDIT" abort >/dev/null 2>&1 || fail "abort failed"
 }
 
 test_audit_start_purges_a_failed_build() {

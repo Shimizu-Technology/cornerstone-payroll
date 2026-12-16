@@ -1,0 +1,10 @@
+# The operator-approved "Cornerstone Payroll Local" Clerk development instance.
+# clerk_guard.py and LocalDeployment::ClerkTarget take the instance id only from
+# this file in the checked-out tree, never from the credentials; a change needs
+# Leon's review (.github/CODEOWNERS). Until instance_id is set, every Clerk call
+# is refused and only LOCAL_PROD_CLERK_MODE=stub runs (README, Operator setup).
+#
+# instance_id=ins_...                                  the dashboard's instance id
+# mfa_evidence=clerk-payroll-local-mfa-YYYY-MM-DD.png  the dated Test mode / MFA /
+#                                                      session-token screenshot, in ~/.config/shimizu/
+# mfa_evidence_sha256=...                              shasum -a 256 of that screenshot

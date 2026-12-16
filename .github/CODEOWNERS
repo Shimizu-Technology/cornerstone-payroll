@@ -1,0 +1,4 @@
+# The local mirror's operator-approved Clerk instance (ops/local-prod, M1.2):
+# clerk_guard.py and LocalDeployment::ClerkTarget refuse every Clerk call to
+# any other instance, so a change here needs Leon's review.
+/ops/local-prod/clerk-instance.pin @leonshimizu
