@@ -67,6 +67,7 @@ load_up() {
 prepare_home() {
   CLERK_MODE=stub
   ensure_dirs
+  echo stub >"$STATE/clerk-mode"
   ensure_secrets >/dev/null
   write_envs
 }
@@ -291,6 +292,49 @@ test_stage2_refuses_another_database_owner_or_a_non_empty_database() {
   echo "0|0|0|0|0" >"$STUB_DIR/owner.empty"
   stage2_then_schema_load || fail "stage 2 refused its own empty database"
   assert_contains "$(stub_log)" "bundle exec rails db:schema:load"
+}
+
+# install_guards: stage 1 and stage 2 before the rake task; any wrong target
+# means no Rails call and no DDL (the live-cluster version, with a statement
+# log and a database checksum, is test/wrong_target.sh).
+assert_no_guard_install() {
+  local log
+  log="$(stub_log)"
+  assert_not_contains "$log" "local_prod:synthetic:install_guards"
+  assert_not_contains "$log" "CREATE"
+  assert_not_contains "$log" "ALTER"
+  assert_not_contains "$log" "TRIGGER"
+}
+
+test_install_guards_refuses_every_wrong_target_before_any_ddl() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  local data="$STATE/pg/data"
+  fake_cluster 55433
+  expect_refusal "does not set port = 55432" install_guards
+  assert_no_guard_install
+  fake_cluster
+  echo "cornerstone_decoy|127.0.0.1|55432|cornerstone_owner|cornerstone_owner|$data" >"$STUB_DIR/owner.row"
+  expect_refusal "is not this mirror's cornerstone_payroll" install_guards
+  assert_no_guard_install
+  echo "cornerstone_payroll|127.0.0.1|55432|cornerstone_owner|cornerstone_owner|$data" >"$STUB_DIR/owner.row"
+  mv "$STATE/$STATE_MARKER" "$T/marker"
+  expect_refusal "has no $STATE_MARKER marker" install_guards
+  assert_no_guard_install
+  mv "$T/marker" "$STATE/$STATE_MARKER"
+  AUDIT_RUN=run-1
+  write_run_json run-2
+  expect_refusal "does not name run run-1" install_guards
+  assert_no_guard_install
+  AUDIT_RUN=""
+  cp "$ENVS/maint.env" "$T/maint.env"
+  sed "s/^DEPLOYMENT_ENV='local'/DEPLOYMENT_ENV='staging'/" "$T/maint.env" >"$ENVS/maint.env"
+  expect_refusal "installing the demo-shape guards failed" install_guards
+  assert_contains "$(cat "$LOGS/install_guards.log")" "DEPLOYMENT_ENV=staging"
+  assert_no_guard_install
+  cp "$T/maint.env" "$ENVS/maint.env"
+  install_guards >/dev/null || fail "install_guards refused its own cluster"
+  assert_contains "$(stub_log)" "bundle exec rails local_prod:synthetic:install_guards"
 }
 
 # -- maint.sh and smoke.sh: the settings Rails gets are the mirror's ------------
@@ -591,7 +635,8 @@ test_smoke_keeps_the_validated_target_when_staff_env_is_replaced() {
   env LOCAL_PROD_HOME="$STATE" LOCAL_PROD_PG_BIN="$TEST_DIR/stubs" "$LP_SRC/smoke.sh" >/dev/null 2>&1
   local runs
   runs="$(stub_log | grep -c "^bundle exec rails .* db=127.0.0.1:55432/cornerstone_payroll$" || true)"
-  [[ "$runs" == 2 ]] || fail "expected rls:status and readiness on the validated target: $(stub_log | grep '^bundle')"
+  # rls:status and readiness (staff.env), and the guard readback (maint.sh, maint.env).
+  [[ "$runs" == 3 ]] || fail "expected rls:status, guards and readiness on the validated target: $(stub_log | grep '^bundle')"
   assert_not_contains "$(stub_log)" "55433"
 }
 
@@ -897,11 +942,51 @@ test_kiosk_pins_go_to_keychain_and_reach_bootstrap_on_stdin_only() {
   [[ "$(clean_env python3 -I "$LP_SRC/qa_secrets.py" kiosk-pin employee-02 | cat)" == "$pin" ]] || fail "the stored PIN did not read back"
 }
 
-test_stub_mode_records_activation_as_skipped() {
+# Stub mode signs its own session tokens: the home's key, its JWKS (all Caddy
+# serves for clerk-stub), the managed identity's stub id, a verified second
+# factor; a real-mode home is refused.
+test_stub_sessions_sign_tokens_the_homes_jwks_verifies() {
   load_up "$HOME/.cplp/abcdef01"
   prepare_home
-  activate_tenants >/dev/null
-  assert_contains "$(cat "$STATE/activation.json")" '"mode": "stub"'
+  configure_clerk >/dev/null || fail "configure_clerk failed in stub mode"
+  local public="$STATE/clerk-stub/public" key="$STATE/clerk-stub/signing-key.pem" token
+  assert_file "$public/.well-known/jwks.json"
+  [[ "$(python3 -I -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$key")" == 0o600 ]] ||
+    fail "the stub signing key is not mode 600"
+  token="$(python3 -I "$LP_SRC/stub_session.py" token "$STATE" qa-admin "$STAFF_ORIGIN")" || fail "no token"
+  openssl rsa -in "$key" -pubout -out "$T/public.pem" 2>/dev/null
+  python3 -I - "$token" "$public/.well-known/jwks.json" "$STATE/clerk.json" "$T/public.pem" "$STAFF_ORIGIN" <<'PY' || fail "the stub token does not verify"
+import base64, json, subprocess, sys, tempfile
+token, jwks, clerk, public, azp = sys.argv[1:6]
+pad = lambda part: base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+head, body, signature = token.split(".")
+header, claims = json.loads(pad(head)), json.loads(pad(body))
+key = json.load(open(jwks))["keys"][0]
+assert header == {"alg": "RS256", "kid": key["kid"], "typ": "JWT"}, header
+assert claims["iss"] == "https://local-prod-stub.clerk.accounts.dev" and claims["azp"] == azp
+assert claims["sub"] == json.load(open(clerk))["identities"]["qa-admin"]
+assert claims["two_factor_enabled"] is True and claims["fva"] == [0, 0] and claims["nbf"] < claims["iat"] < claims["exp"]
+modulus = subprocess.run(["openssl", "rsa", "-pubin", "-in", public, "-noout", "-modulus"], capture_output=True, text=True).stdout
+assert pad(key["n"]) == bytes.fromhex(modulus.strip().split("=", 1)[1])
+with tempfile.NamedTemporaryFile() as sig:
+    sig.write(pad(signature)); sig.flush()
+    subprocess.run(["openssl", "dgst", "-sha256", "-verify", public, "-signature", sig.name], input=f"{head}.{body}".encode(), check=True, capture_output=True)
+PY
+  python3 -I "$LP_SRC/caddyfile.py" "$STATE" "$ROOT_DOMAIN" "$HTTPS_PORT" "$STAFF_PORT" "$EMPLOYEE_PORT" "$CADDY_ADMIN" "$public" >"$T/Caddyfile"
+  assert_contains "$(cat "$T/Caddyfile")" "https://clerk-stub.$ROOT_DOMAIN:$HTTPS_PORT {"
+  assert_contains "$(cat "$T/Caddyfile")" "root * \"$public\""
+  assert_contains "$(cat "$ENVS/common.env")" "CLERK_API_BASE='https://clerk-stub.$ROOT_DOMAIN:$HTTPS_PORT'"
+  echo real >"$STATE/clerk-mode"
+  expect_refusal "is not a Clerk stub-mode home" python3 -I "$LP_SRC/stub_session.py" token "$STATE" qa-admin "$STAFF_ORIGIN"
+}
+
+# Stub mode activates Kitchen through the staff API with a stub token, never
+# a browser; with nothing answering, up.sh stops.
+test_stub_mode_activates_through_the_staff_api_not_a_browser() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  configure_clerk >/dev/null
+  expect_refusal "activate_tenants failed" activate_tenants
   assert_not_contains "$(stub_log)" "node"
 }
 

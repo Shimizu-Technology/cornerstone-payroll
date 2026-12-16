@@ -7,22 +7,35 @@ module EmployeeLinks
   module InviteEmail
     module_function
 
-    # Returns :sent, :captured, :skipped or :failed.
+    CHANNEL = "employee_link_invite"
+
+    # Returns :sent, :captured, :skipped or :failed. A local production copy's
+    # capture (local_captured) is :captured, never :sent.
     def deliver(link:, token:, path:)
-      return :skipped unless PortalNotifications.delivery_enabled? && PortalNotifications::Transport.configured?
+      LocalDeployment::MailEvents.message(channel: CHANNEL, company: link.company, upstream: [ link.invite_email ]) do
+        send_invite(link: link, token: token, path: path)
+      end
+    end
+
+    def send_invite(link:, token:, path:)
+      unless PortalNotifications.delivery_enabled? && PortalNotifications::Transport.configured?
+        reason = PortalNotifications.delivery_enabled? ? "transport_not_configured" : "notifications_off"
+        LocalDeployment::MailEvents.record("skipped", recipient: link.invite_email, reason: reason)
+        return :skipped
+      end
 
       url = AppUrl.invite_url(link.company, path: path, secret: token)
       to = link.invite_email
       return :failed unless url && to
-      return :skipped unless DemoOutbound.permit?(company: link.company, email: to, channel: "employee_link_invite")
+      return :skipped unless DemoOutbound.permit?(company: link.company, email: to, channel: CHANNEL)
 
-      response = DemoOutbound.scoped(link.company, channel: "employee_link_invite") do
+      response = DemoOutbound.scoped(link.company, channel: CHANNEL) do
         PortalNotifications::Transport.deliver(payload(link, url, path, to),
           idempotency_key: "employee-link-invite-#{link.id}-#{link.invite_token_digest.first(16)}")
       end
       return :skipped if response["suppressed"]
 
-      response["captured"] || response["staging_captured"] ? :captured : :sent
+      response["captured"] || response["staging_captured"] || response["local_captured"] ? :captured : :sent
     rescue StandardError => error
       Rails.logger.warn("[EmployeeLinks::InviteEmail] Invite email for link #{link.id} failed: #{error.class}")
       :failed

@@ -610,8 +610,14 @@ module PortalNotifications
       demo_company = group.key?(:demo_company) ? group[:demo_company] : group.fetch(:events).map(&:company).find { |company| company&.demo? }
       # An employee alert is rechecked at the transport against the demo's
       # employee app too (the demo kill switch may have run since the claim).
-      response = DemoOutbound.scoped(demo_company, channel: channel_for(group.fetch(:audience))) do
-        Transport.deliver(payload, idempotency_key: group.fetch(:key))
+      # A local production copy records the batch's address before DemoOutbound
+      # filters it (LocalDeployment::MailEvents; inert elsewhere).
+      channel = channel_for(group.fetch(:audience))
+      upstream = Array(group[:address] || payload[:to] || payload["to"])
+      response = LocalDeployment::MailEvents.message(channel: channel, company: demo_company, upstream: upstream) do
+        DemoOutbound.scoped(demo_company, channel: channel) do
+          Transport.deliver(payload, idempotency_key: group.fetch(:key))
+        end
       end
       if response["suppressed"]
         complete!(group, status: "skipped", skip_reason: "recipient_not_allowed")
@@ -620,6 +626,12 @@ module PortalNotifications
       if response["staging_captured"]
         complete!(group, status: "skipped", skip_reason: "staging_contained")
         Rails.logger.info("[PortalNotification] staging contained batch=#{group[:key]} deliveries=#{group[:ids].size}")
+        return false
+      end
+      # Written to the local copy's mail/ folder, not delivered.
+      if response["local_captured"]
+        complete!(group, status: "skipped", skip_reason: "local_captured")
+        Rails.logger.info("[PortalNotification] local capture batch=#{group[:key]} deliveries=#{group[:ids].size}")
         return false
       end
 

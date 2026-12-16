@@ -32,6 +32,10 @@ DEMO_EMAIL_ALLOWLIST_VALUE="${LOCAL_PROD_DEMO_EMAIL_ALLOWLIST:-demo.client+clerk
 STUB_CLERK_ISSUER="https://local-prod-stub.clerk.accounts.dev"
 STUB_CLERK_PUBLISHABLE_KEY="pk_test_Y2xlcmstc3R1Yi5jb3JuZXJzdG9uZS5sb2NhbGhvc3Qk"
 STUB_CLERK_SECRET_KEY="sk_test_localprodstubnotakey"
+# Where the API reads its token keys in stub mode: this home's own JWKS
+# (stub_session.py keys), served by Caddy on loopback. Tokens it accepts are
+# the ones stub_session.py signs with this home's key.
+STUB_CLERK_API_BASE="https://clerk-stub.$ROOT_DOMAIN:$HTTPS_PORT"
 # Stub mode's MFA attestation names no real instance, and says so.
 STUB_MFA_ENV="CLERK_MFA_ATTESTED_INSTANCE_ID='ins_localprodstub'
 CLERK_MFA_EVIDENCE_REF='stub mode: no Clerk instance (LOCAL_PROD_CLERK_MODE=stub)'"
@@ -200,6 +204,7 @@ write_envs() {
       echo "CLERK_SECRET_KEY='$STUB_CLERK_SECRET_KEY'"
       echo "CLERK_PUBLISHABLE_KEY='$STUB_CLERK_PUBLISHABLE_KEY'"
       echo "CLERK_ISSUER='$STUB_CLERK_ISSUER'"
+      echo "CLERK_API_BASE='$STUB_CLERK_API_BASE'"
       echo "LOCAL_CLERK_MODE='stub'"
     else
       grep -E '^(CLERK_SECRET_KEY|CLERK_PUBLISHABLE_KEY|CLERK_ISSUER)=' "$CLERK_SNAPSHOT_ENV"
@@ -436,6 +441,18 @@ prepare_database() {
   fi
 }
 
+# The demo-shape triggers on organizations and companies (local_prod:synthetic:
+# install_guards; never in a migration or schema.rb). Installed on every run,
+# before bootstrap writes any organization or company, so DemoCompany::Seed and
+# DemoCompany::ConvertToFlag run under them. Cluster identity comes first,
+# stage 1 and then stage 2: a refusal means no DDL and no data change.
+install_guards() {
+  verify_cluster_stage1
+  log "installing the demo-shape guards (local_prod:synthetic:install_guards)"
+  mutate "local_prod:synthetic:install_guards" "$LOGS/install_guards.log" rails_maint local_prod:synthetic:install_guards ||
+    die "installing the demo-shape guards failed (see $LOGS/install_guards.log)"
+}
+
 # Every Clerk call goes through clerk_guard.py: the pinned instance, verified,
 # with no unknown user. An audit run (start and reset) reconciles the managed
 # identities to fixtures.json; a plain run only provisions what's missing.
@@ -445,6 +462,7 @@ configure_clerk() {
   if [[ "$CLERK_MODE" == stub ]]; then
     log "Clerk stub mode: recording the Clerk setup instead of running it (no Clerk requests)"
     clean_env python3 -I "$LP_DIR/clerk_stub.py" "$STATE/clerk.json" "$STATE/clerk-stub.json" "${origins[@]}" || die "Clerk stub failed"
+    clean_env python3 -I "$LP_DIR/stub_session.py" keys "$STATE" || die "the stub session keys could not be created"
     return
   fi
   [[ -z "$AUDIT_RUN" ]] || mode=reconcile
@@ -522,7 +540,10 @@ build_web() {
 }
 
 start_caddy() {
-  python3 -I "$LP_DIR/caddyfile.py" "$STATE" "$ROOT_DOMAIN" "$HTTPS_PORT" "$STAFF_PORT" "$EMPLOYEE_PORT" "$CADDY_ADMIN" >"$STATE/Caddyfile"
+  local stub_keys=()
+  [[ "$CLERK_MODE" != stub ]] || stub_keys=("$STATE/clerk-stub/public")
+  python3 -I "$LP_DIR/caddyfile.py" "$STATE" "$ROOT_DOMAIN" "$HTTPS_PORT" "$STAFF_PORT" "$EMPLOYEE_PORT" "$CADDY_ADMIN" \
+    ${stub_keys[@]+"${stub_keys[@]}"} >"$STATE/Caddyfile"
   clean_env caddy validate --config "$STATE/Caddyfile" --adapter caddyfile >"$LOGS/caddy-validate.log" 2>&1 || die "Caddyfile invalid (see $LOGS/caddy-validate.log)"
   if service_alive caddy; then
     clean_env caddy reload --config "$STATE/Caddyfile" --adapter caddyfile --address "$CADDY_ADMIN" >/dev/null
@@ -608,20 +629,20 @@ start_rails() {
 
 # Post-start (M1.2): Kitchen's employee app goes on through the staff app,
 # signed in as qa-admin with TOTP (the step-up); Catering stays off. Needs RLS
-# enforced, Caddy and the employee API healthy, so it runs last. Stub mode has
-# no Clerk to sign in to, so it records the phase as skipped.
+# enforced, Caddy and the employee API healthy, so it runs last. Stub mode
+# makes the same staff API calls with a token stub_session.py signs (M1.3).
 activate_tenants() {
-  if [[ "$CLERK_MODE" == stub ]]; then
-    printf '{"mode": "stub", "skipped": "activate_tenants signs in through Clerk; Kitchen and Catering stay off"}\n' >"$STATE/activation.json"
-    log "Clerk stub mode: skipping activate_tenants (needs a Clerk sign-in); Kitchen and Catering stay off"
-    return
-  fi
   if [[ "$PHASE" != enforced ]]; then
     printf '{"mode": "shadow", "skipped": "the employee app switch needs enforced RLS; Kitchen and Catering stay off"}\n' >"$STATE/activation.json"
     log "RLS shadow phase: skipping activate_tenants (the switch needs enforced RLS); Kitchen and Catering stay off"
     return
   fi
   log "activate_tenants: qa-admin turns Kitchen's employee app on through the staff app; Catering stays off"
+  if [[ "$CLERK_MODE" == stub ]]; then
+    clean_env python3 -I "$LP_DIR/stub_session.py" activate "$STATE" "$STAFF_ORIGIN" "$API_ORIGIN" "$STATE/activation.json" \
+      >"$LOGS/activate_tenants.log" 2>&1 || die "activate_tenants failed (see $LOGS/activate_tenants.log and $STATE/activation.json)"
+    return
+  fi
   clean_env LOCAL_PROD_CLERK_TARGET="$CLERK_SNAPSHOT_RECORD" node "$LP_DIR/activate_tenants.mjs" "$WEB_DIR" "$STAFF_ORIGIN" "$API_ORIGIN" \
     "$STATE/activation.json" >"$LOGS/activate_tenants.log" 2>&1 ||
     die "activate_tenants failed (see $LOGS/activate_tenants.log and $STATE/activation.json)"
@@ -670,6 +691,7 @@ main() {
   load_schema
   start_redis
   prepare_database
+  install_guards
   write_process_envs
   configure_clerk
   bootstrap_data

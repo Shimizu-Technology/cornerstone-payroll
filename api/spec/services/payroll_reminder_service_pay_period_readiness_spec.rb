@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "tmpdir"
 
 # "Next pay period not ready" reminders: one email per period once a period
 # that is not ready has its cutoff inside PayPeriodReadiness::Check::LEAD_TIME.
@@ -84,6 +85,59 @@ RSpec.describe PayrollReminderService do
 
   # Round 5: one send attempt per recipient, never resent. The in-app
   # warning is the primary signal; the email is best effort.
+  # M1.3 regression: what each transport answer records. A local production
+  # copy's capture is "captured", never delivered; the other answers keep
+  # their meaning.
+  describe "transport answers" do
+    def run_with(response)
+      allow(StagingMailTransport).to receive(:deliver).and_return(response)
+      run_at(guam.local(2026, 12, 3, 8))
+      logs.sole
+    end
+
+    it "records a provider acceptance as delivered" do
+      expect(run_with({ "id" => "re_123" })).to have_attributes(delivered_recipients: [ "payroll-team@example.com" ])
+    end
+
+    it "records staging capture and suppression as not delivered" do
+      expect(run_with({ "id" => "staging-captured", "staging_captured" => true })).to have_attributes(delivered_recipients: [],
+        not_delivered_recipients: [ "payroll-team@example.com" ])
+      PayrollReminderLog.delete_all
+      expect(run_with(StagingMailTransport::SUPPRESSED.dup)).to have_attributes(not_delivered_recipients: [ "payroll-team@example.com" ])
+    end
+
+    it "records a local capture as captured: not delivered, not failed and never delivery unknown" do
+      log = run_with({ "id" => "local-1", "local_captured" => true, "message_id" => "msg-1" })
+      expect(log).to have_attributes(delivered_recipients: [], not_delivered_recipients: [], delivery_unknown_recipients: [])
+      expect(log.delivery[PayrollReminderLog::LOCAL_CAPTURED]).to eq([ "payroll-team@example.com" ])
+      travel_to(2.hours.from_now) { expect(log.reload.delivery_unknown_recipients).to eq([]) }
+    end
+
+    it "logs the configured recipients, the suppressed one and the capture as one message in a local production copy" do
+      Dir.mktmpdir do |dir|
+        # The fixture company is live; DemoOutbound treats it as a demo here.
+        allow(DemoOutbound).to receive(:demo_target?).and_return(true)
+        config.update!(recipients: [ "payroll-team@example.com", "unlisted@example.com" ])
+        allow(ENV).to receive(:[]).with("DEPLOYMENT_ENV").and_return("local")
+        allow(ENV).to receive(:[]).with("LOCAL_MAIL_CAPTURE_DIR").and_return(dir)
+        allow(ENV).to receive(:fetch).with("LOCAL_MAIL_CAPTURE_DIR").and_return(dir)
+        allow(ENV).to receive(:fetch).with(DemoOutbound::ENV_KEY, "").and_return("payroll-team@example.com")
+        run_at(guam.local(2026, 12, 3, 8))
+
+        events = File.readlines(File.join(dir, "events.jsonl")).map { |line| JSON.parse(line) }
+        expect(events.map { |event| event["message_id"] }.uniq.size).to eq(1)
+        expect(events.first).to include("event" => "message", "channel" => "payroll_reminder",
+          "upstream_recipients" => [ "payroll-team@example.com", "unlisted@example.com" ])
+        expect(events.drop(1).map { |event| event.slice("recipient", "outcome") }).to include(
+          { "recipient" => "unlisted@example.com", "outcome" => "suppressed" },
+          { "recipient" => "payroll-team@example.com", "outcome" => "captured" }
+        )
+        expect(logs.sole.delivery[PayrollReminderLog::LOCAL_CAPTURED]).to eq([ "payroll-team@example.com" ])
+        expect(Resend::Emails).not_to have_received(:send)
+      end
+    end
+  end
+
   describe "failed deliveries" do
     it "records a lost answer as delivery unknown and never resends it" do
       allow(Resend::Emails).to receive(:send) { raise Net::ReadTimeout }
