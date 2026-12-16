@@ -321,6 +321,29 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expect(link_post("lookup", nil)).to have_http_status(:not_found)
     end
 
+    it "shows a link whose pay stub is withdrawn, or isn't the worker's, as inactive on its page and on download, naming nothing" do
+      inactive_keys = %w[state message uses_left]
+      email_own(stub_a.id.to_s)
+      withdrawn = emailed_token
+      TenantScope.with_company(company.id) { stub_a.payroll_item.pay_period.update_columns(correction_status: "voided") }
+      body = link_post("lookup", withdrawn).parsed_body
+      expect(body).to include("state" => "inactive", "uses_left" => 0)
+      expect(body.keys).to match_array(inactive_keys)
+      expect(link_post("download", withdrawn)).to have_http_status(:gone)
+      expect(response.parsed_body.fetch("code")).to eq("link_statement_unavailable")
+      expect(audits("worker_statement#link_denied").map { |audit| audit.metadata["reason"] }).to include("statement_unavailable")
+      TenantScope.with_company(company.id) { stub_a.payroll_item.pay_period.update_columns(correction_status: nil) }
+
+      email_own(stub_a.id.to_s)
+      wrong_worker = emailed_token
+      TenantScope.with_company(company.id) { links.last.update_columns(employee_id: employee_k.id) }
+      body = link_post("lookup", wrong_worker).parsed_body
+      expect(body).to include("state" => "inactive", "uses_left" => 0)
+      expect(body.keys).to match_array(inactive_keys)
+      expect(link_post("download", wrong_worker)).to have_http_status(:gone)
+      expect(TenantScope.with_company(company.id) { links.last.reload.use_count }).to eq(0)
+    end
+
     it "refuses a Clerk sign-in-as session and an address outside the demo allow-list" do
       expect(email_own(stub_a.id.to_s, act: { sub: admin.clerk_id })).to have_http_status(:not_found)
 
