@@ -36,6 +36,12 @@ test('assigned accountant enters manual hours, commits an existing check and lin
   await overtimeHours.fill('0');
   await overtimeHours.press('Tab');
   await page.locator('#payroll-hours').getByRole('button', { name: 'Calculate Payroll', exact: true }).click();
+  // Back pay with no regular pay this year withholds on its own; approval waits for the reviewed warning.
+  const withholdingWarnings = page.getByRole('region', { name: 'Bonus withholding warnings', exact: true });
+  await withholdingWarnings.getByRole('button', { name: 'Record review', exact: true }).click();
+  await withholdingWarnings.getByLabel('Review reason').fill('Synthetic browser QA: no regular pay this year');
+  await withholdingWarnings.getByRole('button', { name: 'Save review', exact: true }).click();
+  await expect(withholdingWarnings.getByText(/^Reviewed by /)).toBeVisible();
   await page.locator('#payroll-results').getByRole('button', { name: 'Approve', exact: true }).click();
   await page.locator('#payroll-commit').getByRole('button', { name: 'Commit', exact: true }).click();
   const commitDialog = page.getByRole('dialog', { name: 'Commit and finalize payroll?' });

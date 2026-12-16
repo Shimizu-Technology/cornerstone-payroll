@@ -8,30 +8,39 @@ require "tempfile"
 module LocalCertificationPolicyFixture
   module_function
 
+  # A pay schedule new AIRE companies can choose: payday a fixed number of days
+  # after each semimonthly period ends, with the time lock a fixed number of days
+  # after the previous regular payday at 17:00 Guam. With a seven-day offset an
+  # eleven-day lock falls after every period end and before every payday, February
+  # included.
+  PAY_DATE_OFFSET_DAYS = 7
+  CUTOFF_DAYS = 11
+
   def build(now: Time.now)
     # Pick a genuine future cutoff with at least a day's margin. PostgreSQL's
     # revision clock remains real, so initial revision writes precede this cutoff.
     today = now.getlocal("+10:00").to_date
     month = Date.new(today.year, today.month, 1)
-    previous_payday, cutoff = (-1..3).flat_map do |offset|
+    start_date, cutoff = (-1..3).flat_map do |offset|
       first = month >> offset
-      [Date.new(first.year, first.month, 15), first.next_month - 1]
-    end.sort.filter_map do |payday|
-      date = payday + 7
+      [first, Date.new(first.year, first.month, 16)]
+    end.filter_map do |start|
+      date = previous_payday(start) + CUTOFF_DAYS
       time = Time.new(date.year, date.month, date.day, 17, 0, 0, "+10:00")
-      [payday, time] if time >= now + 86_400
+      [start, time] if time >= now + 86_400
     end.first
     raise "No future certification cutoff" unless cutoff
 
-    start_date = previous_payday.day == 15 ? Date.new(previous_payday.year, previous_payday.month, 1) :
-      Date.new(previous_payday.year, previous_payday.month, 16)
-    target_payday = scheduled_payday(previous_payday)
+    end_date = start_date.day == 1 ? Date.new(start_date.year, start_date.month, 15) :
+      Date.new(start_date.year, start_date.month, -1)
     {
       "schema_version" => 1,
       "start_date" => start_date.iso8601,
-      "end_date" => previous_payday.iso8601,
-      "pay_date" => target_payday.iso8601,
-      "previous_regular_pay_date" => previous_payday.iso8601,
+      "end_date" => end_date.iso8601,
+      "pay_date" => scheduled_payday(end_date).iso8601,
+      "previous_regular_pay_date" => previous_payday(start_date).iso8601,
+      "pay_date_offset_days" => PAY_DATE_OFFSET_DAYS,
+      "cutoff_days" => CUTOFF_DAYS,
       "cutoff_at" => cutoff.iso8601,
       "initial_epoch" => cutoff.to_i - 120,
       "after_cutoff_epoch" => cutoff.to_i + 1,
@@ -40,8 +49,11 @@ module LocalCertificationPolicyFixture
   end
 
   def scheduled_payday(period_end)
-    period_end.day == 15 ? Date.new(period_end.year, period_end.month, -1) :
-      Date.new(period_end.next_month.year, period_end.next_month.month, 15)
+    period_end + PAY_DATE_OFFSET_DAYS
+  end
+
+  def previous_payday(period_start)
+    scheduled_payday(period_start - 1)
   end
 
   def prepare(fixture_path, clock_path)

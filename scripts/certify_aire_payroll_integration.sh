@@ -2,6 +2,8 @@
 
 set -euo pipefail
 export CONNECTED_PAYROLL_MODE=enabled
+# API responses carry non-ASCII text; under a C locale Ruby reads the saved responses as US-ASCII and JSON parsing fails.
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
 # Keep creation, Rails access and cleanup on the same explicit local server.
 export PGHOST=127.0.0.1
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
@@ -95,7 +97,7 @@ CORNERSTONE_BASE_URL="http://localhost:$CORNERSTONE_PORT"
 ruby "$ROOT_DIR/scripts/local_certification/policy_fixture.rb" prepare \
   "$CERTIFICATION_POLICY_FIXTURE_PATH" "$CERTIFICATION_CLOCK_FILE"
 
-echo "Preparing isolated local databases..."
+echo "Preparing isolated local databases $AIRE_DATABASE and $CORNERSTONE_DATABASE on 127.0.0.1:${PGPORT:-5432}..."
 createdb --host 127.0.0.1 "$AIRE_DATABASE"
 createdb --host 127.0.0.1 "$CORNERSTONE_DATABASE"
 
@@ -149,6 +151,8 @@ START_DATE="$(json_value "$CORNERSTONE_FIXTURE" start_date)"
 END_DATE="$(json_value "$CORNERSTONE_FIXTURE" end_date)"
 PAY_DATE="$(json_value "$CORNERSTONE_FIXTURE" pay_date)"
 PREVIOUS_REGULAR_PAY_DATE="$(json_value "$CORNERSTONE_FIXTURE" previous_regular_pay_date)"
+PAY_DATE_OFFSET_DAYS="$(json_value "$CERTIFICATION_POLICY_FIXTURE_PATH" pay_date_offset_days)"
+CUTOFF_DAYS="$(json_value "$CERTIFICATION_POLICY_FIXTURE_PATH" cutoff_days)"
 MANUAL_APPROVE_ID="$(json_value "$AIRE_FIXTURE" approved_manual_entry_id)"
 MANUAL_HOLD_ID="$(json_value "$AIRE_FIXTURE" held_manual_entry_id)"
 CUTOFF_AT="$(json_value "$AIRE_FIXTURE" cutoff_at)"
@@ -165,7 +169,8 @@ echo "Starting isolated AIRE and Cornerstone APIs..."
     bundle exec rails server --binding 127.0.0.1 --port "$AIRE_PORT"
 ) >"$AIRE_LOG" 2>&1 &
 AIRE_PID=$!
-if [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]]; then dev-lifecycle claim process "$AIRE_PID" --session "$DEV_LIFECYCLE_SESSION_ID" --reason "Stage 2 synthetic AIRE HTTP certificate"; fi
+if [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]]; then dev-lifecycle claim process "$AIRE_PID" --session "$DEV_LIFECYCLE_SESSION_ID" --reason "Stage 2 synthetic AIRE HTTP certificate" \
+  || echo "dev-lifecycle did not record PID $AIRE_PID; the exit trap still stops it." >&2; fi
 
 (
   cd "$ROOT_DIR/api"
@@ -177,7 +182,8 @@ if [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]]; then dev-lifecycle claim process "$
     bundle exec rails server --binding 127.0.0.1 --port "$CORNERSTONE_PORT"
 ) >"$CORNERSTONE_LOG" 2>&1 &
 CORNERSTONE_PID=$!
-if [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]]; then dev-lifecycle claim process "$CORNERSTONE_PID" --session "$DEV_LIFECYCLE_SESSION_ID" --reason "Stage 2 synthetic Payroll HTTP certificate"; fi
+if [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]]; then dev-lifecycle claim process "$CORNERSTONE_PID" --session "$DEV_LIFECYCLE_SESSION_ID" --reason "Stage 2 synthetic Payroll HTTP certificate" \
+  || echo "dev-lifecycle did not record PID $CORNERSTONE_PID; the exit trap still stops it." >&2; fi
 echo "Owned server PIDs: AIRE=$AIRE_PID Cornerstone=$CORNERSTONE_PID"
 
 wait_for_health() {
@@ -256,6 +262,7 @@ api_call 201 "publish the next available AIRE payroll period" POST \
   RAILS_ENV=test E2E_TEST_MODE=true TEST_DATABASE_URL="$AIRE_DATABASE_URL" \
     EXPECTED_PREVIOUS_REGULAR_PAY_DATE="$PREVIOUS_REGULAR_PAY_DATE" \
     EXPECTED_CURRENT_PAY_DATE="$PAY_DATE" \
+    EXPECTED_PAY_DATE_OFFSET_DAYS="$PAY_DATE_OFFSET_DAYS" EXPECTED_CUTOFF_DAYS="$CUTOFF_DAYS" \
     bundle exec rails runner '
       periods = PayrollCalendarPeriod.order(:start_date).to_a
       abort "expected two published calendar periods" unless periods.size == 2
@@ -266,11 +273,13 @@ api_call 201 "publish the next available AIRE payroll period" POST \
           "workweek_start" => "sunday", "time_zone" => "Pacific/Guam"
         }
       end
-      abort "calendar contract did not preserve the fixed Guam policy" unless periods.all? do |period|
+      cutoff_days = Integer(ENV.fetch("EXPECTED_CUTOFF_DAYS"))
+      pay_date_offset_days = Integer(ENV.fetch("EXPECTED_PAY_DATE_OFFSET_DAYS"))
+      abort "calendar contract did not preserve the Guam schedule policy" unless periods.all? do |period|
         local = period.cutoff_at.in_time_zone("Pacific/Guam")
-        period.cutoff_rule == "after_previous_regular_payday" && period.cutoff_days == 7 &&
-          local.to_date == period.previous_regular_pay_date + 7.days && local.hour == 17 && local.min.zero? && local.sec.zero? &&
-          (period.pay_date.day == 15 || period.pay_date == period.pay_date.end_of_month)
+        period.cutoff_rule == "after_previous_regular_payday" && period.cutoff_days == cutoff_days &&
+          local.to_date == period.previous_regular_pay_date + cutoff_days.days && local.hour == 17 && local.min.zero? && local.sec.zero? &&
+          period.pay_date == period.end_date + pay_date_offset_days.days
       end
       expected_previous_dates = [ ENV.fetch("EXPECTED_PREVIOUS_REGULAR_PAY_DATE"), ENV.fetch("EXPECTED_CURRENT_PAY_DATE") ]
       actual_previous_dates = periods.map { |period| period.previous_regular_pay_date.iso8601 }
