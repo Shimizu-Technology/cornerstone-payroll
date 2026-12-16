@@ -16,19 +16,19 @@ module Timekeeping
       overtime_seconds.to_i.positive? && !single_rate?(employee, dates)
     end
 
-    # Every date pays at one and the same rate, as the native hours preview
-    # prices it, so overtime is time and a half of that rate whatever hours the
-    # other days of the workweek hold.
+    # Every date pays one and the same hourly amount, as the native hours
+    # preview prices it, so overtime is time and a half of it whatever hours
+    # the other days of the workweek hold. Two pay rates at the same amount
+    # (Flight Hours and Ground Instruction both at $30) count as one here; the
+    # preview still prices each by its own rate.
     def single_rate?(employee, dates)
       return false unless employee
 
-      dates.map do |date|
+      amounts = dates.flat_map do |date|
         rates = employee.wage_rates_on(date)
-        return false if rates.many?
-
-        rate = rates.first
-        rate ? [ rate.id, rate.rate.to_d ] : [ nil, employee.payroll_compensation_on(date).pay_rate.to_d ]
-      end.uniq.one?
+        rates.any? ? rates.map { |rate| rate.rate.to_d } : [ employee.payroll_compensation_on(date).pay_rate.to_d ]
+      end
+      amounts.uniq.one?
     end
 
     # The workweek's overtime through `context_end`, from the native worksheet

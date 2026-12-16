@@ -318,7 +318,11 @@ class PayrollSourceFreshness
       )
     end
     legacy = build.call(legacy_material_end > period_end ? rows + trailing_rows : rows, legacy_material_end)
-    build.call(rows + trailing_rows.select { |row| material_ids.include?(row["employee_id"]) }, material_end).tap do |current|
+    # Version 3 runs past the period end only as far as counted rows do, so a
+    # worker starting to count with no time after the period end yet (a later
+    # rate change, say) changes nothing until such time is recorded.
+    counted = trailing_rows.select { |row| material_ids.include?(row["employee_id"]) }
+    build.call(rows + counted, counted.any? ? material_end : period_end).tap do |current|
       current.version_1_source_digest = legacy.version_1_source_digest
       current.legacy = legacy
     end
@@ -501,7 +505,7 @@ class PayrollSourceFreshness
       "paying_paths" => PayrollLateCorrectionDisposition::PAYING_PATHS.map do |path|
         { "key" => path, "label" => PayrollLateCorrectionDisposition::PAYING_PATH_LABELS.fetch(path) }
       end,
-      "eligible_target_pay_periods" => eligible_target_pay_periods.map { |target| present_target(target) },
+      "eligible_target_pay_periods" => eligible_target_pay_periods(current).map { |target| present_target(target) },
       "changes" => seal ? present_changes(uncovered_changes(seal, current)) : [],
       "dispositions" => dispositions.map { |row| present_disposition(row) }
     }.merge(awaiting_fields)
@@ -987,7 +991,9 @@ class PayrollSourceFreshness
     lineage_start_seal.present? && row.payroll_source_seal_id >= lineage_start_seal.id
   end
 
-  def eligible_target_pay_periods
+  # `current` is the evidence as the reference seal's version sees it, the
+  # same evidence a plan is checked against when it is recorded.
+  def eligible_target_pay_periods(current = evidence)
     company_periods = PayPeriod.where(company_id: pay_period.company_id, parallel_run: false).where.not(id: pay_period.id)
       .where("test_workspace_role IS NULL OR test_workspace_role <> 'baseline'")
     regular = company_periods.where(cycle: "regular", run_purpose: "regular", correction_status: nil)
@@ -995,7 +1001,7 @@ class PayrollSourceFreshness
       .order(:start_date, :id).limit(6)
     corrective = company_periods.where(cycle: "supplemental", corrects_pay_period_id: pay_period.id, status: "committed")
       .where("correction_status IS NULL OR correction_status <> 'voided'").order(:id).limit(10).to_a
-    floor = eligible_watermark_floor
+    floor = eligible_watermark_floor(current)
     corrective = corrective.select do |target|
       !corrective_consumed?(target) && corrective_paid_workers(target).any? && !committed_before?(target, floor)
     end
@@ -1004,9 +1010,9 @@ class PayrollSourceFreshness
 
   # The earliest evidence time an open plan was approved against, so the list
   # keeps every corrective paycheck that could still pay some open plan.
-  def eligible_watermark_floor
+  def eligible_watermark_floor(current)
     marks = dispositions.select { |row| lineage?(row) && !row.delivered? }.map(&:observed_watermark_at)
-    marks << evidence.source_watermark_at
+    marks << current.source_watermark_at
     marks.any?(&:nil?) ? nil : marks.min
   end
 

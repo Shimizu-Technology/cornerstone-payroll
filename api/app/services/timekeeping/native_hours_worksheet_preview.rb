@@ -298,9 +298,11 @@ module Timekeeping
 
         # The profile checks span the whole workweek, so a real exemption or
         # pay basis change later in the week is still caught.
-        ww_confirmed_profiles = (ww_start..ww_end).filter_map { |d| employee_work_profile_for(employee.id, d) }
-          .select { |p| p.confirmed? && p.overtime_status != "needs_review" }
-        ww_profile_exempt_flags = ww_confirmed_profiles.map { |p| straight_time_profile?(p) }
+        # A confirmed pay basis counts even while its overtime status still
+        # needs review; the exemption check needs a reviewed status.
+        ww_confirmed_profiles = (ww_start..ww_end).filter_map { |d| employee_work_profile_for(employee.id, d) }.select(&:confirmed?)
+        ww_profile_exempt_flags = ww_confirmed_profiles.reject { |p| p.overtime_status == "needs_review" }
+          .map { |p| straight_time_profile?(p) }
         has_mixed_pay_basis = ww_confirmed_profiles.map(&:pay_basis).uniq.size > 1
 
         # The workweek's regular and overtime split over its approved days

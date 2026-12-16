@@ -3712,8 +3712,13 @@ module Timekeeping
       legacy_neighbors = []
       material_neighbors = []
       # The neighbors the rule before later-date neighbors were set aside
-      # counted, so approvals recorded under it keep covering the shift.
+      # counted, less the set-aside ones recorded after the latest decision:
+      # what an approval recorded under that rule hashed, so it keeps
+      # covering the shift (and its worksheet day keeps its revision) when
+      # only such a shift is added. Changes to the shifts it did hash still
+      # reset it.
       previous_material_neighbors = []
+      decided_at = latest_decision&.created_at
       subject_shifts.each do |other|
         next if other.id == shift.id
 
@@ -3756,7 +3761,8 @@ module Timekeeping
         in_hot_workweek = other_dates.any? { |d| hot_workweeks.include?(resolve_ww.call(d)) }
         always_material = exceeding_neighbor_ids.include?(other.id) || shares_hot_day
         material_neighbors << neighbor if always_material || (in_hot_workweek && !later_ids&.include?(other.id))
-        previous_material_neighbors << neighbor if always_material || in_hot_workweek
+        added_since_decision = later_ids&.include?(other.id) && decided_at && other.created_at > decided_at
+        previous_material_neighbors << neighbor if (always_material || in_hot_workweek) && !added_since_decision
       end
       legacy_neighbors.sort_by! { |entry| entry[:id] }
       material_neighbors.sort_by! { |entry| entry[:id] }
@@ -3820,6 +3826,10 @@ module Timekeeping
         material_evidence_fingerprint: material_fp,
         legacy_material_evidence_fingerprint: legacy_material_fp,
         previous_material_evidence_fingerprint: previous_material_fp,
+        # The fingerprint a native worksheet day hashes for this shift: the
+        # previous rule's while later shifts are set aside, so the deploy and
+        # those shifts don't give an unchanged day a new revision.
+        projection_material_evidence_fingerprint: previous_material_fp || material_fp,
         material_components: material_components,
         revision_token: "s#{shift.id}:c#{corr_rev}:d#{dec_num}:e#{material_fp[0, 32]}"
       }
@@ -3965,7 +3975,8 @@ module Timekeeping
     # under it keep covering the shift until something really changes, so the
     # narrower rule does not revoke approvals on deploy.
     # previous_material_fingerprint: the same for the rule before shifts on
-    # later dates that can't change this shift's pay were set aside.
+    # later dates that can't change this shift's pay were set aside, less such
+    # shifts recorded after the decision (see build_material_snapshot).
     def decision_covers_current_material?(decision:, latest_correction:, current_material_fingerprint:,
       legacy_material_fingerprint: nil, previous_material_fingerprint: nil)
       return false unless decision

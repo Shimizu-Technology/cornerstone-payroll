@@ -857,11 +857,12 @@ RSpec.describe Timekeeping::NativePayApply do
         expect(period.payroll_items.find_by!(employee_id: mele.id).gross_pay.to_d).to eq(860)
         native_lifecycle(period.reload, admin).approve!
       end
-      expect(freshness(period)).to include("state" => "fresh", "material_ended_on" => "2026-12-05")
+      # Mele's later time counts, but none is recorded yet.
+      expect(freshness(period)).to include("state" => "fresh", "material_ended_on" => "2026-11-30")
 
       dec4 = reviewed_shifts!(mele, [ [ d("12-04"), "Admin Duties", "4", :unreviewed ] ]).last
       status = freshness(period)
-      expect(status).to include("state" => "stale", "commit_allowed" => false)
+      expect(status).to include("state" => "stale", "commit_allowed" => false, "material_ended_on" => "2026-12-05")
       expect(status["changes"]).to include(include("kind" => "shift", "employee_id" => mele.id, "work_date" => "2026-12-04"))
       # A multi-rate overtime week's later time still needs Nov 30, which holds
       # the overtime, reviewed again; Nov 29 has none, so it stays approved.
@@ -902,6 +903,100 @@ RSpec.describe Timekeeping::NativePayApply do
       end
       result = apply_native_time!(period, admin)
       expect(result.application.lines.find { |line| line["employee_id"] == ana.id }["outcome"]).to be_in(%w[applied unchanged])
+    end
+
+    it "keeps approvals, worksheet days and the approval seal recorded before this rule unchanged when Dec 3 is clocked in" do
+      travel_to Time.find_zone!(guam).local(2026, 12, 2, 9)
+      # Before this deploy no later-date shift was set aside.
+      allow_any_instance_of(Timekeeping::ShiftReview).to receive(:later_neighbor_context).and_return(nil)
+      reviewed_shifts!(ana, [ [ d("11-29"), nil, "21", nil, 0 ], [ d("11-30"), nil, "21", nil, 0 ] ])
+      period = nov_period
+      apply_native_time!(period, admin)
+      calculate_native_period!(period, admin)
+      TenantScope.with_company(company.id) do
+        native_lifecycle(period.reload, admin).approve!
+        # The approval seal as the code before evidence version 3 wrote it.
+        legacy = PayrollSourceFreshness.new(period.reload).evidence.as_of(2)
+        PayrollSourceSeal.create!(company_id: company.id, pay_period_id: period.id, stage: "staff_approval",
+          payable_revision_digest: legacy.payable_revision_digest, source_digest: legacy.source_digest,
+          native_manifest_digest: legacy.native_manifest_digest, source_watermark_at: legacy.source_watermark_at,
+          spanning_started_on: legacy.spanning_started_on, spanning_ended_on: legacy.spanning_ended_on,
+          material_ended_on: legacy.material_ended_on, sealed_by: admin, sealed_at: period.approved_at,
+          evidence: { "version" => 2, "entries" => legacy.entries })
+      end
+      revisions = lambda do
+        TenantScope.with_company(company.id) do
+          DailyTimeRecord.current.native_clock.where(employee_id: ana.id).order(:work_date).pluck(:work_date, :id, :revision)
+        end
+      end
+      recorded = revisions.call
+      expect(recorded.map(&:first)).to eq([ d("11-29"), d("11-30") ])
+
+      check = lambda do
+        row = preview_row(period, ana)
+        expect(row["review_disposition"]).to include("all_days_approved" => true, "held_day_count" => 0)
+        expect(row["days"].map { |day| day["status"] }.uniq).to eq([ "approved_projected" ])
+        expect(revisions.call).to eq(recorded)
+        expect(freshness(period)).to include("state" => "fresh", "commit_allowed" => true)
+      end
+      # The deploy, then a worksheet refresh.
+      allow_any_instance_of(Timekeeping::ShiftReview).to receive(:later_neighbor_context).and_call_original
+      check.call
+      # Ana clocks in on Dec 3, then the worksheet is refreshed again.
+      travel_to Time.find_zone!(guam).local(2026, 12, 3, 20)
+      open_shift!(ana, d("12-03"), 14)
+      check.call
+    end
+
+    it "still holds the run when a confirmed salary profile with overtime still in review starts later in the workweek" do
+      reviewed_shifts!(ana, [ [ d("11-29"), nil, "8" ], [ d("11-30"), nil, "8" ] ])
+      # Only the pay basis matters here, so the row skips the salary setup checks.
+      TenantScope.with_company(company.id) do
+        EmployeeWorkProfile.find_by!(employee_id: ana.id).update!(ends_on: d("11-30"))
+        EmployeeWorkProfile.new(company: company, employee: ana, effective_on: d("12-01"), pay_basis: "salary",
+          overtime_status: "needs_review", timekeeping_mode: "manual", source: "operator_confirmed",
+          confirmation_status: "confirmed", confirmed_by: admin, confirmed_at: Time.current).save!(validate: false)
+      end
+      period = nov_period
+
+      row = preview_row(period, ana)
+      expect(workweek(row, "2026-11-29")).to include("allocation_complete" => false, "incomplete_reason" => "mixed_pay_basis_workweek")
+      expect(blocker_codes(apply_error(period), ana)).to eq([ "incomplete_workweek" ])
+    end
+
+    it "keeps a committed run releasable when a later rate change starts counting time after Nov 30 that isn't there yet" do
+      travel_to Time.find_zone!(guam).local(2026, 12, 2, 9)
+      reviewed_shifts!(ana, [ [ d("11-29"), nil, "21", nil, 0 ], [ d("11-30"), nil, "21", nil, 0 ] ])
+      period = nov_period
+      apply_native_time!(period, admin)
+      calculate_native_period!(period, admin)
+      TenantScope.with_company(company.id) do
+        native_lifecycle(period.reload, admin).approve!
+        native_lifecycle(period.reload, admin).commit!
+        # From Wed Dec 3 Ana earns $25, so later hours in the week could now
+        # change the overtime already earned, but none are recorded.
+        EmployeeCompensationChangeService.new(employee: ana, actor: admin, source: "admin", effective_on: d("12-03"),
+          pay_rate: 25, reason: "Raise from Wednesday").call!
+      end
+      expect(freshness(period)).to include("state" => "fresh", "release_allowed" => true, "material_ended_on" => "2026-11-30")
+
+      # Time recorded on Dec 4 now counts.
+      reviewed_shifts!(ana, [ [ d("12-04"), nil, "4", :unreviewed ] ])
+      expect(freshness(period)).to include("state" => "stale", "release_allowed" => false, "material_ended_on" => "2026-12-05")
+    end
+
+    it "treats two pay rates at the same amount as one rate for overtime by Nov 30" do
+      noe, = aire_worker!("Noe", { "Flight Hours" => 30, "Ground Instruction" => 30 })
+      reviewed_shifts!(noe, [
+        [ d("11-29"), "Flight Hours", "21", nil, 0 ], [ d("11-30"), "Flight Hours", "21", nil, 0 ],
+        [ d("12-03"), "Ground Instruction", "4", :unreviewed ]
+      ])
+      period = nov_period
+
+      row = preview_row(period, noe)
+      expect(workweek(row, "2026-11-29")).to include("incomplete_reason" => nil, "context_ended_on" => "2026-11-30")
+      # 40h x $30 + 2h x $45.
+      expect(row["pay_preview"]).to include("supported" => true, "estimated_gross_pay" => 1290.0)
     end
 
     it "still holds the run when a contractor moves to an exempt salary later in the same workweek" do

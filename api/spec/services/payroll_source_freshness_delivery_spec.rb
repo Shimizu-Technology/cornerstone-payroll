@@ -278,6 +278,8 @@ RSpec.describe PayrollSourceFreshness, "late-correction delivery" do
 
       expect(status.fetch("changes")).to contain_exactly(include("employee_id" => other.id, "work_date" => "2026-11-19"))
       expect(status.fetch("current_watermark_at")).to eq(Time.current.utc.iso8601(6))
+      # The picker leaves it out for the same reason plan submission refuses it.
+      expect(status.fetch("eligible_target_pay_periods").map { |row| row["id"] }).not_to include(early.id)
       expect { record_plan!(path: "corrective_paycheck", target: early) }.to corrective_error(/issued before this change was found/)
     end
 
