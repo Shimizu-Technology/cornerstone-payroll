@@ -30,6 +30,9 @@ normalize_state() {
 }
 normalize_state
 STATE_MARKER=".cornerstone-local-prod"
+# Clerk keys. An audit run refuses any other file, by either name (and
+# clerk_guard.py checks again).
+[[ -z "${LOCAL_PROD_AUDIT_RUN:-}" || -z "${CLERK_ENV_FILE:-}" ]] || die "CLERK_ENV_FILE is refused in audit mode (LOCAL_PROD_AUDIT_RUN is set)"
 CLERK_ENV_FILE="${LOCAL_PROD_CLERK_ENV:-$HOME/.config/shimizu/clerk-payroll-local.env}"
 # LOCAL_PROD_CLERK_MODE=stub swaps clerk_setup.py for clerk_stub.py, which
 # makes no Clerk request; unset keeps the real Clerk development instance.
@@ -80,7 +83,7 @@ PGPASS="$STATE/pgpass"
 
 require_tools() {
   local missing=()
-  for tool in "$PG_BIN/initdb" "$PG_BIN/pg_ctl" "$PG_BIN/psql" redis-server redis-cli caddy mkcert node npm bundle python3 curl lsof shasum; do
+  for tool in "$PG_BIN/initdb" "$PG_BIN/pg_ctl" "$PG_BIN/psql" redis-server redis-cli caddy mkcert node npm bundle python3 curl lsof shasum security; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
   done
   ((${#missing[@]} == 0)) || die "missing tools: ${missing[*]} (brew install postgresql@16 redis caddy mkcert node)"
@@ -92,8 +95,9 @@ check_clerk_mode() {
 }
 
 # An audit run takes every path from its home and the repo (no overrides),
-# uses Clerk stub mode until the Clerk guard exists (M1.2), and claims what it
-# starts under a dev-lifecycle session.
+# enforces MFA, and claims what it starts under a dev-lifecycle session. Its
+# Clerk mode is stub or real; real goes through the Clerk target guard
+# (clerk_guard.py), which refuses without the operator-approved pin.
 refuse_audit_overrides() {
   [[ -n "$AUDIT_RUN" ]] || return 0
   local name
@@ -101,7 +105,7 @@ refuse_audit_overrides() {
     [[ -z "${!name:-}" ]] || die "$name is refused in audit mode (LOCAL_PROD_AUDIT_RUN is set)"
   done
   [[ -n "${LOCAL_PROD_HOME:-}" ]] || die "audit mode needs LOCAL_PROD_HOME=~/.cplp/<id> (audit.sh sets it)"
-  [[ "$CLERK_MODE" == stub ]] || die "audit mode requires LOCAL_PROD_CLERK_MODE=stub until the Clerk guard arrives (M1.2)"
+  [[ "${LOCAL_PROD_REQUIRE_MFA:-true}" == true ]] || die "audit mode enforces MFA; LOCAL_PROD_REQUIRE_MFA=false is refused"
   [[ -n "${DEV_LIFECYCLE_SESSION:-}" ]] || die "audit mode requires DEV_LIFECYCLE_SESSION (every process it starts is claimed)"
   command -v dev-lifecycle >/dev/null 2>&1 || die "audit mode requires the dev-lifecycle command"
 }

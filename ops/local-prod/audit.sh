@@ -2,7 +2,7 @@
 # One synthetic audit run of the local production copy at a time, each in a
 # fresh short home (~/.cplp/<8 hex>) pinned to this checkout's SHA.
 #
-#   ops/local-prod/audit.sh start    # new home, run.json, up.sh (Clerk stub mode until M1.2)
+#   ops/local-prod/audit.sh start    # new home, run.json, up.sh (reconciles Clerk; LOCAL_PROD_CLERK_MODE=stub for none)
 #   ops/local-prod/audit.sh reset    # purge the verified home, new home, up.sh at the same SHA
 #   ops/local-prod/audit.sh abort    # stop and purge the current run's home
 #   ops/local-prod/audit.sh checkpoint|finish|verify   # not implemented (M1.4)
@@ -76,11 +76,11 @@ current_field() {
 }
 
 write_current() {
-  python3 -I - "$CURRENT" "$@" <<'PY'
+  python3 -I - "$CURRENT" "$@" "${CLERK_MODE:-real}" <<'PY'
 import json, os, sys
-path, run_id, home, sha, status = sys.argv[1:6]
+path, run_id, home, sha, status, clerk_mode = sys.argv[1:7]
 with open(path + ".tmp", "w", encoding="utf-8") as handle:
-    json.dump({"run_id": run_id, "home": home, "sha": sha, "status": status}, handle, indent=2)
+    json.dump({"run_id": run_id, "home": home, "sha": sha, "status": status, "clerk_mode": clerk_mode}, handle, indent=2)
 os.replace(path + ".tmp", path)
 PY
 }
@@ -104,7 +104,7 @@ run_for_home() {
   shift 3
   RUN_CHILD=""
   trap '[[ -z "$RUN_CHILD" ]] || { kill -TERM "$RUN_CHILD" 2>/dev/null; wait "$RUN_CHILD" 2>/dev/null; }; exit 143' TERM INT HUP
-  env LOCAL_PROD_HOME="$home" LOCAL_PROD_AUDIT_RUN="$run_id" LOCAL_PROD_CLERK_MODE=stub "$LP_DIR/$script" "$@" 9>&- &
+  env LOCAL_PROD_HOME="$home" LOCAL_PROD_AUDIT_RUN="$run_id" LOCAL_PROD_CLERK_MODE="$CLERK_MODE" "$LP_DIR/$script" "$@" 9>&- &
   RUN_CHILD=$!
   wait "$RUN_CHILD" || status=$?
   RUN_CHILD=""
@@ -120,7 +120,7 @@ preflight_run() {
   for name in LOCAL_PROD_HOME LOCAL_PROD_AUDIT_RUN LOCAL_PROD_CLERK_ENV LOCAL_PROD_PG_BIN LOCAL_PROD_RUBY_BIN; do
     [[ -z "${!name:-}" ]] || die "$name is refused for audit runs (audit.sh chooses the home and paths)"
   done
-  [[ -z "$CLERK_MODE" || "$CLERK_MODE" == stub ]] || die "audit runs use LOCAL_PROD_CLERK_MODE=stub until M1.2"
+  [[ -z "$CLERK_MODE" || "$CLERK_MODE" == stub ]] || die "LOCAL_PROD_CLERK_MODE must be stub or unset"
   refuse_inherited_routing
   [[ -z "$(git -C "$REPO_DIR" status --porcelain --untracked-files=no)" ]] ||
     die "the checkout has uncommitted changes; an audit runs at a committed SHA"
@@ -142,12 +142,13 @@ start_run() {
   umask 077
   mkdir "$home"
   echo "Cornerstone Payroll local production copy (ops/local-prod)" >"$home/$STATE_MARKER"
-  python3 -I - "$home/run.json" "$run_id" "$sha" "$home" <<'PY'
+  python3 -I - "$home/run.json" "$run_id" "$sha" "$home" "${CLERK_MODE:-real}" <<'PY'
 import json, sys
 from datetime import datetime, timezone
-path, run_id, sha, home = sys.argv[1:5]
+path, run_id, sha, home, clerk_mode = sys.argv[1:6]
 with open(path, "x", encoding="utf-8") as handle:
-    json.dump({"run_id": run_id, "sha": sha, "home": home, "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}, handle, indent=2)
+    json.dump({"run_id": run_id, "sha": sha, "home": home, "clerk_mode": clerk_mode,
+               "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}, handle, indent=2)
 PY
   write_current "$run_id" "$home" "$sha" starting
   record_lifecycle "$home" start
@@ -190,6 +191,9 @@ case "$1" in
     acquire_lock reset
     [[ -f "$CURRENT" ]] || die "no audit run is in progress; use audit.sh start"
     sha="$(current_field sha)"
+    # A reset keeps the run's Clerk mode (real reconciles Clerk to the manifest).
+    recorded="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("clerk_mode", "stub"))' "$CURRENT")"
+    [[ "$recorded" == "${CLERK_MODE:-real}" ]] || die "audit run $(current_field run_id) uses Clerk mode $recorded; reset it with the same LOCAL_PROD_CLERK_MODE"
     preflight_run "$sha"
     purge_current
     start_run "$sha"

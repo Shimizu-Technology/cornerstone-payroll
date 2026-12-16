@@ -9,7 +9,7 @@ an unknown user anywhere stops the run before anything is changed. Then:
 
 provision (a plain up.sh): set the allowed origins to the local HTTPS hosts,
 adopt an identity's own user whose inventory entry is gone, create the
-identities identities.json lists that don't exist yet (external_id
+identities fixtures.json lists that don't exist yet (external_id
 cplp:<key>), record each in ~/.cplp/clerk-inventory.json.
 
 reconcile (every audit run's start and reset), each step followed by a re-read:
@@ -190,7 +190,7 @@ def lost_totp(managed, inventory):
             if inventory["identities"].get(key, {}).get("totp_enrolled_at") and not user.get("totp_enabled")]
 
 
-def run(mode, keys_file, output, origins, transport=None, pin_file=guard.PIN_FILE, env=os.environ):
+def run(mode, keys_file, output, origins, transport=None, pin_file=None, env=os.environ):
     pin, client = guard.connect(keys_file, transport, pin_file, env)
     identities = guard.load_identities()
     inventory = guard.load_inventory(pin["instance_id"])

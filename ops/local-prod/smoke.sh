@@ -113,7 +113,7 @@ fi
 
 echo "== Employee app switch readiness (computed by staff web)"
 if out="$(cd "$API_DIR" && with_env staff "$staff_snapshot" bundle exec rails runner "$LP_DIR/readiness.rb" 2>"$LOGS/smoke-readiness.err")"; then
-  pass "every readiness check passes for every employee-app employer in fixtures.lock (only mfa may be waived)"
+  pass "every readiness check passes for every employee-app employer in fixtures.lock, mfa included"
 else
   fail "readiness checks" "see below and $LOGS/smoke-readiness.err"
 fi
@@ -131,6 +131,25 @@ for line in sys.argv[1].splitlines():
             print("      ", c["key"] + ":", c["detail"])
 PY
 
+echo "== Post-start activation (activate_tenants)"
+if activation="$(python3 -I - "$STATE/activation.json" "$(cat "$STATE/clerk-mode" 2>/dev/null)" <<'PY'
+import json, sys
+path, mode = sys.argv[1:3]
+data = json.load(open(path, encoding="utf-8"))
+if mode == "stub":
+    sys.exit(0 if data.get("mode") == "stub" else "stub mode, but activation.json is not a stub record")
+switches = {entry["fixture"]: entry["switches"] for entry in data.get("companies", {}).values()}
+kitchen, catering = switches.get("harbor-finch-kitchen", {}), switches.get("harbor-finch-catering", {})
+ok = data.get("passed") is True and kitchen.get("employee_portal_enabled") is True and catering.get("employee_portal_enabled") is False
+sys.exit(0 if ok else f"Kitchen {kitchen}, Catering {catering}")
+PY
+)"; then
+  if [[ "$(cat "$STATE/clerk-mode" 2>/dev/null)" == stub ]]; then echo "SKIP  activation (Clerk stub mode: no Clerk sign-in; recorded as skipped)"
+  else pass "Kitchen's employee app is on and Catering's is off (activation.json)"; fi
+else
+  fail "Kitchen's employee app is on and Catering's is off" "see $STATE/activation.json"
+fi
+
 if [[ "$(cat "$STATE/clerk-mode" 2>/dev/null)" == stub ]]; then
   echo "== Clerk stub mode (LOCAL_PROD_CLERK_MODE=stub)"
   if python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); sys.exit(0 if r.get("mode") == "stub" and r.get("clerk_requests") == [] else 1)' \
@@ -141,8 +160,8 @@ if [[ "$(cat "$STATE/clerk-mode" 2>/dev/null)" == stub ]]; then
   fi
   echo "SKIP  browser sign-in (Clerk stub mode: no Clerk instance to sign in to)"
 else
-  echo "== Browser (real Clerk sign-in)"
-  clean_env node "$LP_DIR/smoke_browser.mjs" "$WEB_DIR" "$SECRETS" "$STATE/clerk.json" "$STAFF_ORIGIN" "$API_ORIGIN" "$tenant" || failures=$((failures + 1))
+  echo "== Browser (real Clerk sign-in: 424242, then TOTP from Keychain)"
+  clean_env node "$LP_DIR/smoke_browser.mjs" "$WEB_DIR" "$STAFF_ORIGIN" "$API_ORIGIN" "$tenant" || failures=$((failures + 1))
 fi
 
 echo

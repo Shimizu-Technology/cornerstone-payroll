@@ -37,7 +37,7 @@ from pathlib import Path
 
 LP_DIR = Path(__file__).resolve().parent
 PIN_FILE = LP_DIR / "clerk-instance.pin"
-IDENTITIES_FILE = LP_DIR / "identities.json"
+FIXTURES_FILE = LP_DIR / "fixtures.json"
 FIXTURES_LOCK = LP_DIR / "fixtures.lock"
 DEFAULT_KEYS_FILE = Path.home() / ".config/shimizu/clerk-payroll-local.env"
 INVENTORY_FILE = Path(os.path.realpath(Path.home())) / ".cplp/clerk-inventory.json"
@@ -65,9 +65,9 @@ def load_env_file(path):
     return values
 
 
-def load_pin(path=PIN_FILE):
+def load_pin(path=None):
     """The pin file's key=value lines (comments ignored); instance_id is required."""
-    path = Path(path)
+    path = Path(path or PIN_FILE)
     if not path.is_file() or path.is_symlink():
         raise Refused(f"{path.name} is missing: the operator-approved Clerk instance id is required (README, Operator setup)")
     values = {}
@@ -207,20 +207,20 @@ def lock_sha256(relative):
     raise Refused(f"fixtures.lock does not list {relative}")
 
 
-def load_identities(path=IDENTITIES_FILE, verify_lock=True):
-    """identities.json, after checking it against its fixtures.lock hash."""
+def load_identities(path=FIXTURES_FILE, verify_lock=True):
+    """fixtures.json's identities and fixture addresses, after checking it against its fixtures.lock hash."""
     path = Path(path)
-    if verify_lock and hashlib.sha256(path.read_bytes()).hexdigest() != lock_sha256("ops/local-prod/identities.json"):
-        raise Refused("ops/local-prod/identities.json does not match fixtures.lock")
+    if verify_lock and hashlib.sha256(path.read_bytes()).hexdigest() != lock_sha256("ops/local-prod/fixtures.json"):
+        raise Refused("ops/local-prod/fixtures.json does not match fixtures.lock")
     data = json.loads(path.read_text(encoding="utf-8"))
     identities = data["identities"]
     keys = [identity["key"] for identity in identities]
     emails = [identity["email"] for identity in identities]
     if len(set(keys)) != len(keys) or len(set(emails)) != len(emails):
-        raise Refused("identities.json repeats a key or an address")
+        raise Refused("fixtures.json repeats a key or an address")
     for address in emails + data.get("fixture_addresses", []):
         if not address.endswith("+clerk_test@example.com"):
-            raise Refused(f"identities.json lists {address}, which is not a +clerk_test@example.com address")
+            raise Refused(f"fixtures.json lists {address}, which is not a +clerk_test@example.com address")
     return data
 
 
@@ -259,8 +259,8 @@ def classify(user, identities, inventory):
     return ("unknown", None)
 
 
-def load_inventory(instance_id, path=INVENTORY_FILE):
-    path = Path(path)
+def load_inventory(instance_id, path=None):
+    path = Path(path or INVENTORY_FILE)
     if not path.exists():
         return {"version": 1, "instance_id": instance_id, "identities": {}}
     if path.is_symlink():
@@ -271,8 +271,8 @@ def load_inventory(instance_id, path=INVENTORY_FILE):
     return data
 
 
-def save_inventory(inventory, path=INVENTORY_FILE):
-    path = Path(path)
+def save_inventory(inventory, path=None):
+    path = Path(path or INVENTORY_FILE)
     path.parent.mkdir(mode=0o700, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     with open(tmp, "w", encoding="utf-8") as handle:
@@ -325,18 +325,48 @@ class Client:
         return classified
 
 
-def connect(keys_file, transport=None, pin_file=PIN_FILE, env=os.environ):
+def connect(keys_file, transport=None, pin_file=None, env=os.environ):
     """Pin, keys and every check; returns a Client bound to the verified target."""
-    pin = load_pin(pin_file)
+    pin = load_pin(pin_file or PIN_FILE)
     keys = load_env_file(keys_path(keys_file, env))
     transport = transport or Transport()
     return pin, Client(verify(keys, pin, transport), transport)
 
 
+EVIDENCE_DIR = DEFAULT_KEYS_FILE.parent
+EVIDENCE_NAME = re.compile(r"\Aclerk-payroll-local-mfa-\d{4}-\d{2}-\d{2}\.png\Z")
+
+
+def mfa_env(pin_file=None, evidence_dir=None):
+    """The MFA attestation settings up.sh writes, from the pin alone (no request).
+
+    CLERK_MFA_EVIDENCE_REF names the dated screenshot and its SHA-256, which
+    must match the one the pin records.
+    """
+    pin_file = Path(pin_file or PIN_FILE)
+    pin = load_pin(pin_file)
+    name, want = pin.get("mfa_evidence", ""), pin.get("mfa_evidence_sha256", "")
+    if not EVIDENCE_NAME.match(name) or not want:
+        raise Refused(f"{Path(pin_file).name} records no MFA evidence (mfa_evidence and mfa_evidence_sha256); operator setup is pending")
+    path = Path(evidence_dir or EVIDENCE_DIR) / name
+    if not path.is_file() or path.is_symlink():
+        raise Refused(f"the MFA evidence screenshot {path} is missing")
+    have = hashlib.sha256(path.read_bytes()).hexdigest()
+    if have != want:
+        raise Refused(f"{path} does not match mfa_evidence_sha256 in {Path(pin_file).name}")
+    return {"CLERK_MFA_ATTESTED_INSTANCE_ID": pin["instance_id"], "CLERK_MFA_EVIDENCE_REF": f"{path} sha256:{have}"}
+
+
 if __name__ == "__main__":
-    # ops/local-prod/clerk_guard.py KEYS_FILE: verify only (read-only requests), print the non-secret record.
+    # clerk_guard.py verify KEYS_FILE   every check (read-only requests); prints the non-secret record
+    # clerk_guard.py mfa-env            the MFA attestation settings, as KEY='value' lines (no request)
     try:
-        _, client = connect(sys.argv[1])
+        if sys.argv[1:2] == ["verify"] and len(sys.argv) == 3:
+            print(json.dumps(connect(sys.argv[2])[1].target.record(), indent=2))
+        elif sys.argv[1:] == ["mfa-env"]:
+            for name, value in mfa_env().items():
+                print(f"{name}='{value}'")
+        else:
+            sys.exit("usage: clerk_guard.py verify KEYS_FILE | mfa-env")
     except Refused as error:
         sys.exit(f"[local-prod] FAIL Clerk target guard: {error}")
-    print(json.dumps(client.target.record(), indent=2))

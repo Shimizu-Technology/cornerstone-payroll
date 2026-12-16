@@ -14,16 +14,21 @@ RSpec.describe "local-prod synthetic seed autoload trace" do
   def trace
     Dir.mktmpdir("synthetic-trace") do |dir|
       output = File.join(dir, "trace.json")
+      # What up.sh hands bootstrap: Clerk user ids (stub-shaped) and the kiosk PIN on standard input.
+      clerk_json = File.join(dir, "clerk.json")
+      ids = JSON.parse(Rails.root.parent.join("ops/local-prod/fixtures.json").read).fetch("identities")
+        .to_h { |identity| [ identity.fetch("key"), "user_trace#{identity.fetch('key').delete('-')}" ] }
+      File.write(clerk_json, JSON.generate("identities" => ids))
       DisposableSeedDatabases.with_databases("trace") do |created|
         name = created.fetch("trace")
         target = DisposableSeedDatabases.server
         env = DisposableSeedDatabases.child_env({
           "RAILS_ENV" => "test", "TEST_DATABASE_URL" => DisposableSeedDatabases.url(name),
           "SEED_COMPAT_TARGET" => [ name, target[:host], target[:port] ].join("|"),
-          "LP_CLERK_STAFF_USER_ID" => "user_traceonly", "LP_TENANT_ORIGIN_SUFFIX" => ".cornerstone.localhost:8443"
+          "LP_CLERK_JSON" => clerk_json, "LP_TENANT_ORIGIN_SUFFIX" => ".cornerstone.localhost:8443"
         })
         stdout, stderr, status = Open3.capture3(env, "bin/rails", "runner", "spec/fixtures/seed_compat/trace_child.rb", output,
-          chdir: Rails.root.to_s, unsetenv_others: true)
+          chdir: Rails.root.to_s, unsetenv_others: true, stdin_data: JSON.generate("employee-02" => "604213"))
         raise "trace failed:\n#{stdout.lines.last(20).join}\n#{stderr.lines.grep_v(/\A\s+from /).last(15).join}" unless status.success?
 
         [ JSON.parse(File.read(output)).fetch("loaded"), stdout ]

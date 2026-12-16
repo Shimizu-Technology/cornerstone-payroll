@@ -70,7 +70,7 @@ LINE = re.compile(r"""\A([A-Z_][A-Z0-9_]*)=(?:'([^']*)'|"([^"$`\\]*)"|([^\s'"$`\
 # The only KEY=VALUE arguments a command may carry (env assignments for
 # bootstrap, rake's BATCH_PAUSE): anything else could change what the probe
 # approved, as could Rails' environment option.
-ASSIGNABLE = {"LP_CLERK_STAFF_USER_ID", "LP_TENANT_ORIGIN_SUFFIX", "BATCH_PAUSE"}
+ASSIGNABLE = {"LP_CLERK_JSON", "LP_TENANT_ORIGIN_SUFFIX", "BATCH_PAUSE"}
 ASSIGNMENT = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)=")
 # The probe never outlives this; up.sh waits longer for a server's pid file.
 PROBE_TIMEOUT = 120
