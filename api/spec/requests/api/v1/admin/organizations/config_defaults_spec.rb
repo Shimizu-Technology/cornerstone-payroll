@@ -335,6 +335,48 @@ RSpec.describe "Api::V1::Admin::Organizations::ConfigDefaults", type: :request d
           expect(pair.map { |row| row.fetch("value") }).to eq(%w[source_reports warn_if_offset])
           expect(payroll_pair).to eq(%w[source_reports warn_if_offset])
         end
+
+        it "preserves the untouched #{frequency} workbook partner on an unpinned profile retaining the workbook marker" do
+          company.update!(pay_frequency: frequency, payroll_intake_source_types: %w[cornerstone_workbook])
+          ClientOperatingProfile.create!(ClientOperatingProfiles::LegacyProfileBuilder.baseline_attributes_for(company, before: today - 30))
+          sign_in(org_admin)
+
+          # Resetting tips unpins the profile while retaining the legacy workbook schedule marker for the overtime pair.
+          patch profile_path, params: { effective_on: draft.start_date.iso8601, lock_version: 0,
+            reason: "Follow firm tip treatment", reset_override_keys: %w[tips.default] }, as: :json
+          expect(response).to have_http_status(:ok), response.body
+          scheduled = company.client_operating_profiles.find_by!(effective_on: draft.start_date)
+          expect(scheduled.legacy_pinned).to be(false)
+          expect(scheduled.inherits_legacy_workbook_defaults?).to be(true)
+
+          get profile_path, params: { on: draft.start_date.iso8601 }
+          expect(response).to have_http_status(:ok), response.body
+          lock_version = response.parsed_body.fetch("lock_version")
+          expect(pair.map { |row| row.fetch("value") }).to eq(%w[source_reports warn_if_offset])
+          expect(payroll_pair).to eq(%w[source_reports warn_if_offset])
+
+          # Mode-only edit to a computed mode must keep the untouched warn_if_offset alignment and fail with 422.
+          patch profile_path, params: { effective_on: draft.start_date.iso8601, lock_version: lock_version,
+            reason: "Compute overtime", changes: { "overtime.mode" => "daily_records" } }, as: :json
+          expect(response).to have_http_status(:unprocessable_content)
+          expect(response.parsed_body["error"]).to include("Warn if offset requires Source reports")
+          get profile_path, params: { on: draft.start_date.iso8601 }
+          expect(response.parsed_body.fetch("lock_version")).to eq(lock_version)
+          expect(pair.map { |row| row.fetch("value") }).to eq(%w[source_reports warn_if_offset])
+          expect(payroll_pair).to eq(%w[source_reports warn_if_offset])
+
+          # Alignment-only edit keeps the inherited source_reports mode instead of swapping in the platform default.
+          patch profile_path, params: { effective_on: draft.start_date.iso8601, lock_version: lock_version,
+            reason: "Align workweeks", changes: { "workweek.alignment" => "aligned" } }, as: :json
+          expect(response).to have_http_status(:ok), response.body
+          get profile_path, params: { on: draft.start_date.iso8601 }
+          expect(pair).to eq([
+            { "value" => "source_reports", "inherited_value" => "source_reports", "provenance" => "Client override" },
+            { "value" => "aligned", "inherited_value" => "warn_if_offset", "provenance" => "Client override" }
+          ])
+          expect(payroll_pair).to eq(%w[source_reports aligned])
+          expect(parity).to be_passed
+        end
       end
 
       it "keeps the firm's overtime pair as the inherited value over the workbook schedule" do
