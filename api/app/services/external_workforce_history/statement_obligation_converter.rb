@@ -2184,11 +2184,12 @@ module ExternalWorkforceHistory
     def verify_exact_canonical_json(embedded, canonical_json_text, inner)
       return false unless ActiveSupport::SecurityUtils.secure_compare(embedded, Contract.sha256(canonical_json_text))
 
-      parsed = JSON.parse(canonical_json_text)
+      # Exact decimals: a literal no Float holds (37.50000000000000001, 1.0e400) refuses the text.
+      parsed = exact_floats(JSON.parse(canonical_json_text, decimal_class: BigDecimal))
       return true unless inner.is_a?(Hash) && inner.any?
 
       payloads_numerically_equivalent?(parsed, inner)
-    rescue JSON::ParserError
+    rescue JSON::ParserError, LossyNumber
       false
     end
 

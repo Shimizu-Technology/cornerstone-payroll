@@ -546,6 +546,34 @@ RSpec.describe ExternalWorkforceHistory::StatementObligationConverter do
       expect(rows["payroll_batch:604"]).to have_attributes(checksum_status: "verified", disposition: "converted")
     end
 
+    it "refuses canonical JSON whose literals no Float holds exactly, with or without an inner payload" do
+      lossy_text = JSON.generate(TimeTracking::CanonicalPayload.canonicalize(aire_inner)).sub('"total_hours":37.5}', '"total_hours":37.50000000000000001}')
+      overflow_text = JSON.generate(TimeTracking::CanonicalPayload.canonicalize(aire_inner)).sub('"total_hours":37.5}', '"total_hours":1.0e400}')
+      expect(lossy_text).to include(":37.50000000000000001}")
+      expect(overflow_text).to include(":1.0e400}")
+      genuine = rendered(aire_inner, &:to_s)
+
+      rows = batch_rows("aire-batch-lossy-canonical") do
+        [
+          # Hashes match the text itself, so only the literal check can refuse them.
+          bundle_record("payroll_batch", aire_payroll_batch(701, public_id: "b_lossy_canonical", inner_payload: genuine,
+            checksum: ExternalWorkforceHistory::Contract.sha256(lossy_text), canonical_payload_json: lossy_text)),
+          bundle_record("payroll_batch", aire_payroll_batch(702, public_id: "b_overflow_canonical_absent",
+            checksum: ExternalWorkforceHistory::Contract.sha256(overflow_text), canonical_payload_json: overflow_text).except("payload")),
+          # Control: the genuine canonical text still verifies against the same snapshot payload.
+          bundle_record("payroll_batch", aire_payroll_batch(703, public_id: "b_genuine_canonical", inner_payload: genuine, checksum: aire_checksum,
+            canonical_payload_json: JSON.generate(TimeTracking::CanonicalPayload.canonicalize(aire_inner))))
+        ]
+      end
+
+      %w[701 702].each do |id|
+        expect(rows["payroll_batch:#{id}"]).to have_attributes(checksum_status: "mismatch", disposition: "checksum_mismatch")
+        expect(rows["payroll_batch:#{id}"].summary_evidence["checksum_mismatch_reasons"]).to include("batch_payload_checksum_mismatch")
+      end
+      expect(rows["payroll_batch:703"]).to have_attributes(checksum_status: "verified")
+      expect(rows["payroll_batch:703"].summary_evidence["batch_checksum_verification"]).to eq("verified_exact_canonical_json")
+    end
+
     it "refuses a supplied payload that is not a JSON object, even with a matching import or canonical JSON" do
       canonical_text = JSON.generate(TimeTracking::CanonicalPayload.canonicalize(aire_inner))
       imported = ->(public_id) { instance_double(TimeTrackingImport, external_batch_id: public_id, external_batch_checksum: aire_checksum, raw_payload: aire_inner.merge("export" => { "checksum" => aire_checksum })) }
