@@ -1,0 +1,34 @@
+# frozen_string_literal: true
+
+# Asks Rails, under exactly the environment a local-prod command is about to
+# get, what that command's process would connect to, without connecting:
+# every database configuration this Rails environment resolves (primary,
+# cache, queue, cable) with its database, host, port and user, and the RLS
+# guard mode. validated_env.py runs this before every launch and refuses on
+# any difference from the process profile. Prints one LOCAL_PROD_PROBE line.
+#
+# It loads config/application.rb (Bundler, the frameworks, the app's
+# settings) and resolves Rails.application.config.database_configuration
+# the way the active_record.initialize_database initializer does, but runs
+# no initializer: the RLS initializer connects at boot to verify the runtime
+# role, which is exactly what must not happen before the target is known.
+#
+#   cd api && bundle exec ruby ../ops/local-prod/rails_probe.rb
+require "json"
+require File.expand_path("config/application", Dir.pwd)
+require "active_record/database_configurations"
+
+configurations = ActiveRecord::DatabaseConfigurations.new(Rails.application.config.database_configuration)
+connections = configurations.configs_for(env_name: Rails.env).map do |config|
+  hash = config.configuration_hash
+  { "name" => config.name, "database" => hash[:database].to_s, "host" => hash[:host].to_s,
+    "port" => hash[:port].to_i, "username" => hash[:username].to_s }
+end
+
+puts "LOCAL_PROD_PROBE " + JSON.generate(
+  "rails_env" => Rails.env.to_s,
+  "deployment_env" => ENV["DEPLOYMENT_ENV"].to_s,
+  "guard_mode" => RlsConfiguration.mode,
+  "runtime_url_selected" => !RlsConfiguration.runtime_url.nil?,
+  "connections" => connections.sort_by { |connection| connection["name"] }
+)

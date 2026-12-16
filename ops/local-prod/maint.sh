@@ -15,7 +15,7 @@ refuse_inherited_routing
 MAINT_SETTINGS="$(mktemp "$ENVS/.maint.XXXXXX")"
 trap 'rm -f "$MAINT_SETTINGS"' EXIT
 cat "$ENVS/maint.env" >"$MAINT_SETTINGS"
-validate_db_settings "maint.env: $*" "$MAINT_SETTINGS"
+validate_db_settings "maint.env: $*" "maint=$MAINT_SETTINGS"
 service_alive postgres || die "the mirror's PostgreSQL is not running: run up.sh first"
 verify_cluster_identity
-cd "$API_DIR" && with_env "$MAINT_SETTINGS" bundle exec rails "$@"
+cd "$API_DIR" && with_env maint "$MAINT_SETTINGS" bundle exec rails "$@"

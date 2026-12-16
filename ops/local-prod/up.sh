@@ -165,7 +165,7 @@ write_envs() {
 preflight_target() {
   refuse_inherited_routing
   check_socket_path
-  validate_db_settings "maint.env, owner" "$ENVS/maint.env" "$ENVS/common.env"
+  validate_db_settings "maint.env, owner" "maint=$ENVS/maint.env" "common=$ENVS/common.env"
   preflight_ports
 }
 
@@ -298,7 +298,7 @@ start_redis() {
   claim "$(service_pid redis)" "local-prod redis :$REDIS_PORT"
 }
 
-rails_maint() { (cd "$API_DIR" && with_env "$ENVS/maint.env" bundle exec rails "$@"); }
+rails_maint() { (cd "$API_DIR" && with_env maint "$ENVS/maint.env" bundle exec rails "$@"); }
 
 # The RLS phase as rls:status reports it (enforced, shadow, partial, not_installed).
 rls_phase() {
@@ -396,7 +396,7 @@ bootstrap_data() {
   staff_id="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["staff_user_id"])' "$STATE/clerk.json")"
   verify_cluster_stage2
   log "target: database $DB_NAME on $MIRROR_PG_HOST port $MIRROR_PG_PORT (local_prod:synthetic:bootstrap)"
-  (cd "$API_DIR" && with_env "$ENVS/maint.env" env LP_CLERK_STAFF_USER_ID="$staff_id" \
+  (cd "$API_DIR" && with_env maint "$ENVS/maint.env" env LP_CLERK_STAFF_USER_ID="$staff_id" \
     LP_TENANT_ORIGIN_SUFFIX=".$ROOT_DOMAIN:$HTTPS_PORT" bundle exec rails local_prod:synthetic:bootstrap) >"$LOGS/bootstrap.log" 2>&1 ||
     die "bootstrap failed (see $LOGS/bootstrap.log)"
   touch "$STATE/seeded"
@@ -500,7 +500,8 @@ start_rails() {
   # holds this script's output open after it exits.
   (cd "$API_DIR" && exec env -i HOME="$HOME" USER="${USER:-}" PATH="$PATH" LANG="${LANG:-en_US.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" \
     ${RBENV_VERSION:+RBENV_VERSION="$RBENV_VERSION"} \
-    nohup python3 -I "$LP_DIR/validated_env.py" --pidfile "$pidfile" "$envfile" -- "$@") \
+    nohup python3 -I "$LP_DIR/validated_env.py" --profile "$name" ${RUBY_BIN:+--ruby-bin "$RUBY_BIN"} --cache "$RUN/probe" \
+      --pidfile "$pidfile" "$envfile" -- "$@") \
     >>"$LOGS/$name.log" 2>&1 </dev/null &
   for _ in {1..30}; do [[ -s "$pidfile" ]] && break; sleep 1; done
   service_alive "$name" || die "$name did not start (see $LOGS/$name.log)"

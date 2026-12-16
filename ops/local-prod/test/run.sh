@@ -38,14 +38,20 @@ stub_log() { cat "$STUB_LOG" 2>/dev/null || true; }
 setup_env() {
   T="$1"
   export HOME="$T/home" STUB_DIR="$T/stub" STUB_LOG="$T/stub.log" PATH="$TEST_DIR/stubs:$REAL_PATH"
-  mkdir -p "$HOME" "$STUB_DIR"
+  mkdir -p "$HOME" "$STUB_DIR" "$T/bin"
   : >"$STUB_LOG"
+  # validated_env.py runs Rails processes with a fixed PATH and HOME; this
+  # test's Ruby bin directory holds a bundle stub that knows the test's files.
+  printf '#!/usr/bin/env bash\nSTUB_DIR=%q STUB_LOG=%q STUB_LP_DIR=%q exec %q "$@"\n' \
+    "$STUB_DIR" "$STUB_LOG" "$LP_SRC" "$TEST_DIR/stubs/bundle" >"$T/bin/bundle"
+  chmod +x "$T/bin/bundle"
   local name
   for name in $(compgen -e); do
     case "$name" in
       *DATABASE_URL | PG* | LOCAL_PROD_* | DEV_LIFECYCLE_* | CI) unset "$name" ;;
     esac
   done
+  export LOCAL_PROD_RUBY_BIN="$T/bin"
 }
 
 # Sources up.sh (which sources lib.sh) for a home, with the stubbed PG_BIN.
@@ -114,6 +120,8 @@ UP
   git -C "$repo" -c user.email=test@example.com -c user.name=test add -A
   git -C "$repo" -c user.email=test@example.com -c user.name=test commit -qm fixture
   export FAKE_UP_LOG="$T/up.log" DEV_LIFECYCLE_SESSION=test-session
+  # audit.sh refuses path overrides; its fake up.sh runs no Rails.
+  unset LOCAL_PROD_RUBY_BIN
   AUDIT="$lp/audit.sh"
 }
 
@@ -175,7 +183,7 @@ test_preflight_refuses_wrong_port_and_database() {
   expect_refusal "targets port 55433, not 55432" preflight_target
   PG_PORT=55432 DB_NAME=postgres
   write_envs
-  expect_refusal "targets database postgres" preflight_target
+  expect_refusal "targets database path /postgres" preflight_target
 }
 
 test_preflight_refuses_a_busy_port() {
@@ -309,7 +317,7 @@ test_maint_refuses_a_mismatched_maint_env_before_rails() {
   expect_refusal "targets port 55433, not 55432" run_maint rls:status
   cp "$ENVS/maint.env.bak" "$ENVS/maint.env"
   sed -i.bak "s/^RLS_DATABASE_URL='\(.*\)\/cornerstone_payroll'/RLS_DATABASE_URL='\1\/postgres'/" "$ENVS/maint.env"
-  expect_refusal "targets database postgres, not cornerstone_payroll" run_maint rls:status
+  expect_refusal "targets database path /postgres, not /cornerstone_payroll" run_maint rls:status
   cp "$ENVS/maint.env.bak" "$ENVS/maint.env"
   echo "PGHOST='db.example.com'" >>"$ENVS/maint.env"
   expect_refusal "sets PGHOST, a database setting local-prod doesn't generate" run_maint rls:status
@@ -328,48 +336,91 @@ test_smoke_stops_before_rls_status_when_identity_fails() {
   assert_not_contains "$(stub_log)" "bundle exec"
 }
 
-# -- validated_env.py: one strict reading of an env file --------------------------
+# -- validated_env.py: one strict reading, checked by profile and by Rails -------
 
 GOOD_URL="postgres://cornerstone_owner:pw@127.0.0.1:55432/cornerstone_payroll"
 
-# Runs validated_env.py on a file with these lines and prints the
-# DATABASE_URL the command received.
-run_validated() {
-  printf '%s\n' "$@" >"$T/test.env"
-  python3 -I "$LP_SRC/validated_env.py" "$T/test.env" -- python3 -I -c 'import os; print(os.environ.get("DATABASE_URL", "unset"))'
+# A copy of the home's maint.env (or another profile's file) with one line
+# replaced or added, run through with_env; prints the DATABASE_URL and PATH
+# the command received.
+run_profile() {
+  local profile="$1" key="$2" line="$3"
+  grep -v "^$key=" "$ENVS/$profile.env" >"$T/test.env"
+  [[ -z "$line" ]] || echo "$line" >>"$T/test.env"
+  with_env "$profile" "$T/test.env" python3 -I -c 'import os; print(os.environ.get("DATABASE_URL", "unset")); print(os.environ["PATH"])'
 }
 
 test_validated_env_reads_every_quoting_form_the_way_it_validates() {
-  local out
-  out="$(run_validated "DATABASE_URL=\"$GOOD_URL\"")" || fail "double-quoted DATABASE_URL refused"
-  [[ "$out" == "$GOOD_URL" ]] || fail "the command got $out"
-  out="$(run_validated "DATABASE_URL='$GOOD_URL'")" || fail "single-quoted DATABASE_URL refused"
-  [[ "$out" == "$GOOD_URL" ]] || fail "the command got $out"
-  out="$(run_validated "DATABASE_URL=$GOOD_URL")" || fail "unquoted DATABASE_URL refused"
-  [[ "$out" == "$GOOD_URL" ]] || fail "the command got $out"
-  expect_refusal "targets port 55433" run_validated "DATABASE_URL=\"${GOOD_URL/55432/55433}\""
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  local form out
+  for form in "\"$GOOD_URL\"" "'$GOOD_URL'" "$GOOD_URL"; do
+    out="$(run_profile maint DATABASE_URL "DATABASE_URL=$form")" || fail "DATABASE_URL=$form refused: $out"
+    [[ "$(head -1 <<<"$out")" == "$GOOD_URL" ]] || fail "the command got $out"
+  done
+  expect_refusal "targets port 55433" run_profile maint DATABASE_URL "DATABASE_URL=\"${GOOD_URL/55432/55433}\""
 }
 
 test_validated_env_refuses_other_forms_duplicates_and_unknown_database_keys() {
-  expect_refusal "is not KEY=value" run_validated "export DATABASE_URL='$GOOD_URL'"
-  expect_refusal "is not KEY=value" run_validated "DATABASE_URL=\$(cat /tmp/other)"
-  expect_refusal "is not KEY=value" run_validated "DATABASE_URL=\"\${OTHER_URL}\""
-  expect_refusal "is not KEY=value" run_validated "DATABASE_URL='$GOOD_URL'x"
-  expect_refusal "is not KEY=value" run_validated "DATABASE_URL = '$GOOD_URL'"
-  expect_refusal "sets DATABASE_URL a second time" run_validated "DATABASE_URL='$GOOD_URL'" "DATABASE_URL='${GOOD_URL/55432/55433}'"
-  expect_refusal "sets PRIMARY_DATABASE_HOST, a database setting" run_validated "DATABASE_URL='$GOOD_URL'" "PRIMARY_DATABASE_HOST=db.example.com"
-  expect_refusal "sets PGHOSTADDR, a database setting" run_validated "DATABASE_URL='$GOOD_URL'" "PGHOSTADDR=10.0.0.5"
-  expect_refusal "connects as postgres" run_validated "DATABASE_URL='${GOOD_URL/cornerstone_owner/postgres}'"
-  expect_refusal "has no DATABASE_URL" run_validated "RAILS_ENV=production"
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  expect_refusal "is not KEY=value" run_profile maint DATABASE_URL "export DATABASE_URL='$GOOD_URL'"
+  expect_refusal "is not KEY=value" run_profile maint DATABASE_URL "DATABASE_URL=\$(cat /tmp/other)"
+  expect_refusal "is not KEY=value" run_profile maint DATABASE_URL "DATABASE_URL=\"\${OTHER_URL}\""
+  expect_refusal "is not KEY=value" run_profile maint DATABASE_URL "DATABASE_URL='$GOOD_URL'x"
+  expect_refusal "is not KEY=value" run_profile maint DATABASE_URL "DATABASE_URL = '$GOOD_URL'"
+  expect_refusal "sets DATABASE_URL a second time" run_profile maint NONE "DATABASE_URL='${GOOD_URL/55432/55433}'"
+  expect_refusal "sets PRIMARY_DATABASE_HOST, a database setting" run_profile maint NONE "PRIMARY_DATABASE_HOST=db.example.com"
+  expect_refusal "sets PGHOSTADDR, a database setting" run_profile maint NONE "PGHOSTADDR=10.0.0.5"
+  expect_refusal "connects as postgres" run_profile maint DATABASE_URL "DATABASE_URL='${GOOD_URL/cornerstone_owner/postgres}'"
+  expect_refusal "is missing DATABASE_URL" run_profile maint DATABASE_URL ""
 }
 
-test_validated_env_passes_only_the_files_settings() {
+# Codex's three cases where Rails resolved something else, and the reserved keys.
+test_validated_env_refuses_what_rails_would_resolve_differently() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  expect_refusal "sets RAILS_ENV=test, not production" run_profile maint RAILS_ENV "RAILS_ENV=test"
+  expect_refusal "is missing RLS_CONTEXT_GUARD_MODE (required for staff)" run_profile staff RLS_CONTEXT_GUARD_MODE ""
+  expect_refusal "sets RLS_CONTEXT_GUARD_MODE=off, not log or raise" run_profile staff RLS_CONTEXT_GUARD_MODE "RLS_CONTEXT_GUARD_MODE='off'"
+  expect_refusal "targets database path //cornerstone_payroll" run_profile maint DATABASE_URL \
+    "DATABASE_URL='postgres://cornerstone_owner:pw@127.0.0.1:55432//cornerstone_payroll'"
+  expect_refusal "is not a valid URL" run_profile maint DATABASE_URL "DATABASE_URL='postgres://cornerstone_owner:pw@127.0.0.1:5x/cornerstone_payroll'"
+  expect_refusal "sets PATH, which only validated_env.py sets" run_profile maint NONE "PATH='/tmp/evil:/usr/bin'"
+  expect_refusal "sets RBENV_VERSION, which only validated_env.py sets" run_profile maint NONE "RBENV_VERSION='2.7.0'"
+  expect_refusal "sets RUBYOPT, which only validated_env.py sets" run_profile maint NONE "RUBYOPT='-r/tmp/evil'"
+  expect_refusal "sets APP_PROCESS_ROLE, which the staff profile must not have" run_profile staff NONE "APP_PROCESS_ROLE='employee_web'"
+  assert_not_contains "$(stub_log)" "bundle exec"
+}
+
+test_validated_env_refuses_when_rails_resolves_another_target() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  # Settings that pass every file check, but Rails reports another database.
+  python3 -I - "$LP_SRC" >"$STUB_DIR/probe.json" <<'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import validated_env as v
+want = v.expected("maint", {"RLS_CONTEXT_GUARD_MODE": "off"})
+want["connections"][2]["database"] = "cornerstone_payroll_test"
+print(json.dumps(want))
+PY
+  expect_refusal "Rails resolves the maint settings to" run_profile maint NONE ""
+}
+
+test_validated_env_builds_the_environment_itself() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
   local out
-  printf '%s\n' "DATABASE_URL='$GOOD_URL'" "RAILS_ENV='production'" >"$T/test.env"
-  out="$(env CALLER_SECRET=leak python3 -I "$LP_SRC/validated_env.py" "$T/test.env" -- python3 -I -c 'import os; print(" ".join(sorted(os.environ)))')"
+  out="$(CALLER_SECRET=leak RBENV_VERSION=9.9.9 with_env maint "$ENVS/maint.env" python3 -I -c 'import os; print(" ".join(sorted(os.environ))); print(os.environ["PATH"]); print(os.environ["HOME"])')"
   assert_not_contains "$out" "CALLER_SECRET"
-  assert_contains "$out" "DATABASE_URL"
-  assert_contains "$out" "RAILS_ENV"
+  assert_not_contains "$out" "RBENV_VERSION"
+  assert_contains "$out" "$T/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  [[ "$(tail -1 <<<"$out")" == "$(python3 -c 'import os,pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')" ]] || fail "HOME came from the caller: $out"
+  # The probe ran once for these settings; the second launch used the cache.
+  with_env maint "$ENVS/maint.env" true
+  [[ "$(grep -c '^bundle probe' "$STUB_LOG")" == 1 ]] || fail "the probe ran $(grep -c '^bundle probe' "$STUB_LOG") times"
 }
 
 # A file replaced while identity is being verified: each path either keeps the
@@ -493,6 +544,8 @@ test_a_home_keeps_its_clerk_mode() {
 test_audit_mode_refuses_path_overrides() {
   expect_refusal "LOCAL_PROD_CLERK_ENV is refused in audit mode" \
     env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" LOCAL_PROD_CLERK_ENV=/tmp/other.env bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
+  expect_refusal "LOCAL_PROD_RUBY_BIN is refused in audit mode" \
+    env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" LOCAL_PROD_RUBY_BIN=/tmp/bin bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
   expect_refusal "LOCAL_PROD_PG_BIN is refused in audit mode" \
     env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" LOCAL_PROD_PG_BIN=/tmp/bin bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
   expect_refusal "LOCAL_PROD_CLERK_MODE must be stub or unset" env LOCAL_PROD_CLERK_MODE=live bash -c 'source "$1/lib.sh"; check_clerk_mode' _ "$LP_SRC"
@@ -541,6 +594,7 @@ test_caddy_listeners_are_loopback_only() {
 }
 
 test_audit_mode_requires_clerk_stub_and_a_lifecycle_session() {
+  unset LOCAL_PROD_RUBY_BIN
   expect_refusal "audit mode requires LOCAL_PROD_CLERK_MODE=stub" \
     env LOCAL_PROD_AUDIT_RUN=run-1 LOCAL_PROD_HOME="$HOME/.cplp/abcdef01" DEV_LIFECYCLE_SESSION=s bash -c 'source "$1/lib.sh"; refuse_audit_overrides' _ "$LP_SRC"
   expect_refusal "audit mode requires DEV_LIFECYCLE_SESSION" \

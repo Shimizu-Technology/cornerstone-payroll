@@ -117,7 +117,7 @@ preflight_run() {
   local sha="$1" name
   [[ -n "${DEV_LIFECYCLE_SESSION:-}" ]] || die "audit runs need DEV_LIFECYCLE_SESSION (every process they start is claimed)"
   command -v dev-lifecycle >/dev/null 2>&1 || die "audit runs need the dev-lifecycle command"
-  for name in LOCAL_PROD_HOME LOCAL_PROD_AUDIT_RUN LOCAL_PROD_CLERK_ENV LOCAL_PROD_PG_BIN; do
+  for name in LOCAL_PROD_HOME LOCAL_PROD_AUDIT_RUN LOCAL_PROD_CLERK_ENV LOCAL_PROD_PG_BIN LOCAL_PROD_RUBY_BIN; do
     [[ -z "${!name:-}" ]] || die "$name is refused for audit runs (audit.sh chooses the home and paths)"
   done
   [[ -z "$CLERK_MODE" || "$CLERK_MODE" == stub ]] || die "audit runs use LOCAL_PROD_CLERK_MODE=stub until M1.2"

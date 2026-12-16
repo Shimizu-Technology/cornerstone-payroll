@@ -73,7 +73,7 @@ echo "== Database (rls:status as staff web)"
 staff_snapshot="$(mktemp "$ENVS/.smoke.XXXXXX")"
 trap 'rm -f "$staff_snapshot"' EXIT
 cat "$ENVS/staff.env" >"$staff_snapshot"
-if ! identity="$( (validate_db_settings "staff.env" "$staff_snapshot" && verify_cluster_identity) 2>&1)"; then
+if ! identity="$( (validate_db_settings "staff.env" "staff=$staff_snapshot" && verify_cluster_identity) 2>&1)"; then
   fail "cluster identity" "$(tail -1 <<<"$identity")"
   echo
   echo "$failures smoke check(s) failed; stopped before rls:status and readiness."
@@ -81,7 +81,7 @@ if ! identity="$( (validate_db_settings "staff.env" "$staff_snapshot" && verify_
 fi
 pass "cluster identity: staff.env and 127.0.0.1:55432 are this mirror's own database"
 phase="$(cat "$STATE/phase" 2>/dev/null || echo unknown)"
-report="$(cd "$API_DIR" && with_env "$staff_snapshot" bundle exec rails rls:status 2>/dev/null | sed -n '/^{/,$p' || true)"
+report="$(cd "$API_DIR" && with_env staff "$staff_snapshot" bundle exec rails rls:status 2>/dev/null | sed -n '/^{/,$p' || true)"
 if verdicts="$(python3 -I - "$report" "$phase" <<'PY'
 import json, sys
 report, phase = sys.argv[1], sys.argv[2]
@@ -112,7 +112,7 @@ else
 fi
 
 echo "== Employee app switch readiness (computed by staff web)"
-if out="$(cd "$API_DIR" && with_env "$staff_snapshot" bundle exec rails runner "$LP_DIR/readiness.rb" 2>"$LOGS/smoke-readiness.err")"; then
+if out="$(cd "$API_DIR" && with_env staff "$staff_snapshot" bundle exec rails runner "$LP_DIR/readiness.rb" 2>"$LOGS/smoke-readiness.err")"; then
   pass "every readiness check passes for every employee-app employer in fixtures.lock (only mfa may be waived)"
 else
   fail "readiness checks" "see below and $LOGS/smoke-readiness.err"

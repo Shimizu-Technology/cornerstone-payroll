@@ -54,6 +54,9 @@ EMPLOYEE_PORT=3111
 CADDY_ADMIN_PORT=2099
 CADDY_ADMIN="127.0.0.1:$CADDY_ADMIN_PORT"
 PG_BIN="${LOCAL_PROD_PG_BIN:-/opt/homebrew/opt/postgresql@16/bin}"
+# Where Rails processes find ruby and bundle; empty means rbenv's shims under
+# the account's home (validated_env.py). Refused in audit mode.
+RUBY_BIN="${LOCAL_PROD_RUBY_BIN:-}"
 DB_NAME="cornerstone_payroll"
 DB_OWNER="cornerstone_owner"
 
@@ -87,7 +90,7 @@ check_clerk_mode() {
 refuse_audit_overrides() {
   [[ -n "$AUDIT_RUN" ]] || return 0
   local name
-  for name in LOCAL_PROD_CLERK_ENV LOCAL_PROD_PG_BIN; do
+  for name in LOCAL_PROD_CLERK_ENV LOCAL_PROD_PG_BIN LOCAL_PROD_RUBY_BIN; do
     [[ -z "${!name:-}" ]] || die "$name is refused in audit mode (LOCAL_PROD_AUDIT_RUN is set)"
   done
   [[ -n "${LOCAL_PROD_HOME:-}" ]] || die "audit mode needs LOCAL_PROD_HOME=~/.cplp/<id> (audit.sh sets it)"
@@ -204,13 +207,15 @@ clean_env() {
     ${RBENV_VERSION:+RBENV_VERSION="$RBENV_VERSION"} "$@"
 }
 
-# Run a command with exactly one generated env file's settings: the file is
-# read once (strict grammar), its database settings are validated, and the
-# command is exec'd with those values and nothing inherited. Never sourced,
-# never re-read; values never on argv (validated_env.py).
+# Run a command with exactly one generated env file's settings, for a process
+# profile (maint, staff, worker, employee): validated_env.py reads the file
+# once, checks it against the profile, asks Rails what it would connect to
+# under exactly that environment, then execs the command with it. Never
+# sourced, never re-read; values never on argv. with_env PROFILE FILE COMMAND...
 with_env() {
-  local file="$1"; shift
-  clean_env python3 -I "$LP_DIR/validated_env.py" "$file" -- "$@"
+  local profile="$1" file="$2"; shift 2
+  clean_env python3 -I "$LP_DIR/validated_env.py" --profile "$profile" ${RUBY_BIN:+--ruby-bin "$RUBY_BIN"} \
+    --cache "$RUN/probe" "$file" -- "$@"
 }
 
 pid_file() {
@@ -378,9 +383,9 @@ verify_cluster_stage2() {
 
 verify_cluster_identity() { verify_cluster_stage2; }
 
-# The database settings in these generated env files, read with
-# validated_env.py's strict grammar and checked against the mirror's own
-# cluster (127.0.0.1:55432/cornerstone_payroll). Prints the target once.
+# Generated env files, each read with validated_env.py's strict grammar and
+# checked against its process profile and the mirror's own cluster.
+# validate_db_settings LABEL PROFILE=FILE [PROFILE=FILE ...]; prints the target once.
 validate_db_settings() {
   clean_env python3 -I "$LP_DIR/validated_env.py" --check "$@" || exit 1
 }

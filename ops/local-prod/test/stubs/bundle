@@ -1,7 +1,25 @@
 #!/usr/bin/env bash
-# bundle stub: logs the Rails command it would have run.
+# bundle stub: logs the Rails command it would have run with the database it
+# was given (host, port and name only, never the password). For the Rails
+# probe it prints $STUB_DIR/probe.json when a test planted one, else the
+# answer validated_env.py expects for this environment's profile.
 # clean_env drops the test's variables but keeps HOME (the test's $T/home).
 STUB_DIR="${STUB_DIR:-$HOME/../stub}" STUB_LOG="${STUB_LOG:-$HOME/../stub.log}"
-# The database it was given: host, port and name only (never the password).
+if [[ " $* " == *"rails_probe.rb "* ]]; then
+  printf 'bundle probe guard=%s\n' "${RLS_CONTEXT_GUARD_MODE:-}" >>"$STUB_LOG"
+  if [[ -f "$STUB_DIR/probe.json" ]]; then
+    echo "LOCAL_PROD_PROBE $(cat "$STUB_DIR/probe.json")"
+  else
+    python3 -I - "$(dirname "$0")" <<'PY'
+import json, os, sys
+sys.path.insert(0, os.environ["STUB_LP_DIR"])
+import validated_env as v
+env = dict(os.environ)
+profile = "maint" if env.get("RLS_CONTEXT_GUARD_MODE") == "off" else "employee" if env.get("APP_PROCESS_ROLE") else "staff"
+print("LOCAL_PROD_PROBE " + json.dumps(v.expected(profile, env)))
+PY
+  fi
+  exit 0
+fi
 printf 'bundle %s db=%s\n' "$*" "${DATABASE_URL##*@}" >>"$STUB_LOG"
 exit "$(cat "$STUB_DIR/bundle.exit" 2>/dev/null || echo 0)"
