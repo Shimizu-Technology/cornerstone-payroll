@@ -26,7 +26,7 @@ CLIENT = {}
 
 def call(method, url, body=None, headers=None, form=False):
     data = None
-    h = dict(headers or {})
+    h = {"User-Agent": "cornerstone-payroll-clerk-probe/1.0", **(headers or {})}
     if body is not None:
         if form:
             data = "&".join(f"{k}={urllib.parse.quote(str(v))}" for k, v in body.items()).encode(); h["Content-Type"] = "application/x-www-form-urlencoded"
@@ -70,8 +70,13 @@ if "--create" not in sys.argv:
 # 2. Throwaway user: Clerk test number (never texted), random password.
 phone = "+12015550142"
 pwd = "Probe-" + secrets.token_urlsafe(18)
-st, u = call("POST", f"{api}/users", {"phone_number": [phone], "password": pwd, "skip_password_checks": True,
-    "public_metadata": {"payroll_probe": "phone_password_sms_mfa"}}, B)
+body = {"phone_number": [phone], "password": pwd, "skip_password_checks": True,
+    "public_metadata": {"payroll_probe": "phone_password_sms_mfa"}}
+# --with-email: for an instance that still requires an email (Clerk's test
+# subaddress, never mailed). The phone questions don't depend on it.
+if "--with-email" in sys.argv:
+    body["email_address"] = ["phone-probe+clerk_test@example.com"]
+st, u = call("POST", f"{api}/users", body, B)
 print("create user:", st, (u.get("errors") or [{}])[0].get("code") if st >= 300 else "ok")
 if st >= 300:
     print(json.dumps(u.get("errors"), indent=1)[:800]); sys.exit(0)
@@ -96,6 +101,17 @@ try:
         r = a.get("response", a)
         print("password attempt:", st, (a.get("errors") or [{}])[0].get("code") if st >= 300 else
               {"status": r.get("status"), "second_factors": [f.get("strategy") for f in r.get("supported_second_factors") or []]})
+        if st < 300 and r.get("status") == "needs_second_factor":
+            # Clerk's test numbers take the fixed code 424242 and are never texted.
+            st, p2 = call("POST", f"https://{fapi}/v1/client/sign_ins/{sid}/prepare_second_factor{q}", {"strategy": "phone_code"}, form=True)
+            print("prepare text-code second step:", st, (p2.get("errors") or [{}])[0].get("code") if st >= 300 else "sent")
+            st, a2 = call("POST", f"https://{fapi}/v1/client/sign_ins/{sid}/attempt_second_factor{q}", {"strategy": "phone_code", "code": "424242"}, form=True)
+            r2 = a2.get("response", a2)
+            print("text-code second step:", st, (a2.get("errors") or [{}])[0].get("code") if st >= 300 else {"status": r2.get("status")})
+    # A fresh sign-in, to see every first-factor and reset strategy offered for the phone.
+    st, si2 = call("POST", f"https://{fapi}/v1/client/sign_ins{q}", {"identifier": phone}, form=True)
+    rr = si2.get("response", si2)
+    print("all first-factor strategies (incl. reset):", st, [f.get("strategy") for f in rr.get("supported_first_factors") or []])
 finally:
     # 5. Clean up.
     st, _ = call("DELETE", f"{api}/users/{uid}", None, B)

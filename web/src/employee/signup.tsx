@@ -310,6 +310,8 @@ export function ActivateScreen(): ReactElement {
   const phoneOffered = !token && (brand.phoneSignIn === true || brand.isFallback);
   const [method, setMethod] = useState<'email' | 'phone'>('email');
   const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [passwordAgain, setPasswordAgain] = useState('');
   const [step, setStep] = useState<'details' | 'email' | 'sign_in'>('details');
   const [draft, setDraft] = useState<IdentityDraft>(EMPTY_DRAFT);
   const [problems, setProblems] = useState<IdentityProblems>({});
@@ -318,7 +320,7 @@ export function ActivateScreen(): ReactElement {
   const [useForNotices, setUseForNotices] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const { terms, loadFailed, reload } = useEmployeeTerms();
-  const [emailProblems, setEmailProblems] = useState<{ email?: string; phone?: string; terms?: string }>({});
+  const [emailProblems, setEmailProblems] = useState<{ email?: string; phone?: string; password?: string; passwordAgain?: string; terms?: string }>({});
   const [working, setWorking] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [retryAfterSeconds, setRetryAfterSeconds] = useState<number | null>(null);
@@ -337,17 +339,19 @@ export function ActivateScreen(): ReactElement {
 
   const submitActivation = async (): Promise<void> => {
     if (!check || !terms || working) return;
-    const found: { email?: string; phone?: string; terms?: string } = {};
+    const found: { email?: string; phone?: string; password?: string; passwordAgain?: string; terms?: string } = {};
     const phoneNumber = method === 'phone' ? signInPhone(phone) : null;
     if (method === 'email' && !EMAIL.test(email.trim())) found.email = 'Enter an email address like name@example.com.';
     if (method === 'phone' && !phoneNumber) found.phone = 'Enter your mobile number, like 671 555 0123. Outside +1, start with + and the country code.';
+    if (method === 'phone' && password.length < 8) found.password = 'Choose a password of at least 8 characters.';
+    else if (method === 'phone' && password !== passwordAgain) found.passwordAgain = "The passwords don't match.";
     if (!agreed) found.terms = 'To create your account, agree to the Terms and Privacy Notice.';
     setEmailProblems(found);
     if (Object.keys(found).length > 0) return;
     setWorking(true);
     setFailure(null);
     try {
-      const account = phoneNumber ? { phone: phoneNumber, termsVersion: terms.version } : { email, useForNotices, termsVersion: terms.version };
+      const account = phoneNumber ? { phone: phoneNumber, password, termsVersion: terms.version } : { email, useForNotices, termsVersion: terms.version };
       const outcome = await api.activate(check, account, window.location.origin);
       if (outcome.next === 'sign_in') {
         setStep('sign_in');
@@ -355,7 +359,7 @@ export function ActivateScreen(): ReactElement {
         return;
       }
       if (outcome.next === 'sign_in_phone') {
-        // Clerk now has an account for this phone; a text-code sign-in finishes it.
+        // Clerk now has an account for this phone; signing in with the password and a text code finishes it.
         forgetInviteToken();
         navigate('/sign-up/phone', { replace: true, state: { phone: phoneNumber } });
         return;
@@ -364,6 +368,12 @@ export function ActivateScreen(): ReactElement {
       forgetInviteToken();
       window.location.assign(outcome.signUpUrl);
     } catch (error) {
+      if (error instanceof EmployeeApiError && (error.kind === 'password_required' || error.kind === 'password_rejected')) {
+        const reason = typeof error.details?.error === 'string' && error.details.error ? error.details.error : 'Choose a different password.';
+        setEmailProblems({ password: reason });
+        setWorking(false);
+        return;
+      }
       if (error instanceof EmployeeApiError && error.kind === 'phone_number_unsupported') {
         const places = Array.isArray(error.details?.regions) ? error.details.regions.filter((place) => typeof place === 'string') : [];
         setEmailProblems({ phone: places.length > 0 ? `We can't text that number. Use a mobile number from: ${places.join(', ')}.` : "We can't text that number. Use a different mobile number." });
@@ -413,7 +423,7 @@ export function ActivateScreen(): ReactElement {
             <h1 className="emp-h1">{method === 'phone' ? 'Your phone number' : 'Your email'}</h1>
             <p className="emp-lead">
               {method === 'phone'
-                ? "You'll sign in with this number. We'll text you a code each time. Use your own mobile number."
+                ? "You'll sign in with this number and a password you choose, then a code we text you. Use your own mobile number."
                 : "You'll sign in with this email. Use your own, not one you share with family or work."}
             </p>
           </div>
@@ -429,7 +439,29 @@ export function ActivateScreen(): ReactElement {
               error={emailProblems.phone}
               autoFocus
             />
-          ) : (
+          ) : null}
+          {method === 'phone' && (
+            <>
+              <Field
+                label="Choose a password"
+                hint="At least 8 characters. Don't use one from another site."
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                error={emailProblems.password}
+              />
+              <Field
+                label="Type the password again"
+                type="password"
+                autoComplete="new-password"
+                value={passwordAgain}
+                onChange={(event) => setPasswordAgain(event.target.value)}
+                error={emailProblems.passwordAgain}
+              />
+            </>
+          )}
+          {method === 'phone' ? null : (
             <>
               <Field
                 label="Your email"
@@ -468,7 +500,7 @@ export function ActivateScreen(): ReactElement {
           <EmpButton type="submit" block disabled={working || !terms} aria-busy={working}>{working ? 'Opening…' : 'Create account'}</EmpButton>
           <p className="emp-hint text-center">
             {method === 'phone'
-              ? "Next we'll text a code to this number. Then you'll set up two-step sign-in with an authenticator app."
+              ? "Next you'll sign in with this number and your password, then enter the code we text you."
               : "Next you'll choose a password, or use Google or an emailed code. Then you'll set up two-step sign-in with a text message code or an authenticator app."}
           </p>
           <Link to="/" className="emp-btn emp-btn-quiet emp-btn-block" onClick={forgetInviteToken}>Cancel setup</Link>
@@ -530,7 +562,7 @@ export function PhoneSignInScreen(): ReactElement {
     <AuthFrame back="/">
       <div className="space-y-2">
         <p className="emp-step">Last step</p>
-        <p className="emp-lead">Sign in with your phone number. We'll text you a code to finish setting up.</p>
+        <p className="emp-lead">Sign in with your phone number and the password you just chose. Then enter the code we text you to finish setting up.</p>
       </div>
       <SignInForm redirectTo="/sign-up/done" phoneNumber={phone ?? undefined} />
     </AuthFrame>

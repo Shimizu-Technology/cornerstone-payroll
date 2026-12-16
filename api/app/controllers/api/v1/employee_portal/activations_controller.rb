@@ -29,6 +29,7 @@ module Api
         SIGN_IN_PHONE = "We couldn't start a new account with that phone number. If you already have an account, " \
           "sign in. Otherwise, try a different number or ask your manager."
         UNAVAILABLE = "Sign-up isn't available right now. Try again later."
+        PASSWORD_REQUIRED = "Choose a password of at least 8 characters."
 
         def create
           return head :forbidden if request.headers[ViewAsGrant::HEADER]
@@ -71,7 +72,7 @@ module Api
           end
 
           result = EmployeeLinks::ActivateByPhone.call(
-            **link_check_params, phone: phone, request: request, terms_version: terms_version
+            **link_check_params, phone: phone, password: link_body_param(:password), request: request, terms_version: terms_version
           )
           wait_for_response_floor unless result.outcome == :sign_in_phone
           case result.outcome
@@ -80,6 +81,9 @@ module Api
           when :unavailable then render_unavailable
           when :phone_sign_in_off then render_refusal(EmployeeLinks::PHONE_SIGN_IN_OFF, "phone_sign_in_off")
           when :phone_code_only then render_refusal(EmployeeLinks::PHONE_CODE_ONLY, "phone_code_only")
+          when :password_required then render_refusal(PASSWORD_REQUIRED, "password_required")
+          # Clerk's own reason (too short, found in a breach, ...), only after the check passed.
+          when :password_rejected then render_refusal(result.message.presence || PASSWORD_REQUIRED, "password_rejected")
           else render json: { error: FAILED, code: "activation_failed" }, status: :unprocessable_content
           end
         end

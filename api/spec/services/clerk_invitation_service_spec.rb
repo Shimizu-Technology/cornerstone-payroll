@@ -15,32 +15,52 @@ RSpec.describe ClerkInvitationService do
   describe "#create_phone_user" do
     let(:users_url) { "https://api.clerk.com/v1/users" }
 
-    it "makes a phone-only user with no password and the given metadata, and returns its id" do
+    it "makes a phone user with the chosen password and the given metadata, and returns its ids" do
       create = stub_request(:post, users_url)
-        .with(body: { phone_number: [ "+16715550123" ], public_metadata: { payroll_user_id: 7, payroll_sign_in: "phone" },
-                      skip_password_requirement: true }.to_json)
-        .to_return(status: 200, body: { id: "user_phone" }.to_json)
+        .with(body: { phone_number: [ "+16715550123" ], password: "Fictional-Pass-2026",
+                      public_metadata: { payroll_user_id: 7, payroll_sign_in: "phone" } }.to_json)
+        .to_return(status: 200, body: { id: "user_phone", phone_numbers: [ { id: "idn_phone", phone_number: "+16715550123" } ] }.to_json)
 
-      result = described_class.new.create_phone_user(phone_number: "+16715550123",
+      result = described_class.new.create_phone_user(phone_number: "+16715550123", password: "Fictional-Pass-2026",
         public_metadata: { payroll_user_id: 7, payroll_sign_in: "phone" })
 
-      expect(result).to eq(success: true, user_id: "user_phone")
+      expect(result).to eq(success: true, user_id: "user_phone", phone_number_id: "idn_phone")
       expect(create).to have_been_requested.once
     end
 
-    it "names a taken phone, and fails closed on any other answer" do
+    it "names a taken phone and a refused password, and fails closed on any other answer" do
       stub_request(:post, users_url).to_return(
         { status: 422, body: { errors: [ { code: "form_identifier_exists", message: "taken" } ] }.to_json },
+        { status: 422, body: { errors: [ { code: "form_password_pwned", message: "pwned",
+                                           long_message: "Password has been found in an online data breach." } ] }.to_json },
         { status: 200, body: { id: "../instance" }.to_json },
         { status: 500, body: "{}" }
       )
       service = described_class.new
+      create = -> { service.create_phone_user(phone_number: "+16715550123", password: "x-password", public_metadata: {}) }
 
-      expect(service.create_phone_user(phone_number: "+16715550123", public_metadata: {}))
-        .to include(success: false, conflict: :phone_taken, status_code: 422)
-      expect(service.create_phone_user(phone_number: "+16715550123", public_metadata: {})).to include(success: false)
-      expect(service.create_phone_user(phone_number: "+16715550123", public_metadata: {})).to include(success: false, status_code: 500)
-      expect(service.create_phone_user(phone_number: "6715550123", public_metadata: {})).to include(success: false)
+      expect(create.call).to include(success: false, conflict: :phone_taken, status_code: 422)
+      expect(create.call).to include(success: false, password_rejected: true, error: "Password has been found in an online data breach.")
+      expect(create.call).to include(success: false)
+      expect(create.call).to include(success: false, status_code: 500)
+      expect(service.create_phone_user(phone_number: "6715550123", password: "x", public_metadata: {})).to include(success: false)
+      expect(service.create_phone_user(phone_number: "+16715550123", password: "", public_metadata: {})).to include(password_rejected: true)
+    end
+
+    it "reserves the phone as the second step, and sets a new password ending other sessions" do
+      reserve = stub_request(:patch, "https://api.clerk.com/v1/phone_numbers/idn_phone")
+        .with(body: { reserved_for_second_factor: true }.to_json)
+        .to_return(status: 200, body: { id: "idn_phone", reserved_for_second_factor: true }.to_json)
+      password = stub_request(:patch, "#{users_url}/user_phone")
+        .with(body: { password: "Another-Fictional-2026", sign_out_of_other_sessions: true }.to_json)
+        .to_return(status: 200, body: { id: "user_phone" }.to_json)
+      service = described_class.new
+
+      expect(service.reserve_phone_for_second_factor("idn_phone")).to eq(success: true)
+      expect(service.reserve_phone_for_second_factor("../x")).to include(success: false)
+      expect(service.update_user_password("user_phone", "Another-Fictional-2026")).to eq(success: true)
+      expect(reserve).to have_been_requested.once
+      expect(password).to have_been_requested.once
     end
 
     it "summarizes how a Clerk user can sign in" do
@@ -53,7 +73,8 @@ RSpec.describe ClerkInvitationService do
         "email_addresses" => [], "external_accounts" => [], "username" => nil, "password_enabled" => false, "totp_enabled" => true
       )
 
-      expect(summary).to eq(sign_in_phones: [ "+16715550123" ], second_factor_phones: [ "+16715550777" ], email_count: 0,
+      expect(summary).to eq(verified_phones: [ "+16715550123", "+16715550777" ], sign_in_phones: [ "+16715550123" ],
+        second_factor_phones: [ "+16715550777" ], email_count: 0,
         other_logins: false, password_enabled: false, totp_enabled: true)
       expect(described_class.phone_summary(nil)).to eq({})
     end

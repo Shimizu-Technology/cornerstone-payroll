@@ -129,6 +129,13 @@ module EmployeeLinks
       CompanyFeatures.for(company).phone_sign_in?
   end
 
+  # phone_sign_in_allowed?, and Clerk set up so a text code is only ever the
+  # second step (ClerkPhoneSignInGuard). For starting and finishing a phone
+  # sign-up; the public branding uses phone_sign_in_allowed? alone.
+  def self.phone_sign_up_ready?(company)
+    phone_sign_in_allowed?(company) && ClerkPhoneSignInGuard.safe?
+  end
+
   # Why a phone sign-up can't finish, or nil when it can. Only a code staff
   # printed: staff checked the person in person, and a phone proves nothing
   # about the employee record. An emailed invite is for a person with an email.
@@ -137,7 +144,7 @@ module EmployeeLinks
   # lock (refused, as for an email sign-up).
   def self.sign_up_phone_refusal(link, email_on_file: nil)
     return :locked if email_on_file == :locked
-    return :phone_sign_in_off unless phone_sign_in_allowed?(link.company)
+    return :phone_sign_in_off unless phone_sign_up_ready?(link.company)
     return if staff_printed_code?(link)
 
     :phone_code_only

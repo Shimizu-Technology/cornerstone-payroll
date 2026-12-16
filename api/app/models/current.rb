@@ -8,6 +8,9 @@ class Current < ActiveSupport::CurrentAttributes
   # (PhoneSecondFactor), so a sign-up's binding and its MFA denial don't ask
   # Clerk again, least of all under a row lock.
   attribute :clerk_user_snapshots
+  # ClerkPhoneSignInGuard's answer for this request, so a later call under a
+  # row lock never reaches Clerk.
+  attribute :clerk_phone_sign_in_safe
 
   def self.prevent_view_as_side_effects!
     raise ActiveRecord::ReadOnlyError, "Side effects are unavailable during a view-only support session" if view_as_grant

@@ -141,7 +141,9 @@ class PayrollInvitation
   # (inactive); the block re-checks and reattaches it under the locks, and it
   # turns active only together with its new Clerk user.
   # name: the employee's current name, for a reattached login.
-  def start_phone_sign_up(user, phone:, metadata: {}, attach: false, name: nil, &commit)
+  # password: the one the person chose, which goes to Clerk only. Payroll
+  # never stores it.
+  def start_phone_sign_up(user, phone:, password:, metadata: {}, attach: false, name: nil, &commit)
     return { success: false, error: "Clerk API not configured" } unless @clerk.configured?
 
     created_id = nil
@@ -163,11 +165,15 @@ class PayrollInvitation
 
         previous = previous[:user]
         # The same phone again, after the check passed again: keep its Clerk
-        # user and start a new binding window with a new nonce.
+        # user, set the password just chosen (ending its other sessions) and
+        # start a new binding window with a new nonce.
         if previous && !attach && user.email.blank? && user.sign_in_phone_e164 == phone
           # Clerk first, so the link's lock (taken by the block) is never
           # held across the call. A refused block leaves Clerk with a nonce
           # nobody saved, which only makes the person retry.
+          password_set = @clerk.update_user_password(previous_id, password)
+          return password_set unless password_set[:success]
+
           nonce = SecureRandom.hex(32)
           unless @clerk.update_public_metadata(previous_id, payroll_invite_nonce: nonce)[:success]
             return { success: false, error: "Could not renew the phone sign-up" }
@@ -193,13 +199,17 @@ class PayrollInvitation
       nonce = SecureRandom.hex(32)
       public_metadata = metadata.merge(role: snapshot.fetch("role"), organization_id: snapshot.fetch("organization_id"),
         payroll_user_id: user.id, payroll_invite_nonce: nonce, payroll_sign_in: "phone")
-      result = @clerk.create_phone_user(phone_number: phone, public_metadata: public_metadata)
+      result = @clerk.create_phone_user(phone_number: phone, password: password, public_metadata: public_metadata)
       if result[:conflict] == :phone_taken && remove_orphan_phone_user(phone)
-        result = @clerk.create_phone_user(phone_number: phone, public_metadata: public_metadata)
+        result = @clerk.create_phone_user(phone_number: phone, password: password, public_metadata: public_metadata)
       end
       return result unless result[:success]
 
       created_id = result.fetch(:user_id)
+      # The text code to this phone is the second step after the password.
+      unless @clerk.reserve_phone_for_second_factor(result[:phone_number_id])[:success]
+        return { success: false, error: "Could not set up the text-code step" }
+      end
       next invitation_changed unless user.reload.attributes.slice(*INVITATION_FIELDS) == snapshot
       next invitation_changed if commit && !commit.call(user)
 
@@ -238,8 +248,12 @@ class PayrollInvitation
     return unless user.payroll_access_allowed?
 
     phone = metadata["payroll_sign_in"] == "phone"
-    # The MFA check under the lock below reads this copy, not Clerk again.
-    PhoneSecondFactor.remember(clerk_user) if phone
+    # The MFA check and the phone rule under the lock below read these, not
+    # Clerk again.
+    if phone
+      PhoneSecondFactor.remember(clerk_user)
+      ClerkPhoneSignInGuard.safe?
+    end
     if phone
       # Only the exact Clerk user Payroll made for this login's phone sign-up.
       return unless user.portal_employee? && user.pending_clerk_user_id.present? && user.pending_clerk_user_id == subject
@@ -394,16 +408,15 @@ class PayrollInvitation
     identity[:primary_verified] && EmployeeLinks.same_email?(identity[:primary_email], user.email)
   end
 
-  # A phone sign-up binds only a Clerk user that can sign in with nothing but
-  # a text code to this login's phone: that phone is its one sign-in phone, and
-  # it has no email, password, social, web3 or username login. Its second
-  # step is the MFA check's (the block, MfaPolicy.verified_for?), so a person
-  # whose only second step is that same phone is sent to set up another.
+  # A phone sign-up binds only the Clerk user Payroll made for it, as it is:
+  # this login's phone as its one verified phone, a password, and no email,
+  # social, web3 or username login. Its second step is the MFA check's (the
+  # block, MfaPolicy.verified_for?).
   def phone_identity?(user, identity)
     return false unless user.phone_sign_in? && identity.is_a?(Hash)
-    return false unless identity[:sign_in_phones] == [ user.sign_in_phone_e164 ]
+    return false unless identity[:verified_phones] == [ user.sign_in_phone_e164 ]
 
-    identity[:email_count].to_i.zero? && !identity[:other_logins] && !identity[:password_enabled]
+    identity[:password_enabled] == true && identity[:email_count].to_i.zero? && !identity[:other_logins]
   end
 
   # A Clerk user that holds this phone only because of a phone sign-up that

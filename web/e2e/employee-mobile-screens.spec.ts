@@ -556,6 +556,8 @@ test.describe('signing up on a phone', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Your phone number' })).toBeVisible();
     await expect(page.getByLabel('Your email')).toHaveCount(0);
     await page.getByLabel('Your mobile number').fill('671 555 0123');
+    await page.getByLabel('Choose a password').fill('Fictional-Pass-2026');
+    await page.getByLabel('Type the password again').fill('Fictional-Pass-2026');
     await page.getByRole('checkbox', { name: /Employee App Terms/ }).check();
     await expectPhoneBasics(page);
     await snap(page, '24-sign-up-phone', true);
@@ -566,7 +568,8 @@ test.describe('signing up on a phone', () => {
     await expect(page.getByTestId('dev-preview-sign-in-phone')).toContainText('+16715550123');
     const activations = log.requests.filter((r) => r.path === '/employee/activation');
     expect(activations).toHaveLength(1);
-    expect(activations[0].body).toEqual({ code: 'ABCDEFGHJK', date_of_birth: '1990-04-07', ssn_last4: '1234', phone: '+16715550123', terms_version: 'test-v1' });
+    expect(activations[0].body).toEqual({ code: 'ABCDEFGHJK', date_of_birth: '1990-04-07', ssn_last4: '1234', phone: '+16715550123',
+      password: 'Fictional-Pass-2026', terms_version: 'test-v1' });
     await page.getByRole('button', { name: 'Continue as preview employee' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Hi, Tala' })).toBeVisible();
   });

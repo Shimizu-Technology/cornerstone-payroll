@@ -1,19 +1,20 @@
 # frozen_string_literal: true
 
-# The second step for a phone sign-in login (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+# The second step for a phone sign-in login (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md §4).
 #
-# Its first factor is a text code to its sign-in phone, so a second text code
-# to that same phone proves nothing more. Its second factor must be an
-# authenticator app, or text codes to a different phone. Clerk sends second-
-# step text codes only to phones reserved for two-step sign-in, so the rule
-# reads the Clerk account: an authenticator or another reserved phone, and
-# the sign-in phone itself never reserved.
+# A phone login signs in with its phone number and a password (first factor,
+# knowledge), then a text code to that phone (second factor, possession), or
+# an authenticator app. That is two factors only while Clerk never takes a
+# text code as a first factor for a phone (ClerkPhoneSignInGuard), and only
+# for an account that has a password. So the rule reads the Clerk account:
+# a password, and a second step (a phone reserved for it, or an
+# authenticator app), with the instance guard passing.
 #
-# The session token can't say which second factor a Clerk account has, so
-# this asks Clerk's Backend API; a pass is remembered per session for
-# CACHE_TTL. A refusal or a Clerk failure is never cached, and a Clerk failure
-# refuses (fails closed), for phone logins only; every other login is judged
-# by MfaPolicy alone.
+# The session token can't say which second factor an account has, so this
+# asks Clerk's Backend API; a pass is remembered per session for CACHE_TTL. A
+# refusal or a Clerk failure is never cached, and a Clerk failure refuses
+# (fails closed), for phone logins only; every other login is judged by
+# MfaPolicy alone.
 module PhoneSecondFactor
   CACHE_TTL = 5.minutes
 
@@ -58,13 +59,11 @@ module PhoneSecondFactor
     Current.clerk_user_snapshots&.dig(subject)
   end
 
-  def acceptable?(user, summary)
-    return false unless summary.is_a?(Hash)
+  def acceptable?(_user, summary)
+    return false unless summary.is_a?(Hash) && summary[:password_enabled] == true
+    return false unless summary[:totp_enabled] == true || Array(summary[:second_factor_phones]).any?
 
-    reserved = Array(summary[:second_factor_phones])
-    return false if reserved.include?(user.sign_in_phone_e164)
-
-    summary[:totp_enabled] == true || (reserved - [ user.sign_in_phone_e164 ]).any?
+    ClerkPhoneSignInGuard.safe?
   end
 
   def read(cache, key)

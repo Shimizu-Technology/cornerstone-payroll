@@ -19,9 +19,11 @@ RSpec.describe PhoneSecondFactor do
   # Each call below stands for its own request.
   before { Current.reset }
 
-  def clerk_user(totp: false, phones: [ [ "+16715550123", false ] ])
+  before { allow(ClerkPhoneSignInGuard).to receive(:safe?).and_return(true) }
+
+  def clerk_user(totp: false, password: true, phones: [ [ "+16715550123", true ] ])
     {
-      "id" => "user_phone", "totp_enabled" => totp,
+      "id" => "user_phone", "totp_enabled" => totp, "password_enabled" => password,
       "phone_numbers" => phones.map do |number, reserved|
         { "phone_number" => number, "reserved_for_second_factor" => reserved, "verification" => { "status" => "verified" } }
       end
@@ -33,21 +35,23 @@ RSpec.describe PhoneSecondFactor do
       ClerkInvitationService.phone_summary(clerk_user(**options))
     end
 
-    it "accepts an authenticator app, or text codes to another phone" do
-      expect(described_class.acceptable?(phone_login, summary(totp: true))).to be(true)
-      expect(described_class.acceptable?(phone_login, summary(phones: [ [ "+16715550123", false ], [ "+16715550777", true ] ]))).to be(true)
+    it "accepts a password with a text code to the sign-in phone, or with an authenticator app" do
+      expect(described_class.acceptable?(phone_login, summary)).to be(true)
+      expect(described_class.acceptable?(phone_login, summary(totp: true, phones: [ [ "+16715550123", false ] ]))).to be(true)
     end
 
-    it "refuses no second step, and text codes to the sign-in phone even beside an authenticator" do
-      expect(described_class.acceptable?(phone_login, summary)).to be(false)
-      expect(described_class.acceptable?(phone_login, summary(totp: true, phones: [ [ "+16715550123", true ] ]))).to be(false)
+    it "refuses no password, no second step, and any account while Clerk would take a text code first" do
+      expect(described_class.acceptable?(phone_login, summary(password: false))).to be(false)
+      expect(described_class.acceptable?(phone_login, summary(phones: [ [ "+16715550123", false ] ]))).to be(false)
       expect(described_class.acceptable?(phone_login, nil)).to be(false)
+      allow(ClerkPhoneSignInGuard).to receive(:safe?).and_return(false)
+      expect(described_class.acceptable?(phone_login, summary)).to be(false)
     end
   end
 
   describe ".verified?" do
     it "asks Clerk for the session's own user and remembers only a pass, per session" do
-      allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user(totp: true))
+      allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user)
 
       2.times do
         Current.reset
@@ -60,8 +64,8 @@ RSpec.describe PhoneSecondFactor do
       expect(clerk).to have_received(:fetch_user).twice
     end
 
-    it "never remembers a refusal, so setting up an authenticator counts at once" do
-      allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user, clerk_user(totp: true))
+    it "never remembers a refusal, so setting up the second step counts at once" do
+      allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user(phones: [ [ "+16715550123", false ] ]), clerk_user)
 
       expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(false)
       Current.reset
@@ -75,12 +79,12 @@ RSpec.describe PhoneSecondFactor do
     end
 
     it "asks Clerk once per request, and not at all for a Clerk user the request already read" do
-      allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user)
+      allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user(password: false))
       2.times { described_class.verified?(phone_login, payload, clerk: clerk, cache: cache) }
       expect(clerk).to have_received(:fetch_user).once
 
       Current.reset
-      described_class.remember(clerk_user(totp: true))
+      described_class.remember(clerk_user)
       expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(true)
       expect(clerk).to have_received(:fetch_user).once
     end
@@ -105,7 +109,7 @@ RSpec.describe PhoneSecondFactor do
 
     it "needs both Clerk's second step and the phone rule for a phone login, and sends it to set one up" do
       allow(ClerkInvitationService).to receive(:new).and_return(clerk)
-      allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user(phones: [ [ "+16715550123", false ], [ "+16715550123", true ] ]))
+      allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user(password: false))
 
       expect(MfaPolicy.verified_for?(phone_login, payload.merge("fva" => [ 0, -1 ]))).to be(false)
       expect(MfaPolicy.verified_for?(phone_login, payload)).to be(false)

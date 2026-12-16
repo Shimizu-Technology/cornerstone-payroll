@@ -1,0 +1,58 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# Password then a text code is two factors only while Clerk never takes a
+# text code as a phone's first factor (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md §4).
+RSpec.describe ClerkPhoneSignInGuard do
+  let(:cache) { ActiveSupport::Cache::MemoryStore.new }
+  let(:issuer) { "https://clerk.example.test" }
+
+  # The shape Clerk's Frontend API environment returned on the development
+  # instance with the §8 settings applied (Dec 17, 2026).
+  def settings(phone_first: [], phone_second: [ "phone_code" ], identifier: true, password: true)
+    { "attributes" => {
+      "phone_number" => { "enabled" => true, "used_for_first_factor" => identifier, "first_factors" => phone_first,
+                          "used_for_second_factor" => phone_second.any?, "second_factors" => phone_second },
+      "password" => { "enabled" => password }
+    } }
+  end
+
+  before { Current.reset }
+
+  it "passes only when the phone is an identifier, has no first factors, takes text codes as the second step, and passwords are on" do
+    expect(described_class.settings_safe?(settings)).to be(true)
+    expect(described_class.settings_safe?(settings(phone_first: [ "phone_code" ]))).to be(false)
+    expect(described_class.settings_safe?(settings(phone_first: [ "reset_password_phone_code" ]))).to be(false)
+    expect(described_class.settings_safe?(settings(phone_second: []))).to be(false)
+    expect(described_class.settings_safe?(settings(identifier: false))).to be(false)
+    expect(described_class.settings_safe?(settings(password: false))).to be(false)
+    expect(described_class.settings_safe?(nil)).to be(false)
+  end
+
+  it "remembers a pass, never a refusal or a failure, and refuses when it can't read Clerk" do
+    calls = 0
+    fetch = ->(_issuer) { calls += 1; calls == 1 ? nil : settings }
+
+    expect(described_class.safe?(issuer: issuer, cache: cache, fetch: fetch)).to be(false)
+    Current.reset
+    expect(described_class.safe?(issuer: issuer, cache: cache, fetch: fetch)).to be(true)
+    Current.reset
+    expect(described_class.safe?(issuer: issuer, cache: cache, fetch: fetch)).to be(true)
+    expect(calls).to eq(2)
+
+    Current.reset
+    expect(described_class.safe?(issuer: issuer, cache: cache, fetch: ->(_) { raise SocketError })).to be(true) # still cached
+    Current.reset
+    expect(described_class.safe?(issuer: "https://other.example.test", cache: cache, fetch: ->(_) { raise SocketError })).to be(false)
+    Current.reset
+    expect(described_class.safe?(issuer: nil, cache: cache, fetch: ->(_) { settings })).to be(false)
+  end
+
+  it "answers once per request" do
+    calls = 0
+    fetch = ->(_issuer) { calls += 1; nil }
+    3.times { described_class.safe?(issuer: issuer, cache: cache, fetch: fetch) }
+    expect(calls).to eq(1)
+  end
+end

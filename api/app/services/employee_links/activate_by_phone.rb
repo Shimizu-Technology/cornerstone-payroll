@@ -14,10 +14,13 @@ module EmployeeLinks
   # turned-on region, PhoneSignInRegions), :sign_in_phone (sign in with a text code to finish), :sign_in
   # (one answer for every reason a new account can't start with that phone),
   # :failed, :unavailable, and, only for someone who already passed the check,
-  # :phone_sign_in_off and :phone_code_only (EmployeeLinks.sign_up_phone_refusal).
+  # :phone_sign_in_off and :phone_code_only (EmployeeLinks.sign_up_phone_refusal),
+  # and :password_rejected (Clerk's reason in Result#message).
   class ActivateByPhone
     REFUSALS = %i[phone_sign_in_off phone_code_only].freeze
-    Result = Data.define(:outcome)
+    Result = Data.define(:outcome, :message) do
+      def initialize(outcome:, message: nil) = super
+    end
     # attach: the link gets this login (an earlier closed phone sign-up of the
     # same person) only together with its new Clerk user (still_open?).
     Prepared = Data.define(:link, :user, :generation, :attach)
@@ -26,8 +29,9 @@ module EmployeeLinks
       new(...).call
     end
 
-    def initialize(token:, code:, date_of_birth:, ssn_last4:, phone:, request: nil, terms_version: nil,
+    def initialize(token:, code:, date_of_birth:, ssn_last4:, phone:, password:, request: nil, terms_version: nil,
       invitations: PayrollInvitation.new)
+      @password = password.is_a?(String) ? password : nil
       @check = { token: token, code: code, date_of_birth: date_of_birth, ssn_last4: ssn_last4 }
       @phone = User.normalize_sign_in_phone(phone)
       @request = request
@@ -36,8 +40,13 @@ module EmployeeLinks
     end
 
     def call
-      # About the number alone, before the invite check, so it reveals nothing.
+      # About the number and password alone, before the invite check, so they reveal nothing.
       return Result.new(outcome: :phone_unsupported) unless @phone && PhoneSignInRegions.allowed?(@phone)
+      return Result.new(outcome: :password_required) if @password.blank?
+
+      # Asked once here, before any lock; the phone rule under the locks
+      # reads the same answer (EmployeeLinks.phone_sign_up_ready?).
+      ClerkPhoneSignInGuard.safe?
       # Staging Clerk changes go only to named testers, who are email addresses.
       return Result.new(outcome: :unavailable) if StagingOutboundPolicy.staging?
 
@@ -114,11 +123,13 @@ module EmployeeLinks
 
     def start_clerk_sign_up(prepared)
       link = prepared.link
-      result = @invitations.start_phone_sign_up(prepared.user, phone: @phone, attach: prepared.attach, name: link.employee.display_name,
+      result = @invitations.start_phone_sign_up(prepared.user, phone: @phone, password: @password, attach: prepared.attach,
+        name: link.employee.display_name,
         metadata: { payroll_employee_link_id: link.id, payroll_invite_generation: prepared.generation }) do |user|
         still_open?(link.id, user, prepared)
       end
       return Result.new(outcome: :sign_in_phone) if result[:success]
+      return Result.new(outcome: :password_rejected, message: result[:error]) if result[:password_rejected]
 
       status = result[:status_code].to_i
       sign_in = result[:conflict] == :phone_taken || status.between?(400, 499) ||

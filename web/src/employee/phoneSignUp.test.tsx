@@ -44,11 +44,13 @@ async function passStepOne(): Promise<void> {
   await userEvent.click(screen.getByRole('button', { name: 'Continue' }));
 }
 
-async function choosePhone(phone: string): Promise<void> {
+async function choosePhone(phone: string, password = 'Fictional-Pass-2026', again = password): Promise<void> {
   await userEvent.click(await screen.findByRole('button', { name: 'Use my phone number instead' }));
   expect(screen.getByRole('heading', { level: 1, name: 'Your phone number' })).toBeTruthy();
   expect(screen.queryByLabelText('Your email')).toBeNull();
   await userEvent.type(screen.getByLabelText('Your mobile number'), phone);
+  if (password) await userEvent.type(screen.getByLabelText('Choose a password'), password);
+  if (again) await userEvent.type(screen.getByLabelText('Type the password again'), again);
   await userEvent.click(screen.getByRole('checkbox', { name: /Employee App Terms/ }));
   await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
 }
@@ -79,9 +81,34 @@ describe('phone sign-up', () => {
     expect(await screen.findByTestId('dev-preview-sign-in')).toBeTruthy();
     expect(window.location.pathname).toBe('/sign-up/phone');
     expect(screen.getByTestId('dev-preview-sign-in-phone').textContent).toContain('+16715550123');
-    expect(bodies.at(-1)).toMatchObject({ code: 'ACDEFGHJKM', phone: '+16715550123', terms_version: '2026-12-12-test' });
+    expect(bodies.at(-1)).toMatchObject({ code: 'ACDEFGHJKM', phone: '+16715550123', password: 'Fictional-Pass-2026', terms_version: '2026-12-12-test' });
     expect(bodies.at(-1)).not.toHaveProperty('email');
     expect(bodies.at(-1)).not.toHaveProperty('use_for_notices');
+  });
+
+  it('checks the password and its repeat before sending anything', async () => {
+    const bodies = stubApi(() => ({ body: {} }));
+    render(<EmployeeApp />);
+
+    await passStepOne();
+    await choosePhone('671 555 0123', 'short', 'short');
+    expect(await screen.findByText('Choose a password of at least 8 characters.')).toBeTruthy();
+    await userEvent.clear(screen.getByLabelText('Choose a password'));
+    await userEvent.type(screen.getByLabelText('Choose a password'), 'Fictional-Pass-2026');
+    await userEvent.click(screen.getByRole('button', { name: 'Create account' }));
+    expect(await screen.findByText("The passwords don't match.")).toBeTruthy();
+    expect(bodies).toHaveLength(0);
+  });
+
+  it("shows Clerk's reason when it refuses the password, at the password", async () => {
+    stubApi(() => ({ status: 422, body: { error: 'Password has been found in an online data breach.', code: 'password_rejected' } }));
+    render(<EmployeeApp />);
+
+    await passStepOne();
+    await choosePhone('671 555 0123');
+
+    expect(await screen.findByText('Password has been found in an online data breach.')).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: 'Your phone number' })).toBeTruthy();
   });
 
   it('checks the number before sending anything', async () => {
