@@ -433,16 +433,38 @@ module Timekeeping
       shifts = PayrollSourceFreshness.shifts_touching_dates(@pay_period.company_id, subjects.select(:id),
         @pay_period.start_date, @pay_period.end_date, with_work_only: true)
       with_time = subjects.where(id: shifts.reorder(nil).select(:clock_subject_id)).distinct.pluck(:employee_id)
-      with_time |= DailyTimeRecord.current.native_clock
+      with_projected_time = DailyTimeRecord.current.native_clock
         .where(company_id: @pay_period.company_id, work_date: @pay_period.start_date..@pay_period.end_date)
         .where("actual_worked_hours > 0").distinct.pluck(:employee_id)
+      with_time |= with_projected_time
       missing = with_time.reject { |id| in_manifest.include?(id) || !paid_here.call(id) }
+      missing -= denied_only_employee_ids(missing - with_projected_time, shifts)
       return if missing.empty?
 
       count = missing.size
       raise Error.new("outside_review_scope", "Payroll time for #{count} #{count == 1 ? 'worker is' : 'workers are'} " \
         "not in your preview. Ask an admin who reviews every time group to apply it, so nobody is left out.",
         status: :forbidden, details: { "missing_employee_count" => count })
+    end
+
+    # Workers whose every shift touching the period was denied by a current
+    # decision: that time is settled as unpaid, so they have nothing to pay.
+    def denied_only_employee_ids(employee_ids, shifts)
+      return [] if employee_ids.empty?
+
+      company = @pay_period.company
+      review = Timekeeping::ShiftReview.new
+      now = Time.current.floor(6)
+      subject_employee_ids = TimekeepingClockSubject.where(company_id: company.id, employee_id: employee_ids)
+        .pluck(:id, :employee_id).to_h
+      period_shifts = shifts.reorder(nil).where(clock_subject_id: subject_employee_ids.keys).order(:id).to_a
+      period_shifts.group_by { |shift| subject_employee_ids.fetch(shift.clock_subject_id) }.filter_map do |employee_id, rows|
+        denied = rows.all? do |shift|
+          snapshot = review.effective_review_snapshot_for_shift(company: company, shift: shift, now: now)
+          shift.completed? && snapshot[:decision_current] && snapshot[:latest_decision]&.review_status == "denied"
+        end
+        employee_id if denied
+      end
     end
 
     def post_separation_dates(company, employee, revisions)
@@ -476,9 +498,14 @@ module Timekeeping
         return [ "unsupported_mixed_rate", "#{name} has more than one pay rate in this period. " \
           "Payroll time pays one verified rate for now. Enter these hours another way." ]
       end
+      # Hourly employees, and 1099 contractors paid by the hour: the contractor
+      # calculator pays every hour at its rate with no withholding.
       compensation = employee.payroll_compensation_on(@pay_period.end_date)
-      unless compensation.employment_type == "hourly" && (item.nil? || item.new_record? || item.employment_type == "hourly")
-        return [ "unsupported_pay_basis", "#{name} is not paid hourly in Payroll. Payroll time pays hourly workers only." ]
+      pay_basis = compensation.employment_type
+      unless (pay_basis == "hourly" || (pay_basis == "contractor" && compensation.contractor_pay_type == "hourly")) &&
+          (item.nil? || item.new_record? || item.employment_type == pay_basis)
+        return [ "unsupported_pay_basis", "#{name} is not paid hourly in Payroll. Payroll time pays hourly workers " \
+          "and hourly contractors only." ]
       end
       if multi_rate
         return rate_plan.problem if rate_plan.problem
@@ -789,10 +816,13 @@ module Timekeeping
       previous = { "previous_source" => (HoursSources::Write.source_for(item) if item.persisted?),
         "previous_regular_hours" => item.hours_worked.to_d.to_s("F"),
         "previous_overtime_hours" => item.overtime_hours.to_d.to_s("F") }
+      pay_basis = employee.payroll_compensation_on(@pay_period.end_date).employment_type
       line = base.merge(previous).merge(
         "regular_hours" => regular.to_s("F"), "overtime_hours" => overtime.to_s("F"), "pay_rate" => rate.to_s("F"),
         "day_count" => days.size, "days" => days
       )
+      # Recorded only off the hourly default, so hourly lines keep their shape.
+      line["employment_type"] = pay_basis unless pay_basis == "hourly"
       if buckets
         line["calculation_method"] = row.dig("pay_preview", "calculation_method")
         line["wage_rate_hours"] = buckets.map do |bucket|
@@ -807,7 +837,7 @@ module Timekeeping
       end
 
       if item.new_record?
-        item.employment_type = employee.payroll_compensation_on(@pay_period.end_date).employment_type
+        item.employment_type = pay_basis
         item.pay_rate = rate
       end
       # Payroll time carries no holiday or PTO hours. Read any that sit only in a

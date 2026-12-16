@@ -430,9 +430,10 @@ class PayrollSourceFreshness
     [ "payroll_time_stale", APPLIED_TIME_REAUTHORIZED_MESSAGE, nil ]
   end
 
-  # Calculate Payroll prices an hourly paycheck from today's pay setup. The
-  # hours were reviewed at the rate the application recorded, so a changed
-  # rate or pay basis needs a new review and apply.
+  # Calculate Payroll prices an hourly (or hourly contractor) paycheck from
+  # today's pay setup. The hours were reviewed at the rate and pay basis the
+  # application recorded, so a changed rate or pay basis needs a new review
+  # and apply.
   # A multi-rate paycheck must also still hold each rate bucket the
   # application recorded: the same rate, hours and exact pay, so hours moved
   # between rates (same totals) still need a new review.
@@ -440,7 +441,9 @@ class PayrollSourceFreshness
     lines = application.lines.select { |line| line["outcome"].in?(%w[applied unchanged]) }.index_by { |line| line["employee_id"] }
     items.any? do |item|
       line = lines[item.employee_id]
-      line.nil? || item.employment_type != "hourly" || item.pay_rate.to_d != line["pay_rate"].to_d ||
+      # Applications before contractor support recorded no pay basis: hourly.
+      line.nil? || item.employment_type != line.fetch("employment_type", "hourly") ||
+        item.pay_rate.to_d != line["pay_rate"].to_d ||
         Timekeeping::NativePayApply.saved_buckets(item.wage_rate_hours) !=
           Timekeeping::NativePayApply.saved_buckets(line["wage_rate_hours"])
     end
