@@ -432,17 +432,23 @@ class PayrollSourceFreshness
 
   # Calculate Payroll prices an hourly (or hourly contractor) paycheck from
   # today's pay setup. The hours were reviewed at the rate and pay basis the
-  # application recorded, so a changed rate or pay basis needs a new review
-  # and apply.
+  # application recorded, so a changed rate or pay basis (on the paycheck or
+  # the worker's period-end compensation) needs a new review and apply.
   # A multi-rate paycheck must also still hold each rate bucket the
   # application recorded: the same rate, hours and exact pay, so hours moved
   # between rates (same totals) still need a new review.
   def pay_changed_since_apply?(items, application)
     lines = application.lines.select { |line| line["outcome"].in?(%w[applied unchanged]) }.index_by { |line| line["employee_id"] }
+    employees = Employee.where(company_id: pay_period.company_id, id: items.select(:employee_id))
+      .preload(:employee_compensation_changes).index_by(&:id)
     items.any? do |item|
       line = lines[item.employee_id]
       # Applications before contractor support recorded no pay basis: hourly.
-      line.nil? || item.employment_type != line.fetch("employment_type", "hourly") ||
+      recorded_basis = line&.fetch("employment_type", "hourly")
+      # The calculator follows the worker's period-end pay basis, which can
+      # change without the paycheck's own employment_type moving with it.
+      current_basis = employees[item.employee_id]&.payroll_compensation_on(pay_period.end_date)&.employment_type
+      line.nil? || item.employment_type != recorded_basis || current_basis != recorded_basis ||
         item.pay_rate.to_d != line["pay_rate"].to_d ||
         Timekeeping::NativePayApply.saved_buckets(item.wage_rate_hours) !=
           Timekeeping::NativePayApply.saved_buckets(line["wage_rate_hours"])

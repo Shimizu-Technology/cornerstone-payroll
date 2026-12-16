@@ -168,12 +168,15 @@ module Timekeeping
     # The paycheck is priced by wage rate bucket when the preview priced the
     # time by work category (even if all of it landed on one rate, such as a
     # secondary rate) or at more than one wage rate. The preview and apply
-    # share this rule through the preview's rate_source.
+    # share this rule through the preview's rate_source. A contractor is
+    # always priced by bucket, so the paycheck keeps the preview's exact
+    # cents (ContractorPayrollCalculator honors them like the hourly one).
     def self.rate_bucket_pay?(pay_preview)
       segments = Array(pay_preview.to_h["rate_segments"])
       return false if segments.empty? || segments.any? { |segment| segment["employee_wage_rate_id"].nil? }
 
-      pay_preview["rate_source"] == "work_category" || segments.map { |segment| segment["employee_wage_rate_id"] }.uniq.many?
+      pay_preview["pay_basis"] == "contractor" || pay_preview["rate_source"] == "work_category" ||
+        segments.map { |segment| segment["employee_wage_rate_id"] }.uniq.many?
     end
 
     # The rate buckets as approval compares them (PayrollSourceFreshness):
@@ -304,6 +307,10 @@ module Timekeeping
           plans << { row: row, employee: employee, outcome: "skipped_not_on_final_run" }
           next
         end
+        # Every reviewed day is complete and adds no time (its shifts were
+        # denied or corrected away): nothing to pay, and
+        # remove_stale_payroll_time! zeroes any Payroll time hours they held.
+        next if no_time_to_pay?(row)
         # A separated worker is paid on their final payroll, not a regular one.
         if !final_run && !employee.active?
           blockers << blocker(row, "employee_inactive", "#{name} is no longer active. Pay their time on a final payroll " \
@@ -507,6 +514,12 @@ module Timekeeping
         return [ "unsupported_pay_basis", "#{name} is not paid hourly in Payroll. Payroll time pays hourly workers " \
           "and hourly contractors only." ]
       end
+      # The paycheck takes the period-end pay basis, so it must be the one the
+      # worked days were reviewed and priced under (the manifest digest pins it).
+      unless pay["pay_basis"] == pay_basis
+        return [ "pay_basis_changed", "#{name}'s time was worked as #{pay_basis_label(pay['pay_basis'])} but " \
+          "Payroll pays them as #{pay_basis_label(pay_basis)} at the end of this period. Pay this time another way." ]
+      end
       if multi_rate
         return rate_plan.problem if rate_plan.problem
       else
@@ -525,6 +538,16 @@ module Timekeeping
         return [ "employee_readiness_incomplete", "#{name}: #{readiness.reason}" ]
       end
       nil
+    end
+
+    def no_time_to_pay?(row)
+      hours = row["compensable_hours"].to_h
+      row.dig("review_disposition", "all_days_approved") == true && hours["allocation_complete"] == true &&
+        hours["total_seconds"] == 0
+    end
+
+    def pay_basis_label(pay_basis)
+      pay_basis == "contractor" ? "a contractor" : "#{pay_basis || 'an unknown'} worker"
     end
 
     def multi_rate?(row)

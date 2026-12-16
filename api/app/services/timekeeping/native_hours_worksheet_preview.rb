@@ -708,6 +708,15 @@ module Timekeeping
             )
           end
 
+          # A contractor's paycheck is priced from the exact cents Payroll time
+          # saves per wage rate, so every rate must be a wage rate row.
+          if contractor_profile?(work_profile) && day_rates.any? { |_rate, _label, wage_rate_id, _weight| wage_rate_id.nil? }
+            return suppressed_pay_preview(
+              "missing_hourly_rate",
+              "Add this contractor's hourly rate as a pay rate so preview pay can be priced to the cent."
+            )
+          end
+
           # Each rate keeps its share of the day's worked time. The day's
           # regular and overtime split stays whole; per-rate overtime is only
           # counted, never priced on its own (see build_workweek_rate_calculations).
@@ -784,6 +793,7 @@ module Timekeeping
       if mixed_workweek_starts.empty?
         return {
           "supported" => true,
+          "pay_basis" => pay_bases.first,
           "rate_profile_status" => "verified_single_rate",
           "calculation_method" => "single_rate",
           "rate_source" => priced_by_category ? "work_category" : "wage_rate",
@@ -803,6 +813,7 @@ module Timekeeping
       if contractor
         return {
           "supported" => true,
+          "pay_basis" => pay_bases.first,
           "rate_profile_status" => "verified_contractor_straight_time",
           "calculation_method" => "contractor_straight_time",
           "rate_source" => priced_by_category ? "work_category" : "wage_rate",
@@ -823,6 +834,7 @@ module Timekeeping
       # calculated strictly per workweek (never blended across workweeks per §778.104).
       {
         "supported" => true,
+        "pay_basis" => pay_bases.first,
         "rate_profile_status" => "verified_mixed_rate_weighted",
         "calculation_method" => "weighted_average_29_cfr_778_115",
         "rate_source" => priced_by_category ? "work_category" : "wage_rate",

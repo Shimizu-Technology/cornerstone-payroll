@@ -40,7 +40,7 @@ RSpec.describe Timekeeping::NativePayApply do
 
   # An hourly 1099 contractor (label => dollars, first is primary) on a
   # confirmed contractor work profile, assigned the site and every category.
-  def contractor!(first_name, rates, profile_status: "confirmed", pay_type: "hourly")
+  def contractor!(first_name, rates, profile_status: "confirmed", pay_type: "hourly", group: setup[:group])
     employee = TenantScope.as_system(reason: "Native pay contractor fixture") do
       create(:employee, :contractor, company: company, department: nil, first_name: first_name, last_name: "Pilot",
         contractor_pay_type: pay_type, pay_rate: rates.values.first, payment_delivery_method: "paper_check",
@@ -53,7 +53,7 @@ RSpec.describe Timekeeping::NativePayApply do
         confirmation_status: profile_status, confirmed_by: (admin if confirmed), confirmed_at: (Time.current if confirmed))
       subject = TimekeepingClockSubject.create!(company: company, employee: employee)
       assignment = TimekeepingWorkerAssignment.create!(company: company, clock_subject: subject, employee: employee,
-        review_group: setup[:group], version: 1, assigned_at: Time.find_zone!(guam).local(2026, 11, 1),
+        review_group: group, version: 1, assigned_at: Time.find_zone!(guam).local(2026, 11, 1),
         assigned_by_user: admin, status: "active")
       employee.employee_wage_rates.destroy_all
       rates.each_with_index do |(label, rate), index|
@@ -67,21 +67,23 @@ RSpec.describe Timekeeping::NativePayApply do
     employee.reload
   end
 
-  # One completed shift per [date, category (or nil), hours, review status]
-  # line, back to back from 6:00 AM with ten minutes between them. Every shift
-  # is recorded before any is decided, so each decision covers its workweek.
-  # A nil status leaves the shift unreviewed.
-  def reviewed_shifts!(employee, lines)
+  # One completed shift per [date, category (or nil), hours, review status,
+  # Guam start hour] line, back to back from 6:00 AM with ten minutes between
+  # them unless a start hour is given. Every shift is recorded before any is
+  # decided, so each decision covers its workweek. A status of :unreviewed
+  # leaves the shift undecided; nil approves it.
+  def reviewed_shifts!(employee, lines, group: setup[:group])
     clock = Hash.new { |hash, date| hash[date] = Time.find_zone!(guam).local(date.year, date.month, date.day, 6).utc }
     shifts = TenantScope.with_company(company.id) do
       subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee.id)
-      lines.map do |date, category, hours, _status|
+      lines.map do |date, category, hours, _status, start_hour|
         seconds = (hours.to_r * 3600).round
-        in_at = clock[date]
-        clock[date] = in_at + seconds + 600
+        in_at = start_hour ? Time.find_zone!(guam).local(date.year, date.month, date.day, start_hour).utc : clock[date]
+        clock[date] = in_at + seconds + 600 unless start_hour
+        out_date = (in_at + seconds).in_time_zone(guam).to_date
         shift = TimekeepingShift.create!(company: company, clock_subject: subject, module_switch: setup[:activation],
           status: "completed", entry_source: "manual_recovery", timezone: guam, clocked_in_at: in_at,
-          clocked_out_at: in_at + seconds, clock_in_work_date: date, clock_out_work_date: date,
+          clocked_out_at: in_at + seconds, clock_in_work_date: date, clock_out_work_date: out_date,
           workweek_started_on: date - date.wday.days, paid_break_seconds: 0, unpaid_break_seconds: 0, worked_seconds: seconds)
         if category
           punch = TimekeepingPunch.create!(company: company, clock_subject: subject, employee: employee, shift: shift,
@@ -97,19 +99,19 @@ RSpec.describe Timekeeping::NativePayApply do
       end
     end
     shifts.zip(lines).each do |shift, (_date, _category, _hours, status)|
-      decide!(shift, status || "approved") unless status == :unreviewed
+      decide!(shift, status || "approved", group: group) unless status == :unreviewed
     end
     shifts
   end
 
-  def decide!(shift, status)
+  def decide!(shift, status, group: setup[:group])
     TenantScope.with_company(company.id) do
       snapshot = Timekeeping::ShiftReview.new.material_snapshot_for_shift(company: company, shift: shift, now: Time.current)
       prior = TimekeepingShiftReviewDecision.where(shift_id: shift.id).order(:decision_number).last
       number = prior&.decision_number.to_i + 1
       TimekeepingShiftReviewDecision.create!(company: company, clock_subject: shift.clock_subject, supersedes_decision: prior,
         employee_id: shift.clock_subject.employee_id, shift: shift, module_switch: setup[:activation],
-        review_group: setup[:group], actor_user: admin, decision_number: number, target_source_revision: 0,
+        review_group: group, actor_user: admin, decision_number: number, target_source_revision: 0,
         review_status: status, overtime_authorization_status: "not_applicable",
         compensable_worked_seconds: shift.worked_seconds, reason: "Reviewed for Payroll time (#{status})",
         action_key: "pr-a-#{shift.id}-#{SecureRandom.hex(4)}",
@@ -275,7 +277,9 @@ RSpec.describe Timekeeping::NativePayApply do
       TenantScope.with_company(company.id) do
         item = period.payroll_items.find_by!(employee_id: noa.id)
         expect(item).to have_attributes(employment_type: "contractor")
-        expect(item.wage_rate_hours).to eq([])
+        # One bucket with the preview's exact cents, so the paycheck can't drift.
+        expect(item.wage_rate_hours.map { |entry| entry.slice("label", "regular_hours", "regular_pay") })
+          .to eq([ { "label" => "Flight Hours", "regular_hours" => 45.0, "regular_pay" => "1350.0" } ])
         expect(item.hours_worked.to_d).to eq(45)
         expect(item.overtime_hours.to_d).to eq(0)
         expect(item.gross_pay.to_d).to eq(1350)
@@ -438,6 +442,154 @@ RSpec.describe Timekeeping::NativePayApply do
       row = preview_row(nov_period, ana)
       expect(row["workweeks"].map { |ww| ww["allocation_complete"] }.uniq).to eq([ false ])
       expect(row.dig("pay_preview", "supported")).to be(false)
+    end
+  end
+
+  describe "review follow-ups" do
+    let(:rates) { { "Flight Hours" => 30, "Admin Duties" => 10 } }
+
+    def change_pay_basis!(employee, effective_on, basis, pay_rate)
+      # W-2 <-> 1099 in place needs the explicit classification override.
+      employee.reload.allow_tax_classification_change = true
+      TenantScope.with_company(company.id) do
+        EmployeeCompensationChangeService.new(employee: employee, actor: admin, source: "staff",
+          reason: "Pay basis changed for rehearsal", effective_on: effective_on, pay_rate: pay_rate, basis: basis).call!
+      end
+      employee.reload
+    end
+
+    it "agrees to the cent across preview, applied earnings and calculated gross for fractional hours" do
+      kai = contractor!("Kai", rates)
+      # One minute at $30 and one hour at $10: $0.50 + $10.00. Rounded hours
+      # (0.02h x $30) would price $10.60.
+      reviewed_shifts!(kai, [ [ d("11-17"), "Flight Hours", "1/60" ], [ d("11-17"), "Admin Duties", "1" ] ])
+      period = nov_period
+
+      expect(preview_row(period, kai).dig("pay_preview", "estimated_gross_pay")).to eq(10.5)
+      result = apply_native_time!(period, admin)
+      line = result.application.lines.find { |row| row["employee_id"] == kai.id }
+      expect(line["wage_rate_hours"].sum { |bucket| bucket["regular_pay"].to_d + bucket["overtime_pay"].to_d }).to eq(10.5.to_d)
+      calculate_native_period!(period, admin)
+      TenantScope.with_company(company.id) do
+        item = period.payroll_items.find_by!(employee_id: kai.id)
+        expect(item.gross_pay.to_d).to eq(10.5.to_d)
+        expect(item.payroll_item_earnings.sum(:amount).to_d).to eq(10.5.to_d)
+        expect(earnings(item)).to contain_exactly(
+          [ "regular", "Admin Duties", 1.to_d, 10.to_d, 10.to_d ], [ "regular", "Flight Hours", 0.02.to_d, 30.to_d, 0.5.to_d ]
+        )
+        expect(taxes(item).values.uniq).to eq([ 0.to_d ])
+      end
+    end
+
+    it "zeroes a contractor's applied hours once their only shift is denied, through apply" do
+      kai = contractor!("Kai", rates)
+      shift, = reviewed_shifts!(kai, [ [ d("11-17"), "Flight Hours", "3" ] ])
+      period = nov_period
+      apply_native_time!(period, admin)
+      TenantScope.with_company(company.id) do
+        expect(period.payroll_items.find_by!(employee_id: kai.id).hours_worked.to_d).to eq(3)
+      end
+
+      decide!(shift, "denied")
+      row = preview_row(period, kai)
+      expect(row["compensable_hours"]).to include("allocation_complete" => true, "total_seconds" => 0)
+      result = apply_native_time!(period, admin)
+      expect(result.application.lines.select { |line| line["employee_id"] == kai.id }.map { |line| line["outcome"] }).to eq([ "removed" ])
+      calculate_native_period!(period, admin)
+      TenantScope.with_company(company.id) do
+        item = period.payroll_items.find_by!(employee_id: kai.id)
+        expect(item).to have_attributes(hours_source_key: nil, timekeeping_source: nil, wage_rate_hours: [])
+        expect(item.hours_worked.to_d).to eq(0)
+        expect(item.gross_pay.to_d).to eq(0)
+        expect(item.payroll_time_allocations.native_clock.count).to eq(0)
+      end
+    end
+
+    it "refuses time worked as a contractor when the worker is hourly at period end" do
+      kai = contractor!("Kai", { "Flight Hours" => 30 })
+      reviewed_shifts!(kai, [ [ d("11-17"), "Flight Hours", "3" ] ])
+      change_pay_basis!(kai, d("11-25"), { "employment_type" => "hourly" }, 30)
+      period = nov_period
+
+      expect(preview_row(period, kai).dig("pay_preview", "pay_basis")).to eq("contractor")
+      error = apply_error(period)
+      expect(blocker_codes(error, kai)).to eq([ "pay_basis_changed" ])
+      TenantScope.with_company(company.id) { expect(period.payroll_items.count).to eq(0) }
+    end
+
+    it "refuses time worked as an hourly employee when the worker is a contractor at period end" do
+      ana = native_pay_employee!(company, admin, setup[:group], first_name: "Ana", pay_rate: 20,
+        assigned_at: Time.find_zone!(guam).local(2026, 11, 1))
+      reviewed_shifts!(ana, [ [ d("11-17"), nil, "3" ] ])
+      TenantScope.as_system(reason: "Contractor fields for pay-basis rehearsal") do
+        ana.update_columns(contractor_type: "individual")
+      end
+      change_pay_basis!(ana, d("11-25"), { "employment_type" => "contractor", "contractor_pay_type" => "hourly" }, 20)
+      period = nov_period
+
+      expect(preview_row(period, ana).dig("pay_preview", "pay_basis")).to eq("hourly")
+      error = apply_error(period)
+      expect(blocker_codes(error, ana)).to eq([ "pay_basis_changed" ])
+      TenantScope.with_company(company.id) { expect(period.payroll_items.count).to eq(0) }
+    end
+
+    it "marks applied contractor time stale when the pay basis changes after the apply" do
+      kai = contractor!("Kai", { "Flight Hours" => 30 })
+      reviewed_shifts!(kai, [ [ d("11-17"), "Flight Hours", "3" ] ])
+      period = nov_period
+      apply_native_time!(period, admin)
+      TenantScope.with_company(company.id) do
+        expect(PayrollSourceFreshness.new(period.reload).applied_time_problem).to be_nil
+      end
+
+      change_pay_basis!(kai, d("11-25"), { "employment_type" => "hourly" }, 30)
+      calculate_native_period!(period, admin)
+      TenantScope.with_company(company.id) do
+        # The paycheck still says contractor, but the worker is now hourly.
+        code, message, = PayrollSourceFreshness.new(period.reload).applied_time_problem
+        expect(code).to eq("payroll_time_stale")
+        expect(message).to eq(PayrollSourceFreshness::APPLIED_TIME_PAY_CHANGED_MESSAGE)
+        expect { native_lifecycle(period.reload, admin).approve! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError)
+      end
+    end
+
+    it "keeps a denied shift spanning Guam midnight out of both days" do
+      kai = contractor!("Kai", rates)
+      reviewed_shifts!(kai, [
+        [ d("11-17"), "Flight Hours", "2" ], [ d("11-18"), "Flight Hours", "2" ],
+        [ d("11-17"), "Admin Duties", "2", "denied", 23 ]
+      ])
+      period = nov_period
+
+      row = preview_row(period, kai)
+      expect(row.dig("review_disposition", "held_day_count")).to eq(0)
+      days = row["days"].index_by { |day| day["work_date"] }
+      expect(days.fetch("2026-11-17")["worked_seconds"]).to eq(7200)
+      expect(days.fetch("2026-11-18")["worked_seconds"]).to eq(7200)
+      [ "2026-11-17", "2026-11-18" ].each do |date|
+        expect(days.fetch(date)["contributing_shifts"].map { |shift| shift["review_status"] }).to eq([ "approved" ])
+      end
+      pay = row["pay_preview"]
+      expect(pay["rate_segments"].map { |segment| segment["label"] }.uniq).to eq([ "Flight Hours" ])
+      expect(pay["estimated_gross_pay"]).to eq(120.0)
+    end
+
+    it "still blocks the run for a worker in a review group the applier can't see, denied shifts or not" do
+      ana = native_pay_employee!(company, admin, setup[:group], first_name: "Ana", pay_rate: 20,
+        assigned_at: Time.find_zone!(guam).local(2026, 11, 1))
+      reviewed_shifts!(ana, [ [ d("11-18"), nil, "4" ] ])
+      hidden_group = TenantScope.with_company(company.id) do
+        TimekeepingReviewGroup.create!(company: company, name: "Ramp Crew", code: "RAMP", status: "active", created_by_user: admin)
+      end
+      hidden = native_pay_employee!(company, admin, hidden_group, first_name: "Hoku", pay_rate: 20,
+        assigned_at: Time.find_zone!(guam).local(2026, 11, 1))
+      reviewed_shifts!(hidden, [ [ d("11-17"), nil, "0.02", "denied" ], [ d("11-17"), nil, "3" ] ], group: hidden_group)
+      period = nov_period
+
+      expect(project_native_time!(company, admin, period).fetch("employees").map { |row| row["employee_id"] }).to eq([ ana.id ])
+      error = apply_error(period)
+      expect(error.code).to eq("outside_review_scope")
+      TenantScope.with_company(company.id) { expect(period.payroll_items.count).to eq(0) }
     end
   end
 end
