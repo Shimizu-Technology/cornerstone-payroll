@@ -559,20 +559,19 @@ check_caddy_listeners() {
 }
 
 start_rails() {
-  local name="$1" port="$2" envfile="$ENVS/$1.env" pidfile="$RUN/$1.pid"; shift 2
+  local name="$1" port="$2" envfile="$ENVS/$1.env" pidfile="$RUN/$1.pid" record; shift 2
+  record="$(identity_file "$name")"
+  # Only a pid with the start time and command recorded when it started.
   local old; old="$(service_pid "$name")"
   if [[ -n "$old" ]]; then
-    kill "$old" 2>/dev/null || true
-    for _ in {1..30}; do kill -0 "$old" 2>/dev/null || break; sleep 1; done
-    kill -0 "$old" 2>/dev/null && die "$name ($old) did not stop; not starting a second copy"
+    stop_rails_service "$name" "$old" || die "$name ($old) did not stop; not starting a second copy"
     release "$old"
   fi
-  rm -f "$pidfile"
+  rm -f "${RUN:?}/${name:?}.pid" "${RUN:?}/${name:?}.identity"
   [[ -z "$port" ]] || require_free_port "$port" "$name"
-  # Pending ownership until claimed; if this script dies first, the next
-  # up.sh or down.sh reconciles it (reconcile_pending_claims in lib.sh).
-  local pending=""
-  [[ -z "${DEV_LIFECYCLE_SESSION:-}" ]] || { pending="$RUN/$name.claim-pending"; : >"$pending"; }
+  # The record (identity_file in lib.sh) starts with the pending claim, so if
+  # this script dies before claiming, the next up.sh or down.sh reconciles it.
+  if [[ -n "${DEV_LIFECYCLE_SESSION:-}" ]]; then echo "claim=pending" >"$record"; else : >"$record"; fi
   # One process per service: validated_env.py records its own pid, checks
   # the env file and execs the app with exactly its settings, and nothing
   # holds this script's output open after it exits.
@@ -584,7 +583,7 @@ start_rails() {
   # The launcher's pid is the eventual server's (exec all the way down). Wait
   # longer than its probe may take; give up only after stopping it.
   PENDING_LAUNCHER=$!
-  [[ -z "$pending" ]] || printf 'pid=%s\nstarted=%s\n' "$PENDING_LAUNCHER" "$(process_started "$PENDING_LAUNCHER")" >"$pending"
+  printf 'pid=%s\nstarted=%s\n' "$PENDING_LAUNCHER" "$(process_started "$PENDING_LAUNCHER")" >>"$record"
   for ((waited = 0; waited < LAUNCH_WAIT; waited++)); do
     [[ -s "$pidfile" ]] && break
     kill -0 "$PENDING_LAUNCHER" 2>/dev/null || break
@@ -592,26 +591,26 @@ start_rails() {
   done
   if [[ ! -s "$pidfile" ]]; then
     stop_launcher
-    rm -f "$pidfile" ${pending:+"$pending"}
+    rm -f "${RUN:?}/${name:?}.pid" "${RUN:?}/${name:?}.identity"
     die "$name did not start within ${LAUNCH_WAIT}s, or its settings were refused (see $LOGS/$name.log)"
   fi
   PENDING_LAUNCHER=""
   service_alive "$name" || die "$name did not start (see $LOGS/$name.log)"
-  if [[ "$name" == worker ]]; then
-    # dev-lifecycle ties a claim to the exact command line, and Solid Queue
-    # renames its process once it boots; claim the final name.
-    local worker_pid
-    for _ in {1..60}; do
-      worker_pid="$(service_pid worker)"
-      [[ -n "$worker_pid" ]] || die "worker exited while starting (see $LOGS/worker.log)"
-      [[ "$(ps -ww -p "$worker_pid" -o command= 2>/dev/null)" == solid-queue* ]] && break
-      sleep 1
-    done
-  fi
-  local pid; pid="$(service_pid "$name")"
-  [[ -z "$pending" ]] || printf 'command=%s\n' "$(process_command "$pid")" >>"$pending"
+  # dev-lifecycle ties a claim to the exact command line, and so does the
+  # record: Puma retitles itself and Solid Queue renames its supervisor once
+  # they boot, so record and claim the final name.
+  local pid final='puma *'
+  [[ "$name" == worker ]] && final='solid-queue*'
+  for _ in {1..60}; do
+    pid="$(service_pid "$name")"
+    [[ -n "$pid" ]] || die "$name exited while starting (see $LOGS/$name.log)"
+    # shellcheck disable=SC2053
+    [[ "$(process_command "$pid")" == $final ]] && break
+    sleep 1
+  done
+  printf 'command=%s\n' "$(process_command "$pid")" >>"$record"
   claim "$pid" "local-prod $name"
-  [[ -z "$pending" ]] || rm -f "$pending"
+  record_claimed "$name"
 }
 
 # Post-start (M1.2): Kitchen's employee app goes on through the staff app,

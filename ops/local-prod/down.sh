@@ -17,11 +17,18 @@ esac
 [[ $# -le 1 ]] || die "down.sh takes at most one option (--purge)"
 
 # Stops one service and removes its pid file only once the process is gone.
+# A Rails service is signalled only while it has its recorded identity
+# (stop_rails_service, rails_identity_matches in lib.sh).
 stop_service() {
   local name="$1" pid
   pid="$(service_pid "$name")"
   [[ -n "$pid" ]] || return 0
   log "stopping $name ($pid)"
+  if is_rails_service "$name"; then
+    stop_rails_service "$name" "$pid" || die "$name ($pid) is still running; stop it by hand and rerun down.sh"
+    release "$pid"
+    return
+  fi
   if [[ "$name" == caddy ]]; then
     clean_env caddy stop --address "$CADDY_ADMIN" >/dev/null 2>&1 || kill "$pid" 2>/dev/null || true
   else
@@ -34,7 +41,7 @@ stop_service() {
     for _ in {1..10}; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
   fi
   kill -0 "$pid" 2>/dev/null && die "$name ($pid) is still running; stop it by hand and rerun down.sh"
-  rm -f "$RUN/$name.pid"
+  rm -f "${RUN:?}/${name:?}.pid"
   release "$pid"
 }
 

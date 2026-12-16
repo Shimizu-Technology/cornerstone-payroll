@@ -468,7 +468,11 @@ interrupt_before_the_claim() {
   echo "$SERVICE_PID" >>"$T/pids"
   kill -0 "$SERVICE_PID" 2>/dev/null || fail "the service is not running"
   [[ "$(service_pid staff)" == "$SERVICE_PID" ]] || fail "the service is not recognized as staff"
-  assert_file "$RUN/staff.claim-pending"
+  local record; record="$(cat "$RUN/staff.identity")"
+  assert_contains "$record" "claim=pending"
+  assert_contains "$record" "pid=$SERVICE_PID"
+  assert_contains "$record" "started=$(process_started "$SERVICE_PID")"
+  assert_contains "$record" "command=puma tcp://127.0.0.1:3110"
   assert_not_contains "$(stub_log)" "dev-lifecycle claim"
 }
 
@@ -478,58 +482,14 @@ test_a_service_left_unclaimed_by_a_killed_up_sh_is_claimed_by_the_next_up_sh() {
   prepare_home
   write_process_envs
   interrupt_before_the_claim
-  assert_contains "$(cat "$RUN/staff.claim-pending")" "pid=$SERVICE_PID"
-  assert_contains "$(cat "$RUN/staff.claim-pending")" "started=$(process_started "$SERVICE_PID")"
-  assert_contains "$(cat "$RUN/staff.claim-pending")" "command=puma tcp://127.0.0.1:3110"
   # Killed before the command line was recorded (between exec and that
   # record): the start time and the service's own checks still identify it.
-  sed -i.bak '/^command=/d' "$RUN/staff.claim-pending"
+  sed -i.bak '/^command=/d' "$RUN/staff.identity"
   # What the next up.sh runs before anything else starts.
   DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims >/dev/null 2>&1 || fail "reconcile_pending_claims failed"
   assert_contains "$(stub_log)" "dev-lifecycle claim --session session-2 --reason local-prod staff process $SERVICE_PID"
-  assert_no_file "$RUN/staff.claim-pending"
+  assert_not_contains "$(cat "$RUN/staff.identity")" "claim=pending"
   kill -0 "$SERVICE_PID" 2>/dev/null || fail "reconciling stopped the service"
-}
-
-# The recorded pid now belongs to a process with another start time (pid
-# reuse) or another command line: nothing is claimed or signalled.
-test_a_pending_claim_whose_pid_was_reused_is_left_alone() {
-  load_up "$HOME/.cplp/abcdef01"
-  prepare_home
-  write_process_envs
-  interrupt_before_the_claim
-  local marker="$RUN/staff.claim-pending" out
-  cp "$marker" "$T/marker"
-  sed -i.bak 's/^started=.*/started=Thu Jan  1 00:00:00 2026/' "$marker"
-  out="$(DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims 2>&1)" || fail "reconcile_pending_claims failed: $out"
-  assert_contains "$out" "names no live process with its recorded start time and command"
-  cp "$T/marker" "$marker"
-  sed -i.bak 's/^command=.*/command=puma tcp:\/\/127.0.0.1:3111/' "$marker"
-  out="$(DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims 2>&1)" || fail "reconcile_pending_claims failed: $out"
-  assert_contains "$out" "names no live process with its recorded start time and command"
-  assert_not_contains "$(stub_log)" "dev-lifecycle claim"
-  kill -0 "$SERVICE_PID" 2>/dev/null || fail "a process with another identity was signalled"
-  assert_no_file "$marker"
-  assert_file "$RUN/staff.pid"
-}
-
-# A fresh session whose baseline holds the orphan may not claim it (the real
-# dev-lifecycle refuses borrowed processes): it is stopped and reported.
-test_a_service_left_unclaimed_in_a_new_sessions_baseline_is_stopped_not_claimed() {
-  load_up "$HOME/.cplp/abcdef01"
-  prepare_home
-  write_process_envs
-  interrupt_before_the_claim
-  dev-lifecycle begin --project "$LP_SRC"
-  local out
-  out="$(DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims 2>&1)" || fail "reconcile_pending_claims failed: $out"
-  assert_contains "$out" "stopped staff ($SERVICE_PID): an interrupted start left it unclaimed, and it predates this lifecycle session"
-  assert_not_contains "$out" "claimed staff"
-  ! kill -0 "$SERVICE_PID" 2>/dev/null || fail "the borrowed service is still running"
-  assert_no_file "$RUN/staff.claim-pending"
-  assert_no_file "$RUN/staff.pid"
-  # The stub refuses any baseline process with the real helper's words.
-  assert_contains "$(dev-lifecycle claim --session session-2 --reason x process "$PPID" 2>&1)" "it existed in the session baseline"
 }
 
 test_a_service_left_unclaimed_by_a_killed_up_sh_is_claimed_and_released_by_down_sh() {
@@ -545,10 +505,30 @@ test_a_service_left_unclaimed_by_a_killed_up_sh_is_claimed_and_released_by_down_
   released="$(grep -n "dev-lifecycle release --session session-2 process $SERVICE_PID" "$STUB_LOG" | cut -d: -f1)"
   [[ -n "$claimed" && -n "$released" && "$claimed" -lt "$released" ]] || fail "expected a claim, then a release: $(stub_log)"
   ! kill -0 "$SERVICE_PID" 2>/dev/null || fail "down.sh left the service running"
-  assert_no_file "$RUN/staff.claim-pending"
+  assert_no_file "$RUN/staff.identity"
+  assert_no_file "$RUN/staff.pid"
 }
 
-test_a_claimed_service_leaves_no_pending_marker() {
+# A fresh session whose baseline holds the orphan may not claim it (the real
+# dev-lifecycle refuses borrowed processes): it is stopped and reported.
+test_a_service_left_unclaimed_in_a_new_sessions_baseline_is_stopped_not_claimed() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  interrupt_before_the_claim
+  dev-lifecycle begin --project "$LP_SRC"
+  local out
+  out="$(DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims 2>&1)" || fail "reconcile_pending_claims failed: $out"
+  assert_contains "$out" "stopped staff ($SERVICE_PID): an interrupted start left it unclaimed, and it predates this lifecycle session"
+  assert_not_contains "$out" "claimed staff"
+  ! kill -0 "$SERVICE_PID" 2>/dev/null || fail "the borrowed service is still running"
+  assert_no_file "$RUN/staff.identity"
+  assert_no_file "$RUN/staff.pid"
+  # The stub refuses any baseline process with the real helper's words.
+  assert_contains "$(dev-lifecycle claim --session session-2 --reason x process "$PPID" 2>&1)" "it existed in the session baseline"
+}
+
+test_a_claimed_service_keeps_its_record_without_a_pending_claim() {
   load_up "$HOME/.cplp/abcdef01"
   prepare_home
   write_process_envs
@@ -558,7 +538,91 @@ test_a_claimed_service_leaves_no_pending_marker() {
   local pid; pid="$(cat "$RUN/staff.pid")"
   echo "$pid" >>"$T/pids"
   assert_contains "$(stub_log)" "dev-lifecycle claim --session session-1 --reason local-prod staff process $pid"
-  assert_no_file "$RUN/staff.claim-pending"
+  assert_contains "$(cat "$RUN/staff.identity")" "command=puma tcp://127.0.0.1:3110"
+  assert_not_contains "$(cat "$RUN/staff.identity")" "claim=pending"
+}
+
+# -- a decoy at the recorded pid is never signalled -----------------------------
+
+# A process that passes every service check (Puma's command line for :3110,
+# the checkout's api directory, the staff log as its stdout) at the pid the
+# staff pid file and record name, but whose start time ($1 = time) or command
+# line ($1 = command) differs from the record: pid reuse. $2 adds a pending claim.
+plant_decoy() {
+  mkdir -p "$RUN"
+  (cd "$API_DIR" && exec -a "puma tcp://127.0.0.1:3110" sleep 600) >>"$LOGS/staff.log" 2>&1 </dev/null &
+  DECOY=$!
+  echo "$DECOY" >>"$T/pids"
+  (cd "$API_DIR" && pwd -P) >"$STUB_DIR/cwd.$DECOY"
+  echo "$LOGS/staff.log" >"$STUB_DIR/stdout.$DECOY"
+  for _ in {1..20}; do [[ "$(process_command "$DECOY")" == puma* ]] && break; sleep 0.05; done
+  is_our_service staff "$DECOY" || fail "the decoy does not pass the service checks"
+  local started command
+  started="$(process_started "$DECOY")" command="$(process_command "$DECOY")"
+  [[ "$1" == time ]] && started="Thu Jan  1 00:00:00 2026"
+  [[ "$1" == command ]] && command="$command --other"
+  echo "$DECOY" >"$RUN/staff.pid"
+  { [[ -z "${2:-}" ]] || echo "claim=pending"; printf 'pid=%s\nstarted=%s\ncommand=%s\n' "$DECOY" "$started" "$command"; } >"$RUN/staff.identity"
+  rm -f "$RUN/staff.rejected"
+}
+
+assert_decoy_untouched() {
+  kill -0 "$DECOY" 2>/dev/null || fail "the decoy ($DECOY) was signalled"
+  assert_no_file "$RUN/staff.identity"
+  assert_contains "$(cat "$RUN/staff.rejected")" "pid=$DECOY"
+  assert_not_contains "$(stub_log)" "process $DECOY"
+}
+
+test_down_sh_never_signals_a_decoy_at_the_recorded_pid() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  local mismatch out
+  for mismatch in time command; do
+    plant_decoy "$mismatch"
+    out="$(DEV_LIFECYCLE_SESSION=session-2 LOCAL_PROD_HOME="$STATE" bash "$LP_SRC/down.sh" 2>&1)" || fail "down.sh failed: $out"
+    assert_contains "$out" "pid $DECOY in the staff pid file doesn't have the start time and command recorded"
+    assert_not_contains "$out" "stopping staff"
+    assert_decoy_untouched
+    assert_no_file "$RUN/staff.pid"
+  done
+}
+
+test_the_up_sh_restart_never_signals_a_decoy_at_the_recorded_pid() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/staff.log" >"$STUB_DIR/serve"
+  local mismatch pid
+  for mismatch in time command; do
+    plant_decoy "$mismatch"
+    DEV_LIFECYCLE_SESSION=session-2 start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110 >/dev/null 2>&1 ||
+      fail "start_rails failed: $(tail -5 "$LOGS/staff.log")"
+    pid="$(cat "$RUN/staff.pid")"
+    echo "$pid" >>"$T/pids"
+    [[ "$pid" != "$DECOY" ]] || fail "the restart adopted the decoy"
+    kill -0 "$DECOY" 2>/dev/null || fail "the restart signalled the decoy ($DECOY)"
+    assert_contains "$(cat "$RUN/staff.rejected")" "pid=$DECOY"
+    assert_not_contains "$(stub_log)" "process $DECOY"
+    kill "$pid"
+    for _ in {1..20}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+  done
+}
+
+test_a_pending_claim_on_a_decoy_is_neither_claimed_nor_stopped() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  local mismatch out
+  for mismatch in time command; do
+    plant_decoy "$mismatch" pending
+    out="$(DEV_LIFECYCLE_SESSION=session-2 reconcile_pending_claims 2>&1)" || fail "reconcile_pending_claims failed: $out"
+    assert_contains "$out" "names no live process with its recorded start time and command"
+    assert_decoy_untouched
+  done
+  # Not even under a session whose baseline holds it (the stop path).
+  dev-lifecycle begin --project "$LP_SRC"
+  plant_decoy time pending
+  DEV_LIFECYCLE_SESSION=session-3 reconcile_pending_claims >/dev/null 2>&1 || fail "reconcile_pending_claims failed"
+  assert_decoy_untouched
 }
 
 test_maint_and_smoke_refuse_path_overrides_in_audit_mode() {
