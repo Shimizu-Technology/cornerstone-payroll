@@ -65,6 +65,8 @@ module Api
               PayrollItem.where(id: ids, company_id: current_company_id).each do |item|
                 item.ensure_financial_source_payment_ready! unless item.voided?
               end
+              # p5.04: each detached AIRE check in the package must still be the live, unretired check.
+              Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.verify_print_run!(@run)
             end
           end
           if @run.prepared?

@@ -268,6 +268,8 @@ class ReplaceCheckService
 
   def assert_replaceable!
     assert_no_source_accounting_correction!
+    # p5.04: changing wages or hours on a detached AIRE paycheck needs a separate reviewed workflow.
+    Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.refuse!(@payroll_item, :replace, error_class: InvalidStateError)
     raise InvalidStateError, "This payroll check is linked to a duplicate software record and cannot be replaced" if @payroll_item.duplicate_check_linked?
     period = @payroll_item.pay_period
     unless period.committed?

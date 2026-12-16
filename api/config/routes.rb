@@ -1507,6 +1507,12 @@ Rails.application.routes.draw do
         # to change (otherwise use reprint).
         post "payroll_items/:payroll_item_id/replace_check_preview", to: "checks#replace_preview", as: :payroll_item_replace_check_preview
         post "payroll_items/:payroll_item_id/replace_check",         to: "checks#replace_check",   as: :payroll_item_replace_check
+        # p5.04 (#901): dark detached AIRE check corrections with bank non-clearing proof.
+        post "payroll_items/:payroll_item_id/detached_check_corrections/reissue", to: "detached_check_corrections#reissue"
+        post "payroll_items/:payroll_item_id/detached_check_corrections/whole_payroll_void_proof",
+          to: "detached_check_corrections#whole_payroll_void_proof"
+        post "payroll_items/:payroll_item_id/detached_check_corrections/stop_payment_renewal",
+          to: "detached_check_corrections#stop_payment_renewal"
 
         # Reports
         get "reports/dashboard", to: "reports#dashboard"

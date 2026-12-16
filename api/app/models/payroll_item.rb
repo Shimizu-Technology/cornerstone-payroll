@@ -310,6 +310,8 @@ class PayrollItem < ApplicationRecord
       CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
       PayrollSourceFreshness.fence_release!(pay_period) do
         items.reject(&:voided?).each(&:ensure_financial_source_payment_ready!)
+        # p5.04: a detached AIRE check is re-read under lock before its bytes are served.
+        Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.verify_batch!(pay_period, items)
         now = Time.current
         CheckEvent.insert_all!(items.map do |item|
           { payroll_item_id: item.id, company_id: item.company_id, user_id: user.id, event_type: "batch_downloaded",
@@ -599,7 +601,10 @@ class PayrollItem < ApplicationRecord
   end
 
   def void!(user:, reason:, ip_address: nil, payroll_obligation_retained: true)
-    message = payroll_obligation_retained ? TimeTracking::PaymentCancellationBridge.blocker_for(self) : TimeTracking::PaymentCancellationBridge.resolution_blocker_for(self)
+    # p5.04: a detached AIRE check is retired by bank proof, checked under
+    # lock below, never by the detached source's cancellation support.
+    detached = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.applies?(self)
+    message = payroll_obligation_retained && !detached ? TimeTracking::PaymentCancellationBridge.blocker_for(self) : TimeTracking::PaymentCancellationBridge.resolution_blocker_for(self)
     raise ArgumentError, message if message
     raise ArgumentError, "This paycheck has already been reversed" unless payroll_included?
     raise ArgumentError, "This item has an exact source accounting correction. Voiding is held until its disposition and source receipt can be reversed together; review the linked correction with payroll support." if source_accounting_correction_linked?
@@ -619,7 +624,10 @@ class PayrollItem < ApplicationRecord
       CheckWriteLock.lock!(company_id: company_id, pay_period_ids: [ pay_period_id ])
       Timekeeping::Cutover::LiveLegacyWork.with_company_lock(company) do
         lock! # SELECT ... FOR UPDATE to prevent concurrent double-void
-        message = payroll_obligation_retained ? TimeTracking::PaymentCancellationBridge.blocker_for(self) : TimeTracking::PaymentCancellationBridge.resolution_blocker_for(self)
+        # p5.04: a detached AIRE check is voided only with bank non-clearing proof.
+        detached = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.applies?(self)
+        Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.require_void_authority!(self) if detached
+        message = payroll_obligation_retained && !detached ? TimeTracking::PaymentCancellationBridge.blocker_for(self) : TimeTracking::PaymentCancellationBridge.resolution_blocker_for(self)
         raise ArgumentError, message if message
         raise ArgumentError, "This paycheck has already been reversed" unless payroll_included?
         raise ArgumentError, "This item has an exact source accounting correction; review the linked correction before voiding" if source_accounting_correction_linked?
@@ -627,7 +635,8 @@ class PayrollItem < ApplicationRecord
         raise ArgumentError, "This payroll check is linked to a duplicate software record; review that reconciliation before voiding" if duplicate_check_linked?
         raise ArgumentError, "Reverse the clearing evidence before voiding this check" if CheckReconciliationStatus.for(self) == "cleared"
 
-        cancel_payment = payroll_obligation_retained && PayrollPaymentMethodEligibility.new(self).check_has_activity?
+        # A detached check's proof is the cancellation evidence; nothing is sent to the detached source.
+        cancel_payment = payroll_obligation_retained && !detached && PayrollPaymentMethodEligibility.new(self).check_has_activity?
         # A prior-period void under a native_active fence retires this check
         # number's instrument key in the cutover ledger.
         void_evidence = { "check_number" => check_number, "reason_sha256" => Digest::SHA256.hexdigest(reason.to_s),

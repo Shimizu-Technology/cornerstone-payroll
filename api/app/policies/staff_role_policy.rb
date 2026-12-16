@@ -451,6 +451,10 @@ class StaffRolePolicy
     # The 1099 sign-off: the same access as the W-2 sign-off.
     "api/v1/admin/year_end#form_1099_mark_ready" => :manage_client_administration,
     "api/v1/admin/checks#reverse_paycheck" => :payroll_operations,
+    # p5.04: retiring a detached AIRE check needs whole-payroll void authority.
+    "api/v1/admin/detached_check_corrections#reissue" => :break_glass,
+    "api/v1/admin/detached_check_corrections#whole_payroll_void_proof" => :break_glass,
+    "api/v1/admin/detached_check_corrections#stop_payment_renewal" => :break_glass,
     "api/v1/admin/non_employee_checks#mark_paid" => :payroll_operations,
     "api/v1/admin/payroll_items#update_payment_method" => :payroll_operations,
     # Certified payroll removals (docs/certified-payroll/CALCULATION_DESIGN.md §1.4 steps 3 and 8).

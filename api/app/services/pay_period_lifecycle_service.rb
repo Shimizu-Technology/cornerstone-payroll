@@ -190,7 +190,12 @@ class PayPeriodLifecycleService
 
     PortalNotifications.enqueue_commit_receipt_after_commit!(created_receipt, actor: actor) if created_receipt
     AirePayrollAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:batch]) if acknowledgement_ids[:batch].any?
-    AirePayrollEntryAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:entries])
+    # p5.04: an empty list would sweep every pending acknowledgement, so a
+    # detached-gated commit that recorded none dispatches none.
+    gate = Timekeeping::Retirement::DetachedCheckCorrectionGate
+    unless acknowledgement_ids[:entries].empty? && gate.flag_on? && gate.enabled_for?(pay_period.company)
+      AirePayrollEntryAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:entries])
+    end
 
     pay_period
   end

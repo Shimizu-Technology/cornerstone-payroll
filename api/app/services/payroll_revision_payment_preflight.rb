@@ -34,10 +34,14 @@ class PayrollRevisionPaymentPreflight
       end
       delivered = item.check_events.where(check_number: item.check_number, event_type: "delivered").exists?
       reconciled = item.check_reconciliation_events.where(check_number: item.check_number).order(:created_at, :id).last
+      # p5.04: a delivered detached AIRE check stopped at the bank (active
+      # whole-payroll proof) is reversed with the payroll; clearing never is.
+      delivered &&= !Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.delivered_check_retired?(item)
       if delivered || reconciled&.event_type.in?(%w[cleared replacement_required])
         blockers << "Employee check #{item.check_number} has issued or clearing evidence; use the paid-check correction workflow"
       end
     end
+    blockers.concat(Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.whole_payroll_void_blockers(pay_period, employee_items))
     other_payments.each do |payment|
       next if released_bookkeeping_only?(payment)
 

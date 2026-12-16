@@ -48,6 +48,7 @@ class CheckNumberCorrectionService
       next advance.verify_current! if unchanged
 
       validate_state!
+      Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.refuse_renumbering!(payroll_item, error_class: Error)
       validate_uniqueness!
       # Only once the number is valid: moving the next check number forward
       # needs this exact change confirmed, or nothing is written.

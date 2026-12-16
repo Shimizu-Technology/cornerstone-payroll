@@ -330,6 +330,7 @@ code - api/app/services/timekeeping/management_audience.rb
 code - api/app/services/timekeeping/native_exact_pay.rb
 code - api/app/services/timekeeping/native_pay_apply.rb
 code - api/app/services/timekeeping/phone_clock.rb
+code - api/app/services/timekeeping/retirement/detached_check_correction_gate.rb
 code - api/app/services/timekeeping/retirement/legacy_connection_policy.rb
 code - api/app/services/timekeeping/shift_review.rb
 code - api/app/services/timekeeping/site_location_rules.rb

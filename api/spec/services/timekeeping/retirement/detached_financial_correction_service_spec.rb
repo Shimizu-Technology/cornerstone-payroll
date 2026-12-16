@@ -1,0 +1,140 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# p5.04 (#901): a historical financial correction of a legacy AIRE payroll
+# with the prior timekeeping service detached. Bank non-clearing proof for the
+# delivered check, the ordinary whole-payroll void, and a corrective run whose
+# corrected-hours link is accepted locally and verified offline, with no
+# TimeTracking::Client and no AIRE outbox row for the link.
+RSpec.describe Timekeeping::Retirement::DetachedFinancialCorrectionService, :check_write_guard, :detached_check_corrections do
+  include_context "detached AIRE correction fixtures"
+
+  let(:snapshot) { verified_snapshot!(company, actor) }
+  let(:rollback) { AdminOverrideService.const_get(:ROLLBACK_AUTHORIZATION) }
+
+  # Issued while AIRE was connected and acknowledged by it, then AIRE is
+  # detached after the native cutover.
+  before do
+    issue_original_check!
+    source.update!(active: false)
+    enable_detached_gate!
+    allow(TimeTracking::Client).to receive(:new).and_raise("TimeTracking::Client must not be built while AIRE is detached")
+  end
+
+  def proof_params(item, **overrides)
+    { proof_kind: "bank_stop_payment_confirmed", pending_presentment_disposition: "presentment_blocked_by_stop_payment",
+      evidence_reference: "BANK-STOP-WPV-1", confirmed_on: PayrollBusinessClock.today.iso8601,
+      stop_payment_expires_on: (PayrollBusinessClock.today + 180).iso8601, external_workforce_snapshot_id: snapshot.id.to_s,
+      original_check_number: item.check_number, original_amount_cents: (item.net_pay.to_d * 100).to_i.to_s,
+      reason: "Whole payroll correction for the mistaken deduction", idempotency_key: "wpv-#{item.id}" }.merge(overrides)
+  end
+
+  def record_proof!(item = original_item, **overrides)
+    described_class.new(payroll_item: PayrollItem.find(item.id), actor: actor, params: proof_params(item, **overrides)).record_void_proof!
+  end
+
+  def void_original!
+    PayPeriodCorrectionService.void!(authorization: rollback, pay_period: original_period, actor: actor, reason: "Correct the mistaken deduction")
+  end
+
+  def corrective_run!
+    correction = PayPeriodCorrectionService.create_correction_run!(source_pay_period: original_period.reload, actor: actor,
+      reason: "Correct the mistaken deduction")
+    item = correction.payroll_items.find_by!(employee: employee)
+    PayrollCalculator.for(employee, item).calculate
+    item.save!
+    correction.update!(status: "calculated")
+    lifecycle = PayPeriodLifecycleService.new(pay_period: correction, actor: actor)
+    lifecycle.approve!
+    lifecycle.commit!
+    [ correction.reload, item.reload ]
+  end
+
+  it "holds the whole-payroll void until the delivered check has active bank proof" do
+    expect { void_original! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /non-clearing proof/)
+    expect(original_period.reload).not_to be_voided
+  end
+
+  it "corrects the payroll with local evidence, verified offline, and releases the new check" do
+    outcome = record_proof!
+    expect(outcome.payload).to include("final_disposition" => "original_check_retired_for_whole_payroll_void")
+    expect(record_proof!.replayed).to be(true)
+    void_original!
+    expect(original_item.reload).to be_voided
+
+    outbox = AirePayrollEntryAcknowledgement.count
+    correction, item = corrective_run!
+    expect(correction).to be_committed
+    link = item.time_tracking_financial_correction_links.sole
+    proof = CheckNonClearingProof.sole
+    void_event = PayPeriodCorrectionEvent.find_by!(action_type: "void_initiated", pay_period_id: original_period.id)
+    evidence_id = "detached_void_proof:#{proof.id}:void_event:#{void_event.id}"
+    expect(link).to be_accepted
+    expect(link.payload.dig("obligation_correction", "predecessor", "payment_voided_event_id")).to eq(evidence_id)
+    expect(link.accepted_receipt).to include("mode" => "detached_local_retirement", "contract" => "payroll_obligation_correction_detached_v1",
+      "request_digest" => link.request_digest, "snapshot_id" => snapshot.id, "snapshot_bundle_sha256" => snapshot.bundle_sha256,
+      "accepted_by_user_id" => actor.id)
+    expect(link.accepted_receipt.dig("predecessor_void_evidence", "evidence_id")).to eq(evidence_id)
+    expect(AirePayrollEntryAcknowledgement.count).to eq(outbox)
+    expect(link.aire_payroll_entry_acknowledgements).to be_empty
+    # Frozen work and its original owner are preserved.
+    expect(allocation.reload.payroll_item_id).to eq(original_item.id)
+
+    expect(TimeTracking::FinancialCorrectionService.require_payment_ready!(item)).to be(true)
+    expect(TimeTracking::FinancialCorrectionService.new(pay_period: correction).preview[:status]).to eq("confirmed")
+    item.mark_printed!(user: actor)
+    expect(item.reload.check_print_count).to eq(1)
+  end
+
+  it "never pays the same hours or retires the same check twice" do
+    record_proof!
+    void_original!
+    corrective_run!
+    expect do
+      PayPeriodCorrectionService.create_correction_run!(source_pay_period: original_period.reload, actor: actor,
+        reason: "A second attempt to pay the same hours")
+    end.to raise_error(PayPeriodCorrectionService::AlreadySupersededError)
+    expect { record_proof!(idempotency_key: "wpv-second") }
+      .to raise_error(Timekeeping::Retirement::DetachedInstrumentRetirementPolicy::Refusal, /committed, active payroll/)
+    expect(TimeTrackingFinancialCorrectionLink.where(original_allocation_id: allocation.id).count).to eq(1)
+    expect(CheckNonClearingProof.count).to eq(1)
+  end
+
+  it "holds the corrected check once the prior check's stop payment has lapsed" do
+    record_proof!(stop_payment_expires_on: PayrollBusinessClock.today.iso8601)
+    void_original!
+    _correction, item = corrective_run!
+    allow(PayrollBusinessClock).to receive(:today).and_return(Date.current + 2)
+    expect { TimeTracking::FinancialCorrectionService.require_payment_ready!(item) }
+      .to raise_error(TimeTracking::FinancialCorrectionService::Error, /prior payment cannot be replaced|active bank non-clearing proof/)
+  end
+
+  it "fails closed on a tampered local receipt" do
+    record_proof!
+    void_original!
+    _correction, item = corrective_run!
+    link = item.time_tracking_financial_correction_links.sole
+    tampered = link.accepted_receipt.merge("snapshot_bundle_sha256" => "0" * 64)
+    allow(link).to receive(:accepted_receipt).and_return(tampered)
+    expect { Timekeeping::Retirement::OfflineReceiptVerifier.verify!(link) }
+      .to raise_error(Timekeeping::Retirement::OfflineReceiptVerifier::Error)
+  end
+
+  it "fails closed on manual allocations in the frozen work" do
+    record_proof!
+    void_original!
+    allow_any_instance_of(PayrollItem).to receive(:time_tracking_manual_allocations).and_wrap_original do |method|
+      relation = method.call
+      allow(relation).to receive(:not_voided).and_return(double(exists?: true))
+      relation
+    end
+    expect { corrective_run! }.to raise_error(PayPeriodLifecycleService::InvalidTransitionError, /Manual or mixed/)
+  end
+
+  it "stays on the connected-source path with the gate off" do
+    enable_detached_gate!("false")
+    expect { record_proof! }.to raise_error(Timekeeping::Retirement::DetachedCheckCorrectionGate::Refused)
+    expect { void_original! }.to raise_error(PayPeriodCorrectionService::InvalidStateError, /issued or clearing evidence/)
+  end
+end

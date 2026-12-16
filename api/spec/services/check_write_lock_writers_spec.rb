@@ -61,6 +61,10 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "app/services/replace_check_service.rb#replace!" => [ 2, "spec/services/replace_check_service_spec.rb" ],
     "app/services/time_tracking/verified_history_rollout.rb#apply_deliveries!" =>
       [ 1, "Operator-run rollout of owner-attested history under the time source lock, before live check work begins." ],
+    "app/services/timekeeping/retirement/check_correction_detachment_verifier.rb#proof_gate_check" =>
+      [ 1, "spec/services/timekeeping/retirement/check_correction_detachment_verifier_spec.rb" ],
+    "app/services/timekeeping/retirement/detached_check_reissue_service.rb#reissue!" =>
+      [ 3, "spec/services/timekeeping/retirement/detached_check_reissue_service_spec.rb" ],
     "lib/e2e_release_fixture.rb#build_payment_delivery_fixture!" => [ 1, "Builds fictional end-to-end fixtures; never runs against live work." ]
   }.freeze
 
@@ -87,6 +91,18 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "Timekeeping::Cutover::LegacyContinuityGuard" => "spec/services/timekeeping/cutover/legacy_continuity_guard_spec.rb"
   }.freeze
 
+  # Detached legacy check corrections (p5.04, #901) write proof, check events
+  # and a paycheck's number only inside DetachedProofWrite's check write lock,
+  # and gate check PDFs and voids under it. Each entry point's spec runs under
+  # the guard.
+  detached_retirement_entry_points = {
+    "Timekeeping::Retirement::DetachedCheckReissueService" => "spec/services/timekeeping/retirement/detached_check_reissue_service_spec.rb",
+    "Timekeeping::Retirement::DetachedFinancialCorrectionService#record_void_proof!" =>
+      "spec/services/timekeeping/retirement/detached_financial_correction_service_spec.rb",
+    "Timekeeping::Retirement::StopPaymentRenewalService" => "spec/requests/api/v1/admin/detached_check_corrections_spec.rb",
+    "DetachedInstrumentRetirementPolicy (void, reprint, PDFs, renumbering)" => "spec/requests/api/v1/admin/detached_check_corrections_spec.rb"
+  }.freeze
+
   describe "the inventory" do
     it "lists every method that writes check rows, with its write sites" do
       expect(CheckWriterScan.writers).to eq(writers.transform_values(&:first))
@@ -101,7 +117,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
           expect(proof).to match(/\A[A-Z].{20,}\.\z/), "#{writer} needs its reason"
         end
       end
-      legacy_work_entry_points.each do |entry_point, proof|
+      legacy_work_entry_points.merge(detached_retirement_entry_points).each do |entry_point, proof|
         expect(Rails.root.join(proof).read).to match(/RSpec\.describe .*:check_write_guard/), "#{proof} (proof for #{entry_point}) isn't run under the guard"
       end
       dynamic_writers.each do |writer, proof|
@@ -200,6 +216,20 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
       expect(response).to have_http_status(:ok), response.body
       expect(writers_seen(writes)).to include("app/models/company.rb#assign_check_numbers!",
         "app/services/pay_period_lifecycle_service.rb#assign_check_numbers!")
+      expect(CheckWriteGuard.unlocked(writes)).to be_empty
+    end
+
+    it "reissues a detached legacy AIRE check with bank proof under the lock", :detached_check_corrections do
+      check = build_legacy_check!(company: company, check_number: "7400")
+      enable_detached_gate!
+
+      writes = CheckWriteGuard.watch do
+        post "/api/v1/admin/payroll_items/#{check.item.id}/detached_check_corrections/reissue",
+          params: stop_payment_params(check), as: :json
+      end
+
+      expect(response).to have_http_status(:created), response.body
+      expect(writers_seen(writes)).to include("app/services/timekeeping/retirement/detached_check_reissue_service.rb#reissue!")
       expect(CheckWriteGuard.unlocked(writes)).to be_empty
     end
 
