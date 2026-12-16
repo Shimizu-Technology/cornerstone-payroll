@@ -50,7 +50,7 @@ class CompanyHelpContact < ApplicationRecord
   end
 
   def reachable
-    errors.add(:base, "Add a phone number or an email so employees can reach #{name.presence || 'this person'}") if phone.nil? && email.nil?
+    errors.add(:base, "Add a phone number or an email so employees can reach this person.") if phone.nil? && email.nil?
   end
 
   def plain_text

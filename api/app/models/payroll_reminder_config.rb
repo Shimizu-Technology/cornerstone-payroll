@@ -12,9 +12,9 @@ class PayrollReminderConfig < ApplicationRecord
   def recipients_must_be_valid_emails
     return if recipients.blank?
 
-    recipients.each do |email|
+    recipients.each_with_index do |email, index|
       unless email.is_a?(String) && email.match?(URI::MailTo::EMAIL_REGEXP)
-        errors.add(:recipients, "contains invalid email: #{email}")
+        errors.add(:recipients, "include an invalid email address at position #{index + 1}")
       end
     end
   end
