@@ -47,7 +47,6 @@ module Timekeeping
       MANDATORY_CHECKS = (REHEARSAL_CHECKS + [ ISOLATION_CHECK ]).freeze
       MAX_LINKS = 500
       MAX_CLIENT_ITEMS = 50
-      MAX_PRACTICE_COPIES = 10
       SHA256_PATTERN = /\A[0-9a-f]{64}\z/
       LABEL = "Retirement rehearsal"
       LINK_PAGE_KEYS = Cutover::StatementContinuityVerifier::LINK_PAGE_KEYS
@@ -830,22 +829,20 @@ module Timekeeping
         user.client? && user.active? && user.payroll_access_allowed?(deactivate_closed_practice: false) && user.can_access_company?(company_id)
       end
 
-      # Each ready practice copy of this company (a sandbox test workspace)
-      # with a practice client login: the practice portal opens for that
-      # login and serves the copy's pay stub list, inside the copy's own
-      # tenant scope. Client timekeeping stays closed in a practice copy by
-      # design (ClientAccess), so it is not asked for. A copy with no
-      # practice login is counted and skipped.
+      # Every ready practice copy of this company (a sandbox test workspace,
+      # not archived) with a practice client login: the practice portal opens
+      # for each such login and serves the copy's pay stub list, inside the
+      # copy's own tenant scope. Copies and logins are read in batches with no
+      # cap, so none is skipped. Client timekeeping stays closed in a
+      # practice copy by design (ClientAccess), so it is not asked for. A copy
+      # with no practice login is counted and skipped.
       def practice_copy_proof
-        copies = TenantScope.as_system(reason: "Find practice copies for the retirement statement rehearsal") do
-          Company.where(migration_source_company_id: company.id, test_workspace_purpose: "sandbox").order(:id)
-            .limit(MAX_PRACTICE_COPIES).to_a.select(&:test_workspace_ready?)
-        end
-        tally = { "practice_copies_ready" => copies.size, "practice_copies_without_login" => 0, "practice_portals_opened" => 0,
+        tally = { "practice_copies_ready" => 0, "practice_copies_without_login" => 0, "practice_portals_opened" => 0,
                   "practice_pay_stubs" => 0, "practice_portals_refused" => 0 }
-        copies.each do |copy|
+        each_ready_practice_copy do |copy|
+          tally["practice_copies_ready"] += 1
           TenantScope.with_company(copy.id) do
-            logins = User.where(practice_company_id: copy.id, role: :client, active: true).order(:id).limit(MAX_LINKS)
+            logins = User.where(practice_company_id: copy.id, role: :client, active: true).find_each(batch_size: 200)
               .select { |user| user.company_assignments.active_access.exists?(company_id: copy.id) }
             next tally["practice_copies_without_login"] += 1 if logins.empty?
 
@@ -858,6 +855,17 @@ module Timekeeping
           end
         end
         tally.merge("practice_portals_all_opened" => tally["practice_portals_refused"].zero?)
+      end
+
+      # Archived and unready copies are left out in the query, before any
+      # batch is read, and each copy is checked again with the model's own
+      # test_workspace_ready?.
+      def each_ready_practice_copy(&)
+        copies = TenantScope.as_system(reason: "Find practice copies for the retirement statement rehearsal") do
+          Company.where(migration_source_company_id: company.id, test_workspace_purpose: "sandbox", migration_rehearsal_status: "ready",
+            test_workspace_archived_at: nil).find_each(batch_size: 100).select(&:test_workspace_ready?)
+        end
+        copies.each(&)
       end
 
       # The pay stubs Client::PayStubsController#index lists, across a

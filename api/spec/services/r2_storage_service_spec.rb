@@ -74,6 +74,53 @@ RSpec.describe R2StorageService do
     expect { described_class.new }.to raise_error(StagingOutboundPolicy::ConfigurationError, /STAGING_STORAGE_BUCKET/)
   end
 
+  describe "under a production build marked DEPLOYMENT_ENV=rehearsal" do
+    let(:rehearsal_root) { Pathname(Dir.mktmpdir("r2-rehearsal-")) }
+    let(:settings) do
+      { "DEPLOYMENT_ENV" => "rehearsal", "R2_STORAGE_BACKEND" => "local", "ACTIVE_STORAGE_SERVICE" => "local",
+        "R2_ACCOUNT_ID" => nil, "R2_ACCESS_KEY_ID" => nil, "R2_SECRET_ACCESS_KEY" => nil }
+    end
+
+    before do
+      stub_const("R2StorageService::STAGING_STORAGE_ROOT", rehearsal_root)
+      allow(Rails).to receive(:env).and_return(ActiveSupport::EnvironmentInquirer.new("production"))
+      allow(ENV).to receive(:[]).and_call_original
+      settings.each { |name, value| allow(ENV).to receive(:[]).with(name).and_return(value) }
+    end
+
+    after { FileUtils.remove_entry(rehearsal_root) }
+
+    it "keeps objects on local disk when the rehearsal validates" do
+      allow(RehearsalDeployment).to receive(:validate!).and_return(true)
+      rehearsal = described_class.new
+      rehearsal.upload("employee_documents/rehearsal/stub.pdf", "%PDF-1.4 rehearsal")
+
+      expect(rehearsal.send(:configured?)).to be(false)
+      expect(rehearsal_root.join("employee_documents/rehearsal/stub.pdf").binread).to eq("%PDF-1.4 rehearsal")
+      expect(rehearsal.download("employee_documents/rehearsal/stub.pdf")).to eq("%PDF-1.4 rehearsal")
+    end
+
+    it "refuses storage, never falling back to R2, when the rehearsal does not validate" do
+      allow(RehearsalDeployment).to receive(:validate!).and_raise(RehearsalDeployment::ConfigurationError, "Remove R2_ACCOUNT_ID")
+      %w[R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY].each { |name| allow(ENV).to receive(:[]).with(name).and_return("set") }
+
+      expect { described_class.new }.to raise_error(R2StorageService::ConfigurationError, /valid isolated rehearsal/)
+    end
+
+    it "refuses storage when the rehearsal asks for anything but local storage" do
+      allow(RehearsalDeployment).to receive(:validate!).and_return(true)
+      allow(ENV).to receive(:[]).with("R2_STORAGE_BACKEND").and_return(nil)
+
+      expect { described_class.new }.to raise_error(R2StorageService::ConfigurationError, /valid isolated rehearsal/)
+    end
+
+    it "still refuses a live production build without R2 credentials" do
+      allow(ENV).to receive(:[]).with("DEPLOYMENT_ENV").and_return("production")
+
+      expect { described_class.new }.to raise_error(R2StorageService::ConfigurationError, /R2 not configured/)
+    end
+  end
+
   it "bounds the streamed remote body when it grows after metadata inspection" do
     service = described_class.new
     client = instance_double(Aws::S3::Client)

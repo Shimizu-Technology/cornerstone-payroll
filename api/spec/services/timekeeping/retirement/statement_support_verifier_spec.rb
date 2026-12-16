@@ -435,6 +435,22 @@ RSpec.describe Timekeeping::Retirement::StatementSupportVerifier do
         expect(entry["detail"]["redemption"]).to include("one_use_spent" => false)
       end
 
+      it "redeems the copy from local storage under a validated production rehearsal build" do
+        stub_const("R2StorageService::STAGING_STORAGE_ROOT", R2StorageService::LOCAL_STORAGE_ROOT)
+        allow(Rails.env).to receive(:production?).and_return(true)
+        allow(RehearsalDeployment).to receive(:validate!).and_return(true)
+        stub_const("ENV", ENV.to_h.except("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")
+          .merge("DEPLOYMENT_ENV" => "rehearsal", "R2_STORAGE_BACKEND" => "local", "ACTIVE_STORAGE_SERVICE" => "local"))
+
+        report = verifier.verify
+
+        expect(report["rehearsal_ran"]).to be(true)
+        entry = check(report, "preexisting_link_allowance_and_denials")
+        expect(entry["status"]).to eq("pass"), entry.inspect
+        expect(entry["detail"]["redemption"]).to eq("file_served" => true, "one_use_spent" => true, "download_audited" => true)
+        expect(@link.reload.use_count).to eq(1)
+      end
+
       it "takes the live link's allowance before the source is detached, so a change made while detaching is caught" do
         allow_any_instance_of(described_class).to receive(:detach_legacy_sources).and_wrap_original do |original|
           WorkerStatementLink.where(id: @link.id).update_all(use_count: 2)
@@ -665,11 +681,21 @@ RSpec.describe Timekeeping::Retirement::StatementSupportVerifier do
         expect(isolation.mail_fence_registered?).to be(false)
       end
 
-      it "unregisters the mail interceptor and lifts the network fence even when the rehearsal raises" do
-        allow_any_instance_of(described_class).to receive(:detach_legacy_sources).and_raise(Interrupt)
+      it "unregisters the mail interceptor and lifts the network fence when a rehearsal raises inside the fence" do
+        seen = nil
+        allow_any_instance_of(described_class).to receive(:former_worker_check) do
+          seen = [ described_class::NetworkFence.active_runs, isolation.mail_fence_registered? ]
+          raise Interrupt
+        end
         expect { verifier.verify }.to raise_error(Interrupt)
+        expect(seen).to eq([ 1, true ])
         expect(isolation.mail_fence_registered?).to be(false)
         expect(described_class::NetworkFence.active_runs).to eq(0)
+        transport = Class.new do
+          def address = "legacy.example"
+          def start = :started
+        end
+        expect(transport.prepend(described_class::NetworkFence::HttpFence).new.start).to eq(:started)
       end
 
       it "blocks HTTP from other threads while the rehearsal runs, and counts it" do
@@ -938,6 +964,33 @@ RSpec.describe Timekeeping::Retirement::StatementSupportVerifier do
         entry = check(verifier.verify, "active_clock_and_client_portal_reachability")
         expect(entry["status"]).to eq("fail")
         expect(entry["detail"]["client_portal"]).to include("practice_portals_refused" => 1, "practice_portals_all_opened" => false)
+      end
+
+      it "finds a ready copy that refuses its login behind ten archived copies, and fails" do
+        archived = Array.new(10) do |index|
+          create(:company, organization: organization).tap do |workspace|
+            workspace.update!(payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox",
+              migration_source_company: company, migration_rehearsal_status: "ready", test_workspace_expires_at: 1.day.from_now)
+            workspace.update_columns(test_workspace_archived_at: Time.current - index.minutes)
+          end
+        end
+        late = create(:company, organization: organization).tap do |workspace|
+          workspace.update!(payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox",
+            migration_source_company: company, migration_rehearsal_status: "ready", test_workspace_expires_at: 1.day.from_now)
+        end
+        late_login = create(:user, role: :client, organization: organization, company: late, practice_company_id: late.id,
+          clerk_id: "user_ret_practice_late").tap { |user| CompanyAssignment.create!(user: user, company: late) }
+        expect(archived.map(&:id).max).to be < late.id
+        allow_any_instance_of(User).to receive(:practice_portal_open?).and_wrap_original do |original|
+          original.receiver.id == late_login.id ? false : original.call
+        end
+
+        entry = check(verifier.verify, "active_clock_and_client_portal_reachability")
+
+        expect(entry["status"]).to eq("fail")
+        expect(entry["detail"]["client_portal"]).to include(
+          "practice_copies_ready" => 2, "practice_portals_opened" => 1, "practice_portals_refused" => 1, "practice_portals_all_opened" => false
+        )
       end
 
       it "counts a ready copy with no practice login without failing" do
