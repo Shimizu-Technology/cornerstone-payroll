@@ -406,12 +406,14 @@ describe('NonEmployeeChecksPanel next check number confirmation', () => {
       <NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" {...props} />
     );
 
-    it('ignores a stale 409 from run A after switching to run B', async () => {
+    it('ignores a stale 409 from run A after switching to run B while run B is saving', async () => {
       const saveA = deferred<{ updated_count: number }>();
       api.list.mockImplementation(async ({ pay_period_id }: { pay_period_id: number }) => ({
         non_employee_checks: [pay_period_id === 9 ? checkB : check],
       }));
-      api.updateCheckNumbers.mockReturnValueOnce(saveA.promise);
+      api.updateCheckNumbers
+        .mockReturnValueOnce(saveA.promise)
+        .mockImplementationOnce(() => new Promise(() => {}));
 
       const view = render(panel({ payPeriodId: 8 }));
       const fieldA = await screen.findByRole('textbox', { name: 'Check number for Synthetic vendor' });
@@ -420,11 +422,17 @@ describe('NonEmployeeChecksPanel next check number confirmation', () => {
       await waitFor(() => expect(api.updateCheckNumbers).toHaveBeenCalledOnce());
 
       view.rerender(panel({ payPeriodId: 9 }));
-      expect(await screen.findByRole('textbox', { name: 'Check number for Other run vendor' })).toBeTruthy();
+      const fieldB = (await screen.findByRole('textbox', { name: 'Check number for Other run vendor' })) as HTMLInputElement;
+      await waitFor(() => expect(fieldB.disabled).toBe(false));
+      fireEvent.change(fieldB, { target: { value: '7002' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await waitFor(() => expect(api.updateCheckNumbers).toHaveBeenCalledTimes(2));
+      expect((screen.getByRole('textbox', { name: 'Check number for Other run vendor' }) as HTMLInputElement).disabled).toBe(true);
 
       await act(async () => { saveA.reject(askFirst()); });
+      expect((screen.getByRole('textbox', { name: 'Check number for Other run vendor' }) as HTMLInputElement).disabled).toBe(true);
+      expect(screen.getByText('Saving…')).toBeTruthy();
       expect(screen.queryByText(/Next check number will change/)).toBeNull();
-      expect(screen.queryByText('Saving…')).toBeNull();
     });
 
     it('ignores a late save success from visit 1 after A → B → A without erasing newly typed numbers or calling A callback', async () => {
