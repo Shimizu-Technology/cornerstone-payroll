@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { isReverificationCancelledError } from '@clerk/react/errors';
 import { Link, useLocation } from 'react-router';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -91,7 +92,8 @@ export function EmployeeAppPanel({ companyId, companyName, employeeId, audience,
   const canRevoke = !viewOnly && (access?.can_revoke ?? access?.staff_actions) === true;
   if (canUnlock && access?.status === 'locked' && !access.reset_pending) actions.push('unlock');
   if (canInvite && access.staff_actions && open) actions.push('reset_sign_up');
-  if (audience === 'admin' && !viewOnly && canInvite && access.staff_actions && access.status === 'active' && access.sign_in_method === 'phone') {
+  if (audience === 'admin' && !viewOnly && canInvite && access.can_replace_phone_login === true && access.status === 'active'
+    && access.sign_in_method === 'phone') {
     actions.push('replace_phone_login');
   }
   if (canRevoke && (open || access?.status === 'active' || access?.status === 'former')) actions.push('revoke');
@@ -242,6 +244,11 @@ function EmployeeAppAction({ access, operation, submit, onClose, onSuccess, refr
         identity_check_method: replacesPhone && checkedInPerson ? 'in_person' : undefined,
       }));
     } catch (caught) {
+      // Closing the "confirm it's you" prompt changes nothing.
+      if (isReverificationCancelledError(caught)) {
+        setProblem('Sign-in check cancelled. Nothing was changed.');
+        return;
+      }
       setProblem(caught instanceof Error ? caught.message : 'Could not complete this action. Try again.');
       setAlreadyRegistered(caught instanceof ApiError && (caught.data as { code?: string } | undefined)?.code === 'sign_up_accepted');
       refresh();

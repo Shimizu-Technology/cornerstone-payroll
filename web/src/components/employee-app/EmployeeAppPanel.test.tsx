@@ -30,7 +30,7 @@ function openPanel(access: EmployeeAppAccess, audience: 'client' | 'admin' = 'cl
 }
 
 describe('Employee app panel', () => {
-  afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); auth.isClientViewer = false; });
+  afterEach(() => { cleanup(); vi.resetAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals(); auth.isClientViewer = false; });
 
   it('lets a client manager unlock and turn off access, and sends resets and printed codes to Cornerstone', async () => {
     const manager = { ...employee, invite_delivery: 'email' as const, status: 'locked' as const, locked_until: '2099-06-30T09:00:00Z', can_unlock: true, can_revoke: true };
@@ -198,7 +198,7 @@ describe('Employee app panel', () => {
 
   it('lets staff replace a phone login only after an in-person check and a reason, with their own step-up, then prints the new code', async () => {
     const active = { ...employee, status: 'active' as const, staff_actions: true, can_print_codes: true, activated_at: '2026-12-01T00:00:00Z',
-      sign_in_method: 'phone' as const, sign_in_phone_last4: '0123' };
+      sign_in_method: 'phone' as const, sign_in_phone_last4: '0123', can_replace_phone_login: true };
     const fetchMock = vi.fn<typeof fetch>(async () => Response.json({
       data: { ...active, status: 'invited' },
       print: { name: employee.name, code: 'ABCDEFGHJK', url: 'https://employees.example.test/activate', expires_at: employee.invite_expires_at },
@@ -219,7 +219,13 @@ describe('Employee app panel', () => {
     expect(String(url)).toMatch(/\/admin\/employees\/5\/employee_app\/replace_phone_login$/);
     expect(JSON.parse(String(init?.body))).toEqual({ access_id: 10, reason: 'New number', identity_check_method: 'in_person' });
     expect(mocks.post).not.toHaveBeenCalled();
-    vi.unstubAllGlobals();
+  });
+
+  it('never offers Replace phone login to staff who may not reset two-step sign-in', async () => {
+    openPanel({ ...employee, status: 'active', staff_actions: true, can_print_codes: true, sign_in_method: 'phone',
+      sign_in_phone_last4: '0123', can_replace_phone_login: false }, 'admin');
+    await screen.findByText('Signs in with phone ending 0123');
+    expect(screen.queryByRole('button', { name: 'Replace phone login' })).toBeNull();
   });
 
   it('never offers Replace phone login on the client portal', async () => {

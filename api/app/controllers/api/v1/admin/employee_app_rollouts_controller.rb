@@ -15,8 +15,14 @@ module Api
 
         private
 
+        # Someone who may not replace a phone login is refused before being
+        # asked to step up.
         def require_replace_phone_step_up!
           return unless params[:operation] == "replace_phone_login"
+
+          unless StaffRolePolicy.allowed?(current_user, :reset_two_step_sign_in, company: current_company)
+            return render json: { error: "Only organization admins can replace a phone login" }, status: :forbidden
+          end
 
           require_direct_second_factor_verification!(
             impersonation_error: "Exit Sign in as before replacing a phone login.",

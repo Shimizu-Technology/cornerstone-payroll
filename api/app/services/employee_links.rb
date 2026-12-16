@@ -37,8 +37,7 @@
 # login didn't change. Bind is the one exception, because PayrollInvitation
 # locks the login before it starts: after the link it takes the company and
 # then the employee without waiting (Bind.locked_email_on_file), and fails
-# closed while a contact edit holds either. Clerk calls always happen outside
-# transactions.
+# closed while a contact edit holds either.
 module EmployeeLinks
   class Error < StandardError; end
   class Forbidden < Error; end

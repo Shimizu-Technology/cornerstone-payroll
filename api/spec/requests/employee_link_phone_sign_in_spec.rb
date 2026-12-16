@@ -527,6 +527,44 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(login.reload).to be_active
     end
 
+    it "fails closed when the cross-company check can't answer, and refuses an invite here routed to this login" do
+      allow(EmployeeAccountLink).to receive(:login_has_eligible_link?).and_return(nil)
+      expect { replace! }.to raise_error(EmployeeLinks::Error, EmployeeLinks::ReplacePhoneLogin::OTHER_ACCESS)
+
+      allow(EmployeeAccountLink).to receive(:login_has_eligible_link?).and_call_original
+      other = create(:employee, company: company, first_name: "Alex", last_name: "Cruz", email: nil, date_of_birth: Date.new(1988, 1, 2))
+      routed = printed_code!(other)
+      routed.link.update_columns(claim_user_id: login.id)
+      expect { replace! }.to raise_error(EmployeeLinks::Error, EmployeeLinks::ReplacePhoneLogin::OTHER_ACCESS)
+      expect(login.reload).to be_active
+    end
+
+    it "changes nothing when the new code's address isn't live, and nothing when the invite itself refuses" do
+      allow(EmployeeLinks::AppUrl).to receive(:require_live_address!).and_raise(EmployeeLinks::Error, EmployeeLinks::AppUrl::NOT_LIVE)
+      expect { replace! }.to raise_error(EmployeeLinks::Error, EmployeeLinks::AppUrl::NOT_LIVE)
+      expect(login.reload).to have_attributes(active: true, clerk_id: "user_phone_1")
+
+      allow(EmployeeLinks::AppUrl).to receive(:require_live_address!).and_call_original
+      allow(EmployeeLinks::InviteEligibility).to receive(:check!).and_raise(EmployeeLinks::Error, "Add a hire date first.")
+      expect { replace! }.to raise_error(EmployeeLinks::Error, "Add a hire date first.")
+      expect(invite.link.reload).to be_active
+      expect(login.reload).to have_attributes(active: true, clerk_id: "user_phone_1", sign_in_phone_e164: PHONE)
+      expect(clerk).not_to have_received(:delete_user)
+    end
+
+    it "refuses staff who may not reset two-step sign-in before asking them to step up" do
+      staff.update_columns(clerk_id: "user_plain_admin")
+      replace_request(as: staff, headers: bearer("user_plain_admin", fva: [ 30, 30 ], two_factor_enabled: true))
+
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to eq("error" => "Only organization admins can replace a phone login")
+    end
+
+    it "leaves the staff status empty for a login with neither an email nor a sign-in phone" do
+      replace!
+      expect(EmployeeAppRollout.new(company).send(:sign_in_method_of, login.reload)).to be_nil
+    end
+
     it "is an admin panel action that needs the admin's own fresh second factor, and never a client's" do
       replace_request(headers: bearer("user_org_admin", fva: [ 30, 30 ], two_factor_enabled: true))
       expect(response).to have_http_status(:forbidden)

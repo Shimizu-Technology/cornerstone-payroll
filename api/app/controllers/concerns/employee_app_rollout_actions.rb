@@ -83,6 +83,8 @@ module EmployeeAppRolloutActions
     when "replace_phone_login"
       raise EmployeeLinks::Error, APP_OFF unless rollout.enabled
 
+      # The printed code's address, fixed before the code is issued.
+      @link_origin ||= EmployeeLinks::AppUrl.require_live_address!(current_company)
       EmployeeLinks::ReplacePhoneLogin.call(link: access, reason: reason,
         identity_check_method: params[:identity_check_method], **options)
     end
@@ -201,6 +203,7 @@ module EmployeeAppRolloutActions
     rollout.employee_status(record, access, include_issuer: current_user.staff_member?).merge(
       enabled: rollout.enabled, can_manage_invites: can_manage_invites?,
       staff_actions: staff_actions?, can_print_codes: staff_actions?,
+      can_replace_phone_login: staff_actions? && StaffRolePolicy.allowed?(current_user, :reset_two_step_sign_in, company: current_company),
       can_unlock: manages_access,
       can_revoke: manages_access && (staff_actions? || !access&.former?),
       # A client manager can't re-invite an employee whose own app login was

@@ -47,6 +47,8 @@ export interface EmployeeAppAccess extends EmployeeName {
   /** How the link's login signs in; a phone login shows only its last 4 digits. */
   sign_in_method?: 'email' | 'phone' | null;
   sign_in_phone_last4?: string | null;
+  /** Organization admins only (the people who can reset two-step sign-in). */
+  can_replace_phone_login?: boolean;
   locked_until: string | null;
   reset_pending: boolean;
   can_invite: boolean;
