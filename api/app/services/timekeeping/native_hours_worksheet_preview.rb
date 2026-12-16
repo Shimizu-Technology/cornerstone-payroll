@@ -296,11 +296,12 @@ module Timekeeping
         weekly_threshold_hours = thresholds[:weekly_overtime_threshold_hours]
         daily_threshold_hours = thresholds[:daily_overtime_threshold_hours]
 
-        # The profile check spans the whole workweek, so a real exemption or
+        # The profile checks span the whole workweek, so a real exemption or
         # pay basis change later in the week is still caught.
-        ww_profile_exempt_flags = (ww_start..ww_end).filter_map { |d| employee_work_profile_for(employee.id, d) }
+        ww_confirmed_profiles = (ww_start..ww_end).filter_map { |d| employee_work_profile_for(employee.id, d) }
           .select { |p| p.confirmed? && p.overtime_status != "needs_review" }
-          .map { |p| straight_time_profile?(p) }
+        ww_profile_exempt_flags = ww_confirmed_profiles.map { |p| straight_time_profile?(p) }
+        has_mixed_pay_basis = ww_confirmed_profiles.map(&:pay_basis).uniq.size > 1
 
         # The workweek's regular and overtime split over its approved days
         # through `context_end`, or why it can't be split.
@@ -318,6 +319,8 @@ module Timekeeping
             "unconfirmed_work_profile"
           elsif has_mixed_exemption
             "mixed_exemption_workweek"
+          elsif has_mixed_pay_basis
+            "mixed_pay_basis_workweek"
           elsif has_held_or_inaccessible
             "incomplete_workweek_context"
           end
@@ -337,18 +340,17 @@ module Timekeeping
           ) ]
         end
 
-        # Overtime is allocated in date order, so days after the period end
-        # never change this period's regular and overtime split, and they
-        # belong to the next period's review. They change this period's pay
-        # only through a 29 CFR 778.115 weighted regular rate: when the worker
-        # already has overtime by the period end and the week's hours may be
-        # paid at more than one rate. Then the whole workweek must be complete,
-        # so the weighted rate is never taken from part of the week.
+        # Days after the period end belong to the next period's review. They
+        # change this period's pay only when Timekeeping::LaterWorkweekDays
+        # says so (overtime by the period end at a rate that may vary); then
+        # the whole workweek must be complete, so the weighted rate is never
+        # taken from part of the week.
         context_end = [ ww_end, pay_period.end_date ].min
         ww_entries = all_ww_entries.select { |work_date, _entry| work_date <= context_end }
         incomplete_reason, alloc = evaluate_workweek.call(ww_entries, context_end)
-        if alloc && context_end < ww_end && alloc[:overtime_seconds].positive? &&
-            !single_rate_workweek?(employee, ww_start..ww_end)
+        if alloc && context_end < ww_end &&
+            Timekeeping::LaterWorkweekDays.change_earlier_pay?(employee: employee, dates: ww_start..ww_end,
+              overtime_seconds: alloc[:overtime_seconds])
           trailing_context_ww_starts << ww_start
           context_end = ww_end
           ww_entries = all_ww_entries
@@ -681,6 +683,8 @@ module Timekeeping
           "Employee work profile must be confirmed before calculating overtime or preview pay."
         when "mixed_exemption_workweek"
           "Workweek contains both exempt and nonexempt work profile days; weekly overtime allocation and preview pay are suppressed while worked hours remain preserved."
+        when "mixed_pay_basis_workweek"
+          "The work profile's pay basis changes inside this workweek; weekly overtime allocation and preview pay are suppressed while worked hours remain preserved."
         else
           "Weekly overtime allocation and preview pay are unavailable while the workweek has unapproved or out-of-scope time."
         end
@@ -803,21 +807,19 @@ module Timekeeping
         end
       end
 
-      # Suppress weighted mixed-rate pay while a spanning boundary workweek extending
-      # past pay_period.end_date is not yet complete/final, preventing partial-week drift.
-      # Only a workweek whose later days set this period's pay (overtime by the
-      # period end at a rate that may vary) waits for the week to end.
-      resolved_by_ww.each do |ww_start, entries|
+      # A workweek whose later days set this period's pay (overtime by the
+      # period end at a rate that may vary) waits until the week is over, even
+      # before a second rate is worked or for an unverified profile: a later
+      # day at another rate would change the overtime already earned.
+      resolved_by_ww.each_key do |ww_start|
         ww_end = ww_start + 6.days
         next if contractor
         next unless trailing_context_ww_starts.include?(ww_start) && business_today <= ww_end
 
-        if mixed_workweek_starts.include?(ww_start) || entries.any? { |entry| entry[:work_profile].verified_weighted_mixed_rate? }
-          return suppressed_pay_preview(
-            "provisional_mixed_rate_boundary_workweek",
-            "Weighted mixed-rate pay preview is suppressed while a workweek extending past the pay-period cutoff is still in progress; compensable hours remain preserved."
-          )
-        end
+        return suppressed_pay_preview(
+          "provisional_mixed_rate_boundary_workweek",
+          "Overtime earned before the pay-period cutoff waits until the workweek ends, because hours later in the week at another rate can change its regular rate; compensable hours remain preserved."
+        )
       end
 
       rate_segments = build_rate_segments(resolved_by_ww)
@@ -1563,19 +1565,6 @@ module Timekeeping
 
     def contractor_profile?(profile)
       profile&.pay_basis == "contractor"
-    end
-
-    # Every day of the dates pays at one and the same rate, as build_pay_preview
-    # prices it, so overtime is time and a half of that rate whatever hours the
-    # other days of the workweek hold.
-    def single_rate_workweek?(employee, dates)
-      dates.map do |date|
-        rates = employee.wage_rates_on(date)
-        return false if rates.many?
-
-        rate = rates.first
-        rate ? [ rate.id, rate.rate.to_d ] : [ nil, employee.payroll_compensation_on(date).pay_rate.to_d ]
-      end.uniq.one?
     end
 
     def company_workweek_for(company_id, date)

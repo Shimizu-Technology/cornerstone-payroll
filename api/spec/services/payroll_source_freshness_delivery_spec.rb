@@ -251,6 +251,36 @@ RSpec.describe PayrollSourceFreshness, "late-correction delivery" do
       expect(record_plan!(path: "next_regular_payroll")).to be_persisted
     end
 
+    it "refuses a corrective paycheck committed before a change only an older version 2 seal counts" do
+      employee
+      TenantScope.with_company(company.id) do
+        create(:employee_work_profile, employee: employee, company: company, confirmed_by: admin,
+          mixed_rate_pay_basis: "weighted_average_778_115")
+      end
+      other = native_employee!(company, first_name: "Noa", last_name: "Hourly")
+      other_subject = clock_subject!(company, other)
+      approve!
+      # The approval seal as the code before evidence version 3 wrote it: it
+      # counts every worker's time after the period end.
+      TenantScope.with_company(company.id) do
+        legacy = service.evidence.as_of(2)
+        PayrollSourceSeal.create!(company_id: company.id, pay_period_id: period.id, stage: "staff_approval",
+          payable_revision_digest: legacy.payable_revision_digest, source_digest: legacy.source_digest,
+          native_manifest_digest: legacy.native_manifest_digest, source_watermark_at: legacy.source_watermark_at,
+          spanning_started_on: legacy.spanning_started_on, spanning_ended_on: legacy.spanning_ended_on,
+          material_ended_on: legacy.material_ended_on, sealed_by: admin, sealed_at: period.reload.approved_at,
+          evidence: { "version" => 2, "entries" => legacy.entries })
+      end
+      early = travel_to(Time.find_zone!("Pacific/Guam").local(2026, 11, 18, 10)) { corrective_for!(employee_on_check: other) }
+      travel_to Time.find_zone!("Pacific/Guam").local(2026, 11, 18, 11)
+      # Thursday Nov 19 is after the period end: only the version 2 seal counts it.
+      native_shift!(company: company, subject: other_subject, activation: activation, work_date: Date.new(2026, 11, 19))
+
+      expect(status.fetch("changes")).to contain_exactly(include("employee_id" => other.id, "work_date" => "2026-11-19"))
+      expect(status.fetch("current_watermark_at")).to eq(Time.current.utc.iso8601(6))
+      expect { record_plan!(path: "corrective_paycheck", target: early) }.to corrective_error(/issued before this change was found/)
+    end
+
     it "refuses a corrective paycheck committed before the change was found" do
       approve!
       early = travel_to(Time.find_zone!("Pacific/Guam").local(2026, 11, 18, 8)) { corrective_for! }

@@ -296,7 +296,7 @@ RSpec.describe PayrollSourceFreshness do
   end
 
   describe "evidence coverage" do
-    it "invalidates a weighted mixed-rate run for time on the trailing days of its last workweek" do
+    it "leaves a weighted mixed-rate worker's trailing days out while they have no overtime by the period end" do
       employee
       TenantScope.with_company(company.id) do
         create(:employee_work_profile, employee: employee, company: company, confirmed_by: admin,
@@ -305,17 +305,15 @@ RSpec.describe PayrollSourceFreshness do
       period = period_with_native_time!
       approve!(period)
       seal = PayrollSourceSeal.find_by!(pay_period_id: period.id)
-      expect(seal.material_ended_on).to eq(Date.new(2026, 11, 21))
+      expect(seal.material_ended_on).to eq(PayrollSourceFreshnessFixture::PERIOD_END)
 
       # Thursday Nov 19 is after the period end but inside its last workweek.
       native_shift!(company: company, subject: subject_row, activation: activation, work_date: Date.new(2026, 11, 19))
 
-      expect { commit!(period) }.to raise_error(PayPeriodLifecycleService::CommitConflict) { |error|
-        expect(error.code).to eq("payroll_source_changed")
-      }
+      expect { commit!(period) }.not_to raise_error
     end
 
-    it "counts trailing days only for the weighted worker, and still compares a version 2 seal with everyone's" do
+    it "records the version 2 evidence for older seals, and still compares a version 2 seal with everyone's trailing days" do
       employee
       TenantScope.with_company(company.id) do
         create(:employee_work_profile, employee: employee, company: company, confirmed_by: admin,
@@ -323,7 +321,6 @@ RSpec.describe PayrollSourceFreshness do
       end
       other = native_employee!(company, first_name: "Noa", last_name: "Hourly")
       other_subject = clock_subject!(company, other)
-      # Thursday Nov 19 is after the period end but inside its last workweek.
       native_shift!(company: company, subject: other_subject, activation: activation, work_date: Date.new(2026, 11, 19))
       period = period_with_native_time!
       approve!(period)
@@ -331,15 +328,16 @@ RSpec.describe PayrollSourceFreshness do
       TenantScope.with_company(company.id) do
         service = described_class.new(period.reload)
         current = service.evidence
-        expect(current.material_ended_on).to eq(Date.new(2026, 11, 21))
+        expect(current.material_ended_on).to eq(PayrollSourceFreshnessFixture::PERIOD_END)
         expect(current.entries.map { |row| row["employee_id"] }.compact.uniq).to eq([ employee.id ])
-        expect(current.trailing_entries).to contain_exactly(include("kind" => "shift", "employee_id" => other.id,
-          "work_date" => "2026-11-19"))
+        # Version 2 ran every worker's evidence to the span end for a weighted profile.
         version_2 = current.as_of(2)
+        expect(version_2.material_ended_on).to eq(Date.new(2026, 11, 21))
         expect(version_2.entries.map { |row| row["employee_id"] }.compact.uniq).to contain_exactly(employee.id, other.id)
+        expect(version_2.source_watermark_at).to be >= current.source_watermark_at
 
         seal = PayrollSourceSeal.find_by!(pay_period_id: period.id)
-        expect(seal.evidence).to include("version" => 3, "trailing_entries" => current.trailing_entries)
+        expect(seal.evidence).to include("version" => 3, "version_2_source_digest" => version_2.source_digest)
         expect(described_class.source_digest_as_of(seal, 2)).to eq(version_2.source_digest)
         expect(described_class.source_digest_as_of(seal, 1)).to eq(current.as_of(1).source_digest)
 
