@@ -91,13 +91,19 @@ function draftFor(data: OperatingProfileResponse): Settings {
   const version = data.history[0] ?? data.effective;
   // Firm-defaultable settings start from what payroll resolves (layered_settings): a version that
   // inherits a value stores nothing for it, so its options alone would show the platform default and
-  // a save would turn the inherited value into an override. A scheduled version keeps its own values.
+  // a save would turn the inherited value into an override. A scheduled version keeps its own values,
+  // except a setting reset to inherited there, which still has its old value in options: it starts
+  // from what it inherits on the version's start date.
   const scheduled = version.effective_on > data.as_of;
   const layered = new Map((data.layered_settings?.settings ?? []).map((setting) => [setting.key, setting.value]));
+  const scheduledLayered = new Map((data.scheduled_layered_settings?.settings ?? []).map((setting) => [setting.key, setting.value]));
+  const inherits = (key: string) => version.legacy_pinned === false && Array.isArray(version.explicit_override_keys)
+    && scheduledLayered.has(key) && !version.explicit_override_keys.includes(key);
   return Object.fromEntries(data.catalog.map((field) => {
     const value: unknown = field.storage === 'column'
       ? version[field.id as keyof typeof version]
       : field.id.split('.').reduce<unknown>((node, key) => (node as Record<string, unknown> | null)?.[key], version.options);
+    if (scheduled && inherits(field.id)) return [field.id, scheduledLayered.get(field.id) as SettingValue];
     if (layered.has(field.id) && !(scheduled && value !== undefined)) return [field.id, layered.get(field.id) as SettingValue];
     return [field.id, (value === undefined ? field.default : value) as SettingValue];
   }));
