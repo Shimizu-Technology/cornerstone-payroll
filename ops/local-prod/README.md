@@ -35,13 +35,51 @@ All state lives in `~/.local/share/cornerstone-local-prod` (override with `LOCAL
 - `certs/`, `mail/` (captured mail, one JSON file per message), `web/`, `Caddyfile`;
 - `storage/` (Active Storage and the R2 service's disk objects, through `LOCAL_STORAGE_ROOT`).
 
-Clerk keys are read from `~/.config/shimizu/clerk-payroll-local.env` and are never printed. `clerk_setup.py` changes an instance only if it is a development instance and either:
-- its id matches an optional `CLERK_INSTANCE_ID=ins_…` line in that file, or
-- it already allows at least one origin, and every one is under `.localhost`.
+Clerk keys are read from `~/.config/shimizu/clerk-payroll-local.env` and are never printed. Every Clerk call goes through the Clerk target guard (below).
 
-A brand-new instance with no allowed origins needs the `CLERK_INSTANCE_ID` line.
+### Clerk target guard
 
-So a staging or shared test instance is never repointed.
+`clerk_guard.py` (scripts) and `LocalDeployment::ClerkTarget` (Rails, through the HTTP guard) refuse any Clerk request that changes something unless all of these hold:
+
+- **The pin.** The operator-approved instance id is `instance_id` in `clerk-instance.pin`, committed and owned by Leon in `.github/CODEOWNERS`. It's read from the checked-out tree, never from the keys file. A `CLERK_INSTANCE_ID` in the keys file is ignored, and refused if it differs. Until the pin names an instance, real Clerk mode refuses to start.
+- **No overrides in audit mode.** With `LOCAL_PROD_AUDIT_RUN` set, `LOCAL_PROD_CLERK_ENV` and `CLERK_ENV_FILE` are refused, and the keys come only from the default file.
+- **The credential is the pinned instance's.** `sk_test_` only. `GET /v1/instance` must report the pinned id and `environment_type` `development`.
+- **The frontend host is the pinned instance's.** Both publishable keys decode to one `*.clerk.accounts.dev` host, and `CLERK_ISSUER` is that host. The host's public JWKS and the Backend API's `GET /v1/jwks` must hold the same key ids and key material.
+- **The outgoing key is the verified one.** In `DEPLOYMENT_ENV=local`, every non-GET request to a Clerk host is refused unless its bearer token hashes to the verified secret key. That covers `PayrollInvitation`, `RevokeEmployeeAppClerkJob`, `ClerkInvitationService` and any later writer.
+- **No unknown users.** Before provisioning or reconciling, the guard reads every page of `GET /users`. Each user must be either:
+  - a managed identity: in `~/.cplp/clerk-inventory.json` with `external_id` `cplp:<key>`; or
+  - a mirror-owned surplus user: primary address is one of `fixtures.json`'s other fixture addresses.
+  Anything else stops the run with nothing changed.
+
+### Managed identities (`fixtures.json`)
+
+`fixtures.json` (hashed in `fixtures.lock`) lists every identity, all `+clerk_test@example.com`:
+
+| Key | Role | Grants |
+|---|---|---|
+| `payroll-admin` | `super_admin` | the staff admin |
+| `qa-superadmin` | `super_admin` | |
+| `qa-admin` | `org_admin` | may manage the employee-app switch |
+| `qa-accountant` | `accountant` | Kitchen, Catering |
+| `qa-manager` | `manager` | Kitchen |
+| `qa-client-manager`, `qa-client-viewer` | `client` (manager, viewer) | Kitchen |
+| `qa-time-supervisor` | `time_supervisor` | Kitchen, reviewer of the `kitchen-floor` group |
+| `qa-employee-kitchen` | `portal_employee` | linked to Employee 01 |
+| `qa-employee-catering` | `portal_employee` | linked to Employee 11 |
+| `qa-tax-client` | `tax_client` | its own Tax profile, active self link |
+
+Employee 07 on Kitchen keeps an unlinked address (`qa-employee-07+clerk_test@example.com`) for invitation tests.
+
+`up.sh` runs `clerk_setup.py provision`: it creates what's missing and adopts an identity's own user whose inventory entry is gone. An audit run (start and reset) runs `clerk_setup.py reconcile`, with a re-read after each step:
+1. delete mirror-owned surplus users (each re-read first);
+2. revoke pending invitations;
+3. remove extra addresses and phone numbers, and reset names, the primary address and `external_id`;
+4. revoke all sessions;
+5. provision, then compare every user and invitation with the manifest.
+
+A reset refuses to finish while an identity the inventory recorded with TOTP has lost it.
+
+**TOTP.** Each identity enrolls on its first sign-in, through its own session (`qa_browser.mjs`). The seed goes straight into Keychain item `cornerstone-local-qa-<role>` (for example `cornerstone-local-qa-admin`) through `qa_secrets.py`, which never prints it. The enrollment is recorded in the inventory. `qa_secrets.py totp-code <key>` prints a current code.
 
 ### Safety rails
 
@@ -85,27 +123,31 @@ ops/local-prod/maint.sh rls:status
 
 The first `up.sh` seeds only the files listed in `fixtures.lock`, each checked against its SHA-256 before the first one runs (one mismatch stops the run with nothing written). `db/seeds.rb` itself refuses `DEPLOYMENT_ENV=local` and `staging`.
 - the tax tables and consent wording (`local_prod:synthetic:seed`: the reference seed files, in `db/seeds.rb`'s order);
-- a fictional demo organization ("Cornerstone Payroll Local") with its demo office company (fixture key `cornerstone-office`) and one super admin (`payroll.admin+clerk_test@example.com`) (`local_prod:synthetic:bootstrap`, which runs `bootstrap.rb`);
+- a fictional demo organization ("Cornerstone Payroll Local") with its demo office company (fixture key `cornerstone-office`) and the managed identities above with their grants (`local_prod:synthetic:bootstrap`, which runs `bootstrap.rb`);
 - the Harbor Finch demo employers (`DemoCompany::Seed`);
-- the Employee App Terms and Privacy Notice files `fixtures.lock` pins, recorded as a draft.
+- the Employee App Terms and Privacy Notice files `fixtures.lock` pins, recorded as a draft;
+- Kitchen's timekeeping fixtures (`fixtures.json` `timekeeping`):
+  - `timekeeping.phone_clock` on, through `ModuleSwitch` with an audit entry (demo setup reserves it; this is the recorded override);
+  - one site pinned at fixed fictional coordinates, and an enabled location policy (`require`);
+  - active site assignments for Employee 01 (phone) and Employee 02 (kiosk). Bootstrap refuses a worker who isn't active or has a termination (the seed terminates Employee 04);
+  - Employee 02's kiosk PIN. `up.sh` generates it into Keychain item `cornerstone-local-kiosk-pin-employee-02`, and bootstrap gets it on standard input only. Read it with `security find-generic-password -a cornerstone-local-prod -s cornerstone-local-kiosk-pin-employee-02 -w`, piped straight into what needs it.
 
 After a reviewed change to a listed file, refresh its hash with `cd api && bundle exec rails local_prod:synthetic:relock` and review the diff. `api/spec/lib/local_prod/synthetic_seed_trace_spec.rb` fails when a synthetic seed autoloads an application file the lock lists neither as `data` nor as reviewed `code`.
 
 A fresh build that fails marks its home `FAILED`; `up.sh` never reuses it. Purge it with `down.sh --purge`.
 
-The employee app switch, subdomains and invitations stay off. Turn them on in the app, as staff would in production.
+Bootstrap leaves the employee app switch off. `up.sh`'s last phase, `activate_tenants`, runs once RLS is enforced and Caddy and the employee API are healthy. `qa-admin` signs in with TOTP (the step-up) and turns on Kitchen's employee app and web address through the staff API. Catering stays off. Both outcomes are read back into `activation.json`, and a failure fails `up.sh`. Stub mode records the phase as skipped.
 
 ### Signing in
 
-- **Staff:** `payroll.admin+clerk_test@example.com`. The password is `LP_STAFF_PASSWORD` in `secrets.env`.
-- **Other `+clerk_test` addresses:** use email code `424242`.
+- **Every identity:** its `+clerk_test` address, email code `424242`, then the TOTP code from `qa_secrets.py totp-code <key>`. There are no passwords.
 - **Demo allow-list (`DEMO_EMAIL_ALLOWLIST`):** `up.sh` sets a safe fictional default list (`demo.client+clerk_test@example.com,demo.employee+clerk_test@example.com,demo.manager+clerk_test@example.com,demo.viewer+clerk_test@example.com`) so demo client logins and demo employee invitations can be tested. Override with `LOCAL_PROD_DEMO_EMAIL_ALLOWLIST='...'` before running `up.sh`.
 - **Sign in as (`VIEW_AS_READY`):** `up.sh` sets `VIEW_AS_READY=true` by default (override with `LOCAL_PROD_VIEW_AS_READY=false`) so super admins granted `users.view_as_allowed=true` can test view-only support sessions.
 - **Sessions:** Clerk keeps them per host, so the staff site and each employee address sign in separately.
 
 ### Clerk stub mode
 
-`LOCAL_PROD_CLERK_MODE=stub` replaces `clerk_setup.py` with `clerk_stub.py`, which makes no Clerk request: it writes a fictional staff user id and records, in `clerk-stub.json`, every Clerk connection anything in it attempted (`up.sh` and `smoke.sh` require none). The app gets inert Clerk settings, nothing reads the Clerk keys file, and `smoke.sh` skips the browser sign-in. A home keeps the Clerk mode it was built with. Without the flag, nothing changes.
+`LOCAL_PROD_CLERK_MODE=stub` replaces `clerk_setup.py` with `clerk_stub.py`, which makes no Clerk request. It writes a fictional user id for every identity in `fixtures.json` and records, in `clerk-stub.json`, every Clerk connection anything in it attempted (`up.sh` and `smoke.sh` require none). The app gets inert Clerk settings and a stub MFA attestation that says so. Nothing reads the Clerk keys file, `activate_tenants` is skipped, and `smoke.sh` skips the browser sign-in. A home keeps the Clerk mode it was built with. Without the flag, nothing changes.
 
 ```sh
 LOCAL_PROD_CLERK_MODE=stub LOCAL_PROD_HOME=~/.cplp/$(openssl rand -hex 4) ops/local-prod/up.sh
@@ -120,7 +162,7 @@ ops/local-prod/audit.sh abort   # stop and purge the current run's home
 ```
 
 - One run at a time: `start`, `reset` and `abort` hold an exclusive lock on `~/.cplp/audit.lock`. A second one refuses. A lock whose recorded holder is gone is broken only when no mirror process is running.
-- `start` needs a committed checkout. It writes the home's `run.json` (run id, full SHA, home, start time) before `up.sh`, and runs `up.sh` with `LOCAL_PROD_AUDIT_RUN` set; `up.sh` then refuses without a matching `run.json`, and refuses `LOCAL_PROD_CLERK_ENV` and `LOCAL_PROD_PG_BIN`. Until the Clerk guard arrives (M1.2), audit runs use Clerk stub mode.
+- `start` needs a committed checkout. It writes the home's `run.json` (run id, full SHA, home, start time) before `up.sh`, and runs `up.sh` with `LOCAL_PROD_AUDIT_RUN` set. `up.sh` then refuses without a matching `run.json`, and refuses `LOCAL_PROD_CLERK_ENV`, `CLERK_ENV_FILE`, `LOCAL_PROD_PG_BIN` and `LOCAL_PROD_REQUIRE_MFA=false`. An audit run uses real Clerk mode with `clerk_setup.py reconcile`, or `LOCAL_PROD_CLERK_MODE=stub`. `run.json` and `current.json` record the mode, and a reset keeps it.
 - A failed start purges its `FAILED` home. `~/.cplp/current.json` names the run in progress.
 - The dev-lifecycle baseline, status and machine profile at start go in the home's `lifecycle/`.
 - `checkpoint`, `finish` and `verify` refuse until M1.4.
@@ -135,9 +177,46 @@ mkcert -install
 
 It asks for the Mac's login password at `Password:` in Terminal (this is `sudo`, to add the root to the System keychain). macOS may then show a dialog asking to change certificate trust settings: enter the same password and click **Update Settings**. Undo it with `mkcert -uninstall`.
 
+## Operator setup (once, in the Clerk dashboard)
+
+Real Clerk mode needs these steps in the "Cornerstone Payroll Local" development instance. Only an operator does them; agents never do. Until they're done, use `LOCAL_PROD_CLERK_MODE=stub`.
+
+1. **Turn on MFA.** Under User & authentication, turn on Authenticator application (TOTP). Leave Clerk's own **Require multi-factor authentication** off, as in production: `REQUIRE_MFA` enforces it, and each identity enrolls on its first sign-in.
+2. **Keep email-code sign-in.** Email verification code must stay a sign-in option. `+clerk_test` addresses take `424242`.
+3. **Add the session claim.** Under Sessions, add `"two_factor_enabled": "{{user.two_factor_enabled}}"` to the session token's custom claims.
+4. **Check Test mode.** Make sure Test mode is on.
+5. **Save the evidence.** Take one dated screenshot showing Test mode, Authenticator application and the session-token claim. Save it as `~/.config/shimizu/clerk-payroll-local-mfa-YYYY-MM-DD.png`.
+6. **Fill in the pin.** Copy the instance id (`ins_…`, from the dashboard's instance settings). Then fill in `ops/local-prod/clerk-instance.pin`:
+   ```
+   instance_id=ins_…
+   mfa_evidence=clerk-payroll-local-mfa-YYYY-MM-DD.png
+   mfa_evidence_sha256=<shasum -a 256 of the screenshot>
+   ```
+   Commit it through a PR (Leon owns it in CODEOWNERS).
+7. **Check the target.** Run `python3 -I ops/local-prod/clerk_guard.py verify ~/.config/shimizu/clerk-payroll-local.env` once. It makes read-only requests only. It prints the verified instance, its frontend host and the key's SHA-256.
+
+The first real `up.sh` or `audit.sh start` refuses any user the instance already has that isn't a fixture identity. Delete those users in the dashboard first.
+
 ## Known differences from production
 
-- **Two-step sign-in is off** (`REQUIRE_MFA=false`). The Clerk development instance has no authenticator app or backup codes turned on, and the Backend API can't change that. So the switch page's MFA check shows *waived*, as in production before the MFA rollout. Because local-prod sets `DEPLOYMENT_ENV=local`, the G-20 live-client RLS/MFA drift gate (`EmployeeAppSwitch::Enforcement`) is intentionally inactive here so live-shaped companies stay testable with `LOCAL_PROD_REQUIRE_MFA=false` or `LOCAL_PROD_RLS_PHASE=shadow`. In production (`DEPLOYMENT_ENV=production`, or if `DEPLOYMENT_ENV` is missing under `RAILS_ENV=production`), that gate requires `REQUIRE_MFA=true`, `RLS_CONTEXT_GUARD_MODE=raise`, `RLS_DATABASE_URL` as non-bypass `payroll_app`, and all protected tables enforced with the kill switch off. To rehearse the full production posture locally, enable Authenticator app (and the `two_factor_enabled` session-token claim) for "Cornerstone Payroll Local" in the Clerk dashboard, run `up.sh` with `LOCAL_PROD_RLS_PHASE=enforced` (the default) and `LOCAL_PROD_REQUIRE_MFA=true`, and add `CLERK_MFA_ATTESTED_INSTANCE_ID` and `CLERK_MFA_EVIDENCE_REF` to `up.sh`'s common environment for the readiness check. With it on and no second factor available, every sign-in (staff, client and employee) stops at two-step setup, which is how the gate itself can be checked.
+- **Two-step sign-in is on** (`REQUIRE_MFA=true`) in both service environments. `CLERK_MFA_ATTESTED_INSTANCE_ID` is the pinned instance, and `CLERK_MFA_EVIDENCE_REF` is the dated screenshot and its SHA-256, so the switch page's `mfa` check passes. `readiness.rb` and the smoke check no longer accept *waived*. Stub mode writes a stub attestation that names no instance. Outside audit runs, `LOCAL_PROD_REQUIRE_MFA=false` still turns MFA off. Because local-prod sets `DEPLOYMENT_ENV=local`, the G-20 live-client RLS/MFA drift gate (`EmployeeAppSwitch::Enforcement`) is intentionally inactive here. In production (`DEPLOYMENT_ENV=production`, or if `DEPLOYMENT_ENV` is missing under `RAILS_ENV=production`), that gate requires all of these:
+  - `REQUIRE_MFA=true`;
+  - `RLS_CONTEXT_GUARD_MODE=raise`;
+  - `RLS_DATABASE_URL` as the non-bypass `payroll_app`;
+  - every protected table enforced, with the kill switch off.
+- **The kiosk lookup key is derived here.** `Timekeeping::KioskLookupKey` derives it from the mirror's own `SECRET_KEY_BASE` only when `DEPLOYMENT_ENV=local` passes `LocalDeployment.validate!`. Hosted production and staging still need the `TIMEKEEPING_KIOSK_PIN_LOOKUP_KEY_V*` credential (`ProductionReadiness` checks it).
+
+## Timekeeping journeys (real Clerk mode)
+
+```sh
+ops/local-prod/journeys/run.sh
+```
+
+Headless Playwright runs both journeys, because T3's preview tools can't emulate geolocation:
+- **Phone clock-in** (`journeys/phone_clock.mjs`). The browser grants geolocation inside the Kitchen site's radius, and `qa-employee-kitchen` clocks in.
+- **Kiosk** (`journeys/kiosk.mjs`). `qa-admin` creates a time clock for the Kitchen site, the kiosk pairs, and Employee 02 clocks in with the PIN from Keychain.
+
+`journeys/punches.rb` then reads `timekeeping_punches` as `payroll_app` in Kitchen's context. It requires a `phone` row for Employee 01 with location result `inside`, and a `kiosk` row for Employee 02 carrying the paired device's id.
 - **`production:readiness` fails these lines on purpose:**
   - "this is a hosted deployment, not a local production copy";
   - live Clerk keys (`pk_live_`);
