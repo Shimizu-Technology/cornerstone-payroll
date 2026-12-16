@@ -55,13 +55,13 @@ module TaxStaffAccess
         !TaxPracticeNativeMaster.enabled?(organization)
     end
 
-    # Whether the organization's Tax staff now work in Payroll's own Tax
-    # workspace: the native master is on, or org.tax_practice.workspace is.
-    # Read through organization_module_runtime_state like Tax Practice's own
-    # gate, so the answer holds in any scope.
+    # Whether the organization's Tax staff can currently open Payroll's own Tax
+    # workspace (org.tax_practice.workspace). Read through
+    # organization_module_runtime_state like Tax Practice's own gate, so the
+    # answer holds in any scope and stays false when the workspace is off even
+    # if the native master remains enabled.
     def native_workspace_on?(organization)
       return false unless organization.is_a?(Organization) && organization.id.present?
-      return true if TaxPracticeNativeMaster.enabled?(organization)
 
       sql = ActiveRecord::Base.sanitize_sql_array([
         RUNTIME_STATE_SQL, OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY, organization.id

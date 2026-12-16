@@ -146,7 +146,7 @@ RSpec.describe TaxCutover::ReadinessChecker do
 
       expect(result[:blockers]).to eq([])
       expect(result[:ok]).to be(true)
-      expect(check(result, "tax_admin_grants")).to include(status: "pass", active_grants: 1, active_admin_grants: 1)
+      expect(check(result, "tax_admin_grants")).to include(status: "pass", active_grants: 1, active_admin_grants: 1, eligible_admin_grants: 1)
       expect(check(result, "tax_portal_email_hold")).to include(status: "pass", held: true, reason: "env_unset")
       expect(check(result, "native_master_off")).to include(status: "pass", native_master_enabled: false)
       expect(check(result, "tax_staff_shared_login")).to include(flag_enabled: true, switch_on: false)
@@ -161,7 +161,9 @@ RSpec.describe TaxCutover::ReadinessChecker do
       )
       expect(check(result, "work_hour_staff_links")).to include(active: 1, employee: 0, no_payroll: 1)
       expect(check(result, "practice_choices")).to include(active_by_source: { "cornerstone_tax" => { "client" => 1 } })
-      expect(check(result, "staff_time_history")).to include(completed_imports: 1, in_progress_imports: 0, open_review_items: 0)
+      expect(check(result, "staff_time_history")).to include(
+        completed_imports: 1, in_progress_imports: 0, latest_import_status: "completed", open_review_items: 0
+      )
       expect(check(result, "website_publisher")).to include(
         provider: "netlify", configured: true, netlify_site_name_prefix_valid: true, netlify_api_token_present: true
       )
@@ -312,6 +314,68 @@ RSpec.describe TaxCutover::ReadinessChecker do
         "work_hour_staff_links", "practice_choices", "staff_time_history", "kiosk_wording_approval")
       expect(check(result, "tax_portal_email_hold")).to include(held: true, reason: "invalid_configuration")
       expect(check(result, "kiosk_wording_approval")).to include(approved: false, approved_revision: nil)
+    end
+
+    it "excludes inactive or ineligible users from eligible Tax admin grants while keeping total active counts" do
+      ready_for_cutover!
+      system { admin.update!(active: false) }
+
+      deactivated = checker.call
+      expect(deactivated[:blockers]).to include("tax_admin_grants")
+      expect(check(deactivated, "tax_admin_grants")).to include(
+        status: "fail", active_grants: 1, active_admin_grants: 1, eligible_admin_grants: 0
+      )
+
+      ineligible = create(:user, organization: organization, company: company, role: :employee)
+      system do
+        TaxStaffAccessGrant.create!(organization: organization, user: ineligible, tax_role: "admin", status: "active",
+          granted_at: Time.current)
+      end
+
+      still_ineligible = checker.call
+      expect(still_ineligible[:blockers]).to include("tax_admin_grants")
+      expect(check(still_ineligible, "tax_admin_grants")).to include(
+        status: "fail", active_grants: 2, active_admin_grants: 2, eligible_admin_grants: 0
+      )
+
+      eligible = create(:user, organization: organization, company: company, role: :admin)
+      system do
+        TaxStaffAccessGrant.create!(organization: organization, user: eligible, tax_role: "admin", status: "active",
+          granted_at: Time.current)
+      end
+
+      recovered = checker.call
+      expect(recovered[:blockers]).not_to include("tax_admin_grants")
+      expect(check(recovered, "tax_admin_grants")).to include(
+        status: "pass", active_grants: 3, active_admin_grants: 3, eligible_admin_grants: 1
+      )
+    end
+
+    it "requires the latest Staff Time History import to be completed and clears once a newer import completes" do
+      ready_for_cutover!
+      TenantScope.with_company(company.id) do
+        TimekeepingHistoryImport.create!(company: company, export_id: "preflight-2-stopped", manifest_checksum: "b" * 64, manifest: {},
+          range_start: Date.new(2026, 7, 1), range_end: Date.new(2026, 9, 30), chunk_count: 2, next_chunk: 1, status: "stopped",
+          stopped_at: Time.current, started_by_user: admin, stopped_by_user: admin)
+      end
+
+      stopped = checker.call
+      expect(stopped[:blockers]).to include("staff_time_history")
+      expect(check(stopped, "staff_time_history")).to include(
+        status: "fail", completed_imports: 1, stopped_imports: 1, latest_import_status: "stopped", open_review_items: 0
+      )
+
+      TenantScope.with_company(company.id) do
+        TimekeepingHistoryImport.create!(company: company, export_id: "preflight-3-completed", manifest_checksum: "c" * 64, manifest: {},
+          range_start: Date.new(2026, 7, 1), range_end: Date.new(2026, 9, 30), chunk_count: 2, next_chunk: 2, status: "completed",
+          completed_at: Time.current, started_by_user: admin)
+      end
+
+      recovered = checker.call
+      expect(recovered[:blockers]).not_to include("staff_time_history")
+      expect(check(recovered, "staff_time_history")).to include(
+        status: "pass", completed_imports: 2, stopped_imports: 1, latest_import_status: "completed", open_review_items: 0
+      )
     end
   end
 

@@ -248,14 +248,25 @@ RSpec.describe UserInviteEmailService do
       expect(html).not_to include("https://payroll.example.test/tax")
     end
 
-    it "points at Payroll's own Tax workspace once the native master is on" do
+    it "points at Payroll's own Tax workspace once the native master and workspace are on" do
       native_clock_master_on!(organization)
+      tax_workspace_on!
       html = invite_html
       expect(html).not_to include("https://tax.example.test")
       expect(html).not_to include("Cornerstone Tax staff entrance")
       expect(html).to include(%(and open <strong style="color: #111827;">Tax</strong>:))
       expect(html).to include(%(href="https://payroll.example.test/tax"))
       expect(html).to include("then sign in to Cornerstone Payroll and open Tax.")
+    end
+
+    it "uses administrator guidance when the native master is on but the workspace switch is closed" do
+      native_clock_master_on!(organization)
+      html = invite_html
+      expect(html).not_to include("https://tax.example.test")
+      expect(html).not_to include("https://payroll.example.test/tax")
+      expect(html).not_to include("Cornerstone Tax staff entrance")
+      expect(html).to include("firm administrator</strong> where to sign in for your approved Tax practice work.")
+      expect(html).to include("then ask your firm administrator where to sign in for Tax work.")
     end
 
     it "points at the Tax workspace after shared login is retired, in words when FRONTEND_URL isn't usable" do
@@ -290,6 +301,7 @@ RSpec.describe UserInviteEmailService do
 
     it "resolves the destination once per invitation" do
       native_clock_master_on!(organization)
+      tax_workspace_on!
       expect(TaxStaffAccess::EntranceUrl).to receive(:native_workspace_on?).once.and_call_original
       expect(TaxStaffAccess::EntranceUrl).to receive(:legacy_entrance_open?).once.and_call_original
       html = invite_html

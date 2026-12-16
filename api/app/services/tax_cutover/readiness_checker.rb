@@ -133,8 +133,16 @@ module TaxCutover
       record("organization_active", true, demo: @organization.demo?)
       section("tax_admin_grants") do
         grants = TaxStaffAccessGrant.active.for_organization(@organization.id)
-        admins = grants.where(tax_role: "admin").count
-        record("tax_admin_grants", admins.positive?, active_grants: grants.count, active_admin_grants: admins)
+        active_admins = grants.where(tax_role: "admin").count
+        eligible_admins = User.active
+          .where(organization_id: @organization.id)
+          .joins(ActiveRecord::Base.sanitize_sql_array(
+            [ "CROSS JOIN LATERAL tax_staff_grant_lookup(users.id, ?) AS tax_grant", @organization.id ]
+          ))
+          .where("tax_grant.tax_role = ?", "admin")
+          .count
+        record("tax_admin_grants", eligible_admins.positive?, active_grants: grants.count,
+          active_admin_grants: active_admins, eligible_admin_grants: eligible_admins)
       end
       section("practice_company_matches_profitability") do
         setting_company_id = ClientProfitabilitySetting.where(organization_id: @organization.id).pick(:practice_company_id)
@@ -278,13 +286,17 @@ module TaxCutover
     end
 
     def staff_time_history_check
-      imports = TimekeepingHistoryImport.where(company_id: @company.id).group(:status).count
+      scope = TimekeepingHistoryImport.where(company_id: @company.id)
+      imports = scope.group(:status).count
+      latest_status = scope.recent_first.pick(:status)
+      reported_latest = TimekeepingHistoryImport::STATUSES.include?(latest_status) ? latest_status : (latest_status && UNRECOGNIZED)
       open_items = TimekeepingHistoryReconciliationItem.unresolved.where(company_id: @company.id).count
       completed = imports.fetch("completed", 0)
       in_progress = imports.fetch("in_progress", 0)
-      record("staff_time_history", completed.positive? && in_progress.zero? && open_items.zero?,
+      passed = completed.positive? && in_progress.zero? && latest_status == "completed" && open_items.zero?
+      record("staff_time_history", passed,
         completed_imports: completed, in_progress_imports: in_progress, stopped_imports: imports.fetch("stopped", 0),
-        open_review_items: open_items)
+        latest_import_status: reported_latest, open_review_items: open_items)
     end
 
     def website_publisher_check

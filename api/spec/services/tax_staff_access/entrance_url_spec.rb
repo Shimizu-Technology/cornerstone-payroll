@@ -118,19 +118,19 @@ RSpec.describe TaxStaffAccess::EntranceUrl do
   describe ".native_workspace_on?" do
     let(:organization) { create(:organization) }
 
-    it "follows the native master or the open Tax Practice workspace switch" do
+    it "follows the open Tax Practice workspace switch even when the native master is on" do
       expect(described_class.native_workspace_on?(organization)).to be(false)
       expect(described_class.native_workspace_on?(nil)).to be(false)
+
+      native_only = create(:organization)
+      native_clock_master_on!(native_only)
+      expect(described_class.native_workspace_on?(native_only)).to be(false)
 
       TenantScope.as_system(reason: "Spec Tax workspace switch") do
         OrganizationModuleSwitch.create!(organization: organization, key: OrganizationModuleSwitch::TAX_PRACTICE_WORKSPACE_KEY,
           turned_on_at: Time.current)
       end
       expect(described_class.native_workspace_on?(organization)).to be(true)
-
-      native_only = create(:organization)
-      native_clock_master_on!(native_only)
-      expect(described_class.native_workspace_on?(native_only)).to be(true)
     end
   end
 
