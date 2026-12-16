@@ -122,7 +122,16 @@ RSpec.describe "Admin Payroll time apply (p2.11 / #852)", type: :request do
     expect(response.parsed_body.dig("pay_period", "native_time_pay_available")).to be(false)
     allow(Timekeeping::NativePayApply).to receive(:external_source_active?).and_call_original
 
-    stub_ownership_fence!("native_active")
+    # Native active before the effective date (legacy / boundary-spanning) stays unavailable.
+    [ period.end_date + 1.day, period.start_date + 7.days ].each do |future_effective_on|
+      stub_ownership_fence!("native_active", effective_on: future_effective_on)
+      get "/api/v1/admin/pay_periods/#{period.id}", headers: headers(admin)
+      expect(response.parsed_body.dig("pay_period", "native_time_pay_available")).to be(false)
+      get path, headers: headers(admin)
+      expect(response.parsed_body.dig("native_time_pay", "reason")).to eq("period_not_native_owned")
+    end
+
+    stub_ownership_fence!("native_active", effective_on: period.start_date)
     get "/api/v1/admin/pay_periods/#{period.id}", headers: headers(admin)
     expect(response.parsed_body.dig("pay_period", "native_time_pay_available")).to be(true)
     get path, headers: headers(admin)

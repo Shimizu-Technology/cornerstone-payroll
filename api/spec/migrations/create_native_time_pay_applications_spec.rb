@@ -68,14 +68,24 @@ RSpec.describe CreateNativeTimePayApplications do
       ApplicationRecord.transaction(requires_new: true, &block)
     end
 
-    it "refuses an authorization for a company that is not a demo company, in the model and the database" do
+    it "refuses an authorization for an un-opted-in real company in the model, and refuses a practice copy in both the model and the database" do
       real = create(:company, organization: organization, name: "Real Client", payroll_environment: "live")
-      authorization = NativeTimePayAuthorization.new(company: real, starts_on: Date.new(2026, 12, 6),
-        reason: "Should never be allowed for a real client", authorized_by: admin, authorized_at: Time.current)
+      real_authorization = NativeTimePayAuthorization.new(company: real, starts_on: Date.new(2026, 12, 6),
+        reason: "Should be refused until opted into phone clock and cutoff notices", authorized_by: admin, authorized_at: Time.current)
 
-      expect(authorization).not_to be_valid
-      expect(authorization.errors[:company]).to include("must be a demo company during Phase 2")
-      expect { in_savepoint { authorization.save!(validate: false) } }.to raise_error(ActiveRecord::CheckViolation, /demo company/)
+      expect(real_authorization).not_to be_valid
+      expect(real_authorization.errors[:company]).to include("must have the phone clock turned on")
+
+      practice = create(:company, organization: organization, name: "Real Client Sandbox",
+        payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox",
+        migration_rehearsal_status: "ready", migration_source_company: real)
+      practice_authorization = NativeTimePayAuthorization.new(company: practice, starts_on: Date.new(2026, 12, 6),
+        reason: "Should never be allowed for a practice copy", authorized_by: admin, authorized_at: Time.current)
+
+      expect(practice_authorization).not_to be_valid
+      expect(practice_authorization.errors[:company]).to include("must be an active operating company running live payroll")
+      expect { in_savepoint { practice_authorization.save!(validate: false) } }
+        .to raise_error(ActiveRecord::CheckViolation, /active operating company/)
     end
 
     it "accepts an authorization for a legacy demo company that keeps demo false" do

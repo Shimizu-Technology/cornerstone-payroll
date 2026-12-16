@@ -1011,4 +1011,137 @@ RSpec.describe Timekeeping::NativePayApply do
       expect(item.wage_rate_hours).to be_empty
     end
   end
+
+  describe "real-company GA end-to-end (#1321)" do
+    let(:real_company) do
+      create(:company, organization: organization, name: "AIRE Real Services", payroll_environment: "live", demo: false,
+        auto_create_fit_check: false)
+    end
+    let(:real_admin) do
+      create(:user, role: :org_admin, organization: organization, company: real_company, clerk_id: "user_real_ga_admin")
+    end
+
+    def setup_real_company!(target, enable_cutoff:)
+      claims = { "sub" => real_admin.clerk_id, "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true }
+      readiness = ModuleSwitch::CHECKS.fetch(ModuleSwitch::PHONE_CLOCK_KEY).transform_values { "Verified fixture" }
+      TenantScope.with_company(target.id) do
+        Timekeeping::PolicySettings.record_wording_approval!(company: target, actor: real_admin, note: "Client approved wording",
+          expected_version: Timekeeping::PolicySettings.for(target).version,
+          expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
+        CompanyWorkweek.create!(company: target, starts_on_weekday: 0, starts_at_minutes: 0, timezone: NativeTimePayFixture::GUAM,
+          effective_on: Date.new(2026, 1, 1), source: "operator_confirmed", confirmation_status: "confirmed",
+          confirmed_by: real_admin, confirmed_at: Time.current, notes: "Confirmed Sunday Guam workweek")
+        activation = ModuleSwitch.turn_on!(target, ModuleSwitch::PHONE_CLOCK_KEY, actor: real_admin, expected_id: nil,
+          checks: readiness, session_claims: claims)
+        if enable_cutoff
+          ModuleSwitch.turn_on!(target, ModuleSwitch::CUTOFF_CONTROLS_KEY, actor: real_admin, expected_id: nil)
+        end
+        group = TimekeepingReviewGroup.create!(company: target, name: "Operations", code: "OPS",
+          status: "active", created_by_user: real_admin)
+        TimekeepingReviewGroupReviewer.create!(company: target, review_group: group, user: real_admin,
+          assigned_by_user: real_admin, assigned_at: Time.current, status: "active")
+        { activation: activation, group: group }
+      end
+    end
+
+    it "authorizes, applies native hours, calculates pay, approves and commits for an opted-in real company" do
+      real_setup = setup_real_company!(real_company, enable_cutoff: true)
+      worker = native_pay_employee!(real_company, real_admin, real_setup[:group], first_name: "Elena", pay_rate: 25)
+      approved_native_shifts!(company: real_company, employee: worker, admin: real_admin, setup: real_setup,
+        dates: week_days(NativeTimePayFixture::PERIOD_START))
+      period = native_pay_period!(real_company)
+
+      authorization = TenantScope.with_company(real_company.id) do
+        Timekeeping::NativePayOwnership.new(actor: real_admin).authorize!(
+          company: real_company,
+          expected_company_name: real_company.name,
+          starts_on: NativeTimePayFixture::PERIOD_START.iso8601,
+          reason: "AIRE real-company native payroll go-live"
+        )
+      end
+      expect(authorization).to be_persisted
+      expect(described_class.availability(period)).to include("enabled" => true)
+
+      result = apply_native_time!(period, real_admin)
+      expect(result.replayed).to be(false)
+      expect(result.application.native_time_pay_authorization_id).to eq(authorization.id)
+
+      calculate_native_period!(period, real_admin)
+      item = items(period).sole
+      expect(item.hours_source_key).to eq("payroll_time")
+      expect(item.timekeeping_source).to eq("native_time")
+      expect(item.hours_worked.to_d).to eq(40)
+      expect(item.gross_pay.to_d).to eq(1000.to_d)
+
+      TenantScope.with_company(real_company.id) do
+        native_lifecycle(period.reload, real_admin).approve!
+        native_lifecycle(period.reload, real_admin).commit!
+      end
+      expect(period.reload).to be_committed
+    end
+
+    it "refuses a real company with only phone_clock on (no cutoff_controls)" do
+      setup_real_company!(real_company, enable_cutoff: false)
+      period = native_pay_period!(real_company)
+
+      expect(described_class.availability(period)).to eq("enabled" => false, "reason" => "phone_clock_off")
+      expect {
+        TenantScope.with_company(real_company.id) do
+          Timekeeping::NativePayOwnership.new(actor: real_admin).authorize!(
+            company: real_company,
+            expected_company_name: real_company.name,
+            starts_on: NativeTimePayFixture::PERIOD_START.iso8601,
+            reason: "Phone clock only should not authorize native pay"
+          )
+        end
+      }.to raise_error(Timekeeping::NativePayOwnership::Error, /Turn on cutoff notices/)
+      expect(NativeTimePayAuthorization.where(company_id: real_company.id)).to be_empty
+    end
+
+    it "enforces dated ownership under a native_active fence across legacy, boundary-spanning, and post-boundary periods" do
+      real_setup = setup_real_company!(real_company, enable_cutoff: true)
+      worker = native_pay_employee!(real_company, real_admin, real_setup[:group], first_name: "Elena", pay_rate: 25)
+
+      # Authorize from 2026-12-06 before the dated fence is installed, then set a
+      # native_active fence effective 2027-01-01 so only the fence date gates periods.
+      TenantScope.with_company(real_company.id) do
+        Timekeeping::NativePayOwnership.new(actor: real_admin).authorize!(
+          company: real_company,
+          expected_company_name: real_company.name,
+          starts_on: "2026-12-06",
+          reason: "Pre-cutover standing authorization for dated fence test"
+        )
+      end
+
+      stub_ownership_fence!("native_active", effective_on: Date.new(2027, 1, 1))
+
+      legacy_period = native_pay_period!(real_company,
+        start_date: Date.new(2026, 12, 6), end_date: Date.new(2026, 12, 19), pay_date: Date.new(2026, 12, 24))
+      spanning_period = native_pay_period!(real_company,
+        start_date: Date.new(2026, 12, 20), end_date: Date.new(2027, 1, 2), pay_date: Date.new(2027, 1, 8))
+      native_period = native_pay_period!(real_company,
+        start_date: Date.new(2027, 1, 3), end_date: Date.new(2027, 1, 16), pay_date: Date.new(2027, 1, 22))
+
+      [ legacy_period, spanning_period ].each do |blocked_period|
+        expect(described_class.availability(blocked_period)).to include("enabled" => false, "reason" => "period_not_native_owned")
+        error = begin
+          apply_native_time!(blocked_period, real_admin, digest: "a" * 64)
+          nil
+        rescue described_class::Error => e
+          e
+        end
+        expect([ error.code, error.status ]).to eq([ "period_not_native_owned", :conflict ])
+        expect(items(blocked_period)).to be_empty
+      end
+
+      travel_to(Time.find_zone!(NativeTimePayFixture::GUAM).local(2027, 1, 17, 9)) do
+        approved_native_shifts!(company: real_company, employee: worker, admin: real_admin, setup: real_setup,
+          dates: (4..8).map { |day| Date.new(2027, 1, day) })
+        expect(described_class.availability(native_period)).to include("enabled" => true)
+        result = apply_native_time!(native_period, real_admin)
+        expect(result.replayed).to be(false)
+        expect(items(native_period).sole.hours_worked.to_d).to eq(40)
+      end
+    end
+  end
 end

@@ -12,7 +12,7 @@ class NativeTimePayAuthorization < ApplicationRecord
   validates :starts_on, :authorized_at, presence: true
   validates :reason, length: { minimum: 10, maximum: 1000 }
   validate :ends_on_not_before_starts_on
-  validate :company_is_demo, on: :create
+  validate :company_eligible_for_native_pay, on: :create
 
   before_destroy { raise ActiveRecord::ReadOnlyRecord, "Payroll time pay authorizations are kept as evidence" }
 
@@ -33,12 +33,34 @@ class NativeTimePayAuthorization < ApplicationRecord
 
   private
 
-  # Phase 2 lets only a demo company pay with Payroll time; the database
-  # refuses a row for any other company as well.
-  def company_is_demo
-    return if company.nil? || company.demo?
+  # Demo companies (live demo, non-practice-copy) stay eligible for rehearsal;
+  # real companies must be active, operating on live payroll, non-practice-copy,
+  # opted into Phone clock + Cutoff notices (Timekeeping::RealCompanyRollout),
+  # and—when a TimekeepingPeriodOwnershipFence is deployed—on native_active.
+  def company_eligible_for_native_pay
+    return if company.nil?
 
-    errors.add(:company, "must be a demo company during Phase 2")
+    if company.practice_copy? || !company.active? || !company.operating? ||
+        company.payroll_environment != "live" || company.test_workspace_archived_at.present?
+      errors.add(:company, "must be an active operating company running live payroll")
+      return
+    end
+
+    unless company.demo?
+      unless ModuleSwitch.on?(company, Timekeeping::PhoneClock::SWITCH_KEY)
+        errors.add(:company, "must have the phone clock turned on")
+        return
+      end
+
+      unless Timekeeping::RealCompanyRollout.opted_in?(company)
+        errors.add(:company, "must have cutoff notices turned on before Payroll time can pay workers")
+        return
+      end
+    end
+
+    if (problem = Timekeeping::NativePayApply.fence_problem(company, starts_on: starts_on))
+      errors.add(:company, problem.last)
+    end
   end
 
   def ends_on_not_before_starts_on

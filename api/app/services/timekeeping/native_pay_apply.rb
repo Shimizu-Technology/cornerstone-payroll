@@ -82,7 +82,7 @@ module Timekeeping
     # A demo, or an active real company running live payroll that has opted in.
     # Practice copies never: ModuleSwitch keeps their switches off as well.
     def self.company_eligible?(company, activations: nil)
-      return false unless company.is_a?(Company) && !company.practice_copy?
+      return false unless company.is_a?(Company) && !company.practice_copy? && company.test_workspace_archived_at.nil?
       return true if company.demo?
 
       company.active? && company.operating? && Timekeeping::RealCompanyRollout.opted_in?(company, activations: activations)
@@ -96,10 +96,10 @@ module Timekeeping
     # isn't loaded at all; once it is, any lookup error propagates, so a broken
     # read refuses instead of passing. apply! passes lock: "FOR SHARE" so an
     # ownership or source change waits for the apply, and the apply sees the
-    # state it commits under. Given a pay_period, ownership is also dated: a
-    # native_active fence pays only periods starting on or after its
-    # native_effective_on, never a legacy period or one spanning the date.
-    def self.fence_problem(company, lock: nil, pay_period: nil)
+    # state it commits under. Given a pay_period or starts_on, ownership is
+    # also dated: a native_active fence covers only dates on or after its
+    # native_effective_on, never a legacy period or one spanning the boundary.
+    def self.fence_problem(company, lock: nil, pay_period: nil, starts_on: nil)
       return unless defined?(::TimekeepingPeriodOwnershipFence)
 
       scope = ::TimekeepingPeriodOwnershipFence.where(company_id: company.id)
@@ -108,10 +108,18 @@ module Timekeeping
       if fence.nil?
         return unless external_source_active?(company, lock: lock)
       elsif fence.state.to_s == FENCE_NATIVE_STATE
-        effective_on = fence.native_effective_on
-        return if pay_period.nil? || (effective_on && pay_period.start_date >= effective_on)
+        if fence.respond_to?(:native_effective_on) && (pay_period || starts_on)
+          effective_on = fence.native_effective_on
+          owned = if pay_period
+            effective_on && pay_period.start_date >= effective_on && pay_period.end_date >= effective_on
+          else
+            effective_on && starts_on >= effective_on
+          end
+          return if owned
 
-        return [ "period_not_native_owned", "This payroll covers dates the external time source still owns, so Payroll time can't be applied." ]
+          return [ "period_not_native_owned", "This payroll covers dates the external time source still owns, so Payroll time can't be applied." ]
+        end
+        return
       end
 
       [ "ownership_fence_not_native", "This company's time ownership isn't on Payroll time, so Payroll time can't be applied." ]
