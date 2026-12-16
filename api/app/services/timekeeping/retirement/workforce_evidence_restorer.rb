@@ -194,28 +194,35 @@ module Timekeeping
         detail.merge("unlinked_record_ids" => missing, "intact" => tally["unlinked"].zero? && tally["checksum_failures"].zero?)
       end
 
-      # A converted statement, receipt or obligation must still point at its
-      # original record in the same snapshot, carry that record's checksum,
-      # and name only this company's worker and pay periods.
+      # A converted statement, receipt or obligation tied to this snapshot,
+      # either as its original or as its latest observation. Each must keep
+      # both lines of provenance:
+      # - original: the record it was first converted from, in a finished
+      #   snapshot of this company, with that record's checksum;
+      # - latest: the record its latest snapshot saw (named in its
+      #   reconciliation metadata after a lifecycle update, else the same
+      #   source record in that snapshot), with the checksum it expects.
+      # An unresolved checksum conflict (checksum_status "mismatch") is never
+      # intact. Workers and pay periods must be this company's.
       def converted(model, snapshot)
-        rows = model.where(company_id: company.id, external_workforce_snapshot_id: snapshot.id)
+        table = model.table_name
+        rows = model.where(company_id: company.id).where(
+          "#{table}.external_workforce_snapshot_id = :snapshot OR #{table}.snapshot_record_id IN " \
+          "(SELECT id FROM external_workforce_snapshot_records WHERE company_id = :company AND snapshot_id = :snapshot)",
+          snapshot: snapshot.id, company: company.id
+        )
+        finished = ExternalWorkforceSnapshot.where(company_id: company.id, status: %w[completed verified]).pluck(:id).to_set
         tally = Hash.new(0)
         failures = []
         period_ids = PayPeriod.where(company_id: company.id).select(:id)
         rows.includes(:snapshot_record).find_each(batch_size: BATCH) do |row|
           tally["total"] += 1
           tally["checksum_#{row.checksum_status}"] += 1
-          original = row.snapshot_record
-          problem =
-            if original.nil? || original.company_id != company.id || original.snapshot_id != snapshot.id
-              "original_record_missing"
-            elsif !ActiveSupport::SecurityUtils.secure_compare(row.original_checksum.to_s, original.payload_sha256)
-              "original_checksum_mismatch"
-            elsif row.checksum_status == "verified" && row.recomputed_checksum != original.computed_sha256
-              "recomputed_checksum_mismatch"
-            end
+          tally["updated_by_later_snapshot"] += 1 if row.snapshot_record && row.snapshot_record.snapshot_id != row.external_workforce_snapshot_id
+          problem = provenance_problem(row, finished)
           tally["pay_period_linked"] += 1 if row.pay_period_id
           failures << { "id" => row.id, "problem" => problem } if problem && failures.size < MAX_FAILURES
+          tally["failures"] += 1 if problem
         end
         foreign_periods = rows.where.not(pay_period_id: nil).where.not(pay_period_id: period_ids).count
         foreign_periods += rows.where.not(target_pay_period_id: nil).where.not(target_pay_period_id: period_ids).count if
@@ -225,17 +232,52 @@ module Timekeeping
           "total" => tally["total"],
           "checksum_verified" => tally["checksum_verified"],
           "checksum_mismatch" => tally["checksum_mismatch"],
+          "updated_by_later_snapshot" => tally["updated_by_later_snapshot"],
           "pay_period_linked" => tally["pay_period_linked"],
           "foreign_pay_period_refs" => foreign_periods,
           "foreign_employee_refs" => foreign_workers,
+          "failure_count" => tally["failures"],
           "failures" => failures,
-          "intact" => failures.empty? && foreign_periods.zero? && foreign_workers.zero?
+          "intact" => tally["failures"].zero? && foreign_periods.zero? && foreign_workers.zero?
         }
       end
 
-      # Payroll's own receipts of the prior service's work, read in place:
-      # each must still resolve to this company's source, payroll item, import
-      # and pay period, with a well-formed checksum.
+      def provenance_problem(row, finished)
+        return "unresolved_checksum_mismatch" if row.checksum_status != "verified"
+
+        original = row.snapshot_record
+        return "original_record_missing" if original.nil? || original.company_id != company.id || !finished.include?(original.snapshot_id)
+        return "original_checksum_mismatch" unless ActiveSupport::SecurityUtils.secure_compare(row.original_checksum.to_s, original.payload_sha256)
+        return "recomputed_checksum_mismatch" unless row.recomputed_checksum == original.computed_sha256 && original.checksum_verified?
+        return "latest_snapshot_unfinished" unless finished.include?(row.external_workforce_snapshot_id)
+
+        meta = row.summary_evidence.is_a?(Hash) ? row.summary_evidence["reconciliation_metadata"] : nil
+        meta = {} unless meta.is_a?(Hash)
+        latest = if meta["latest_snapshot_record_id"].present?
+          ExternalWorkforceSnapshotRecord.find_by(id: meta["latest_snapshot_record_id"], company_id: company.id)
+        else
+          ExternalWorkforceSnapshotRecord.find_by(company_id: company.id, snapshot_id: row.external_workforce_snapshot_id,
+            record_type: row.source_record_type, source_id: row.raw_source_id)
+        end
+        expected = meta["latest_source_checksum"].presence || row.original_checksum
+        return "latest_provenance_missing" unless latest && latest.snapshot_id == row.external_workforce_snapshot_id &&
+          (meta["latest_snapshot_id"].blank? || meta["latest_snapshot_id"].to_i == row.external_workforce_snapshot_id)
+        return "latest_checksum_mismatch" unless latest.checksum_verified? &&
+          ActiveSupport::SecurityUtils.secure_compare(expected.to_s, latest.payload_sha256)
+
+        nil
+      end
+
+      # Payroll's own receipts of the prior service's work, checked
+      # independently:
+      # - every finalized import's batch checksum is recomputed from its
+      #   stored payload (the export's own scope, payload without export) and
+      #   must equal the checksum, payload hash and batch ID it was stored
+      #   with (PayrollBatchPayloadValidator and OriginalAllocationProof's rule);
+      # - every payable line of an applied finalized import must have its
+      #   "imported" acknowledgement, and every line acknowledgement must
+      #   match a payable line of its import (item, time entry, line, hours);
+      # - every receipt resolves to this company's source, items and periods.
       def receipts
         items = PayrollItem.where(company_id: company.id).select(:id)
         imports = TimeTrackingImport.where(company_id: company.id)
@@ -253,9 +295,56 @@ module Timekeeping
           "time_tracking_imports_malformed" => imports.where.not(external_batch_checksum: nil)
             .where.not("external_batch_checksum ~ '^[0-9a-f]{64}$'").count
         }
-        detail.merge("intact" => detail.select { |name, _count| name.end_with?("_unresolved", "_malformed") }.values.all?(&:zero?))
+        detail.merge!(import_checksums(imports), acknowledgement_reconciliation(imports, acknowledgements))
+        broken = detail.select { |name, _count| name.end_with?("_unresolved", "_malformed", "_mismatch", "_missing", "_unreconciled") }
+        detail.merge("intact" => broken.values.all?(&:zero?))
       end
 
+      def import_checksums(imports)
+        tally = Hash.new(0)
+        imports.find_each(batch_size: 100) do |import|
+          next unless import.finalized_batch?
+
+          tally["finalized"] += 1
+          payload = import.raw_payload.is_a?(Hash) ? import.raw_payload : {}
+          checksum = import.external_batch_checksum.to_s
+          recomputed = TimeTracking::CanonicalPayload.checksum(payload.except("export"))
+          intact = SHA256.match?(checksum) && ActiveSupport::SecurityUtils.secure_compare(recomputed, checksum) &&
+            payload.dig("export", "checksum") == checksum && import.source_payload_hash == checksum &&
+            payload["batch_id"].to_s == import.external_batch_id.to_s
+          tally["mismatch"] += 1 unless intact
+        end
+        { "time_tracking_imports_finalized" => tally["finalized"], "time_tracking_imports_checksum_mismatch" => tally["mismatch"] }
+      end
+
+      def acknowledgement_reconciliation(imports, acknowledgements)
+        applied = imports.where(status: "applied").select(&:finalized_batch?).map(&:id)
+        lines = TimeTrackingEntryAllocation.where(company_id: company.id, time_tracking_import_id: imports.select(:id))
+          .pluck(:time_tracking_import_id, :payroll_item_id, :source_time_entry_id, :line_key, :total_hours, :regular_hours, :overtime_hours)
+        by_line = lines.index_by { |line| line.first(4).map(&:to_s) }
+        imported = acknowledgements.where(status: "imported", financial_correction_link_id: nil)
+          .pluck(:time_tracking_import_id, :payroll_item_id, :source_time_entry_id, :source_line_key).map { |key| key.map(&:to_s) }.to_set
+        missing = lines.count { |line| applied.include?(line.first) && !imported.include?(line.first(4).map(&:to_s)) }
+        unreconciled = 0
+        acknowledgements.where(financial_correction_link_id: nil).find_each(batch_size: BATCH) do |ack|
+          line = by_line[[ ack.time_tracking_import_id, ack.payroll_item_id, ack.source_time_entry_id, ack.source_line_key ].map(&:to_s)]
+          if ack.contract_version.nil?
+            line ||= lines.find { |candidate| candidate.first(3).map(&:to_s) == [ ack.time_tracking_import_id, ack.payroll_item_id, ack.source_time_entry_id ].map(&:to_s) }
+            unreconciled += 1 unless line
+          elsif line.nil? || [ ack.total_hours, ack.regular_hours, ack.overtime_hours ].map { |hours| hours&.to_d } != line.last(3).map(&:to_d)
+            unreconciled += 1
+          end
+        end
+        { "payable_lines" => lines.size, "entry_acknowledgements_missing" => missing, "entry_acknowledgements_unreconciled" => unreconciled }
+      end
+
+      # The snapshot's conversion links, items and mappings must resolve, and a
+      # finished conversion must still reconcile with the native records it
+      # wrote (Conversion::Reconciliation): every source record has an
+      # outcome, every converted item's native target exists, nothing
+      # converted has changed since. A conversion still running or failed is
+      # incomplete, so not intact. A conversion a newer snapshot superseded is
+      # reported, not required.
       def audit_links(snapshot)
         originals = records(snapshot)
         runs = ExternalWorkforceConversionRun.where(company_id: company.id, snapshot_id: snapshot.id)
@@ -278,10 +367,28 @@ module Timekeeping
           "audit_log_entries" => AuditLog.where(company_id: company.id, record_type: "ExternalWorkforceSnapshot", record_id: snapshot.id)
             .group(:action).count.sort.to_h
         }
+        detail["conversion_reconciliation"] = conversion_reconciliation(snapshot, runs.first)
         recorded = SNAPSHOT_AUDIT_ACTIONS.all? { |action| detail["audit_log_entries"].key?(action) } &&
           (snapshot.status != "verified" || detail["audit_log_entries"].key?("external_workforce_history#snapshot_verified"))
         broken = detail.select { |name, _value| name.end_with?("_unresolved", "_mismatch", "_foreign_employee") }.values
-        detail.merge("snapshot_audit_recorded" => recorded, "intact" => recorded && broken.all?(&:zero?))
+        detail.merge("snapshot_audit_recorded" => recorded,
+          "intact" => recorded && broken.all?(&:zero?) && detail["conversion_reconciliation"].fetch("intact"))
+      end
+
+      def conversion_reconciliation(snapshot, run)
+        return { "status" => "not_converted", "intact" => true } unless run
+        return { "status" => run.status, "intact" => true } if run.status == "superseded"
+        return { "status" => run.status, "intact" => false } unless run.finished?
+
+        report = ExternalWorkforceHistory::Conversion::Reconciliation.new.report(company: company, snapshot_id: snapshot.id)
+        entities = report[:entities].to_h { |row| [ row[:entity], row[:unexplained_difference] ] }.select { |_name, count| count.positive? }
+        {
+          "status" => run.status,
+          "native_targets_missing" => report[:entities].sum { |row| row[:converted] + row[:skipped_existing] - row[:native_targets_present] },
+          "entities_with_differences" => entities.sort.to_h,
+          "unexplained_difference_total" => report[:unexplained_difference_total],
+          "intact" => report[:reconciled] == true
+        }
       end
     end
   end

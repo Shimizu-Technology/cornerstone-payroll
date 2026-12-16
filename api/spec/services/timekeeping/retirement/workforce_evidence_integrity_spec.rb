@@ -1,0 +1,191 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# p5.01 (#897): the restore fails closed on an unresolved checksum conflict,
+# accepts a statement a later snapshot legitimately updated (checking both its
+# original and its latest provenance), recomputes Payroll's import receipts
+# and reconciles their acknowledgements, and requires a finished conversion
+# to still reconcile with the native records it wrote.
+RSpec.describe "Retained workforce evidence restore integrity (p5.01)" do
+  include WorkforceEvidenceHelpers
+
+  let(:organization) { create(:organization) }
+  let(:owner) { create(:user, role: :org_admin, organization: organization, company: company, clerk_id: "user_p501i_owner") }
+  let!(:ana) { create(:employee, company: company, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test") }
+  let!(:pay_period) do
+    create(:pay_period, company: company, start_date: Date.new(2026, 11, 1), end_date: Date.new(2026, 11, 15),
+      pay_date: Date.new(2026, 11, 20), status: "draft")
+  end
+  let(:restorer) { Timekeeping::Retirement::WorkforceEvidenceRestorer.new(company: company) }
+
+  def in_company(&)
+    TenantScope.with_company(company.id, &)
+  end
+
+  # Writes past the evidence tables' own guards, as a tamper would.
+  def tamper!(&)
+    in_company do
+      ActiveRecord::Base.transaction do
+        ActiveRecord::Base.connection.execute("SET LOCAL session_replication_role = replica")
+        yield
+      end
+    end
+  end
+
+  context "with converted statements" do
+    let(:company) { aire_demo_company(name: "Restore Integrity Demo", organization: organization) }
+    let!(:snapshot) { retained_workforce_evidence!(company: company, owner: owner, employee: ana, pay_period: pay_period) }
+
+    it "is never intact while a converted statement carries an unresolved checksum conflict (P1-3)" do
+      statement = in_company { ExternalWorkforceStatementRecord.where(company_id: company.id, record_kind: "original_statement").sole }
+      tamper! do
+        statement.update_columns(checksum_status: "mismatch", disposition: "checksum_mismatch", reconciliation_status: "checksum_mismatch")
+      end
+
+      report = restorer.restore(snapshot_id: snapshot.id)
+      expect(report).to include("intact" => false)
+      expect(report["failed_sections"]).to include("statements")
+      expect(report.dig("sections", "statements", "failures")).to include("id" => statement.id, "problem" => "unresolved_checksum_mismatch")
+    end
+
+    it "restores both snapshots after a later one legitimately updates a statement, and checks both lines of provenance (P1-3)" do
+      converter = ExternalWorkforceHistory::StatementObligationConverter.new
+      original = in_company { ExternalWorkforceStatementRecord.find_by!(source_record_id: "pay_document_item:802") }
+      later = Dir.mktmpdir("p501-lifecycle") do |_dir|
+        import_history!(company, owner, [
+          bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz", email: "ana@harborfinch.test")),
+          bundle_record("pay_document_delivery", aire_pay_document_delivery(801, user_id: 11)),
+          bundle_record("pay_document_item", aire_pay_document_item(802, pay_document_delivery_id: 801, reference: "stmt-ret-001", download_count: 3)
+            .merge("updated_at" => "2026-11-25T12:00:00Z"))
+        ], key: "aire-retained-2026-12-08", exported_at: "2026-12-08T09:00:00Z")
+      end
+      in_company do
+        converted = converter.convert!(company: company, snapshot_id: later.id, authorize: ->(_locked) { owner })
+        expect(converted[:checksum_summary][:mismatch]).to eq(0)
+      end
+      updated = in_company { original.reload }
+      expect(updated).to have_attributes(external_workforce_snapshot_id: later.id, snapshot_record_id: original.snapshot_record_id,
+        checksum_status: "verified")
+
+      later_report = restorer.restore(snapshot_id: later.id)
+      expect(later_report).to include("intact" => true), later_report.inspect
+      expect(later_report.dig("sections", "statements", "updated_by_later_snapshot")).to be_positive
+      first_report = restorer.restore(snapshot_id: snapshot.id)
+      expect(first_report).to include("intact" => true), first_report.inspect
+
+      # A latest checksum that no longer matches what the later snapshot saw fails.
+      tamper! do
+        evidence = updated.summary_evidence.deep_dup
+        evidence["reconciliation_metadata"]["latest_source_checksum"] = "0" * 64
+        updated.update_columns(summary_evidence: evidence)
+      end
+      tampered = restorer.restore(snapshot_id: later.id)
+      expect(tampered).to include("intact" => false)
+      expect(tampered.dig("sections", "statements", "failures")).to include("id" => updated.id, "problem" => "latest_checksum_mismatch")
+    end
+  end
+
+  context "with a finished native conversion" do
+    let(:company) { aire_demo_company(name: "Conversion Integrity Demo", organization: organization) }
+    let(:history) do
+      [
+        bundle_record("worker", aire_worker(11, first_name: "Ana", last_name: "Cruz")),
+        bundle_record("time_category", aire_category(1, name: "Front desk")),
+        bundle_record("schedule_time_preset", aire_preset(41, label: "Opening")),
+        bundle_record("schedule", aire_schedule(51, user_id: 11, work_date: "2026-12-22")),
+        bundle_record("time_entry", aire_entry(501, user_id: 11, time_category_id: 1))
+      ]
+    end
+    let!(:snapshot) do
+      enable_phone_clock_for!(company, owner)
+      import_history!(company, owner, history).tap do |imported|
+        match_worker!(company, owner, 11, ana)
+        convert_snapshot!(company, owner, imported)
+      end
+    end
+
+    it "reconciles the conversion with its native records, and fails when a native target is gone (P1-4)" do
+      clean = restorer.restore(snapshot_id: snapshot.id)
+      expect(clean.dig("sections", "audit_links", "conversion_reconciliation")).to include("status" => "completed", "native_targets_missing" => 0,
+        "intact" => true)
+      expect(clean.dig("sections", "audit_links", "intact")).to be(true)
+
+      tamper! { TimekeepingSchedulePreset.where(company_id: company.id).delete_all }
+      broken = restorer.restore(snapshot_id: snapshot.id)
+      expect(broken.dig("sections", "audit_links", "conversion_reconciliation")).to include("native_targets_missing" => 1, "intact" => false)
+      expect(broken["failed_sections"]).to include("audit_links")
+      expect(broken["intact"]).to be(false)
+    end
+
+    it "is not intact while the conversion is unfinished (P1-4)" do
+      tamper! { ExternalWorkforceConversionRun.where(company_id: company.id).update_all(status: "in_progress") }
+      report = restorer.restore(snapshot_id: snapshot.id)
+      expect(report.dig("sections", "audit_links", "conversion_reconciliation")).to eq("status" => "in_progress", "intact" => false)
+      expect(report["intact"]).to be(false)
+    end
+  end
+
+  # A live company still on AIRE: Payroll's own import receipts.
+  context "with Payroll's import receipts" do
+    let(:company) { create(:company, organization: organization, name: "Receipts Live Co") }
+    let!(:source) do
+      create(:time_tracking_source, company: company, source_type: "aire_services", name: "AIRE",
+        expected_source_instance_id: SecureRandom.uuid, source_protocol: "shimizu_time_payroll", source_protocol_version: "1.0",
+        identity_verified_at: Time.current, source_capabilities: TimeTracking::Connector::AIRE_CAPABILITIES)
+    end
+    let!(:snapshot) do
+      allow(DemoOutbound).to receive(:allowed?).and_return(true)
+      retained_workforce_evidence!(company: company, owner: owner, employee: ana, pay_period: pay_period)
+    end
+    let(:committed) { create(:pay_period, :committed, company: company, start_date: Date.new(2026, 10, 1), end_date: Date.new(2026, 10, 15),
+      pay_date: Date.new(2026, 10, 20)) }
+    let(:item) do
+      create(:payroll_item, :with_check, company: company, employee: ana, pay_period: committed, check_number: "7001",
+        payment_delivery_method: "paper_check", hours_worked: 5, overtime_hours: 1)
+    end
+    let(:raw) { { "batch_id" => "AIRE-PAY-P501", "cutoff_at" => "2026-10-15T23:59:00Z", "employees" => [], "schema_version" => "2.0" } }
+    let(:checksum) { TimeTracking::CanonicalPayload.checksum(raw) }
+    let!(:import) do
+      create(:time_tracking_import, :finalized_aire_batch, pay_period: committed, time_tracking_source: source, status: "applied",
+        external_batch_id: "AIRE-PAY-P501", external_batch_checksum: checksum, source_payload_hash: checksum,
+        raw_payload: raw.merge("export" => { "checksum" => checksum, "checksum_algorithm" => "SHA-256" }))
+    end
+
+    def payable_line!(entry_id)
+      TimeTrackingEntryAllocation.create!(company: company, time_tracking_source: source, time_tracking_import: import, pay_period: committed,
+        payroll_item: item, employee: ana, source_user_id: "11", source_user_uuid: SecureRandom.uuid, source_time_entry_id: entry_id,
+        line_key: "current:#{entry_id}", source_kind: "current", original_work_date: committed.start_date,
+        total_hours: 6, regular_hours: 5, overtime_hours: 1)
+    end
+
+    def receipts
+      restorer.restore(snapshot_id: snapshot.id).dig("sections", "receipts")
+    end
+
+    it "recomputes the batch checksum and finds every payable line acknowledged (P1-4)" do
+      payable_line!("41")
+      AirePayrollEntryAcknowledgement.record_for_import!(time_tracking_import: import, status: "imported", occurred_at: Time.current)
+
+      expect(receipts).to include("time_tracking_imports_finalized" => 1, "time_tracking_imports_checksum_mismatch" => 0, "payable_lines" => 1,
+        "entry_acknowledgements_missing" => 0, "entry_acknowledgements_unreconciled" => 0, "intact" => true)
+    end
+
+    it "fails when a payable line has no acknowledgement (P1-4)" do
+      payable_line!("41")
+      expect(receipts).to include("entry_acknowledgements_missing" => 1, "intact" => false)
+    end
+
+    it "fails when an acknowledgement no longer matches its payable line (P1-4)" do
+      payable_line!("41")
+      ack = AirePayrollEntryAcknowledgement.record_for_import!(time_tracking_import: import, status: "imported", occurred_at: Time.current).sole
+      tamper! { ack.update_columns(total_hours: 9, regular_hours: 8) }
+      expect(receipts).to include("entry_acknowledgements_unreconciled" => 1, "intact" => false)
+    end
+
+    it "fails when a finalized import's stored payload no longer matches its checksum (P1-4)" do
+      tamper! { import.update_columns(raw_payload: import.raw_payload.merge("employees" => [ { "source_user_id" => "99" } ])) }
+      expect(receipts).to include("time_tracking_imports_checksum_mismatch" => 1, "intact" => false)
+    end
+  end
+end

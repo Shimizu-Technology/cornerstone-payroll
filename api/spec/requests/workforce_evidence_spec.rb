@@ -24,6 +24,19 @@ RSpec.describe "Admin retained workforce evidence (p5.01 / #897)", type: :reques
     bearer(user.clerk_id).merge("X-Company-Id" => target.id.to_s, "CONTENT_TYPE" => "application/json")
   end
 
+  it "answers 404, not 401 or 403, to anyone while the flag is off" do
+    with_archive_flag(nil) do
+      get "#{base}/records/#{entry.id}", headers: headers_for(manager)
+      expect(response).to have_http_status(:not_found)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      post "#{base}/holds", params: { scope_kind: "company", reason: "Litigation hold for the AIRE archive" }.to_json,
+        headers: headers_for(manager)
+      expect(response).to have_http_status(:not_found)
+      get "#{base}/search", headers: { "X-Company-Id" => company.id.to_s }
+      expect(response).to have_http_status(:not_found)
+    end
+  end
+
   it "stays dark: 404 for every route unless WORKFORCE_EVIDENCE_ARCHIVE_ENABLED is exactly true" do
     [ nil, "false", "1", "TRUE" ].each do |value|
       with_archive_flag(value) do

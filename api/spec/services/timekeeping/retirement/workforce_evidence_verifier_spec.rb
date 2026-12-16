@@ -52,17 +52,18 @@ RSpec.describe Timekeeping::Retirement::WorkforceEvidenceVerifier do
     expect(restore).to include("snapshots_restored" => 1, "snapshots_intact" => 1, "original_records" => 10, "source_revisions_linked" => 2,
       "changed_bytes_caught" => true, "non_canonical_caught" => true)
     search = check(report, "authorized_search_and_retrieval")["detail"]
-    expect(search).to include("record_type" => "time_entry", "found_by_type_and_id" => true, "found_by_worker_and_date" => true,
-      "original_bytes_served" => true, "checksum_verified" => true, "source_revisions" => 2, "retrieval_audited" => true,
+    expect(search).to include("found_by_type_and_id" => true, "found_by_worker_and_date" => true, "original_bytes_served" => true,
+      "checksum_verified" => true, "source_revisions" => 2, "source_revisions_linked" => true, "retrieval_audited" => true,
       "statement_found_from_original" => true)
     expect(check(report, "unauthorized_denial")["detail"]["probes"]).to eq(
       "role_without_records_access" => "refused", "hold_by_role_without_records_access" => "refused", "login_inactive" => "refused",
       "unknown_record" => "refused", "wrong_company" => "refused"
     )
     hold = check(report, "active_hold_blocks_expiration")["detail"]
-    expect(hold.except("snapshot_id").values).to all(be(true))
-    expect(hold).to include("expiration_refused_while_held" => true, "held_record_delete_refused" => true, "hold_delete_refused" => true,
-      "scoped_holds_refuse" => true, "expirable_after_release" => true, "inside_retention_refused" => true)
+    expect(hold["scopes_block_alone"]).to eq("company" => true, "snapshot" => true, "worker" => true, "date_range" => true)
+    expect(hold.except("snapshot_id", "scopes_block_alone").values).to all(be(true))
+    expect(hold).to include("held_record_delete_refused" => true, "hold_delete_refused" => true, "active_hold_touch_refused" => true,
+      "released_hold_immutable" => true, "expirable_after_release" => true, "inside_retention_refused" => true)
 
     isolation_detail = check(report, described_class::ISOLATION_CHECK)["detail"]
     expect(isolation_detail).to include("clean" => true, "persisted_changes" => [],
@@ -104,7 +105,74 @@ RSpec.describe Timekeeping::Retirement::WorkforceEvidenceVerifier do
     allow_any_instance_of(Timekeeping::Retirement::WorkforceEvidenceRetention).to receive(:covering_holds).and_return([])
     entry = check(verifier.verify, "active_hold_blocks_expiration")
     expect(entry["status"]).to eq("fail")
-    expect(entry["detail"]).to include("expiration_refused_while_held" => false)
+    expect(entry["detail"]).to include("status_not_expirable" => false)
+    expect(entry["detail"]["scopes_block_alone"].values).to all(be(false))
+  end
+
+  # Each scope is placed alone: a worker hold that covers nothing fails even
+  # though a company hold would have refused clearance anyway (P1-5).
+  it "fails when one hold scope covers nothing on its own" do
+    allow_any_instance_of(Timekeeping::Retirement::WorkforceEvidenceRetention).to receive(:worker_evidence?).and_return(false)
+    entry = check(verifier.verify, "active_hold_blocks_expiration")
+    expect(entry["status"]).to eq("fail")
+    expect(entry["detail"]["scopes_block_alone"]).to eq("company" => true, "snapshot" => true, "worker" => false, "date_range" => true)
+  end
+
+  it "is incomplete, never a pass, when a hold scope has no evidence to hold (P1-5)" do
+    allow_any_instance_of(described_class).to receive(:hold_scopes).and_wrap_original do |original, *args|
+      original.call(*args).except("date_range")
+    end
+    entry = check(verifier.verify, "active_hold_blocks_expiration")
+    expect(entry).to include("status" => "not_applicable")
+    expect(entry["detail"]["reason"]).to eq("no_date_range_evidence_to_hold")
+  end
+
+  it "is incomplete without representative wage and time or statement evidence, never substituting another record (P1-5)" do
+    allow_any_instance_of(described_class).to receive(:representative_statement).and_return(nil)
+    report = verifier.verify
+    expect(check(report, "authorized_search_and_retrieval")["detail"]["reason"]).to eq("no_statement_evidence")
+    expect(report).to include("passed" => false, "incomplete" => true)
+
+    allow_any_instance_of(described_class).to receive(:representative_record).and_return(nil)
+    report = verifier.verify
+    expect(check(report, "authorized_search_and_retrieval")["detail"]["reason"]).to eq("no_wage_time_evidence")
+    expect(check(report, "unauthorized_denial")["detail"]["reason"]).to eq("no_wage_time_evidence")
+  end
+
+  it "fails a write probe refused by anything but its own database guard (P1-7)" do
+    allow(ExternalWorkforceEvidenceHold).to receive(:where).and_wrap_original do |original, *args, **kwargs|
+      relation = original.call(*args, **kwargs)
+      relation.define_singleton_method(:delete_all) { raise ActiveRecord::StatementInvalid, "some other database error" }
+      relation
+    end
+    entry = check(verifier.verify, "active_hold_blocks_expiration")
+    expect(entry).to include("status" => "fail", "detail" => { "error_class" => "ActiveRecord::StatementInvalid" })
+  end
+
+  # Probes run as the runtime role under enforced RLS, inside the company's
+  # tenant scope: a probe outside it would raise MissingContextError (P1-7).
+  # Fixtures are built first; only the verification runs strict.
+  describe "under enforced row-level security" do
+    include EnforcedRlsHelpers
+
+    let(:connection) { ActiveRecord::Base.connection }
+
+    before do
+      allow(RlsContextGuard).to receive(:mode).and_return("raise")
+      allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
+        .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
+      EmployeeAppSwitch::Enforcement.reset_cache!
+      enforce_as_runtime_role!
+    end
+
+    it "passes the hold and write-guard probes by their own guards" do
+      report = RlsSpecContext.strict { verifier.verify }
+      hold = check(report, "active_hold_blocks_expiration")
+      expect(hold["status"]).to eq("pass"), hold.inspect
+      expect(hold["detail"]).to include("held_record_delete_refused" => true, "hold_delete_refused" => true,
+        "active_hold_touch_refused" => true, "released_hold_immutable" => true)
+      expect(report["passed"]).to be(true), report["checks"].reject { |entry| entry["status"] == "pass" }.inspect
+    end
   end
 
   it "fails when someone without records access is let in" do

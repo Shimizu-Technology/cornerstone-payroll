@@ -25,12 +25,8 @@ module Timekeeping
     class WorkforceEvidenceRetention
       RETENTION_PERIOD = 4.years
       DATE_FORMAT = /\A\d{4}-\d{2}-\d{2}\z/
-      # Where a dated original record keeps its work date.
-      DATED_RECORDS = {
-        "time_entry" => "work_date",
-        "time_entry_revision" => "source_work_date",
-        "payroll_batch_entry" => "work_date"
-      }.freeze
+      # Where an original record names the worker it belongs to.
+      WORKER_PATHS = [ "{user_id}", "{source_user_id}", "{snapshot,user_id}", "{snapshot,source_user_id}" ].freeze
       LOCK_NAMESPACE = "external_workforce_evidence_holds"
 
       Error = ExternalWorkforceHistory::Error
@@ -221,13 +217,34 @@ module Timekeeping
         end
       end
 
+      # A worker hold reaches any snapshot holding anything of that worker's:
+      # a converted statement or obligation, or an original record naming any
+      # AIRE worker ID mapped (or proposed) to the employee in any snapshot of
+      # the company. Mappings are kept company-wide across imports
+      # (IdentityMapper), so a later snapshot is held even before it is mapped
+      # or converted.
       def worker_evidence?(snapshot, employee_id)
         converted = [ ExternalWorkforceStatementRecord, ExternalWorkforcePayrollObligation ].any? do |model|
           model.where(company_id: company.id, external_workforce_snapshot_id: snapshot.id, employee_id: employee_id).exists?
         end
-        converted || ExternalWorkforceIdentityMapping.where(company_id: company.id, snapshot_id: snapshot.id, employee_id: employee_id).exists?
+        return true if converted
+
+        worker_ids = ExternalWorkforceIdentityMapping.where(company_id: company.id)
+          .where("employee_id = :employee OR proposed_employee_id = :employee", employee: employee_id).distinct.pluck(:source_worker_id)
+        return false if worker_ids.empty?
+
+        named = WORKER_PATHS.map do |path|
+          ActiveRecord::Base.sanitize_sql_array([ "canonical_payload::jsonb #>> ? IN (?)", path, worker_ids ])
+        end
+        worker = ActiveRecord::Base.sanitize_sql_array([ "(record_type = 'worker' AND source_id IN (?))", worker_ids ])
+        ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: snapshot.id)
+          .where(([ worker ] + named).join(" OR ")).exists?
       end
 
+      # A date hold reaches any snapshot holding a converted statement or
+      # obligation in its dates, or any original record whose evidence touches
+      # them (WorkforceEvidenceDates: pay documents and periods, exclusions,
+      # overnight work), converted or not.
       def dated_evidence?(snapshot, from, through)
         overlap = "(work_period_start IS NOT NULL AND work_period_end IS NOT NULL AND work_period_start <= :through " \
                   "AND work_period_end >= :from)"
@@ -235,16 +252,15 @@ module Timekeeping
           .where("#{overlap} OR pay_date BETWEEN :from AND :through", from: from, through: through)
         obligations = ExternalWorkforcePayrollObligation.where(company_id: company.id, external_workforce_snapshot_id: snapshot.id)
           .where("#{overlap} OR original_work_date BETWEEN :from AND :through", from: from, through: through)
-        statements.exists? || obligations.exists? || dated_records(snapshot, from, through).exists?
-      end
+        return true if statements.exists? || obligations.exists?
 
-      def dated_records(snapshot, from, through)
-        clauses = DATED_RECORDS.map do |type, key|
-          ActiveRecord::Base.sanitize_sql_array([
-            "(record_type = ? AND left(canonical_payload::jsonb ->> ?, 10) BETWEEN ? AND ?)", type, key, from.iso8601, through.iso8601
-          ])
-        end
-        ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: snapshot.id).where(clauses.join(" OR "))
+        ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: snapshot.id)
+          .where(WorkforceEvidenceDates.candidate_sql(from, through)).find_each(batch_size: 500) do |record|
+            return true if WorkforceEvidenceDates.overlaps?(record.payload, from, through)
+          rescue JSON::ParserError
+            return true
+          end
+        false
       end
 
       def audit!(actor, locked, hold, action)

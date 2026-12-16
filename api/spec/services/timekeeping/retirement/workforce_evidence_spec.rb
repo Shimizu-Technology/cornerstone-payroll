@@ -164,6 +164,41 @@ RSpec.describe "Retained workforce evidence (p5.01)" do
       end
     end
 
+    it "filters, pages and counts statements and receipts with the records, and never repeats them on a later page" do
+      by_entry = search.search(actor: owner, filters: { record_type: "time_entry", source_id: "501" })
+      expect(by_entry[:statements]).to be_empty
+      by_item = search.search(actor: owner, filters: { record_type: "pay_document_item", source_id: "802" })
+      expect(by_item[:statements].pluck(:source_record_id)).to eq([ "pay_document_item:802" ])
+      expect(by_item[:total_statements]).to eq(1)
+      expect(by_item[:receipts]).to be_empty
+
+      first = search.search(actor: owner, filters: { employee_id: ana.id, pay_period_id: pay_period.id })
+      second = search.search(actor: owner, filters: { employee_id: ana.id, pay_period_id: pay_period.id, page: 2 })
+      expect(first[:total_statements]).to be_positive
+      expect(second[:statements]).to be_empty
+      expect(second[:records]).to be_empty
+    end
+
+    it "bounds the holds listed on a retrieval and counts them all" do
+      retention = Timekeeping::Retirement::WorkforceEvidenceRetention.new(company: company)
+      stub_const("#{described_class}::MAX_HOLDS", 2)
+      3.times { |index| retention.place_hold!(authorize: ->(_locked) { owner }, scope_kind: "company", reason: "Hold number #{index} for this check") }
+      opened = search.retrieve(actor: owner, record_id: record("time_entry", "501").id)
+      expect(opened[:holds].size).to eq(2)
+      expect(opened[:holds_total]).to eq(3)
+    end
+
+    it "audits a refusal to serve a record that no longer matches its checksum" do
+      entry = record("time_entry", "501")
+      allow_any_instance_of(Timekeeping::Retirement::WorkforceEvidenceRestorer).to receive(:record_problem).and_return("checksum_mismatch")
+      expect { search.retrieve(actor: owner, record_id: entry.id) }.to raise_error(ExternalWorkforceHistory::Error) { |error|
+        expect(error.code).to eq("evidence_checksum_mismatch")
+      }
+      refused = in_company { AuditLog.where(action: "external_workforce_history#evidence_retrieval_refused", record_id: entry.id).sole }
+      expect(refused).to have_attributes(event_category: "document_access", user_id: owner.id)
+      expect(refused.metadata).to include("problem" => "checksum_mismatch")
+    end
+
     it "rejects malformed filters before reading" do
       expect { search.search(actor: owner, filters: { record_type: "payroll_items" }) }.to raise_error(ExternalWorkforceHistory::Error, /record type/)
       expect { search.search(actor: owner, filters: { work_from: "2026-11-15", work_through: "2026-11-01" }) }
@@ -253,7 +288,32 @@ RSpec.describe "Retained workforce evidence (p5.01)" do
         expect { ActiveRecord::Base.transaction(requires_new: true) { ExternalWorkforceEvidenceHold.where(id: hold[:id]).delete_all } }
           .to raise_error(ActiveRecord::StatementInvalid, /cannot be deleted/)
         expect { ActiveRecord::Base.transaction(requires_new: true) { ExternalWorkforceEvidenceHold.where(id: hold[:id]).update_all(reason: "Rewritten reason text") } }
-          .to raise_error(ActiveRecord::StatementInvalid, /immutable/)
+          .to raise_error(ActiveRecord::StatementInvalid, /can only be released/)
+        # Even a release that rewrites the reason is refused.
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            ExternalWorkforceEvidenceHold.where(id: hold[:id]).update_all(reason: "Rewritten reason text", released_at: Time.current,
+              released_by_user_id: owner.id, release_reason: "A complete release reason")
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /immutable/)
+        # PostgreSQL itself, not only the model: no write but the one complete release.
+        expect { ActiveRecord::Base.transaction(requires_new: true) { ExternalWorkforceEvidenceHold.where(id: hold[:id]).update_all(updated_at: 1.minute.from_now) } }
+          .to raise_error(ActiveRecord::StatementInvalid, /can only be released/)
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            ExternalWorkforceEvidenceHold.where(id: hold[:id]).update_all(released_at: Time.current, released_by_user_id: owner.id)
+          end
+        end.to raise_error(ActiveRecord::StatementInvalid, /can only be released/)
+        expect do
+          ActiveRecord::Base.transaction(requires_new: true) do
+            ActiveRecord::Base.connection.execute(<<~SQL)
+              INSERT INTO external_workforce_evidence_holds (company_id, scope_kind, reason, placed_by_user_id, placed_at,
+                released_at, released_by_user_id, created_at, updated_at)
+              VALUES (#{company.id}, 'company', 'Inserted already released', #{owner.id}, now(), now(), #{owner.id}, now(), now())
+            SQL
+          end
+        end.to raise_error(ActiveRecord::CheckViolation, /ext_wf_evidence_holds_release_check/)
+        expect(ExternalWorkforceEvidenceHold.find(hold[:id])).to have_attributes(released_at: nil, reason: "Retention hold for the 2026 audit")
         expect { ActiveRecord::Base.transaction(requires_new: true) { ActiveRecord::Base.connection.execute("TRUNCATE external_workforce_evidence_holds") } }
           .to raise_error(ActiveRecord::StatementInvalid, /cannot be deleted/)
         expect { ActiveRecord::Base.transaction(requires_new: true) { ExternalWorkforceSnapshotRecord.where(snapshot_id: snapshot.id).delete_all } }

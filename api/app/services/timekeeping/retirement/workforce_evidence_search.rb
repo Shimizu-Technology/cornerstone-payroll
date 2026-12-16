@@ -22,6 +22,7 @@ module Timekeeping
       PER_PAGE = 50
       MAX_LINKED = 200
       MAX_AUDIT = 50
+      MAX_HOLDS = 50
       DATE_FORMAT = /\A\d{4}-\d{2}-\d{2}\z/
       # Where a record keeps its worker and its work date. Only these are
       # found by worker or by date; every type is found by type and ID.
@@ -48,16 +49,22 @@ module Timekeeping
           criteria = criteria(filters.to_h.symbolize_keys)
           records = record_scope(criteria)
           total = records.count
-          rows = records.order(:snapshot_id, :record_type, :id).offset((criteria[:page] - 1) * PER_PAGE).limit(PER_PAGE).to_a
+          rows = page_of(records.order(:snapshot_id, :record_type, :id), criteria).to_a
+          statements = converted_scope(ExternalWorkforceStatementRecord, criteria)
+          obligations = converted_scope(ExternalWorkforcePayrollObligation, criteria)
+          receipts = acknowledgement_scope(criteria)
           payload = {
             filters: criteria.except(:worker_ids, :page).transform_values { |value| value.is_a?(Date) ? value.iso8601 : value },
             page: criteria[:page],
             per_page: PER_PAGE,
             total_records: total,
+            total_statements: statements.count,
+            total_obligations: obligations.count,
+            total_receipts: receipts.count,
             records: rows.map { |record| record_summary(record) },
-            statements: converted_scope(ExternalWorkforceStatementRecord, criteria).limit(PER_PAGE).map { |row| statement_payload(row) },
-            obligations: converted_scope(ExternalWorkforcePayrollObligation, criteria).limit(PER_PAGE).map { |row| obligation_payload(row) },
-            receipts: acknowledgement_scope(criteria).limit(PER_PAGE).map { |ack| acknowledgement_payload(ack) },
+            statements: page_of(statements, criteria).map { |row| statement_payload(row) },
+            obligations: page_of(obligations, criteria).map { |row| obligation_payload(row) },
+            receipts: page_of(receipts, criteria).map { |ack| acknowledgement_payload(ack) },
             payment_authority: false,
             read_only_evidence: true
           }
@@ -75,6 +82,8 @@ module Timekeeping
 
           problem = WorkforceEvidenceRestorer.new(company: company).record_problem(record)
           if problem
+            audit!(actor, "external_workforce_history#evidence_retrieval_refused", "ExternalWorkforceSnapshotRecord", record.id,
+              { record_type: record.record_type, source_id: record.source_id, snapshot_id: record.snapshot_id, problem: problem })
             raise Error.new("evidence_checksum_mismatch", "This record no longer matches its checksum, so it is not served.",
               status: :conflict, details: { problem: problem })
           end
@@ -90,6 +99,12 @@ module Timekeeping
 
       def in_company(&)
         TenantScope.with_company(company.id, &)
+      end
+
+      # Every list a search returns pages together, so no row repeats on the
+      # next page.
+      def page_of(scope, criteria)
+        scope.offset((criteria[:page] - 1) * PER_PAGE).limit(PER_PAGE)
       end
 
       def positive_id(value)
@@ -171,6 +186,8 @@ module Timekeeping
       def converted_scope(model, criteria)
         scope = model.where(company_id: company.id)
         scope = scope.where(external_workforce_snapshot_id: criteria[:snapshot_id]) if criteria[:snapshot_id]
+        scope = scope.where(source_record_type: criteria[:record_type]) if criteria[:record_type]
+        scope = scope.where(raw_source_id: criteria[:source_id]) if criteria[:source_id]
         if criteria[:employee_id]
           scope = scope.for_employee_period(employee_id: criteria[:employee_id], pay_period_id: criteria[:pay_period_id],
             period_start: criteria[:work_from], period_end: criteria[:work_through])
@@ -184,9 +201,12 @@ module Timekeeping
 
       # Payroll's own acknowledgements of the prior service's time entries:
       # by worker through the payroll item, by pay period or dates through
-      # the item's pay period. Only asked for when a worker or dates are.
+      # the item's pay period, by time entry ID. Only asked for when a worker,
+      # dates or a time entry are, and never for another record type.
       def acknowledgement_scope(criteria)
-        return AirePayrollEntryAcknowledgement.none unless criteria[:employee_id] || criteria[:work_from]
+        none = AirePayrollEntryAcknowledgement.none
+        return none if criteria[:record_type] && criteria[:record_type] != "time_entry"
+        return none unless criteria[:employee_id] || criteria[:work_from] || criteria[:source_id]
 
         items = PayrollItem.where(company_id: company.id)
         items = items.where(employee_id: criteria[:employee_id]) if criteria[:employee_id]
@@ -196,7 +216,9 @@ module Timekeeping
           items = items.where(pay_period_id: PayPeriod.where(company_id: company.id)
             .where("start_date <= ? AND end_date >= ?", criteria[:work_through], criteria[:work_from]).select(:id))
         end
-        AirePayrollEntryAcknowledgement.where(company_id: company.id, payroll_item_id: items.select(:id)).includes(:payroll_item).order(:id)
+        scope = AirePayrollEntryAcknowledgement.where(company_id: company.id, payroll_item_id: items.select(:id))
+        scope = scope.where(source_time_entry_id: criteria[:source_id]) if criteria[:source_id]
+        scope.includes(:payroll_item).order(:id)
       end
 
       def retrieval_payload(record)
@@ -219,8 +241,7 @@ module Timekeeping
           conversion: conversion_payload(record),
           receipts: record_receipts(record, payload),
           audit_trail: audit_trail(record),
-          holds: WorkforceEvidenceRetention.new(company: company).covering_holds(snapshot)
-            .map { |hold| { id: hold.id, scope_kind: hold.scope_kind, placed_at: hold.placed_at.iso8601 } },
+          **holds_payload(snapshot),
           payment_authority: false,
           read_only_evidence: true
         }
@@ -241,6 +262,13 @@ module Timekeeping
         else
           {}
         end
+      end
+
+      # The holds over the record's snapshot, the first MAX_HOLDS listed.
+      def holds_payload(snapshot)
+        holding = WorkforceEvidenceRetention.new(company: company).covering_holds(snapshot)
+        { holds: holding.first(MAX_HOLDS).map { |hold| { id: hold.id, scope_kind: hold.scope_kind, placed_at: hold.placed_at.iso8601 } },
+          holds_total: holding.size }
       end
 
       def worker_payload(snapshot, source_worker_id)

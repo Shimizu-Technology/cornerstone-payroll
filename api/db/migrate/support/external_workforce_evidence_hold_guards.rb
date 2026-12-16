@@ -3,7 +3,8 @@
 # Legal and retention holds on retained workforce evidence (p5.01, #897). A
 # hold is placed with a reason and released with a reason; it is never deleted
 # and nothing about it changes except its one release. Holds are evidence of
-# their own, so a rollback refuses to drop a table that holds any.
+# their own, so a rollback refuses to drop a table that holds any. An active
+# hold's only allowed write is its complete release (when, by whom, why).
 module ExternalWorkforceEvidenceHoldGuards
   TABLE = "external_workforce_evidence_holds"
   TABLES = [ TABLE ].freeze
@@ -35,6 +36,14 @@ module ExternalWorkforceEvidenceHoldGuards
 
         IF OLD.released_at IS NOT NULL THEN
           RAISE EXCEPTION 'A released workforce evidence hold cannot change'
+            USING ERRCODE = 'check_violation';
+        END IF;
+
+        -- An active hold changes once, and only by its complete, reasoned
+        -- release: no other write (not even updated_at alone) is allowed.
+        IF NEW.released_at IS NULL OR NEW.released_by_user_id IS NULL
+           OR length(btrim(coalesce(NEW.release_reason, ''))) < 10 THEN
+          RAISE EXCEPTION 'An active workforce evidence hold can only be released, with who released it and why'
             USING ERRCODE = 'check_violation';
         END IF;
 

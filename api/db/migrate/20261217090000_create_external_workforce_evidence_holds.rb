@@ -57,8 +57,8 @@ class CreateExternalWorkforceEvidenceHolds < ActiveRecord::Migration[8.1]
       t.check_constraint "length(btrim(reason)) BETWEEN 10 AND 2000", name: :ext_wf_evidence_holds_reason_check
       t.check_constraint <<~SQL.squish, name: :ext_wf_evidence_holds_release_check
         (released_at IS NULL AND released_by_user_id IS NULL AND release_reason IS NULL)
-        OR (released_at IS NOT NULL AND released_by_user_id IS NOT NULL AND length(btrim(release_reason)) BETWEEN 10 AND 2000
-          AND released_at >= placed_at)
+        OR (released_at IS NOT NULL AND released_by_user_id IS NOT NULL AND release_reason IS NOT NULL
+          AND length(btrim(release_reason)) BETWEEN 10 AND 2000 AND released_at >= placed_at)
       SQL
     end
 

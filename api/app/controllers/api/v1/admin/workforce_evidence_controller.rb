@@ -12,7 +12,10 @@ module Api
       class WorkforceEvidenceController < BaseController
         include RecentVerification
 
-        # Every response, including 401/403/404, carries no-store.
+        # The closed flag answers 404 before sign-in or any inherited role
+        # check can answer 401 or 403, and every response, those included,
+        # carries no-store. (Prepended callbacks run last-declared first.)
+        prepend_before_action :require_archive_flag!
         prepend_before_action { response.headers["Cache-Control"] = "private, no-store" }
 
         rescue_from ExternalWorkforceHistory::Error, with: :render_evidence_error
@@ -87,6 +90,11 @@ module Api
           ->(locked_company) { revalidate_current_company_write_access!(company: locked_company) }
         end
 
+        def require_archive_flag!
+          render_not_found unless Timekeeping::Retirement::WorkforceEvidenceGate.flag_on?
+        end
+
+        # The company half of the gate needs the signed-in user's company.
         def require_archive_enabled!
           render_not_found unless Timekeeping::Retirement::WorkforceEvidenceGate.enabled?(current_company)
         end
