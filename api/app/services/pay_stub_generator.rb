@@ -723,7 +723,7 @@ class PayStubGenerator
   end
 
   def payroll_field_entries_for(*treatments)
-    payroll_item.payroll_field_entries_for_calculation.select { |entry| entry.active? && treatments.include?(entry.tax_treatment) }
+    payroll_item.field_entries_in_entry_order.select { |entry| entry.active? && treatments.include?(entry.tax_treatment) }
   end
 
   def ytd_payroll_field_amount(entry)

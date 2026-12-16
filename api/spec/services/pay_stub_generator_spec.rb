@@ -844,6 +844,57 @@ RSpec.describe PayStubGenerator do
     expect(generator.send(:ytd_total_deductions)).to eq(20.0)
   end
 
+  context "when the database returns deduction rows and field entries out of entry order" do
+    # Re-inserts the same rows, ids unchanged, in reverse. A sequential scan
+    # and an index scan on payroll_item_id both then return them newest first.
+    def reinsert_in_reverse(model, items)
+      rows = model.where(payroll_item_id: items.map(&:id)).order(:id).map(&:attributes)
+      model.where(id: rows.pluck("id")).delete_all
+      model.insert_all!(rows.reverse)
+      rows.pluck("id")
+    end
+
+    def printed(item)
+      generator = described_class.new(PayrollItem.find(item.id))
+      text = PDF::Reader.new(StringIO.new(generator.generate)).pages.map(&:text).join("\n")
+      [ JSON.parse(generator.statement.to_json), generator.employee_payroll_facts_sha256, text ]
+    end
+
+    it "prints the same lines in entry order and keeps the facts fingerprint" do
+      travel_to Time.utc(2026, 4, 29, 19, 48) do
+        types = [ "Tool loan", "Wage garnishment", "Union dues", "Parking" ].index_with do |name|
+          DeductionType.create!(company: company, name: name, category: "post_tax", sub_category: "other")
+        end
+        prior_item = create(:payroll_item, company: company, employee: employee, employment_type: "hourly", pay_rate: 20,
+          hours_worked: 8, pay_period: create(:pay_period, :committed, company: company, pay_date: Date.new(2026, 3, 15)))
+        [ [ prior_item, "Union dues", 7 ], [ prior_item, "Parking", 3 ],
+          [ payroll_item, "Wage garnishment", 18.52 ], [ payroll_item, "Tool loan", 120 ] ].each do |item, label, amount|
+          item.payroll_item_deductions.create!(deduction_type: types.fetch(label), label: label, category: "post_tax", amount: amount)
+        end
+        [ [ "Locker", "post_tax_deduction", 5 ], [ "Badge", "post_tax_deduction", 2 ],
+          [ "Shift Bonus", "taxable_addition", 20 ], [ "Meal Allowance", "taxable_addition", 15 ] ].each do |label, treatment, amount|
+          payroll_item.payroll_item_field_entries.create!(label: label, kind: treatment.end_with?("addition") ? "addition" : "deduction",
+            tax_treatment: treatment, category: "other", amount: amount, source: "manual", active: true)
+        end
+        payroll_item.update!(custom_deductions: [])
+        statement, fingerprint, text = printed(payroll_item)
+
+        expect(statement.fetch("deductions").pluck("label")).to eq(
+          [ "Wage garnishment", "Tool loan", "Locker", "Badge", "Union dues", "Parking" ]
+        )
+        expect(statement.fetch("earnings").pluck("label")).to include("Shift Bonus", "Meal Allowance")
+
+        items = [ prior_item, payroll_item ]
+        [ PayrollItemDeduction, PayrollItemFieldEntry ].each do |model|
+          ids = reinsert_in_reverse(model, items)
+          expect(model.where(payroll_item_id: items.map(&:id)).pluck(:id)).to eq(ids.reverse)
+        end
+
+        expect(printed(payroll_item)).to eq([ statement, fingerprint, text ])
+      end
+    end
+  end
+
   it "prints custom deductions by label" do
     pdf = described_class.new(payroll_item).generate
     text = PDF::Reader.new(StringIO.new(pdf)).pages.map(&:text).join("\n")

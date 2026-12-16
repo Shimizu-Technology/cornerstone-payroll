@@ -942,7 +942,18 @@ class PayrollItem < ApplicationRecord
   # stub could otherwise list Tips above Regular Pay. Unsaved rows keep their
   # build order after the saved ones.
   def earnings_in_entry_order
-    payroll_item_earnings.each_with_index.sort_by { |earning, index| [ earning.id ? 0 : 1, earning.id.to_i, index ] }.map(&:first)
+    in_entry_order(payroll_item_earnings)
+  end
+
+  # Deduction rows and field entries in the order the calculator wrote them,
+  # for the same reason: without it, otherwise identical stubs could list
+  # deductions in a different order and get a different facts fingerprint.
+  def deductions_in_entry_order
+    in_entry_order(payroll_item_deductions)
+  end
+
+  def field_entries_in_entry_order
+    in_entry_order(payroll_field_entries_for_calculation)
   end
 
   def overtime_pay
@@ -1204,6 +1215,11 @@ class PayrollItem < ApplicationRecord
   end
 
   private
+
+  # Saved rows by id; unsaved rows after them in build order.
+  def in_entry_order(rows)
+    rows.each_with_index.sort_by { |row, index| [ row.id ? 0 : 1, row.id.to_i, index ] }.map(&:first)
+  end
 
   def reviewed_fields_present?(expected_check_number, expected_net_pay, expected_fingerprint)
     expected_check_number.to_s.strip.present? && self.class.reviewed_amount(expected_net_pay) && expected_fingerprint.is_a?(String) &&

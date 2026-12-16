@@ -357,7 +357,7 @@ class QuickbooksPayrollReportData
       "employer_contribution" => payroll_field_entries_for(item, "employer_contribution")
     }
 
-    item.payroll_item_deductions.each do |deduction|
+    item.deductions_in_entry_order.each do |deduction|
       next if PayrollRetirementTotals.built_in_employer_match_deduction?(item, deduction)
       next if mirrors.key?(deduction.deduction_type_id)
 
@@ -550,7 +550,7 @@ class QuickbooksPayrollReportData
   end
 
   def payroll_field_entries_for(item, *treatments)
-    item.payroll_item_field_entries.select { |entry| entry.active? && treatments.include?(entry.tax_treatment) }
+    item.field_entries_in_entry_order.select { |entry| entry.active? && treatments.include?(entry.tax_treatment) }
   end
 
   def payroll_adjustments_for(item, *treatments)

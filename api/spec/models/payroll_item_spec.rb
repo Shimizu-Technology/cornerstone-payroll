@@ -112,4 +112,21 @@ RSpec.describe PayrollItem, type: :model do
       expect(item.earnings_in_entry_order.map(&:label)).to eq([ "Regular Pay", "Tips", "Bonus", "PTO" ])
     end
   end
+
+  describe "#deductions_in_entry_order and #field_entries_in_entry_order" do
+    it "lists saved rows by id whatever order the database returns, then unsaved ones in build order" do
+      item = PayrollItem.new
+      garnishment = PayrollItemDeduction.new(id: 22, label: "Wage garnishment")
+      tool = PayrollItemDeduction.new(id: 21, label: "Tool loan")
+      dues = PayrollItemDeduction.new(label: "Union dues")
+      allow(item).to receive(:payroll_item_deductions).and_return([ dues, garnishment, tool ])
+      badge = PayrollItemFieldEntry.new(id: 32, label: "Badge")
+      locker = PayrollItemFieldEntry.new(id: 31, label: "Locker")
+      removed = PayrollItemFieldEntry.new(id: 30, label: "Removed").tap(&:mark_for_destruction)
+      allow(item).to receive(:payroll_item_field_entries).and_return([ badge, removed, locker ])
+
+      expect(item.deductions_in_entry_order.map(&:label)).to eq([ "Tool loan", "Wage garnishment", "Union dues" ])
+      expect(item.field_entries_in_entry_order.map(&:label)).to eq([ "Locker", "Badge" ])
+    end
+  end
 end
