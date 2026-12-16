@@ -299,12 +299,13 @@ RSpec.describe "Loan schedules switch-off golden output" do
   # paycheck's deductions without an ORDER BY, so after enough other specs
   # have churned those tables, two deduction lines can come back swapped: in
   # the stub's statement, in its PDF text and in its payroll fingerprint, which
-  # hashes them in read order. Each phase is compared exactly first. Only on a
-  # mismatch is that order let go: the statement's deductions and the lines of
-  # the PDF's DEDUCTIONS block are compared as sorted lists, and the
-  # fingerprint is left out. Everything else still has to match exactly,
-  # including the id-ordered deduction, field-entry and paycheck rows the
-  # fingerprint is computed from.
+  # hashes them in read order. Each phase is compared exactly first. On a
+  # mismatch, only a stub whose statement deductions are the golden's in
+  # another order is put back into the golden's order (its deduction rows in
+  # the PDF, nothing else there) and only that stub's fingerprint is taken
+  # from the golden. The phase is then compared exactly again, so every other
+  # stub's fingerprint, every heading, tax row and amount, and the id-ordered
+  # rows still have to match.
   def expect_golden(result, path = GOLDEN_PATH)
     expected = golden(path)
     expect(result.keys).to eq(expected.keys)
@@ -312,31 +313,92 @@ RSpec.describe "Loan schedules switch-off golden output" do
       actual = result.fetch(phase)
       next if actual == values
 
-      expect(deduction_order_free(actual)).to eq(deduction_order_free(values)), "#{phase} differs from main"
+      expect(in_golden_deduction_order(actual, values)).to eq(values), "#{phase} differs from main"
     end
   end
 
-  def deduction_order_free(phase)
-    return phase unless phase.is_a?(Hash) && phase["stubs"].is_a?(Array)
+  def in_golden_deduction_order(actual, expected)
+    stubs, golden_stubs = actual.try(:[], "stubs"), expected.try(:[], "stubs")
+    return actual unless stubs.is_a?(Array) && golden_stubs.is_a?(Array) && stubs.size == golden_stubs.size
 
-    phase.merge("stubs" => phase["stubs"].map do |stub|
-      statement = stub.fetch("statement")
-      stub.except("employee_payroll_fingerprint").merge(
-        "statement" => statement.merge("deductions" => statement.fetch("deductions").sort_by { |row| row.sort.to_s }),
-        "pdf_text" => sorted_deduction_block(stub.fetch("pdf_text"))
-      )
-    end)
+    actual.merge("stubs" => stubs.zip(golden_stubs).map { |stub, golden_stub| permuted_stub_in_golden_order(stub, golden_stub) })
   end
 
-  # The lines between the DEDUCTIONS header and TOTAL DEDUCTIONS, sorted; the
-  # rest of the text, the header and the total stay where they are.
-  def sorted_deduction_block(text)
-    lines = text.split("\n", -1)
-    first = lines.index { |line| line.strip == "DEDUCTIONS" }
-    last = first && (first + 1...lines.size).find { |index| lines[index].strip.start_with?("TOTAL DEDUCTIONS") }
-    return text unless last
+  # The stub as the golden has it when its deductions are only reordered;
+  # otherwise the stub unchanged, so any other difference still fails.
+  def permuted_stub_in_golden_order(stub, golden_stub)
+    deductions = stub.dig("statement", "deductions")
+    golden_deductions = golden_stub.dig("statement", "deductions")
+    sorted = ->(rows) { rows.sort_by { |row| row.sort.to_s } }
+    return stub unless deductions.is_a?(Array) && golden_deductions.is_a?(Array) && deductions != golden_deductions &&
+      sorted.call(deductions) == sorted.call(golden_deductions)
 
-    (lines[0..first] + lines[(first + 1)...last].sort + lines[last..]).join("\n")
+    labels = golden_deductions.map { |row| row.fetch("label") }
+    stub.merge("statement" => stub["statement"].merge("deductions" => golden_deductions),
+      "pdf_text" => deduction_rows_in_golden_order(stub.fetch("pdf_text"), golden_stub.fetch("pdf_text"), labels),
+      "employee_payroll_fingerprint" => golden_stub["employee_payroll_fingerprint"])
+  end
+
+  # Only the lines that start with one of the stub's deduction labels move:
+  # into the golden's order, in the places this text has them. Headings, tax
+  # rows and blank lines stay where they are.
+  def deduction_rows_in_golden_order(text, golden_text, labels)
+    row = ->(line) { labels.any? { |label| line.strip == label || line.strip.start_with?("#{label} ") } }
+    lines, golden_rows = text.split("\n", -1), golden_text.split("\n", -1).select(&row)
+    places = lines.each_index.select { |index| row.call(lines[index]) }
+    return text unless places.map { |index| lines[index] }.sort == golden_rows.sort
+
+    places.zip(golden_rows).each { |index, line| lines[index] = line }
+    lines.join("\n")
+  end
+
+  describe "the #1334 workaround (remove when #1376 lands)" do
+    let(:expected) { golden(EXTENDED_GOLDEN_PATH).fetch("calculated") }
+    let(:index) { expected.fetch("stubs").index { |stub| stub.dig("statement", "deductions").size > 1 } }
+
+    def swap(lines, first, second)
+      a, b = lines.index { |line| line.strip.start_with?(first) }, lines.index { |line| line.strip.start_with?(second) }
+      lines[a], lines[b] = lines[b], lines[a]
+      lines
+    end
+
+    # What CI saw: two deduction rows swapped in the statement and the PDF,
+    # and the fingerprint they were hashed into.
+    def permuted
+      labels = expected.dig("stubs", index, "statement", "deductions").map { |row| row["label"] }
+      JSON.parse(expected.to_json).tap do |phase|
+        stub = phase.dig("stubs", index)
+        stub["statement"]["deductions"].reverse!
+        stub["pdf_text"] = swap(stub["pdf_text"].split("\n", -1), labels.first, labels.last).join("\n")
+        stub["employee_payroll_fingerprint"] = "0" * 64
+      end
+    end
+
+    def mutate(phase, stub_index = index)
+      JSON.parse(phase.to_json).tap { |copy| yield copy.dig("stubs", stub_index) }
+    end
+
+    it "accepts only reordered deduction rows, with that stub's fingerprint" do
+      expect(in_golden_deduction_order(permuted, expected)).to eq(expected)
+    end
+
+    it "still fails a fingerprint change on a stub whose deductions aren't reordered" do
+      other = expected.fetch("stubs").index { |stub| stub.dig("statement", "deductions").size == 1 }
+      changed = mutate(permuted, other) { |stub| stub["employee_payroll_fingerprint"] = "f" * 64 }
+      expect(in_golden_deduction_order(changed, expected)).not_to eq(expected)
+    end
+
+    it "still fails a moved column heading, swapped tax rows or a changed deduction amount" do
+      heading = mutate(permuted) do |stub|
+        lines = stub["pdf_text"].split("\n", -1)
+        at = lines.index { |line| line.strip.start_with?("Description") }
+        lines.insert(at + 2, lines.delete_at(at))
+        stub["pdf_text"] = lines.join("\n")
+      end
+      taxes = mutate(permuted) { |stub| stub["pdf_text"] = swap(stub["pdf_text"].split("\n", -1), "Social Security", "Medicare").join("\n") }
+      amount = mutate(permuted) { |stub| stub["statement"]["deductions"].first["amount"] = "0.01" }
+      [ heading, taxes, amount ].each { |changed| expect(in_golden_deduction_order(changed, expected)).not_to eq(expected) }
+    end
   end
 
   it "matches the output recorded on main with the switch off" do
