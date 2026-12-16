@@ -20,7 +20,6 @@ module Api
 
         rescue_from ExternalWorkforceHistory::Error, with: :render_evidence_error
 
-        before_action :require_archive_enabled!
         before_action :forbid_impersonated_sessions!
 
         def restore
@@ -94,9 +93,26 @@ module Api
           render_not_found unless Timekeeping::Retirement::WorkforceEvidenceGate.flag_on?
         end
 
-        # The company half of the gate needs the signed-in user's company.
-        def require_archive_enabled!
-          render_not_found unless Timekeeping::Retirement::WorkforceEvidenceGate.enabled?(current_company)
+        # The company half of the gate needs the signed-in user and the
+        # company they may open, so it runs after sign-in and company access
+        # and before the inherited capability checks (test workspace, then
+        # the archive's own role policy): a closed gate answers 404 before a
+        # role without access could answer 403, and an open one leaves those
+        # checks as they are.
+        def enforce_test_workspace_access!
+          return render_not_found unless archive_enabled?
+
+          super
+        end
+
+        def enforce_high_impact_role_policy!
+          return render_not_found unless archive_enabled?
+
+          super
+        end
+
+        def archive_enabled?
+          Timekeeping::Retirement::WorkforceEvidenceGate.enabled?(current_company)
         end
 
         # Support sessions never see original pay evidence: neither View As

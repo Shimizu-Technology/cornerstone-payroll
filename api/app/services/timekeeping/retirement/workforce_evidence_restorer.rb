@@ -288,6 +288,7 @@ module Timekeeping
         end
         expected = meta["latest_source_checksum"].presence || row.original_checksum
         return "latest_provenance_missing" unless latest && latest.snapshot_id == row.external_workforce_snapshot_id &&
+          latest.record_type == row.source_record_type && latest.source_id == row.raw_source_id &&
           (meta["latest_snapshot_id"].blank? || meta["latest_snapshot_id"].to_i == row.external_workforce_snapshot_id)
         return "latest_checksum_mismatch" unless latest.checksum_verified? &&
           ActiveSupport::SecurityUtils.secure_compare(expected.to_s, latest.payload_sha256)
@@ -345,8 +346,10 @@ module Timekeeping
           payload = import.raw_payload.is_a?(Hash) ? import.raw_payload : {}
           checksum = import.external_batch_checksum.to_s
           recomputed = TimeTracking::CanonicalPayload.checksum(payload.except("export"))
+          # A malformed export block is a mismatch, never an error.
+          exported = payload["export"].is_a?(Hash) ? payload["export"]["checksum"] : nil
           intact = SHA256.match?(checksum) && ActiveSupport::SecurityUtils.secure_compare(recomputed, checksum) &&
-            payload.dig("export", "checksum") == checksum && import.source_payload_hash == checksum &&
+            exported == checksum && import.source_payload_hash == checksum &&
             payload["batch_id"].to_s == import.external_batch_id.to_s
           tally["mismatch"] += 1 unless intact
         end
@@ -355,9 +358,10 @@ module Timekeeping
 
       def acknowledgement_reconciliation(imports, acknowledgements)
         applied = imports.where(status: "applied").to_a.select(&:finalized_batch?)
-        expected = applied.flat_map do |import|
-          payload_lines(import).map { |entry_id, line_key| [ import.id.to_s, entry_id, line_key ] }
+        frozen = applied.each_with_object({}) do |import, result|
+          payload_lines(import).each { |entry_id, line_key, hours| result[[ import.id.to_s, entry_id, line_key ]] = hours }
         end
+        expected = frozen.keys
         applied_ids = applied.map { |import| import.id.to_s }.to_set
         corrections = correction_coverage(imports)
         # A correction confirmed on an import not yet applied was verified
@@ -368,8 +372,17 @@ module Timekeeping
         lines = TimeTrackingEntryAllocation.where(company_id: company.id, time_tracking_import_id: imports.select(:id))
           .pluck(:time_tracking_import_id, :payroll_item_id, :source_time_entry_id, :line_key, :total_hours, :regular_hours, :overtime_hours)
         allocated = lines.to_set { |line| [ line[0], line[2], line[3] ].map(&:to_s) }
+        # An ordinary allocation must carry the hours its frozen payload line
+        # was checksummed with, whatever its acknowledgements say.
+        diverged = lines.count do |line|
+          hours = frozen[[ line[0], line[2], line[3] ].map(&:to_s)]
+          hours && line.last(3).map(&:to_d) != hours
+        end
         line_acks = acknowledgements.where(financial_correction_link_id: nil)
         acked = line_acks.pluck(:time_tracking_import_id, :source_time_entry_id, :source_line_key).to_set { |key| key.map(&:to_s) }
+        # A pre-line-contract acknowledgement names its time entry, not a
+        # line, and covers that entry's lines (as it reconciles by entry).
+        legacy = line_acks.where(source_line_key: nil).pluck(:time_tracking_import_id, :source_time_entry_id).to_set { |key| key.map(&:to_s) }
         expected_set = expected.to_set
         stray = lines.count { |line| applied_ids.include?(line[0].to_s) && !expected_set.include?([ line[0], line[2], line[3] ].map(&:to_s)) }
         batches = applied.reject(&:supplemental_batch?).map(&:id)
@@ -379,8 +392,9 @@ module Timekeeping
           "payable_lines_corrected" => expected.size - ordinary.size,
           "payable_lines_unallocated" => ordinary.count { |key| !allocated.include?(key) },
           "payable_lines_unreconciled" => stray,
+          "payable_lines_hours_mismatch" => diverged,
           "correction_lines_unreconciled" => (corrected - expected_set).size + allocated.count { |key| corrected.include?(key) },
-          "entry_acknowledgements_missing" => ordinary.count { |key| !acked.include?(key) },
+          "entry_acknowledgements_missing" => ordinary.count { |key| !acked.include?(key) && !legacy.include?(key.first(2)) },
           "entry_acknowledgements_unreconciled" => unreconciled_acknowledgements(line_acks, lines),
           "batch_acknowledgements_missing" => (batches - batch_acked).size
         }.merge(corrections)
@@ -434,12 +448,22 @@ module Timekeeping
         "correction_dispositions_unverified"
       end
 
-      # The [time entry ID, line key] of every adjustment line the stored
-      # batch payload pays.
+      # [time entry ID, line key, [total, regular, overtime hours]] for every
+      # adjustment line the stored batch payload pays (hours read as
+      # TimeTracking::CorrectionCoverage reads them).
       def payload_lines(import)
         payload = import.raw_payload.is_a?(Hash) ? import.raw_payload : {}
         Array(payload["employees"]).flat_map { |employee| employee.is_a?(Hash) ? Array(employee["adjustments"]) : [] }
-          .select { |line| line.is_a?(Hash) }.map { |line| [ line["source_time_entry_id"].to_s, line["line_key"].to_s ] }
+          .select { |line| line.is_a?(Hash) }.map do |line|
+            hours = %w[total_hours regular_hours overtime_hours].map { |key| decimal(line[key]) }
+            [ line["source_time_entry_id"].to_s, line["line_key"].to_s, hours ]
+          end
+      end
+
+      def decimal(value)
+        BigDecimal(value.to_s.presence || "0")
+      rescue ArgumentError
+        nil
       end
 
       # A line acknowledgement must match its payable line: the item, time
@@ -491,10 +515,20 @@ module Timekeeping
         }
         detail["conversion_reconciliation"] = conversion_reconciliation(snapshot, runs.first)
         recorded = SNAPSHOT_AUDIT_ACTIONS.all? { |action| detail["audit_log_entries"].key?(action) } &&
-          (snapshot.status != "verified" || detail["audit_log_entries"].key?("external_workforce_history#snapshot_verified"))
+          (snapshot.status != "verified" || detail["audit_log_entries"].key?("external_workforce_history#snapshot_verified")) &&
+          completion_audit_matches?(snapshot, originals.count)
         broken = detail.select { |name, _value| name.end_with?("_unresolved", "_mismatch", "_foreign_employee") }.values
         detail.merge("snapshot_audit_recorded" => recorded,
           "intact" => recorded && broken.all?(&:zero?) && detail["conversion_reconciliation"].fetch("intact"))
+      end
+
+      # The completion audit entry must record the inventory that was
+      # verified: the snapshot's bundle checksum and stored record count.
+      def completion_audit_matches?(snapshot, record_total)
+        completed = AuditLog.where(company_id: company.id, record_type: "ExternalWorkforceSnapshot", record_id: snapshot.id,
+          action: "external_workforce_history#snapshot_completed").order(:id).last
+        metadata = completed&.metadata
+        metadata.is_a?(Hash) && metadata["bundle_sha256"] == snapshot.bundle_sha256 && metadata["record_total"].to_i == record_total
       end
 
       def conversion_reconciliation(snapshot, run)

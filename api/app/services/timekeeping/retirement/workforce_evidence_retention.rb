@@ -18,9 +18,10 @@ module Timekeeping
     # cleared evidence would be a separate, named change that must call
     # expire! first.
     #
-    # The retention period runs from the snapshot's completion, which is never
-    # earlier than the latest evidence in it: 4 years, the longest of the
-    # federal floors (IRS employment tax records, 4 years; FLSA payroll
+    # The retention period runs from the later of the snapshot's completion
+    # and the end of the latest Guam day any of its records names (a future
+    # pay date or leave day can outlast the export): 4 years, the longest of
+    # the federal floors (IRS employment tax records, 4 years; FLSA payroll
     # records, 3; time cards, 2). See the runbook's review-later list.
     class WorkforceEvidenceRetention
       RETENTION_PERIOD = 4.years
@@ -28,6 +29,10 @@ module Timekeeping
       # Where an original record names the worker it belongs to.
       WORKER_PATHS = [ "{user_id}", "{source_user_id}", "{snapshot,user_id}", "{snapshot,source_user_id}" ].freeze
       LOCK_NAMESPACE = "external_workforce_evidence_holds"
+      PERIOD_OVERLAP = "(work_period_start IS NOT NULL AND work_period_end IS NOT NULL AND work_period_start <= :through " \
+                       "AND work_period_end >= :from)"
+      STATEMENT_DATE = "pay_date BETWEEN :from AND :through"
+      OBLIGATION_DATE = "original_work_date BETWEEN :from AND :through"
 
       Error = ExternalWorkforceHistory::Error
 
@@ -141,7 +146,15 @@ module Timekeeping
       end
 
       def retain_until(snapshot)
-        (snapshot.completed_at || snapshot.created_at) + @retention
+        @retain_until ||= {}
+        @retain_until[snapshot.id] ||= begin
+          completed = snapshot.completed_at || snapshot.created_at
+          latest = in_company do
+            WorkforceEvidenceDates.latest_date(ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: snapshot.id))
+          end
+          anchor = latest ? [ completed, WorkforceEvidenceDates::Parsing.zone.local(latest.year, latest.month, latest.day).end_of_day ].max : completed
+          anchor + @retention
+        end
       end
 
       private
@@ -225,7 +238,7 @@ module Timekeeping
         case hold.scope_kind
         when "company" then true
         when "snapshot" then hold.snapshot_id == snapshot.id
-        when "employee" then worker_evidence?(snapshot, hold.employee_id)
+        when "employee" then worker_evidence?(snapshot, hold.employee_id, hold.covers_from, hold.covers_through)
         when "date_range" then dated_evidence?(snapshot, hold.covers_from, hold.covers_through)
         else true
         end
@@ -237,9 +250,15 @@ module Timekeeping
       # the company. Mappings are kept company-wide across imports
       # (IdentityMapper), so a later snapshot is held even before it is mapped
       # or converted.
-      def worker_evidence?(snapshot, employee_id)
+      #
+      # A worker hold with dates reaches only that worker's evidence within
+      # them: converted rows in the dates, or the worker's original records
+      # whose evidence touches them.
+      def worker_evidence?(snapshot, employee_id, from = nil, through = nil)
+        dated = from.present? && through.present?
         converted = [ ExternalWorkforceStatementRecord, ExternalWorkforcePayrollObligation ].any? do |model|
-          model.where(company_id: company.id, external_workforce_snapshot_id: snapshot.id, employee_id: employee_id).exists?
+          scope = model.where(company_id: company.id, external_workforce_snapshot_id: snapshot.id, employee_id: employee_id)
+          (dated ? within_dates(model, scope, from, through) : scope).exists?
         end
         return true if converted
 
@@ -251,8 +270,24 @@ module Timekeeping
           ActiveRecord::Base.sanitize_sql_array([ "canonical_payload::jsonb #>> ? IN (?)", path, worker_ids ])
         end
         worker = ActiveRecord::Base.sanitize_sql_array([ "(record_type = 'worker' AND source_id IN (?))", worker_ids ])
-        ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: snapshot.id)
-          .where(([ worker ] + named).join(" OR ")).exists?
+        records = ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: snapshot.id).where(([ worker ] + named).join(" OR "))
+        dated ? touching?(records, from, through) : records.exists?
+      end
+
+      # Statements in the dates by their work period or pay date,
+      # obligations by their work period or original work date.
+      def within_dates(model, scope, from, through)
+        fallback = model == ExternalWorkforceStatementRecord ? STATEMENT_DATE : OBLIGATION_DATE
+        scope.where("#{PERIOD_OVERLAP} OR #{fallback}", from: from, through: through)
+      end
+
+      def touching?(records, from, through)
+        records.where(WorkforceEvidenceDates.candidate_sql(from, through)).find_each(batch_size: 500) do |record|
+          return true if WorkforceEvidenceDates.overlaps?(record.payload, from, through)
+        rescue JSON::ParserError
+          return true
+        end
+        false
       end
 
       # A date hold reaches any snapshot holding a converted statement or
@@ -260,21 +295,10 @@ module Timekeeping
       # them (WorkforceEvidenceDates: pay documents and periods, exclusions,
       # overnight work), converted or not.
       def dated_evidence?(snapshot, from, through)
-        overlap = "(work_period_start IS NOT NULL AND work_period_end IS NOT NULL AND work_period_start <= :through " \
-                  "AND work_period_end >= :from)"
-        statements = ExternalWorkforceStatementRecord.where(company_id: company.id, external_workforce_snapshot_id: snapshot.id)
-          .where("#{overlap} OR pay_date BETWEEN :from AND :through", from: from, through: through)
-        obligations = ExternalWorkforcePayrollObligation.where(company_id: company.id, external_workforce_snapshot_id: snapshot.id)
-          .where("#{overlap} OR original_work_date BETWEEN :from AND :through", from: from, through: through)
-        return true if statements.exists? || obligations.exists?
-
-        ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: snapshot.id)
-          .where(WorkforceEvidenceDates.candidate_sql(from, through)).find_each(batch_size: 500) do |record|
-            return true if WorkforceEvidenceDates.overlaps?(record.payload, from, through)
-          rescue JSON::ParserError
-            return true
-          end
-        false
+        converted = [ ExternalWorkforceStatementRecord, ExternalWorkforcePayrollObligation ].any? do |model|
+          within_dates(model, model.where(company_id: company.id, external_workforce_snapshot_id: snapshot.id), from, through).exists?
+        end
+        converted || touching?(ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: snapshot.id), from, through)
       end
 
       def audit!(actor, locked, hold, action)

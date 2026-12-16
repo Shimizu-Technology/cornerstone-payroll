@@ -154,6 +154,25 @@ RSpec.describe Timekeeping::Retirement::WorkforceEvidenceVerifier do
     expect(report).to include("passed" => false, "incomplete" => true)
   end
 
+  it "finds its time entry within its own snapshot, however many snapshots repeat its source ID" do
+    stub_const("Timekeeping::Retirement::WorkforceEvidenceSearch::PER_PAGE", 1)
+    later = import_history!(company, owner, [ bundle_record("time_entry", aire_time_entry(501, user_id: 11, work_date: "2026-11-03")) ],
+      key: "aire-repeat-501", exported_at: "2026-12-09T09:00:00Z")
+    repeated = TenantScope.with_company(company.id) { ExternalWorkforceSnapshotRecord.find_by!(snapshot_id: later.id, record_type: "time_entry") }
+    allow_any_instance_of(described_class).to receive(:representative_record).and_return(repeated)
+
+    entry = check(verifier.verify, "authorized_search_and_retrieval")
+    expect(entry["status"]).to eq("pass"), entry.inspect
+    expect(entry["detail"]).to include("found_by_type_and_id" => true, "found_by_worker_and_date" => true)
+  end
+
+  it "verifies an entry's revisions by their total when more exist than a retrieval lists" do
+    stub_const("Timekeeping::Retirement::WorkforceEvidenceSearch::MAX_LINKED", 1)
+    entry = check(verifier.verify, "authorized_search_and_retrieval")
+    expect(entry["status"]).to eq("pass"), entry.inspect
+    expect(entry["detail"]).to include("source_revisions" => 2, "source_revisions_linked" => true)
+  end
+
   it "fails a write probe refused by anything but its own database guard (P1-7)" do
     allow(ExternalWorkforceEvidenceHold).to receive(:where).and_wrap_original do |original, *args, **kwargs|
       relation = original.call(*args, **kwargs)

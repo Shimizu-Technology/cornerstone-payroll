@@ -34,6 +34,8 @@ module Timekeeping
         "worker_pay_rate" => [ "user_id", nil ]
       }.freeze
       MAPPED = %w[matched former_worker_archive_only].freeze
+      STATEMENT_DATE_FALLBACK = "((work_period_start IS NULL OR work_period_end IS NULL) AND pay_date BETWEEN :from AND :through)"
+      OBLIGATION_DATE_FALLBACK = "(original_work_date BETWEEN :from AND :through)"
 
       Error = ExternalWorkforceHistory::Error
 
@@ -192,7 +194,10 @@ module Timekeeping
           scope = scope.for_employee_period(employee_id: criteria[:employee_id], pay_period_id: criteria[:pay_period_id],
             period_start: criteria[:work_from], period_end: criteria[:work_through])
         elsif criteria[:work_from]
-          dated = scope.where("work_period_start <= :through AND work_period_end >= :from", from: criteria[:work_from],
+          # The same fallbacks the employee search uses: a statement without a
+          # work period by its pay date, an obligation by its original work date.
+          fallback = model == ExternalWorkforceStatementRecord ? STATEMENT_DATE_FALLBACK : OBLIGATION_DATE_FALLBACK
+          dated = scope.where("(work_period_start <= :through AND work_period_end >= :from) OR #{fallback}", from: criteria[:work_from],
             through: criteria[:work_through])
           scope = criteria[:pay_period_id] ? dated.or(scope.where(pay_period_id: criteria[:pay_period_id])) : dated
         end
@@ -258,9 +263,8 @@ module Timekeeping
         scope = ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: record.snapshot_id)
         case record.record_type
         when "time_entry"
-          revisions = scope.where(record_type: "time_entry_revision")
-            .where("canonical_payload::jsonb ->> 'source_time_entry_id' = ?", record.source_id).order(:id).limit(MAX_LINKED)
-          { revisions: revisions.map { |revision| record_summary(revision) } }
+          revisions = scope.where(record_type: "time_entry_revision").where("canonical_payload::jsonb ->> 'source_time_entry_id' = ?", record.source_id)
+          { revisions: revisions.order(:id).limit(MAX_LINKED).map { |revision| record_summary(revision) }, revisions_total: revisions.count }
         when "time_entry_revision"
           entry = scope.find_by(record_type: "time_entry", source_id: payload["source_time_entry_id"].to_s)
           { time_entry: entry && record_summary(entry), recorded_deletion: payload["deleted"] == true }

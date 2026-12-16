@@ -27,7 +27,18 @@ module Timekeeping
       # Clock times, not instants, on a record that has a work_date.
       CLOCK_KEYS = %w[start_time end_time].freeze
       RANGE_PAIRS = [ %w[start_date end_date], %w[period_start period_end], %w[work_period_start work_period_end] ].freeze
+      # Intervals whose ends may fall either side of a hold: a time entry's
+      # clock-in and clock-out, a break's start and end.
+      INTERVAL_PAIRS = [ %w[clock_in_at clock_out_at], %w[start_time end_time] ].freeze
       NESTED = "snapshot"
+      DATE_PATHS = [ nil, NESTED ].flat_map do |prefix|
+        (DATE_KEYS + RANGE_PAIRS.flatten + INSTANT_KEYS).uniq.map { |key| "canonical_payload::jsonb #>> '{#{[ prefix, key ].compact.join(',')}}'" }
+      end.freeze
+      # The latest ISO date any dated key of a record names, before reading
+      # it in Guam (a UTC instant or overnight work may reach a day later).
+      LATEST_DATE_SQL = "max(GREATEST(#{DATE_PATHS.map { |path|
+        "CASE WHEN left(#{path}, 10) ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN left(#{path}, 10) END"
+      }.join(', ')}))".freeze
       ISO_DATE = /\A\d{4}-\d{2}-\d{2}/
       ISO_INSTANT = /\A\d{4}-\d{2}-\d{2}T/
 
@@ -58,12 +69,21 @@ module Timekeeping
           singles = (DATE_KEYS + INSTANT_KEYS).map do |key|
             ActiveRecord::Base.sanitize_sql_array([ "left(#{path.call(key)}, 10) BETWEEN ? AND ?", low, high ])
           end
-          ranges = RANGE_PAIRS.map do |first, last|
+          ranges = (RANGE_PAIRS + INTERVAL_PAIRS).map do |first, last|
             ActiveRecord::Base.sanitize_sql_array([ "(left(#{path.call(first)}, 10) <= ? AND left(#{path.call(last)}, 10) >= ?)", high, low ])
           end
           singles + ranges
         end
         clauses.join(" OR ")
+      end
+
+      # The latest Guam date the scope's records name, a day later for UTC
+      # instants and overnight work, or nil.
+      def latest_date(scope)
+        latest = scope.pick(Arel.sql(LATEST_DATE_SQL))
+        latest && Date.iso8601(latest) + 1
+      rescue Date::Error
+        nil
       end
 
       def days(payload)

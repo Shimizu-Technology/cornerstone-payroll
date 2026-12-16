@@ -49,6 +49,16 @@ RSpec.describe "Retained workforce evidence restore integrity (p5.01)" do
       expect(report.dig("sections", "statements", "failures")).to include("id" => statement.id, "problem" => "unresolved_checksum_mismatch")
     end
 
+    it "is not intact when the completion audit entry no longer records the verified inventory" do
+      expect(restorer.restore(snapshot_id: snapshot.id).dig("sections", "audit_links", "snapshot_audit_recorded")).to be(true)
+      tamper! do
+        AuditLog.where(company_id: company.id, record_type: "ExternalWorkforceSnapshot", record_id: snapshot.id,
+          action: "external_workforce_history#snapshot_completed").update_all("metadata = jsonb_set(metadata, '{record_total}', '9')")
+      end
+      report = restorer.restore(snapshot_id: snapshot.id)
+      expect(report.dig("sections", "audit_links")).to include("snapshot_audit_recorded" => false, "intact" => false)
+    end
+
     it "restores both snapshots after a later one legitimately updates a statement, and checks both lines of provenance (P1-3)" do
       converter = ExternalWorkforceHistory::StatementObligationConverter.new
       original = in_company { ExternalWorkforceStatementRecord.find_by!(source_record_id: "pay_document_item:802") }
@@ -73,6 +83,23 @@ RSpec.describe "Retained workforce evidence restore integrity (p5.01)" do
       expect(later_report.dig("sections", "statements", "updated_by_later_snapshot")).to be_positive
       first_report = restorer.restore(snapshot_id: snapshot.id)
       expect(first_report).to include("intact" => true), first_report.inspect
+      # The updated statement still counts for the snapshot it came from.
+      originals = in_company { ExternalWorkforceSnapshotRecord.where(snapshot_id: snapshot.id).select(:id) }
+      tied = in_company { ExternalWorkforceStatementRecord.where(snapshot_record_id: originals).count }
+      expect(first_report.dig("sections", "statements")).to include("total" => tied, "updated_by_later_snapshot" => 1)
+
+      # A latest pointer to another record of the later snapshot fails, even
+      # with that record's own checksum beside it.
+      impostor = in_company { ExternalWorkforceSnapshotRecord.find_by!(snapshot_id: later.id, record_type: "worker") }
+      evidence = updated.summary_evidence.deep_dup
+      tamper! do
+        updated.update_columns(summary_evidence: evidence.deep_merge("reconciliation_metadata" => {
+          "latest_snapshot_record_id" => impostor.id, "latest_source_checksum" => impostor.payload_sha256
+        }))
+      end
+      pointed = restorer.restore(snapshot_id: later.id)
+      expect(pointed.dig("sections", "statements", "failures")).to include("id" => updated.id, "problem" => "latest_provenance_missing")
+      tamper! { updated.update_columns(summary_evidence: evidence) }
 
       # A latest checksum that no longer matches what the later snapshot saw fails.
       tamper! do
@@ -119,6 +146,17 @@ RSpec.describe "Retained workforce evidence restore integrity (p5.01)" do
       end
       broken = restorer.restore(snapshot_id: snapshot.id)
       expect(broken.dig("sections", "obligations", "failures")).to include("id" => obligation.id, "problem" => "latest_provenance_missing")
+    end
+
+    it "finds the obligation by its original work date when searching by dates alone" do
+      obligation = in_company { ExternalWorkforcePayrollObligation.where(company_id: company.id).sole }
+      # An obligation without a work period, found only by its original work date.
+      tamper! { obligation.update_columns(work_period_start: nil, work_period_end: nil) }
+      expect(obligation.original_work_date).to eq(Date.new(2026, 11, 5))
+      search = Timekeeping::Retirement::WorkforceEvidenceSearch.new(company: company)
+      found = search.search(actor: owner, filters: { work_from: "2026-11-05", work_through: "2026-11-05" })
+      expect(found[:obligations].pluck(:id)).to eq([ obligation.id ])
+      expect(search.search(actor: owner, filters: { work_from: "2026-11-06", work_through: "2026-11-06" })[:obligations]).to be_empty
     end
 
     it "ties a row an incoming snapshot conflicted with to that snapshot, so its restore fails (P1-3)" do
@@ -200,7 +238,8 @@ RSpec.describe "Retained workforce evidence restore integrity (p5.01)" do
     end
     let(:raw) do
       { "batch_id" => "AIRE-PAY-P501", "cutoff_at" => "2026-10-15T23:59:00Z", "schema_version" => "2.0",
-        "employees" => [ { "source_user_id" => "11", "adjustments" => [ { "source_time_entry_id" => "501", "line_key" => "current:501" } ] } ] }
+        "employees" => [ { "source_user_id" => "11", "adjustments" => [ { "source_time_entry_id" => "501", "line_key" => "current:501",
+          "total_hours" => "6.00", "regular_hours" => "5.00", "overtime_hours" => "1.00" } ] } ] }
     end
     let(:checksum) { TimeTracking::CanonicalPayload.checksum(raw) }
     let!(:import) do
@@ -277,6 +316,30 @@ RSpec.describe "Retained workforce evidence restore integrity (p5.01)" do
       ack = acknowledge!("imported").sole
       tamper! { ack.update_columns(total_hours: 9, regular_hours: 8) }
       expect(receipts).to include("entry_acknowledgements_unreconciled" => 1, "intact" => false)
+    end
+
+    it "reports a malformed export block as a checksum mismatch, never an error" do
+      tamper! { import.update_columns(raw_payload: import.raw_payload.merge("export" => "not-an-object")) }
+      expect(receipts).to include("time_tracking_imports_checksum_mismatch" => 1, "intact" => false)
+    end
+
+    it "accepts a pre-line-contract acknowledgement as covering its time entry's line" do
+      payable_line!
+      AirePayrollAcknowledgement.record!(time_tracking_import: import, status: "imported", occurred_at: Time.current)
+      AirePayrollEntryAcknowledgement.create!(time_tracking_import: import, payroll_item: item, source_event_key: "legacy:#{import.id}:501",
+        event_id: "cornerstone:entry:legacy-501", source_time_entry_id: "501", source_user_id: "11", status: "imported",
+        occurred_at: Time.current)
+      expect(receipts).to include("entry_acknowledgements_missing" => 0, "entry_acknowledgements_unreconciled" => 0, "intact" => true)
+    end
+
+    it "fails when an allocation and its acknowledgement both drift from the checksummed payload line's hours" do
+      allocation = payable_line!
+      ack = acknowledge!("imported").sole
+      tamper! do
+        TimeTrackingEntryAllocation.where(id: allocation.id).update_all(total_hours: 9, regular_hours: 8)
+        ack.update_columns(total_hours: 9, regular_hours: 8)
+      end
+      expect(receipts).to include("payable_lines_hours_mismatch" => 1, "entry_acknowledgements_unreconciled" => 0, "intact" => false)
     end
 
     it "fails when a finalized import's stored payload no longer matches its checksum (P1-4)" do

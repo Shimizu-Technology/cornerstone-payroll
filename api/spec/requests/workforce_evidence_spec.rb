@@ -114,6 +114,17 @@ RSpec.describe "Admin retained workforce evidence (p5.01 / #897)", type: :reques
       expect(TenantScope.with_company(company.id) { ExternalWorkforceEvidenceHold.count }).to eq(0)
     end
 
+    it "answers 404 for a company the gate keeps closed before any role check, and 403 to that role once it is open" do
+      allow(Timekeeping::Retirement::WorkforceEvidenceGate).to receive(:enabled?).and_return(false)
+      get "#{base}/records/#{entry.id}", headers: headers_for(manager)
+      expect(response).to have_http_status(:not_found)
+      expect(response.headers["Cache-Control"]).to include("no-store")
+
+      allow(Timekeeping::Retirement::WorkforceEvidenceGate).to receive(:enabled?).and_return(true)
+      get "#{base}/records/#{entry.id}", headers: headers_for(manager)
+      expect(response).to have_http_status(:forbidden)
+    end
+
     it "explains a bad hold or filter without saving anything" do
       post "#{base}/holds", params: { scope_kind: "company", reason: "short" }.to_json, headers: headers_for(firm_admin)
       expect(response).to have_http_status(:unprocessable_content)

@@ -353,8 +353,12 @@ module Timekeeping
 
         search = WorkforceEvidenceSearch.new(company: company)
         audits_before = retrieval_audits(record)
-        by_id = search.search(actor: owner, filters: { record_type: record.record_type, source_id: record.source_id })
-        by_worker = search.search(actor: owner, filters: { employee_id: employee_id, work_from: work_date, work_through: work_date })
+        # Within the record's own snapshot, so a source ID or worker repeated
+        # across more snapshots than a page holds can't push it off page 1.
+        by_id = search.search(actor: owner, filters: { record_type: record.record_type, source_id: record.source_id,
+                                                       snapshot_id: record.snapshot_id })
+        by_worker = search.search(actor: owner, filters: { employee_id: employee_id, work_from: work_date, work_through: work_date,
+                                                           snapshot_id: record.snapshot_id })
         opened = search.retrieve(actor: owner, record_id: record.id)
         revisions = opened.dig(:source_revisions, :revisions)
         expected_revisions = in_company do
@@ -369,13 +373,14 @@ module Timekeeping
           "found_by_worker_and_date" => by_worker[:records].any? { |row| row[:id] == record.id },
           "original_bytes_served" => opened.dig(:record, :canonical_payload) == record.canonical_payload,
           "checksum_verified" => opened.dig(:record, :verified) == true && opened.dig(:record, :computed_sha256) == record.payload_sha256,
-          "source_revisions_linked" => revisions.is_a?(Array) && revisions.size == expected_revisions,
+          "source_revisions_linked" => revisions.is_a?(Array) && opened.dig(:source_revisions, :revisions_total) == expected_revisions &&
+            revisions.size == [ expected_revisions, WorkforceEvidenceSearch::MAX_LINKED ].min,
           "audit_trail_readable" => opened[:audit_trail].is_a?(Array) && opened[:audit_trail].any?,
           "retrieval_audited" => retrieval_audits(record) == audits_before + 1,
           "statement_found_from_original" => from_statement[:statements].any? { |row| row[:id] == statement.id }
         }
         result(key, detail.except("record_id", "statement_id").values.all?(true) ? "pass" : "fail",
-          detail.merge("source_revisions" => revisions&.size || 0))
+          detail.merge("source_revisions" => opened.dig(:source_revisions, :revisions_total) || 0))
       end
 
       def retrieval_audits(record)

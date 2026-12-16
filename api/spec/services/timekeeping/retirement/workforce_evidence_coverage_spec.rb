@@ -94,6 +94,38 @@ RSpec.describe "Retained workforce evidence hold coverage (p5.01)" do
     expect(holds_over(later, scope_kind: "date_range", covers_from: "2000-01-01", covers_through: "2000-01-01")).to be(false)
   end
 
+  it "holds an unconverted entry whose clock-in and clock-out surround the hold's dates" do
+    long = aire_time_entry(703, user_id: 11, work_date: "2027-01-01")
+      .merge("clock_in_at" => "2027-01-01T00:00:00.000Z", "clock_out_at" => "2027-01-05T00:00:00.000Z")
+    later = later_snapshot!([ bundle_record("time_entry", long) ], key: "aire-later-surround")
+
+    expect(holds_over(later, scope_kind: "date_range", covers_from: "2027-01-03", covers_through: "2027-01-03")).to be(true)
+    expect(holds_over(later, scope_kind: "date_range", covers_from: "2027-01-07", covers_through: "2027-01-07")).to be(false)
+  end
+
+  it "holds by a worker only within the worker hold's dates, when it has them" do
+    expect(holds_over(first_snapshot, scope_kind: "employee", employee_id: ana.id)).to be(true)
+    expect(holds_over(first_snapshot, scope_kind: "employee", employee_id: ana.id, covers_from: "2026-11-01", covers_through: "2026-11-30"))
+      .to be(true)
+    expect(holds_over(first_snapshot, scope_kind: "employee", employee_id: ana.id, covers_from: "2025-01-01", covers_through: "2025-01-31"))
+      .to be(false)
+  end
+
+  it "runs retention from the latest day a snapshot's records name when it outlasts the export" do
+    later = later_snapshot!([
+      bundle_record("pay_document_item", aire_pay_document_item(905, pay_document_delivery_id: 901, reference: "stmt-future",
+        document_date: "2030-06-30", period_start: "2030-06-01", period_end: "2030-06-15"))
+    ], key: "aire-later-future")
+    retain_until = retention.retain_until(later)
+    expect(retain_until).to be > later.completed_at + described_retention
+    expect(retain_until.in_time_zone("Pacific/Guam").to_date).to eq(Date.new(2034, 7, 1))
+    expect(retention.retain_until(first_snapshot)).to eq(first_snapshot.completed_at + described_retention)
+  end
+
+  def described_retention
+    Timekeeping::Retirement::WorkforceEvidenceRetention::RETENTION_PERIOD
+  end
+
   it "keeps an expiration refused while such a hold is active (P1-2)" do
     later = later_snapshot!([
       bundle_record("pay_document_item", aire_pay_document_item(904, pay_document_delivery_id: 901, reference: "stmt-held",
