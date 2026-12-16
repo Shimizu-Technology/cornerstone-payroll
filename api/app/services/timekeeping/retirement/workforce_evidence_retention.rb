@@ -1,0 +1,278 @@
+# frozen_string_literal: true
+
+module Timekeeping
+  module Retirement
+    # Retention and legal holds for retained workforce evidence (p5.01, #897).
+    #
+    # A records owner places a hold with a reason: on the whole company, one
+    # snapshot, one worker (optionally within dates) or a range of work dates,
+    # and releases it with a reason. Both are audited, and the database keeps
+    # every hold and refuses any change but its one release.
+    #
+    # Expiration is a decision, made here and nowhere else: a snapshot (with
+    # the statements, receipts, obligations and links converted from it) may
+    # be cleared to expire only once its retention period has passed and no
+    # active hold covers any of it. Any active hold refuses expiration
+    # unconditionally. Clearing is audited; it deletes nothing, because the
+    # retained evidence tables refuse every DELETE and TRUNCATE. Purging
+    # cleared evidence would be a separate, named change that must call
+    # expire! first.
+    #
+    # The retention period runs from the snapshot's completion, which is never
+    # earlier than the latest evidence in it: 4 years, the longest of the
+    # federal floors (IRS employment tax records, 4 years; FLSA payroll
+    # records, 3; time cards, 2). See the runbook's review-later list.
+    class WorkforceEvidenceRetention
+      RETENTION_PERIOD = 4.years
+      DATE_FORMAT = /\A\d{4}-\d{2}-\d{2}\z/
+      # Where a dated original record keeps its work date.
+      DATED_RECORDS = {
+        "time_entry" => "work_date",
+        "time_entry_revision" => "source_work_date",
+        "payroll_batch_entry" => "work_date"
+      }.freeze
+      LOCK_NAMESPACE = "external_workforce_evidence_holds"
+
+      Error = ExternalWorkforceHistory::Error
+
+      attr_reader :company
+
+      def initialize(company:, now: Time.current, retention: RETENTION_PERIOD)
+        @company = company
+        @now = now
+        @retention = retention
+      end
+
+      def place_hold!(authorize:, scope_kind:, reason:, snapshot_id: nil, employee_id: nil, covers_from: nil, covers_through: nil)
+        attributes = hold_attributes(scope_kind, snapshot_id, employee_id, covers_from, covers_through)
+        with_locked_company(authorize) do |locked, actor|
+          hold = ExternalWorkforceEvidenceHold.create!(attributes.merge(
+            company_id: locked.id, reason: reason.to_s.strip, placed_by_user: actor, placed_at: Time.current
+          ))
+          audit!(actor, locked, hold, "external_workforce_history#evidence_hold_placed")
+          hold_payload(hold)
+        end
+      rescue ActiveRecord::RecordInvalid, ActiveRecord::CheckViolation, ActiveRecord::InvalidForeignKey, ActiveRecord::NotNullViolation
+        raise Error.new("hold_invalid", "Give the hold a scope that matches this company and a reason of 10 to 2,000 characters.")
+      end
+
+      def release_hold!(authorize:, hold_id:, reason:)
+        with_locked_company(authorize) do |locked, actor|
+          hold = ExternalWorkforceEvidenceHold.lock.find_by(id: hold_id.to_s[/\A[1-9]\d*\z/], company_id: locked.id)
+          raise Error.new("hold_not_found", "Hold not found.", status: :not_found) unless hold
+          raise Error.new("hold_already_released", "This hold was already released.", status: :conflict) unless hold.active?
+
+          hold.update!(released_at: Time.current, released_by_user: actor, release_reason: reason.to_s.strip)
+          audit!(actor, locked, hold, "external_workforce_history#evidence_hold_released")
+          hold_payload(hold)
+        end
+      rescue ActiveRecord::RecordInvalid, ActiveRecord::CheckViolation, ActiveRecord::InvalidForeignKey, ActiveRecord::NotNullViolation
+        raise Error.new("hold_invalid", "Give a reason of 10 to 2,000 characters for releasing the hold.")
+      end
+
+      def holds(include_released: false)
+        in_company do
+          scope = ExternalWorkforceEvidenceHold.where(company_id: company.id).includes(:placed_by_user, :released_by_user)
+          scope = scope.active unless include_released
+          scope.order(placed_at: :desc, id: :desc).limit(200).map { |hold| hold_payload(hold) }
+        end
+      end
+
+      def status(snapshot_id:)
+        in_company do
+          snapshot = find_snapshot!(snapshot_id)
+          holding = covering_holds(snapshot)
+          retain_until = retain_until(snapshot)
+          {
+            snapshot_id: snapshot.id,
+            retain_until: retain_until.iso8601,
+            past_retention: @now >= retain_until,
+            covering_hold_ids: holding.map(&:id),
+            expirable: @now >= retain_until && holding.empty?
+          }
+        end
+      end
+
+      # Clears a snapshot to expire, or refuses: any active hold over any of
+      # its evidence first, then an unfinished retention period. Holds and
+      # expiration share one per-company lock, so a hold placed at the same
+      # moment either lands first and refuses, or waits.
+      def expire!(authorize:, snapshot_id:)
+        with_locked_company(authorize) do |locked, actor|
+          snapshot = find_snapshot!(snapshot_id)
+          holding = covering_holds(snapshot)
+          if holding.any?
+            raise Error.new("evidence_on_hold", "An active hold covers this evidence, so it cannot expire.", status: :conflict,
+              details: { hold_ids: holding.map(&:id) })
+          end
+          retain_until = retain_until(snapshot)
+          if @now < retain_until
+            raise Error.new("retention_not_elapsed", "This evidence is still inside its retention period.", status: :conflict,
+              details: { retain_until: retain_until.iso8601 })
+          end
+
+          AuditLog.record!(
+            user: actor, organization_id: locked.organization_id, company_id: locked.id,
+            action: "external_workforce_history#evidence_expiration_cleared", record_type: "ExternalWorkforceSnapshot",
+            record_id: snapshot.id, event_category: "configuration",
+            metadata: { snapshot_key: snapshot.snapshot_key, retain_until: retain_until.iso8601, deleted: false }
+          )
+          { snapshot_id: snapshot.id, retain_until: retain_until.iso8601, cleared_at: Time.current.iso8601, deleted: false }
+        end
+      end
+
+      # Every active hold that reaches any evidence in the snapshot. A worker
+      # hold reaches a snapshot holding anything of that worker's, whatever
+      # its dates; a date hold reaches one holding anything dated within it.
+      def covering_holds(snapshot)
+        in_company do
+          ExternalWorkforceEvidenceHold.active.where(company_id: company.id).order(:id).select { |hold| covers?(hold, snapshot) }
+        end
+      end
+
+      def retain_until(snapshot)
+        (snapshot.completed_at || snapshot.created_at) + @retention
+      end
+
+      private
+
+      def in_company(&)
+        TenantScope.with_company(company.id, &)
+      end
+
+      # Organization and company FOR SHARE, the authorizer, then the records
+      # owner check on the actor it returns, then the per-company hold lock.
+      def with_locked_company(authorize)
+        Current.prevent_view_as_side_effects!
+        in_company do
+          ExternalWorkforceEvidenceHold.transaction do
+            ActiveRecord::Base.uncached do
+              locked_org = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
+              locked = Company.lock("FOR SHARE").find(company.id)
+              unless locked.organization_id == locked_org.id && locked_org.active? && !locked.practice_copy?
+                raise Error.new("company_unavailable", "This company is unavailable.", status: :not_found)
+              end
+
+              locked.association(:organization).target = locked_org
+              actor = WorkforceEvidenceOwner.require!(authorize.call(locked), locked)
+              ActiveRecord::Base.connection.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(#{ActiveRecord::Base.connection.quote("#{LOCK_NAMESPACE}:#{locked.id}")}, 0))"
+              )
+              yield locked, actor
+            end
+          end
+        end
+      end
+
+      def find_snapshot!(snapshot_id)
+        snapshot = ExternalWorkforceSnapshot.find_by(id: snapshot_id.to_s[/\A[1-9]\d*\z/], company_id: company.id)
+        raise Error.new("snapshot_not_found", "Snapshot not found.", status: :not_found) unless snapshot
+
+        snapshot
+      end
+
+      def hold_attributes(scope_kind, snapshot_id, employee_id, covers_from, covers_through)
+        kind = scope_kind.to_s
+        raise Error.new("hold_invalid", "Choose company, snapshot, employee or date_range for the hold.") unless
+          ExternalWorkforceEvidenceHold::SCOPE_KINDS.include?(kind)
+
+        attributes = { scope_kind: kind, source_system: "aire" }
+        in_company do
+          case kind
+          when "snapshot"
+            attributes[:snapshot_id] = find_snapshot!(snapshot_id).id
+          when "employee"
+            employee = Employee.find_by(id: employee_id.to_s[/\A[1-9]\d*\z/], company_id: company.id)
+            raise Error.new("employee_not_found", "Employee not found.", status: :not_found) unless employee
+
+            attributes[:employee_id] = employee.id
+            attributes.merge!(dates(covers_from, covers_through, required: false))
+          when "date_range"
+            attributes.merge!(dates(covers_from, covers_through, required: true))
+          end
+        end
+        attributes
+      end
+
+      def dates(from, through, required:)
+        return {} if !required && from.blank? && through.blank?
+
+        first = parse_date(from)
+        last = parse_date(through)
+        raise Error.new("hold_dates_invalid", "Give both dates as YYYY-MM-DD, the first on or before the last.") unless
+          first && last && first <= last
+
+        { covers_from: first, covers_through: last }
+      end
+
+      def parse_date(value)
+        value.is_a?(Date) ? value : (DATE_FORMAT.match?(value.to_s) && Date.iso8601(value.to_s))
+      rescue Date::Error
+        nil
+      end
+
+      def covers?(hold, snapshot)
+        case hold.scope_kind
+        when "company" then true
+        when "snapshot" then hold.snapshot_id == snapshot.id
+        when "employee" then worker_evidence?(snapshot, hold.employee_id)
+        when "date_range" then dated_evidence?(snapshot, hold.covers_from, hold.covers_through)
+        else true
+        end
+      end
+
+      def worker_evidence?(snapshot, employee_id)
+        converted = [ ExternalWorkforceStatementRecord, ExternalWorkforcePayrollObligation ].any? do |model|
+          model.where(company_id: company.id, external_workforce_snapshot_id: snapshot.id, employee_id: employee_id).exists?
+        end
+        converted || ExternalWorkforceIdentityMapping.where(company_id: company.id, snapshot_id: snapshot.id, employee_id: employee_id).exists?
+      end
+
+      def dated_evidence?(snapshot, from, through)
+        overlap = "(work_period_start IS NOT NULL AND work_period_end IS NOT NULL AND work_period_start <= :through " \
+                  "AND work_period_end >= :from)"
+        statements = ExternalWorkforceStatementRecord.where(company_id: company.id, external_workforce_snapshot_id: snapshot.id)
+          .where("#{overlap} OR pay_date BETWEEN :from AND :through", from: from, through: through)
+        obligations = ExternalWorkforcePayrollObligation.where(company_id: company.id, external_workforce_snapshot_id: snapshot.id)
+          .where("#{overlap} OR original_work_date BETWEEN :from AND :through", from: from, through: through)
+        statements.exists? || obligations.exists? || dated_records(snapshot, from, through).exists?
+      end
+
+      def dated_records(snapshot, from, through)
+        clauses = DATED_RECORDS.map do |type, key|
+          ActiveRecord::Base.sanitize_sql_array([
+            "(record_type = ? AND left(canonical_payload::jsonb ->> ?, 10) BETWEEN ? AND ?)", type, key, from.iso8601, through.iso8601
+          ])
+        end
+        ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: snapshot.id).where(clauses.join(" OR "))
+      end
+
+      def audit!(actor, locked, hold, action)
+        AuditLog.record!(
+          user: actor, organization_id: locked.organization_id, company_id: locked.id, action: action,
+          record_type: "ExternalWorkforceEvidenceHold", record_id: hold.id, event_category: "configuration",
+          metadata: { scope_kind: hold.scope_kind, snapshot_id: hold.snapshot_id, employee_id: hold.employee_id,
+                      covers_from: hold.covers_from&.iso8601, covers_through: hold.covers_through&.iso8601 }.compact
+        )
+      end
+
+      def hold_payload(hold)
+        {
+          id: hold.id,
+          active: hold.active?,
+          scope_kind: hold.scope_kind,
+          snapshot_id: hold.snapshot_id,
+          employee_id: hold.employee_id,
+          covers_from: hold.covers_from&.iso8601,
+          covers_through: hold.covers_through&.iso8601,
+          reason: hold.reason,
+          placed_by: hold.placed_by_user&.name,
+          placed_at: hold.placed_at.iso8601,
+          released_by: hold.released_by_user&.name,
+          released_at: hold.released_at&.iso8601,
+          release_reason: hold.release_reason
+        }
+      end
+    end
+  end
+end
