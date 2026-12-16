@@ -32,7 +32,8 @@ class AirePayrollEvent < ApplicationRecord
 
   def self.dispatch_due!(now: Time.current, enqueue: nil)
     return unless ConnectedPayrollMode.enabled?
-    StagingQuarantine.excluding(due_for_verification(now)).order(:occurred_at, :id).limit(BATCH_SIZE).pluck(:id).filter_map do |id|
+    due = StagingQuarantine.excluding(due_for_verification(now))
+    Timekeeping::Retirement::LegacyConnectionPolicy.dispatchable(due).order(:occurred_at, :id).limit(BATCH_SIZE).pluck(:id).filter_map do |id|
       begin
         id if dispatch_one!(id, now: now, enqueue: enqueue)
       rescue StandardError => e
@@ -67,6 +68,8 @@ class AirePayrollEvent < ApplicationRecord
       return unless event.verification_status.in?(%w[pending failed])
       return if event.next_verification_attempt_at&.>(now)
       return if event.verification_enqueued_until&.>(now)
+
+      return if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(event)
 
       reservation = now + ENQUEUE_RESERVATION
       event.update!(verification_enqueued_until: reservation)

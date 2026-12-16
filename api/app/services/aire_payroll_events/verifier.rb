@@ -46,6 +46,10 @@ module AirePayrollEvents
         ).find(@event_id)
         return { event_id: event.id, status: "verified" } if event.verified?
         return { event_id: event.id, status: "rejected" } if event.verification_status == "rejected"
+
+        if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(event)
+          next { event_id: event.id, status: "retired" }
+        end
         return { event_id: event.id, status: "skipped" } if event.next_verification_attempt_at&.>(@now)
 
         fenced = fence_refusal(event)

@@ -7,7 +7,7 @@ class ConnectedPayrollJob < ApplicationJob
     else
       # retry_job does not increment exception_executions / retry_on budgets.
       # Keep one-shot work durable; recurring dispatchers also safely recheck.
-      job.retry_job(wait: 1.minute) if job.arguments.any?
+      job.retry_job(wait: 1.minute) if job.arguments.any? && !Timekeeping::Retirement::LegacyConnectionPolicy.retired_while_paused?(job)
     end
   end
 end

@@ -14,6 +14,7 @@ module AirePayrollCalendar
 
     def refresh
       @source.with_lock do
+        return if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(@source)
         publication = AirePayrollCalendarPublication.joins(aire_payroll_calendar_period: :pay_period)
           .where(aire_payroll_calendar_periods: { time_tracking_source_id: @source.id })
           .where(delivery_status: "delivered")

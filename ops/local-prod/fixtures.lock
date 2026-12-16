@@ -57,7 +57,10 @@ employer - harbor-finch-catering
 code - api/app/channels/application_cable/channel.rb
 code - api/app/channels/client_inbox_channel.rb
 code - api/app/models/aire_history_review.rb
+code - api/app/models/aire_payroll_acknowledgement.rb
+code - api/app/models/aire_payroll_calendar_publication.rb
 code - api/app/models/aire_payroll_entry_acknowledgement.rb
+code - api/app/models/aire_payroll_event.rb
 code - api/app/models/aire_verified_history_rollout_receipt.rb
 code - api/app/models/annual_retirement_limit.rb
 code - api/app/models/audit_actor.rb
@@ -163,6 +166,7 @@ code - api/app/models/tax_intake_submission.rb
 code - api/app/models/tax_return_consent.rb
 code - api/app/models/tax_return_document.rb
 code - api/app/models/tax_table.rb
+code - api/app/models/time_tracking_correction_receipt.rb
 code - api/app/models/time_tracking_entry_allocation.rb
 code - api/app/models/time_tracking_import.rb
 code - api/app/models/time_tracking_manual_allocation.rb
@@ -326,6 +330,7 @@ code - api/app/services/timekeeping/management_audience.rb
 code - api/app/services/timekeeping/native_exact_pay.rb
 code - api/app/services/timekeeping/native_pay_apply.rb
 code - api/app/services/timekeeping/phone_clock.rb
+code - api/app/services/timekeeping/retirement/legacy_connection_policy.rb
 code - api/app/services/timekeeping/shift_review.rb
 code - api/app/services/timekeeping/site_location_rules.rb
 code - api/app/services/w4_assisted_signing.rb
