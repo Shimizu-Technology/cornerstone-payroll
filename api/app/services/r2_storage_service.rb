@@ -272,7 +272,9 @@ class R2StorageService
   end
 
   def validate_configuration!
-    return if staging_local_storage?
+    return if local_disk_storage?
+    # An isolated rehearsal never falls back to R2, even with credentials set.
+    raise ConfigurationError, "DEPLOYMENT_ENV=rehearsal requires a valid isolated rehearsal with local storage" if RehearsalDeployment.rehearsal?
 
     missing = []
     missing << "R2_ACCOUNT_ID" unless ENV["R2_ACCOUNT_ID"].present?
@@ -287,7 +289,7 @@ class R2StorageService
   end
 
   def configured?
-    return false if staging_local_storage?
+    return false if local_disk_storage? || RehearsalDeployment.rehearsal?
     return false if Rails.env.test? && ENV["R2_USE_REMOTE_IN_TEST"] != "true"
 
     ENV["R2_ACCOUNT_ID"].present? &&
@@ -298,7 +300,23 @@ class R2StorageService
   def local_storage_root
     return Pathname(ENV["LOCAL_STORAGE_ROOT"]).join("local_r2_storage") if local_deployment_storage_root?
 
-    staging_local_storage? ? STAGING_STORAGE_ROOT : LOCAL_STORAGE_ROOT
+    local_disk_storage? ? STAGING_STORAGE_ROOT : LOCAL_STORAGE_ROOT
+  end
+
+  def local_disk_storage?
+    staging_local_storage? || rehearsal_local_storage?
+  end
+
+  # A validated isolated rehearsal (RehearsalDeployment) keeps objects on
+  # disk too: it refuses every R2 setting, so nothing remote can be reached.
+  # An invalid one gets no storage at all.
+  def rehearsal_local_storage?
+    return @rehearsal_local_storage if defined?(@rehearsal_local_storage)
+
+    @rehearsal_local_storage = RehearsalDeployment.rehearsal? && ENV["R2_STORAGE_BACKEND"] == "local" &&
+      ENV["ACTIVE_STORAGE_SERVICE"] == "local" && RehearsalDeployment.validate!(env: ENV) == true
+  rescue RehearsalDeployment::ConfigurationError
+    @rehearsal_local_storage = false
   end
 
   # A local production copy keeps objects in its own data directory.

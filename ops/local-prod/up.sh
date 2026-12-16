@@ -579,28 +579,63 @@ check_caddy_listeners() {
   log "caddy listens on loopback only (HTTP/3 $http3): $(echo $tcp $udp)"
 }
 
+# One launch at a time per home: an exclusive flock(2) on $RUN/launch.lock
+# (fd 8, taken by a short-lived python3 on the inherited file, as audit.sh
+# does), held from the checks through the launch and its record. Nothing
+# launched keeps fd 8.
+take_launch_lock() {
+  exec 8>>"$RUN/launch.lock"
+  python3 -I -c '
+import fcntl, sys, time
+deadline = time.time() + float(sys.argv[1])
+while True:
+    try:
+        fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.time() > deadline:
+            sys.exit(1)
+        time.sleep(0.2)
+' "$LAUNCH_WAIT" || die "another launch held $RUN/launch.lock for ${LAUNCH_WAIT}s"
+}
+
 start_rails() {
-  local name="$1" port="$2" envfile="$ENVS/$1.env" pidfile="$RUN/$1.pid"; shift 2
-  local old; old="$(service_pid "$name")"
+  local name="$1" port="$2" envfile="$ENVS/$1.env" pidfile="$RUN/$1.pid" record; shift 2
+  record="$(identity_file "$name")"
+  take_launch_lock
+  # The running copy, by its recorded pid and start time, is stopped first,
+  # unless another up.sh that is still running launched it.
+  local old by by_started holders; old="$(service_pid "$name")"
   if [[ -n "$old" ]]; then
-    kill "$old" 2>/dev/null || true
-    for _ in {1..30}; do kill -0 "$old" 2>/dev/null || break; sleep 1; done
-    kill -0 "$old" 2>/dev/null && die "$name ($old) did not stop; not starting a second copy"
+    by="" by_started=""
+    if [[ -f "$record" ]]; then by="$(marker_value "$record" by)" by_started="$(marker_value "$record" by_started)"; fi
+    if [[ -n "$by" && "$by" != "$$" && -n "$by_started" && "$(process_started "$by")" == "$by_started" ]]; then
+      die "$name ($old) was started by another up.sh ($by) that is still running; not starting a second copy"
+    fi
+    stop_rails_service "$name" "$old" || die "$name ($old) did not stop; not starting a second copy"
     release "$old"
   fi
-  rm -f "$pidfile"
+  # Never a second copy beside one no record vouches for.
+  holders="$(unresolved_holders "$name")"
+  [[ -z "$holders" ]] ||
+    die "pid $holders holds $name's pid file or writes its log ($LOGS/$name.log), and no record matches its start time; not starting a second copy. Check it and stop it by hand."
+  rm -f "${RUN:?}/${name:?}.pid" "${RUN:?}/${name:?}.identity"
   [[ -z "$port" ]] || require_free_port "$port" "$name"
+  # The record (identity_file in lib.sh) starts with the pending claim, so if
+  # this script dies before claiming, the next up.sh or down.sh reconciles it.
+  { [[ -z "${DEV_LIFECYCLE_SESSION:-}" ]] || echo "claim=pending"; printf 'by=%s\nby_started=%s\n' "$$" "$(process_started "$$")"; } >"$record"
   # One process per service: validated_env.py records its own pid, checks
   # the env file and execs the app with exactly its settings, and nothing
-  # holds this script's output open after it exits.
+  # holds this script's output (or the launch lock) open after it exits.
   (cd "$API_DIR" && exec env -i HOME="$HOME" USER="${USER:-}" PATH="$PATH" LANG="${LANG:-en_US.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" \
     ${RBENV_VERSION:+RBENV_VERSION="$RBENV_VERSION"} \
     nohup python3 -I "$LP_DIR/validated_env.py" --profile "$name" ${RUBY_BIN:+--ruby-bin "$RUBY_BIN"} --cache "$RUN/probe" \
       --probe-timeout "$PROBE_TIMEOUT" --supervisor "$$" --pidfile "$pidfile" "$envfile" -- "$@") \
-    >>"$LOGS/$name.log" 2>&1 </dev/null &
-  # The launcher's pid is the eventual server's (exec all the way down). Wait
-  # longer than its probe may take; give up only after stopping it.
+    >>"$LOGS/$name.log" 2>&1 </dev/null 8>&- &
+  # The launcher's pid and start time are the eventual server's (exec all the
+  # way down). Wait longer than its probe may take; give up only after stopping it.
   PENDING_LAUNCHER=$!
+  printf 'pid=%s\nstarted=%s\n' "$PENDING_LAUNCHER" "$(process_started "$PENDING_LAUNCHER")" >>"$record"
   for ((waited = 0; waited < LAUNCH_WAIT; waited++)); do
     [[ -s "$pidfile" ]] && break
     kill -0 "$PENDING_LAUNCHER" 2>/dev/null || break
@@ -608,23 +643,19 @@ start_rails() {
   done
   if [[ ! -s "$pidfile" ]]; then
     stop_launcher
-    rm -f "$pidfile"
+    rm -f "${RUN:?}/${name:?}.pid" "${RUN:?}/${name:?}.identity"
     die "$name did not start within ${LAUNCH_WAIT}s, or its settings were refused (see $LOGS/$name.log)"
   fi
   PENDING_LAUNCHER=""
-  service_alive "$name" || die "$name did not start (see $LOGS/$name.log)"
-  if [[ "$name" == worker ]]; then
-    # dev-lifecycle ties a claim to the exact command line, and Solid Queue
-    # renames its process once it boots; claim the final name.
-    local worker_pid
-    for _ in {1..60}; do
-      worker_pid="$(service_pid worker)"
-      [[ -n "$worker_pid" ]] || die "worker exited while starting (see $LOGS/worker.log)"
-      [[ "$(ps -ww -p "$worker_pid" -o command= 2>/dev/null)" == solid-queue* ]] && break
-      sleep 1
-    done
-  fi
-  claim "$(service_pid "$name")" "local-prod $name"
+  local pid; pid="$(service_pid "$name")"
+  [[ -n "$pid" ]] || die "$name did not start (see $LOGS/$name.log)"
+  # A check at record time only: the pid file names the recorded launch, and
+  # it runs from this checkout with this service's log.
+  [[ "$(head -1 "$pidfile" | tr -d '[:space:]')" == "$pid" ]] && runs_here "$name" "$pid" ||
+    die "$name's pid file or process ($pid) is not the launch up.sh recorded; stop it with down.sh"
+  claim "$pid" "local-prod $name"
+  record_claimed "$name"
+  exec 8>&-
 }
 
 # Post-start (M1.2): Kitchen's employee app goes on through the staff app,
@@ -676,6 +707,7 @@ main() {
   ensure_dirs
   check_run_json
   check_home_state
+  reconcile_pending_claims
   check_chromium
   begin_build
   ensure_secrets

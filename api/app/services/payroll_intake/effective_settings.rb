@@ -117,6 +117,21 @@ module PayrollIntake
     end
     private_class_method :configured_workbook_defaults
 
+    # What a setting resolves to once a version inherits it (Reset to
+    # inherited): the resolver's inherited layer, except that an overtime pair
+    # no firm or plan default sets keeps the period-totals workbook schedule,
+    # as resolve does, instead of the platform default.
+    def self.inherited_value(company:, source_type:, resolver:, key:, on:)
+      inherited = resolver.inherited(key).value
+      return inherited unless PlatformConfigCatalog::OVERTIME_PAIR.include?(key) &&
+        resolver.inherited("overtime.mode").provenance == :platform
+
+      defaults = period_totals_workbook_defaults(company: company, source_type: source_type, start_date: on)
+      return inherited unless defaults
+
+      key == "overtime.mode" ? defaults.fetch(:overtime_mode) : defaults.fetch(:workweek_alignment)
+    end
+
     def self.default_workweek_alignment(overtime_mode)
       overtime_mode == "source_reports" ? "warn_if_offset" : OperatingProfileCatalog.default_for("workweek.alignment")
     end

@@ -15,6 +15,8 @@ For a synthetic audit, use `audit.sh` instead (below).
 
 Agents: set `DEV_LIFECYCLE_SESSION=<your session id>` (and `DEV_LIFECYCLE_OWNER=<your agent id>` in a subagent) when running `up.sh`, `down.sh` and `audit.sh`. Up then claims Caddy and the three Rails processes under that session's owner, and down releases them; a refused claim stops `up.sh`. Postgres and Redis are refused by dev-lifecycle's protected-name rule, so their validated pid files and `down.sh` cover them.
 
+**Rails process identity.** For staff, worker and employee, `up.sh` records each launch's pid and start time next to the pid file (`run/<name>.identity`). The start time is read in UTC with the C locale (`TZ=UTC LC_ALL=C ps -o lstart=`), so a time zone change doesn't alter it. The pair identifies the process, because a reused pid always has a later start time, and Puma's and Solid Queue's retitles change neither. `down.sh`, a restart and the reconcile below signal or claim only a live process with the recorded pid and start time. Its pid file and record are removed only once that process has been stopped. A record whose pid now has another start time is set aside in `run/<name>.rejected` and never signalled. A live process that holds the pid file, or writes this home's log for the service as its standard output from any checkout, is unresolved when no record vouches for it: `up.sh` keeps the files and won't start a second copy, and `down.sh` fails and names it instead of reporting a clean stop. Check it and stop it by hand; that includes Rails processes started before these records existed. Launches against one home take turns on an exclusive lock (`run/launch.lock`), and a copy that another still-running `up.sh` started is left to it. If `up.sh` dies after a Rails process started but before claiming it, the record still says `claim=pending`, and the next `up.sh` or `down.sh` claims it under its own session. If that session's baseline already held the process, which dev-lifecycle refuses to claim, it is stopped instead and reported.
+
 ## What runs
 
 | What | Where | Notes |
@@ -84,7 +86,7 @@ Employee 07 on Kitchen keeps an unlinked address (`qa-employee-07+clerk_test@exa
 
 Provision and reset both refuse to finish while an identity that ever had TOTP lacks it, including one whose user was replaced: the requirement is kept per identity in the inventory. An operator clears it deliberately with `python3 -I ops/local-prod/qa_secrets.py totp-forget <key>`, and the next sign-in enrolls again.
 
-**TOTP.** Each identity enrolls on its first sign-in, through its own session (`qa_browser.mjs`). The seed goes straight into Keychain item `cornerstone-local-qa-<role>` (for example `cornerstone-local-qa-admin`) through `qa_secrets.py`, which never prints it. The enrollment is recorded in the inventory. `qa_secrets.py totp-code <key>` prints a current code.
+**TOTP.** Each identity enrolls on its first sign-in, through its own session (`qa_browser.mjs`). The seed goes straight into Keychain item `cornerstone-local-qa-<role>` (for example `cornerstone-local-qa-admin`) through `qa_secrets.py`, which never prints it. Before Clerk is asked to verify the first code, the inventory records a pending requirement for that user; the enrollment is recorded only once Clerk answers `verified: true`. If that last record never gets written, the next provision or reset keeps the requirement when the user has TOTP or was replaced. `qa_secrets.py totp-code <key>` prints a current code.
 
 ### Safety rails
 

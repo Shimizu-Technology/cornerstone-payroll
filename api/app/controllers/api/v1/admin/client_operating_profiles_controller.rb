@@ -130,6 +130,7 @@ module Api
           effective = serialize_profile(features.profile, on: as_of)
           profiles = @target_company.client_operating_profiles.history_order.to_a
           available_dates = ClientOperatingProfiles::EffectiveDates.new(company: @target_company, latest: profiles.first).available
+          scheduled = profiles.first if profiles.first && profiles.first.effective_on > as_of
 
           {
             as_of: as_of.iso8601,
@@ -148,6 +149,11 @@ module Api
             payroll_intake_source_types: @target_company.payroll_intake_source_types,
             editable_keys: OperatingProfileCatalog.editable_keys_for(user: current_user, company: @target_company),
             layered_settings: layered_settings(features, as_of),
+            # The scheduled version as payroll will resolve it from its start,
+            # so editing it starts from what a reset key inherits then, not the
+            # option value it still stores (see explicit_override_keys).
+            scheduled_layered_settings: scheduled &&
+              layered_settings(CompanyFeatures.for(@target_company, on: scheduled.effective_on), scheduled.effective_on),
             employee_lifecycle_preflight: lifecycle_mode_locked? ? nil : ClientOperatingProfiles::LifecycleModePreflight.summary_for(@target_company, as_of: as_of)
           }
         end
@@ -155,7 +161,8 @@ module Api
         # The firm-defaultable settings with the layer each value comes from,
         # matching what payroll resolves: the pay-calculation settings through
         # the profile's intake format (PayrollIntake::EffectiveSettings), the
-        # portal preferences through CompanyFeatures.
+        # portal preferences through CompanyFeatures. inherited_value is what a
+        # reset would resolve to, by the same route.
         def layered_settings(features, as_of)
           resolver = features.config_resolver
           format = features.profile.effective_intake_rules_format
@@ -172,10 +179,12 @@ module Api
               option = PlatformConfigCatalog.option_for(key)
               resolution = resolver.resolve(key)
               intake_field = ClientOperatingProfiles::ResolvedSettings::INTAKE_FIELDS[key]
-              value, provenance = if intake_field && intake
-                [ intake.public_send(intake_field), intake.provenance.fetch(key) ]
+              value, provenance, inherited = if intake_field && intake
+                [ intake.public_send(intake_field), intake.provenance.fetch(key),
+                  PayrollIntake::EffectiveSettings.inherited_value(company: @target_company, source_type: intake.source_type,
+                    resolver: resolver, key: key, on: as_of) ]
               else
-                [ resolution.value, resolution.provenance ]
+                [ resolution.value, resolution.provenance, resolver.inherited(key).value ]
               end
               {
                 key: key, label: OperatingProfileCatalog.fetch(key).label, option_key: option.key,
@@ -183,7 +192,7 @@ module Api
                 provenance: PlatformConfigCatalog.label(provenance), provenance_key: provenance.to_s,
                 explicit_override: resolver.layered? && resolver.explicit?(key), inherits: resolver.inherits?(key),
                 firm_default_value: firm_default&.defines?(key) ? firm_default.value_for(key) : nil,
-                inherited_value: resolver.inherited(key).value
+                inherited_value: inherited
               }
             end
           }
