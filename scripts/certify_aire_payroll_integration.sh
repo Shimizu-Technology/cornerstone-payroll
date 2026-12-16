@@ -169,8 +169,6 @@ echo "Starting isolated AIRE and Cornerstone APIs..."
     bundle exec rails server --binding 127.0.0.1 --port "$AIRE_PORT"
 ) >"$AIRE_LOG" 2>&1 &
 AIRE_PID=$!
-if [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]]; then dev-lifecycle claim process "$AIRE_PID" --session "$DEV_LIFECYCLE_SESSION_ID" --reason "Stage 2 synthetic AIRE HTTP certificate" \
-  || echo "dev-lifecycle did not record PID $AIRE_PID; the exit trap still stops it." >&2; fi
 
 (
   cd "$ROOT_DIR/api"
@@ -182,8 +180,6 @@ if [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]]; then dev-lifecycle claim process "$
     bundle exec rails server --binding 127.0.0.1 --port "$CORNERSTONE_PORT"
 ) >"$CORNERSTONE_LOG" 2>&1 &
 CORNERSTONE_PID=$!
-if [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]]; then dev-lifecycle claim process "$CORNERSTONE_PID" --session "$DEV_LIFECYCLE_SESSION_ID" --reason "Stage 2 synthetic Payroll HTTP certificate" \
-  || echo "dev-lifecycle did not record PID $CORNERSTONE_PID; the exit trap still stops it." >&2; fi
 echo "Owned server PIDs: AIRE=$AIRE_PID Cornerstone=$CORNERSTONE_PID"
 
 wait_for_health() {
@@ -201,6 +197,13 @@ wait_for_health() {
 }
 wait_for_health "$AIRE_BASE_URL" AIRE "$AIRE_LOG"
 wait_for_health "$CORNERSTONE_BASE_URL" Cornerstone "$CORNERSTONE_LOG"
+# Claim once each PID is the running server: before its exec, the launcher's
+# command line carries the database URL and matches dev-lifecycle's protected
+# postgres pattern. A refused claim stops the run; the exit trap stops both.
+certification_claim_server "$AIRE_PID" "Stage 2 synthetic AIRE HTTP certificate" \
+  || fail "dev-lifecycle refused to record the AIRE server (PID $AIRE_PID)"
+certification_claim_server "$CORNERSTONE_PID" "Stage 2 synthetic Payroll HTTP certificate" \
+  || fail "dev-lifecycle refused to record the Cornerstone server (PID $CORNERSTONE_PID)"
 
 api_call() {
   local expected=$1

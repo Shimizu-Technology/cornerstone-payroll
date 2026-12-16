@@ -46,7 +46,10 @@ The clock safety checks can run without databases or servers under each applicat
 
 ```bash
 ruby scripts/local_certification/test_clock.rb
+ruby scripts/local_certification/test_runtime.rb
 ```
+
+When `DEV_LIFECYCLE_SESSION_ID` is set, the drill records both API servers in that session once they are healthy. If `dev-lifecycle` refuses either claim, the run stops, and its exit trap stops both servers and drops both databases. Without a session (CI), nothing is claimed.
 
 ## Browser review
 

@@ -87,8 +87,10 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/payroll/.github/scripts/apt-refresh.sh"
           sudo apt-get install -y --no-install-recommends postgresql-client lsof libvips-tools
-      - name: Check the certification clock and policy fixture
-        run: ruby payroll/scripts/local_certification/test_clock.rb
+      - name: Check the certification clock, policy fixture and server claims
+        run: |
+          ruby payroll/scripts/local_certification/test_clock.rb
+          ruby payroll/scripts/local_certification/test_runtime.rb
       - name: Run the AIRE certification drill with disposable synthetic databases
         env:
           AIRE_REPO_PATH: ${{ github.workspace }}/aire

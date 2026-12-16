@@ -34,3 +34,12 @@ certification_use_clock() {
   # Resolve locked gems before the shim requires URI (also a Ruby default gem).
   export RUBYOPT="-rbundler/setup ${RUBYOPT:+$RUBYOPT }-r${ROOT_DIR}/scripts/local_certification/clock.rb"
 }
+
+# Record a server this run started with the caller's dev-lifecycle session.
+# Without a session (CI) there is nothing to record. With one, a refused claim
+# is an error: the caller stops the run, and its exit trap stops the servers.
+certification_claim_server() {
+  local pid="$1" reason="$2"
+  [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]] || return 0
+  dev-lifecycle claim process "$pid" --session "$DEV_LIFECYCLE_SESSION_ID" --reason "$reason"
+}
