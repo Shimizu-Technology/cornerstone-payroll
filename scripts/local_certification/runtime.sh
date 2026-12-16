@@ -76,3 +76,25 @@ certification_claim_listening_servers() {
   echo "PID ${pending[0]} did not listen on port ${pending[1]} in time (${pending[2]})" >&2
   return 1
 }
+
+# A process's start time and command line, as ps (and dev-lifecycle) report them.
+certification_process_started() { ps -o lstart= -p "$1" 2>/dev/null; }
+certification_process_command() { ps -o command= -p "$1" 2>/dev/null; }
+
+# Stop a server only while PID is still the process this run started: the same
+# start time (exec keeps it) and, once recorded, the same final command line.
+# A reused PID is left alone. Claimed servers are then released in the session.
+certification_stop_server() {
+  local pid="$1" started="$2" command="${3:-}"
+  [[ -n "$pid" && -n "$started" ]] || return 0
+  if [[ "$(certification_process_started "$pid")" != "$started" ]] ||
+     [[ -n "$command" && "$(certification_process_command "$pid")" != "$command" ]]; then
+    kill -0 "$pid" 2>/dev/null && echo "PID $pid is no longer the server this run started; leaving it alone." >&2
+    return 0
+  fi
+  kill "$pid" 2>/dev/null || return 0
+  wait "$pid" 2>/dev/null || true
+  if [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]]; then
+    dev-lifecycle release process "$pid" --session "$DEV_LIFECYCLE_SESSION_ID" >/dev/null 2>&1 || true
+  fi
+}

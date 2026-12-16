@@ -35,6 +35,11 @@ AIRE_LOG="$TEMP_DIR/aire.log"
 CORNERSTONE_LOG="$TEMP_DIR/cornerstone.log"
 AIRE_PID=""
 CORNERSTONE_PID=""
+# Each server's identity: start time from launch, command line once it is final.
+AIRE_STARTED=""
+AIRE_COMMAND=""
+CORNERSTONE_STARTED=""
+CORNERSTONE_COMMAND=""
 # A supplied runtime directory makes the drill portable to CI with two pinned Rubies.
 # Local runs retain rbenv selection when no directory is supplied.
 source "$ROOT_DIR/scripts/local_certification/runtime.sh"
@@ -48,14 +53,8 @@ cleanup() {
   local status=$?
   trap - EXIT INT TERM
 
-  if [[ -n "$CORNERSTONE_PID" ]] && kill -0 "$CORNERSTONE_PID" 2>/dev/null; then
-    kill "$CORNERSTONE_PID" 2>/dev/null || true
-    wait "$CORNERSTONE_PID" 2>/dev/null || true
-  fi
-  if [[ -n "$AIRE_PID" ]] && kill -0 "$AIRE_PID" 2>/dev/null; then
-    kill "$AIRE_PID" 2>/dev/null || true
-    wait "$AIRE_PID" 2>/dev/null || true
-  fi
+  certification_stop_server "$CORNERSTONE_PID" "$CORNERSTONE_STARTED" "$CORNERSTONE_COMMAND"
+  certification_stop_server "$AIRE_PID" "$AIRE_STARTED" "$AIRE_COMMAND"
 
   dropdb --host 127.0.0.1 --if-exists "$CORNERSTONE_DATABASE" >/dev/null 2>&1 || true
   dropdb --host 127.0.0.1 --if-exists "$AIRE_DATABASE" >/dev/null 2>&1 || true
@@ -68,7 +67,10 @@ cleanup() {
   fi
   exit "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# An interrupted run fails: exiting here runs cleanup with the signal's status.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 [[ -n "$AIRE_REPO_PATH" ]] || fail "set AIRE_REPO_PATH to the local aire-services repository"
 [[ -d "$AIRE_REPO_PATH/backend" ]] || fail "AIRE_REPO_PATH must contain backend/"
@@ -169,6 +171,7 @@ echo "Starting isolated AIRE and Cornerstone APIs..."
     bundle exec rails server --binding 127.0.0.1 --port "$AIRE_PORT"
 ) >"$AIRE_LOG" 2>&1 &
 AIRE_PID=$!
+AIRE_STARTED="$(certification_process_started "$AIRE_PID")"
 
 (
   cd "$ROOT_DIR/api"
@@ -180,13 +183,14 @@ AIRE_PID=$!
     bundle exec rails server --binding 127.0.0.1 --port "$CORNERSTONE_PORT"
 ) >"$CORNERSTONE_LOG" 2>&1 &
 CORNERSTONE_PID=$!
+CORNERSTONE_STARTED="$(certification_process_started "$CORNERSTONE_PID")"
 echo "Owned server PIDs: AIRE=$AIRE_PID Cornerstone=$CORNERSTONE_PID"
 # With a dev-lifecycle session, each server is recorded as soon as it listens; a
 # refused claim stops the run, and the exit trap stops both servers.
 certification_claim_listening_servers \
   "$AIRE_PID" "$AIRE_PORT" "Stage 2 synthetic AIRE HTTP certificate" \
   "$CORNERSTONE_PID" "$CORNERSTONE_PORT" "Stage 2 synthetic Payroll HTTP certificate" || {
-  tail -40 "$AIRE_LOG" "$CORNERSTONE_LOG" >&2 || true
+  tail -n 40 "$AIRE_LOG" "$CORNERSTONE_LOG" >&2 || true
   fail "could not record the servers this run started"
 }
 
@@ -205,6 +209,9 @@ wait_for_health() {
 }
 wait_for_health "$AIRE_BASE_URL" AIRE "$AIRE_LOG"
 wait_for_health "$CORNERSTONE_BASE_URL" Cornerstone "$CORNERSTONE_LOG"
+# Healthy servers carry their final Puma titles; the trap now also requires these.
+AIRE_COMMAND="$(certification_process_command "$AIRE_PID")"
+CORNERSTONE_COMMAND="$(certification_process_command "$CORNERSTONE_PID")"
 
 api_call() {
   local expected=$1
