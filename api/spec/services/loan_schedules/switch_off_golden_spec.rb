@@ -295,10 +295,48 @@ RSpec.describe "Loan schedules switch-off golden output" do
     JSON.parse(File.read(path))
   end
 
+  # #1334 workaround: remove when #1376 lands. The pay stub reads a
+  # paycheck's deductions without an ORDER BY, so after enough other specs
+  # have churned those tables, two deduction lines can come back swapped: in
+  # the stub's statement, in its PDF text and in its payroll fingerprint, which
+  # hashes them in read order. Each phase is compared exactly first. Only on a
+  # mismatch is that order let go: the statement's deductions and the lines of
+  # the PDF's DEDUCTIONS block are compared as sorted lists, and the
+  # fingerprint is left out. Everything else still has to match exactly,
+  # including the id-ordered deduction, field-entry and paycheck rows the
+  # fingerprint is computed from.
   def expect_golden(result, path = GOLDEN_PATH)
     expected = golden(path)
     expect(result.keys).to eq(expected.keys)
-    expected.each { |phase, values| expect(result.fetch(phase)).to eq(values), "#{phase} differs from main" }
+    expected.each do |phase, values|
+      actual = result.fetch(phase)
+      next if actual == values
+
+      expect(deduction_order_free(actual)).to eq(deduction_order_free(values)), "#{phase} differs from main"
+    end
+  end
+
+  def deduction_order_free(phase)
+    return phase unless phase.is_a?(Hash) && phase["stubs"].is_a?(Array)
+
+    phase.merge("stubs" => phase["stubs"].map do |stub|
+      statement = stub.fetch("statement")
+      stub.except("employee_payroll_fingerprint").merge(
+        "statement" => statement.merge("deductions" => statement.fetch("deductions").sort_by { |row| row.sort.to_s }),
+        "pdf_text" => sorted_deduction_block(stub.fetch("pdf_text"))
+      )
+    end)
+  end
+
+  # The lines between the DEDUCTIONS header and TOTAL DEDUCTIONS, sorted; the
+  # rest of the text, the header and the total stay where they are.
+  def sorted_deduction_block(text)
+    lines = text.split("\n", -1)
+    first = lines.index { |line| line.strip == "DEDUCTIONS" }
+    last = first && (first + 1...lines.size).find { |index| lines[index].strip.start_with?("TOTAL DEDUCTIONS") }
+    return text unless last
+
+    (lines[0..first] + lines[(first + 1)...last].sort + lines[last..]).join("\n")
   end
 
   it "matches the output recorded on main with the switch off" do
