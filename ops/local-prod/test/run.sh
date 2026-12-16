@@ -789,6 +789,12 @@ test_clerk_guard_python_suite() {
   assert_contains "$out" "OK"
 }
 
+test_stub_session_python_suite() {
+  local out
+  out="$(python3 -I "$TEST_DIR/test_stub_session.py" 2>&1)" || fail "stub_session tests failed: $(tail -20 <<<"$out")"
+  assert_contains "$out" "OK"
+}
+
 test_every_browser_and_journey_script_parses() {
   local script
   for script in "$LP_SRC"/*.mjs "$LP_SRC"/journeys/*.mjs "$TEST_DIR"/*.mjs; do

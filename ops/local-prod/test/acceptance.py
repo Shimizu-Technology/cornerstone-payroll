@@ -28,7 +28,6 @@ import os
 import re
 import secrets
 import shutil
-import ssl
 import subprocess
 import sys
 import time
@@ -49,6 +48,7 @@ EMPLOYEE_API = f"https://employee-api.{ROOT}:{PORT}/api/v1"
 KITCHEN_TENANT = f"https://harborfinch.{ROOT}:{PORT}"
 CPLP = Path.home().resolve() / ".cplp"
 HARNESS = "lp-acceptance"
+STUBS_SWITCH = "employee_portal.features.stubs"
 STUBS_REASON = "Local mirror isolation probe (ops/local-prod acceptance.py): Kitchen pay stubs on for the statement probe."
 
 
@@ -108,20 +108,19 @@ class Phase:
         bearer = stub_session.token(str(self.state), identity, STAFF)
         request = urllib.request.Request(f"{API}{path}", headers={"Authorization": f"Bearer {bearer}", "X-Company-Id": str(company),
                                                                    "Origin": STAFF})
-        context = ssl.create_default_context(cafile=str(self.state / "certs/ca-bundle.pem"))
-        with urllib.request.urlopen(request, context=context, timeout=60) as response:
+        # Through stub_session's one way out: https to the mirror, no redirects.
+        with stub_session.open_url(str(self.state), request) as response:
             Path(target).write_bytes(response.read())
             return response.status
 
     def kiosk(self, method, path, device_token=None, body=None):
-        context = ssl.create_default_context(cafile=str(self.state / "certs/ca-bundle.pem"))
         headers = {"Accept": "application/json", "Content-Type": "application/json", "Origin": KITCHEN_TENANT}
         if device_token:
             headers["X-Kiosk-Device-Token"] = device_token
         data = json.dumps(body or {}).encode() if method != "GET" else None
         request = urllib.request.Request(f"{EMPLOYEE_API}/kiosk{path}", data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(request, context=context, timeout=60) as response:
+            with stub_session.open_url(str(self.state), request) as response:
                 return response.status, json.loads(response.read() or b"null")
         except urllib.error.HTTPError as error:
             return error.code, None
@@ -237,9 +236,24 @@ def phase_isolation(p):
     # stubs go on through the staff API (the switch page's call), so its own
     # stub reading 200 shows a 404 on Catering's is a refusal, not a switch
     # that is off or an id of the wrong kind.
-    saved, answer = p.staff("qa-admin", "PATCH", "/admin/employee_app_switch", company=kitchen["company_id"],
-                            body={"changes": {"employee_portal.features.stubs": True}, "reason": STUBS_REASON})
-    p.check(f"Kitchen's pay stubs turn on through the staff API for the statement probe (HTTP {saved})", saved == 200, answer)
+    # Changed only if it is off, and put back afterwards, so the probe runs again.
+    _, switch = p.staff("qa-admin", "GET", "/admin/employee_app_switch", company=kitchen["company_id"])
+    stubs_were_on = stub_session.switches(switch).get(STUBS_SWITCH) is True
+    if not stubs_were_on:
+        saved, answer = p.staff("qa-admin", "PATCH", "/admin/employee_app_switch", company=kitchen["company_id"],
+                                body={"changes": {STUBS_SWITCH: True}, "reason": STUBS_REASON})
+        p.check(f"Kitchen's pay stubs turn on through the staff API for the statement probe (HTTP {saved})", saved == 200, answer)
+    try:
+        statement_probe(p, kitchen, catering, evidence)
+    finally:
+        if not stubs_were_on:
+            restored, answer = p.staff("qa-admin", "PATCH", "/admin/employee_app_switch", company=kitchen["company_id"],
+                                       body={"changes": {STUBS_SWITCH: False}, "reason": STUBS_REASON})
+            p.check(f"Kitchen's pay stubs go back off after the probe (HTTP {restored})", restored == 200, answer)
+    p.save("isolation-evidence.json", evidence)
+
+
+def statement_probe(p, kitchen, catering, evidence):
     status, own = p.employee("qa-employee-kitchen", "GET", f"/employee/statements/{kitchen['statement_id']}", link=kitchen["link_id"])
     evidence["employee"].append({"probe": "its own statement", "statement_id": kitchen["statement_id"], "status": status})
     p.check(f"positive control: qa-employee-kitchen reads its own statement {kitchen['statement_id']} (HTTP {status})",
@@ -247,7 +261,6 @@ def phase_isolation(p):
     status, _ = p.employee("qa-employee-kitchen", "GET", f"/employee/statements/{catering['statement_id']}", link=kitchen["link_id"])
     evidence["employee"].append({"probe": "Catering's statement", "statement_id": catering["statement_id"], "status": status})
     p.check(f"qa-employee-kitchen is refused Catering's statement {catering['statement_id']} (HTTP {status})", status == 404)
-    p.save("isolation-evidence.json", evidence)
 
 
 # -- capture ---------------------------------------------------------------------

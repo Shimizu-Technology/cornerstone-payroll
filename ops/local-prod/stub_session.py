@@ -22,11 +22,15 @@ one of the managed identities. Instead the stub home is its own issuer:
   page's call) and leaves Catering off, then reads both back.
 
 A purge or reset deletes the key with its home, so every token it signed
-stops working. Every subcommand refuses unless the home was built in stub
-mode and its own generated settings (env/common.env, read with
-validated_env.py's strict grammar) say DEPLOYMENT_ENV=local and
+stops working. keys(), token() and open_url(), which every subcommand and
+every importer (test/acceptance.py) goes through, refuse (Refused) unless the
+home was built in stub mode and its own generated settings (env/common.env,
+read with validated_env.py's strict grammar) say DEPLOYMENT_ENV=local and
 LOCAL_CLERK_MODE=stub: the API accepts these tokens only under exactly those
 two settings (ClerkTokenVerifier), and nothing here can mint one otherwise.
+open_url() also sends a request only over https to *.cornerstone.localhost,
+and never follows a redirect, so no token or device token can leave the
+mirror on a later hop.
 """
 
 import argparse
@@ -57,6 +61,10 @@ def b64url(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
 
+class Refused(Exception):
+    """A stub-mode precondition failed; nothing was minted or sent."""
+
+
 def require_stub(state):
     try:
         with open(os.path.join(state, "clerk-mode"), encoding="utf-8") as handle:
@@ -64,11 +72,11 @@ def require_stub(state):
     except OSError:
         mode = ""
     if mode != "stub":
-        sys.exit(f"stub_session.py: {state} is not a Clerk stub-mode home")
+        raise Refused(f"stub_session.py: {state} is not a Clerk stub-mode home")
     common = os.path.join(state, "env", "common.env")
     settings = validated_env.parse(common) if os.path.isfile(common) and not os.path.islink(common) else {}
     if settings.get("DEPLOYMENT_ENV") != "local" or settings.get("LOCAL_CLERK_MODE") != "stub":
-        sys.exit(f"stub_session.py: {common} does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub; stub tokens exist only there")
+        raise Refused(f"stub_session.py: {common} does not say DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub; stub tokens exist only there")
 
 
 def paths(state):
@@ -86,6 +94,7 @@ def key_id(key):
 
 
 def keys(state):
+    require_stub(state)
     base, key, jwks = paths(state)
     if os.path.exists(key) and os.path.exists(jwks):
         return
@@ -115,6 +124,7 @@ def identity_id(state, identity):
 
 
 def token(state, identity, azp, ttl=600):
+    require_stub(state)
     _, key, _ = paths(state)
     _, kid = key_id(key)
     now = int(time.time())
@@ -130,12 +140,33 @@ def token(state, identity, azp, ttl=600):
 MIRROR_HOST = re.compile(r"\A([a-z0-9-]+\.)*cornerstone\.localhost\Z")
 
 
-def call(state, bearer, method, url, company=None, link=None, body=None, origin=None):
-    # A stub token goes only to the mirror itself, over TLS.
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    """A redirect is returned to the caller as its 3xx, never followed."""
+
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+def check_destination(url):
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https" or not MIRROR_HOST.match(parsed.hostname or "") or parsed.username or parsed.password:
-        sys.exit(f"stub_session.py: refusing to send a stub token to {parsed.scheme}://{parsed.hostname}: only https://*.cornerstone.localhost")
+        raise Refused(f"stub_session.py: refusing to send a stub token to {parsed.scheme}://{parsed.hostname}: only https://*.cornerstone.localhost")
+
+
+def open_url(state, request, handlers=()):
+    """The one way a request carrying a stub token (or a kiosk device token)
+    leaves this process: a stub-mode home, https to the mirror, no redirects.
+    A 3xx comes back as an HTTPError with its status. handlers is for tests."""
+    require_stub(state)
+    check_destination(request.full_url)
     context = ssl.create_default_context(cafile=os.path.join(state, "certs", "ca-bundle.pem"))
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=context), NoRedirects(), *handlers)
+    return opener.open(request, timeout=60)
+
+
+def call(state, bearer, method, url, company=None, link=None, body=None, origin=None, handlers=()):
+    # A stub token goes only to the mirror itself, over TLS, on one hop.
+    check_destination(url)
     headers = {"Authorization": f"Bearer {bearer}", "Accept": "application/json"}
     # A browser sends its page's origin; the employee API resolves the tenant from it.
     if origin:
@@ -150,7 +181,7 @@ def call(state, bearer, method, url, company=None, link=None, body=None, origin=
         data = json.dumps(body).encode()
     request = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(request, context=context, timeout=60) as response:
+        with open_url(state, request, handlers) as response:
             status, raw = response.status, response.read()
     except urllib.error.HTTPError as error:
         status, raw = error.code, error.read()
@@ -230,6 +261,13 @@ def main(argv):
     for name in ("state", "staff_origin", "api_origin", "output"):
         act.add_argument(name)
     args = parser.parse_args(argv)
+    try:
+        run(args)
+    except Refused as error:
+        sys.exit(str(error))
+
+
+def run(args):
     require_stub(args.state)
     if args.command == "keys":
         keys(args.state)
