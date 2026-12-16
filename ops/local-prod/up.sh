@@ -558,32 +558,59 @@ check_caddy_listeners() {
   log "caddy listens on loopback only (HTTP/3 $http3): $(echo $tcp $udp)"
 }
 
+# One launch at a time per home: an exclusive flock(2) on $RUN/launch.lock
+# (fd 8, taken by a short-lived python3 on the inherited file, as audit.sh
+# does), held from the checks through the launch and its record. Nothing
+# launched keeps fd 8.
+take_launch_lock() {
+  exec 8>>"$RUN/launch.lock"
+  python3 -I -c '
+import fcntl, sys, time
+deadline = time.time() + float(sys.argv[1])
+while True:
+    try:
+        fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if time.time() > deadline:
+            sys.exit(1)
+        time.sleep(0.2)
+' "$LAUNCH_WAIT" || die "another launch held $RUN/launch.lock for ${LAUNCH_WAIT}s"
+}
+
 start_rails() {
   local name="$1" port="$2" envfile="$ENVS/$1.env" pidfile="$RUN/$1.pid" record; shift 2
   record="$(identity_file "$name")"
-  # The running copy, by its recorded pid and start time, is stopped first.
-  local old; old="$(service_pid "$name")"
+  take_launch_lock
+  # The running copy, by its recorded pid and start time, is stopped first,
+  # unless another up.sh that is still running launched it.
+  local old by by_started holders; old="$(service_pid "$name")"
   if [[ -n "$old" ]]; then
+    by="" by_started=""
+    if [[ -f "$record" ]]; then by="$(marker_value "$record" by)" by_started="$(marker_value "$record" by_started)"; fi
+    if [[ -n "$by" && "$by" != "$$" && -n "$by_started" && "$(process_started "$by")" == "$by_started" ]]; then
+      die "$name ($old) was started by another up.sh ($by) that is still running; not starting a second copy"
+    fi
     stop_rails_service "$name" "$old" || die "$name ($old) did not stop; not starting a second copy"
     release "$old"
   fi
   # Never a second copy beside one no record vouches for.
-  local holder; holder="$(pid_file_holder "$name")"
-  [[ -z "$holder" ]] ||
-    die "pid $holder holds $name's pid file and runs from this checkout, but no record matches its start time; not starting a second copy. Check it and stop it by hand."
-  rm -f "${RUN:?}/${name:?}.pid" "${RUN:?}/${name:?}.identity" "${RUN:?}/${name:?}.rejected"
+  holders="$(unresolved_holders "$name")"
+  [[ -z "$holders" ]] ||
+    die "pid $holders holds $name's pid file or writes its log ($LOGS/$name.log), and no record matches its start time; not starting a second copy. Check it and stop it by hand."
+  rm -f "${RUN:?}/${name:?}.pid" "${RUN:?}/${name:?}.identity"
   [[ -z "$port" ]] || require_free_port "$port" "$name"
   # The record (identity_file in lib.sh) starts with the pending claim, so if
   # this script dies before claiming, the next up.sh or down.sh reconciles it.
-  if [[ -n "${DEV_LIFECYCLE_SESSION:-}" ]]; then echo "claim=pending" >"$record"; else : >"$record"; fi
+  { [[ -z "${DEV_LIFECYCLE_SESSION:-}" ]] || echo "claim=pending"; printf 'by=%s\nby_started=%s\n' "$$" "$(process_started "$$")"; } >"$record"
   # One process per service: validated_env.py records its own pid, checks
   # the env file and execs the app with exactly its settings, and nothing
-  # holds this script's output open after it exits.
+  # holds this script's output (or the launch lock) open after it exits.
   (cd "$API_DIR" && exec env -i HOME="$HOME" USER="${USER:-}" PATH="$PATH" LANG="${LANG:-en_US.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" \
     ${RBENV_VERSION:+RBENV_VERSION="$RBENV_VERSION"} \
     nohup python3 -I "$LP_DIR/validated_env.py" --profile "$name" ${RUBY_BIN:+--ruby-bin "$RUBY_BIN"} --cache "$RUN/probe" \
       --probe-timeout "$PROBE_TIMEOUT" --supervisor "$$" --pidfile "$pidfile" "$envfile" -- "$@") \
-    >>"$LOGS/$name.log" 2>&1 </dev/null &
+    >>"$LOGS/$name.log" 2>&1 </dev/null 8>&- &
   # The launcher's pid and start time are the eventual server's (exec all the
   # way down). Wait longer than its probe may take; give up only after stopping it.
   PENDING_LAUNCHER=$!
@@ -607,6 +634,7 @@ start_rails() {
     die "$name's pid file or process ($pid) is not the launch up.sh recorded; stop it with down.sh"
   claim "$pid" "local-prod $name"
   record_claimed "$name"
+  exec 8>&-
 }
 
 # Post-start (M1.2): Kitchen's employee app goes on through the staff app,

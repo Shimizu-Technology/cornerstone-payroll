@@ -18,8 +18,8 @@ esac
 
 # Stops one service and removes its pid file only once the process is gone.
 # A Rails service is signalled only while it has its recorded pid and start
-# time (stop_rails_service in lib.sh). A process still holding a Rails pid
-# file that no record vouches for is never signalled; it goes in UNVERIFIED,
+# time (stop_rails_service in lib.sh). A live process holding a Rails pid
+# file or writing its log that no record vouches for is never signalled; it goes in UNVERIFIED,
 # and down.sh fails at the end rather than report a clean stop.
 UNVERIFIED=()
 stop_service() {
@@ -31,7 +31,7 @@ stop_service() {
       stop_rails_service "$name" "$pid" || die "$name ($pid) is still running; stop it by hand and rerun down.sh"
       release "$pid"
     fi
-    pid="$(pid_file_holder "$name")"
+    pid="$(unresolved_holders "$name")"
     [[ -z "$pid" ]] || UNVERIFIED+=("$name (pid $pid)")
     return 0
   fi

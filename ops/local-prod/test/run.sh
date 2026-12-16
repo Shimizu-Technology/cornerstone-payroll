@@ -536,8 +536,10 @@ test_a_claimed_service_keeps_its_pid_and_start_time_record() {
   local pid; pid="$(cat "$RUN/staff.pid")"
   echo "$pid" >>"$T/pids"
   assert_contains "$(stub_log)" "dev-lifecycle claim --session session-1 --reason local-prod staff process $pid"
-  [[ "$(cat "$RUN/staff.identity")" == "pid=$pid"$'\n'"started=$(process_started "$pid")" ]] ||
+  [[ "$(grep -E '^(pid|started)=' "$RUN/staff.identity")" == "pid=$pid"$'\n'"started=$(process_started "$pid")" ]] ||
     fail "unexpected record: $(cat "$RUN/staff.identity")"
+  assert_contains "$(cat "$RUN/staff.identity")" "by=$$"
+  assert_not_contains "$(cat "$RUN/staff.identity")" "claim=pending"
 }
 
 # -- retitles keep the identity ----------------------------------------------
@@ -590,6 +592,109 @@ test_a_restart_after_a_solid_queue_child_retitle_leaves_one_worker() {
   assert_contains "$(stub_log)" "dev-lifecycle release --session session-1 process $first"
 }
 
+# -- no second copy -------------------------------------------------------------
+
+# Live stub services whose stdout is the service's log, by the lsof stub's records.
+live_writers() { lsof -a -d 1 -t "$LOGS/$1.log" | tr '\n' ' ' | sed 's/ $//'; }
+count_launches() { grep -c "bundle exec $1 " "$STUB_LOG" || true; }
+
+# A worker from another checkout of this home (its own api directory, this
+# home's worker log), with no record. Neither the pid file nor the log lets a
+# second worker start, and down.sh fails naming it.
+test_a_worker_from_another_checkout_without_a_record_blocks_a_second_copy() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  mkdir -p "$T/other/api" "$RUN"
+  (cd "$T/other/api" && exec -a "solid-queue-supervisor(1.3.1): supervising 101, 102" sleep 600) >>"$LOGS/worker.log" 2>&1 </dev/null &
+  local other=$! out
+  echo "$other" >>"$T/pids"
+  echo "$T/other/api" >"$STUB_DIR/cwd.$other"
+  echo "$LOGS/worker.log" >"$STUB_DIR/stdout.$other"
+  echo "$other" >"$RUN/worker.pid"
+  echo "$LOGS/worker.log" >"$STUB_DIR/serve"
+  expect_refusal "pid $other holds worker's pid file or writes its log" start_rails worker "" bundle exec jobs
+  [[ "$(cat "$RUN/worker.pid")" == "$other" ]] || fail "the pid file of a live worker was dropped"
+  # Without its pid file, its log still gives it away.
+  rm -f "$RUN/worker.pid"
+  expect_refusal "pid $other holds worker's pid file or writes its log" start_rails worker "" bundle exec jobs
+  [[ "$(count_launches jobs)" == 0 ]] || fail "a second worker was launched: $(stub_log)"
+  out="$(LOCAL_PROD_HOME="$STATE" bash "$LP_SRC/down.sh" 2>&1)" && fail "down.sh reported success: $out"
+  assert_contains "$out" "not stopped, since no record vouches for them (check each and stop it by hand): worker (pid $other)"
+  kill -0 "$other" 2>/dev/null || fail "the other checkout's worker was signalled"
+}
+
+# lstart prints local time; the identity is read in UTC whatever TZ says.
+test_a_time_zone_change_keeps_the_identity() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/staff.log" >"$STUB_DIR/serve"
+  TZ=Pacific/Guam start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110 >/dev/null 2>&1 ||
+    fail "start_rails failed: $(cat "$LOGS/staff.log")"
+  local pid out; pid="$(cat "$RUN/staff.pid")"
+  echo "$pid" >>"$T/pids"
+  [[ "$(TZ=Pacific/Guam ps -o lstart= -p "$pid")" != "$(TZ=America/New_York ps -o lstart= -p "$pid")" ]] ||
+    fail "ps printed the same start time in two zones; the test proves nothing"
+  [[ "$(TZ=America/New_York service_pid staff)" == "$pid" ]] || fail "another time zone lost the identity"
+  out="$(TZ=Europe/Berlin LOCAL_PROD_HOME="$STATE" bash "$LP_SRC/down.sh" 2>&1)" || fail "down.sh failed: $out"
+  assert_contains "$out" "stopping staff ($pid)"
+  ! kill -0 "$pid" 2>/dev/null || fail "down.sh left staff running"
+}
+
+# Two start_rails worker at once (each in an up.sh that keeps running): the
+# launch lock serializes them, and the second sees the first's worker.
+test_concurrent_starts_launch_exactly_one_worker() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/worker.log" >"$STUB_DIR/serve"
+  local n
+  for n in 1 2; do
+    bash -c 'source "$1/up.sh"; set +e; PG_BIN="$2"; start_rails worker "" bundle exec jobs; echo "exit=$?"; sleep 4' \
+      _ "$LP_SRC" "$TEST_DIR/stubs" >"$T/start.$n" 2>&1 &
+    echo $! >>"$T/pids"
+  done
+  wait
+  local writers; writers="$(live_writers worker)"
+  for n in $writers; do echo "$n" >>"$T/pids"; done
+  [[ "$writers" =~ ^[0-9]+$ ]] || fail "expected exactly one worker, got: [$writers] $(cat "$T/start.1" "$T/start.2")"
+  [[ "$(count_launches jobs)" == 1 ]] || fail "expected one launch: $(stub_log)"
+  assert_contains "$(cat "$T/start.1" "$T/start.2")" "was started by another up.sh"
+  [[ "$(cat "$RUN/worker.pid")" == "$writers" ]] || fail "the pid file does not name the one worker"
+}
+
+# The service ignores SIGTERM and, before SIGKILL, no longer has the recorded
+# identity (as when its pid is reused): nothing more is signalled, its pid
+# file and record stay, and no second copy starts.
+test_an_identity_change_after_sigterm_keeps_the_records_and_starts_no_copy() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  echo "$LOGS/staff.log" >"$STUB_DIR/serve"
+  touch "$STUB_DIR/serve.ignore-term"
+  # Started by an earlier up.sh that has exited.
+  bash -c 'source "$1/up.sh"; PG_BIN="$2"; start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110' \
+    _ "$LP_SRC" "$TEST_DIR/stubs" >/dev/null 2>&1 || fail "start_rails failed: $(cat "$LOGS/staff.log")"
+  local pid; pid="$(cat "$RUN/staff.pid")"
+  # It ignores SIGTERM, so the runner's cleanup can't stop it.
+  trap 'kill -KILL '"$pid"' 2>/dev/null' EXIT
+  bash -c 'source "$1/up.sh"; set +e; PG_BIN="$2"; STOP_WAIT=3; start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110' \
+    _ "$LP_SRC" "$TEST_DIR/stubs" >"$T/restart.out" 2>&1 &
+  local restart=$!
+  echo "$restart" >>"$T/pids"
+  for _ in {1..40}; do [[ -f "$STUB_DIR/termed.$pid" ]] && break; sleep 0.25; done
+  [[ -f "$STUB_DIR/termed.$pid" ]] || fail "the restart never sent SIGTERM: $(cat "$T/restart.out")"
+  sed -i.bak 's/^started=.*/started=Thu Jan  1 00:00:00 2026/' "$RUN/staff.identity"
+  wait "$restart" && fail "the restart succeeded: $(cat "$T/restart.out")"
+  assert_contains "$(cat "$T/restart.out")" "staff ($pid) did not stop; not starting a second copy"
+  assert_not_contains "$(cat "$T/restart.out")" "SIGKILL"
+  kill -0 "$pid" 2>/dev/null || fail "the process was killed after its identity changed"
+  assert_file "$RUN/staff.identity"
+  [[ "$(cat "$RUN/staff.pid")" == "$pid" ]] || fail "the pid file was dropped"
+  [[ "$(count_launches puma)" == 1 ]] || fail "a second copy was launched: $(stub_log)"
+}
+
 # -- a decoy at the recorded pid is never signalled -----------------------------
 
 # A process that runs from the checkout's api directory with the staff log as
@@ -639,7 +744,7 @@ test_the_up_sh_restart_never_signals_a_decoy_or_starts_a_second_copy() {
   write_process_envs
   echo "$LOGS/staff.log" >"$STUB_DIR/serve"
   plant_decoy
-  expect_refusal "pid $DECOY holds staff's pid file and runs from this checkout, but no record matches its start time; not starting a second copy" \
+  expect_refusal "pid $DECOY holds staff's pid file or writes its log ($LOGS/staff.log), and no record matches its start time; not starting a second copy" \
     start_rails staff 3110 bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:3110
   assert_decoy_untouched
   assert_not_contains "$(stub_log)" "bundle exec puma"

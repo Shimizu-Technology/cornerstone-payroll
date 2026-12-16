@@ -318,12 +318,16 @@ claim() {
   die "dev-lifecycle did not claim pid $pid ($reason) for session $DEV_LIFECYCLE_SESSION; stop it with down.sh"
 }
 
-# A process's start time, which it keeps through exec and retitles. With its
-# pid it is the process's identity: a reused pid always has a later start.
-process_started() { ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//' || true; }
+# A process's start time, which it keeps through exec and retitles, read the
+# same way whatever the caller's time zone or locale. With its pid it is the
+# process's identity: a reused pid always has a later start.
+process_started() { TZ=UTC LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | sed 's/^ *//; s/ *$//' || true; }
 marker_value() { sed -n "s/^$2=//p" "$1" | head -1; }
 
 is_rails_service() { [[ "$1" == staff || "$1" == worker || "$1" == employee ]]; }
+
+# Seconds a stop waits after SIGTERM, and again after SIGKILL.
+STOP_WAIT=30
 
 # A Rails service's working directory is this checkout's api and its standard
 # output this mirror's log for it (start_rails opens both before launch).
@@ -335,10 +339,11 @@ runs_here() {
 }
 
 # start_rails's record of a Rails service, $RUN/<name>.identity: the launch's
-# pid= and started= (kept through exec and every retitle), and claim=pending
-# until the service is claimed, when a lifecycle session started it. A record
-# whose pid now has another start time moves to $RUN/<name>.rejected with
-# its values as recorded.pid= and recorded.started=.
+# pid= and started= (kept through exec and every retitle), the up.sh that
+# launched it (by= and by_started=), and claim=pending until the service is
+# claimed, when a lifecycle session started it. A record whose pid now has
+# another start time moves to $RUN/<name>.rejected, its values kept as
+# recorded.pid= and recorded.started=.
 identity_file() { echo "$RUN/$1.identity"; }
 
 # The one rule for signalling, stopping or claiming a Rails service: the live
@@ -359,10 +364,9 @@ rails_record_pid() {
 
 # No live process has the recorded identity. A record whose pid is gone is
 # dropped; one whose pid now has another start time is set aside as rejected.
-# A pid file naming a dead pid, or a live process that isn't running from
-# this checkout with this service's log, is dropped. One naming a process
-# that is (no record vouches for it) stays, so nothing starts a second copy
-# beside it (pid_file_holder), and is never signalled.
+# A pid file naming a dead pid is dropped. One naming a live process stays,
+# whatever that process is: it is unresolved (unresolved_holders), never
+# signalled, and nothing starts a second copy beside it.
 rails_unverified() {
   local name="$1" record pid file
   record="$(identity_file "$name")"
@@ -377,23 +381,22 @@ rails_unverified() {
   file="$(pid_file "$name")"
   [[ -f "$file" ]] || return 0
   pid="$(head -1 "$file" | tr -d '[:space:]')"
-  if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]] || ! kill -0 "$pid" 2>/dev/null; then
-    rm -f "$file"
-  elif ! runs_here "$name" "$pid"; then
-    warn "pid $pid in the $name pid file belongs to another process; leaving it alone"
-    rm -f "$file"
-  fi
+  if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]] || ! kill -0 "$pid" 2>/dev/null; then rm -f "$file"; fi
+  return 0
 }
 
-# A live process still holding a Rails service's pid file without a record
-# that vouches for it (rails_unverified keeps only those).
-pid_file_holder() {
-  local file pid
-  file="$(pid_file "$1")"
-  [[ -f "$file" ]] || return 0
-  pid="$(head -1 "$file" | tr -d '[:space:]')"
-  [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null && [[ -z "$(rails_record_pid "$1")" ]] && echo "$pid"
-  return 0
+# Live processes no record vouches for that may be a copy of the service: the
+# one its pid file names, and any whose standard output is this home's log
+# for it, from whichever checkout. Printed space-separated; never signalled.
+unresolved_holders() {
+  local name="$1" own pid found=""
+  own="$(rails_record_pid "$name")"
+  for pid in $({ head -1 "$(pid_file "$name")" 2>/dev/null || true; } | tr -d '[:space:]') \
+    $(lsof -a -d 1 -t "$LOGS/$name.log" 2>/dev/null || true); do
+    [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "$own" && " $found " != *" $pid "* ]] || continue
+    kill -0 "$pid" 2>/dev/null && found+="${found:+ }$pid"
+  done
+  echo "$found"
 }
 
 # Drops the pending claim from a service's record once it is claimed.
@@ -432,17 +435,18 @@ reconcile_pending_claims() {
   done
 }
 
-# Stops a Rails service, checking its identity again before each signal; its
-# pid file and records go once it is gone. Returns 1 if it is still running.
+# Stops a Rails service, signalling only while it has its recorded pid and
+# start time. Its pid file and records go only once that pid is gone; while
+# it is alive, whatever it is now, everything stays and this returns 1.
 stop_rails_service() {
   local name="$1" pid="$2" signal
   for signal in TERM KILL; do
     [[ "$(rails_record_pid "$name")" == "$pid" ]] || break
     [[ "$signal" == TERM ]] || warn "$name ($pid) ignored SIGTERM; sending SIGKILL"
     kill "-$signal" "$pid" 2>/dev/null || true
-    for _ in {1..30}; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    for ((waited = 0; waited < STOP_WAIT * 4; waited++)); do kill -0 "$pid" 2>/dev/null || break; sleep 0.25; done
   done
-  [[ "$(rails_record_pid "$name")" == "$pid" ]] && return 1
+  kill -0 "$pid" 2>/dev/null && return 1
   [[ "$(head -1 "${RUN:?}/${name:?}.pid" 2>/dev/null)" != "$pid" ]] || rm -f "${RUN:?}/${name:?}.pid"
   rm -f "${RUN:?}/${name:?}.identity" "${RUN:?}/${name:?}.rejected"
 }

@@ -47,7 +47,10 @@ if [[ -f "$STUB_DIR/serve" ]]; then
   if [[ -n "$title" ]]; then
     pwd -P >"$STUB_DIR/cwd.$$"
     cat "$STUB_DIR/serve" >"$STUB_DIR/stdout.$$"
-    exec -a "$title" bash -c 'until [[ -f "$1" ]]; do sleep 0.1; done; exec -a "$(cat "$1")" sleep 600' bash "$STUB_DIR/retitle.$$"
+    # With $STUB_DIR/serve.ignore-term it ignores SIGTERM, noting it in termed.<pid>.
+    termed=""; [[ ! -f "$STUB_DIR/serve.ignore-term" ]] || termed="$STUB_DIR/termed.$$"
+    exec -a "$title" bash -c '[[ -z "$2" ]] || trap "touch \"\$2\"" TERM
+      until [[ -f "$1" ]]; do sleep 0.1; done; exec -a "$(cat "$1")" sleep 600' bash "$STUB_DIR/retitle.$$" "$termed"
   fi
 fi
 exit "$(cat "$STUB_DIR/bundle.exit" 2>/dev/null || echo 0)"
