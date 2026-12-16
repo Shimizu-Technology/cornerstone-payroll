@@ -50,6 +50,13 @@ Set on **all three production Render services** (`cornerstone-payroll-usw`, `cor
 | `ERROR_ALERT_FROM_EMAIL` | No | Falls back to `RESEND_FROM_EMAIL`, then `MAILER_FROM_EMAIL` | Optional sender override on a verified Resend domain. |
 | `ERROR_ALERT_FINGERPRINT_WINDOW_SECONDS` | No | `3600` (1 hour) | Cooldown per `(exception class, controller#action or job class)`. |
 | `ERROR_ALERT_DAILY_CAP` | No | `50` | Maximum alert emails sent per UTC day. |
+| `ERROR_ALERT_INCLUDE_RUNNER` | No | Unset (off) | Set to `true` to also email uncaught `rails runner` errors. Leave unset on the web, worker and employee API services. Set it only on a service whose scheduled work runs through `rails runner`. |
+
+**Skipped by default:**
+- Uncaught errors from `rails runner` (Rails source `application.runner.railties`). Every production runner is an interactive session, so the person running it already sees the exception. Set `ERROR_ALERT_INCLUDE_RUNNER=true` to email them. Errors reported explicitly with their own source still email when run inside a runner, including the `operations:error_alert:test` drill.
+- `SystemExit` and signals (`SignalException`, including `Interrupt`) from any source. Calling `exit` or pressing Ctrl-C is never a fault.
+
+Web requests, Solid Queue jobs, the Tax document scanner alerts and the recovery drill are unaffected.
 
 Uses the existing `RESEND_API_KEY` and `RESEND_FROM_EMAIL` already configured on Render. Use dedicated operational alert addresses rather than vendor login/recovery addresses.
 

@@ -130,7 +130,7 @@ RSpec.describe "Tax document async scanning, recovery sweep, and backup job" do
       expect(alert).to be_a(TaxDocumentScanner::InfectedDocumentAlert)
       expect(alert.message).to eq("tax_return_documents id=#{document.id} status=infected")
       expect(alert.message).not_to include("Taxpayer_Private_W2", "PrivateName")
-      expect(opts).to include(handled: true, severity: :error)
+      expect(opts).to include(handled: true, severity: :error, source: "tax_document_scanner")
     end
   end
 
