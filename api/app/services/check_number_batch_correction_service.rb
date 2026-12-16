@@ -29,7 +29,8 @@ class CheckNumberBatchCorrectionService
 
   def call
     validate_request!
-    return { updated_count: 0 } if changes.empty?
+    # Nothing to write; but a confirmation that came with it is checked under the lock first.
+    return { updated_count: 0 } if changes.empty? && !NextCheckNumberAdvance.confirmation_submitted?(**advance_confirmation)
 
     updated_count = 0
     ApplicationRecord.transaction do
@@ -68,6 +69,10 @@ class CheckNumberBatchCorrectionService
         sync_documents!(snapshots)
         advance.apply!(actor: actor, pay_period_id: pay_period.id, reason: reason,
           ip_address: ip_address, user_agent: user_agent, request_id: request_id)
+      else
+        # Every check already has its number. A confirmation sent anyway must
+        # still be current, or the person decided against numbers that are gone.
+        NextCheckNumberAdvance.new(company: company, numbers: [], **advance_confirmation).verify_current!
       end
 
       updated_count = effective_changes.length

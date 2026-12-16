@@ -382,4 +382,21 @@ describe('NonEmployeeChecksPanel next check number confirmation', () => {
     });
     await waitFor(() => expect(screen.queryByText(/Next check number will change/)).toBeNull());
   });
+
+  it('asks with Cancel focused, Tab goes on to Confirm, and Cancel returns focus to Save', async () => {
+    const user = userEvent.setup();
+    api.updateCheckNumbers.mockRejectedValue(askFirst());
+    await renderChecks();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Check number for Synthetic vendor' }), { target: { value: '9000' } });
+    await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+
+    const cancel = await screen.findByRole('button', { name: 'Cancel — review numbers' });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Confirm and save check numbers' }));
+    await user.tab({ shift: true });
+    await user.keyboard('{Enter}');
+    expect(screen.queryByText(/Next check number will change/)).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Save check numbers' })));
+  });
 });

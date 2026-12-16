@@ -817,7 +817,7 @@ module Api
             UpdateCompanyNextCheckNumberService.new(
               company: @company,
               next_check_number: params[:next_check_number],
-              expected_next_check_number: params[:expected_next_check_number],
+              expected_next_check_number: params.key?(:expected_next_check_number) ? params[:expected_next_check_number] : UpdateCompanyNextCheckNumberService::UNSET,
               actor: current_user,
               ip_address: request.remote_ip,
               user_agent: request.user_agent,

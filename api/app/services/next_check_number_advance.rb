@@ -69,6 +69,13 @@ class NextCheckNumberAdvance
     }
   end
 
+  # Whether a request sent any confirmation at all, even an invalid one. A
+  # submitted confirmation is always checked against the counter, even by a
+  # save that turns out to change nothing.
+  def self.confirmation_submitted?(confirm_next_check_number_advance: nil, expected_next_check_number: nil, confirmed_next_check_number: nil)
+    [ confirm_next_check_number_advance, expected_next_check_number, confirmed_next_check_number ].any? { |value| !value.nil? && value != "" }
+  end
+
   # A whole number greater than 0, given as an Integer or as digits only;
   # nil for anything else ("5005abc", "12.5", blanks, floats, hashes, arrays).
   def self.positive_integer(value)
@@ -82,8 +89,8 @@ class NextCheckNumberAdvance
   def initialize(company:, numbers:, confirm_next_check_number_advance: nil, expected_next_check_number: nil, confirmed_next_check_number: nil)
     @company = company
     @numbers = Array(numbers)
-    raw = [ confirm_next_check_number_advance, expected_next_check_number, confirmed_next_check_number ]
-    @attempted = raw.any? { |value| !value.nil? && value != "" }
+    @attempted = self.class.confirmation_submitted?(confirm_next_check_number_advance: confirm_next_check_number_advance,
+      expected_next_check_number: expected_next_check_number, confirmed_next_check_number: confirmed_next_check_number)
     @confirmed = AFFIRMATIVE.any? { |value| value.eql?(confirm_next_check_number_advance) }
     @expected = self.class.positive_integer(expected_next_check_number)
     @confirmed_number = self.class.positive_integer(confirmed_next_check_number)
@@ -115,6 +122,12 @@ class NextCheckNumberAdvance
       raise ConfirmationRequired.new(current_next_check_number: current, proposed_next_check_number: proposed)
     end
     raise Changed.new(current_next_check_number: current) if stale
+  end
+
+  # For a save that changes no check number: a confirmation it carries must
+  # still have been made against the counter as it is now.
+  def verify_current!
+    raise Changed.new(current_next_check_number: current) if attempted && expected != current
   end
 
   # Moves the counter to the confirmed number and audits the change.

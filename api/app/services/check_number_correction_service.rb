@@ -27,7 +27,9 @@ class CheckNumberCorrectionService
     validate_state!
 
     old_check_number = payroll_item.check_number.to_s
-    return payroll_item if old_check_number == new_check_number
+    unchanged = old_check_number == new_check_number
+    # Nothing to write; but a confirmation that came with it is checked under the lock first.
+    return payroll_item if unchanged && !NextCheckNumberAdvance.confirmation_submitted?(**@advance_confirmation)
 
     ApplicationRecord.transaction do
       CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ pay_period.id ])
@@ -40,11 +42,15 @@ class CheckNumberCorrectionService
         raise Error, "This check's number changed to ##{payroll_item.check_number} since it was opened. Refresh and try again."
       end
 
+      advance = NextCheckNumberAdvance.new(company: company, numbers: [ new_check_number ], **@advance_confirmation)
+      # The check already has this number. A confirmation sent anyway must
+      # still be current, or the person decided against numbers that are gone.
+      next advance.verify_current! if unchanged
+
       validate_state!
       validate_uniqueness!
       # Only once the number is valid: moving the next check number forward
       # needs this exact change confirmed, or nothing is written.
-      advance = NextCheckNumberAdvance.new(company: company, numbers: [ new_check_number ], **@advance_confirmation)
       advance.confirm!
 
       payroll_item.update!(check_number: new_check_number)

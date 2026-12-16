@@ -35,6 +35,11 @@ interface ApplyQueueOptions {
   preserveDrafts?: boolean;
   /** Checks this window just renumbered, with the number it saved. Only that change keeps them selected. */
   renumbered?: ReadonlyMap<string, string>;
+  /**
+   * Numbers the person typed for a save that was refused, kept for review
+   * even where someone else changed the saved number meanwhile.
+   */
+  keepDrafts?: ReadonlyMap<string, string>;
 }
 
 // Print checks only chooses existing printers; they are added on the Check printing setup page.
@@ -205,7 +210,12 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const [fillError, setFillError] = useState<string | null>(null);
   // Any edit answers a refused save, so its message goes away, and drops a
   // pending confirmation so numbers that changed are never confirmed.
+  // Bumped by every edit, filter and starting-number change. A save's answer
+  // that comes back after any of them may not open a question about a view
+  // the person has left.
+  const viewRevisionRef = useRef(0);
   const setDraftNumbers = useCallback((next: Record<string, string> | ((current: Record<string, string>) => Record<string, string>)) => {
+    viewRevisionRef.current += 1;
     setNumberSaveError(null);
     setNumbersSaved(false);
     setSavedNextCheckNumber(null);
@@ -215,9 +225,9 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   }, []);
   // Changing what the list shows, or the starting number, drops a pending
   // question, so nobody confirms changes to checks they can no longer see.
-  const setSourceFilter = useCallback((value: SourceFilter) => { setPendingAdvance(null); setSourceFilterState(value); }, []);
-  const setStatusFilter = useCallback((value: StatusFilter) => { setPendingAdvance(null); setStatusFilterState(value); }, []);
-  const setFillStart = useCallback((value: string) => { setPendingAdvance(null); setFillStartState(value); }, []);
+  const setSourceFilter = useCallback((value: SourceFilter) => { viewRevisionRef.current += 1; setPendingAdvance(null); setSourceFilterState(value); }, []);
+  const setStatusFilter = useCallback((value: StatusFilter) => { viewRevisionRef.current += 1; setPendingAdvance(null); setStatusFilterState(value); }, []);
+  const setFillStart = useCallback((value: string) => { viewRevisionRef.current += 1; setPendingAdvance(null); setFillStartState(value); }, []);
   const saveNumbersButtonRef = useRef<HTMLButtonElement>(null);
   // Set when Cancel answers the question, so focus goes back to Save check numbers.
   const restoreSaveFocusRef = useRef(false);
@@ -281,6 +291,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     const previousSaved = new Map((previousQueue?.items || []).map((item) => [item.key, item.check_number || '']));
     setDraftNumbersState((current) => Object.fromEntries(data.items.map((item) => {
       const saved = item.check_number || '';
+      const typed = options?.keepDrafts?.get(item.key);
+      if (typed !== undefined) return [item.key, typed];
       const keep = options?.preserveDrafts && current[item.key] !== undefined && previousSaved.get(item.key) === saved;
       return [item.key, keep ? current[item.key] : saved];
     })));
@@ -686,6 +698,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     // A save answered after the window closed or moved to another pay period
     // belongs to that old session and is ignored.
     const workspaceToken = workspaceRequestRef.current;
+    const viewRevision = viewRevisionRef.current;
     setSelectionNotice(null);
     setSavingNumbers(true);
     setError(null);
@@ -707,17 +720,22 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     } catch (err) {
       if (workspaceToken !== workspaceRequestRef.current) return;
       // Nothing was saved. The counter moved since this list loaded (or
-      // wasn't known): ask again with the server's numbers. Or someone moved
-      // it past this save after the person confirmed: say so and reload the
-      // list, with its current next check number, keeping the typed numbers.
+      // wasn't known): ask again with the server's numbers, unless the person
+      // has since changed the view. Or someone moved it past this save after
+      // the person confirmed: say so and reload the list, keeping the typed
+      // numbers for review. Either way the server's next check number is
+      // taken at once, so a failed reload can't propose the old one again.
       const advance = nextCheckNumberAdvanceFromError(err);
       const changed = advance ? null : nextCheckNumberChangedFromError(err);
-      if (advance) setPendingAdvance(advance);
-      else if (changed) {
+      const serverNext = advance?.current ?? changed?.current;
+      if (serverNext !== undefined) takeNextCheckNumber(serverNext);
+      if (advance) {
+        if (viewRevision === viewRevisionRef.current) setPendingAdvance(advance);
+      } else if (changed) {
         setPendingAdvance(null);
         setCounterChanged(changed.message);
         try {
-          await loadQueue({ preserveSelection: true, preserveDrafts: true });
+          await loadQueue({ preserveSelection: true, preserveDrafts: true, keepDrafts: renumbered });
         } catch {
           // The message stands; the server checks the number again on the next save.
         }
@@ -750,6 +768,15 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       if (workspaceToken === workspaceRequestRef.current) setSavingNumbers(false);
     }
   };
+
+  // The client's next check number as the server just reported it.
+  function takeNextCheckNumber(nextCheckNumber: number): void {
+    const current = queueRef.current;
+    if (!current || current.meta.next_check_number === nextCheckNumber) return;
+    const next = { ...current, meta: { ...current.meta, next_check_number: nextCheckNumber } };
+    queueRef.current = next;
+    setQueue(next);
+  }
 
   const cancelAdvance = (): void => {
     restoreSaveFocusRef.current = true;
@@ -1127,8 +1154,13 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                           />
                         </div>
                       )}
-                      {counterChanged && <p role="alert" className="mt-3 border-t border-red-200 pt-3 text-sm leading-5 text-red-900"><span className="font-semibold">Not saved.</span> {counterChanged}</p>}
-                      {numberSaveError && <p role="alert" className="mt-3 border-t border-red-200 pt-3 text-sm leading-5 text-red-900"><span className="font-semibold">Not saved.</span> {numberSaveError}. {Object.keys(savedNumberFieldErrors).length > 0 ? 'Change the number marked in red, then save again.' : 'Nothing was changed. Fix the numbers, then save again.'}</p>}
+                    </div>
+                  )}
+                  {/* A refusal stays until the next edit or save, even if a reload leaves nothing unsaved. */}
+                  {(counterChanged || numberSaveError) && (
+                    <div className="mb-4 space-y-2 rounded-xl border border-red-300 bg-red-50 px-4 py-3">
+                      {counterChanged && <p role="alert" className="text-sm leading-5 text-red-900"><span className="font-semibold">Not saved.</span> {counterChanged}</p>}
+                      {numberSaveError && <p role="alert" className="text-sm leading-5 text-red-900"><span className="font-semibold">Not saved.</span> {numberSaveError}. {Object.keys(savedNumberFieldErrors).length > 0 ? 'Change the number marked in red, then save again.' : 'Nothing was changed. Fix the numbers, then save again.'}</p>}
                     </div>
                   )}
                   {numbersSaved && !hasUnsavedNumbers && (

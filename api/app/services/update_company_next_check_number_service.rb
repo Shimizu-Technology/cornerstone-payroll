@@ -25,10 +25,13 @@ class UpdateCompanyNextCheckNumberService
   end
 
   MAX_CHECK_NUMBER = NextCheckNumberAdvance::MAX_CHECK_NUMBER
+  # No starting number was sent at all (older callers). Anything sent,
+  # blank and null included, must be a whole number.
+  UNSET = Object.new.freeze
 
   # expected_next_check_number, when given, is the number the person started
   # from; the update goes ahead only if it is still the client's number.
-  def initialize(company:, next_check_number:, actor:, expected_next_check_number: nil, ip_address: nil, user_agent: nil, request_id: nil)
+  def initialize(company:, next_check_number:, actor:, expected_next_check_number: UNSET, ip_address: nil, user_agent: nil, request_id: nil)
     @company = company
     @raw_number = next_check_number
     @raw_expected = expected_next_check_number
@@ -70,9 +73,9 @@ class UpdateCompanyNextCheckNumberService
   end
 
   def parse_expected!
-    return if raw_expected.nil? || raw_expected == ""
+    return if raw_expected.equal?(UNSET)
 
-    NextCheckNumberAdvance.positive_integer(raw_expected) ||
+    NextCheckNumberAdvance.positive_integer(raw_expected.is_a?(String) ? raw_expected.strip : raw_expected) ||
       raise(Error, "The next check number this change started from isn't a whole number. Reload the page and try again.")
   end
 

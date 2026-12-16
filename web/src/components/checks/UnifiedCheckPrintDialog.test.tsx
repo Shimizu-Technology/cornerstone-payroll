@@ -1876,6 +1876,88 @@ describe('UnifiedCheckPrintDialog', () => {
       expect(saved.closest('[role="status"]')!.textContent).not.toMatch(/next check number is now/);
     });
 
+    const changedTo6000 = () => Object.assign(new Error('changed'), {
+      status: 409,
+      data: {
+        code: 'next_check_number_changed',
+        error: "This client's next check number changed to 6000 before you confirmed. Your check numbers were not saved—review the updated list and save again.",
+        current_next_check_number: 6000,
+        proposed_next_check_number: null,
+      },
+    });
+    const refusal = "Not saved. This client's next check number changed to 6000 before you confirmed. Your check numbers were not saved—review the updated list and save again.";
+
+    it("keeps the person's number and the refusal when someone else changed the same check and the counter meanwhile", async () => {
+      const user = userEvent.setup();
+      apiMocks.updateCheckNumbers.mockRejectedValueOnce(changedTo6000());
+      renderDialog();
+      const field = await typeNumber(user, '5004');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      // Meanwhile another person saved this check as 5999 and moved the counter to 6000.
+      apiMocks.printQueue.mockResolvedValue({ ...counterQueue, items: [{ ...counterQueue.items[0], check_number: '5999' }], meta: { ...counterQueue.meta, next_check_number: 6000 } });
+      await user.click(screen.getByRole('button', { name: 'Confirm and save check numbers' }));
+
+      await waitFor(() => expect(apiMocks.printQueue).toHaveBeenCalledTimes(2));
+      expect(screen.getByText(/before you confirmed/).closest('[role="alert"]')!.textContent).toBe(refusal);
+      expect((field as HTMLInputElement).value).toBe('5004');
+      expect(screen.getByText('1 unsaved check-number change')).toBeTruthy();
+    });
+
+    it('keeps the refusal even when the reload leaves nothing unsaved', async () => {
+      const user = userEvent.setup();
+      apiMocks.updateCheckNumbers.mockRejectedValueOnce(changedTo6000());
+      renderDialog();
+      await typeNumber(user, '5004');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      apiMocks.printQueue.mockResolvedValue({ ...counterQueue, items: [{ ...counterQueue.items[0], check_number: '5004' }], meta: { ...counterQueue.meta, next_check_number: 6000 } });
+      await user.click(screen.getByRole('button', { name: 'Confirm and save check numbers' }));
+
+      await waitFor(() => expect(apiMocks.printQueue).toHaveBeenCalledTimes(2));
+      expect(screen.queryByText(/unsaved check-number change/)).toBeNull();
+      expect(screen.getByText(/before you confirmed/).closest('[role="alert"]')!.textContent).toBe(refusal);
+    });
+
+    it("takes the server's next check number at once, so a failed reload can't propose the old one again", async () => {
+      const user = userEvent.setup();
+      apiMocks.updateCheckNumbers.mockRejectedValueOnce(changedTo6000()).mockResolvedValueOnce({ updated_count: 1 });
+      renderDialog();
+      await typeNumber(user, '5004');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      apiMocks.printQueue.mockRejectedValue(new Error('Network down'));
+      await user.click(screen.getByRole('button', { name: 'Confirm and save check numbers' }));
+      expect(await screen.findByText(/before you confirmed/)).toBeTruthy();
+
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      expect(screen.queryByText(/Next check number will change/)).toBeNull();
+      expect(apiMocks.updateCheckNumbers).toHaveBeenLastCalledWith(9, [{ source_type: 'payroll_item', source_id: 7, check_number: '5004' }], expect.any(String));
+    });
+
+    it('does not open a question that answers after the check type filter changed, but keeps its next check number', async () => {
+      const user = userEvent.setup();
+      let answer!: () => void;
+      apiMocks.updateCheckNumbers
+        .mockImplementationOnce(() => new Promise((_resolve, reject) => {
+          answer = () => reject(Object.assign(new Error('ask'), { status: 409, data: { code: 'next_check_number_advance_confirmation_required', current_next_check_number: 4000, proposed_next_check_number: 5005 } }));
+        }))
+        .mockResolvedValueOnce({ updated_count: 1 });
+      apiMocks.printQueue.mockResolvedValue({ ...counterQueue, meta: { ...counterQueue.meta, next_check_number: undefined as unknown as number } });
+      renderDialog();
+      await typeNumber(user, '5004');
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await waitFor(() => expect(apiMocks.updateCheckNumbers).toHaveBeenCalledOnce());
+
+      await user.click(screen.getByRole('button', { name: 'Non-employees' }));
+      await act(async () => { answer(); });
+      expect(screen.queryByText(/Next check number will change/)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Confirm and save check numbers' })).toBeNull();
+
+      // The next Save knows the server's 4000, so it asks before sending anything.
+      await user.click(screen.getByRole('button', { name: 'All checks' }));
+      await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      expect(screen.getByText('Next check number will change from 4000 to 5005.')).toBeTruthy();
+      expect(apiMocks.updateCheckNumbers).toHaveBeenCalledOnce();
+    });
+
     it.each([
       ['a confirmation question', () => Promise.reject(Object.assign(new Error('ask'), { status: 409, data: { code: 'next_check_number_advance_confirmation_required', current_next_check_number: 1041, proposed_next_check_number: 5005 } }))],
       ['a save', () => Promise.resolve({ updated_count: 1, check_print_queue: { ...counterQueue, items: [{ ...counterQueue.items[0], check_number: '1039' }] } })],

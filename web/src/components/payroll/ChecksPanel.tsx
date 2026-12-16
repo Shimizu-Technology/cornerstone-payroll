@@ -138,12 +138,22 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     restoreSaveFocusRef.current = false;
     saveCheckNumbersButtonRef.current?.focus();
   }, [activeAdvance]);
+  // Bumped by a new payroll search. A save's answer that comes back after one
+  // may not open a question about checks the person has searched away from.
+  const viewRevisionRef = useRef(0);
   // A new payroll search changes which checks show, so it drops the question.
   const [pendingAdvanceSearch, setPendingAdvanceSearch] = useState(searchTerm);
   if (pendingAdvanceSearch !== searchTerm) {
+    viewRevisionRef.current += 1;
     setPendingAdvanceSearch(searchTerm);
     setPendingAdvance(null);
   }
+  // Each visit to a pay run is its own generation, so going A → B → A never
+  // lets the first visit's save or refresh land on the second. Each save has
+  // its own token too; only the latest save of the current visit may finish.
+  const runGenerationRef = useRef(0);
+  const saveTokenRef = useRef(0);
+  useEffect(() => () => { runGenerationRef.current += 1; }, [runScope]);
   const [checkNumberSaveError, setCheckNumberSaveError, checkNumberSaveErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
 
   // Modal state
@@ -373,8 +383,12 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
     if (readOnly || checkNumberChanges.length === 0 || Object.keys(checkNumberErrors).length > 0) return;
     setSavingCheckNumbers(true);
     setCheckNumberSaveError(null);
-    // A save answered after the panel moved to another pay run belongs to that run and is ignored.
-    const scope = currentRunScope.current;
+    // A save answered after the panel left this visit to the pay run belongs
+    // to that visit, and every step of it is ignored.
+    const generation = runGenerationRef.current;
+    const token = ++saveTokenRef.current;
+    const viewRevision = viewRevisionRef.current;
+    const active = () => generation === runGenerationRef.current && token === saveTokenRef.current;
     try {
       const changes = checkNumberChanges.map((item) => ({
         source_type: 'payroll_item' as const,
@@ -386,29 +400,32 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
       if (confirmed) await checksApi.updateCheckNumbers(payPeriod.id, changes, reason, advanceConfirmation(confirmed));
       else await checksApi.updateCheckNumbers(payPeriod.id, changes, reason);
     } catch (err) {
-      if (scope !== currentRunScope.current) return;
-      // Nothing was saved. Ask again with the server's numbers, or say that
-      // someone else moved the next check number after it was confirmed.
+      if (!active()) return;
+      // Nothing was saved. Ask again with the server's numbers (unless the
+      // person has searched since), or say that someone else moved the next
+      // check number after it was confirmed.
       const advance = nextCheckNumberAdvanceFromError(err);
       const changed = advance ? null : nextCheckNumberChangedFromError(err);
-      if (advance) setPendingAdvance({ advance, drafts: checkNumberDrafts });
-      else if (changed) {
+      if (advance) {
+        if (viewRevision === viewRevisionRef.current) setPendingAdvance({ advance, drafts: checkNumberDrafts });
+      } else if (changed) {
         setPendingAdvance(null);
         setCheckNumberSaveError(changed.message);
       } else setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
       setSavingCheckNumbers(false);
       return;
     }
-    if (scope !== currentRunScope.current) return;
+    if (!active()) return;
     setPendingAdvance(null);
     // Saved. A failed reload must not read as a failed save.
     try {
       await load();
+      if (!active()) return;
       await onChecksChanged?.();
     } catch {
-      notify({ tone: 'warning', message: "Check numbers saved, but the list didn't refresh. Reload the page to see them." });
+      if (active()) notify({ tone: 'warning', message: "Check numbers saved, but the list didn't refresh. Reload the page to see them." });
     } finally {
-      setSavingCheckNumbers(false);
+      if (active()) setSavingCheckNumbers(false);
     }
   };
 

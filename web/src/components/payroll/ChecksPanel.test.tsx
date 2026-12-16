@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompanyListItem } from '@/services/api';
 import type { CheckItem, EarningsStatementItem, PayPeriod, PaymentCancellationSync } from '@/types';
@@ -712,5 +713,98 @@ describe('ChecksPanel next check number confirmation', () => {
     await act(async () => { answer(undefined); });
     expect(screen.queryByText(/already used by another payroll check/)).toBeNull();
     expect(screen.queryByText('Saving…')).toBeNull();
+  });
+
+  it('asks with Cancel focused, Tab goes on to Confirm, and Cancel returns focus to Save', async () => {
+    const user = userEvent.setup();
+    apiMocks.updateCheckNumbers.mockRejectedValue(askFirst());
+    await askAboutNumber(render(panel()));
+
+    const cancel = await screen.findByRole('button', { name: 'Cancel — review numbers' });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Confirm and save check numbers' }));
+    await user.tab({ shift: true });
+    await user.keyboard('{Enter}');
+    expect(screen.queryByText(/Next check number will change/)).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Save check numbers' })));
+  });
+
+  it('does not open the question when its answer arrives after the payroll search changed', async () => {
+    let answer!: () => void;
+    apiMocks.updateCheckNumbers.mockImplementation(() => new Promise((_resolve, reject) => { answer = () => reject(askFirst()); }));
+    const view = await askAboutNumber(render(panel()));
+    await waitFor(() => expect(apiMocks.updateCheckNumbers).toHaveBeenCalledOnce());
+
+    view.rerender(panel({ searchTerm: 'nobody here' }));
+    await act(async () => { answer(); });
+    expect(screen.queryByText(/Next check number will change/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Confirm and save check numbers' })).toBeNull();
+    expect(screen.queryByText('Saving…')).toBeNull();
+  });
+
+  describe('when the panel moves between pay runs while a save is in flight', () => {
+    const runA = { id: 8, company_id: 1, status: 'committed', pay_date: '2026-10-08' } as PayPeriod;
+    const runB = { id: 9, company_id: 1, status: 'committed', pay_date: '2026-10-22' } as PayPeriod;
+    const checkB = { ...check, id: 77, pay_period_id: 9, employee_name: 'Bea Other', check_number: '7001' };
+    const fieldFor = async (name: string) => (await screen.findAllByRole('textbox', { name: `Check number for ${name}` }))[0] as HTMLInputElement;
+
+    it('keeps a number typed after coming back (A → B → A) when the first visit\'s save finishes late', async () => {
+      let finishSave!: () => void;
+      apiMocks.list.mockImplementation(async (id: number) => ({ checks: [id === 9 ? checkB : check], direct_deposit_items: [], meta }));
+      apiMocks.updateCheckNumbers.mockImplementationOnce(() => new Promise<void>((resolve) => { finishSave = resolve; }));
+      const onA = vi.fn();
+      const view = render(panel({ payPeriod: runA, onChecksChanged: onA }));
+      fireEvent.change(await fieldFor('Avery Example'), { target: { value: '9000' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await waitFor(() => expect(apiMocks.updateCheckNumbers).toHaveBeenCalledOnce());
+
+      view.rerender(panel({ payPeriod: runB, onChecksChanged: onA }));
+      expect(await fieldFor('Bea Other')).toBeTruthy();
+      view.rerender(panel({ payPeriod: runA, onChecksChanged: onA }));
+      const field = await fieldFor('Avery Example');
+      await waitFor(() => expect(field.disabled).toBe(false));
+      fireEvent.change(field, { target: { value: '9444' } });
+
+      const listCalls = apiMocks.list.mock.calls.length;
+      await act(async () => { finishSave(); });
+      expect((await fieldFor('Avery Example')).value).toBe('9444');
+      expect(apiMocks.list.mock.calls.length).toBe(listCalls);
+      expect(onA).not.toHaveBeenCalled();
+    });
+
+    it("ignores the first run's late refresh: B's pending save stays pending and A's callback is not called", async () => {
+      let finishRefreshA!: () => void;
+      let listCallsForA = 0;
+      apiMocks.list.mockImplementation((id: number) => {
+        if (id === 9) return Promise.resolve({ checks: [checkB], direct_deposit_items: [], meta });
+        listCallsForA += 1;
+        if (listCallsForA === 1) return Promise.resolve({ checks: [check], direct_deposit_items: [], meta });
+        return new Promise((resolve) => { finishRefreshA = () => resolve({ checks: [{ ...check, check_number: '9000' }], direct_deposit_items: [], meta }); });
+      });
+      apiMocks.updateCheckNumbers
+        .mockResolvedValueOnce({ updated_count: 1 })
+        .mockImplementationOnce(() => new Promise(() => {}));
+      const onA = vi.fn();
+      const onB = vi.fn();
+      const view = render(panel({ payPeriod: runA, onChecksChanged: onA }));
+      fireEvent.change(await fieldFor('Avery Example'), { target: { value: '9000' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await waitFor(() => expect(listCallsForA).toBe(2));
+
+      view.rerender(panel({ payPeriod: runB, onChecksChanged: onB }));
+      const fieldB = await fieldFor('Bea Other');
+      await waitFor(() => expect(fieldB.disabled).toBe(false));
+      fireEvent.change(fieldB, { target: { value: '7002' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+      await waitFor(() => expect(apiMocks.updateCheckNumbers).toHaveBeenCalledTimes(2));
+      expect((await fieldFor('Bea Other')).disabled).toBe(true);
+
+      await act(async () => { finishRefreshA(); });
+      expect((await fieldFor('Bea Other')).disabled).toBe(true);
+      expect(screen.getByText('Saving…')).toBeTruthy();
+      expect(onA).not.toHaveBeenCalled();
+      expect(onB).not.toHaveBeenCalled();
+    });
   });
 });

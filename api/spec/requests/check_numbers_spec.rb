@@ -208,6 +208,39 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
       expect(unchanged_checks).to eq([ "3000", "3001", 6000 ])
     end
 
+    it "refuses a stale confirmation even when the check already has the number and nothing would be written" do
+      item_a.update_columns(check_number: "5004")
+      company.update_columns(next_check_number: 6000)
+
+      expect {
+        patch worksheet_path, params: {
+          changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "5004" } ], **confirm_advance(from: 1041, to: 5005)
+        }
+      }.not_to change { [ AuditLog.count, CheckEvent.count, item_a.reload.updated_at ] }
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "next_check_number_changed", "current_next_check_number" => 6000,
+        "proposed_next_check_number" => nil)
+      expect(company.reload.next_check_number).to eq(6000)
+
+      patch worksheet_path, params: { changes: [], **confirm_advance(from: 1041, to: 5005) }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "next_check_number_changed", "current_next_check_number" => 6000)
+    end
+
+    it "accepts an unchanged save whose confirmation matches the counter as it is now" do
+      item_a.update_columns(check_number: "5004")
+      company.update_columns(next_check_number: 6000)
+
+      patch worksheet_path, params: {
+        changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "5004" } ], **confirm_advance(from: 6000, to: 6000)
+      }
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["updated_count"]).to eq(0)
+      expect(company.reload.next_check_number).to eq(6000)
+    end
+
     it "stops the next check number at 9,999,999, the highest check number" do
       company.update_columns(next_check_number: 9_000_000)
       change = [ { source_type: "payroll_item", source_id: item_a.id, check_number: "9999999" } ]

@@ -385,4 +385,3 @@ describe('setting the next check number', () => {
     expect(confirm).toHaveBeenCalledWith('Set the next check number back down from 1200 to 1100? Future checks will start at 1100.');
   });
 });
-
