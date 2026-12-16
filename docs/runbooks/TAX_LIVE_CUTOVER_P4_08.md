@@ -766,4 +766,19 @@ Hand the private log, release and snapshot IDs, results and open issue IDs
 to the `p4.09` owner. Keep legacy resources available until the encrypted
 database and object archive has passed a restore test, offline key escrow
 is confirmed and `gate-p4-a3` is signed off. Decommissioning belongs to
-`p4.09`.
+`p4.09`: follow the [p4.09 burn-in and retirement runbook](TAX_BURN_IN_AND_RETIREMENT_P4_09.md).
+
+At each Step 13 check, also run the read-only preflight and log `ok` and its
+`blockers`:
+
+```bash
+ORGANIZATION_ID=<org_id> PRACTICE_COMPANY_ID=<practice_company_id> \
+  MODE=post_cutover_retirement bundle exec rails operations:tax_cutover:preflight
+```
+
+Until shared login is retired in p4.09, `tax_staff_shared_login_retired` and
+`legacy_env_retired` are the only expected blockers, plus
+`legacy_feed_organizations` while another organization still reads the legacy
+feed (it lists their IDs). Before the window, the
+same task with `MODE=pre_cutover` (the default) checks Steps 1–8 and the
+Step 11D publishing settings.

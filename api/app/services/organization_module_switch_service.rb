@@ -172,7 +172,10 @@ module OrganizationModuleSwitchService
       keys - [ OrganizationModuleSwitch::TAX_PRACTICE_NATIVE_CLOCK_MASTER_KEY ]
     end
 
-    def status_for(organization)
+    # readiness_memo seeds the shared readiness answers (see
+    # evaluate_readiness); an offline caller such as the Tax cutover
+    # preflight passes org_admin_mfa so the read never asks Clerk.
+    def status_for(organization, readiness_memo: {})
       entitlement_view = PlatformEntitlements.for_organization(organization)
       keys = visible_keys(organization, entitlement_view)
       histories = keys.index_with do |key|
@@ -180,7 +183,6 @@ module OrganizationModuleSwitchService
       end
       user_ids = histories.values.flatten.flat_map { |row| [ row.turned_on_by_id, row.turned_off_by_id ] }.compact.uniq
       names = User.where(id: user_ids).pluck(:id, :name).to_h
-      readiness_memo = {}
 
       {
         organization_id: organization.id,

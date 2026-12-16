@@ -197,7 +197,7 @@ class UserInviteEmailService
           eyebrow: "Tax Staff Invitation",
           heading_html: "Set up your sign-in for<br>#{h(TAX_STAFF_BRAND_NAME)}",
           info_body_html: tax_only_info_body_html(user),
-          footer_first_line: "Complete account and two-step sign-in setup first, then sign in at the Cornerstone Tax staff entrance."
+          footer_first_line: tax_only_footer_first_line(user)
         )
       else
         render_invite_template(
@@ -226,14 +226,34 @@ class UserInviteEmailService
       SNIPPET
     end
 
+    # The legacy staff entrance while the organization still uses shared
+    # login; Payroll's own Tax workspace once it has moved to native Tax;
+    # otherwise copy with no link.
     def tax_only_info_body_html(user)
-      entrance_url = TaxStaffAccess::EntranceUrl.resolve
+      entrance_url = TaxStaffAccess::EntranceUrl.resolve_for(user.organization)
+      native = entrance_url.blank? && native_tax_workspace?(user)
+      native_url = TaxStaffAccess::EntranceUrl.native_workspace_url if native
       entrance_block = if entrance_url.present?
         <<~SNIPPET
           <p style="margin: 10px 0 0 0; font-size: 13px; line-height: 1.7; color: #374151;">
             After completing account and two-step sign-in setup, sign in at the
             <strong style="color: #111827;">Cornerstone Tax staff entrance</strong>:
             <a href="#{h(entrance_url)}" target="_blank" style="color: #2563eb; text-decoration: none; word-break: break-all;">#{h(entrance_url)}</a>
+          </p>
+        SNIPPET
+      elsif native_url.present?
+        <<~SNIPPET
+          <p style="margin: 10px 0 0 0; font-size: 13px; line-height: 1.7; color: #374151;">
+            After completing account and two-step sign-in setup, sign in to
+            <strong style="color: #111827;">#{h(BRAND_NAME)}</strong> and open <strong style="color: #111827;">Tax</strong>:
+            <a href="#{h(native_url)}" target="_blank" style="color: #2563eb; text-decoration: none; word-break: break-all;">#{h(native_url)}</a>
+          </p>
+        SNIPPET
+      elsif native
+        <<~SNIPPET
+          <p style="margin: 10px 0 0 0; font-size: 13px; line-height: 1.7; color: #374151;">
+            After completing account and two-step sign-in setup, sign in to
+            <strong style="color: #111827;">#{h(BRAND_NAME)}</strong> and open <strong style="color: #111827;">Tax</strong> to access your approved Tax practice work.
           </p>
         SNIPPET
       else
@@ -256,6 +276,18 @@ class UserInviteEmailService
           This Tax-only sign-in is for Cornerstone Tax staff access only and does not open the Payroll console or payroll records.
         </p>
       SNIPPET
+    end
+
+    def tax_only_footer_first_line(user)
+      if TaxStaffAccess::EntranceUrl.resolve_for(user.organization).blank? && native_tax_workspace?(user)
+        "Complete account and two-step sign-in setup first, then sign in to #{BRAND_NAME} and open Tax."
+      else
+        "Complete account and two-step sign-in setup first, then sign in at the Cornerstone Tax staff entrance."
+      end
+    end
+
+    def native_tax_workspace?(user)
+      TaxStaffAccess::EntranceUrl.native_workspace_on?(user.organization)
     end
 
     def render_invite_template(
