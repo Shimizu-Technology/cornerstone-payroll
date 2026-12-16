@@ -374,6 +374,78 @@ test_a_slow_probe_never_launches_after_startup_reports_failure() {
   assert_no_file "$RUN/staff.pid"
 }
 
+# -- forced termination: nothing orphaned, nothing launched --------------------
+
+# Starts start_rails for staff in a background shell with a slow probe, and
+# waits for the probe to run. Sets SHELL_PID, PROBE_PID and LAUNCHER_PID.
+launch_with_slow_probe() {
+  echo 8 >"$STUB_DIR/probe.delay"
+  bash -c 'source "$1/up.sh"; set +e; PG_BIN="$2"; LAUNCH_WAIT=30; start_rails staff 3110 bundle exec puma -C config/puma.rb' \
+    _ "$LP_SRC" "$TEST_DIR/stubs" >"$T/launch.out" 2>&1 &
+  SHELL_PID=$!
+  echo "$SHELL_PID" >>"$T/pids"
+  for _ in {1..40}; do [[ -s "$STUB_DIR/probe.pid" ]] && break; sleep 0.25; done
+  PROBE_PID="$(cat "$STUB_DIR/probe.pid" 2>/dev/null)"
+  [[ -n "$PROBE_PID" ]] && kill -0 "$PROBE_PID" 2>/dev/null || fail "the probe never started: $(cat "$T/launch.out")"
+  LAUNCHER_PID="$(ps -o ppid= -p "$PROBE_PID" | tr -d ' ')"
+  [[ "$(ps -o command= -p "$LAUNCHER_PID")" == *validated_env.py* ]] || fail "unexpected launcher $LAUNCHER_PID"
+}
+
+# Within about a second, every listed pid is gone.
+assert_gone_within_a_second() {
+  local pid
+  for _ in {1..6}; do
+    local alive=""
+    for pid in "$@"; do kill -0 "$pid" 2>/dev/null && alive+=" $pid"; done
+    [[ -z "$alive" ]] && return 0
+    sleep 0.25
+  done
+  fail "still running after ~1.5s:$alive ($(ps -o pid=,command= -p "${alive// /,}" 2>/dev/null))"
+}
+
+assert_nothing_launched() {
+  sleep 3
+  assert_not_contains "$(stub_log)" "bundle exec puma"
+  assert_no_file "$RUN/staff.pid"
+}
+
+test_sigkill_of_up_sh_during_validation_launches_nothing() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  launch_with_slow_probe
+  kill -KILL "$SHELL_PID"
+  # The launcher's watchdog sees its parent go, stops the probe and exits.
+  assert_gone_within_a_second "$LAUNCHER_PID" "$PROBE_PID"
+  assert_nothing_launched
+}
+
+test_sigkill_of_the_launcher_leaves_no_probe() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  launch_with_slow_probe
+  kill -KILL "$LAUNCHER_PID"
+  # The probe sees its launcher go and exits.
+  assert_gone_within_a_second "$PROBE_PID"
+  wait "$SHELL_PID" 2>/dev/null
+  assert_contains "$(cat "$T/launch.out")" "staff did not start"
+  assert_nothing_launched
+}
+
+test_a_suspended_launcher_escalated_to_sigkill_leaves_no_descendants() {
+  load_up "$HOME/.cplp/abcdef01"
+  prepare_home
+  write_process_envs
+  launch_with_slow_probe
+  kill -STOP "$LAUNCHER_PID"
+  sleep 0.5
+  kill -KILL "$LAUNCHER_PID"
+  assert_gone_within_a_second "$LAUNCHER_PID" "$PROBE_PID"
+  wait "$SHELL_PID" 2>/dev/null
+  assert_nothing_launched
+}
+
 test_maint_and_smoke_refuse_path_overrides_in_audit_mode() {
   local script
   for script in maint.sh smoke.sh; do

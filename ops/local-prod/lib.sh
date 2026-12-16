@@ -222,7 +222,7 @@ clean_env() {
 with_env() {
   local profile="$1" file="$2"; shift 2
   clean_env python3 -I "$LP_DIR/validated_env.py" --profile "$profile" ${RUBY_BIN:+--ruby-bin "$RUBY_BIN"} \
-    --cache "$RUN/probe" "$file" -- "$@"
+    --cache "$RUN/probe" --supervisor "$$" "$file" -- "$@"
 }
 
 pid_file() {

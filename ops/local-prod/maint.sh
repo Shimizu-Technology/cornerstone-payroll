@@ -16,7 +16,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 MAINT_TASKS=(rls:status rls:install rls:enforce rls:disable rls:shadow_report db:safe_prepare db:schema:load
   local_prod:synthetic:seed local_prod:synthetic:check)
 [[ $# -eq 1 ]] || die "usage: maint.sh <task>, one of: ${MAINT_TASKS[*]} (no arguments)"
-[[ " ${MAINT_TASKS[*]} " == *" $1 "* ]] || die "maint.sh runs only these tasks: ${MAINT_TASKS[*]}"
+listed=false
+for task in "${MAINT_TASKS[@]}"; do [[ "$1" == "$task" ]] && listed=true; done
+$listed || die "maint.sh runs only these tasks: ${MAINT_TASKS[*]}"
 [[ -f "$ENVS/maint.env" && ! -L "$ENVS/maint.env" ]] || die "no $ENVS/maint.env: run up.sh first"
 refuse_inherited_routing
 # Rails gets exactly the file validated here: a private copy, checked, then used.

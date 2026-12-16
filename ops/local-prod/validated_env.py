@@ -13,13 +13,16 @@
    what every connection would resolve to, and refuses
    on any difference from the profile. Cached per run by a hash of the
    environment, the profile and the checkout.
-5. Execs the command with that environment. The file is never sourced and
-   never read again; secrets travel in execve's environment, never argv.
+5. Execs the command with that environment, unless whoever launched it has
+   gone: a watchdog stops the probe and exits once the original parent or
+   --supervisor PID disappears, and the parent is checked again just before
+   exec. The file is never sourced and never read again; secrets travel in
+   execve's environment, never argv.
 
 usage:
   validated_env.py --check LABEL PROFILE=FILE [PROFILE=FILE ...]
   validated_env.py --profile PROFILE [--ruby-bin DIR] [--cache DIR] [--pidfile PATH] [--probe-timeout SECONDS]
-                   FILE -- COMMAND [ARG ...]
+                   [--supervisor PID] FILE -- COMMAND [ARG ...]
 
 Grammar, one per line: blank, "# comment", KEY=value, KEY='value' or
 KEY="value", where KEY is [A-Z_][A-Z0-9_]*, an unquoted value has no space,
@@ -37,6 +40,8 @@ import re
 import signal
 import subprocess
 import sys
+import threading
+import time
 import urllib.parse
 
 HOST, PORT, DATABASE = "127.0.0.1", 55432, "cornerstone_payroll"
@@ -69,6 +74,11 @@ ASSIGNABLE = {"LP_CLERK_STAFF_USER_ID", "LP_TENANT_ORIGIN_SUFFIX", "BATCH_PAUSE"
 ASSIGNMENT = re.compile(r"\A([A-Za-z_][A-Za-z0-9_]*)=")
 # The probe never outlives this; up.sh waits longer for a server's pid file.
 PROBE_TIMEOUT = 120
+# The probe's environment names this process, so the probe exits if it is
+# orphaned (rails_probe.rb); macOS has no parent-death signal.
+PROBE_PARENT = "LOCAL_PROD_PROBE_PARENT"
+WATCH_INTERVAL = 0.25
+PROBE_CHILD = None
 
 BASE = {"RAILS_ENV": "production", "DEPLOYMENT_ENV": "local"}
 URLS = ["DATABASE_URL", "CACHE_DATABASE_URL", "QUEUE_DATABASE_URL", "CABLE_DATABASE_URL", "RLS_DATABASE_URL"]
@@ -200,8 +210,10 @@ def probe(profile, values, env, cache, timeout=PROBE_TIMEOUT):
         return
     # Its own process group, so a stop (TERM, INT, HUP) or the timeout takes
     # the whole probe down before this process exits; nothing runs after.
-    child = subprocess.Popen(["bundle", "exec", "ruby", PROBE], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             text=True, start_new_session=True)
+    global PROBE_CHILD
+    child = subprocess.Popen(["bundle", "exec", "ruby", PROBE], env={**env, PROBE_PARENT: str(os.getpid())},
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    PROBE_CHILD = child
 
     def stop(*_):
         stop_group(child)
@@ -238,6 +250,37 @@ def stop_group(child):
     child.wait()
 
 
+def orphaned(parent, supervisor):
+    """Whether whoever launched this is gone: the original parent (a new
+    parent means it died), or the top-level script that asked for it."""
+    if os.getppid() != parent:
+        return True
+    if supervisor:
+        try:
+            os.kill(supervisor, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass
+    return False
+
+
+def watch(parent, supervisor):
+    """Parent-death watchdog: once the launcher is orphaned, stop the probe's
+    whole process group (TERM, then KILL) and exit without running anything."""
+    while not orphaned(parent, supervisor):
+        time.sleep(WATCH_INTERVAL)
+    child = PROBE_CHILD
+    if child is not None and child.poll() is None:
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+            time.sleep(WATCH_INTERVAL)
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    os._exit(1)
+
+
 def main(argv):
     if argv[:1] == ["--check"]:
         if len(argv) < 3:
@@ -248,12 +291,15 @@ def main(argv):
         print(f"[local-prod] target: database {DATABASE} on {HOST} port {PORT} ({argv[1]})")
         return
     options = {}
-    while argv and argv[0] in ("--profile", "--ruby-bin", "--cache", "--pidfile", "--probe-timeout"):
+    parent = os.getppid()
+    while argv and argv[0] in ("--profile", "--ruby-bin", "--cache", "--pidfile", "--probe-timeout", "--supervisor"):
         options[argv[0]] = argv[1]
         argv = argv[2:]
     if "--profile" not in options or len(argv) < 3 or argv[1] != "--":
         refuse("usage: validated_env.py --profile PROFILE [--ruby-bin DIR] [--cache DIR] [--pidfile PATH] FILE -- COMMAND [ARG ...]")
     profile, path, command = options["--profile"], argv[0], argv[2:]
+    supervisor = int(options["--supervisor"]) if options.get("--supervisor") else None
+    threading.Thread(target=watch, args=(parent, supervisor), daemon=True).start()
     if profile == "common":
         refuse("the common profile is for --check only")
     values = parse(path)
@@ -264,6 +310,8 @@ def main(argv):
     ruby_bin = options.get("--ruby-bin") or os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".rbenv", "shims")
     env = environment(values, ruby_bin)
     probe(profile, values, env, options.get("--cache"), int(options.get("--probe-timeout", PROBE_TIMEOUT)))
+    if orphaned(parent, supervisor):
+        refuse("whoever launched this is gone; not starting the command")
     if "--pidfile" in options:
         # The command keeps this pid through exec.
         with open(options["--pidfile"], "w", encoding="utf-8") as handle:

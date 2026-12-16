@@ -14,6 +14,21 @@
 # role, which is exactly what must not happen before the target is known.
 #
 #   cd api && bundle exec ruby ../ops/local-prod/rails_probe.rb
+
+# validated_env.py names itself in LOCAL_PROD_PROBE_PARENT. If that process
+# dies (even by SIGKILL), this one is reparented: exit at once, before loading
+# anything more. macOS has no parent-death signal, so a thread polls.
+if (launcher = ENV["LOCAL_PROD_PROBE_PARENT"].to_s).match?(/\A[1-9][0-9]*\z/)
+  launcher = Integer(launcher)
+  exit!(1) unless Process.ppid == launcher
+  Thread.new do
+    loop do
+      exit!(1) unless Process.ppid == launcher
+      sleep 0.25
+    end
+  end
+end
+
 require "json"
 require File.expand_path("config/application", Dir.pwd)
 require "active_record/database_configurations"

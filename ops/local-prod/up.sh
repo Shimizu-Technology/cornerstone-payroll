@@ -500,7 +500,7 @@ start_rails() {
   (cd "$API_DIR" && exec env -i HOME="$HOME" USER="${USER:-}" PATH="$PATH" LANG="${LANG:-en_US.UTF-8}" TMPDIR="${TMPDIR:-/tmp}" \
     ${RBENV_VERSION:+RBENV_VERSION="$RBENV_VERSION"} \
     nohup python3 -I "$LP_DIR/validated_env.py" --profile "$name" ${RUBY_BIN:+--ruby-bin "$RUBY_BIN"} --cache "$RUN/probe" \
-      --probe-timeout "$PROBE_TIMEOUT" --pidfile "$pidfile" "$envfile" -- "$@") \
+      --probe-timeout "$PROBE_TIMEOUT" --supervisor "$$" --pidfile "$pidfile" "$envfile" -- "$@") \
     >>"$LOGS/$name.log" 2>&1 </dev/null &
   # The launcher's pid is the eventual server's (exec all the way down). Wait
   # longer than its probe may take; give up only after stopping it.

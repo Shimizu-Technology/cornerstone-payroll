@@ -41,6 +41,50 @@ RSpec.describe "ops/local-prod/rails_probe.rb" do
     expect(probe("staff", staff, staff)).to match([ /probe ok/, satisfy(&:success?) ])
   end
 
+  # A stand-in launcher: starts the real probe the way validated_env.py does
+  # (its own session, LOCAL_PROD_PROBE_PARENT naming the launcher), prints the
+  # probe's pid, then waits to be killed.
+  def with_probe_launcher(env_values, output)
+    launcher = <<~PY
+      import json, os, subprocess, sys, time
+      env = json.loads(sys.argv[1])
+      env.update({"HOME": os.environ["HOME"], "PATH": sys.argv[2] + ":/usr/bin:/bin", "LOCAL_PROD_PROBE_PARENT": str(os.getpid())})
+      child = subprocess.Popen(["bundle", "exec", "ruby", sys.argv[3]], env=env, stdout=open(sys.argv[4], "w"),
+                               stderr=subprocess.DEVNULL, start_new_session=True)
+      print(child.pid, flush=True)
+      time.sleep(60)
+    PY
+    IO.popen([ "python3", "-I", "-c", launcher, env_values.to_json, RbConfig::CONFIG["bindir"], lp_dir.join("rails_probe.rb").to_s,
+      output ], chdir: Rails.root.to_s) do |io|
+      yield io.pid, Integer(io.gets)
+    ensure
+      Process.kill("KILL", io.pid) rescue Errno::ESRCH # rubocop:disable Style/RescueModifier
+    end
+  end
+
+  def alive?(pid)
+    Process.kill(0, pid)
+    true
+  rescue Errno::ESRCH
+    false
+  end
+
+  it "exits within a second when its launcher is killed with SIGKILL, and never reports" do
+    Dir.mktmpdir("probe-orphan") do |dir|
+      output = File.join(dir, "probe.out")
+      with_probe_launcher(maint, output) do |launcher_pid, probe_pid|
+        sleep 0.2 # still starting: Bundler, then the app's boot
+        expect(alive?(probe_pid)).to be(true)
+        Process.kill("KILL", launcher_pid)
+        gone_at = (1..20).find { sleep 0.05; !alive?(probe_pid) }
+        expect(gone_at).not_to be_nil, "the probe (#{probe_pid}) was still running 1s after its launcher was killed"
+      end
+      # An orphaned probe that kept going would print its report a moment later.
+      sleep 3
+      expect(File.read(output)).not_to include("LOCAL_PROD_PROBE")
+    end
+  end
+
   it "refuses RAILS_ENV=test, which Rails resolves to the test database" do
     output, status = probe("maint", maint, maint.merge("RAILS_ENV" => "test"))
     expect(status).not_to be_success
