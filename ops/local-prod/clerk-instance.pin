@@ -8,3 +8,7 @@
 # mfa_evidence=clerk-payroll-local-mfa-YYYY-MM-DD.png  the dated Test mode / MFA /
 #                                                      session-token screenshot, in ~/.config/shimizu/
 # mfa_evidence_sha256=...                              shasum -a 256 of that screenshot
+
+instance_id=ins_3Me2j7YL7Bfd1Qvm5ZlLO8JShV9
+mfa_evidence=clerk-payroll-local-mfa-2026-12-16.png
+mfa_evidence_sha256=65eb749fb707f7b39e9214001ea9b5da71e76740f0a2e319e9de7283ce8ab14a
