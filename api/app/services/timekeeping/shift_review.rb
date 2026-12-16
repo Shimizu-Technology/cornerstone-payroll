@@ -3826,10 +3826,12 @@ module Timekeeping
         material_evidence_fingerprint: material_fp,
         legacy_material_evidence_fingerprint: legacy_material_fp,
         previous_material_evidence_fingerprint: previous_material_fp,
-        # The fingerprint a native worksheet day hashes for this shift: the
-        # previous rule's while later shifts are set aside, so the deploy and
-        # those shifts don't give an unchanged day a new revision.
-        projection_material_evidence_fingerprint: previous_material_fp || material_fp,
+        # The fingerprint a native worksheet day hashes for this shift: the one
+        # its decision recorded when that is the current one, otherwise (an
+        # approval recorded before later shifts were set aside) the previous
+        # rule's, so neither the deploy nor a change to a set-aside shift gives
+        # an unchanged day a new revision.
+        projection_material_evidence_fingerprint: projection_material_fp(latest_decision, material_fp, previous_material_fp),
         material_components: material_components,
         revision_token: "s#{shift.id}:c#{corr_rev}:d#{dec_num}:e#{material_fp[0, 32]}"
       }
@@ -3987,6 +3989,12 @@ module Timekeeping
       return true if recorded_fp.blank?
 
       [ current_material_fingerprint, legacy_material_fingerprint, previous_material_fingerprint ].compact.include?(recorded_fp)
+    end
+
+    def projection_material_fp(decision, material_fp, previous_material_fp)
+      return material_fp if previous_material_fp.nil? || decision&.metadata&.dig("material_evidence_fingerprint") == material_fp
+
+      previous_material_fp
     end
 
     def compute_material_evidence_fingerprint(

@@ -948,6 +948,37 @@ RSpec.describe Timekeeping::NativePayApply do
       check.call
     end
 
+    it "keeps worksheet days and the seal unchanged when a Dec 3 shift that was already open at approval is closed" do
+      travel_to Time.find_zone!(guam).local(2026, 12, 3, 20)
+      # Dec 3 is already clocked in when Nov 29-30 are approved under this rule.
+      open = open_shift!(ana, d("12-03"), 14)
+      reviewed_shifts!(ana, [ [ d("11-29"), nil, "21", nil, 0 ], [ d("11-30"), nil, "21", nil, 0 ] ])
+      period = nov_period
+      apply_native_time!(period, admin)
+      calculate_native_period!(period, admin)
+      TenantScope.with_company(company.id) { native_lifecycle(period.reload, admin).approve! }
+      days = lambda do
+        TenantScope.with_company(company.id) do
+          DailyTimeRecord.current.native_clock.where(employee_id: ana.id).order(:work_date)
+            .pluck(:work_date, :id, :revision, :projection_fingerprint)
+        end
+      end
+      recorded = days.call
+      expect(recorded.map(&:first)).to eq([ d("11-29"), d("11-30") ])
+      expect(freshness(period)).to include("state" => "fresh")
+
+      # Ana clocks out of Dec 3, and the worksheet is refreshed.
+      travel_to Time.find_zone!(guam).local(2026, 12, 4, 9)
+      TenantScope.with_company(company.id) do
+        open.update!(status: "completed", clocked_out_at: open.clocked_in_at + 8.hours, clock_out_work_date: d("12-03"),
+          worked_seconds: 8 * 3600)
+      end
+      row = preview_row(period, ana)
+      expect(row["review_disposition"]).to include("all_days_approved" => true, "held_day_count" => 0)
+      expect(days.call).to eq(recorded)
+      expect(freshness(period)).to include("state" => "fresh", "commit_allowed" => true)
+    end
+
     it "still holds the run when a confirmed salary profile with overtime still in review starts later in the workweek" do
       reviewed_shifts!(ana, [ [ d("11-29"), nil, "8" ], [ d("11-30"), nil, "8" ] ])
       # Only the pay basis matters here, so the row skips the salary setup checks.

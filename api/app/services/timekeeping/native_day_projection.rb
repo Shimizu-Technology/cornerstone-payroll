@@ -663,8 +663,9 @@ module Timekeeping
       correction = snap[:latest_correction]
       decision = snap[:latest_decision]
       effective = snap[:effective_calendar]
-      # ShiftReview's fingerprint for a worksheet day, so an unchanged day keeps
-      # its revision when only a set-aside later shift arrives.
+      # ShiftReview's fingerprint for a worksheet day (the one the decision
+      # matched), so an unchanged day keeps its revision when only a set-aside
+      # later shift arrives or changes.
       fingerprint = snap[:projection_material_evidence_fingerprint] || snap[:material_evidence_fingerprint]
 
       ref = {
