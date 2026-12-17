@@ -4,6 +4,8 @@ module Api
   module V1
     module Client
       class VerificationItemsController < BaseController
+        include ClientBirthDatePrivacy
+
         MAX_RESPONSE_NOTE_LENGTH = 1000
 
         before_action :reject_closed_practice_copy, only: [ :respond ]
@@ -106,8 +108,8 @@ module Api
             affects_pay: item.affects_pay,
             effective_on: item.effective_on&.iso8601,
             changed_fields: item.changed_fields,
-            before_values: EmployeeVerificationItems::Recorder.sanitize_values(item.before_values),
-            after_values: EmployeeVerificationItems::Recorder.sanitize_values(item.after_values),
+            before_values: hide_birth_dates(EmployeeVerificationItems::Recorder.sanitize_values(item.before_values)),
+            after_values: hide_birth_dates(EmployeeVerificationItems::Recorder.sanitize_values(item.after_values)),
             return_note: item.return_note,
             returned_at: item.returned_at&.utc&.iso8601,
             resubmitted_at: item.resubmitted_at&.utc&.iso8601,
