@@ -123,12 +123,15 @@ function CompanySwitch({ companyId }: { companyId: number }) {
   const names = Object.fromEntries(checks.map((check) => [check.key, plainName(check)]));
   const master = state.switches.find((item) => item.key === MASTER);
   const taxFormsOn = state.switches.some((item) => item.key === TAX_FORMS && item.on);
+  const featureOf = (check: ReadinessCheck): string | null =>
+    state.readiness.w4_checks?.includes(check) ? SELF_SERVICE_W4 : check.key === 'consent' ? DELIVERY_CONSENT : null;
   // A check only one optional feature needs isn't a problem while that feature is off.
   const offFeature = (check: ReadinessCheck): string | null => {
-    const feature = state.readiness.w4_checks?.includes(check) ? SELF_SERVICE_W4 : check.key === 'consent' ? DELIVERY_CONSENT : null;
+    const feature = featureOf(check);
     const row = feature ? state.switches.find((item) => item.key === feature) : undefined;
     return row && !row.on ? row.label : null;
   };
+  const featureByCheck = Object.fromEntries(checks.map((check) => [check.key, featureOf(check)]));
   const inUse = checks.filter((check) => !offFeature(check));
 
   return (
@@ -174,6 +177,7 @@ function CompanySwitch({ companyId }: { companyId: number }) {
             <ul className="divide-y divide-neutral-100">
               {state.switches.map((row) => (
                 <SwitchItem key={row.key} row={row} names={names} company={state.company}
+                  onlyOwnChecks={row.blocked_by.every((key) => featureByCheck[key] === row.key)}
                   masterOn={master?.on ?? false} taxFormsOn={taxFormsOn}
                   onChange={(on) => { setNotice(''); setChange({ row, on }); }} />
               ))}
@@ -411,15 +415,20 @@ function Fact({ term, value, good }: { term: string; value: string; good: boolea
   );
 }
 
-function SwitchItem({ row, names, company, masterOn, taxFormsOn, onChange }: {
+function SwitchItem({ row, names, company, onlyOwnChecks, masterOn, taxFormsOn, onChange }: {
   row: SwitchRow; names: Record<string, string>; company: EmployeeAppSwitchState['company'];
-  masterOn: boolean; taxFormsOn: boolean; onChange: (on: boolean) => void;
+  onlyOwnChecks: boolean; masterOn: boolean; taxFormsOn: boolean; onChange: (on: boolean) => void;
 }) {
   const subdomain = row.key === SUBDOMAIN;
   const notLiveYet = subdomain && row.on && company.subdomain_ready === false;
   const needsMaster = row.feature && !masterOn;
   const needsTaxForms = row.key === SELF_SERVICE_W4 && !taxFormsOn;
   const blocked = row.blocked_by.length > 0;
+  // The checklist marks an optional feature's own checks "Not needed" while it's off,
+  // so the switch says the same instead of reading like an error.
+  const notWanted = !row.on && blocked && onlyOwnChecks;
+  const checkCount = `${row.blocked_by.length} ${row.blocked_by.length === 1 ? 'check' : 'checks'}`;
+  const onlyCheck = row.blocked_by.length === 1 ? ` (${names[row.blocked_by[0]] ?? row.blocked_by[0]})` : '';
   return (
     <li className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
       <div className={`min-w-0 ${row.feature ? 'pl-4 sm:pl-6' : ''}`}>
@@ -446,13 +455,15 @@ function SwitchItem({ row, names, company, masterOn, taxFormsOn, onChange }: {
         )}
         {!row.on && !needsMaster && needsTaxForms && <p className="mt-1 text-sm text-neutral-700">Turn on Tax forms first.</p>}
         {!row.on && needsMaster && <p className="mt-1 text-sm text-neutral-600">Turn on the employee app first.</p>}
-        {!row.on && !needsMaster && blocked && (
+        {!needsMaster && notWanted && (
+          <p className="mt-1 text-sm text-neutral-700">
+            Not needed for this client. To use it later, first finish {checkCount}{onlyCheck} in the readiness checklist above.
+          </p>
+        )}
+        {!row.on && !needsMaster && blocked && !notWanted && (
           <p className="mt-1 flex gap-1.5 text-sm text-danger-800">
             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>
-              Can't turn on yet: {row.blocked_by.length} {row.blocked_by.length === 1 ? 'check' : 'checks'} to finish
-              {row.blocked_by.length === 1 ? ` (${names[row.blocked_by[0]] ?? row.blocked_by[0]})` : ''}. See the readiness checklist above.
-            </span>
+            <span>Can't turn on yet: {checkCount} to finish{onlyCheck}. See the readiness checklist above.</span>
           </p>
         )}
       </div>

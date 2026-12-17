@@ -95,7 +95,7 @@ describe('Employee app rollout', () => {
     await user.click(await screen.findByRole('button', { name: 'Invite everyone not yet invited (2)' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Invite 2 people?' }));
     expect(dialog.getByText(/2 people will get an email at the address on file/)).toBeTruthy();
-    expect(dialog.getByText('1 person without a usable email isn’t included. Add their email first.')).toBeTruthy();
+    expect(dialog.getByText('1 person has no email. Ask Cornerstone for printed sign-up codes, or add their email first.')).toBeTruthy();
     await user.click(dialog.getByRole('button', { name: 'Send 2 invites' }));
 
     expect(mocks.post).toHaveBeenCalledWith('/client/employee_app_rollout/7/invite',
@@ -198,6 +198,17 @@ describe('Employee app rollout', () => {
     expect(screen.getByText('You can invite employees once Cornerstone turns the app on.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Invite everyone/ })).toBeNull();
     expect(screen.getByRole('button', { name: 'Add email for No Email Worker' })).toBeTruthy();
+  });
+
+  it('tells staff to print sign-up codes for people with no email when inviting everyone', async () => {
+    mocks.get.mockResolvedValue({ data: { ...rollout, people } });
+    const user = userEvent.setup();
+    render(<MemoryRouter><EmployeeAppRollout audience="admin" /></MemoryRouter>);
+
+    await user.click(await screen.findByRole('button', { name: 'Invite everyone not yet invited (2)' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Invite 2 people?' }));
+    expect(dialog.getByText('1 person has no email. Print sign-up codes from their records, or add their email first.')).toBeTruthy();
+    expect(dialog.queryByText(/Ask Cornerstone/)).toBeNull();
   });
 
   it('links staff who can change the switch to it, and tells other staff who can', async () => {
