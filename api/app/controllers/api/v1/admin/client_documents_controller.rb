@@ -30,12 +30,12 @@ module Api
           documents = documents.where(employee_id: params[:employee_id]) if params[:employee_id].present?
           documents = documents.where(uploaded_by_id: params[:uploaded_by_id]) if params[:uploaded_by_id].present?
           # The message file picker: only files the client can already see.
-          documents = documents.attachable if ActiveModel::Type::Boolean.new.cast(params[:attachable])
+          documents = client_access.scope(documents).attachable if ActiveModel::Type::Boolean.new.cast(params[:attachable])
 
           stats = { employee_linked_count: documents.where.not(employee_id: nil).count,
                     unique_uploaders_count: documents.unscope(:order).distinct.count(:uploaded_by_id) }
           documents = bounded_page(documents)
-          render json: { data: documents.map { |document| serialize_document(document) }, meta: bounded_page_meta(documents).merge(stats) }
+          render json: { data: documents.map { |document| serialize_document(document) }, meta: bounded_page_meta(documents).merge(stats, sensitive_documents_visible: client_access.sensitive_documents_visible?) }
         end
 
         def show
@@ -80,7 +80,7 @@ module Api
 
           render json: {
             data: documents.map { |document| serialize_document(document) },
-            message: documents.count == 1 ? "Document shared successfully" : "#{documents.count} documents shared successfully"
+            message: upload_message(documents)
           }, status: result.replayed ? :ok : :created
         rescue ClientDocumentUploadService::RetryConflict, ClientDocumentUploadService::RequirementAlreadyReviewed => e
           render json: { error: e.message }, status: :conflict
@@ -202,6 +202,7 @@ module Api
             uploaded_by_id: document.uploaded_by_id,
             uploaded_by_name: document.uploaded_by&.name,
             visible_to_client: document.visible_to_client,
+            client_visibility: client_visibility(document),
             shared_by_staff: document.shared_by_staff,
             created_at: document.created_at,
             reviewed_at: document.reviewed_at,
@@ -215,6 +216,25 @@ module Api
             preview_content_type: document.preview_content_type,
             preview_error: document.preview_error
           }
+        end
+
+        def upload_message(documents)
+          noun = documents.one? ? "Document" : "#{documents.count} documents"
+          return "#{noun} shared successfully" if documents.all?(&:visible_to_client?)
+
+          "#{noun} saved. Client users can't see #{documents.one? ? 'it' : 'them'}."
+        end
+
+        # What everyone at the client may see, whoever is looking.
+        def client_access
+          @client_access ||= ClientDocumentAccess.new(company: current_company)
+        end
+
+        # A private file a client user uploaded stays visible to that person.
+        def client_visibility(document)
+          return "shared" if client_access.visible?(document)
+
+          document.visible_to_client? && !document.shared_by_staff? ? "uploader_only" : "staff_only"
         end
 
         def ensure_generated_preview!(document)

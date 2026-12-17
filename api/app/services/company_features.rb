@@ -138,10 +138,13 @@ class CompanyFeatures
     option("client_portal.review_first.#{group}") == true
   end
 
+  # Read-only history: nothing restricts uploads by this list
+  # (OperatingProfileCatalog::RETIRED_FROM_SCREEN_IDS).
   def client_portal_uploaders
     option("client_portal.uploaders")
   end
 
+  # Enforced by ClientDocumentAccess.
   def sensitive_documents_visible?
     option("client_portal.sensitive_documents_visible") == true
   end

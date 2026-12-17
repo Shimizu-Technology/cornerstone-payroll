@@ -110,7 +110,7 @@ for (const width of [390, 1280]) {
     await page.goto(`/companies/${companyId}/employee-app/switch`);
 
     await expect(page.getByRole('heading', { name: 'Ready to turn on' })).toBeVisible();
-    const w4 = page.getByRole('listitem').filter({ hasText: 'Digital W-4 is on' });
+    const w4 = page.getByRole('listitem').filter({ has: page.getByText('Digital W-4', { exact: true }) });
     await expect(w4.getByText('Not needed', { exact: true })).toBeVisible();
     await expect(w4.getByText('Not needed while Self-service Form W-4 is off.')).toBeVisible();
     await expect(page.getByText('Not ready', { exact: true })).toHaveCount(0);
@@ -124,7 +124,7 @@ for (const width of [390, 1280]) {
     await page.goto(`/companies/${companyId}/employee-app/switch`);
 
     const row = page.getByRole('listitem').filter({ has: page.getByText('Self-service Form W-4', { exact: true }) });
-    const note = row.getByText('Not needed for this client. To use it later, finish 1 check (Digital W-4 is on) in the readiness checklist above.');
+    const note = row.getByText("Not needed for this client. To use it later, turn on Digital W-4 in Modules first. It's off now.");
     await expect(note).toBeVisible();
     await expect(page.getByText(/Can't turn on yet/)).toHaveCount(0);
     await expect(row.getByRole('button', { name: 'Turn on' })).toBeDisabled();

@@ -27,6 +27,9 @@ const STATUS_FILTERS: [AppStatusFilter, string][] = [
   ['kept_paper', 'Kept paper (needs paper copies)'],
 ];
 
+// Nobody is asked while paperless delivery is off, and paper continues for everyone.
+const PAPERLESS_FILTERS = new Set<AppStatusFilter>(['no_paperless_answer', 'kept_paper']);
+
 type SortKey = 'name' | 'account';
 const textLink = 'inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-2 [overflow-wrap:anywhere]';
 
@@ -77,11 +80,11 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
     return () => { current = false; };
   }, [api, params, attempt]);
 
-  // Its chip is hidden while paperless delivery is off, so a filter left on from
+  // The paperless chips are hidden while paperless delivery is off, so a filter left on from
   // before would hide people with no way to clear it. Drop it and reload.
   const consentOff = report ? !report.delivery_consent_enabled : false;
   useEffect(() => {
-    if (consentOff) setFilter((current) => (current === 'no_paperless_answer' ? null : current));
+    if (consentOff) setFilter((current) => (current && PAPERLESS_FILTERS.has(current) ? null : current));
   }, [consentOff]);
 
   const rows = useMemo(() => sortRows(report?.employees ?? [], sort.key, sort.direction), [report, sort]);
@@ -138,7 +141,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
             <div>
               <div className="-m-2 flex flex-nowrap gap-2 overflow-x-auto p-2" role="group" aria-label="Show only" data-scroll-row>
                 <FilterChip label="All active employees" count={summary.total} pressed={filter === null} onClick={() => setFilter(null)} />
-                {STATUS_FILTERS.filter(([key]) => report.delivery_consent_enabled || key !== 'no_paperless_answer').map(([key, label]) => (
+                {STATUS_FILTERS.filter(([key]) => report.delivery_consent_enabled || !PAPERLESS_FILTERS.has(key)).map(([key, label]) => (
                   <FilterChip key={key} label={label} count={summary[key]} pressed={filter === key}
                     onClick={() => setFilter((current) => (current === key ? null : key))} />
                 ))}

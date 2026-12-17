@@ -292,7 +292,7 @@ function SettingControl({ field, value, editable, locked, companyId, onChange }:
   // The switch page needs this capability (App.tsx); without it, say who can change it.
   const canSwitch = useOptionalAuth()?.hasCapability('manage_employee_app_switch') === true;
   const props = { id, className: 'min-h-11 text-base sm:text-sm', disabled: !editable };
-  const text = Array.isArray(value) ? value.join(', ') : field.type === 'uploaders' && value === 'all_client_users' ? '' : String(value ?? '');
+  const text = Array.isArray(value) ? value.join(', ') : String(value ?? '');
   const allowed = field.allowed;
   const sourceMode = value === null ? 'inherit' : Array.isArray(value) && !value.length ? 'single' : 'list';
 
@@ -345,11 +345,9 @@ function SettingControl({ field, value, editable, locked, companyId, onChange }:
           min={allowed && 'min' in allowed ? allowed.min : undefined}
           max={allowed && 'max' in allowed ? allowed.max : undefined}
           required={field.type === 'integer'}
-          pattern={field.type === 'uploaders' ? '([ ]*([1-9][0-9]*)?[ ]*,)*[ ]*([1-9][0-9]*)?[ ]*' : undefined}
-          helperText={field.type === 'uploaders' ? 'Authorized uploader user IDs, separated by commas. Leave blank to let every client user upload.' : undefined}
           onChange={(event) => {
             const input = event.target.value;
-            onChange(field.type === 'integer' && input ? event.target.valueAsNumber : (field.type === 'uploaders' || field.type === 'integer') ? input : input || null);
+            onChange(field.type === 'integer' && input ? event.target.valueAsNumber : field.type === 'integer' ? input : input || null);
           }}
         />
       )}

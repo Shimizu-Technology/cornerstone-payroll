@@ -41,8 +41,6 @@ const catalog: CatalogEntry[] = [
   { ...baseEntry, requires: ['client_portal_enabled'], id: 'client_portal.employee_lifecycle_mode',
     label: 'Employee lifecycle mode', section: 'client_portal', storage: 'option', type: 'enum',
     default: 'approval_first', allowed: ['approval_first', 'client_managed'], locked_until_milestone: 4 },
-  { ...baseEntry, requires: ['client_portal_enabled'], id: 'client_portal.uploaders', label: 'Allowed client portal uploaders',
-    section: 'client_portal', storage: 'option', type: 'uploaders', default: 'all_client_users', allowed: null },
   { ...baseEntry, requires: [], id: 'employee_portal_enabled', label: 'Employee portal enabled', section: 'employee_portal', type: 'boolean', default: false, allowed: [true, false], locked_until_milestone: 4 },
   { ...baseEntry, requires: ['employee_portal_enabled'], id: 'employee_portal.former_access_years',
     label: 'Former employee portal access window (years)', section: 'employee_portal', storage: 'option',
@@ -561,11 +559,10 @@ describe('Client operating profile editor', () => {
     if (mode === 'list') {
       await user.type(screen.getByLabelText('Source roles'), ' revel_pdf, , workbook, ');
     }
-    await user.type(screen.getByRole('textbox', { name: 'Allowed client portal uploaders' }), ' 42, , 43, ');
     await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
 
     expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
-      changes: { 'tips.default': 'already_paid_out', 'client_portal.uploaders': [42, 43], 'intake.required_sources': expected },
+      changes: { 'tips.default': 'already_paid_out', 'intake.required_sources': expected },
     }));
   });
 

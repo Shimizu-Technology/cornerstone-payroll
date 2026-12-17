@@ -19,7 +19,7 @@ class ClientPortalThreadChannel < ApplicationCable::Channel
   end
 
   def self.broadcast_in_scope(thread, event:)
-    serializer = ClientPortalThreadSerializer.new(current_user: nil)
+    serializer = ClientPortalThreadSerializer.new(current_user: nil, broadcast: true)
     payload = serializer.thread(thread, include_messages: true)
     payload.delete(:unread)
 
@@ -43,12 +43,39 @@ class ClientPortalThreadChannel < ApplicationCable::Channel
     # Reloading the connection's user retains its memoized company access.
     user = User.find(current_user.id)
     if user.payroll_access_allowed? && user.can_access_company?(current_company.id) && !session_fenced?(user.id)
-      transmit(message)
+      transmit(visible_message(message, user))
     else
       revoke_subscription
     end
   rescue ActiveRecord::RecordNotFound
     revoke_subscription
+  end
+
+  # The stream carries one payload for the whole company. A client recipient
+  # gets only the files ClientDocumentAccess shows them, checked at delivery.
+  def visible_message(message, user)
+    return message if user.staff_member? || message["thread"].blank?
+
+    thread = message["thread"].deep_dup
+    messages = [ thread["latest_message"], *thread["messages"] ].compact
+    ids = messages.flat_map { |item| [ item["document"], *item["documents"] ] }.compact.pluck("id").uniq
+    return message if ids.empty?
+
+    visible = visible_document_ids(ids, user)
+    messages.each do |item|
+      item["documents"] = Array(item["documents"]).select { |document| visible.include?(document["id"]) }
+      item["document"] = item["documents"].first
+    end
+    message.merge("thread" => thread)
+  end
+
+  def visible_document_ids(ids, user)
+    read = lambda do
+      ClientDocumentAccess.new(company: current_company, user: user).scope(ClientDocument.where(id: ids)).pluck(:id).to_set
+    end
+    return read.call if TenantScope.current&.mode == "system"
+
+    TenantScope.with_company(current_company.id, &read)
   end
 
   def revoke_subscription

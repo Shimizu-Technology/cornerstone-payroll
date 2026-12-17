@@ -7,7 +7,7 @@ import { FileSpreadsheet } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { clientPayrollStatus } from '@/lib/clientPayrollStatus';
+import { clientPeriodState } from '@/lib/clientPeriodState';
 import { hasPortalSubmittableAdapter, intakeAdaptersForPayPeriod } from '@/lib/importSources';
 import { currentSubmissionPeriod, formatDate, statusVariant } from '@/lib/payrollSubmissionFormat';
 import { clientPayrollSubmissionsApi, type PeriodSummary } from '@/services/payrollSubmissions';
@@ -34,7 +34,7 @@ function actionLabel(period: PeriodSummary, viewOnly: boolean): string {
 }
 
 function detailLine(period: PeriodSummary): string {
-  const parts = [period.pay_date ? `Pay date ${formatDate(period.pay_date)}` : 'Pay date set by Cornerstone'];
+  const parts = [period.pay_date ? `${clientPeriodState(period).payDateLabel} ${formatDate(period.pay_date)}` : 'Pay date set by Cornerstone'];
   if (period.status === 'waiting_for_files' && !period.open_for_files) parts.push(`Opens for files ${formatDate(period.opens_on)}`);
   if (period.status === 'waiting_for_files' && period.open_for_files) parts.push('Nothing sent yet');
   return parts.join(' · ');
@@ -78,7 +78,7 @@ function EnabledPayrollFilesEntry({ sourcePhrase }: { sourcePhrase: string }): R
               <div className="mt-2 space-y-1">
                 <p className="flex flex-wrap items-center gap-2 text-base font-semibold text-neutral-900">
                   <span>Payroll {formatDateRange(period.start_date, period.end_date) || period.label}</span>
-                  <Badge variant={statusVariant(period.status)}>{period.client_payroll_status && period.client_payroll_status !== 'preparing' ? clientPayrollStatus(period.client_payroll_status) : period.status_label}</Badge>
+                  <Badge variant={statusVariant(period.status)}>{clientPeriodState(period).badge}</Badge>
                   {period.unread && <Badge variant="warning">New</Badge>}
                 </p>
                 <p className="text-sm text-neutral-600">{detailLine(period)}</p>

@@ -96,9 +96,9 @@ it('tells a manager who is not the approver that an authorized approver decides'
 });
 
 it('asks for requested files instead of saying nothing is needed', async () => {
-  renderDashboard(enabled({ kind: 'send_files', status: 'files_requested', status_label: 'Requested file needed', can_act: true, requested_count: 1, thread_id: 77, period_ref: '41', ...period }));
+  renderDashboard(enabled({ kind: 'send_files', status: 'files_requested', status_label: 'Requested file needed', client_state: 'files_requested', can_act: true, requested_count: 1, thread_id: 77, period_ref: '41', ...period }));
   const region = await nextActionRegion('Send requested files');
-  expect(within(region).getByText('Requested file needed')).toBeTruthy();
+  expect(within(region).getByText('Files requested')).toBeTruthy();
   expect(within(region).getByText(/Cornerstone asked for a file for this pay period and is waiting on it\. Reply with it in/)).toBeTruthy();
   expect(within(region).getByRole('link', { name: 'Send requested files' }).getAttribute('href')).toBe('/messages?thread_id=77');
   expect(screen.queryByText('Files sent')).toBeNull();
@@ -113,7 +113,7 @@ it('offers no files page fallback for requested files when portal files are off'
 });
 
 it('describes an approved payroll without assuming who approved it', async () => {
-  renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'approved', status_label: 'Payroll approved', can_act: false, pay_period_id: 19, ...period }));
+  renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'approved', status_label: 'Payroll approved', client_state: 'approved', can_act: false, pay_period_id: 19, ...period }));
   const region = await nextActionRegion('Waiting on Cornerstone');
   expect(within(region).getByText('This payroll is approved. Cornerstone is finishing it.')).toBeTruthy();
 });
@@ -121,12 +121,12 @@ it('describes an approved payroll without assuming who approved it', async () =>
 it('refreshes the next action when portal work changes', async () => {
   vi.mocked(clientDashboardApi.summary)
     .mockResolvedValueOnce(enabled({ kind: 'send_files', status: 'waiting_for_files', status_label: 'Nothing sent yet', can_act: true, period_ref: '2026-11-29_2026-12-12', ...period }))
-    .mockResolvedValue(enabled({ kind: 'waiting_on_cornerstone', status: 'files_sent', status_label: 'Files sent', can_act: false, period_ref: '41', ...period }));
+    .mockResolvedValue(enabled({ kind: 'waiting_on_cornerstone', status: 'files_sent', status_label: 'Files sent', client_state: 'files_sent', can_act: false, period_ref: '41', ...period }));
   render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
   await nextActionRegion('Send payroll files');
   await act(async () => { window.dispatchEvent(new Event('portal-work-changed')); });
   const region = await nextActionRegion('Waiting on Cornerstone');
-  expect(within(region).getByText('Files sent')).toBeTruthy();
+  expect(within(region).getByText('Sent to Cornerstone')).toBeTruthy();
   expect(screen.queryByRole('heading', { name: 'Send payroll files' })).toBeNull();
 });
 
@@ -142,17 +142,17 @@ it('keeps the shown next action when a refresh fails', async () => {
 });
 
 it('asks for payroll files when the period is open', async () => {
-  renderDashboard(enabled({ kind: 'send_files', status: 'waiting_for_files', status_label: 'Nothing sent yet', can_act: true, period_ref: '2026-11-29_2026-12-12', ...period }));
+  renderDashboard(enabled({ kind: 'send_files', status: 'waiting_for_files', status_label: 'Nothing sent yet', client_state: 'waiting_for_files', can_act: true, period_ref: '2026-11-29_2026-12-12', ...period }));
   const region = await nextActionRegion('Send payroll files');
   expect(within(region).getByRole('link', { name: 'Send payroll files' }).getAttribute('href')).toBe('/payroll-files/2026-11-29_2026-12-12');
-  expect(within(region).getByText('Nothing sent yet')).toBeTruthy();
+  expect(within(region).getByText('Waiting for files')).toBeTruthy();
 });
 
 it('says Files sent after upload with no Send payroll files card anywhere', async () => {
-  renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'files_sent', status_label: 'Files sent', can_act: false, period_ref: '41', last_submitted_at: '2026-12-13T01:00:00Z', ...period }));
+  renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'files_sent', status_label: 'Files sent', client_state: 'files_sent', can_act: false, period_ref: '41', last_submitted_at: '2026-12-13T01:00:00Z', ...period }));
   const region = await nextActionRegion('Waiting on Cornerstone');
   // The status shows once, as the badge, not repeated as the heading.
-  expect(within(region).getAllByText('Files sent')).toHaveLength(1);
+  expect(within(region).getAllByText('Sent to Cornerstone')).toHaveLength(1);
   expect(within(region).getByText(/Cornerstone has your files/)).toBeTruthy();
   expect(within(region).getByRole('link', { name: 'View what you sent' }).getAttribute('href')).toBe('/payroll-files/41');
   expect(screen.queryByText(/Send payroll files/)).toBeNull();
@@ -160,7 +160,7 @@ it('says Files sent after upload with no Send payroll files card anywhere', asyn
 });
 
 it('says Being prepared when Cornerstone prepares payroll without client files', async () => {
-  renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'being_prepared', status_label: 'Being prepared', can_act: false, period_ref: '2026-11-29_2026-12-12', ...period }, { accepts_files: false }));
+  renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'being_prepared', status_label: 'Being prepared', client_state: 'preparing', can_act: false, period_ref: '2026-11-29_2026-12-12', ...period }, { accepts_files: false }));
   const region = await nextActionRegion('Waiting on Cornerstone');
   expect(within(region).getByText('Being prepared')).toBeTruthy();
   expect(within(region).getByText(/Cornerstone is preparing this payroll/)).toBeTruthy();
@@ -170,14 +170,23 @@ it('says Being prepared when Cornerstone prepares payroll without client files',
   expect(screen.queryByText(/Send payroll files/)).toBeNull();
 });
 
+it('says Not started yet, never Being prepared, before a pay period exists', async () => {
+  renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'being_prepared', status_label: 'Being prepared', client_state: 'not_started', pay_date_expected: true, can_act: false, period_ref: '2026-11-29_2026-12-12', ...period }, { accepts_files: false }));
+  const region = await nextActionRegion('Waiting on Cornerstone');
+  expect(within(region).getByText('Not started yet')).toBeTruthy();
+  expect(within(region).getByText(/Cornerstone hasn’t started this payroll yet/)).toBeTruthy();
+  expect(within(region).queryByText(/preparing|Being prepared/)).toBeNull();
+  expect(within(region).queryAllByRole('link')).toHaveLength(0);
+});
+
 it('shows an unopened period as read-only schedule info with no upload link', async () => {
-  renderDashboard(enabled({ kind: 'schedule_only', status: 'not_open', status_label: 'Not open yet', can_act: false, period_ref: null, ...period }));
+  renderDashboard(enabled({ kind: 'schedule_only', status: 'not_open', status_label: 'Not open yet', client_state: 'not_open', pay_date_expected: true, can_act: false, period_ref: null, ...period }));
   const region = await nextActionRegion('Next payroll');
-  expect(within(region).getByText('Opens Dec 12, 2026')).toBeTruthy();
+  expect(within(region).getByText('Not open yet')).toBeTruthy();
   expect(within(region).getByText(/opens for files on Dec 12, 2026/)).toBeTruthy();
   expect(within(region).getByText('Files due')).toBeTruthy();
   expect(within(region).getByText('Approve by')).toBeTruthy();
-  expect(within(region).getByText('Pay date')).toBeTruthy();
+  expect(within(region).getByText('Expected pay date')).toBeTruthy();
   expect(within(region).queryAllByRole('link')).toHaveLength(0);
   expect(within(region).queryAllByRole('button')).toHaveLength(0);
 });

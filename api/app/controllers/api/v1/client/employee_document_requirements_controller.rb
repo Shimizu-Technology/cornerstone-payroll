@@ -10,8 +10,9 @@ module Api
           requirements = @employee.employee_document_requirements
             .includes(:client_document)
             .order(required_for_payroll: :desc, requirement_type: :asc)
+          access = ClientDocumentAccess.new(company: current_company, user: current_user)
           render json: {
-            data: requirements.map { |requirement| EmployeeDocumentRequirementPresenter.call(requirement, client: true) },
+            data: requirements.map { |requirement| EmployeeDocumentRequirementPresenter.call(requirement, client_access: access) },
             readiness: EmployeeDocumentReadiness.summary(@employee)
           }
         end

@@ -4,6 +4,8 @@ module PayrollSubmissions
   # One projection for both audiences. Client output never includes staff-only
   # drafts or their files. Published review links expose no calculated amounts.
   class Serializer
+    FILE_STATES = { "submitted" => "files_sent", "received" => "files_received", "in_review" => "files_in_review" }.freeze
+
     def initialize(current_user:, catalog:)
       @user = current_user
       @catalog = catalog
@@ -28,7 +30,7 @@ module PayrollSubmissions
       current = record&.current_submission
       payload = {
         ref: entry.ref, id: record&.id, start_date: entry.start_date, end_date: entry.end_date,
-        label: PeriodLabel.call(entry.start_date, entry.end_date), pay_date: @catalog.pay_date_for(entry),
+        label: PeriodLabel.call(entry.start_date, entry.end_date), pay_date: pay_date_for(entry),
         status: record&.status || "waiting_for_files",
         status_label: !@catalog.company.portal_payroll_files_enabled? && (!record || record.status == "waiting_for_files") ? "Messages and drafts" : PayrollSubmissionPeriod::STATUS_LABELS.fetch(record&.status || "waiting_for_files"),
         accepts_files: @catalog.company.portal_payroll_files_enabled?,
@@ -73,6 +75,7 @@ module PayrollSubmissions
         when "approved", "changes_requested" then payload[:review_pay_period_id] ? payload[:status] : "preparing"
         else "preparing"
         end
+        payload.merge!(client_state_fields(entry, payload))
       end
       if payload[:status] == "paid" && record && record.file_requests.any?(&:outstanding?)
         payload[:status] = "in_review"
@@ -98,7 +101,7 @@ module PayrollSubmissions
     def firm_schedule(entry)
       record = entry.record
       schedule = CompanyPaySchedule.for_date(@catalog.company.id, entry.end_date) || entry.schedule
-      PayrollOperationalDeadlines.call(end_date: entry.end_date, pay_date: @catalog.pay_date_for(entry), schedule: schedule,
+      PayrollOperationalDeadlines.call(end_date: entry.end_date, pay_date: pay_date_for(entry), schedule: schedule,
         files_due_on: record&.files_due_on, approval_due_on: record&.approval_due_on).as_json
     end
 
@@ -173,6 +176,45 @@ module PayrollSubmissions
 
     private
 
+    # Clients see a voided run's own pay date, here and in its firm dates,
+    # never one the schedule would give a new run.
+    def pay_date_for(entry)
+      return @catalog.pay_date_for(entry) if @staff || !@catalog.voided_pay_period?(entry)
+
+      @catalog.existing_pay_periods(entry).first.pay_date
+    end
+
+    # The one status every client screen shows. The web app keeps the wording
+    # (clientPeriodState.ts). pay_date_expected: no pay period that exists has
+    # this date, so it only comes from the schedule.
+    def client_state_fields(entry, payload)
+      existing = @catalog.existing_pay_periods(entry)
+      pay_date = payload[:pay_date]
+      {
+        client_state: client_state(entry, payload, started: existing.any?),
+        pay_date_expected: pay_date.present? && existing.none? { |period| period.pay_date == pay_date }
+      }
+    end
+
+    def client_state(entry, payload, started:)
+      record = entry.record
+      pay_period = @catalog.live_pay_period(entry)
+      return "voided" if @catalog.voided_pay_period?(entry)
+      return "committed" if pay_period&.client_finished?
+
+      review = payload[:client_payroll_status]
+      return "pending" if review == "pending"
+      return "files_requested" if record&.file_requests&.any? { |request| request.status == "requested" }
+      return review if review.in?(%w[approved changes_requested])
+
+      status = record&.status || "waiting_for_files"
+      return { "draft_ready" => "draft_shared" }.fetch(status, status) if !pay_period && status.in?(%w[draft_ready approved changes_requested paid])
+      return FILE_STATES.fetch(status) if FILE_STATES.key?(status) && payload[:current_revision]
+      return payload[:open_for_files] ? "waiting_for_files" : "not_open" if status == "waiting_for_files" && payload[:accepts_files]
+
+      started ? "preparing" : "not_started"
+    end
+
     def override_approval_label
       @staff ? "Approved by Cornerstone for the client" : "Approved by Cornerstone on your behalf"
     end
@@ -199,7 +241,9 @@ module PayrollSubmissions
             "employee_names" => row["employee_ids"] && row["employee_ids"].map { |id| employee_names[id] }
           ).compact
         end,
-        documents: submission.submission_documents.map do |link|
+        documents: submission.submission_documents.filter_map do |link|
+          next unless @documents.document_visible?(link.client_document)
+
           { role: link.role, sha256: (link.sha256 if @staff), file_name: link.file_name_snapshot, file_size: link.file_size_snapshot,
             document: @documents.document(link.client_document) }.compact
         end

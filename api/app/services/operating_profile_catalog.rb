@@ -94,6 +94,10 @@ class OperatingProfileCatalog
   # ahead of time, so they don't inherit their portal flag's milestone lock.
   MILESTONE_LOCK_EXEMPT_IDS = %w[employee_portal.former_access_years employee_portal.phone_sign_in].freeze
   PORTAL_FLAGS = %w[client_portal_enabled employee_portal_enabled].freeze
+  # Stored values stay readable, but nothing acts on them, so the operating
+  # profile page doesn't offer them. View-only access is how a client user is
+  # kept from uploading.
+  RETIRED_FROM_SCREEN_IDS = %w[client_portal.uploaders].freeze
   DORMANT_PORTAL_OPTION_IDS = %w[
     client_portal.sensitive_documents_visible employee_portal.former_access_years employee_portal.phone_sign_in
   ].freeze
@@ -372,9 +376,11 @@ class OperatingProfileCatalog
       default: false,
       allowed: [ true, false ].freeze,
       capability: :manage_client_administration,
-      what: "Controls whether client portal users can view and download documents marked sensitive (such as W-4s or ID copies).",
-      example: "false by default to limit PII exposure; true only if the employer explicitly needs portal access to sensitive files.",
-      effect: "Hides sensitive client documents from client portal listings and downloads when false.",
+      what: "Controls whether client users see Onboarding (W-4, W-9) and Direct Deposit files in the portal's documents, messages and checklists. " \
+        "Identity files stay private, on or off: the only client user who can see one is the person who uploaded it.",
+      example: "Off for most clients. Turn it on only if the employer needs these files in the portal.",
+      effect: "When off, client users don't see these files, except ones they uploaded themselves. It goes by the category chosen at upload, " \
+        "so a file saved under another category, such as Miscellaneous, isn't hidden. Signed paper W-4 and W-9 scans have their own section and access rules.",
       requires: [ "client_portal_enabled" ].freeze
     ),
     Entry.new(
@@ -890,7 +896,7 @@ class OperatingProfileCatalog
     end
 
     def serialize
-      ENTRIES.map(&:as_json)
+      ENTRIES.reject { |entry| RETIRED_FROM_SCREEN_IDS.include?(entry.id) }.map(&:as_json)
     end
 
     private
