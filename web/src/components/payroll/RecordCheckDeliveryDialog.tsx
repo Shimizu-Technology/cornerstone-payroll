@@ -39,11 +39,12 @@ export function RecordCheckDeliveryDialog({ item, payDate, readOnly = false, onC
   const lastReviewed = useRef(reviewed);
   if (reviewed) lastReviewed.current = reviewed;
   const shown = reviewed ?? lastReviewed.current;
-  // The confirmations are about this exact check; a changed review needs them again.
+  // The confirmations are about this exact check; a reloaded or changed review needs them again.
   // Reset while rendering, not in an effect: a late effect could clear a box ticked after the review showed.
-  const [confirmedFingerprint, setConfirmedFingerprint] = useState(reviewed?.fingerprint);
-  if (reviewed && confirmedFingerprint !== reviewed.fingerprint) {
-    setConfirmedFingerprint(reviewed.fingerprint);
+  const reviewedFingerprint = reviewed?.fingerprint ?? null;
+  const [confirmedFingerprint, setConfirmedFingerprint] = useState(reviewedFingerprint);
+  if (confirmedFingerprint !== reviewedFingerprint) {
+    setConfirmedFingerprint(reviewedFingerprint);
     setAttested(false);
     setYearConfirmed(false);
   }

@@ -185,6 +185,48 @@ describe('ChecksPanel when a batch is refused because a check changed', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(apiMocks.list).toHaveBeenCalledTimes(2));
   });
+
+  it('asks for the year confirmation again after a refusal, even when the reloaded check is the same', async () => {
+    vi.clearAllMocks();
+    apiMocks.list.mockResolvedValue({ checks: [check], direct_deposit_items: [], meta });
+    apiMocks.markDelivered.mockRejectedValueOnce(Object.assign(new Error('A check changed.'), { data: { error: 'A check changed.', code: 'check_changed' } }));
+    render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2025-12-31' } as PayPeriod} />);
+
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Record Issued' }))[0]);
+    const dialog = screen.getByRole('dialog', { name: 'Record check issued' });
+    await within(dialog).findByRole('list', { name: 'Checks to record' });
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }));
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Confirm the issue year' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record Issued' }));
+
+    expect(await within(dialog).findByText('Nothing was recorded. A check changed.')).toBeTruthy();
+    expect((within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }) as HTMLInputElement).checked).toBe(false);
+    expect((within(dialog).getByRole('checkbox', { name: 'Confirm the issue year' }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('closes the batch dialog when the pay run changes, and forgets the refusal from the earlier run', async () => {
+    vi.clearAllMocks();
+    apiMocks.list.mockResolvedValue({ checks: [check], direct_deposit_items: [], meta });
+    apiMocks.markAllDelivered.mockRejectedValueOnce(Object.assign(new Error('A check changed.'), { data: { error: 'A check changed.', code: 'check_changed' } }));
+    const view = render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Record all as issued (1)' }));
+    const dialog = screen.getByRole('dialog', { name: 'Record 1 check as issued' });
+    await within(dialog).findByRole('list', { name: 'Checks to record' });
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Record 1 as issued' }));
+    await within(dialog).findByText('Nothing was recorded. A check changed.');
+
+    view.rerender(<ChecksPanel payPeriod={{ id: 9, status: 'committed', pay_date: '2026-10-22' } as PayPeriod} />);
+    const open = await screen.findByRole('button', { name: 'Record all as issued (1)' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(apiMocks.list).toHaveBeenCalledTimes(2);
+
+    // Closing this run's dialog reloads the list only after a refusal in this run.
+    fireEvent.click(open);
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Record 1 check as issued' })).getByRole('button', { name: 'Cancel' }));
+    expect(apiMocks.list).toHaveBeenCalledTimes(2);
+  });
 });
 
 const statementOnly = {
