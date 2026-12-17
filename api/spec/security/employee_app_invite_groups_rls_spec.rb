@@ -26,6 +26,21 @@ RSpec.describe "Employee app invite groups RLS isolation", :rls, type: :model do
     expect(RlsTables::RLS_PROTECTED_TABLES).to include("employee_app_invite_groups", "employee_app_invite_group_results")
   end
 
+  it "imports an older release's group and results as the runtime role" do
+    TenantScope.with_company(company_a.id) do
+      record = lambda do |action, type, id, metadata|
+        AuditLog.record!(user: staff, organization_id: company_a.organization_id, company_id: company_a.id,
+          action: action, record_type: type, record_id: id, metadata: metadata)
+      end
+      queued = record.call(EmployeeAppInviteBatch::QUEUED, "Company", company_a.id,
+        { operation: "invite", employee_ids: [ employee.id ], request_key: SecureRandom.uuid, actor_id: staff.id })
+      record.call(EmployeeAppInviteBatch::RESULT, "Employee", employee.id, { batch_id: queued.id.to_s, outcome: "sent" })
+      record.call(EmployeeAppInviteBatch::FINISHED, "Company", company_a.id, { batch_id: queued.id.to_s })
+
+      expect(EmployeeAppInviteBatch.find(company_a, queued.id).payload).to include(state: "finished", done: 1, sent: 1)
+    end
+  end
+
   it "runs a group as the runtime role and hides it from another company" do
     batch = TenantScope.with_company(company_a.id) do
       EmployeeAppInviteBatch.start!(company: company_a, actor: staff, operation: "invite", employee_ids: [ employee.id ],

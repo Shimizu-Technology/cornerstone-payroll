@@ -37,7 +37,7 @@ class EmployeeAppInviteBatch
       return if group.finished_at
 
       stored = EmployeeAppInviteGroupResult.where(employee_app_invite_group_id: group.id, company_id: group.company_id)
-      rows = audit_rows(group, RESULT).where.not(record_id: stored.select(:employee_id)).pluck(:record_id, :subject_name, :metadata, :created_at)
+      rows = audit_rows(group, RESULT).where.not(record_id: nil).where.not(record_id: stored.select(:employee_id)).pluck(:record_id, :subject_name, :metadata, :created_at)
       if rows.any?
         EmployeeAppInviteGroupResult.insert_all(rows.map do |employee_id, name, metadata, created_at|
           { company_id: group.company_id, employee_app_invite_group_id: group.id, employee_id: employee_id,
@@ -58,8 +58,22 @@ class EmployeeAppInviteBatch
         .where("metadata ->> 'batch_id' = ?", group.queued_audit_log_id.to_s).order(:id)
     end
 
+    # One unreadable row must not block the company's other groups. Both releases
+    # write whole rows, so this never drops a real group.
+    def readable?(metadata)
+      metadata.is_a?(Hash) && OPERATIONS.include?(metadata["operation"]) &&
+        metadata["request_key"].is_a?(String) && metadata["request_key"].present? &&
+        metadata["employee_ids"].is_a?(Array) && metadata["employee_ids"].any? &&
+        metadata["employee_ids"].all?(Integer) &&
+        (metadata["actor_id"].nil? || metadata["actor_id"].is_a?(Integer))
+    end
+
     def import_group(company, row)
       metadata = row.metadata
+      unless readable?(metadata)
+        Rails.logger.warn("[EmployeeAppInviteBatch] Skipped unreadable queued audit row #{row.id} for company #{company.id}")
+        return
+      end
       return if EmployeeAppInviteGroup.exists?(company_id: company.id, request_key: metadata.fetch("request_key"))
 
       groups = EmployeeAppInviteGroup.where(company_id: company.id)

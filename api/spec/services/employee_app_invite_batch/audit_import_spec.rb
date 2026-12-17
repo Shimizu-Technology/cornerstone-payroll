@@ -141,6 +141,37 @@ RSpec.describe EmployeeAppInviteBatch::AuditImport do
     expect(EmployeeAppInviteGroup.count).to eq(2)
   end
 
+  it "skips a result row with no person instead of failing the whole group" do
+    queued = old_queued!
+    AuditLog.record!(user: staff, organization_id: company.organization_id, company_id: company.id,
+      action: EmployeeAppInviteBatch::RESULT, record_type: "Employee", record_id: nil,
+      metadata: { batch_id: queued.id.to_s, operation: "invite", outcome: "sent" })
+    old_result!(queued.id, people.first)
+
+    expect(EmployeeAppInviteBatch.find(company, queued.id).payload).to include(state: "running", done: 1)
+    EmployeeAppInviteBatchJob.perform_now(company.id, queued.id)
+    expect(EmployeeLinks::InviteEmail).to have_received(:deliver).twice
+  end
+
+  {
+    "no request key" => { request_key: nil }, "a blank request key" => { request_key: "" },
+    "an unknown operation" => { operation: "other" }, "nobody in it" => { employee_ids: [] },
+    "no list of people" => { employee_ids: nil }, "a person who isn't an ID" => { employee_ids: [ "x" ] },
+    "an actor who isn't an ID" => { actor_id: { id: 1 } }
+  }.each do |label, broken|
+    it "skips a queued row with #{label} and still runs the company's other group" do
+      AuditLog.record!(user: staff, organization_id: company.organization_id, company_id: company.id,
+        action: EmployeeAppInviteBatch::QUEUED, record_type: "Company", record_id: company.id,
+        metadata: { operation: "invite", employee_ids: ids, request_key: SecureRandom.uuid, actor_id: staff.id }.merge(broken))
+      queued = old_queued!
+
+      expect(EmployeeAppInviteBatch.latest(company).id).to eq(queued.id)
+      EmployeeAppInviteBatchJob.perform_now(company.id, queued.id)
+      expect(EmployeeAppInviteBatch.find(company, queued.id).payload).to include(state: "finished", sent: 3)
+      expect(EmployeeAppInviteGroup.count).to eq(1)
+    end
+  end
+
   it "keeps writing the rows the previous release reads, so a rollback loses nothing" do
     batch, = start!(request_key: key)
     queued = AuditLog.find(batch.id)
