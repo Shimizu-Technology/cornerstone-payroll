@@ -1666,6 +1666,9 @@ export interface TimeTrackingPreviewCategory {
   employee_wage_rate_id?: number | null;
   wage_rate_label?: string | null;
   wage_rate_match_method?: string | null;
+  wage_rate_mapping_error?: string | null;
+  /** Rate labels a company category rule requires, in the order the server tries them. */
+  required_wage_rate_labels?: string[];
   source_kinds?: Array<'current' | 'carryover' | 'correction'>;
   source_time_entry_ids?: string[];
   original_work_dates?: string[];

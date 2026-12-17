@@ -505,6 +505,37 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to start_with("Nothing to change")
     end
+
+    # #1372: the override alert to the owner is refused (the owner's address
+    # isn't on the demo organization's list) inside the demo's tenant scope.
+    context "in a demo organization with row-level security enforced", :rls do
+      include EnforcedRlsHelpers
+
+      let(:organization) { create(:organization, demo: true) }
+      let(:connection) { ActiveRecord::Base.connection }
+
+      it "saves the change and audits the refused alert under the organization" do
+        TenantScope.as_system(reason: "Spec fixture") do
+          owner
+          turn_on_directly!(demo, %w[employee_portal_enabled])
+        end
+        allow(RlsContextGuard).to receive(:mode).and_return("raise")
+        enforce_as_runtime_role!
+
+        switch!({ "employee_portal_enabled" => false }, reason: "Pause the demo", target: demo, recent: false)
+        expect(response).to have_http_status(:ok), response.body
+
+        TenantScope.as_system(reason: "Read spec audit") do
+          expect(stored(demo)["employee_portal_enabled"]).to be(false)
+          refusal = AuditLog.where(action: "outbound#recipient_refused", record_type: "Organization").sole
+          expect(refusal).to have_attributes(organization_id: organization.id, company_id: demo.id,
+            record_id: organization.id, event_category: "security")
+          expect(refusal.metadata).to include("scope" => "organization", "channel" => "portal_notification", "user_id" => owner.id,
+            "recipient_digest" => Digest::SHA256.hexdigest(owner.email))
+          expect(PortalNotificationDelivery.where(user: owner).pluck(:status, :skip_reason).uniq).to eq([ [ "skipped", "recipient_not_allowed" ] ])
+        end
+      end
+    end
   end
 
   describe "writes around the switch" do

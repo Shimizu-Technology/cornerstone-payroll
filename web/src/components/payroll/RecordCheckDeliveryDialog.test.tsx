@@ -126,4 +126,26 @@ describe('RecordCheckDeliveryDialog', () => {
     expect(await screen.findByText('Check #9001 (Sarah Shimizu): the check itself changed (reissued, or its stub changed).')).toBeTruthy();
     expect((screen.getByRole('checkbox', { name: /I confirm this check was released/ }) as HTMLInputElement).checked).toBe(false);
   });
+
+  it('drops a year confirmation ticked while the check loads again, even when it comes back the same', async () => {
+    const user = userEvent.setup();
+    let finishReload!: (value: unknown) => void;
+    apiMocks.markDelivered.mockRejectedValueOnce(Object.assign(new Error('A check changed.'), { data: { error: 'A check changed.', code: 'check_changed' } }));
+    apiMocks.issueReview.mockResolvedValueOnce({ data: { checks: [reviewed] } })
+      .mockReturnValueOnce(new Promise((resolve) => { finishReload = resolve; }));
+    const item = { id: 44, pay_period_id: 9, check_number: '9001', employee_name: 'Sarah Shimizu', net_pay: 750 } as CheckItem;
+    render(<RecordCheckDeliveryDialog item={item} payDate="2025-12-31" onClose={vi.fn()} onComplete={vi.fn()} />);
+    await screen.findByRole('list', { name: 'Checks to record' });
+    const year = screen.getByRole('checkbox', { name: 'Confirm the issue year' }) as HTMLInputElement;
+    await user.click(screen.getByRole('checkbox', { name: /I confirm this check was released/ }));
+    await user.click(year);
+    await user.click(screen.getByRole('button', { name: 'Record Issued' }));
+
+    await screen.findByText('Loading the checks to review…');
+    await user.click(year);
+    expect(year.checked).toBe(true);
+    await act(async () => { finishReload({ data: { checks: [reviewed] } }); });
+    await screen.findByRole('list', { name: 'Checks to record' });
+    expect(year.checked).toBe(false);
+  });
 });
