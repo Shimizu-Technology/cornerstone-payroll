@@ -124,7 +124,8 @@ describe('ChecksPanel recording many checks as issued', () => {
     apiMocks.list.mockResolvedValue({ checks: [...ready, held], direct_deposit_items: [], meta: { ...meta, total: 102 } });
     render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2026-10-08' } as PayPeriod} />);
 
-    const button = await screen.findByRole('button', { name: 'Record all as issued (100)' });
+    // By text, not role: working out the accessible name of every button in 102 rows takes most of the test.
+    const button = await screen.findByText('Record all as issued (100)', { selector: 'button' });
     expect(screen.getByText('101 printed checks are ready to record as issued.')).toBeTruthy();
     expect(screen.getByText('Up to 100 are recorded at a time; record the rest after.')).toBeTruthy();
     expect(screen.getByText('Not included: #9999 Held Example (Time tracking hours need review).')).toBeTruthy();
