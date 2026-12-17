@@ -94,6 +94,11 @@ class CheckReconciliationEventService
     requested = attributes[:instrument_check_number].to_s.strip
     return if requested.blank? || CheckNumberIdentity.same?(requested, source.check_number)
     raise Error, "Only a paycheck's retired check can be reconciled by its own number" unless source.is_a?(PayrollItem)
+    # Never read for a live real company in production, where no check is
+    # ever retired by detached proof.
+    unless Timekeeping::Retirement::DetachedCheckCorrectionGate.eligible_scope?(company)
+      raise Error, "Check ##{requested} is not a retired check of this paycheck"
+    end
 
     proof = CheckNonClearingProof.where(company_id: company.id, payroll_item_id: source.id, operation_kind: CheckNonClearingProof::REISSUE,
       normalized_check_number: CheckNumberIdentity.normalize(requested)).order(:id).last

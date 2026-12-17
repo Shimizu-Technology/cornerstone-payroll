@@ -101,16 +101,25 @@ module Api
         # under the native-time release fence (p2.10). locked: under the check
         # write lock, taken before the fence, with every guarded paycheck of
         # the manifest matched to its locked row, so a detach and reissue
-        # committed during the storage read refuses the download.
+        # committed during the storage read refuses the download. Read past
+        # the query cache, which still holds what was read before the
+        # download.
         def release_ready!(locked: false)
+          return ApplicationRecord.uncached { release_ready_once!(locked: true) } if locked
+
+          release_ready_once!(locked: false)
+        end
+
+        def release_ready_once!(locked:)
           policy = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy
+          @run.reload if locked
           ids = @run.manifest.select { |entry| entry["source_type"] == "payroll_item" }.map { |entry| entry["source_id"] }
           CheckPrintRun.transaction do
             CheckWriteLock.lock!(company_id: @run.company_id, pay_period_ids: [ @run.pay_period_id ]) if locked
             PayrollSourceFreshness.fence_release!(@run.pay_period) do
               items = PayrollItem.where(id: ids, company_id: current_company_id).order(:id).to_a
               check = -> { items.each { |item| item.ensure_financial_source_payment_ready! unless item.voided? } }
-              locked ? policy.preloading_reissues(@run.pay_period.company, items.map(&:id), &check) : check.call
+              locked ? policy.preloading_retirements(@run.pay_period.company, items.map(&:id), &check) : check.call
               policy.verify_print_run!(@run) if locked && policy.print_run_applies?(@run)
             end
           end

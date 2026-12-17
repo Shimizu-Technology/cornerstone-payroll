@@ -59,7 +59,7 @@ RSpec.describe Timekeeping::Retirement::DetachedCheckReissueService, :postgres_c
       # Always released and joined before the fixtures are purged, even
       # after a timeout, so no open transaction holds a lock into cleanup.
       release << true
-      threads.each { |thread| thread.join(15) || thread.kill.join }
+      threads.each { |thread| thread.join(15) || thread.kill.join(5) }
     end
     2.times.map { results.pop(timeout: 5) || raise("Timed out waiting for a caller's result") }
   end

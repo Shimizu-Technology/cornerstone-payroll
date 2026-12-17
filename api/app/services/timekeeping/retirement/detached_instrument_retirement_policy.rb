@@ -41,7 +41,8 @@ module Timekeeping
           "AIRE service. Its number cannot change; reissue it with verified bank non-clearing proof."
       }.freeze
       STALE_PDF = "This check changed or was retired since it was opened. Refresh and review the current check before printing."
-      RETIRED_PDF = "This check number was retired with bank non-clearing proof and can never be printed again."
+      RETIRED_PDF = "This check number was retired with bank non-clearing proof and can never be printed, prepared or " \
+        "delivered again."
       VOID_NEEDS_PROOF = "This paycheck's time came from the detached AIRE service. Record verified bank non-clearing " \
         "proof for this exact check before voiding it."
       ORIGINAL_STOP_LAPSED = "This replacement check is held: the bank's stop payment on the original check it replaced has " \
@@ -54,7 +55,7 @@ module Timekeeping
       LATER_RECEIPT_STATUSES = %w[payment_cancelled payment_voided].freeze
       SNAPSHOT_TEXT_FIELDS = %w[event_id status source_time_entry_id source_line_key source_user_uuid source_kind].freeze
       SNAPSHOT_HOUR_FIELDS = %w[regular_hours overtime_hours total_hours].freeze
-      PRELOADED_REISSUES = :detached_instrument_retirement_preloaded_reissues
+      PRELOADED_RETIREMENTS = :detached_instrument_retirement_preloaded_retirements
 
       module_function
 
@@ -172,6 +173,20 @@ module Timekeeping
         raise Refusal, problem if problem
       end
 
+      # Every release of a paycheck's check (printing, preparing, delivering,
+      # downloading): its earlier checks still blocked, and its current check
+      # never one that proof retired (a whole-payroll void's proof included).
+      # Not gated by the flag; callers limit it to the gate's scope.
+      def verify_release!(item, on: PayrollBusinessClock.today)
+        verify_replacement_release!(item, on: on)
+        raise Refusal, RETIRED_PDF if current_check_retired?(item)
+      end
+
+      def current_check_retired?(item)
+        identity = CheckNumberIdentity.normalize(item.check_number)
+        identity.present? && retirement_proofs(item).any? { |proof| proof.normalized_check_number == identity }
+      end
+
       def replacement_release_problem(item, on: PayrollBusinessClock.today)
         reissue_proofs(item).each do |proof|
           return ORIGINAL_CLEARED if cleared?(item, proof.normalized_check_number)
@@ -180,33 +195,39 @@ module Timekeeping
         nil
       end
 
-      # Runs a batch of check releases with every paycheck's reissue proofs
-      # read in one query, not one per check. The caller holds the check
-      # write lock for the batch, so no reissue can be recorded meanwhile.
-      # Outside the gate's scope nothing is read.
-      def preloading_reissues(company, payroll_item_ids)
+      # Runs a batch of check releases with every paycheck's retirement
+      # proofs read in one query, not one per check. The caller holds the
+      # check write lock for the batch, so no proof can be recorded
+      # meanwhile. Outside the gate's scope nothing is read.
+      def preloading_retirements(company, payroll_item_ids)
         return yield unless Gate.eligible_scope?(company)
 
-        previous = ActiveSupport::IsolatedExecutionState[PRELOADED_REISSUES]
+        previous = ActiveSupport::IsolatedExecutionState[PRELOADED_RETIREMENTS]
         begin
           ids = payroll_item_ids.to_set
-          proofs = CheckNonClearingProof.where(company_id: company.id, payroll_item_id: ids.to_a, operation_kind: CheckNonClearingProof::REISSUE)
-            .order(:id).group_by(&:payroll_item_id)
-          ActiveSupport::IsolatedExecutionState[PRELOADED_REISSUES] = { company_id: company.id, ids: ids, proofs: proofs }
+          proofs = CheckNonClearingProof.where(company_id: company.id, payroll_item_id: ids.to_a,
+            operation_kind: CheckNonClearingProof::RETIREMENT_KINDS).order(:id).group_by(&:payroll_item_id)
+          ActiveSupport::IsolatedExecutionState[PRELOADED_RETIREMENTS] = { company_id: company.id, ids: ids, proofs: proofs }
           yield
         ensure
-          ActiveSupport::IsolatedExecutionState[PRELOADED_REISSUES] = previous
+          ActiveSupport::IsolatedExecutionState[PRELOADED_RETIREMENTS] = previous
         end
       end
 
-      def reissue_proofs(item)
-        preloaded = ActiveSupport::IsolatedExecutionState[PRELOADED_REISSUES]
+      # The paycheck's reissue and whole-payroll proofs, in id order: from
+      # the batch's preload when there is one, else in one query.
+      def retirement_proofs(item)
+        preloaded = ActiveSupport::IsolatedExecutionState[PRELOADED_RETIREMENTS]
         if preloaded && preloaded[:company_id] == item.company_id && preloaded[:ids].include?(item.id)
           return preloaded[:proofs].fetch(item.id, [])
         end
 
-        CheckNonClearingProof.where(company_id: item.company_id, payroll_item_id: item.id, operation_kind: CheckNonClearingProof::REISSUE)
+        CheckNonClearingProof.where(company_id: item.company_id, payroll_item_id: item.id, operation_kind: CheckNonClearingProof::RETIREMENT_KINDS)
           .order(:id).to_a
+      end
+
+      def reissue_proofs(item)
+        retirement_proofs(item).select { |proof| proof.operation_kind == CheckNonClearingProof::REISSUE }
       end
 
       # Whether a delivered check is covered by active whole-payroll proof, so

@@ -125,6 +125,14 @@ class PayrollRevisionPaymentPreflight
   end
 
   def retire!(actor:, reason:)
+    # p5.04: the stop payments a whole-payroll void relies on, read again at
+    # the void itself on the actual Guam business date: every detached
+    # paycheck (voided ones too) and every earlier check a reissue replaced.
+    # A stop that lapsed at Guam midnight since the preflight rolls it back.
+    unless @single_paycheck
+      lapsed = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.whole_payroll_void_blockers(pay_period, employee_items)
+      raise PayPeriodCorrectionService::InvalidStateError, lapsed.join(". ") if lapsed.any?
+    end
     employee_items.each do |item|
       next if item.voided? || item.check_number.blank?
       item.void!(user: actor, reason: reason, payroll_obligation_retained: false)

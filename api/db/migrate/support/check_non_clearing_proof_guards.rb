@@ -50,6 +50,7 @@ module CheckNonClearingProofGuards
   RECONCILIATION_FUNCTION = /CREATE OR REPLACE FUNCTION validate_check_reconciliation_event_insert\(\).*?\$\$ LANGUAGE plpgsql;/m
   RECONCILIATION_DECLARE_ANCHOR = "  latest_effective_on date;\n"
   RECONCILIATION_NUMBER_ANCHOR = "  IF coalesce(btrim(source_number, blank_space), '') = '' OR NEW.check_number IS DISTINCT FROM source_number THEN\n"
+  RECONCILIATION_TRANSITION_ANCHOR = "  IF NEW.event_type = 'clearing_reversed' THEN\n"
   RETIRED_INSTRUMENT_SQL = <<~SQL.indent(2)
     -- p5.04: a check a detached reissue retired is reconciled under the
     -- number and amount its reissue proof names, only to record or reverse
@@ -71,18 +72,36 @@ module CheckNonClearingProofGuards
       END IF;
     END IF;
   SQL
+  # Whatever the retired check was before (prepared only, or marked for
+  # replacement), only its own clearing history decides.
+  RETIRED_TRANSITION_SQL = <<~SQL.indent(2)
+    -- p5.04: a retired check, prepared only or marked for replacement
+    -- before it was reissued, takes the bank's clearing all the same; only
+    -- its own clearing history decides.
+    IF retired_number IS NOT NULL THEN
+      source_issued := true;
+      SELECT e.event_type, e.effective_on INTO latest_event_type, latest_effective_on
+      FROM check_reconciliation_events e
+      WHERE e.payroll_item_id = NEW.payroll_item_id AND e.check_number = source_number
+        AND e.event_type IN ('cleared', 'clearing_reversed')
+      ORDER BY e.created_at DESC, e.id DESC
+      LIMIT 1;
+    END IF;
+  SQL
 
   # The check reconciliation insert guard, as db/integrity.sql defines it,
   # with (retired_instruments: true) or without the retired-check branch.
   def self.reconciliation_guard_sql(retired_instruments: true)
     original = File.read(File.expand_path("../../integrity.sql", __dir__))[RECONCILIATION_FUNCTION]
-    unless original&.include?(RECONCILIATION_DECLARE_ANCHOR) && original.include?(RECONCILIATION_NUMBER_ANCHOR)
+    anchors = [ RECONCILIATION_DECLARE_ANCHOR, RECONCILIATION_NUMBER_ANCHOR, RECONCILIATION_TRANSITION_ANCHOR ]
+    unless original && anchors.all? { |anchor| original.scan(anchor).one? }
       raise "The check reconciliation insert guard changed; review the retired-check branch"
     end
     return original unless retired_instruments
 
     original.sub(RECONCILIATION_DECLARE_ANCHOR, "#{RECONCILIATION_DECLARE_ANCHOR}  retired_number text;\n  retired_amount_cents bigint;\n")
       .sub(RECONCILIATION_NUMBER_ANCHOR, "#{RETIRED_INSTRUMENT_SQL}#{RECONCILIATION_NUMBER_ANCHOR}")
+      .sub(RECONCILIATION_TRANSITION_ANCHOR, "#{RETIRED_TRANSITION_SQL}#{RECONCILIATION_TRANSITION_ANCHOR}")
   end
 
   def self.schema_sql

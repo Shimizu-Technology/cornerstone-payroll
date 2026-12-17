@@ -310,7 +310,7 @@ class PayrollItem < ApplicationRecord
       CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
       PayrollSourceFreshness.fence_release!(pay_period) do
         policy = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy
-        policy.preloading_reissues(pay_period.company, items.map(&:id)) do
+        policy.preloading_retirements(pay_period.company, items.map(&:id)) do
           items.reject(&:voided?).each(&:ensure_financial_source_payment_ready!)
         end
         # p5.04: a detached AIRE check is re-read under lock before its bytes are served.
@@ -485,10 +485,11 @@ class PayrollItem < ApplicationRecord
     TimeTracking::FinancialCorrectionService.require_payment_ready!(self)
     PayrollSourceFreshness.require_release_ready!(pay_period)
     # p5.04: a replacement check is released only while the check it replaced
-    # is still blocked, even after the flag is turned off; never queried for
-    # a live real company in production.
+    # is still blocked, and a check proof retired is never released, even
+    # after the flag is turned off; never queried for a live real company in
+    # production.
     if Timekeeping::Retirement::DetachedCheckCorrectionGate.eligible_scope?(company)
-      Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.verify_replacement_release!(self)
+      Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.verify_release!(self)
     end
   rescue TimeTracking::FinancialCorrectionService::Error, PayrollSourceFreshness::Error => e
     raise ArgumentError, e.message

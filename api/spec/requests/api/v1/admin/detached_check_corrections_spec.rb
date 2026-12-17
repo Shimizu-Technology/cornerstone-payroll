@@ -196,7 +196,7 @@ RSpec.describe "Detached legacy check corrections", :check_write_guard, :detache
       it "never runs the proof check for a live real company in production, even with the flag on" do
         allow(Rails.env).to receive(:production?).and_return(true)
         expect(Timekeeping::Retirement::DetachedCheckCorrectionGate.eligible_scope?(check.company)).to be(false)
-        expect(policy).not_to receive(:verify_replacement_release!)
+        expect(policy).not_to receive(:verify_release!)
         expect(CheckNonClearingProof).not_to receive(:where)
         item.reload.ensure_financial_source_payment_ready!
       end
@@ -338,7 +338,7 @@ RSpec.describe "Detached legacy check corrections", :check_write_guard, :detache
         end.to raise_error(policy::Refusal, policy::STALE_PDF)
         expect do
           PayrollItem.record_batch_download!(check.period, [ stale ], user: check.admin)
-        end.to raise_error(policy::Refusal, policy::STALE_PDF)
+        end.to raise_error(policy::Refusal, policy::RETIRED_PDF) # the stale copy still names the retired #9000
         run = instance_double(CheckPrintRun, company_id: check.company.id, pay_period_id: check.period.id, pay_period: check.period,
           manifest: [ { "source_type" => "payroll_item", "source_id" => item.id, "check_number" => "9000", "amount" => "512.34" } ])
         expect do

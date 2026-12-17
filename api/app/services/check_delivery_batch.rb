@@ -59,8 +59,8 @@ class CheckDeliveryBatch
           # Loads rendering inputs, instrument and delivery events and packages
           # once for the batch, reusing what was rendered before the locks.
           review = CheckIssueReview.new(items, prerendered: prerendered)
-          # p5.04: every check's reissue proofs in one query, not one per check.
-          Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.preloading_reissues(@pay_period.company, items.map(&:id)) do
+          # p5.04: every check's retirement proofs in one query, not one per check.
+          Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.preloading_retirements(@pay_period.company, items.map(&:id)) do
             items.each do |item|
               next unless deliver(item, reviewed.fetch(item.id), effective_on, year_confirmed, review)
 
