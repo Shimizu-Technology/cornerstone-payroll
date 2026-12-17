@@ -198,6 +198,7 @@ export const EMPLOYEE_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/sign-in' },
   { path: '/activate' },
   { path: '/sign-up' },
+  { path: '/sign-up/phone' },
   { path: '/sign-up/done' },
   { path: '/claim' },
   { path: '/add-access' },

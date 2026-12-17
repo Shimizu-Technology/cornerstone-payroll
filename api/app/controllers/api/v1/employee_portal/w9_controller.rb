@@ -25,7 +25,7 @@ module Api
         end
 
         rescue_from W9SigningService::PortalVerificationExpired do
-          render_reverification_required(level: MfaPolicy.step_up_level)
+          render_reverification_required(level: MfaPolicy.step_up_level(user: current_user))
         end
 
         rescue_from W9SigningService::GateBlocked do |error|

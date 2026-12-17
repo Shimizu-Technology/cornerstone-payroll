@@ -732,6 +732,17 @@ module Api
             }, status: :unprocessable_entity
           end
 
+          # A phone-only employee's text code is their second step: resetting
+          # it would leave the password alone guarding the account until
+          # someone enrolls a new one. They are recovered in person with
+          # Replace phone login instead (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md §5).
+          if @user.phone_sign_in?
+            return render json: {
+              error: "This person signs in with their phone. Check who they are in person, then use Replace phone login on their Employee app panel.",
+              code: "phone_login_use_replace", nothing_changed: true
+            }, status: :unprocessable_entity
+          end
+
           run_two_step_action(action: :reset, identity_check_method: identity_check, sign_out: params[:sign_out] != false,
             setup_token: params[:setup_token].is_a?(String) ? params[:setup_token] : nil)
         end
@@ -893,6 +904,9 @@ module Api
             [ "#{name}'s login or your own access changed. Nothing was changed. Reload the page and try again.", :conflict ]
           when :impersonated
             [ "Exit Sign in as before resetting two-step sign-in.", :forbidden ]
+          when :phone_login_use_replace
+            [ "This person signs in with their phone. Check who they are in person, then use Replace phone login on their Employee app panel.",
+              :unprocessable_entity ]
           else
             [ "Payroll couldn't reach the sign-in service. Nothing was changed. Try again in a few minutes.", :bad_gateway ]
           end

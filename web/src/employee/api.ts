@@ -47,7 +47,8 @@ export type EmployeeApiErrorKind =
   | 'mfa_enrollment_required' | 'mfa_required' | 'employee_app_unavailable'
   | 'email_code_daily_limit' | 'emergency_contact_limit' | 'personal_email_required' | 'address_on_file_changed'
   | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated' | 'terms_acceptance_required'
-  | 'email_mismatch' | 'code_retired'
+  | 'email_mismatch' | 'code_retired' | 'phone_sign_in_off' | 'phone_code_only' | 'phone_number_unsupported'
+  | 'password_required' | 'password_rejected'
   | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
   | 'already_on_break' | 'not_on_break' | 'break_mismatch' | 'overlapping_break'
   | 'active_break_end_required' | 'no_active_break' | 'inconsistent_active_break' | 'invalid_break_time'
@@ -193,8 +194,17 @@ export function errorForStatus(
   if (status === 403 && code === 'employee_app_unavailable') return new EmployeeApiError('employee_app_unavailable', status);
   // Sign-up and claim name these only after the invite check passed
   // (EmployeeLinks::EMAIL_MISMATCH, CODE_RETIRED), so they reveal nothing.
-  if ((status === 403 || status === 422) && (code === 'email_mismatch' || code === 'code_retired')) {
+  if ((status === 403 || status === 422) && (code === 'email_mismatch' || code === 'code_retired' || code === 'phone_sign_in_off'
+    || code === 'phone_code_only')) {
     return new EmployeeApiError(code, status);
+  }
+  // About the typed number alone, answered before any invite check; names the allowed places.
+  if (status === 422 && code === 'phone_number_unsupported') {
+    return new EmployeeApiError('phone_number_unsupported', status, null, null, record(body));
+  }
+  // The chosen password: missing, or refused by Clerk with its own reason (after the invite check passed).
+  if (status === 422 && (code === 'password_required' || code === 'password_rejected')) {
+    return new EmployeeApiError(code, status, null, null, record(body));
   }
   // Any other 403 is treated like 404 so nothing leaks.
   if (status === 403 || status === 404) return new EmployeeApiError('not_found', status);
@@ -1018,15 +1028,21 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       return parseDeliveryConsents(await request<unknown>('/employee/delivery_consents/keep_paper', { linkId, method: 'POST', body: { kind } }));
     },
     /**
-     * Sign-up, before any session: the invite check and the email in one call.
-     * `sign_up` opens Clerk's sign-up; `sign_in` means this email can't start
-     * a new account here (it may already have one).
+     * Sign-up, before any session: the invite check and the email (or phone)
+     * in one call. `sign_up` opens Clerk's sign-up; `sign_in` means this email
+     * or phone can't start a new account here (it may already have one);
+     * `sign_in_phone` means sign in with a text code to finish.
      */
-    async activate(check: IdentityCheck, account: { email: string; useForNotices: boolean; termsVersion: string | null }, pageOrigin: string): Promise<ActivationOutcome> {
+    async activate(
+      check: IdentityCheck,
+      account: { email: string; useForNotices: boolean; termsVersion: string | null } | { phone: string; password: string; termsVersion: string | null },
+      pageOrigin: string,
+    ): Promise<ActivationOutcome> {
       const body = {
         ...identityBody(check),
-        email: account.email.trim(),
-        use_for_notices: account.useForNotices,
+        // A phone sign-up sends the phone instead of the email (`sign_in_phone`).
+        // A phone sign-up's password goes to Clerk only; Payroll never keeps it.
+        ...('phone' in account ? { phone: account.phone.trim(), password: account.password } : { email: account.email.trim(), use_for_notices: account.useForNotices }),
         ...(account.termsVersion ? { terms_version: account.termsVersion } : {}),
       };
       const outcome = parseActivation(await request<unknown>('/employee/activation', { method: 'POST', body, anonymous: true }), pageOrigin);
@@ -1045,7 +1061,12 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     },
     /** After Clerk sign-up: /auth/me runs the invitation bind (M4-2 step 3). */
     async bindAccount(): Promise<void> {
-      await readJson<unknown>(await send(authMeUrl(base), {}, 'application/json'));
+      const me = record(await readJson<unknown>(await send(authMeUrl(base), {}, 'application/json')));
+      // /auth/me answers 200 without binding while the session still needs
+      // its second step (AuthController#render_mfa_required), so set it up first.
+      if (me?.mfa_required === true && me.mfa_verified === false) {
+        throw new EmployeeApiError(me.code === 'mfa_required' ? 'mfa_required' : 'mfa_enrollment_required', 403);
+      }
     },
   };
 }

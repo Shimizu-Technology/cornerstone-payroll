@@ -8,6 +8,11 @@
 # (invite, resend, reset, sign-up, bind, claim, and later retire, revoke and
 # the expiry sweep), and on contact edits:
 #
+# Clerk calls happen outside transactions, with two exceptions that hold one
+# login's row lock (never a link's) across them so a binding can't race:
+# PayrollInvitation#send_invite and #start_phone_sign_up, and Resend's
+# close_phone_sign_up!.
+#
 #   0. the company row, always first when a path takes it:
 #      - contact edits (staff, client, bulk hygiene): company.lock!, FOR UPDATE;
 #      - invite and resend (lock_for_issuance!): FOR SHARE for a demo, which
@@ -32,8 +37,7 @@
 # login didn't change. Bind is the one exception, because PayrollInvitation
 # locks the login before it starts: after the link it takes the company and
 # then the employee without waiting (Bind.locked_email_on_file), and fails
-# closed while a contact edit holds either. Clerk calls always happen outside
-# transactions.
+# closed while a contact edit holds either.
 module EmployeeLinks
   class Error < StandardError; end
   class Forbidden < Error; end
@@ -111,6 +115,68 @@ module EmployeeLinks
     :email_mismatch unless same_email?(email_on_file, email) && same_email?(link.invite_email, email)
   end
 
+  PHONE_SIGN_IN_OFF = "Phone sign-up isn't available for this employer. Use your email, or ask your manager."
+  PHONE_CODE_ONLY = "Phone sign-up needs the printed sign-up code from your employer. Use your email, or ask your " \
+    "manager for a printed code."
+
+  # Phone sign-up and sign-in (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md): the
+  # company turned it on, and never for a demo, whose logins are tied to its
+  # list of allowed email addresses. Only while two-step sign-in is required
+  # (REQUIRE_MFA): without it a text code would be the whole sign-in and the
+  # whole step-up, so a SIM swap alone would open the account.
+  def self.phone_sign_in_allowed?(company)
+    MfaPolicy.enabled? && company.present? && !company.demo? && !company.organization&.demo? &&
+      CompanyFeatures.for(company).phone_sign_in?
+  end
+
+  # phone_sign_in_allowed?, and Clerk set up so a text code is only ever the
+  # second step (ClerkPhoneSignInGuard). For starting and finishing a phone
+  # sign-up; the public branding uses phone_sign_in_allowed? alone.
+  def self.phone_sign_up_ready?(company)
+    phone_sign_in_allowed?(company) && ClerkPhoneSignInGuard.safe?
+  end
+
+  # Why a phone sign-up can't finish, or nil when it can. Only a code staff
+  # printed: staff checked the person in person, and a phone proves nothing
+  # about the employee record. An emailed invite is for a person with an email.
+  #
+  # email_on_file: :locked when the caller couldn't take the employee's row
+  # lock (refused, as for an email sign-up).
+  def self.sign_up_phone_refusal(link, email_on_file: nil)
+    return :locked if email_on_file == :locked
+    return :phone_sign_in_off unless phone_sign_up_ready?(link.company)
+    return if staff_printed_code?(link)
+
+    :phone_code_only
+  end
+
+  # Frees a phone held only by phone sign-ups that closed before anyone ever
+  # signed in (never bound, closed with their link), so the number can sign
+  # up again anywhere. Their Clerk users can't bind (no nonce, no pointer).
+  # True when one was freed.
+  #
+  # The sign-up check already holds the link (step 3), so these other logins
+  # are taken without waiting (as Bind.locked_email_on_file does): while
+  # another request holds one, nothing is freed and the sign-up answers
+  # sign_in, rather than waiting out of lock order.
+  def self.release_closed_phone_sign_ups!(phone, keep_user_id: nil)
+    scope = User.portal_employee.where(sign_in_phone_e164: phone, active: false, clerk_id: nil, email: nil,
+      deactivation_reason: "pending_sign_up_closed")
+    scope = scope.where.not(id: keep_user_id) if keep_user_id
+    User.transaction(requires_new: true) do
+      ids = scope.lock("FOR NO KEY UPDATE NOWAIT").pluck(:id)
+      ids.any? && User.where(id: ids).update_all(sign_in_phone_e164: nil, updated_at: Time.current).positive?
+    end
+  rescue ActiveRecord::LockWaitTimeout
+    false
+  end
+
+  def self.login_phone_taken?(phone, except_user_id: nil)
+    scope = User.where(sign_in_phone_e164: phone)
+    scope = scope.where.not(id: except_user_id) if except_user_id
+    scope.exists?
+  end
+
   # Clerk verification strategies where the person proved they receive mail
   # at the address (a code, a link, or an email provider's sign-in).
   PROVEN_STRATEGIES = /\A(?:email_code|email_link|from_oauth_[a-z_]+)\z/
@@ -185,7 +251,10 @@ module EmployeeLinks
   # all) keeps its reason and time, so an admin-deactivated row never becomes
   # a reusable pending_sign_up_closed one.
   def self.pending_closure_attributes(pending)
-    attributes = { invite_nonce_digest: nil, invite_nonce_expires_at: nil }
+    # A phone sign-up's Clerk user is left unbindable (no nonce) and named by
+    # no login, so a later sign-up with that phone can remove it
+    # (PayrollInvitation#remove_orphan_phone_user).
+    attributes = { invite_nonce_digest: nil, invite_nonce_expires_at: nil, pending_clerk_user_id: nil }
     return attributes unless pending.active?
 
     attributes.merge(active: false, deactivated_at: ApplicationRecord.database_now,

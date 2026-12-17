@@ -491,7 +491,7 @@ Rails.application.routes.draw do
         get "employee_app_rollout/:company_id/batches/:batch_id", to: "employee_app_rollouts#invite_batch"
         get "employees/:employee_id/employee_app", to: "employee_app_rollouts#employee"
         post "employees/:employee_id/employee_app/:operation", to: "employee_app_rollouts#change",
-          constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up/ }
+          constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up|replace_phone_login/ }
         resource :employee_app_settings, only: [ :show ] do
           patch :branding, action: :update_branding
           put :help_contacts, action: :update_help_contacts
@@ -999,7 +999,7 @@ Rails.application.routes.draw do
         get "employee_app_rollout/:company_id/batches/:batch_id", to: "employee_app_rollouts#invite_batch"
         get "employees/:employee_id/employee_app", to: "employee_app_rollouts#employee"
         post "employees/:employee_id/employee_app/:operation", to: "employee_app_rollouts#change",
-          constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up/ }
+          constraints: { operation: /invite|resend|unlock|revoke|reset_sign_up|replace_phone_login/ }
         # M4-9d: lift the Milestone 4 lock for the selected company (org admins).
         resource :employee_app_switch, only: [ :show, :update ], format: false do
           put :early_access, action: :set_early_access
