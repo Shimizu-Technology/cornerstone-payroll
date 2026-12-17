@@ -23,6 +23,9 @@ module ClientOperatingProfiles
   #   audit says provenance_only and records the resolved values it changed
   #   (resolved_before_values / resolved_after_values), so
   #   operating_profiles:parity keeps replaying stored options.
+  # - a change to nothing but TodayForwardWriter::KEYS (settings pay never
+  #   reads) may start today. Saved with anything else, it follows the
+  #   draft pay period rule above and the whole save is refused without one.
   class UpdateService
     class Invalid < StandardError; end
     class Forbidden < StandardError; end
@@ -64,11 +67,13 @@ module ClientOperatingProfiles
         next save_profile!(blocked, amend: true) if blocked
         next save_provenance_today!(previous) if provenance_only? && @effective_on == PayrollBusinessClock.today
 
+        next save_today_forward! if today_forward_only? && @effective_on == PayrollBusinessClock.today
+
         # Reset keys count as changes, so a lifecycle rollback riding with a
         # reset never takes the immediate-rollback or failed-activation amend.
         dates = EffectiveDates.new(company: @company, latest: previous, changed_keys: (@changes.keys + @reset_keys).uniq,
           changes: @changes)
-        dates.validate!(@effective_on)
+        validate_dates!(dates)
         previous ||= create_baseline!
         save_profile!(previous, amend: dates.amend?(@effective_on))
       end
@@ -78,6 +83,25 @@ module ClientOperatingProfiles
 
     def provenance_only?
       @changes.empty?
+    end
+
+    def today_forward_only?
+      @reset_keys.empty? && TodayForwardWriter.only?(@changes.keys)
+    end
+
+    def save_today_forward!
+      require_setting_modules!
+      TodayForwardWriter.new(company: @company, actor: @actor, changes: @changes, reason: @reason.strip,
+        lock_version: @lock_version, today: @effective_on).call
+    end
+
+    def validate_dates!(dates)
+      dates.validate!(@effective_on)
+    rescue Invalid
+      raise unless @effective_on == PayrollBusinessClock.today && (@changes.keys & TodayForwardWriter::KEYS).any?
+
+      raise Invalid, "Nothing was saved. Phone sign-in, former employee access and the year-end contact can start today only when " \
+        "you save them on their own. Save the other changes separately, from the start of a draft pay period."
     end
 
     # A reset or adoption alone, effective today. See the class comment.
@@ -323,6 +347,10 @@ module ClientOperatingProfiles
       if after[LIFECYCLE_MODE] == "client_managed" && before[LIFECYCLE_MODE] != "client_managed"
         PlatformEntitlements.require_switch!(@company, EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL)
       end
+      require_setting_modules!
+    end
+
+    def require_setting_modules!
       @changes.each do |key, value|
         option = PlatformConfigCatalog.option_for(key)
         next unless option && option.owning_module != "core.payroll"

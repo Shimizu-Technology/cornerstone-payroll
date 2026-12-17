@@ -769,6 +769,11 @@ class OperatingProfileCatalog
       raw_options.is_a?(Hash) && fetch_nested_value(raw_options, OPTION_BY_ID.fetch(id.to_s).path).first
     end
 
+    # Writes one option into raw stored options, leaving the rest as stored.
+    def write_option(raw_options, id, value)
+      write_nested_value(raw_options, OPTION_BY_ID.fetch(id.to_s).path, value)
+    end
+
     # default_on: the date an unset follows-default setting resolves on (its
     # firm default is dated), so two versions compared on one date agree.
     def values_for(profile, on: profile.effective_on, default_on: on)
