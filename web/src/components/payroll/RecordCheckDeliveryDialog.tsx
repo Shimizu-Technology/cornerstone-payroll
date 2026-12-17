@@ -79,6 +79,7 @@ export function RecordCheckDeliveryDialog({ item, payDate, readOnly = false, onC
         // again, say what changed, and ask again.
         if (isStaleCheckListCode(code)) {
           setAttested(false);
+          setYearConfirmed(false);
           const now = await review.reload();
           setChangedNotice(reviewChangedNotice(outcome.message, [ reviewed ], now));
           await Promise.resolve(onStale?.(outcome.message)).catch(() => undefined);

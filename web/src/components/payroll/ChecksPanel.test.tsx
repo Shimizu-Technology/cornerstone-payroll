@@ -186,18 +186,23 @@ describe('ChecksPanel when a batch is refused because a check changed', () => {
     await waitFor(() => expect(apiMocks.list).toHaveBeenCalledTimes(2));
   });
 
-  it('asks for the year confirmation again after a refusal, even when the reloaded check is the same', async () => {
+  it.each([
+    ['Record Issued', 'Record check issued', 'Record Issued'],
+    ['Record all as issued (1)', 'Record 1 check as issued', 'Record 1 as issued'],
+  ])('asks for the year confirmation again after a refusal, even when the reloaded check is the same (%s)', async (open, title, save) => {
     vi.clearAllMocks();
     apiMocks.list.mockResolvedValue({ checks: [check], direct_deposit_items: [], meta });
-    apiMocks.markDelivered.mockRejectedValueOnce(Object.assign(new Error('A check changed.'), { data: { error: 'A check changed.', code: 'check_changed' } }));
+    const refusal = Object.assign(new Error('A check changed.'), { data: { error: 'A check changed.', code: 'check_changed' } });
+    if (title === 'Record check issued') apiMocks.markDelivered.mockRejectedValueOnce(refusal);
+    else apiMocks.markAllDelivered.mockRejectedValueOnce(refusal);
     render(<ChecksPanel payPeriod={{ id: 8, status: 'committed', pay_date: '2025-12-31' } as PayPeriod} />);
 
-    fireEvent.click((await screen.findAllByRole('button', { name: 'Record Issued' }))[0]);
-    const dialog = screen.getByRole('dialog', { name: 'Record check issued' });
+    fireEvent.click((await screen.findAllByRole('button', { name: open }))[0]);
+    const dialog = screen.getByRole('dialog', { name: title });
     await within(dialog).findByRole('list', { name: 'Checks to record' });
     fireEvent.click(within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }));
     fireEvent.click(within(dialog).getByRole('checkbox', { name: 'Confirm the issue year' }));
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Record Issued' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: save }));
 
     expect(await within(dialog).findByText('Nothing was recorded. A check changed.')).toBeTruthy();
     expect((within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }) as HTMLInputElement).checked).toBe(false);

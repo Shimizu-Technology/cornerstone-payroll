@@ -100,6 +100,7 @@ export function RecordChecksIssuedDialog({ payPeriodId, checks, payDate, readOnl
         // person reviews what's there now.
         if (isStaleCheckListCode(code)) {
           setAttested(false);
+          setYearConfirmed(false);
           const now = await review.reload();
           setChangedNotice(reviewChangedNotice(outcome.message, rows, now));
           await Promise.resolve(onStale?.(outcome.message)).catch(() => undefined);
