@@ -1,6 +1,6 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { checksApi } from '@/services/api';
 import type { CheckItem } from '@/types';
 import { Button } from '@/components/ui/button';
@@ -39,14 +39,15 @@ export function RecordCheckDeliveryDialog({ item, payDate, readOnly = false, onC
   const lastReviewed = useRef(reviewed);
   if (reviewed) lastReviewed.current = reviewed;
   const shown = reviewed ?? lastReviewed.current;
-  // The confirmations are about this exact check; a changed review needs them again.
-  const confirmedFingerprint = useRef(reviewed?.fingerprint);
-  useEffect(() => {
-    if (!reviewed || confirmedFingerprint.current === reviewed.fingerprint) return;
-    confirmedFingerprint.current = reviewed.fingerprint;
+  // The confirmations are about this exact check; a reloaded or changed review needs them again.
+  // Reset while rendering, not in an effect: a late effect could clear a box ticked after the review showed.
+  const reviewedFingerprint = reviewed?.fingerprint ?? null;
+  const [confirmedFingerprint, setConfirmedFingerprint] = useState(reviewedFingerprint);
+  if (confirmedFingerprint !== reviewedFingerprint) {
+    setConfirmedFingerprint(reviewedFingerprint);
     setAttested(false);
     setYearConfirmed(false);
-  }, [reviewed]);
+  }
   const yearMessage = issueYearMismatch(payDate ?? reviewed?.check_date, deliveredOn) ?? serverYearMessage;
   const [saving, setSaving] = useState(false);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
@@ -78,6 +79,7 @@ export function RecordCheckDeliveryDialog({ item, payDate, readOnly = false, onC
         // again, say what changed, and ask again.
         if (isStaleCheckListCode(code)) {
           setAttested(false);
+          setYearConfirmed(false);
           const now = await review.reload();
           setChangedNotice(reviewChangedNotice(outcome.message, [ reviewed ], now));
           await Promise.resolve(onStale?.(outcome.message)).catch(() => undefined);
