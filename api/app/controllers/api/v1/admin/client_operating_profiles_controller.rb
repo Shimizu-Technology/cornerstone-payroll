@@ -138,6 +138,7 @@ module Api
             history: profiles.map { |profile| profile.id == features.profile.id ? effective : serialize_profile(profile) },
             lock_version: profiles.first&.lock_version || 0,
             available_effective_dates: available_dates.map(&:iso8601),
+            today_forward_keys: ClientOperatingProfiles::TodayForwardWriter::KEYS,
             workbook_overtime_defaults: workbook_overtime_defaults(available_dates),
             workbook_setup: workbook_setup,
             hours_sources: HoursSources::Configuration.new(@target_company, on: as_of).payload,

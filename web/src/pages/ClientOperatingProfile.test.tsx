@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -76,14 +76,17 @@ async function fillDraft() {
   return user;
 }
 
+const guamTime = (time: string) => new Date(`${time}+10:00`);
+
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.useFakeTimers({ toFake: ['Date'], now: guamTime('2026-11-23T09:00:00') });
   authMocks.signedIn = false;
   authMocks.capabilities = [];
   vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture);
 });
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('Client operating profile editor', () => {
   it.each([
@@ -400,6 +403,102 @@ describe('Client operating profile editor', () => {
     const help = screen.getByText('These changes need a draft pay period to start in, and none is available yet. Create the next pay period, then save.');
     expect(screen.getByLabelText('Effective date').getAttribute('aria-describedby')).toBe(help.id);
     expect(help.closest('[role="alert"]')).toBeNull();
+  });
+
+  describe('settings that can start today', () => {
+    const phone: CatalogEntry = { ...baseEntry, requires: [], id: 'employee_portal.phone_sign_in', label: 'Employees can sign in with a phone number',
+      section: 'employee_portal', storage: 'option', type: 'boolean', default: false, allowed: [true, false] };
+    const withPhone = { ...fixture, catalog: [...catalog, phone], editable_keys: [...fixture.editable_keys, phone.id],
+      available_effective_dates: [] as string[], today_forward_keys: [phone.id] };
+
+    it('saves one from today with no draft pay period open', async () => {
+      vi.mocked(operatingProfileApi.get).mockResolvedValue(withPhone);
+      const saved = { ...version, version: 2, effective_on: fixture.as_of };
+      vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...withPhone, saved });
+      open();
+
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: phone.label }), 'on');
+      const date = screen.getByLabelText('Effective date') as HTMLSelectElement;
+      expect(date.value).toBe('2026-11-23');
+      expect(within(date).getByRole('option', { name: 'Today (2026-11-23)' })).toBeTruthy();
+      expect(screen.getByText('These settings don’t affect pay, so they can start today.')).toBeTruthy();
+      await user.type(screen.getByLabelText('Reason for change'), 'Staff have no email');
+      await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+      expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
+        effective_on: '2026-11-23', changes: { [phone.id]: true },
+      }));
+    });
+
+    it.each([
+      [['2026-12-06'], 'The version scheduled for Dec 6, 2026 gets them too.'],
+      [['2026-12-20', '2026-12-06'], 'The versions already scheduled get them too.'],
+    ])('says scheduled versions get the change too (%s)', async (dates, help) => {
+      const scheduled = dates.map((effective_on, index) => ({ ...version, id: 90 - index, version: 9 - index, effective_on }));
+      vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...withPhone, history: [...scheduled, ...fixture.history] });
+      open();
+      await userEvent.setup().selectOptions(await screen.findByRole('combobox', { name: phone.label }), 'on');
+      expect(screen.getByText(`These settings don’t affect pay, so they can start today. ${help}`)).toBeTruthy();
+    });
+
+    describe('on a page left open past Guam midnight', () => {
+      const overnight = { ...withPhone, available_effective_dates: ['2026-12-06'],
+        history: [{ ...version, id: 9, version: 2, effective_on: '2026-11-24' }, ...fixture.history] };
+      const passMidnight = () => act(() => {
+        vi.setSystemTime(guamTime('2026-11-24T00:00:05'));
+        window.dispatchEvent(new Event('focus'));
+      });
+      const start = async () => {
+        vi.mocked(operatingProfileApi.get).mockResolvedValue(overnight);
+        vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...overnight, saved: version });
+        open();
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: phone.label }), 'on');
+        await user.type(screen.getByLabelText('Reason for change'), 'Staff have no email');
+        return { user, date: screen.getByLabelText('Effective date') as HTMLSelectElement };
+      };
+      const submitted = async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+        return vi.mocked(operatingProfileApi.update).mock.calls[0][1].effective_on;
+      };
+
+      it.each(['left as Today', 'picked Today'])('saves the new day when the date was %s', async choice => {
+        const { user, date } = await start();
+        if (choice === 'picked Today') {
+          await user.selectOptions(date, '2026-12-06');
+          await user.selectOptions(date, '2026-11-23');
+        }
+        expect(screen.getByText(/The version scheduled for Nov 24, 2026 gets them too/)).toBeTruthy();
+        passMidnight();
+        expect(date.value).toBe('2026-11-24');
+        expect(within(date).getAllByRole('option', { name: /^Today/ }).map(option => option.textContent)).toEqual(['Today (2026-11-24)']);
+        expect(within(date).queryByRole('option', { name: /2026-11-23/ })).toBeNull();
+        // That version is in effect now, so it's no longer scheduled.
+        expect(screen.queryByText(/gets them too/)).toBeNull();
+        expect(await submitted(user)).toBe('2026-11-24');
+      });
+
+      it('keeps a draft pay period date someone picked', async () => {
+        const { user, date } = await start();
+        await user.selectOptions(date, '2026-12-06');
+        passMidnight();
+        expect(date.value).toBe('2026-12-06');
+        expect(await submitted(user)).toBe('2026-12-06');
+      });
+    });
+
+    it('waits for a draft pay period once a pay setting changes too, and says they can be saved apart', async () => {
+      vi.mocked(operatingProfileApi.get).mockResolvedValue(withPhone);
+      open();
+
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: phone.label }), 'on');
+      await user.type(screen.getByLabelText('Reason for change'), 'Staff have no email');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Tips default' }), 'already_paid_out');
+      expect((screen.getByLabelText('Effective date') as HTMLSelectElement).value).toBe('');
+      expect(screen.getByText(/can start today if you save them on their own\. These changes need a draft pay period/)).toBeTruthy();
+      expect((screen.getByRole('button', { name: 'Save operating profile' }) as HTMLButtonElement).disabled).toBe(true);
+    });
   });
 
   it('shows the real state of a setting the employee app switch controls and links there', async () => {
