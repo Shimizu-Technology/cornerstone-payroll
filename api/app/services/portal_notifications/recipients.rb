@@ -228,7 +228,7 @@ module PortalNotifications
           event.event_type == "tax_form_paper_required" && subject.company_id == event.company_id &&
             subject.paper_due_on.present? && subject.paper_mailed_on.nil? &&
             CompanyFeatures.for(event.company).employee_portal_feature?(:tax_forms)
-        when ClientDocument then !subject.archived? && (event.audience == "staff" || subject.visible_to_client?)
+        when ClientDocument then !subject.archived? && (event.audience == "staff" || ClientDocumentAccess.new(company: event.company).visible?(subject))
         when ClientPortalThread, EmployeeChangeRequest, EmployeeContactChangeToConfirm, PayrollSubmissionPeriod, PayPeriod then subject.company_id == event.company_id
         else false
         end

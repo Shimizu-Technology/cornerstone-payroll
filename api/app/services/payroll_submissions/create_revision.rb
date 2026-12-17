@@ -237,7 +237,9 @@ module PayrollSubmissions
     def kept_documents(current, keep_ids)
       return [] if keep_ids.empty?
 
-      available = current ? current.submission_documents.to_a.index_by(&:client_document_id) : {}
+      access = ClientDocumentAccess.new(company: @company, user: @actor)
+      links = current ? current.submission_documents.includes(:client_document).select { |link| access.visible?(link.client_document) } : []
+      available = links.index_by(&:client_document_id)
       missing = keep_ids.reject { |id| available.key?(id) }
       raise FileSet::Invalid, { "keep_document_ids" => [ "Only files from the current revision can be carried forward" ] } if missing.any?
 

@@ -272,7 +272,7 @@ RSpec.describe EmployeeW4SummaryBuilder do
       approval_status: "verified"
     )
 
-    client_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 5, 1), audience: :client).call
+    client_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 5, 1), audience: :client, viewer: client_manager).call
     client_by_id = client_summary[:elections].index_by { |row| row[:id] }
 
     expect(client_summary.to_json).not_to include("Dana Staff", "Client internal binder ref")
@@ -723,7 +723,7 @@ RSpec.describe EmployeeW4SummaryBuilder do
     )
 
     staff_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 1), audience: :staff).call
-    client_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 1), audience: :client).call
+    client_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 1), audience: :client, viewer: client_manager).call
 
     expect(staff_summary[:employee]).to include(ssn_last_four: "3456", ssn_masked: "***-**-3456")
     expect(staff_summary.to_json).not_to include("900–12–3456", "900123456", "12–3456789")
@@ -1246,7 +1246,7 @@ RSpec.describe EmployeeW4SummaryBuilder do
     )
 
     staff_view = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 1), audience: :staff).call
-    client_view = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 1), audience: :client).call
+    client_view = described_class.new(employee: employee, as_of_pay_date: Date.new(2026, 6, 1), audience: :client, viewer: client_manager).call
 
     expect(staff_view[:exempt_renewal]).to include(flagged: true, election_id: staff_election.id)
     expect(client_view[:exempt_renewal]).to include(flagged: false, status: "none")
@@ -1276,7 +1276,7 @@ RSpec.describe EmployeeW4SummaryBuilder do
       file_size: 1024,
       visible_to_client: true
     )
-    client_visible_view = described_class.new(employee: client_emp, as_of_pay_date: Date.new(2026, 6, 1), audience: :client).call
+    client_visible_view = described_class.new(employee: client_emp, as_of_pay_date: Date.new(2026, 6, 1), audience: :client, viewer: client_manager).call
     expect(client_visible_view[:exempt_renewal]).to include(flagged: true, election_id: client_election.id)
 
     # Possible-exempt paycheck signal with $0 override softens client wording (no "override" phrasing)
@@ -1304,7 +1304,7 @@ RSpec.describe EmployeeW4SummaryBuilder do
     )
 
     staff_signal = described_class.new(employee: signal_emp, as_of_pay_date: Date.new(2026, 6, 1), audience: :staff).call
-    client_signal = described_class.new(employee: signal_emp, as_of_pay_date: Date.new(2026, 6, 1), audience: :client).call
+    client_signal = described_class.new(employee: signal_emp, as_of_pay_date: Date.new(2026, 6, 1), audience: :client, viewer: client_manager).call
     expect(staff_signal.dig(:exempt_renewal, :notice)).to include("override")
     expect(client_signal[:exempt_renewal]).to include(flagged: true, possible_exempt: true, status: "possible_exempt")
     expect(client_signal.dig(:exempt_renewal, :notice)).not_to match(/override/i)
@@ -1435,7 +1435,7 @@ RSpec.describe EmployeeW4SummaryBuilder do
       approval_status_label: "Tax agency release directive"
     )
 
-    client_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 5, 15), audience: :client).call
+    client_summary = described_class.new(employee: employee, as_of_pay_date: Date.new(2027, 5, 15), audience: :client, viewer: client_manager).call
     client_by_id = client_summary[:elections].index_by { |row| row[:id] }
     expect(client_by_id.fetch(paper_exempt.id)[:entered_by_name]).to eq("Cornerstone")
     expect(client_by_id.fetch(lapse.id)[:entered_by_name]).to eq("System")

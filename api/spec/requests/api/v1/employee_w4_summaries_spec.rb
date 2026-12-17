@@ -220,6 +220,12 @@ RSpec.describe "Employee W-4 summary API", type: :request do
         visible_to_client: true
       )
 
+      # Onboarding files reach client users only while this setting is on.
+      company.client_operating_profiles.create!(
+        effective_on: PayrollBusinessClock.today - 1, version: 1, offering: "payroll_portals", hours_source: "manual",
+        client_portal_enabled: true, options: { client_portal: { sensitive_documents_visible: true } }
+      )
+
       [ client_manager, client_viewer ].each do |client_user|
         get client_path, params: { pay_date: "2026-06-01" }, headers: headers_for(client_user)
         expect(response).to have_http_status(:ok), response.body

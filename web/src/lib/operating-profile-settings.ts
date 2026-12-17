@@ -5,10 +5,6 @@ import type { CatalogEntry, SettingValue } from '@/services/operating-profile';
 export function readSettingValue(field: CatalogEntry, draft: SettingValue): SettingValue {
   if (typeof draft !== 'string') return draft;
   if (field.type === 'nullable_string_array') return commaSeparatedItems(draft);
-  if (field.type === 'uploaders' && draft !== 'all_client_users') {
-    const items = commaSeparatedItems(draft);
-    return items.length ? items.map(Number) : 'all_client_users';
-  }
   return draft;
 }
 
