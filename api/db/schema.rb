@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_17_100000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_17_120000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -3383,6 +3383,35 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_100000) do
     t.check_constraint "jsonb_typeof(counts) = 'object'::text AND jsonb_typeof(manifest) = 'object'::text", name: "ext_cutoff_carry_runs_json_check"
     t.check_constraint "source_system::text = 'aire'::text", name: "ext_cutoff_carry_runs_source_check"
   end
+  create_table "external_workforce_evidence_holds", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_system", default: "aire", null: false
+    t.string "scope_kind", null: false
+    t.bigint "snapshot_id"
+    t.bigint "employee_id"
+    t.date "covers_from"
+    t.date "covers_through"
+    t.text "reason", null: false
+    t.bigint "placed_by_user_id", null: false
+    t.datetime "placed_at", null: false
+    t.datetime "released_at"
+    t.bigint "released_by_user_id"
+    t.text "release_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "employee_id"], name: "idx_ext_wf_evidence_holds_employee", where: "(employee_id IS NOT NULL)"
+    t.index ["company_id", "snapshot_id"], name: "idx_ext_wf_evidence_holds_snapshot", where: "(snapshot_id IS NOT NULL)"
+    t.index ["company_id"], name: "idx_ext_wf_evidence_holds_active", where: "(released_at IS NULL)"
+    t.index ["placed_by_user_id"], name: "idx_ext_wf_evidence_holds_placed_by"
+    t.index ["released_by_user_id"], name: "idx_ext_wf_evidence_holds_released_by", where: "(released_by_user_id IS NOT NULL)"
+    t.check_constraint "covers_from IS NULL OR covers_through IS NULL OR covers_from <= covers_through", name: "ext_wf_evidence_holds_dates_check"
+    t.check_constraint "length(btrim(reason)) >= 10 AND length(btrim(reason)) <= 2000", name: "ext_wf_evidence_holds_reason_check"
+    t.check_constraint "released_at IS NULL AND released_by_user_id IS NULL AND release_reason IS NULL OR released_at IS NOT NULL AND released_by_user_id IS NOT NULL AND release_reason IS NOT NULL AND length(btrim(release_reason)) >= 10 AND length(btrim(release_reason)) <= 2000 AND released_at >= placed_at", name: "ext_wf_evidence_holds_release_check"
+    t.check_constraint "scope_kind::text = 'company'::text AND snapshot_id IS NULL AND employee_id IS NULL AND covers_from IS NULL AND covers_through IS NULL OR scope_kind::text = 'snapshot'::text AND snapshot_id IS NOT NULL AND employee_id IS NULL AND covers_from IS NULL AND covers_through IS NULL OR scope_kind::text = 'employee'::text AND snapshot_id IS NULL AND employee_id IS NOT NULL AND (covers_from IS NULL) = (covers_through IS NULL) OR scope_kind::text = 'date_range'::text AND snapshot_id IS NULL AND employee_id IS NULL AND covers_from IS NOT NULL AND covers_through IS NOT NULL", name: "ext_wf_evidence_holds_scope_shape_check"
+    t.check_constraint "scope_kind::text = ANY (ARRAY['company'::character varying, 'snapshot'::character varying, 'employee'::character varying, 'date_range'::character varying]::text[])", name: "ext_wf_evidence_holds_scope_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_wf_evidence_holds_source_check"
+  end
+
   create_table "external_workforce_identity_mappings", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.string "source_system", null: false
@@ -12011,6 +12040,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_100000) do
   add_foreign_key "external_workforce_cutoff_carry_runs", "companies", on_delete: :restrict
   add_foreign_key "external_workforce_cutoff_carry_runs", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_cutoff_carry_runs_snapshot", on_delete: :restrict
   add_foreign_key "external_workforce_cutoff_carry_runs", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_evidence_holds", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_evidence_holds", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_evidence_holds_employee", on_delete: :restrict
+  add_foreign_key "external_workforce_evidence_holds", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_wf_evidence_holds_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_evidence_holds", "users", column: "placed_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_evidence_holds", "users", column: "released_by_user_id", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "companies", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_employee", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "employees", column: ["proposed_employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_proposed_employee", on_delete: :restrict

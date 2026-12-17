@@ -4,7 +4,7 @@
 
 **How (lead, Dec 17, confirmed on Clerk's development instance, §13):** a phone-only employee signs in with their **phone number and a password they choose** (first factor), then **a text code to that phone** (second step). That is two real factors on one phone, like email users, with no authenticator app needed.
 
-**Status:** built behind a per-company setting that is off by default (`employee_portal.phone_sign_in`), and it works only while `REQUIRE_MFA` is on (§4). The migration (`20261217100000`) was checked against a production schema copy after the Oregon cutover. Nothing changes for any company until staff turn the setting on, and the Clerk dashboard changes in §8 are applied first.
+**Status:** built behind a per-company setting that is off by default (`employee_portal.phone_sign_in`), and it works only while `REQUIRE_MFA` is on (§4). The migration (`20261217120000`) was checked against a production schema copy after the Oregon cutover. Nothing changes for any company until staff turn the setting on, and the Clerk dashboard changes in §8 are applied first.
 
 ## 1. What exists today
 
