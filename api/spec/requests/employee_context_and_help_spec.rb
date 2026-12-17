@@ -47,7 +47,7 @@ RSpec.describe "Employee context and help", type: :request do
   describe "GET /api/v1/employee/context" do
     it "returns the employee's first name, link status, switches and no unsettled payday" do
       expect(context).to eq(
-        "first_name" => "Jordan", "status" => "active", "former_access_until" => nil, "next_payday" => nil,
+        "first_name" => "Jordan", "status" => "active", "former_access_until" => nil, "next_payday" => nil, "next_payday_expected" => false,
         "w2_delivery" => nil, "demo" => false, "features" => { "stubs" => true, "tax_forms" => false, "profile_requests" => false, "delivery_consent" => false },
         # The terms in effect (spec/support/employee_terms_acceptance.rb counts them accepted).
         "terms" => { "version" => EmployeeLinkHelpers::TEST_TERMS_VERSION, "title" => "Employee App Terms",
@@ -80,6 +80,23 @@ RSpec.describe "Employee context and help", type: :request do
 
       schedule.update_columns(frequency: "semimonthly", period_rule: "semimonthly", pay_date_rule: "semimonthly_15th_and_month_end")
       expect(context.fetch("next_payday")).to eq((today + 9).iso8601)
+    end
+
+    it "gives the confirmed schedule's expected payday until a real pay period exists, which wins" do
+      schedule = CompanyPaySchedule.create!(company: company, frequency: "biweekly", period_rule: "biweekly",
+        period_start_weekday: (today - 13).wday, period_anchor_date: today - 13, pay_date_rule: "days_after_period_end",
+        pay_date_offset_days: 5, timezone: "Pacific/Guam", effective_on: today - 13)
+      # Unconfirmed: nothing to show.
+      expect(context).to include("next_payday" => nil, "next_payday_expected" => false)
+
+      schedule.update!(source: "operator_confirmed", confirmation_status: "confirmed",
+        confirmed_by: create(:user, role: :admin, company: company), confirmed_at: Time.current, notes: "Confirmed biweekly calendar")
+      expected = PaydayRule.proposed_pay_date(schedule, today)
+      expect(context).to include("next_payday" => expected.iso8601, "next_payday_expected" => true)
+
+      create(:pay_period, company: company, company_pay_schedule: schedule, start_date: today - 13, end_date: today,
+        pay_date: today + 2, status: "draft")
+      expect(context).to include("next_payday" => (today + 2).iso8601, "next_payday_expected" => false)
     end
 
     it "gives the date of a committed correction run that replaced a voided upcoming run" do
