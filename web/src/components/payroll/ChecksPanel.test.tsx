@@ -363,7 +363,12 @@ describe('ChecksPanel earnings statements', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select earnings statement for Casey Zero' }));
     apiMocks.list.mockResolvedValue({ checks: [check], direct_deposit_items: [], earnings_statement_items: [paperStatement], meta });
     view.rerender(<FeedbackProvider><ChecksPanel payPeriod={{ id: 8, status: 'committed' } as PayPeriod} refreshToken={1} /></FeedbackProvider>);
-    await waitFor(() => expect(screen.queryByText('Casey Zero')).toBeNull());
+    // The refresh shows a loading line first, which has no Casey either; wait for the refreshed list itself.
+    await waitFor(() => {
+      expect(apiMocks.list).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('listitem', { name: 'Earnings statement for Avery Example' })).toBeTruthy();
+    });
+    expect(screen.queryByText('Casey Zero')).toBeNull();
     expect(screen.getByRole('button', { name: 'Print non-check statements' })).toBeTruthy();
   });
 
