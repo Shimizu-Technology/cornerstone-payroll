@@ -110,7 +110,8 @@ class RedirectTest(unittest.TestCase):
             home = make_home(root)
             fake = RedirectingHttps()
             for url in ("http://api.cornerstone.localhost:8443/up", "https://evil.example/up", "https://cornerstone.localhost.evil.test/up",
-                        "https://user:pw@api.cornerstone.localhost:8443/up"):
+                        "https://user:pw@api.cornerstone.localhost:8443/up",
+                        "https://@api.cornerstone.localhost:8443/up", "https://:@api.cornerstone.localhost:8443/up"):
                 with self.subTest(url), self.assertRaises(stub_session.Refused):
                     stub_session.call(str(home), "stub-bearer", "GET", url, handlers=(fake,))
             self.assertEqual(fake.seen, [])

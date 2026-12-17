@@ -149,7 +149,8 @@ class NoRedirects(urllib.request.HTTPRedirectHandler):
 
 def check_destination(url):
     parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme != "https" or not MIRROR_HOST.match(parsed.hostname or "") or parsed.username or parsed.password:
+    if parsed.scheme != "https" or not MIRROR_HOST.match(parsed.hostname or "") or \
+            parsed.username is not None or parsed.password is not None:
         raise Refused(f"stub_session.py: refusing to send a stub token to {parsed.scheme}://{parsed.hostname}: only https://*.cornerstone.localhost")
 
 

@@ -236,21 +236,36 @@ def phase_isolation(p):
     # stubs go on through the staff API (the switch page's call), so its own
     # stub reading 200 shows a 404 on Catering's is a refusal, not a switch
     # that is off or an id of the wrong kind.
-    # Changed only if it is off, and put back afterwards, so the probe runs again.
-    _, switch = p.staff("qa-admin", "GET", "/admin/employee_app_switch", company=kitchen["company_id"])
-    stubs_were_on = stub_session.switches(switch).get(STUBS_SWITCH) is True
-    if not stubs_were_on:
-        saved, answer = p.staff("qa-admin", "PATCH", "/admin/employee_app_switch", company=kitchen["company_id"],
-                                body={"changes": {STUBS_SWITCH: True}, "reason": STUBS_REASON})
-        p.check(f"Kitchen's pay stubs turn on through the staff API for the statement probe (HTTP {saved})", saved == 200, answer)
-    try:
-        statement_probe(p, kitchen, catering, evidence)
-    finally:
-        if not stubs_were_on:
-            restored, answer = p.staff("qa-admin", "PATCH", "/admin/employee_app_switch", company=kitchen["company_id"],
-                                       body={"changes": {STUBS_SWITCH: False}, "reason": STUBS_REASON})
-            p.check(f"Kitchen's pay stubs go back off after the probe (HTTP {restored})", restored == 200, answer)
+    # Changed only if it reads as off, and put back afterwards, so the probe runs
+    # again. A switch that doesn't read cleanly is left alone and the probe skipped.
+    stubs_were_on = stubs_switch(p, kitchen)
+    if p.check(f"Kitchen's pay stubs switch reads as on or off before the statement probe ({stubs_were_on})",
+               isinstance(stubs_were_on, bool)):
+        try:
+            if not stubs_were_on:
+                saved, answer = p.staff("qa-admin", "PATCH", "/admin/employee_app_switch", company=kitchen["company_id"],
+                                        body={"changes": {STUBS_SWITCH: True}, "reason": STUBS_REASON})
+                p.check(f"Kitchen's pay stubs turn on through the staff API for the statement probe (HTTP {saved})", saved == 200, answer)
+            statement_probe(p, kitchen, catering, evidence)
+        finally:
+            # The enabling PATCH may have been applied even if its answer was lost.
+            if not stubs_were_on and stubs_switch(p, kitchen) is not False:
+                p.staff("qa-admin", "PATCH", "/admin/employee_app_switch", company=kitchen["company_id"],
+                        body={"changes": {STUBS_SWITCH: False}, "reason": STUBS_REASON})
+            if not stubs_were_on:
+                p.check("Kitchen's pay stubs are off again after the probe", stubs_switch(p, kitchen) is False)
     p.save("isolation-evidence.json", evidence)
+
+
+def stubs_switch(p, kitchen):
+    """Kitchen's pay stubs switch: True or False from a 200, otherwise None
+    (an error status, a timeout or an answer of another shape)."""
+    try:
+        status, switch = p.staff("qa-admin", "GET", "/admin/employee_app_switch", company=kitchen["company_id"])
+        value = stub_session.switches(switch).get(STUBS_SWITCH) if status == 200 else None
+    except (OSError, AttributeError, KeyError, TypeError):
+        return None
+    return value if isinstance(value, bool) else None
 
 
 def statement_probe(p, kitchen, catering, evidence):
