@@ -2,7 +2,9 @@
 
 **Decision (Leon, Dec 12, 2026):** restaurant employees who have no email can still use the employee app. They sign up and sign in with their mobile phone number and a text-message code. Email sign-in keeps working for everyone else.
 
-**How (lead, Dec 17, confirmed on Clerk's development instance, §13):** a phone-only employee signs in with their **phone number and a password they choose** (first factor), then **a text code to that phone** (second step). That is two real factors on one phone, like email users, with no authenticator app needed.
+**How (lead, Dec 17; confirmed on Clerk's development instance only for an account that also has an email, §13 and §14):** a phone-only employee signs in with their **phone number and a password they choose** (first factor), then **a text code to that phone** (second step). That is two real factors on one phone, like email users, with no authenticator app needed.
+
+> **Not ready to turn on (rehearsed Dec 17, 2026).** Phone sign-up fails for an employee with no email. Clerk won't reserve a phone for the second step when it is the account's only identifier, and it will reset that account's password by text. Payroll refuses to create the login, so nothing unsafe is made, but nobody can sign up by phone. Sections 2 to 4, 6 and 8 describe the intended design; §14 has what was found and the choices. Don't apply §8 to production until that is settled. Turn-on steps: `docs/runbooks/PHONE_SIGN_IN_TURN_ON.md`.
 
 **Status:** built behind a per-company setting that is off by default (`employee_portal.phone_sign_in`), and it works only while `REQUIRE_MFA` is on (§4). The migration (`20261217120000`) was checked against a production schema copy after the Oregon cutover. Nothing changes for any company until staff turn the setting on, and the Clerk dashboard changes in §8 are applied first.
 
@@ -45,9 +47,10 @@ Clerk's normal sign-in screen accepts a phone number as well as an email. A phon
 
 How the app enforces two-step sign-in (`MfaPolicy`, `MfaEnforceable`, `docs/rollout/MFA_ROLLOUT_RUNBOOK.md`): with `REQUIRE_MFA=true`, every request needs the session claim `two_factor_enabled == true` and `fva[1] >= 0` (a second factor verified this session). Step-up actions need a second factor within 10 minutes.
 
-**A phone-only employee's two factors are the password (knowledge) and a text code to their phone (possession).** That is two real factors only if Clerk never accepts a text code to the phone *instead of* the password: no text-code sign-in and no password reset by text. Otherwise a SIM swap alone would pass both steps. Clerk's settings keep these separate (§8, confirmed on the development instance, §13), and the code checks them, failing closed:
+**A phone-only employee's two factors are the password (knowledge) and a text code to their phone (possession).** That is two real factors only if Clerk never accepts a text code to the phone *instead of* the password: no text-code sign-in and no password reset by text. Otherwise a SIM swap alone would pass both steps. Clerk's settings were meant to keep these separate (§8). They do for an account that also has an email, but **not for a phone-only one** (§14). The code checks, failing closed:
 
 - **`ClerkPhoneSignInGuard`** reads the instance's own public sign-in settings (the Frontend API environment every browser loads, from `CLERK_ISSUER`). It passes only when the phone is a sign-in identifier, has **no first factors** (no `phone_code`, no `reset_password_phone_code`), takes `phone_code` as a second factor, passwords are on, and (in production) sign-up is invite-only; a development instance, which staging and local use, may be open. A pass is cached for 2 minutes; a refusal or an unreadable answer isn't, and refuses. The answer is kept for the rest of the request, and it's asked before any row lock. A failing guard stops new phone sign-ups (`phone_sign_in_off`), binding, and every phone login's requests (`mfa_enrollment_required`). Email users are never checked.
+  **Known gap:** the instance settings look the same whether or not a phone-only account can reset its password by text, so a pass here doesn't rule that out (§14).
 - **`PhoneSecondFactor`** reads the session's own Clerk user (Backend API) for a phone login (`User#phone_sign_in?`). It requires a **password**, a **second step** (a phone reserved for it, normally the sign-in phone, or an authenticator app), the guard passing, and, on every check, **the shape the account was linked with**: its one verified phone is the login's, and it has no email, social, web3 or username login. An email added later would bring a password reset by email that skips the phone, so such an account is refused until staff replace the login. A pass is remembered for 5 minutes per session; a refusal or a Clerk error isn't, and a Clerk error refuses. A Clerk user read once in a request is reused for the rest of it (`Current.clerk_user_snapshots`), so the binding's check under the row lock never calls Clerk again.
 - `MfaPolicy.required_for?` and `verified_second_factor?` are unchanged for everyone else. `MfaPolicy.verified_for?` adds `PhoneSecondFactor` for phone logins only. `MfaEnforceable`, `/auth/me`, cable tickets and the sign-up binding all use it.
 
@@ -71,7 +74,7 @@ How the app enforces two-step sign-in (`MfaPolicy`, `MfaEnforceable`, `docs/roll
 
 The risk: someone convinces the carrier to move the employee's number to their SIM and then receives the sign-in codes.
 
-- A SIM swap alone isn't enough: the password is still needed, and Clerk offers no text-code sign-in or password reset by text for phones (§4, checked by `ClerkPhoneSignInGuard`).
+- A SIM swap alone isn't enough: the password is still needed, and Clerk offers no text-code sign-in. **This doesn't hold yet for password resets:** Clerk does reset a phone-only account's password by text while its phone isn't reserved (§14), which is why Payroll refuses to create such a login.
 - Sign-up needs a staff-printed code, date of birth and SSN last 4, under the existing lockout. A swapped SIM doesn't give those.
 - Every binding, sign-up start and refusal is audited (`employee_links#sign_up_started`, `#activated`, `authentication#clerk_identity_bound`, `#mfa_required_denied`).
 - Bank changes and W-4 changes already need step-up (a fresh second factor) and staff review; a SIM swap can't pass step-up.
@@ -99,18 +102,18 @@ Apply on the **development** instance first (Cornerstone Payroll app → Develop
    - **Verify at sign-up:** leave as it is (Payroll creates phone users through the Backend API).
 2. **SMS allowlist** (the "Manage allowlist settings" link on the Phone tab): **United States, Guam, Northern Mariana Islands**, the same list as `PHONE_SIGN_IN_REGIONS` (default `US,GU,MP`). Whenever a region is added to `PHONE_SIGN_IN_REGIONS`, add the same country here first.
 3. **User & authentication → Email:** **Require email address: off.** Without this, Clerk refuses to create a phone-only user (`form_data_missing` for `email_address`, seen on the development instance). Email stays on and stays a way to sign in; the instance stays invite-only and every invitation is still an email, so staff and client sign-up doesn't change.
-4. **User & authentication → Password:** on (it is). There is no password-reset-by-text option on this tab, and the guard refuses if Clerk ever lists `reset_password_phone_code` for phones.
+4. **User & authentication → Password:** on (it is). There is no password-reset-by-text option on this tab. Clerk still allows that reset for an account with an unreserved phone and doesn't list it in the instance settings, so the guard can't see it (§14).
 5. **Multi-factor:** **SMS verification code: on** (production has it; development doesn't yet). Authenticator application and backup codes on. **Require multi-factor authentication:** on (the G3 flip; production has it).
 6. **Restrictions → Access mode:** stays **Invite-only** in production. Payroll creates phone users through the Backend API, which invite-only doesn't block.
-7. **Effect on existing users:** with Sign-in with phone on, every verified phone on a Clerk user is a sign-in identifier. That includes a staff or client user's text-code two-step phone (the probe confirmed a phone reserved for two-step sign-in still works as an identifier). With text codes off as a first factor and no reset by text, that phone only ever reaches their **password** first, then their second step, the same two factors as their email. The apps hide Clerk's Profile phone section, so nobody adds a phone there by mistake. Before turning it on, check in the dashboard (Users, filter by phone) for staff or client logins with an unreserved phone, and repeat the check at each MFA evidence review.
+7. **Effect on existing users:** with Sign-in with phone on, every verified phone on a Clerk user is a sign-in identifier. That includes a staff or client user's text-code two-step phone (the probe confirmed a phone reserved for two-step sign-in still works as an identifier). A phone **reserved** for two-step sign-in only ever reaches their **password** first, then their second step, the same two factors as their email. An **unreserved** phone is different: a text code may be enough to set a new password (§14). So the check below is a hard gate, not a tidy-up. The apps hide Clerk's Profile phone section, so nobody adds a phone there by mistake. Before turning it on, run the unreserved-phone check in `docs/runbooks/PHONE_SIGN_IN_TURN_ON.md`; it must find none. Repeat it at each MFA evidence review. Clerk's sign-in form also gains a **Use phone** link for everyone, including staff and companies where the setting is off.
 8. **No change:** sessions, `CLERK_AUTHORIZED_PARTIES`, Device Trust (it is skipped for accounts with a second step, which every phone login has).
 
 `CLERK_ISSUER` must be set on every API service (it already is, for token verification); the guard reads Clerk's settings from it.
 
 ## 9. Text-message cost and limits
 
-- Clerk Pro charges per SMS: about **$0.01 per message to US and Canada numbers**, international at market rate (clerk.com/pricing, checked Dec 12, 2026). Confirm in Clerk billing whether Guam (+1 671) bills at the US rate or as international before turning it on for a Guam client.
-- Each sign-in sends one text (and one more for each "resend code"). A phone-only employee who signs in weekly costs roughly $0.05 a month; a 40-person restaurant about $2 a month. Authenticator codes and passkeys cost nothing.
+- Clerk's SMS allowlist page (read Dec 17, 2026) puts the United States and Canada in its $0.01 tier and **Guam in its $0.10 tier**. The Northern Mariana Islands isn't listed by that name, so whether +1 670 can be texted, and the price, is unconfirmed. Confirm both with Clerk before turning this on.
+- Each sign-in sends one text (and one more for each "resend code"). At $0.10, an employee who signs in weekly costs about $0.43 a month, and a 40-person restaurant about $17. Authenticator codes and passkeys cost nothing.
 - Limits: Clerk throttles code sends per phone number and per IP. Payroll's activation endpoint keeps its Rack::Attack limits and the 24-hour lockout after repeated failed checks; creating the Clerk user happens only after the check passes.
 
 ## 10. Invites by text message
@@ -121,7 +124,8 @@ Apply on the **development** instance first (Cornerstone Payroll app → Develop
 
 1. Merge and run the migration (the Oregon cutover is done).
 2. Apply §8 on the Clerk development instance. Rehearse with a test company and one of Clerk's test numbers (`+1 XXX 555 0100`–`0199`, code `424242`, never texted): printed code → phone, password → sign in with phone and password → text code → bound; sign out and in; step-up; a wrong password; replace phone login (in person) and sign up again with a new number. Confirm an email employee and a staff user sign in exactly as before.
-3. Apply §8 on production. Turn on `employee_portal.phone_sign_in` for one restaurant client. Watch the audit log for `mfa_required_denied` from phone logins.
+   **Result, Dec 17:** stopped at phone sign-up (§14).
+3. After §14 is settled and the whole rehearsal passes, follow `docs/runbooks/PHONE_SIGN_IN_TURN_ON.md`.
 
 ## 12. What the code changes
 
@@ -146,7 +150,9 @@ Apply on the **development** instance first (Cornerstone Payroll app → Develop
 
 Not in this release: in-app phone change, adding an email to a phone login, text-message invites, phone sign-up on demo companies, phone sign-up in staging (the staging tester gate is email-based).
 
-## 13. Password plus a text code: Clerk confirmed (Dec 17, 2026)
+## 13. Password plus a text code: first Clerk probe (Dec 17, 2026)
+
+**Superseded in part by §14.** The probe account also had an email. Points (3) and (4) below hold only for an account like that, not for the phone-only accounts Payroll creates.
 
 **What Clerk had to allow, all four at once:**
 
@@ -160,7 +166,7 @@ Not in this release: in-app phone change, adding an email to a phone login, text
 - **Settings applied for the probe:** Phone → Sign-in with phone on (Sign-up with phone came on with it), SMS verification code as a sign-in method **off**; Multi-factor → SMS verification code on. Clerk saved them as phone `used_for_first_factor: true`, `first_factors: []`, `second_factors: ["phone_code"]`. That is (1) and (2).
 - **Probe** (`scripts/clerk_phone_password_probe.py --create --with-email`). The email was needed only because the instance still requires one (§8 item 3, not changed). The probe made one throwaway user with Clerk's test number +1 201 555 0142 (never texted) and a random password, then:
   - reserved the phone for the second step: `reserved_for_second_factor: true`, `default_second_factor: true`, `two_factor_enabled: true`, still the primary phone;
-  - started a sign-in with the phone number: `needs_first_factor`, first factors `["password", "email_code"]`, **no `phone_code`**. That is (3): the reserved phone still identifies the user. A phone-only user gets `["password"]` alone;
+  - started a sign-in with the phone number: `needs_first_factor`, first factors `["password", "email_code"]`, **no `phone_code`**. That is (3): the reserved phone still identifies the user. A phone-only user wasn't tested here (§14);
   - entered the password: `needs_second_factor`, second factors `["phone_code"]`;
   - entered the text code (test code `424242`): `complete`;
   - deleted the user.
@@ -168,3 +174,38 @@ Not in this release: in-app phone change, adding an email to a phone login, text
 - **Restored afterwards, both times:** every development setting is back as it was. A diff of the instance's public settings before and after each run showed no differences. Nothing stays changed on the development instance; §8 lists what to apply for the rehearsal.
 
 **What the code does with it:** §2 (sign-up with a password, phone reserved for the second step), §4 (`ClerkPhoneSignInGuard`, `PhoneSecondFactor`), §5 (recovery). The earlier design (text code first, then an authenticator app) is gone. Phone-only employees no longer need an authenticator app.
+
+## 14. Rehearsal (Dec 17, 2026): phone-only sign-up doesn't work
+
+Rehearsed on the Clerk development instance with §8 items 1, 3 and SMS two-step applied, a local copy of the app, a fictional company and Clerk's test numbers. All development settings were put back afterwards; a before/after comparison showed no differences.
+
+**What Clerk does with an account that has a phone and no email:**
+
+| Step | Phone only (what Payroll creates) | Phone plus an email (the §13 probe) |
+| --- | --- | --- |
+| Reserve the phone for the second step | Refused: 400 `identification_update_failed`, "You cannot set your last identification as second factor." | Works |
+| Reset the password by text | Works: code sent, new password set, signed in with no second step | Refused: `strategy_for_user_invalid` |
+
+So for a phone-only account, whoever receives its texts can take it over. Payroll stops before that: when the reserve fails it deletes the Clerk user and the employee sees "Something went wrong on our end. Try again in a minute." Trying again never helps. `ClerkPhoneSignInGuard` passes with these settings, so nothing warns staff first.
+
+**Choices tried with throwaway accounts:**
+
+| Choice | Result |
+| --- | --- |
+| A. Reserve with a temporary email, then remove it | Doesn't work. Clerk refuses to remove the email (`identification_deletion_failed`). |
+| B. Keep a placeholder email on the Clerk account | The reserve works and reset by text is refused. But Clerk offers an email code to that address as a first step, so the address must be one we control that never delivers, and the rule "a phone login has no email" (§2, §4) has to be redesigned. |
+| C. An authenticator app as the second step, phone not reserved | Reset by text still works, but Clerk then asks for the authenticator code, so a SIM swap alone doesn't get in. Employees need an authenticator app, and the app must be set up before the account opens anything. |
+| D. A Clerk username as the other identifier | Not tried; it needs another Clerk setting. |
+
+**Cases:**
+
+| Case | Result |
+| --- | --- |
+| Printed-code sign-up with phone, password and text code (390px, 1280px) | Failed, as above |
+| Phone number already in use (390px, 1280px) | Passed: a plain refusal that doesn't say who has it |
+| Number from an unsupported country (390px) | Passed: refused, naming the allowed places |
+| Email employee: sign-up (390px), sign-in by email code (390px) and by password (1280px) | Passed, with `REQUIRE_MFA` off locally because the development instance lacks the `two_factor_enabled` session claim; with it on, the app asked for two-step setup |
+| Staff sign-in (password, then authenticator) and printing a code | Passed, same local setting |
+| Sign out and back in by phone, wrong code, the 1-hour window, Replace phone login then sign up again | Not run: each needs a working phone login |
+
+**Smaller things to fix with the design:** the sign-up error should say phone sign-up isn't available and to ask the manager, not "try again"; the printed code sheet doesn't say a phone number works in place of an email; and the probe must be run without `--with-email`, since that option hides the problem.
