@@ -5,7 +5,12 @@ require "rails_helper"
 # Phone sign-in, former employee access and the year-end contact may start
 # today. Pay must resolve the same before and after, on every period.
 RSpec.describe "Operating profile settings that start today", type: :request do
-  let(:company) { create(:company, name: "Fictional Payroll Client", payroll_intake_source_types: %w[mosa_revel cornerstone_workbook]) }
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:company) do
+    create(:company, name: "Fictional Payroll Client", payroll_intake_source_types: %w[mosa_revel cornerstone_workbook],
+      payroll_intake_primary_portal_source: "mosa_revel")
+  end
   let(:role) { "org_admin" }
   let(:actor) { create(:user, company: company, organization: company.organization, role: role) }
   let(:path) { "/api/v1/admin/companies/#{company.id}/operating_profile" }
@@ -91,10 +96,12 @@ RSpec.describe "Operating profile settings that start today", type: :request do
         options: { "tips" => { "default" => "already_paid_out" }, "overtime" => { "mode" => "source_reports" }, "workweek" => { "alignment" => "warn_if_offset" } })
     },
     "a client that follows firm defaults, with another starting later" => lambda { |spec|
-      [ [ 1, spec.today - 90, spec.today + 9, "paid_in_check" ], [ 2, spec.today + 10, nil, "already_paid_out" ] ].each do |version, from, to, tips|
-        OrganizationConfigDefault.create!({ organization: spec.company.organization, version: version, effective_on: from,
-          reason: "Firm standard", options: { "tips.default" => tips }, created_by: spec.actor }.merge(to ? { ends_on: to } : {}))
+      from = spec.today
+      firm_default = lambda do |version, **attributes|
+        OrganizationConfigDefault.create!(organization: spec.company.organization, version: version, reason: "Firm standard", changed_by: spec.actor, **attributes)
       end
+      spec.travel_to(90.days.ago) { firm_default.call(1, effective_on: from - 90, ends_on: from + 9, options: { "tips.default" => "paid_in_check" }) }
+      firm_default.call(2, effective_on: from + 10, options: { "tips.default" => "already_paid_out" })
       spec.profile!(version: 2, legacy_pinned: false, explicit_override_keys: [])
     }
   }.each do |name, setup|
