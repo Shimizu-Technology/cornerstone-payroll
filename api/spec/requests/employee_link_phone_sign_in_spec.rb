@@ -860,10 +860,15 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect_failed
       allow_phone_sign_in!(company)
 
+      company.update_columns(active: false)
+      phone_sign_in
+      expect_failed
+      company.update_columns(active: true)
+
       link.user.update_columns(active: false)
       phone_sign_in
       expect_failed
-      expect(clerk).to have_received(:verify_password).with(no_such_user, PASSWORD).exactly(3).times
+      expect(clerk).to have_received(:verify_password).with(no_such_user, PASSWORD).exactly(4).times
       expect(clerk).not_to have_received(:create_sign_in_ticket)
     end
 
@@ -1001,6 +1006,10 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       phone_sign_in
       expect_failed
       invite.link.update_columns(invite_expires_at: 1.day.from_now)
+      invite.link.update_columns(invite_code_issued_by_staff: false)
+      phone_sign_in
+      expect_failed
+      invite.link.update_columns(invite_code_issued_by_staff: true)
       user.update_columns(deactivation_reason: "deactivated")
       phone_sign_in
       expect_failed
@@ -1021,9 +1030,13 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(invite.link.reload).to have_attributes(status: "active", user_id: user.id)
     end
 
-    it "gives no ticket once the company's employee app is off, whatever the phone setting still says" do
+    it "stops phone logins and gives no ticket once the company's employee app is off, whatever the phone setting still says" do
       phone_login!
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:ok)
       company.client_operating_profiles.sole.update_columns(employee_portal_enabled: false)
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:forbidden)
       phone_sign_in
       expect_failed
       expect(EmployeeLinks.phone_sign_in_allowed?(company)).to be(false)
@@ -1042,7 +1055,7 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       azp = EmployeeLinkHelpers::APP_URL
       expect(EmployeeLinks.openable?(user, link, azp: azp)).to be(true)
       expect(EmployeeLinks::AppUrl.employee_companies_for_login(user)).to eq([ link.company ])
-      allow(EmployeeLinks).to receive(:phone_login_allowed_at?).and_return(false)
+      allow_phone_sign_in!(company, allowed: false)
       expect(EmployeeLinks.openable?(user, link, azp: azp)).to be(false)
       expect(EmployeeLinks::AppUrl.employee_companies_for_login(user)).to be_empty
       expect(Timekeeping::TimeOnly.grantable?(user, link.company)).to be(false)

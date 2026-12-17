@@ -120,16 +120,24 @@ module EmployeeLinks
     "manager for a printed code."
 
   # Phone sign-up and sign-in (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md): the
-  # company turned it on and its employee app is on, and never for a demo, whose logins are tied to its
-  # list of allowed email addresses. Only while two-step sign-in is required
-  # (REQUIRE_MFA): without it a text code would be the whole sign-in and the
-  # whole step-up, so a SIM swap alone would open the account.
+  # company has it on (phone_sign_in_on_at?), and only while two-step sign-in
+  # is required (REQUIRE_MFA): without it a text code would be the whole
+  # sign-in and the whole step-up, so a SIM swap alone would open the account.
   def self.phone_sign_in_allowed?(company)
-    return false unless MfaPolicy.enabled? && company.present? && !company.demo? && !company.organization&.demo?
+    MfaPolicy.enabled? && phone_sign_in_on_at?(company)
+  end
+
+  # The setting and the employee app are both on at a live company: the
+  # setting stays stored while the app is off. Never for a demo, whose logins
+  # are tied to its list of allowed email addresses.
+  def self.phone_sign_in_on_at?(company)
+    return false unless company && company.active? && company.operating? && company.organization&.active? &&
+      !company.demo? && !company.organization.demo?
 
     features = CompanyFeatures.for(company)
     features.employee_portal_enabled? && features.phone_sign_in?
   end
+  private_class_method :phone_sign_in_on_at?
 
   # Whether any live company offers phone sign-in. The shared employee app
   # address shows no phone button until one does.
@@ -149,7 +157,7 @@ module EmployeeLinks
   end
 
   # Whether a phone login's own company still has phone sign-in on. Turning
-  # the setting off stops its phone logins as well as new sign-ups; turning it
+  # the setting or the employee app off stops its phone logins as well as new sign-ups; turning it
   # on again lets them back in. Read in that company's scope when the caller
   # has none.
   def self.phone_sign_in_on_for?(user)
@@ -161,9 +169,9 @@ module EmployeeLinks
   # allow. Other logins aren't affected.
   def self.phone_login_allowed_at?(user, company)
     return true unless user.phone_sign_in?
-    return false unless company && !company.demo?
+    return false unless company
 
-    read = -> { CompanyFeatures.for(company).phone_sign_in? }
+    read = -> { phone_sign_in_on_at?(company) }
     TenantScope.current ? read.call : TenantScope.with_company(company.id, &read)
   end
 

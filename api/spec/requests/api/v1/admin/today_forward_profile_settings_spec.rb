@@ -237,7 +237,11 @@ RSpec.describe "Operating profile settings that start today", type: :request do
       version = profile!(options: phone(true))
       not_ready!
       allow(OrganizationLock).to receive(:acquire!).and_wrap_original do |original, *args, **options|
-        original.call(*args, **options).tap { version.update_columns(options: phone(false)) }
+        original.call(*args, **options).tap do
+          # Like another connection's write, this leaves the request's query cache as it is.
+          ApplicationRecord.connection.raw_connection
+            .exec_params("UPDATE client_operating_profiles SET options = $1 WHERE id = $2", [ phone(false).to_json, version.id ])
+        end
       end
 
       save(changes: { key => true })

@@ -80,16 +80,16 @@ module EmployeeLinks
 
       user = User.find_by(sign_in_phone_e164: @phone)
       user if user&.portal_employee? && user.phone_sign_in? && EmployeeLinks.phone_sign_in_allowed?(user.company) &&
-        (user.active? || rehired?(user))
+        (user.payroll_access_allowed? || rehired?(user))
     end
 
     # A login that closed with its last link, whose rehired person now holds
-    # an open invite sent to it. They sign in first, then pass the invite
+    # an open staff-printed code sent to it (the phone rule). They sign in first, then pass the invite
     # check (Reactivate); until then the session opens nothing.
     def rehired?(user)
-      EmployeeAccountLink.where(claim_user_id: user.id).includes(:employee, :company).any? do |link|
-        link.invite_open? && !link.activation_locked? && Reactivate.eligible_login?(user, link.employee) &&
-          EmployeeLinks.phone_sign_in_allowed?(link.company)
+      EmployeeAccountLink.where(claim_user_id: user.id, status: "invited").includes(:employee, :company).any? do |link|
+        link.invite_open? && EmployeeLinks.staff_printed_code?(link) && link.company.organization_id == user.organization_id && !link.activation_locked? &&
+          Reactivate.eligible_login?(user, link.employee) && EmployeeLinks.phone_sign_in_allowed?(link.company)
       end
     end
 

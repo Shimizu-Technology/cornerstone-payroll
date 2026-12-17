@@ -110,7 +110,10 @@ module ClientOperatingProfiles
     end
 
     def phone_sign_in_on_from_today?
-      versions = @company.client_operating_profiles.where("ends_on IS NULL OR ends_on >= ?", PayrollBusinessClock.today).to_a
+      # Uncached: the second read, under the lock, must not replay the first.
+      versions = ClientOperatingProfile.uncached do
+        @company.client_operating_profiles.where("ends_on IS NULL OR ends_on >= ?", PayrollBusinessClock.today).to_a
+      end
       versions.any? && versions.all? { |version| version.option_value(PHONE_SIGN_IN) == true }
     end
 
