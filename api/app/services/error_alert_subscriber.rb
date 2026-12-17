@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require "uri"
-
 # Rails.error subscriber that sends scrubbed operational error alerts via the
 # existing Resend / StagingMailTransport path.
 #
@@ -56,10 +54,10 @@ class ErrorAlertSubscriber
       return nil if IGNORED_EXCEPTIONS.any? { |klass| error.is_a?(klass) }
       return nil if source.to_s == RUNNER_SOURCE && @env["ERROR_ALERT_INCLUDE_RUNNER"] != "true"
 
-      recipients = parse_recipients
+      recipients = OpsAlertMail.recipients(@env)
       return nil if recipients.empty?
 
-      sender = from_email
+      sender = OpsAlertMail.from_email(@env)
       return nil if sender.empty? || !transport_available?
       return nil unless mark_alerted(error)
 
@@ -109,21 +107,6 @@ class ErrorAlertSubscriber
   rescue StandardError => e
     Rails.logger.error("[ErrorAlert] Scrubber failed: #{e.class}")
     ErrorAlertScrubber::SCRUBBER_ERROR_MESSAGE
-  end
-
-  def parse_recipients
-    @env["ERROR_ALERT_RECIPIENTS"].to_s
-      .split(",")
-      .map { |address| address.strip.downcase }
-      .reject(&:empty?)
-      .select { |address| address.match?(URI::MailTo::EMAIL_REGEXP) }
-      .uniq
-  end
-
-  def from_email
-    (@env["ERROR_ALERT_FROM_EMAIL"].presence ||
-      @env["RESEND_FROM_EMAIL"].presence ||
-      @env["MAILER_FROM_EMAIL"].presence).to_s.strip
   end
 
   def transport_available?

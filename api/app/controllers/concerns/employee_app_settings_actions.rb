@@ -402,7 +402,9 @@ module EmployeeAppSettingsActions
       w2_delivery: company.w2_delivery,
       subdomain: {
         slug: company.subdomain_slug,
-        host: company.subdomain_slug && TenantSubdomainRegistry.tenant_host(company.subdomain_slug)
+        host: company.subdomain_slug && TenantSubdomainRegistry.tenant_host(company.subdomain_slug),
+        # nil while the address is off, false until it opens the employee app.
+        ready: EmployeeLinks::AppUrl.address_ready(company)
       },
       help_contacts: contacts.map(&:as_help_json),
       max_help_contacts: CompanyHelpContact::MAX_CONTACTS,

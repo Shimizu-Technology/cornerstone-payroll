@@ -191,30 +191,31 @@ describe('Employee app status report', () => {
     expect(screen.getByText(/Employees aren’t asked about paperless pay stubs or W-2GU yet/)).toBeTruthy();
   });
 
-  it('hides the paperless count and shows "Not asked yet" while paperless delivery is off', async () => {
+  it('hides the paperless count and shows "Not applicable" while paperless delivery is off', async () => {
     mocks.get.mockResolvedValue({ data: { ...report([ben, cy]), delivery_consent_enabled: false } });
     openPage();
     const table = await screen.findByRole('table');
     const chips = screen.getByRole('group', { name: 'Show only' });
     expect(within(chips).queryByRole('button', { name: /No paperless answer/ })).toBeNull();
+    expect(within(chips).queryByRole('button', { name: /Kept paper/ })).toBeNull();
     expect(within(chips).getByRole('button', { name: /Hasn’t accepted terms/ })).toBeTruthy();
-    expect(within(table).getAllByText('Not asked yet').length).toBeGreaterThan(0);
+    expect(within(table).getAllByText('Not applicable').length).toBeGreaterThan(0);
     expect(within(table).queryByText('Not answered')).toBeNull();
   });
 
-  it('drops a paperless filter left on once paperless delivery turns off, so nobody is hidden', async () => {
+  it.each([['no_paperless_answer', /No paperless answer/], ['kept_paper', /Kept paper/]])('drops the %s filter left on once paperless delivery turns off, so nobody is hidden', async (filter, chip) => {
     // Paperless delivery is on for the first load and off from then on.
     let calls = 0;
     mocks.get.mockImplementation(async (_path: string, params: Record<string, string>) => {
       calls += 1;
-      const employees = params.filter === 'no_paperless_answer' ? [cy] : [ben, cy, ana];
+      const employees = params.filter === filter ? [cy] : [ben, cy, ana];
       return { data: { ...report(employees), delivery_consent_enabled: calls === 1 } };
     });
     const user = openPage();
-    await user.click(await screen.findByRole('button', { name: /No paperless answer/ }));
-    await waitFor(() => expect(mocks.get.mock.calls.some(([, params]) => params.filter === 'no_paperless_answer')).toBe(true));
+    await user.click(await screen.findByRole('button', { name: chip }));
+    await waitFor(() => expect(mocks.get.mock.calls.some(([, params]) => params.filter === filter)).toBe(true));
     await waitFor(() => expect(lastQuery()?.filter).toBeUndefined());
-    expect(screen.queryByRole('button', { name: /No paperless answer/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: chip })).toBeNull();
     expect(await screen.findByText('Showing 3 employees')).toBeTruthy();
   });
 

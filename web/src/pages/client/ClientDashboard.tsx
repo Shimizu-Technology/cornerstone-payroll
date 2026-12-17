@@ -12,6 +12,7 @@ import { clientDashboardApi, clientDocumentsApi, clientPayPeriodsApi, clientRepo
 import { formatCurrency } from '@/lib/utils';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useCompany } from '@/contexts/CompanyContext';
+import { OpenPeriodStatus } from '@/components/payroll/OpenPeriodStatus';
 import { clientPayrollStatus, clientPayRunStatus, clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
 import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRunsPath } from '@/lib/routes';
 
@@ -94,9 +95,6 @@ export function ClientDashboard(): ReactElement {
   const nextPayday = currentSummary?.summary?.enabled === false ? currentSummary.summary.next_payday ?? null : null;
   const attention = payroll?.pay_periods.filter(period => period.can_decide_payroll_review === true) ?? [];
   const open = payroll?.open_period;
-  // The open period may be one the schedule only projects (no pay period yet): the summary
-  // marks that date expected, and the period row can't tell on its own.
-  const openPayDateExpected = Boolean(open?.pay_date && nextPayday?.expected && nextPayday.date === open.pay_date);
   const openReview = payroll?.pay_periods.find(period => period.id === open?.review_pay_period_id);
   const employeeListHref = activeCompanyId ? employeesPath(activeCompanyId) : '/employees';
   const newEmployeeHref = activeCompanyId ? newEmployeePath(activeCompanyId) : '/employees/new';
@@ -266,8 +264,7 @@ export function ClientDashboard(): ReactElement {
             {open && openReview?.can_decide_payroll_review !== true && (
               <div className="border-t border-neutral-200 pt-3">
                 <p className="font-medium">Next payroll · {formatDateRange(open.start_date, open.end_date)}</p>
-                <p>{open.pay_date ? `${openPayDateExpected ? 'Expected pay date' : 'Pay date'} ${formatDate(open.pay_date)}` : 'Pay date to be set'} · {clientPayrollStatus(open.client_payroll_status)}</p>
-                {openPayDateExpected && <p>Expected, from your pay schedule. The date is set when payroll for this period starts.</p>}
+                <OpenPeriodStatus period={open} />
                 <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={open.review_pay_period_id ? payRunHref(open.review_pay_period_id) : `/payroll-files/${encodeURIComponent(open.ref)}`}>
                   {open.review_pay_period_id ? 'Open payroll preview' : 'Open pay period files'}
                 </Link>

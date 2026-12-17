@@ -1666,6 +1666,9 @@ export interface TimeTrackingPreviewCategory {
   employee_wage_rate_id?: number | null;
   wage_rate_label?: string | null;
   wage_rate_match_method?: string | null;
+  wage_rate_mapping_error?: string | null;
+  /** Rate labels a company category rule requires, in the order the server tries them. */
+  required_wage_rate_labels?: string[];
   source_kinds?: Array<'current' | 'carryover' | 'correction'>;
   source_time_entry_ids?: string[];
   original_work_dates?: string[];
@@ -2454,6 +2457,9 @@ export interface ClientNextAction {
   requested_count?: number;
   thread_id?: number;
   firm_schedule?: FirmScheduleDates | null;
+  /** The period's status and whether its pay date is only expected; see clientPeriodState. */
+  client_state?: string;
+  pay_date_expected?: boolean;
 }
 
 export type ClientAttentionKind = 'payroll_approvals' | 'employee_change_requests' | 'returned_employee_updates';
@@ -5765,6 +5771,12 @@ export interface ClientDocumentListMeta extends BoundedListMeta {
   employee_linked_count: number;
 }
 
+export interface AdminClientDocumentListMeta extends BoundedListMeta {
+  employee_linked_count?: number;
+  unique_uploaders_count?: number;
+  sensitive_documents_visible?: boolean;
+}
+
 export type BoundedListParams = { page?: number; per_page?: number };
 
 export interface ClientDocument {
@@ -5783,6 +5795,8 @@ export interface ClientDocument {
   uploaded_by_id: number;
   uploaded_by_name?: string | null;
   visible_to_client: boolean;
+  /** Staff lists only: who at the client can see the file now, after the category rules. */
+  client_visibility?: 'shared' | 'uploader_only' | 'staff_only';
   shared_by_staff: boolean;
   created_at: string;
   archived_at?: string | null;
@@ -6221,7 +6235,7 @@ export const clientTeamAccessApi = {
 
 export const adminClientDocumentsApi = {
   list: (params?: { category?: string; employee_id?: number; uploaded_by_id?: number; search?: string; attachable?: boolean } & BoundedListParams) =>
-    api.get<{ data: ClientDocument[]; meta: BoundedListMeta & { employee_linked_count?: number; unique_uploaders_count?: number } }>('/admin/client_documents', params),
+    api.get<{ data: ClientDocument[]; meta: AdminClientDocumentListMeta }>('/admin/client_documents', params),
   get: (id: number) => api.get<{ data: ClientDocument }>(`/admin/client_documents/${id}`),
   review: (id: number) => api.post<{ data: ClientDocument }>(`/admin/client_documents/${id}/review`),
   upload: (formData: FormData, companyId?: number) =>
@@ -7770,6 +7784,9 @@ export interface ClientOpenPayrollPeriod {
   pay_date: string | null;
   review_pay_period_id?: number;
   client_payroll_status: string;
+  client_state?: string;
+  pay_date_expected?: boolean;
+  opens_on?: string;
 }
 
 export interface ClientPayrollHistoryResponse {

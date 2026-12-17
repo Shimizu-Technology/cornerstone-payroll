@@ -10,7 +10,7 @@ export interface CatalogEntry {
   label: string;
   section: string;
   storage: 'column' | 'option';
-  type: 'enum' | 'nullable_enum' | 'boolean' | 'nullable_string' | 'integer' | 'nullable_string_array' | 'uploaders';
+  type: 'enum' | 'nullable_enum' | 'boolean' | 'nullable_string' | 'integer' | 'nullable_string_array';
   default: SettingValue;
   allowed: string[] | boolean[] | { min: number; max: number } | null;
   what: string;

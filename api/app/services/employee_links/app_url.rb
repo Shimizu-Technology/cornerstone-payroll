@@ -102,6 +102,12 @@ module EmployeeLinks
       subdomain_live?(company) && SubdomainReadiness.ready?(company)
     end
 
+    # What a screen may say about the address: nil while it's off, false while
+    # it's on but doesn't open the employee app yet, true once it does.
+    def address_ready(company)
+      SubdomainReadiness.ready?(company) if subdomain_live?(company)
+    end
+
     # origin: an address the caller already checked with link_origin_for.
     def entry_url(company, path:, origin: nil)
       origin ||= link_origin_for(company)

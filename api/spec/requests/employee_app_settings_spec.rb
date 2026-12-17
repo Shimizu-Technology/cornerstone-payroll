@@ -42,6 +42,24 @@ RSpec.describe "Employee app branding and Help contacts", type: :request do
     TenantSubdomainRegistry.invalidate!
   end
 
+  it "says whether the company's web address is live, to the client and to staff" do
+    ready = -> { response.parsed_body.dig("data", "subdomain", "ready") }
+    act_as(client_a)
+    get client_path, headers: headers_for(company_a)
+    expect(ready.call).to be_nil
+
+    enable_subdomain(company_a)
+    activate_employee_app!(company_a)
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).and_return(false)
+    get client_path, headers: headers_for(company_a)
+    expect(ready.call).to be(false)
+
+    act_as(staff)
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).and_return(true)
+    get admin_path, headers: headers_for(company_a)
+    expect(ready.call).to be(true)
+  end
+
   describe "who can change the settings" do
     it "lets a client user change their own company and refuses another company" do
       act_as(client_a)

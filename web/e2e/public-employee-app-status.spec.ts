@@ -89,12 +89,14 @@ for (const width of [390, 1280]) {
     await page.goto('/companies/1/employee-app/status');
 
     await expect(page.getByText('Employees aren’t asked about paperless pay stubs or W-2GU yet. Paper copies continue for everyone.')).toBeVisible();
-    await expect(page.getByRole('group', { name: 'Show only' }).getByRole('button', { name: /No paperless answer/ })).toHaveCount(0);
+    await expect(page.getByRole('group', { name: 'Show only' }).getByRole('button', { name: /No paperless answer|Kept paper/ })).toHaveCount(0);
     const cy = width < 640
       ? page.getByRole('list', { name: 'Employees' }).getByRole('listitem').filter({ hasText: 'Cy Placeholder' })
       : page.getByRole('table').getByRole('row', { name: /Cy Placeholder/ });
     await expect(cy).not.toContainText('Not answered');
-    await expect(cy.getByText('Not asked yet')).toHaveCount(3);
+    // Terms haven't been asked yet; paperless doesn't apply while it's off.
+    await expect(cy.getByText('Not asked yet')).toHaveCount(1);
+    await expect(cy.getByText('Not applicable')).toHaveCount(2);
     await expectNoSidewaysScroll(page);
     if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${width}-app-status-paperless-off.png` });
   });

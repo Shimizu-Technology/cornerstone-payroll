@@ -1501,6 +1501,10 @@ export function EmployeeForm() {
         if (!updateData.ssn) {
           delete updateData.ssn;
         }
+        // A response that left the birth date out isn't an employee without one.
+        if (!updateData.date_of_birth && loadedEmployee?.date_of_birth === undefined) {
+          delete updateData.date_of_birth;
+        }
         if (canonicalSsn(updateData.ssn) === canonicalSsn(initialSsn)) {
           delete updateData.ssn;
           delete updateData.ssn_confirmation;

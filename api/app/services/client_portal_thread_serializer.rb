@@ -1,8 +1,21 @@
 # frozen_string_literal: true
 
 class ClientPortalThreadSerializer
-  def initialize(current_user:)
+  # broadcast: one payload goes to everyone on the company's stream, so it
+  # carries every shared file and ClientPortalThreadChannel removes what each
+  # recipient may not see before it reaches them.
+  def initialize(current_user:, broadcast: false)
     @current_user = current_user
+    @broadcast = broadcast
+    @document_access = {}
+  end
+
+  def document_visible?(document)
+    return true if @current_user&.staff_member?
+    return document.visible_to_client? if @broadcast
+
+    access = @document_access[document.company_id] ||= ClientDocumentAccess.new(company: document.company, user: @current_user)
+    access.visible?(document)
   end
 
   def preload_reads(threads)
@@ -91,7 +104,7 @@ class ClientPortalThreadSerializer
 
   def document(document)
     return nil unless document
-    return nil unless document.visible_to_client || @current_user&.staff_member?
+    return nil unless document_visible?(document)
 
     {
       id: document.id,
