@@ -13,7 +13,7 @@ module EmployeeLinks
     module_function
 
     def issue(user)
-      verifier.generate({ "user_id" => user.id, "id" => SecureRandom.hex(16) }, expires_in: LIFETIME, purpose: PURPOSE)
+      verifier.generate({ "login" => login_mark(user), "id" => SecureRandom.hex(16) }, expires_in: LIFETIME, purpose: PURPOSE)
     end
 
     # This device's ID for this login, or nil for anyone else's.
@@ -21,7 +21,12 @@ module EmployeeLinks
       return unless user && token.is_a?(String) && token.length <= MAX_LENGTH
 
       data = verifier.verified(token, purpose: PURPOSE)
-      "#{user.id}:#{data['id']}" if data.is_a?(Hash) && data["user_id"] == user.id && data["id"].is_a?(String)
+      "#{user.id}:#{data['id']}" if data.is_a?(Hash) && data["login"] == login_mark(user) && data["id"].is_a?(String)
+    end
+
+    # The mark sits in a browser, so it names its login only by a digest.
+    def login_mark(user)
+      OpenSSL::HMAC.hexdigest("SHA256", Rails.application.secret_key_base, "#{PURPOSE}:#{user.id}")
     end
 
     def verifier

@@ -684,7 +684,8 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       phone_clerk_user!("user_phone_1")
       get "/api/v1/auth/me", headers: phone_session
 
-      expect(response).to have_http_status(:unauthorized)
+      expect(response.parsed_body).to include("mfa_required" => true, "mfa_verified" => false)
+      expect(response.parsed_body).not_to have_key("user")
       expect(invite.link.reload).to be_invited
     end
 
@@ -939,7 +940,7 @@ RSpec.describe "Employee app phone sign-in", type: :request do
     it "refuses staff, client and email logins, even with the right password for their Clerk account" do
       allow(clerk).to receive(:verify_password) { |subject, _password| subject == no_such_user ? :wrong : :verified }
       create(:user, role: :admin, company: company, clerk_id: "user_staff")
-      create(:user, role: :client_manager, company: company, clerk_id: "user_client")
+      create(:user, role: :client, company: company, clerk_id: "user_client")
       create(:user, role: :portal_employee, company: company, clerk_id: "user_email")
       # The employee record's own contact number isn't a sign-in number either.
       employee.update_columns(phone: PHONE)
@@ -947,7 +948,7 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       phone_sign_in
       expect_failed
       expect(clerk).to have_received(:verify_password).with(no_such_user, PASSWORD).once
-      %i[admin client_manager].each do |role|
+      %i[admin client].each do |role|
         login = build(:user, role: role, company: company, email: nil, sign_in_phone_e164: PHONE)
         expect(login).not_to be_valid
       end
@@ -982,7 +983,7 @@ RSpec.describe "Employee app phone sign-in", type: :request do
 
       secrets = [ PASSWORD, "Wrong-Secret-2026", "one-use-ticket", "5550123", "555-0123" ]
       expect(output.string).to include("phone_sign_in")
-      secrets.each { |secret| expect(output.string).not_to include(secret) }
+      secrets.each { |secret| expect(output.string.lines.grep(/#{Regexp.escape(secret)}/)).to eq([]) }
       rows = AuditLog.where("id > ?", audits).map { |row| row.attributes.to_json }.join
       jobs = ActiveJob::Base.queue_adapter.try(:enqueued_jobs).to_a.to_json
       secrets.each { |secret| expect(rows + jobs).not_to include(secret) }

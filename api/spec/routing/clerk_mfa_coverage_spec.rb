@@ -16,6 +16,7 @@ RSpec.describe "Clerk MFA route coverage" do
       api/v1/public/legacy_tax_redirects
       api/v1/assisted_w4/sessions
       api/v1/employee_portal/activations
+      api/v1/employee_portal/phone_sign_ins
       api/v1/kiosk/kiosks
       api/v1/kiosk/cutoff_notices
       api/v1/public/statement_links
@@ -28,6 +29,8 @@ RSpec.describe "Clerk MFA route coverage" do
     ]
     # api/v1/public/website_forms takes anonymous visitor posts from a published
     # Website; it resolves the site from the Origin and writes INSERT-only.
+    # api/v1/employee_portal/phone_sign_ins runs before any session: it checks a
+    # password and answers a ticket, and Clerk still asks for the text code.
     # The shared tablet kiosk authenticates with its own paired-device token
     # and short worker session (PIN), never a Clerk user, so it has no MFA hook.
     # api/v1/internal/tax_staff_access authenticates via X-Shared-Secret and

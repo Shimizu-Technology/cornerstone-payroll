@@ -77,12 +77,16 @@ describe('Hide amounts preference', () => {
     expect(readHideAmountsExplained(() => storage)).toBe(true);
   });
 
-  it('limits persistent employee storage to display preferences and the kiosk device credential', () => {
+  it('limits persistent employee storage to display preferences, the kiosk device credential and the phone sign-in device mark', () => {
     const root = path.resolve(__dirname);
     const files = readdirSync(root).filter((name) => /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name));
     const users = files.filter((name) => readFileSync(path.join(root, name), 'utf8').includes('localStorage'));
-    expect(users.sort()).toEqual(['kiosk.tsx', 'preferences.ts']);
+    expect(users.sort()).toEqual(['kiosk.tsx', 'phoneSignIn.tsx', 'preferences.ts']);
     expect(readFileSync(path.resolve(root, '../EmployeeApp.tsx'), 'utf8')).not.toContain('localStorage');
+
+    // Only the opaque mark, never the number, password or ticket.
+    const phone = readFileSync(path.join(root, 'phoneSignIn.tsx'), 'utf8');
+    expect([...phone.matchAll(/\blocalStorage\b[^\n;]*/g)].map(([call]) => call)).toEqual(['localStorage.getItem(DEVICE_KEY)', 'localStorage.setItem(DEVICE_KEY, token)']);
 
     const kiosk = readFileSync(path.join(root, 'kiosk.tsx'), 'utf8');
     const storageCalls = [...kiosk.matchAll(/\blocalStorage\.(getItem|setItem|removeItem)\(\s*([\w]+)\s*[,)]/g)];
