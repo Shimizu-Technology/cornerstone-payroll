@@ -38,7 +38,7 @@ RSpec.describe "Client pay period state", type: :request do
         params: { revel_payroll: synthetic_pdf, no_changes: true, workbook_choice: "none" }
       expect(response).to have_http_status(:created), response.body
     end
-    record.update_columns(status: status)
+    record.reload.update_columns(status: status)
     record
   end
 
