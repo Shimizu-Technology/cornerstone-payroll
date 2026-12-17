@@ -92,9 +92,11 @@ class OperatingProfileCatalog
   M4_TO_M6_TOGGLE_IDS = LOCKED_TOGGLE_MILESTONES.keys.freeze
   # Preferences that only take effect once their portal is on. They can be set
   # ahead of time, so they don't inherit their portal flag's milestone lock.
-  MILESTONE_LOCK_EXEMPT_IDS = %w[employee_portal.former_access_years].freeze
+  MILESTONE_LOCK_EXEMPT_IDS = %w[employee_portal.former_access_years employee_portal.phone_sign_in].freeze
   PORTAL_FLAGS = %w[client_portal_enabled employee_portal_enabled].freeze
-  DORMANT_PORTAL_OPTION_IDS = %w[client_portal.sensitive_documents_visible employee_portal.former_access_years].freeze
+  DORMANT_PORTAL_OPTION_IDS = %w[
+    client_portal.sensitive_documents_visible employee_portal.former_access_years employee_portal.phone_sign_in
+  ].freeze
   # Turned on per company from the Employee app switch (M4-9d), behind its
   # readiness checks; see EmployeeAppSwitch::KEYS.
   EMPLOYEE_APP_SWITCH_IDS = %w[
@@ -499,6 +501,20 @@ class OperatingProfileCatalog
       what: "Number of years after termination that a former employee retains read-only access to pay stubs and tax forms.",
       example: "2 years by default; any value from 1 to 10.",
       effect: "Sets how long a former employee keeps access, starting when they leave.",
+      requires: [ "employee_portal_enabled" ].freeze
+    ),
+    Entry.new(
+      id: "employee_portal.phone_sign_in",
+      label: "Employees can sign in with a phone number",
+      section: "employee_portal",
+      storage: :option,
+      type: "boolean",
+      default: false,
+      allowed: [ true, false ].freeze,
+      capability: :manage_client_administration,
+      what: "Lets an employee with no email sign up and sign in to the employee app with a mobile phone number and a text-message code.",
+      example: "false by default; true for a restaurant whose staff often have no email. Needs the Clerk phone sign-in settings first.",
+      effect: "Offers \"Use my phone number instead\" at sign-up. Email sign-up keeps working.",
       requires: [ "employee_portal_enabled" ].freeze
     ),
     Entry.new(

@@ -63,7 +63,7 @@ module EmployeeAppRolloutActions
     skip_default_audit_log!
     operation = params[:operation]
     options = { actor: current_user, request: request }
-    EmployeeLinks.require_staff!(current_user, current_company) if operation == "reset_sign_up"
+    EmployeeLinks.require_staff!(current_user, current_company) if %w[reset_sign_up replace_phone_login].include?(operation)
     access = access_for_change(record) unless operation == "invite"
     refuse_other_address!(record.email)
 
@@ -80,6 +80,13 @@ module EmployeeAppRolloutActions
       {}
     when "reset_sign_up"
       EmployeeLinks::ResetSignUp.call(link: access, reason: reason, **options, **delivery_options)
+    when "replace_phone_login"
+      raise EmployeeLinks::Error, APP_OFF unless rollout.enabled
+
+      # The printed code's address, fixed before the code is issued.
+      @link_origin ||= EmployeeLinks::AppUrl.require_live_address!(current_company)
+      EmployeeLinks::ReplacePhoneLogin.call(link: access, reason: reason,
+        identity_check_method: params[:identity_check_method], **options)
     end
     delivery = result.is_a?(EmployeeLinks::Invite::Result) ? delivery_result(result) : result
     render json: { data: employee_payload(record.reload), **delivery }
@@ -196,6 +203,7 @@ module EmployeeAppRolloutActions
     rollout.employee_status(record, access, include_issuer: current_user.staff_member?).merge(
       enabled: rollout.enabled, can_manage_invites: can_manage_invites?,
       staff_actions: staff_actions?, can_print_codes: staff_actions?,
+      can_replace_phone_login: staff_actions? && StaffRolePolicy.allowed?(current_user, :reset_two_step_sign_in, company: current_company),
       can_unlock: manages_access,
       can_revoke: manages_access && (staff_actions? || !access&.former?),
       # A client manager can't re-invite an employee whose own app login was

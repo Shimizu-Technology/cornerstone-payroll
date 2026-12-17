@@ -51,7 +51,17 @@ class User < ApplicationRecord
 
   enum :role, { admin: 0, manager: 1, employee: 2, accountant: 3, client: 4, super_admin: 5, org_admin: 6, portal_employee: 7, tax_only: 8, time_supervisor: 9, tax_client: 10 }
 
-  validates :email, presence: true, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }
+  # E.164, as the users table's check constraint also holds. Which regions a
+  # new sign-up may use is PhoneSignInRegions' call (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+  SIGN_IN_PHONE_PATTERN = PhoneSignInRegions::E164
+
+  # Every login has an email except an employee-app login that signs in with
+  # its phone instead (phone_sign_in?).
+  validates :email, presence: true, unless: -> { phone_sign_in? || released_phone_sign_up? }
+  validates :email, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }, allow_nil: true
+  validates :sign_in_phone_e164, uniqueness: true, format: { with: SIGN_IN_PHONE_PATTERN }, allow_nil: true
+  validate :sign_in_phone_only_for_employee_logins
+  validate :email_or_sign_in_phone
   validates :name, presence: true
   validates :role, presence: true
   validates :company, presence: { message: :required }, unless: -> { tax_only? || tax_client? }
@@ -60,7 +70,9 @@ class User < ApplicationRecord
   # Why the login was last deactivated (M4-2). Only last_employee_link_closed
   # lets a rehired employee reactivate it themselves; an admin's deactivation
   # (any path that doesn't name a reason) never can.
-  DEACTIVATION_REASONS = %w[last_employee_link_closed pending_sign_up_closed deactivated].freeze
+  # phone_login_replaced: staff replaced a phone login after a number change
+  # (EmployeeLinks::ReplacePhoneLogin); it never reopens.
+  DEACTIVATION_REASONS = %w[last_employee_link_closed pending_sign_up_closed deactivated phone_login_replaced].freeze
   validates :deactivation_reason, inclusion: { in: DEACTIVATION_REASONS }, allow_nil: true
   validate :company_must_belong_to_organization
   validate :migration_rehearsal_company_requires_staff_role
@@ -182,6 +194,25 @@ class User < ApplicationRecord
 
     update_columns(updates)
     new_session
+  end
+
+  # An employee-app login with no email: it signs in with a text code to its
+  # sign-in phone (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+  def phone_sign_in?
+    portal_employee? && sign_in_phone_e164.present? && email.blank?
+  end
+
+  # A phone sign-up that closed before anyone signed in, whose number was
+  # freed for someone else (EmployeeLinks.release_closed_phone_sign_ups!).
+  def released_phone_sign_up?
+    portal_employee? && !active? && clerk_id.blank? && email.blank? && sign_in_phone_e164.blank?
+  end
+
+  # The typed number as E.164 (10 digits, or 11 starting with 1, are +1), or
+  # nil when it can't be one. Whether its region is allowed is separate.
+  def self.normalize_sign_in_phone(raw)
+    phone = TwoStepSignInReset.normalize_phone_number(raw)
+    phone if phone && SIGN_IN_PHONE_PATTERN.match?(phone)
   end
 
   def invitation_pending?
@@ -377,6 +408,18 @@ class User < ApplicationRecord
       self.deactivated_at = ApplicationRecord.database_now unless will_save_change_to_deactivated_at?
       self.deactivation_reason = "deactivated" unless will_save_change_to_deactivation_reason?
     end
+  end
+
+  # A login signs in by email or by phone, never both: an email added to a
+  # phone login would turn off its phone second-step rule (PhoneSecondFactor).
+  def email_or_sign_in_phone
+    return unless email.present? && sign_in_phone_e164.present?
+
+    errors.add(:email, "can't be added to a login that signs in with a phone number")
+  end
+
+  def sign_in_phone_only_for_employee_logins
+    errors.add(:sign_in_phone_e164, "is only for employee app logins") if sign_in_phone_e164.present? && !portal_employee?
   end
 
   def practice_scope_is_isolated

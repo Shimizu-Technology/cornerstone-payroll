@@ -39,9 +39,18 @@ module EmployeeLinks
     # person sign in or to reset the sign-up): the invite still open and not
     # locked, routed to no other login, the employee active, the app on, and
     # the sign-up address still allowed (EmployeeLinks.sign_up_email_refusal).
+    #
+    # A phone login (User#phone_sign_in?) follows the phone rule instead
+    # (EmployeeLinks.sign_up_phone_refusal): a staff-printed code, with the
+    # company's phone sign-in still on.
     def link_bindable?(link, user, now: Time.current, email_on_file: link.employee.email)
+      refusal = if user.phone_sign_in?
+        EmployeeLinks.sign_up_phone_refusal(link, email_on_file: email_on_file)
+      else
+        EmployeeLinks.sign_up_email_refusal(link, user.email, email_on_file: email_on_file)
+      end
       link.invite_open?(now) && !link.activation_locked?(now) && link.claim_user_id.nil? && link.employee.active? &&
-        link.portal_enabled? && EmployeeLinks.sign_up_email_refusal(link, user.email, email_on_file: email_on_file).nil?
+        link.portal_enabled? && refusal.nil?
     end
 
     # The employee row comes after the user and link here (the user is locked
@@ -66,9 +75,11 @@ module EmployeeLinks
       link.update!(status: "active", activated_at: now, invite_token_digest: nil, invite_code_digest: nil,
         failed_activation_attempts: 0, activation_locked_at: nil, activation_locked_until: nil)
       ActivationNoticeEmail.schedule!(link: link, email_on_file: email_on_file)
-      save_contact_email(link, user, verified: email_proven?(link, user, identity), now: now)
+      # A phone login has no email to save to the record.
+      save_contact_email(link, user, verified: email_proven?(link, user, identity), now: now) unless user.phone_sign_in?
       EmployeeLinks.audit!(link, "activated", user: user, request: request,
-        metadata: { via: link.invite_delivery, invited_by_id: link.invited_by_id }.compact)
+        metadata: { via: link.invite_delivery, invited_by_id: link.invited_by_id,
+                  sign_in: ("phone" if user.phone_sign_in?) }.compact)
     end
 
     # The sign-up address counts as confirmed only on evidence from the bound

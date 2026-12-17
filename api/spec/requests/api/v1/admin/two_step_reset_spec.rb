@@ -1136,4 +1136,47 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       expect(response.parsed_body["code"]).to eq("invalid_phone_number")
     end
   end
+
+  # A phone-only employee (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md): the sign-in
+  # phone is the login itself, and a call to it proves nothing a swapped SIM
+  # couldn't.
+  describe "a phone-only employee app login" do
+    let(:phone_login) do
+      User.create!(role: :portal_employee, company: company, name: "Riley Santos", email: nil,
+        sign_in_phone_e164: "+16715550123", clerk_id: "user_phone", invitation_status: "accepted")
+    end
+
+    before do
+      clerk_account("user_phone", enrolled.merge("phone_numbers" => [
+        { "id" => "idn_sign_in", "phone_number" => "+16715550123", "reserved_for_second_factor" => false },
+        { "id" => "idn_second", "phone_number" => "+16715550777", "reserved_for_second_factor" => true }
+      ]))
+    end
+
+    it "is refused for a phone login, which staff recover in person with Replace phone login" do
+      %w[phone_call_on_file in_person].each do |method|
+        reset(phone_login, identity_check_method: method)
+
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body).to include("code" => "phone_login_use_replace", "nothing_changed" => true)
+      end
+      expect(clerk).not_to have_received(:disable_mfa)
+      expect(clerk).not_to have_received(:delete_phone_number)
+    end
+
+    it "would still never list the sign-in phone for removal, even reserved" do
+      account = accounts["user_phone"].deep_dup
+      account["phone_numbers"].first["reserved_for_second_factor"] = true
+      inventory = TwoStepSignInReset.inventory(account, keep_phone: "+16715550123")
+      expect(inventory["phone_numbers"]).to eq([ "idn_second" ])
+    end
+
+    it "is refused by the service itself, not only the endpoint" do
+      expect {
+        TwoStepSignInReset.new(actor: org_admin, user: phone_login, operation_id: SecureRandom.uuid, actor_session_id: "sess_x",
+          identity_check_method: "in_person", clerk: clerk).call
+      }.to raise_error(TwoStepSignInReset::Refused) { |e| expect(e.code).to eq(:phone_login_use_replace) }
+      expect(clerk).not_to have_received(:disable_mfa)
+    end
+  end
 end

@@ -4,6 +4,7 @@ class ClerkInvitationService
   BASE_URL = "https://api.clerk.com/v1"
   INVITATION_LOOKUP_OFFSET_LIMIT = 100
   SUBJECT_PATTERN = /\Auser_[a-zA-Z0-9_-]+\z/
+  E164_PHONE_PATTERN = /\A\+\d{7,15}\z/
   DEADLINE_KEY = :clerk_pass_deadline
 
   # The most one Clerk call may take from connecting to its last byte, and
@@ -91,6 +92,115 @@ class ClerkInvitationService
   rescue *REQUEST_ERRORS => e
     Rails.logger.error("[ClerkInvitation] Clerk request failed: #{e.class}")
     { success: false, error: "Could not reach Clerk API" }
+  end
+
+  # An employee phone sign-up's Clerk user (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md):
+  # made through the Backend API, which an invite-only instance allows, with
+  # the phone as its only identifier and the password the person chose. The
+  # phone is then reserved for the second step (reserve_phone_for_second_factor),
+  # so every sign-in is the password and then a text code to it.
+  #
+  # Returns { success:, user_id:, phone_number_id: } or a failure; conflict:
+  # :phone_taken when another Clerk user already holds the number, and
+  # password_rejected: true (with Clerk's message) for a password Clerk won't take.
+  PASSWORD_ERROR = /\Aform_password_/
+
+  def create_phone_user(phone_number:, password:, public_metadata:)
+    return { success: false, error: "Invalid phone number" } unless E164_PHONE_PATTERN.match?(phone_number.to_s)
+    return { success: false, password_rejected: true, error: "Choose a password." } unless password.is_a?(String) && password.present?
+
+    # Staging Clerk mutations go only to named testers, who are email addresses.
+    StagingOutboundPolicy.clerk_target!(email: nil, id: nil)
+    raise "CLERK_SECRET_KEY not configured" unless configured?
+
+    response = post_json("/users", { phone_number: [ phone_number ], password: password, public_metadata: public_metadata })
+    if response.is_a?(Net::HTTPSuccess)
+      body = parse_body(response)
+      id = body["id"]
+      phone = Array(body["phone_numbers"]).find { |entry| entry.is_a?(Hash) && entry["phone_number"] == phone_number }
+      return { success: false, error: "Clerk did not return a user ID" } unless valid_subject?(id)
+
+      Rails.logger.info("[ClerkInvitation] Created phone sign-up user #{id} for phone ending #{phone_number[-4..]}")
+      return { success: true, user_id: id, phone_number_id: phone&.dig("id") }
+    end
+
+    clerk_failure(response, "Phone sign-up user", phone_number)
+  rescue *REQUEST_ERRORS => e
+    Rails.logger.error("[ClerkInvitation] Clerk request failed: #{e.class}")
+    { success: false, error: "Could not reach Clerk API" }
+  end
+
+  # Makes a phone the user's text-code second step. Clerk then asks for a
+  # code to it after the password at every sign-in. Returns { success: }.
+  def reserve_phone_for_second_factor(phone_number_id)
+    return { success: false, error: "Invalid phone number ID" } unless phone_number_id.is_a?(String) && CLERK_PHONE_ID.match?(phone_number_id)
+
+    StagingOutboundPolicy.clerk_target!(email: nil, id: nil)
+    return { success: false, error: "CLERK_SECRET_KEY not configured" } unless configured?
+
+    response = request_json("/phone_numbers/#{phone_number_id}", Net::HTTP::Patch, { reserved_for_second_factor: true })
+    body = parse_body(response) if response.is_a?(Net::HTTPSuccess)
+    { success: body.is_a?(Hash) && body["reserved_for_second_factor"] == true }
+  rescue *REQUEST_ERRORS => e
+    { success: false, error: e.class.name }
+  end
+
+  # Sets a phone sign-up's password again (a retry before it binds) and
+  # ends the user's other sessions. Returns { success: } or a failure with
+  # password_rejected: true.
+  def update_user_password(subject, password)
+    return { success: false, error: "Invalid Clerk user ID" } unless valid_subject?(subject)
+    return { success: false, password_rejected: true, error: "Choose a password." } unless password.is_a?(String) && password.present?
+
+    StagingOutboundPolicy.clerk_target!(email: nil, id: nil)
+    return { success: false, error: "CLERK_SECRET_KEY not configured" } unless configured?
+
+    response = request_json("/users/#{subject}", Net::HTTP::Patch, { password: password, sign_out_of_other_sessions: true })
+    return { success: true } if response.is_a?(Net::HTTPSuccess)
+
+    clerk_failure(response, "Phone sign-up password", nil)
+  rescue *REQUEST_ERRORS => e
+    { success: false, error: e.class.name }
+  end
+
+  CLERK_PHONE_ID = /\Aidn_[a-zA-Z0-9]+\z/
+
+  # Merges into a Clerk user's public metadata (a phone sign-up's new nonce).
+  # Only the backend can write it. Returns { success: }.
+  def update_public_metadata(subject, public_metadata)
+    return { success: false, error: "Invalid Clerk user ID" } unless valid_subject?(subject)
+
+    StagingOutboundPolicy.clerk_target!(email: nil, id: nil)
+    return { success: false, error: "CLERK_SECRET_KEY not configured" } unless configured?
+
+    response = request_json("/users/#{subject}/metadata", Net::HTTP::Patch, { public_metadata: public_metadata })
+    response.is_a?(Net::HTTPSuccess) ? { success: true } : { success: false, status: response.code.to_i }
+  rescue *REQUEST_ERRORS => e
+    { success: false, error: e.class.name }
+  end
+
+  # What a Clerk user can sign in with, for a phone sign-in login: its
+  # verified phone numbers (sign-in ones, and ones reserved for two-step
+  # sign-in), and whether it has any email, password, social, web3 or
+  # username login, or an authenticator app.
+  def self.phone_summary(user)
+    return {} unless user.is_a?(Hash)
+
+    phones = Array(user["phone_numbers"]).select { |entry| entry.is_a?(Hash) && entry["phone_number"].is_a?(String) }
+    {
+      # Every verified phone; with phone sign-in on, each is a sign-in identifier.
+      verified_phones: phones.select { |entry| entry.dig("verification", "status") == "verified" }.map { |entry| entry["phone_number"] },
+      sign_in_phones: phones.select { |entry| entry.dig("verification", "status") == "verified" && entry["reserved_for_second_factor"] != true }
+        .map { |entry| entry["phone_number"] },
+      # Phones Clerk sends second-step text codes to.
+      second_factor_phones: phones.select { |entry| entry.dig("verification", "status") == "verified" && entry["reserved_for_second_factor"] == true }
+        .map { |entry| entry["phone_number"] },
+      email_count: Array(user["email_addresses"]).size,
+      other_logins: Array(user["external_accounts"]).any? || Array(user["web3_wallets"]).any? ||
+        Array(user["enterprise_accounts"]).any? || user["username"].present?,
+      password_enabled: user["password_enabled"] == true,
+      totp_enabled: user["totp_enabled"] == true
+    }
   end
 
   def fetch_user(subject)
@@ -318,8 +428,6 @@ class ClerkInvitationService
 
     data
   end
-
-  E164_PHONE_PATTERN = /\A\+\d{7,15}\z/
 
   # The Clerk users that hold this phone number (E.164), or nil when Clerk can't be asked.
   def users_with_phone_number(phone_number)
@@ -560,6 +668,26 @@ class ClerkInvitationService
       offset += invitations.length
       return :not_found if invitations.empty? || (total.is_a?(Integer) ? offset >= total : invitations.length < limit)
     end
+  end
+
+  # A refused phone sign-up call, logged by code only (never the password).
+  #
+  # Every error in the answer counts. A taken phone wins over a refused
+  # password (orphan cleanup runs, and the person hears only "sign in"), and
+  # only the password errors' own messages are passed on.
+  def clerk_failure(response, what, phone_number)
+    errors = Array(parse_body(response)["errors"]).select { |error| error.is_a?(Hash) }
+    codes = errors.filter_map { |error| error["code"] if error["code"].is_a?(String) && error["code"].match?(/\A[a-z0-9_]{1,64}\z/) }
+    ending = phone_number ? " for phone ending #{phone_number[-4..]}" : ""
+    Rails.logger.error("[ClerkInvitation] #{what} failed#{ending}: status=#{response.code} codes=#{codes.join(',').presence || 'none'}")
+    result = { success: false, error: "Clerk refused the phone sign-up", status_code: response.code.to_i, error_code: codes.first }
+    if codes.include?("form_identifier_exists")
+      result[:conflict] = :phone_taken
+    elsif (password_errors = errors.select { |error| error["code"].to_s.match?(PASSWORD_ERROR) }).any?
+      result[:password_rejected] = true
+      result[:error] = password_errors.map { |error| error["long_message"] || error["message"] }.compact.join(" ")
+    end
+    result
   end
 
   def get_json(path)

@@ -33,6 +33,8 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
   const [attempt, setAttempt] = useState(0);
   const [chosenId, setChosenId] = useState<string | null>(initialLinkId);
   const opened = useRef(false);
+  /** When the context (and so the payday) was last read: the quiet re-read counts its gap from here. */
+  const contextReadAt = useRef(0);
   const [switchFailure, setSwitchFailure] = useState(false);
   const switching = useRef<AbortController | null>(null);
   const [memory, setMemory] = useState(() => new Map<string, unknown>());
@@ -71,6 +73,7 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
         const info = await bounded(api.context(choice.id, controller.signal));
         if (cancelled) return;
         opened.current = true;
+        contextReadAt.current = Date.now();
         const usable = usableLinks(links, today(), TENANT_SLUG);
         setState({ status: 'ready', link: choice, links: typeof usable === 'string' ? [choice] : usable, info });
       } catch (error) {
@@ -96,10 +99,11 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
   useEffect(() => {
     if (!readyLinkId) return;
     let controller: AbortController | null = null;
-    let lastCheck = Date.now();
     const revalidate = (): void => {
-      if (Date.now() - lastCheck < PAYDAY_REFRESH_GAP_MS) return;
-      lastCheck = Date.now();
+      // From the last read, not from when these listeners were attached: the
+      // effect can run a moment after the screen first shows.
+      if (Date.now() - contextReadAt.current < PAYDAY_REFRESH_GAP_MS) return;
+      contextReadAt.current = Date.now();
       controller?.abort();
       const next = new AbortController();
       controller = next;

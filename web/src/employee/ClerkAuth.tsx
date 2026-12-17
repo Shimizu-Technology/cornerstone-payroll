@@ -4,6 +4,7 @@ import { ClerkProvider, SignIn, SignUp, useAuth, useClerk, useUser, useReverific
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { beginStepUpOverlay } from '@/components/ui/dialog-overlay';
 import { duplicatePhoneClerkErrors, reverificationCopy } from '@/lib/clerkReverificationCopy';
+import { isPhoneLogin, PHONE_LOGIN_HIDDEN_SECTIONS } from '@/lib/phoneLoginSections';
 // Pinned so a Clerk CDN update can't change the sign-in markup our styles target.
 import { ui as clerkUi } from '@clerk/ui';
 import type { EmployeeBrand } from './brand';
@@ -48,17 +49,22 @@ function appearanceFor(brand: EmployeeBrand): ClerkProviderProps['appearance'] {
       socialButtonsBlockButton: { minHeight: '52px', borderRadius: '999px' },
       socialButtonsBlockButtonText: { fontSize: '1.06rem', fontWeight: 700, color: '#0f172a' },
       footer: { background: 'transparent' },
+      // The account modal too: a phone added under Profile would become a
+      // text-code sign-in, not a second step (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+      profileSection__phoneNumbers: { display: 'none' },
     },
   };
 }
 
-function ClerkSignInForm({ redirectTo }: { redirectTo: string }): ReactElement {
+function ClerkSignInForm({ redirectTo, phoneNumber }: { redirectTo: string; phoneNumber?: string }): ReactElement {
   return (
     <SignIn
       routing="hash"
       withSignUp={false}
       forceRedirectUrl={redirectTo}
       fallbackRedirectUrl="/"
+      // A phone sign-up's first sign-in: Clerk texts a code to this number.
+      initialValues={phoneNumber ? { phoneNumber } : undefined}
       // Clerk also uses footerAction for switching factors. Hide only its
       // SignInStart sign-up prompt, since employees start from an invite.
       appearance={{ elements: { footerAction__signIn: { display: 'none' } } }}
@@ -88,7 +94,8 @@ function waitStepUp(ms: number): Promise<void> {
 export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactElement {
   const { isSignedIn, getToken, signOut } = useAuth();
   const { user } = useUser();
-  const email = user?.primaryEmailAddress?.emailAddress ?? null;
+  // A phone sign-in login has no email: it is shown by its phone instead.
+  const email = user?.primaryEmailAddress?.emailAddress ?? user?.primaryPhoneNumber?.phoneNumber ?? null;
   const secondStepSetUp = user?.twoFactorEnabled === true;
   const clerk = useClerk();
   const { openUserProfile } = clerk;
@@ -145,6 +152,8 @@ export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactEle
       state.releaseOverlay = null;
     }
   }, [reverify]);
+  // A phone sign-in login keeps the account it was linked with (lib/phoneLoginSections).
+  const phoneLogin = isPhoneLogin(user);
   const value = useMemo<EmployeeAuthValue>(() => ({
     isSignedIn: Boolean(isSignedIn),
     email,
@@ -154,9 +163,9 @@ export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactEle
     SignInForm: ClerkSignInForm,
     SignUpForm: ClerkSignUpForm,
     stepUp,
-    openAccountSettings: () => openUserProfile(),
+    openAccountSettings: () => openUserProfile(phoneLogin ? { appearance: { elements: PHONE_LOGIN_HIDDEN_SECTIONS } } : undefined),
     AccountSecurityPanel: AccountSecurityProfile,
-  }), [isSignedIn, email, secondStepSetUp, getToken, signOut, stepUp, openUserProfile]);
+  }), [isSignedIn, email, secondStepSetUp, getToken, signOut, stepUp, openUserProfile, phoneLogin]);
   return <EmployeeAuthContext.Provider value={value}>{children}</EmployeeAuthContext.Provider>;
 }
 
@@ -199,6 +208,8 @@ export function ClerkAuthProvider({ publishableKey, brand, children }: { publish
       emailCodeMfa: { subtitle: `to continue to ${brand.name}` },
       emailLink: { subtitle: `to continue to ${brand.name}` },
       emailLinkMfa: { subtitle: `to continue to ${brand.name}` },
+      phoneCode: { subtitle: `to continue to ${brand.name}` },
+      phoneCodeMfa: { subtitle: `to continue to ${brand.name}` },
     },
     signUp: {
       start: {
