@@ -228,6 +228,15 @@ describe('Client employee form payload', () => {
     expect(payload.date_of_birth).toBe(sent);
   });
 
+  it('still sends a birth date someone cleared on purpose', async () => {
+    mocks.get.mockResolvedValue({ data: { ...hourly, date_of_birth: '1992-05-01' } });
+    view(7);
+    fireEvent.change(await screen.findByLabelText(/^Date of Birth/i), { target: { value: '' } });
+    submit();
+    await waitFor(() => expect(mocks.update).toHaveBeenCalled());
+    expect(mocks.update.mock.calls[0][1].date_of_birth).toBe('');
+  });
+
   it('prevents clearing a saved legal business name', async () => {
     mocks.company = { id: 1, employee_lifecycle_mode: 'client_managed' };
     mocks.get.mockResolvedValue({ data: business });

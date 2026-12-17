@@ -57,17 +57,20 @@ RSpec.describe "Client birth date privacy", type: :request do
   it "hides it in change requests for a view-only user only" do
     requests = [ manager, viewer ].index_with do |user|
       create(:employee_change_request, company: company, employee: employee, requested_by: user, status: :rejected,
-        proposed_changes: { date_of_birth: "1986-03-21", pay_rate: 20 }, original_values: { date_of_birth: "1987-03-21", pay_rate: 18 })
+        proposed_changes: { date_of_birth: "1986-03-21", pay_rate: 20 }, original_values: { date_of_birth: "1987-03-21", pay_rate: 18 },
+        direct_changes_applied: { date_of_birth: "1985-03-21", job_title: "Baker" })
     end
 
     get "/api/v1/client/employee_change_requests/#{requests.fetch(manager).id}", headers: headers(manager)
     expect(response.parsed_body.dig("data", "proposed_changes", "date_of_birth")).to eq("1986-03-21")
+    expect(response.parsed_body.dig("data", "direct_changes_applied", "date_of_birth")).to eq("1985-03-21")
 
     get "/api/v1/client/employee_change_requests/#{requests.fetch(viewer).id}", headers: headers(viewer)
     expect(response).to have_http_status(:ok), response.body
     expect(response.parsed_body.fetch("data")).to include(
       "proposed_changes" => { "date_of_birth" => "[REDACTED]", "pay_rate" => 20 },
-      "original_values" => { "date_of_birth" => "[REDACTED]", "pay_rate" => 18 }
+      "original_values" => { "date_of_birth" => "[REDACTED]", "pay_rate" => 18 },
+      "direct_changes_applied" => { "date_of_birth" => "[REDACTED]", "job_title" => "Baker" }
     )
   end
 
