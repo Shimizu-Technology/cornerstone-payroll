@@ -77,6 +77,13 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
     return () => { current = false; };
   }, [api, params, attempt]);
 
+  // Its chip is hidden while paperless delivery is off, so a filter left on from
+  // before would hide people with no way to clear it. Drop it and reload.
+  const consentOff = report ? !report.delivery_consent_enabled : false;
+  useEffect(() => {
+    if (consentOff) setFilter((current) => (current === 'no_paperless_answer' ? null : current));
+  }, [consentOff]);
+
   const rows = useMemo(() => sortRows(report?.employees ?? [], sort.key, sort.direction), [report, sort]);
   const returnTo = employeeAppStatusPath(companyId);
   const recordPath = (employeeId: number) => employeePath(companyId, employeeId, 'overview', { returnTo });
@@ -131,7 +138,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
             <div>
               <div className="-m-2 flex flex-nowrap gap-2 overflow-x-auto p-2" role="group" aria-label="Show only" data-scroll-row>
                 <FilterChip label="All active employees" count={summary.total} pressed={filter === null} onClick={() => setFilter(null)} />
-                {STATUS_FILTERS.map(([key, label]) => (
+                {STATUS_FILTERS.filter(([key]) => report.delivery_consent_enabled || key !== 'no_paperless_answer').map(([key, label]) => (
                   <FilterChip key={key} label={label} count={summary[key]} pressed={filter === key}
                     onClick={() => setFilter((current) => (current === key ? null : key))} />
                 ))}
@@ -192,8 +199,8 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                     <div className="mt-3 grid grid-cols-2 gap-3">
                       <MobileField label="App account" value={<AccountCell account={row.account} showLastOpened />} className="col-span-2" />
                       <MobileField label="Terms" value={<TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} />} className="col-span-2" />
-                      <MobileField label="Pay stubs" value={<AnswerCell fact={row.pay_statements} />} />
-                      <MobileField label="W-2GU" value={<AnswerCell fact={row.w2gu} />} />
+                      <MobileField label="Pay stubs" value={<AnswerCell fact={row.pay_statements} notAsked={!report.delivery_consent_enabled} />} />
+                      <MobileField label="W-2GU" value={<AnswerCell fact={row.w2gu} notAsked={!report.delivery_consent_enabled} />} />
                     </div>
                   </MobileRecordCard>
                 </li>
@@ -221,8 +228,8 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                       </TableCell>
                       <TableCell className="whitespace-normal"><AccountCell account={row.account} showLastOpened /></TableCell>
                       <TableCell><TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} /></TableCell>
-                      <TableCell><AnswerCell fact={row.pay_statements} /></TableCell>
-                      <TableCell><AnswerCell fact={row.w2gu} /></TableCell>
+                      <TableCell><AnswerCell fact={row.pay_statements} notAsked={!report.delivery_consent_enabled} /></TableCell>
+                      <TableCell><AnswerCell fact={row.w2gu} notAsked={!report.delivery_consent_enabled} /></TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

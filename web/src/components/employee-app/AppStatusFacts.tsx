@@ -40,7 +40,9 @@ export function TermsFact({ terms, notInvited = false }: { terms: TermsAcceptanc
   );
 }
 
-export function AnswerCell({ fact }: { fact: AnswerFact }) {
+/** notAsked: paperless delivery is off, so nobody has been asked yet. */
+export function AnswerCell({ fact, notAsked = false }: { fact: AnswerFact; notAsked?: boolean }) {
+  if (notAsked && fact.answer === 'not_answered') return <Badge variant="outline">Not asked yet</Badge>;
   const tone = fact.answer === 'paperless' ? 'success' : fact.answer === 'keep_paper' ? 'info' : 'outline';
   return (
     <div className="space-y-1">
