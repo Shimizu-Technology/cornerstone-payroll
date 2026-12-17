@@ -62,11 +62,7 @@ for (const width of [390, 1280]) {
     const saves = await mockApi(page);
     await page.goto(`/companies/${companyId}/operating-profile`);
 
-    // Booleans may be a switch or a select; the label is the contract.
-    const phone = page.getByLabel(phoneLabel, { exact: true });
-    await expect(phone).toBeVisible();
-    if (await phone.evaluate((element) => element.tagName === 'SELECT')) await phone.selectOption('true');
-    else await phone.click();
+    await page.getByRole('combobox', { name: phoneLabel }).selectOption('on');
 
     const date = page.getByLabel('Effective date');
     const help = page.getByText('These settings don’t affect pay, so they can start today.');
