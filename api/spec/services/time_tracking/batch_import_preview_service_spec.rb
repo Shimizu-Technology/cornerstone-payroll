@@ -209,7 +209,8 @@ RSpec.describe TimeTracking::BatchImportPreviewService do
     message = "Flight Hours requires this employee's active Regular rate; configure that rate before importing"
     expect(row).to include("ready" => false, "warnings" => [ include("code" => "unmapped_wage_rate", "message" => message) ])
     expect(row.fetch("categories").sole).to include(
-      "employee_wage_rate_id" => nil, "wage_rate_match_method" => "company_category_mapping", "wage_rate_mapping_error" => message
+      "employee_wage_rate_id" => nil, "wage_rate_match_method" => "company_category_mapping", "wage_rate_mapping_error" => message,
+      "required_wage_rate_labels" => [ "Regular" ]
     )
 
     mappings = [ { source_user_id: "aire-user-1", employee_id: employee.id, include: true, wage_rate_mappings: [
@@ -220,6 +221,40 @@ RSpec.describe TimeTracking::BatchImportPreviewService do
       .to raise_error(ArgumentError, /flight requires this employee's active Regular rate/)
     expect(import.reload.status).to eq("previewed")
     expect(pay_period.payroll_items.exists?(employee: employee)).to be(false)
+  end
+
+  it "applies the rule's rate when staff pick another employee who has it" do
+    company, _workweek, pay_period, source = setup_records
+    actor = create(:user, company: company)
+    saved = create(:employee, company: company, pay_rate: 25)
+    saved.employee_wage_rates.create!(label: "Flight Hours", rate: 25, is_primary: true)
+    confirm_mapping!(company: company, source: source, employee: saved)
+    selected = create(:employee, company: company, pay_rate: 30)
+    regular = selected.employee_wage_rates.create!(label: "Regular", rate: 30, is_primary: true)
+    TimeTrackingCategoryMapping.create!(company: company, time_tracking_source: source, source_category_key: "flight",
+      earning_label: "Regular", import_enabled: true, reviewed_by: actor,
+      reason: "Use Regular for this source category", evidence: "Reviewed company category rule")
+
+    payload = finalized_payload(start_date: pay_period.start_date, end_date: pay_period.end_date)
+    client = instance_double(TimeTracking::Client)
+    allow(TimeTracking::Client).to receive(:new).with(source).and_return(client)
+    allow(client).to receive(:payroll_batches).and_return("payroll_batches" => [
+      { "id" => payload["batch_id"], "start_date" => payload["start_date"], "end_date" => payload["end_date"],
+        "cutoff_at" => payload["cutoff_at"], "checksum" => payload.dig("export", "checksum") }
+    ])
+    allow(client).to receive(:payroll_batch).with(batch_id: payload["batch_id"]).and_return(payload)
+
+    import = described_class.new(pay_period: pay_period, source: source).call
+    mappings = [ { source_user_id: "aire-user-1", employee_id: selected.id, include: true, wage_rate_mappings: [
+      { source_category_id: "flight", source_category_key: "flight_hours", source_category_name: "Flight Hours",
+        source_kind: "current", employee_wage_rate_id: regular.id }
+    ] } ]
+    result = TimeTracking::ApplyImportService.new(import: import, mappings: mappings, applied_by: actor).call
+
+    expect(result[:errors]).to be_empty
+    expect(pay_period.payroll_items.exists?(employee: selected)).to be(true)
+    expect(pay_period.payroll_items.exists?(employee: saved)).to be(false)
+    expect(TimeTrackingEmployeeMapping.find_by!(time_tracking_source: source, source_user_id: "aire-user-1").employee).to eq(selected)
   end
 
   it "accepts a zero-hour adjustment without category or rate dimensions" do

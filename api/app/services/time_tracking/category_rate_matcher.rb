@@ -14,6 +14,12 @@ module TimeTracking
       end
     end
 
+    # Rate labels a company category rule requires of every employee, or nil
+    # without a rule. The review rechecks them when staff pick another employee.
+    def required_rate_labels(category)
+      @policies&.[](TimeTrackingCategoryMapping.category_key(category))&.required_rate_labels
+    end
+
     # Returns [rate, match_method, mapping_error].
     def call(category, rates, employee_id: nil)
       category = category.to_h.with_indifferent_access

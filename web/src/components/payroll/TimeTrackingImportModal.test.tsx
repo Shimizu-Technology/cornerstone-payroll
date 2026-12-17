@@ -178,7 +178,7 @@ const row: TimeTrackingPreviewRow = {
   issues: {}, warnings: [], ready: true,
 };
 
-async function review(overrides: Partial<TimeTrackingImportData['processed_payload']> = {}, period = payPeriod, reviewEmployees = [employee]) {
+async function review(overrides: Partial<TimeTrackingImportData['processed_payload']> = {}, period = payPeriod, reviewEmployees = [employee], loadEmployees?: () => Promise<Employee[]>) {
   const response = await apiMocks.preview();
   const data: TimeTrackingImportData = {
     ...response.import,
@@ -188,7 +188,7 @@ async function review(overrides: Partial<TimeTrackingImportData['processed_paylo
   apiMocks.preview.mockResolvedValue({ import: data });
   apiMocks.preview.mockClear();
   const onImportComplete = vi.fn().mockResolvedValue(true);
-  render(<TimeTrackingImportModal open onClose={vi.fn()} payPeriod={period} employees={reviewEmployees} onImportComplete={onImportComplete} initialSourceId={source.id} autoPreview />);
+  render(<TimeTrackingImportModal open onClose={vi.fn()} payPeriod={period} employees={reviewEmployees} loadEmployees={loadEmployees} onImportComplete={onImportComplete} initialSourceId={source.id} autoPreview />);
   await screen.findByText('Test Direct', { selector: 'h3' });
   return { data, onImportComplete };
 }
@@ -444,7 +444,7 @@ describe('TimeTrackingImportModal payroll-first review', () => {
     expect(screen.getByText('Earning type mapping required')).toBeTruthy();
   });
 
-  it('blocks a company category rule with no matching pay rate before apply', async () => {
+  it('blocks a company category rule with no matching pay rate before apply', async (): Promise<void> => {
     const error = "Other requires this employee's active Regular rate; configure that rate before importing";
     const category = {
       ...row.categories![0], source_category_id: 'other', key: 'other', name: 'Other',
@@ -480,6 +480,83 @@ describe('TimeTrackingImportModal payroll-first review', () => {
     const refreshedApply = await screen.findByRole<HTMLButtonElement>('button', { name: 'Add time tracking Hours to Payroll' });
     expect(refreshedApply.disabled).toBe(false);
     expect(screen.queryByText(/missing a pay rate required by a company category rule/)).toBeNull();
+  });
+
+  describe('when a company category rule requires a Regular rate', () => {
+    const error = "Other requires this employee's active Regular rate; configure that rate before importing";
+    const category = {
+      ...row.categories![0], source_category_id: 'other', key: 'other', name: 'Other',
+      employee_wage_rate_id: null, wage_rate_mapping_error: error, required_wage_rate_labels: ['Regular'],
+    };
+    const blockedRow: TimeTrackingPreviewRow = { ...row, categories: [category], ready: false,
+      warnings: [{ code: 'unmapped_wage_rate', message: error, source_category_key: 'other' }] };
+    const otherRate = { id: 24, label: 'Other', rate: 25, is_primary: true, active: true };
+    const lacksRate: Employee = { ...employee, wage_rates: [otherRate] };
+    const hasRate: Employee = { ...employee, id: 8, last_name: 'Second', wage_rates: [
+      { ...otherRate, id: 31 }, { id: 32, label: 'REGULAR', rate: 30, is_primary: false, active: true },
+    ] };
+    const alsoLacksRate: Employee = { ...employee, id: 9, last_name: 'Third', wage_rates: [
+      { ...otherRate, id: 41 }, { id: 42, label: 'Regular', rate: 30, is_primary: false, active: false },
+    ] };
+    const applyButton = (): HTMLButtonElement => screen.getByRole<HTMLButtonElement>('button', { name: 'Add time tracking Hours to Payroll' });
+    const employeeSelect = (): HTMLSelectElement => screen.getByRole<HTMLSelectElement>('combobox', { name: /^Payroll employee/ });
+    const earningSelect = (): HTMLSelectElement => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Payroll earning type' });
+    const retrieveAgain = async (): Promise<void> => {
+      await userEvent.click(screen.getByRole('button', { name: 'Back' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Retrieve Finalized Batch' }));
+      await screen.findByText('Test Direct', { selector: 'h3' });
+    };
+
+    it('rechecks the rule for the selected employee and keeps that choice through Back and Retrieve', async (): Promise<void> => {
+      const { data } = await review({ rows: [blockedRow] }, payPeriod, [lacksRate, hasRate, alsoLacksRate]);
+      expect(applyButton().disabled).toBe(true);
+
+      await userEvent.selectOptions(employeeSelect(), '8');
+      expect(screen.queryByText(/requires this employee's active Regular rate/)).toBeNull();
+      expect(screen.queryByText('Required pay rate missing')).toBeNull();
+      expect(earningSelect().value).toBe('32');
+      expect(applyButton().disabled).toBe(false);
+
+      await userEvent.selectOptions(employeeSelect(), '9');
+      expect(screen.getByText(/requires this employee's active Regular rate/)).toBeTruthy();
+      expect(applyButton().disabled).toBe(true);
+
+      await userEvent.selectOptions(employeeSelect(), '8');
+      await retrieveAgain();
+      expect(employeeSelect().value).toBe('8');
+      expect(earningSelect().value).toBe('32');
+
+      apiMocks.apply.mockResolvedValue({ import: { ...data, status: 'applied' }, results: { applied: [{}], skipped: [], errors: [] } });
+      await userEvent.click(applyButton());
+      expect(apiMocks.apply.mock.calls[0][1].mappings).toEqual([expect.objectContaining({
+        employee_id: 8, include: true, wage_rate_mappings: [expect.objectContaining({ employee_wage_rate_id: 32 })],
+      })]);
+    });
+
+    it('blocks an employee without the required rate when the saved employee had it', async (): Promise<void> => {
+      const satisfied = { ...category, employee_wage_rate_id: 32, wage_rate_mapping_error: null };
+      await review({ rows: [{ ...row, employee_id: 8, categories: [satisfied] }] }, payPeriod, [lacksRate, hasRate]);
+      expect(applyButton().disabled).toBe(false);
+
+      await userEvent.selectOptions(employeeSelect(), '7');
+      expect(screen.getByText(/Other requires this employee's active Regular rate/)).toBeTruthy();
+      expect(applyButton().disabled).toBe(true);
+    });
+
+    it('uses a rate added in another tab after Back and Retrieve', async (): Promise<void> => {
+      const loadEmployees = vi.fn<() => Promise<Employee[]>>().mockResolvedValue([lacksRate]);
+      const { data } = await review({ rows: [blockedRow] }, payPeriod, [lacksRate], loadEmployees);
+      expect(applyButton().disabled).toBe(true);
+
+      loadEmployees.mockResolvedValue([{ ...lacksRate, wage_rates: [otherRate, { id: 51, label: 'Regular', rate: 28, is_primary: false, active: true }] }]);
+      apiMocks.preview.mockResolvedValue({ import: { ...data, processed_payload: { ...data.processed_payload,
+        rows: [{ ...row, categories: [{ ...category, employee_wage_rate_id: 51, wage_rate_mapping_error: null }] }],
+      } } });
+      await retrieveAgain();
+      expect(loadEmployees).toHaveBeenCalledTimes(2);
+      expect(earningSelect().value).toBe('51');
+      expect(applyButton().disabled).toBe(false);
+    });
   });
 
   it.each(['payroll_batch_v2', 'time_summary_v1'] as const)('excludes the exact unset option and keeps %s mapping blocked until a configured rate is selected', async (validationVersion) => {

@@ -50,6 +50,7 @@ export function PayRunDialogs({
   isApproved,
   isVoided,
   linkedAireRecords,
+  loadEligibleEmployees,
   loadPayPeriod,
   loadSupplementals,
   payDateCorrectionDate,
@@ -122,6 +123,7 @@ export function PayRunDialogs({
         }}
         payPeriod={payPeriod}
         employees={employees}
+        loadEmployees={() => loadEligibleEmployees(payPeriod.id)}
         onImportComplete={reloadSavedSourceImport}
         onCorrectionRecorded={() => {
           invalidateAireSource();

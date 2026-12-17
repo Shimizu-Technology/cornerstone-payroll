@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import { useAuth } from '@/contexts/AuthContext';
 import { ApiError, payPeriodsApi, timeTrackingSourcesApi } from '@/services/api';
 import type { ExactTimeCorrectionDisposition, ExactTimeCorrectionLine, ExactTimeCorrectionPreview, TimeTrackingImportData, TimeTrackingImportResultError, TimeTrackingPreviewCategory, TimeTrackingPreviewRow, TimeTrackingSource } from '@/services/api';
-import type { Employee, PayPeriod } from '@/types';
+import type { Employee, EmployeeWageRate, PayPeriod } from '@/types';
 import { overtimeMultiplier } from '@/lib/overtime';
 
 interface Props {
@@ -21,6 +21,8 @@ interface Props {
   onClose: () => void;
   payPeriod: PayPeriod;
   employees: Employee[];
+  /** Fetches current employee pay rates, so a rate added in another tab is usable after Retrieve. */
+  loadEmployees?: () => Promise<Employee[]>;
   onImportComplete: () => Promise<boolean>;
   onCorrectionRecorded?: () => void;
   initialSourceId?: number;
@@ -45,6 +47,19 @@ function categoryHours(category: TimeTrackingPreviewCategory): number {
 
 function normalizeMatchKey(value: string | null | undefined): string {
   return (value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+// Mirrors TimeTrackingCategoryMapping.normalized and #matching_rate on the server.
+function normalizeRuleLabel(value: string): string {
+  return value.normalize('NFC').toLowerCase().replace(/[^\p{Alphabetic}\p{Nd}]+/gu, ' ').trim();
+}
+
+function requiredRuleRate(labels: string[], rates: EmployeeWageRate[]): EmployeeWageRate | null {
+  for (const label of labels) {
+    const matches = rates.filter((rate): boolean => Number(rate.rate) > 0 && normalizeRuleLabel(rate.label) === normalizeRuleLabel(label));
+    if (matches.length > 0) return matches.length === 1 ? matches[0] : null;
+  }
+  return null;
 }
 
 function formatHours(value: number | null | undefined): string {
@@ -108,7 +123,8 @@ export function TimeTrackingImportModal({
   open,
   onClose,
   payPeriod,
-  employees,
+  employees: providedEmployees,
+  loadEmployees,
   onImportComplete,
   onCorrectionRecorded,
   initialSourceId,
@@ -136,6 +152,9 @@ export function TimeTrackingImportModal({
   const [startDate, setStartDate] = useState(payPeriod.start_date);
   const [endDate, setEndDate] = useState(payPeriod.end_date);
   const [preview, setPreview] = useState<TimeTrackingImportData | null>(null);
+  // Rates fetched with the batch, used until the pay run supplies a newer list.
+  const [retrievedEmployees, setRetrievedEmployees] = useState<{ replaces: Employee[]; list: Employee[] } | null>(null);
+  const employees = retrievedEmployees?.replaces === providedEmployees ? retrievedEmployees.list : providedEmployees;
   const [mappings, setMappings] = useState<Map<string, number | null>>(new Map());
   const [wageRateMappings, setWageRateMappings] = useState<WageRateMappingState>(new Map());
   const [includedRows, setIncludedRows] = useState<Set<string>>(new Set());
@@ -313,8 +332,8 @@ export function TimeTrackingImportModal({
   const alreadyApplied = preview?.status === 'applied';
   const employeeById = useMemo(() => new Map(employees.map((employee) => [employee.id, employee])), [employees]);
 
-  const activeWageRatesFor = (employeeId: number | null | undefined) => {
-    const employee = employeeId ? employeeById.get(employeeId) : null;
+  const activeWageRatesFor = (employeeId: number | null | undefined, lookup = employeeById) => {
+    const employee = employeeId ? lookup.get(employeeId) : null;
     return (employee?.wage_rates || []).filter((rate) => rate.active !== false && rate.id != null && rate.rate != null);
   };
 
@@ -324,18 +343,22 @@ export function TimeTrackingImportModal({
       (employee?.employment_type === 'contractor' && employee.contractor_pay_type === 'hourly');
   };
 
-  const requiresCategoryMapping = (employeeId: number | null | undefined, finalized = isFinalizedBatch) => {
-    const employee = employeeId ? employeeById.get(employeeId) : null;
+  const requiresCategoryMapping = (employeeId: number | null | undefined, finalized = isFinalizedBatch, lookup = employeeById) => {
+    const employee = employeeId ? lookup.get(employeeId) : null;
     const rates = (employee?.wage_rates || []).filter(rate => rate.active !== false && rate.id != null);
     return finalized || rates.length > 1 || rates.some(rate => rate.rate == null);
   };
 
-  const defaultWageRateMappingFor = (row: TimeTrackingPreviewRow, employeeId: number | null, finalized: boolean) => {
-    const activeRates = activeWageRatesFor(employeeId);
+  const defaultWageRateMappingFor = (row: TimeTrackingPreviewRow, employeeId: number | null, finalized: boolean, lookup = employeeById) => {
+    const activeRates = activeWageRatesFor(employeeId, lookup);
     const ratesByLabel = new Map(activeRates.map((rate) => [normalizeMatchKey(rate.label), rate.id ?? null]));
-    const onlyRateId = !finalized && !requiresCategoryMapping(employeeId, finalized) && activeRates.length === 1 ? activeRates[0]?.id ?? null : null;
+    const onlyRateId = !finalized && !requiresCategoryMapping(employeeId, finalized, lookup) && activeRates.length === 1 ? activeRates[0]?.id ?? null : null;
 
     return (row.categories || []).reduce<Record<string, number | null>>((acc, category) => {
+      if (finalized && category.required_wage_rate_labels?.length) {
+        acc[categoryMappingKey(category)] = requiredRuleRate(category.required_wage_rate_labels, activeRates)?.id ?? null;
+        return acc;
+      }
       if (finalized && category.wage_rate_mapping_error) return acc;
       const backendMatch = activeRates.some((rate) => rate.id === category.employee_wage_rate_id) ? category.employee_wage_rate_id ?? null : null;
       const labelMatch = ratesByLabel.get(normalizeMatchKey(category.name)) ?? ratesByLabel.get(normalizeMatchKey(category.key || '')) ?? null;
@@ -350,8 +373,19 @@ export function TimeTrackingImportModal({
       : categoryHours(category) > 0
   ));
 
-  const rowHasRequiredRateError = (row: TimeTrackingPreviewRow) => (
-    isFinalizedBatch && !isHistoricalReconciliation && rowCategories(row).some((category) => Boolean(category.wage_rate_mapping_error))
+  // The preview's error describes the saved employee, so recheck the rule for
+  // whoever is selected now. Without rule labels only the server can clear it.
+  const requiredRateErrorFor = (row: TimeTrackingPreviewRow, category: TimeTrackingPreviewCategory): string | null => {
+    const employeeId = mappings.get(row.source_user_id);
+    if (!isFinalizedBatch || isHistoricalReconciliation || !employeeId) return null;
+    const labels = category.required_wage_rate_labels;
+    if (!labels?.length || !employeeById.has(employeeId)) return category.wage_rate_mapping_error ?? null;
+    if (!employeeNeedsRateMapping(employeeId) || requiredRuleRate(labels, activeWageRatesFor(employeeId))) return null;
+    return `${category.name} requires this employee's active ${labels.join(' or ')} rate; configure that rate before importing`;
+  };
+
+  const rowHasRequiredRateError = (row: TimeTrackingPreviewRow): boolean => (
+    rowCategories(row).some((category): boolean => requiredRateErrorFor(row, category) !== null)
   );
 
   const rowWageRateMappingsComplete = (row: TimeTrackingPreviewRow) => {
@@ -436,21 +470,30 @@ export function TimeTrackingImportModal({
     setCorrectionReason('');
     setCorrectionAcknowledged(false);
     try {
-      const res = await payPeriodsApi.previewTimeTrackingImport(payPeriod.id, {
-        source_id: selectedSource.id,
-        start_date: selectedSourceSupportsFinalizedBatch ? payPeriod.start_date : startDate,
-        end_date: selectedSourceSupportsFinalizedBatch ? payPeriod.end_date : endDate,
-      });
+      const [res, currentEmployees] = await Promise.all([
+        payPeriodsApi.previewTimeTrackingImport(payPeriod.id, {
+          source_id: selectedSource.id,
+          start_date: selectedSourceSupportsFinalizedBatch ? payPeriod.start_date : startDate,
+          end_date: selectedSourceSupportsFinalizedBatch ? payPeriod.end_date : endDate,
+        }),
+        loadEmployees ? loadEmployees() : employees,
+      ]);
       if (!isCurrentRequest()) return;
+      const currentEmployeeById = new Map(currentEmployees.map((employee) => [employee.id, employee]));
       const finalized = res.import.processed_payload.validation_version === 'payroll_batch_v2';
       const nextMappings = new Map<string, number | null>();
       const nextWageRateMappings: WageRateMappingState = new Map();
       const included = new Set<string>();
       (res.import.processed_payload.rows || []).forEach((row) => {
-        nextMappings.set(row.source_user_id, row.employee_id);
-        nextWageRateMappings.set(row.source_user_id, defaultWageRateMappingFor(row, row.employee_id, finalized));
+        // Keep an employee staff picked before going back; the server only knows the saved link.
+        const previousRow = rows.find((candidate): boolean => candidate.source_user_id === row.source_user_id);
+        const picked = previousRow ? mappings.get(row.source_user_id) : null;
+        const employeeId = picked && picked !== previousRow?.employee_id && currentEmployeeById.has(picked) ? picked : row.employee_id;
+        nextMappings.set(row.source_user_id, employeeId);
+        nextWageRateMappings.set(row.source_user_id, defaultWageRateMappingFor(row, employeeId, finalized, currentEmployeeById));
         included.add(row.source_user_id);
       });
+      setRetrievedEmployees({ replaces: providedEmployees, list: currentEmployees });
       setPreview(res.import);
       setMappings(nextMappings);
       setWageRateMappings(nextWageRateMappings);
@@ -973,7 +1016,7 @@ export function TimeTrackingImportModal({
                           </div>
                           <div className="mt-2 grid gap-2 lg:grid-cols-2">
                             {categories.map((category) => {
-                              const requiredRateError = rowRateError ? category.wage_rate_mapping_error : null;
+                              const requiredRateError = requiredRateErrorFor(row, category);
                               const selectedRateId = rowRateMappings[categoryMappingKey(category)] ?? category.employee_wage_rate_id;
                               const selectedRate = activeWageRates.find((rate) => rate.id === selectedRateId);
                               const selectedRateCents = selectedRate
@@ -998,7 +1041,7 @@ export function TimeTrackingImportModal({
                                 </div>
                                 {Boolean(category.original_work_dates?.length) && <p className="mt-2 break-words text-xs font-medium text-neutral-700">Worked: {[...new Set(category.original_work_dates)].sort().map(date => formatDate(date)).join('; ')}</p>}
                                 {requiredRateError && (
-                                  <div className="mt-4 space-y-1 rounded-lg border border-warning-200 bg-warning-50 p-2 text-xs text-warning-900">
+                                  <div className="mt-4 space-y-2 rounded-lg border border-warning-200 bg-warning-50 p-2 text-xs text-warning-900">
                                     <p className="font-medium">{requiredRateError}.</p>
                                     <p>Add the required rate to the employee’s pay rates, or ask your administrator to change the category rule for the source listed in Time-clock connections.</p>
                                   </div>

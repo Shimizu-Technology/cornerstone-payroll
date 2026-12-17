@@ -146,7 +146,10 @@ module TimeTracking
 
     def build_row(source_employee, match, employee, rate_matcher)
       basis = employee&.payroll_compensation_on(pay_period.end_date)
-      categories = category_buckets(source_employee.fetch("adjustments"))
+      categories = category_buckets(source_employee.fetch("adjustments")).map do |category|
+        labels = rate_matcher.required_rate_labels(category)
+        labels ? category.merge(required_wage_rate_labels: labels) : category
+      end
       wage_rate_match = match_wage_rate_buckets(categories, employee, basis, rate_matcher)
       categories = wage_rate_match.fetch(:categories)
       regular_hours = decimal(source_employee.fetch("regular_hours"))
