@@ -404,6 +404,45 @@ describe('Client operating profile editor', () => {
     expect(help.closest('[role="alert"]')).toBeNull();
   });
 
+  describe('settings that can start today', () => {
+    const phone: CatalogEntry = { ...baseEntry, requires: [], id: 'employee_portal.phone_sign_in', label: 'Employees can sign in with a phone number',
+      section: 'employee_portal', storage: 'option', type: 'nullable_string', default: null, allowed: null };
+    const withPhone = { ...fixture, catalog: [...catalog, phone], editable_keys: [...fixture.editable_keys, phone.id],
+      available_effective_dates: [] as string[], today_forward_keys: [phone.id] };
+
+    it('saves one from today with no draft pay period open', async () => {
+      vi.mocked(operatingProfileApi.get).mockResolvedValue(withPhone);
+      const saved = { ...version, version: 2, effective_on: fixture.as_of };
+      vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...withPhone, saved });
+      open();
+
+      const user = userEvent.setup();
+      await user.type(await screen.findByLabelText(phone.label), 'on');
+      const date = screen.getByLabelText('Effective date') as HTMLSelectElement;
+      expect(date.value).toBe('2026-11-23');
+      expect(within(date).getByRole('option', { name: 'Today (2026-11-23)' })).toBeTruthy();
+      expect(screen.getByText('These settings don’t affect pay, so they can start today.')).toBeTruthy();
+      await user.type(screen.getByLabelText('Reason for change'), 'Staff have no email');
+      await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+      expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
+        effective_on: '2026-11-23', changes: { [phone.id]: 'on' },
+      }));
+    });
+
+    it('waits for a draft pay period once a pay setting changes too, and says they can be saved apart', async () => {
+      vi.mocked(operatingProfileApi.get).mockResolvedValue(withPhone);
+      open();
+
+      const user = userEvent.setup();
+      await user.type(await screen.findByLabelText(phone.label), 'on');
+      await user.type(screen.getByLabelText('Reason for change'), 'Staff have no email');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Tips default' }), 'already_paid_out');
+      expect((screen.getByLabelText('Effective date') as HTMLSelectElement).value).toBe('');
+      expect(screen.getByText(/can start today if you save them on their own\. These changes need a draft pay period/)).toBeTruthy();
+      expect((screen.getByRole('button', { name: 'Save operating profile' }) as HTMLButtonElement).disabled).toBe(true);
+    });
+  });
+
   it('shows the real state of a setting the employee app switch controls and links there', async () => {
     authMocks.signedIn = true;
     authMocks.capabilities = ['manage_employee_app_switch'];

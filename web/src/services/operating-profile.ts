@@ -48,6 +48,8 @@ export interface OperatingProfileResponse {
   client_name: string;
   lock_version: number;
   available_effective_dates: string[];
+  /** Settings pay never reads: saved on their own, they can start today (as_of). */
+  today_forward_keys?: string[];
   workbook_overtime_defaults?: Record<string, { overtime_mode: string; workweek_alignment: string }>;
   workbook_setup?: {
     portal_selected: boolean;
