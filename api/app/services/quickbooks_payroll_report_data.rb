@@ -132,9 +132,10 @@ class QuickbooksPayrollReportData
     lines = [ Line.new(label: "Gross", amount: item.gross_pay.to_f, hours: item.total_hours.to_f) ]
     grouped.each do |label, earnings|
       amount = earnings.sum { |earning| earning.amount.to_f }
-      # A cash fringe row's hours are the units it was paid on, not hours
-      # worked, so they never add to a group's hours (CALCULATION_DESIGN.md §4.1).
-      hours = earnings.reject { |earning| earning.category == "prevailing_wage_cash_fringe" }.sum { |earning| earning.hours.to_f }
+      # A cash fringe row's hours, and a certified overtime premium row's, are
+      # the units it was paid on, not hours worked, so they never add to a
+      # group's hours (CALCULATION_DESIGN.md §4.1, §11.5).
+      hours = earnings.reject { |earning| PayrollItemEarning.units_only?(earning, item) }.sum { |earning| earning.hours.to_f }
       next if amount.zero? && hours.zero?
 
       lines << Line.new(label: label, amount: amount, hours: hours.nonzero? ? hours : nil,
