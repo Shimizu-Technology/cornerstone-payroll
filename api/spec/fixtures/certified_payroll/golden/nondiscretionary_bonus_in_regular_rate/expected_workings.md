@@ -3,8 +3,9 @@
 Rule: a non-discretionary bonus earned in a workweek is part of that week's regular rate (29 CFR 778.208-778.210);
 overtime then owes half the bonus's hourly share on each overtime hour (29 CFR 778.209(a)). Fringe never joins it
 (29 CFR 5.32). Documented default O4: a bonus on a certified paycheck is non-discretionary, and with no recorded
-earning period it is spread over the paycheck's certified hours, an equal amount per hour (29 CFR 778.209(b)).
-Each run here is one workweek, so the whole bonus belongs to it.
+earning week it is taken as earned in the paycheck's one workweek (29 CFR 778.209(a)); a paycheck with more than one
+workweek, overtime and a bonus is blocked (CALCULATION_DESIGN.md §11.3). Each run here is one workweek, so the whole
+bonus belongs to it.
 
 ## Run A: private 9 h Mon-Fri (45 h), bonus 90.00, base 15.00
 

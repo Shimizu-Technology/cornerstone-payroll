@@ -7,11 +7,11 @@ require "rails_helper"
 # comment beside it, then BUILD_PLAN §6.2 invariants 2-4 and 6 over seeded
 # generated weeks.
 RSpec.describe CertifiedPayroll::OvertimeAllocation do
-  def input(date, hours, basic, cash: "0", floors: [], floor_mode: nil, excess: nil, credit: "0")
+  def input(date, hours, basic, cash: "0", floors: [], floor_mode: nil, excess: nil, credit: "0", kind: nil)
     described_class::Input.new(work_date: Date.iso8601(date), hours: BigDecimal(hours.to_s), applied_basic_rate: BigDecimal(basic.to_s),
       applied_cash_fringe_rate: BigDecimal(cash.to_s), plan_credit: BigDecimal(credit.to_s),
       floors: floors.map { |base, fringe, offset| { base: BigDecimal(base.to_s), fringe: BigDecimal(fringe.to_s), offset: offset } },
-      floor_mode: floor_mode, excess_cash_treatment: excess)
+      floor_mode: floor_mode, excess_cash_treatment: excess, kind: kind)
   end
 
   def allocate(inputs, weekly: "40", daily: nil, method: "weighted_average", additions: 0)
@@ -106,6 +106,20 @@ RSpec.describe CertifiedPayroll::OvertimeAllocation do
         regime_dates: [ [ "federal_dbra", Date.new(2026, 6, 8) ] ])).to eq([ 38, 10 ])
     end
 
+    # 29 U.S.C. § 207(g)(2): two or more kinds of work, each at its own established rate.
+    it "allows the rate in effect only for two or more kinds of work with one rate each" do
+      two_kinds = [ input("2026-06-08", 36, 20, kind: 1), input("2026-06-12", 9, 15, kind: 2) ]
+      differential = [ input("2026-06-08", 36, 20, kind: 1), input("2026-06-12", 9, 15, kind: 1) ]
+      one_kind = [ input("2026-06-08", 36, 20, kind: 1), input("2026-06-12", 9, 20, kind: 1) ]
+      private_and_covered = [ input("2026-06-08", 36, 20, kind: 1), input("2026-06-12", 9, 15) ]
+      two_private_rates = [ input("2026-06-08", 36, 20, kind: 1), input("2026-06-11", 4, 15), input("2026-06-12", 5, 16) ]
+      expect(described_class.rate_in_effect_allowed?(two_kinds)).to be(true)
+      expect(described_class.rate_in_effect_allowed?(private_and_covered)).to be(true)
+      expect(described_class.rate_in_effect_allowed?(differential)).to be(false)
+      expect(described_class.rate_in_effect_allowed?(one_kind)).to be(false)
+      expect(described_class.rate_in_effect_allowed?(two_private_rates)).to be(false)
+    end
+
     it "uses rate in effect only when an agreement covers the whole week" do
       employee = create(:employee, company: company)
       user = create(:user, company: company)
@@ -115,6 +129,9 @@ RSpec.describe CertifiedPayroll::OvertimeAllocation do
       whole = described_class.method_for(company_id: company.id, employee_id: employee.id, week_start: Date.new(2026, 6, 14))
       expect(partial).to eq([ "weighted_average", nil ])
       expect(whole.first).to eq("rate_in_effect")
+      one_kind = [ input("2026-06-15", 36, 20, kind: 1), input("2026-06-19", 9, 15, kind: 1) ]
+      expect(described_class.method_for(company_id: company.id, employee_id: employee.id, week_start: Date.new(2026, 6, 14),
+        inputs: one_kind)).to eq([ "weighted_average", nil ])
     end
 
     it "refuses an agreement made after it takes effect" do

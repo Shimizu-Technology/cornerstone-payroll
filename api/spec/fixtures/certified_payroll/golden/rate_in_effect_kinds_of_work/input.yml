@@ -1,0 +1,40 @@
+# CALCULATION_DESIGN.md §11.7.6. Synthetic data; workweek Sunday to Saturday, Pacific/Guam.
+# An advance overtime agreement covers both weeks. Run A is one kind of work (Laborer) at a night and a day rate, so the
+# agreement can't be used and the weighted average applies. Run B is two kinds of work (Carpenter, Laborer), one rate
+# each, so the rate in effect applies (29 U.S.C. § 207(g)(2)).
+employee:
+  pay_rate: "15.00"
+  wage_rates:
+    - { label: Night, rate: "20.00" }
+    - { label: Day, rate: "15.00", primary: true }
+projects:
+  - code: PROJ-A
+    layers:
+      - regime: federal_dbra
+        effective_on: "2026-01-01"
+        wds:
+          - number: GU20260010
+            modification: "1"
+            effective_on: "2026-05-18"
+            rates:
+              - { classification: LAB, basic: "11.45", fringe: "0.00" }
+              - { classification: CARP, basic: "17.48", fringe: "1.25" }
+classifications:
+  - { code: LAB, name: "Laborer: Common or General" }
+  - { code: CARP, name: "Carpenter (Form Work Only)" }
+agreements:
+  - { agreed_on: "2025-12-01", effective_on: "2026-01-01" }
+runs:
+  - { key: A, start_date: "2026-06-07", end_date: "2026-06-13", pay_date: "2026-06-19" }
+  - { key: B, start_date: "2026-06-14", end_date: "2026-06-20", pay_date: "2026-06-26" }
+entries:
+  - { run: A, date: "2026-06-08", hours: "9", project: PROJ-A, classification: LAB, wage_rate: Night }
+  - { run: A, date: "2026-06-09", hours: "9", project: PROJ-A, classification: LAB, wage_rate: Night }
+  - { run: A, date: "2026-06-10", hours: "9", project: PROJ-A, classification: LAB, wage_rate: Night }
+  - { run: A, date: "2026-06-11", hours: "9", project: PROJ-A, classification: LAB, wage_rate: Night }
+  - { run: A, date: "2026-06-12", hours: "9", project: PROJ-A, classification: LAB, wage_rate: Day }
+  - { run: B, date: "2026-06-15", hours: "9", project: PROJ-A, classification: CARP, wage_rate: Night }
+  - { run: B, date: "2026-06-16", hours: "9", project: PROJ-A, classification: CARP, wage_rate: Night }
+  - { run: B, date: "2026-06-17", hours: "9", project: PROJ-A, classification: CARP, wage_rate: Night }
+  - { run: B, date: "2026-06-18", hours: "9", project: PROJ-A, classification: CARP, wage_rate: Night }
+  - { run: B, date: "2026-06-19", hours: "9", project: PROJ-A, classification: LAB, wage_rate: Day }

@@ -59,7 +59,7 @@ module CertifiedPayroll
     def problem
       return unless evidence?
 
-      negative_message || overtime_message || g6_message
+      negative_message || boundary_message || overtime_message || g6_message
     end
 
     private
@@ -291,9 +291,48 @@ module CertifiedPayroll
       "#{name} worked #{format('%.2f', total_hours)} hours in the week of #{CertifiedPayroll::LongDate.call(@week)}. #{BLOCKED}"
     end
 
+    # §11.6, P1-2: a week whose dates, or the six days either side, fall under
+    # more than one workweek definition overlaps an old and a new workweek.
+    # 29 CFR 778.301-778.302 then needs overtime under both and the greater
+    # paid; that isn't calculated, so the week blocks whatever its hours.
+    def boundary_message
+      definitions = ((@week - 6)..@week_end).to_h { |date| [ date, workweek_definition(date) ] }
+      return if definitions.values.uniq.one?
+
+      change = definitions.keys.drop(1).find { |date| definitions[date] != definitions[date - 1] }
+      "#{name} has certified hours in the week of #{CertifiedPayroll::LongDate.call(@week)}, and the company's workweek changes " \
+        "during it (on #{CertifiedPayroll::LongDate.call(change)}). Overtime across a workweek change isn't calculated yet, so this " \
+        "payroll can't be approved. Move the workweek change to a date outside weeks with certified hours, or take these hours " \
+        "off certified payroll."
+    end
+
+    def workweek_definition(date)
+      run = overlapping_runs.first || entries.first&.pay_period
+      return unless run
+
+      TimeEntries.workweek_for(run, date).values_at(:start_weekday, :timezone)
+    end
+
+    # The workweeks holding a paycheck's certified hours: its entries on the
+    # run and its saved lines.
+    def paycheck_weeks(item)
+      run = run_of(item)
+      dates = CertifiedPayrollTimeEntry.where(company_id: @company.id, employee_id: @employee_id, pay_period_id: item.pay_period_id)
+        .distinct.pluck(:work_date)
+      (dates.map { |date| self.class.week_start(run, date) } +
+        PayrollItemCertifiedLine.where(payroll_item_id: item.id).distinct.pluck(:workweek_started_on)).uniq
+    end
+
     # §11.3, §11.6: the calculation's regular rate holds only the certified
-    # paycheck's own bonus and taxable additions.
+    # paycheck's own bonus and taxable additions, attributed to the paycheck's
+    # one workweek. With more than one workweek the earning week isn't known
+    # (29 CFR 778.209(a)), so overtime plus an addition blocks (P1-3).
     def additions_message(member)
+      if member.item && RegularRateAdditions.components(member.item).any? && paycheck_weeks(member.item).size > 1
+        return "#{name}'s paycheck on the #{label(member.run)} payroll covers more than one workweek, has overtime, and has a bonus " \
+          "or other addition. Certified overtime can't tell which week the addition was earned in yet, so this payroll can't be " \
+          "approved. Pay each workweek on its own payroll and put the addition on the week it was earned in."
+      end
       if member.item && (labels = RegularRateAdditions.payroll_field_labels(member.item)).any?
         return "#{name}'s paycheck on the #{label(member.run)} payroll has overtime and a recurring payroll field " \
           "(#{labels.uniq.to_sentence}). Certified overtime can't include recurring payroll fields in the regular rate yet; " \
@@ -323,7 +362,10 @@ module CertifiedPayroll
         "Certified pay can't be split yet; pay the whole week on one payroll. Covered work needs a weekly pay schedule aligned to the workweek."
     end
 
-    def label(run, kind: false)
+    def label(run, kind: false) = self.class.run_label(run, kind: kind)
+
+    # "June 7–13", or with kind "June 7–13 (regular)", for messages.
+    def self.run_label(run, kind: false)
       dates = if run.start_date == run.end_date
         run.start_date.strftime("%B %-d")
       elsif run.start_date.month == run.end_date.month

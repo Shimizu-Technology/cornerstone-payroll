@@ -7,9 +7,10 @@ module CertifiedPayroll
   # Documented default (CALCULATION_DESIGN.md O4): every bonus and taxable
   # addition on a certified paycheck is non-discretionary (29 CFR 778.208-
   # 778.210), because nothing yet lets staff mark one discretionary
-  # (778.211). Its earning period isn't recorded either, so it is spread over
-  # the paycheck's certified hours, an equal amount per hour worked
-  # (29 CFR 778.209(b)). Counted: the bonus, custom earnings, taxable payroll
+  # (778.211). Its earning week isn't recorded either, so it is taken as
+  # earned in the paycheck's one workweek (778.209(a)); a paycheck with more
+  # than one workweek, overtime and an addition blocks at approval
+  # (OvertimeWeek#additions_message, issue #1404). Counted: the bonus, custom earnings, taxable payroll
   # adjustments and service-charge wages. Left out: tips (29 CFR 531.60),
   # non-taxable additions such as reimbursements (778.217), holiday and PTO pay
   # (778.218-778.219), and recurring payroll fields: their amount can depend on

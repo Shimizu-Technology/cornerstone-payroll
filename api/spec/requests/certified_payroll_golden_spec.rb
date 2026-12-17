@@ -22,6 +22,7 @@ RSpec.describe "Certified payroll golden cases (CP-1.3a, CP-1.3b)" do
     layered_dbra_and_ch55_offset j1_layered_regimes j1_wd_revision_mid_period synthetic_wd_rate_change_mid_week
     penny_allocation_three_lines govguam_5801_biweekly_two_workweeks holiday_on_covered_week partial_excess_cash_offset
     entry_rate_below_minimum_wage two_covered_projects_same_week nondiscretionary_bonus_in_regular_rate
+    rate_in_effect_kinds_of_work
   ].freeze
   MATRIX_CASES = %w[j2_split_trades_private_ot two_covered_projects_same_week].freeze
 
@@ -67,7 +68,7 @@ RSpec.describe "Certified payroll golden cases (CP-1.3a, CP-1.3b)" do
       certified_entries!(runs.fetch(key), employee, admin, lines)
     end
     agreements = Array(input["agreements"])
-    agreements += [ { "agreed_on" => "2026-01-01", "effective_on" => "2026-01-01" } ] if agreement
+    agreements += [ { "agreed_on" => "2025-12-01", "effective_on" => "2026-01-01" } ] if agreement
     agreements.each do |row|
       CertifiedPayrollOtAgreement.create!(company: company, employee: employee, agreed_on: Date.iso8601(row.fetch("agreed_on")),
         effective_on: Date.iso8601(row.fetch("effective_on")), ends_on: row["ends_on"] && Date.iso8601(row["ends_on"]),

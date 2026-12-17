@@ -4,8 +4,11 @@
 # effect (29 U.S.C. § 207(g)(2); docs/certified-payroll/SPEC.md §4.1 item 1,
 # §5.2 step 2). A workweek uses the rate in effect only when an agreement
 # covers the whole week; otherwise CP-1.3b uses the weighted average
-# (29 CFR 778.115). Frozen certified lines record the method they used and the
-# agreement id in their trace.
+# (29 CFR 778.115), and only when the week's work is of different kinds
+# (CertifiedPayroll::OvertimeAllocation.rate_in_effect_allowed?). A line that
+# used an agreement stores its id and facts, so a change after calculation
+# makes the paycheck stale, and once an approved payroll used it only its note
+# can change (CertifiedPayrollOtAgreementGuards).
 class CertifiedPayrollOtAgreement < ApplicationRecord
   belongs_to :company
   belongs_to :employee
@@ -22,12 +25,19 @@ class CertifiedPayrollOtAgreement < ApplicationRecord
       .where("ends_on IS NULL OR ends_on >= ?", week_start + 6).order(:id)
   }
 
+  # What a certified line relied on, compared at approval (CALCULATION_DESIGN.md §11.4).
+  def facts
+    { "agreed_on" => agreed_on.iso8601, "document_storage_key" => document_storage_key, "effective_on" => effective_on.iso8601,
+      "ends_on" => ends_on&.iso8601 }
+  end
+
   private
 
   def dates_in_order
     return unless agreed_on && effective_on
 
-    errors.add(:agreed_on, "must be on or before the date the agreement takes effect") if agreed_on > effective_on
+    # Same-day can't show the agreement came before the work (29 U.S.C. § 207(g)(2)).
+    errors.add(:agreed_on, "must be made before the date the agreement takes effect") if agreed_on >= effective_on
     errors.add(:ends_on, "must be on or after the date the agreement takes effect") if ends_on && ends_on < effective_on
   end
 

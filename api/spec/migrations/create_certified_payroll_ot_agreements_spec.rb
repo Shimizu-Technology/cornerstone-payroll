@@ -21,7 +21,10 @@ RSpec.describe CreateCertifiedPayrollOtAgreements do
 
         migrate(:down)
         expect(connection.table_exists?(table)).to be(false)
+        expect(connection.column_exists?(:payroll_item_certified_lines, :ot_agreement_id)).to be(false)
         migrate(:up)
+        expect(connection.column_exists?(:payroll_item_certified_lines, :ot_agreement_id)).to be(true)
+        expect(connection.column_exists?(:payroll_item_certified_lines, :ot_agreement_facts)).to be(true)
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
         status = RlsDatabase.table_status(connection).index_by { |row| row.fetch("table") }
         expect(status.fetch(table)).to include("policy" => true, "enabled" => enforced, "forced" => enforced)
@@ -46,6 +49,7 @@ RSpec.describe CreateCertifiedPayrollOtAgreements do
     it "accepts an advance agreement and refuses late, backwards, undocumented or cross-company rows" do
       expect { CertifiedPayrollOtAgreement.insert!(agreement) }.to change(CertifiedPayrollOtAgreement, :count).by(1)
       refused(ActiveRecord::StatementInvalid, agreed_on: Date.new(2026, 1, 5))
+      refused(ActiveRecord::StatementInvalid, agreed_on: Date.new(2026, 1, 4))
       refused(ActiveRecord::StatementInvalid, ends_on: Date.new(2026, 1, 3))
       refused(ActiveRecord::StatementInvalid, document_storage_key: "  ")
       refused(ActiveRecord::InvalidForeignKey, company_id: create(:company).id)

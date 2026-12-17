@@ -15,7 +15,8 @@ module CertifiedPayroll
   #    daily overtime hour never counts toward the weekly threshold, so nothing
   #    is counted twice: overtime = max(total - weekly, daily excess).
   # 2. Method, per employee workweek: weighted_average (29 CFR 778.115) unless a
-  #    recorded advance agreement covers the whole week, then rate_in_effect
+  #    recorded advance agreement covers the whole week and the week's work is
+  #    of different kinds (rate_in_effect_allowed?), then rate_in_effect
   #    (29 U.S.C. § 207(g)(2)).
   # 3. OT-eligible basic rate per line. Fringe and cash in lieu never enter it
   #    (29 CFR 5.32). include_full_cash_rate: the applied basic rate.
@@ -43,8 +44,11 @@ module CertifiedPayroll
     ZERO = BigDecimal("0")
 
     # floors: the line's WD-backed regimes as { base:, fringe:, offset: }.
+    # kind: the kind of work, the line's classification id (nil for private work).
     Input = Data.define(:work_date, :hours, :applied_basic_rate, :applied_cash_fringe_rate, :plan_credit, :floors,
-      :floor_mode, :excess_cash_treatment)
+      :floor_mode, :excess_cash_treatment, :kind) do
+      def initialize(kind: nil, **fields) = super
+    end
     Split = Data.define(:regular_hours, :overtime_hours, :ot_basic_rate, :premium_rate, :premium)
     Week = Data.define(:method, :agreement_id, :weekly_threshold, :daily_threshold, :hours, :overtime_hours, :additions,
       :regular_rate, :splits)
@@ -80,10 +84,26 @@ module CertifiedPayroll
       raise CalculationError, "An overtime multiplier of #{odd.to_s('F')} isn't supported yet. Certified overtime pays time and a half."
     end
 
-    # [method, agreement_id] for an employee-workweek (SPEC §5.2 step 2).
-    def self.method_for(company_id:, employee_id:, week_start:)
+    # [method, agreement] for an employee-workweek (SPEC §5.2 step 2). With
+    # inputs, an agreement is used only when rate_in_effect_allowed?.
+    def self.method_for(company_id:, employee_id:, week_start:, inputs: nil)
       agreement = CertifiedPayrollOtAgreement.covering_week(company_id: company_id, employee_id: employee_id, week_start: week_start).first
-      agreement ? [ RATE_IN_EFFECT, agreement.id ] : [ WEIGHTED, nil ]
+      return [ WEIGHTED, nil ] unless agreement
+      return [ WEIGHTED, nil ] if inputs && !rate_in_effect_allowed?(inputs)
+
+      [ RATE_IN_EFFECT, agreement ]
+    end
+
+    # 29 U.S.C. § 207(g)(2) covers "two or more kinds of work for which
+    # different hourly ... rates have been established". A different rate for
+    # the same work (a night or shift differential) is not a different kind of
+    # work (29 CFR 778.207(b)), so the rate in effect applies only when the
+    # week's lines are of two or more kinds (classifications; private work is
+    # one kind) and no kind carries more than one basic rate in the week.
+    # Otherwise the weighted average applies whatever the agreement says.
+    def self.rate_in_effect_allowed?(inputs)
+      rates = inputs.group_by(&:kind).transform_values { |list| list.map { |input| input.applied_basic_rate.to_d }.uniq }
+      rates.size >= 2 && rates.values.all?(&:one?)
     end
 
     def initialize(inputs:, method:, weekly_threshold:, daily_threshold:, additions:, agreement_id: nil)

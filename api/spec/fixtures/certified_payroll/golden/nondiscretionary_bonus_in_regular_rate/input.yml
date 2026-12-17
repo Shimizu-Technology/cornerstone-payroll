@@ -1,6 +1,6 @@
 # CALCULATION_DESIGN.md §11.7.5. Synthetic data; workweek Sunday to Saturday, Pacific/Guam.
-# A 90.00 bonus on each run, treated as non-discretionary (documented default O4) and spread over the run's
-# certified hours (29 CFR 778.209(b)).
+# A 90.00 bonus on each run, treated as non-discretionary (documented default O4) and taken as earned in the run's
+# one workweek (29 CFR 778.209(a)).
 employee: { pay_rate: "15.00" }
 projects:
   - code: PROJ-A

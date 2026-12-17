@@ -15,7 +15,7 @@ module CertifiedPayroll
   #
   # regular_rate_additions: { workweek_started_on => dollars }. When nil (the
   # default, and what FinalGate's rebuild uses) the paycheck's own additions
-  # (RegularRateAdditions) are spread over its certified hours.
+  # (RegularRateAdditions) go to its workweek (see additions_by_week).
   class WeeklyCalculation
     Result = Data.define(:lines, :weeks) do
       def regular_hours = lines.sum(BigDecimal("0")) { |line| line.regular_hours }
@@ -44,6 +44,7 @@ module CertifiedPayroll
       resolved = entries.map { |entry| [ entry, resolve(entry, base) ] }
 
       lines = []
+      @agreements = {}
       # The workweek in effect on each work date now, never the week stored at
       # entry: a workweek change after entry regroups the lines, and F1 then
       # finds the saved ones stale (review round 1, GPT 1).
@@ -78,7 +79,11 @@ module CertifiedPayroll
     end
 
     # Regular-rate additions per workweek: given, or the paycheck's own spread
-    # an equal amount per certified hour worked (29 CFR 778.209(b)).
+    # an equal amount per certified hour worked. A paycheck with one workweek
+    # puts them all in that week. With more than one, the spread matters only
+    # without overtime (no premium), because FinalGate blocks a multi-week
+    # paycheck that has overtime and an addition until the earning week is
+    # recorded (CALCULATION_DESIGN.md §11.3, 29 CFR 778.209(a)).
     def additions_by_week(weeks)
       return @regular_rate_additions.transform_values(&:to_r) if @regular_rate_additions
 
@@ -95,7 +100,6 @@ module CertifiedPayroll
       regime_dates = rows.flat_map { |entry, (result, _)| result.regime_floors.map { |floor| [ floor.regime_key, entry.work_date ] } }
       OvertimeAllocation.check_multiplier!(regime_dates)
       weekly, daily = OvertimeAllocation.thresholds(company_id: @company.id, week_start: week, regime_dates: regime_dates)
-      method, agreement_id = OvertimeAllocation.method_for(company_id: @company.id, employee_id: @employee.id, week_start: week)
       inputs = rows.map do |entry, (result, _)|
         OvertimeAllocation::Input.new(work_date: entry.work_date, hours: entry.hours_worked.to_d,
           applied_basic_rate: result.applied_basic_rate, applied_cash_fringe_rate: result.applied_cash_fringe_rate,
@@ -103,10 +107,13 @@ module CertifiedPayroll
           floors: result.regime_floors.select(&:wage_determination_id).map do |floor|
             { base: floor.base, fringe: floor.fringe, offset: floor.excess_cash_offsets_fringe_allowed }
           end,
-          floor_mode: result.weighted_ot_floor_mode, excess_cash_treatment: result.excess_cash_fringe_ot_treatment)
+          floor_mode: result.weighted_ot_floor_mode, excess_cash_treatment: result.excess_cash_fringe_ot_treatment,
+          kind: entry.classification_id)
       end
+      method, agreement = OvertimeAllocation.method_for(company_id: @company.id, employee_id: @employee.id, week_start: week, inputs: inputs)
+      @agreements[week] = agreement
       OvertimeAllocation.new(inputs: inputs, method: method, weekly_threshold: weekly, daily_threshold: daily,
-        additions: additions, agreement_id: agreement_id).call
+        additions: additions, agreement_id: agreement&.id).call
     end
 
     def workweek_of(entry)
@@ -137,7 +144,8 @@ module CertifiedPayroll
         h2b_ccpwr_floor_rate: nil, parity_floor_rate: nil, ot_basic_rate: split.ot_basic_rate,
         ot_premium_rate: split.overtime_hours.positive? ? decimal4(split.premium_rate) : nil,
         st_basic_amount: basic, cash_fringe_amount: cash, ot_premium_amount: premium,
-        overtime_method: week.method, weighted_ot_floor_mode: result.weighted_ot_floor_mode,
+        overtime_method: week.method, ot_agreement_id: @agreements[workweek_of(entry)]&.id,
+        ot_agreement_facts: @agreements[workweek_of(entry)]&.facts, weighted_ot_floor_mode: result.weighted_ot_floor_mode,
         excess_cash_fringe_ot_treatment: result.excess_cash_fringe_ot_treatment, ccpwr_offsets_fringe: result.ccpwr_offsets_fringe == true,
         is_apprentice: false, apprentice_ratio_override_to_journeyworker: false, apprentice_level: nil,
         trace: {
