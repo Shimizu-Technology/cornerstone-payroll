@@ -378,7 +378,7 @@ jobs:
     needs: [changes]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.frontend != 'false') }}
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    timeout-minutes: 20  # ~2x the usual ~10 min run; successful runs have reached 14.8 min
     defaults:
       run:
         working-directory: web
