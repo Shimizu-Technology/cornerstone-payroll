@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { clientPayrollStatus } from '@/lib/clientPayrollStatus';
+import { clientPayrollStatus, payDateLabel } from '@/lib/clientPayrollStatus';
 import { formatDate } from '@/lib/display-date';
 
 /**
@@ -10,7 +10,7 @@ import { formatDate } from '@/lib/display-date';
 export function OpenPeriodStatus({ period }: { period: { pay_date?: string | null; client_payroll_status: string } }): ReactElement {
   const started = period.client_payroll_status !== 'not_started';
   const payDate = period.pay_date
-    ? `${started ? 'Pay date' : 'Expected pay date'} ${formatDate(period.pay_date)}`
+    ? `${payDateLabel(period.client_payroll_status)} ${formatDate(period.pay_date)}`
     : 'Pay date to be set';
   if (started) return <p className="text-sm">{payDate} · {clientPayrollStatus(period.client_payroll_status)}</p>;
   return (

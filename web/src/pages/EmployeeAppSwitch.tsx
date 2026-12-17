@@ -233,7 +233,7 @@ type Owner = 'Cornerstone' | 'Shimizu Technology';
 
 // Plain names for the server's checks. The server's own wording, with its
 // setting names, stays under Technical details for whoever fixes it.
-const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boolean; offLabel?: string; turnOnFirst?: string }> = {
+const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boolean; offLabel?: string; laterNote?: string; turnOnFirst?: string }> = {
   company: { label: 'This is an active client or a demo company', owner: 'Cornerstone' },
   mfa: { label: 'Two-step sign-in is turned on', owner: 'Shimizu Technology' },
   rls_guard: { label: "The employee app reads only this company's records", owner: 'Shimizu Technology' },
@@ -242,12 +242,18 @@ const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boo
   subdomain: { label: "The company's web address is set", owner: 'Cornerstone' },
   employee_service: { label: "The employee app's server is running", owner: 'Shimizu Technology' },
   terms: { label: 'The employee app terms and privacy notice are ready', owner: 'Cornerstone' },
-  consent: { label: 'The electronic delivery consent wording is ready', owner: 'Cornerstone' },
-  // offLabel and turnOnFirst: "Digital W-4 is on" reads as already done while it's off.
-  w4_digital: { label: 'Digital W-4 is on', owner: 'Cornerstone', offLabel: 'Digital W-4', turnOnFirst: "turn on Digital W-4 in Modules first. It's off now." },
-  counsel_text: { label: 'Self-service signing text is ready', owner: 'Cornerstone' },
-  drt_answer: { label: 'Guam DRT answer is recorded', owner: 'Cornerstone' },
-  w4_mfa: { label: 'Self-service W-4 requires two-step sign-in', owner: 'Shimizu Technology', showDetail: true },
+  consent: { label: 'The electronic delivery consent wording is ready', owner: 'Cornerstone', offLabel: 'Electronic delivery consent wording',
+    laterNote: 'To use it later, Cornerstone loads the approved consent wording first.' },
+  // offLabel, laterNote and turnOnFirst: "Digital W-4 is on" reads as already done while it's off,
+  // and the server's details are a mix of instructions and statements.
+  w4_digital: { label: 'Digital W-4 is on', owner: 'Cornerstone', offLabel: 'Digital W-4',
+    laterNote: 'To use it later, turn on Digital W-4 for this company in Modules first.', turnOnFirst: "turn on Digital W-4 in Modules first. It's off now." },
+  counsel_text: { label: 'Self-service signing text is ready', owner: 'Cornerstone', offLabel: 'Self-service signing text',
+    laterNote: 'To use it later, Cornerstone loads approved signing text for the current Form W-4 first.' },
+  drt_answer: { label: 'Guam DRT answer is recorded', owner: 'Cornerstone', offLabel: 'Guam DRT answer',
+    laterNote: 'To use it later, Cornerstone records the Guam DRT answer first.' },
+  w4_mfa: { label: 'Self-service W-4 requires two-step sign-in', owner: 'Shimizu Technology', showDetail: true, offLabel: 'Two-step sign-in for self-service W-4',
+    laterNote: 'To use it later, Shimizu Technology turns on two-step sign-in first.' },
 };
 
 function plainName(check: ReadinessCheck): string {
@@ -327,6 +333,7 @@ function CheckRow({ check, scope, offFeature, showDiagnostics }: {
   // Cornerstone's own checks and waivers explain themselves in plain words;
   // the platform checks name server settings, so they stay in the details.
   const plainDetail = hasPlainCheckDetail(check);
+  const laterNote = notNeeded ? CHECK_COPY[check.key]?.laterNote : undefined;
   const icon = check.status === 'passed'
     ? <CheckCircle2 className="h-5 w-5 text-success-700" aria-hidden="true" />
     : notNeeded
@@ -346,7 +353,8 @@ function CheckRow({ check, scope, offFeature, showDiagnostics }: {
         {scope && <p className="text-xs font-medium text-neutral-500">{scope}</p>}
         {notNeeded && <p className="mt-1 text-sm text-neutral-700">Not needed while {offFeature} is off.</p>}
         {check.status === 'failed' && !notNeeded && <p className="mt-1 text-xs font-semibold text-neutral-600">{owner} fixes this</p>}
-        {check.detail && plainDetail && <p className="mt-1 text-sm text-neutral-700 [overflow-wrap:anywhere]">{notNeeded && 'To use it later: '}{check.detail}</p>}
+        {laterNote && <p className="mt-1 text-sm text-neutral-700">{laterNote}</p>}
+        {check.detail && plainDetail && !laterNote && <p className="mt-1 text-sm text-neutral-700 [overflow-wrap:anywhere]">{check.detail}</p>}
         {showDiagnostics && check.status !== 'passed' && check.detail && !plainDetail && (
           <details className="mt-1 text-sm">
             <summary className="cursor-pointer text-neutral-600 hover:text-neutral-900">Technical details</summary>

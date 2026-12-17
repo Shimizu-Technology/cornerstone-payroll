@@ -12,6 +12,21 @@ export function clientPayrollStatus(status?: string | null): string {
   return status && Object.hasOwn(labels, status) ? labels[status] : 'Being prepared';
 }
 
+/**
+ * The badge for a period in Pay period files. Before a pay run exists, where the
+ * files stand ("Sent to Cornerstone", "In review") says more than "Not started yet".
+ */
+export function portalPeriodStatus(period: { status: string; status_label: string; client_payroll_status?: string | null }, acceptsFiles: boolean): string {
+  if (!period.client_payroll_status) return period.status_label;
+  if (period.client_payroll_status === 'not_started' && (acceptsFiles || period.status !== 'waiting_for_files')) return period.status_label;
+  return clientPayrollStatus(period.client_payroll_status);
+}
+
+/** Until Cornerstone creates the pay period, its pay date is only expected from the schedule. */
+export function payDateLabel(status?: string | null): string {
+  return status === 'not_started' ? 'Expected pay date' : 'Pay date';
+}
+
 const runPurposeLabels: Record<string, string> = {
   bonus: 'Bonus',
   off_cycle_tips: 'Off-cycle tips',

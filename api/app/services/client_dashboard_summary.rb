@@ -219,9 +219,11 @@ class ClientDashboardSummary
       else [ "being_prepared", "Being prepared" ]
       end
     end
+    # Without portal files there is nothing to open until Cornerstone has a payroll to show.
+    nothing_to_open = !files_enabled? && status.in?(%w[being_prepared not_started])
     {
       kind: "waiting_on_cornerstone", status: status, status_label: label, can_act: false,
-      **period_fields(row), period_ref: row[:ref], last_submitted_at: row[:last_submitted_at]
+      **period_fields(row), period_ref: (row[:ref] unless nothing_to_open), last_submitted_at: row[:last_submitted_at]
     }
   end
 

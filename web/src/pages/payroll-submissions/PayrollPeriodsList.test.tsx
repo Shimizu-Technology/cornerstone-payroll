@@ -49,3 +49,20 @@ it('lists firm schedule dates only when the server sends them', async () => {
   const withoutFirm = screen.getByRole('link', { name: /Payroll Nov 15 – 28, 2026/ });
   expect(within(withoutFirm).queryByText(/Firm schedule/)).toBeNull();
 });
+
+it.each([
+  ['submitted', 'Sent to Cornerstone', false, 'Sent to Cornerstone'],
+  ['in_review', 'In review', true, 'In review'],
+  ['waiting_for_files', 'Waiting for files', true, 'Waiting for files'],
+  ['waiting_for_files', 'Waiting for files', false, 'Not started yet'],
+])('before a pay run exists, %s (%s) with portal files %s reads %s', async (status, status_label, accepts_files, badge) => {
+  vi.mocked(clientPayrollSubmissionsApi.list).mockResolvedValue({
+    data: [{ ref: '9', label: 'Nov 2–15, 2026', start_date: '2026-11-02', end_date: '2026-11-15', pay_date: '2026-11-20', status, status_label,
+      accepts_files, open_for_files: true, client_payroll_status: 'not_started' }],
+    meta: { derives_from_schedule: true },
+  } as Awaited<ReturnType<typeof clientPayrollSubmissionsApi.list>>);
+  render(<MemoryRouter><PayrollPeriodsList audience="client" /></MemoryRouter>);
+  const row = await screen.findByRole('link', { name: /Payroll Nov 2 – 15, 2026/ });
+  expect(within(row).getByText(badge)).toBeTruthy();
+  expect(within(row).getByText(/Expected pay date Nov 20, 2026/)).toBeTruthy();
+});

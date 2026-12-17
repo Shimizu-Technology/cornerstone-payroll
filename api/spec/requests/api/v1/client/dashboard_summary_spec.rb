@@ -169,11 +169,11 @@ RSpec.describe "B-04 client dashboard summary", type: :request do
       data = summary
       expect(data.fetch("accepts_files")).to be(false)
       expect(data.fetch("next_action")).to include("kind" => "waiting_on_cornerstone", "status" => "not_started",
-        "status_label" => "Not started yet", "start_date" => "2026-11-29")
+        "status_label" => "Not started yet", "start_date" => "2026-11-29", "period_ref" => nil)
 
       create(:pay_period, company: company, start_date: Date.new(2026, 11, 29), end_date: Date.new(2026, 12, 12), pay_date: Date.new(2026, 12, 18))
       expect(summary.fetch("next_action")).to include("kind" => "waiting_on_cornerstone", "status" => "being_prepared",
-        "status_label" => "Being prepared", "start_date" => "2026-11-29")
+        "status_label" => "Being prepared", "start_date" => "2026-11-29", "period_ref" => nil)
     end
 
     it "puts a pending payroll approval first, then waits on Cornerstone once the client approves" do

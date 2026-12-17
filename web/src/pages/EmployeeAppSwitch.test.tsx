@@ -140,10 +140,12 @@ describe('EmployeeAppSwitch', () => {
       { key: 'employee_portal.features.delivery_consent', label: 'Electronic delivery consent', description: 'Consent.', on: false, open_today: false, feature: true, blocked_by: ['consent'] },
       { key: 'employee_portal.features.w4_requests', label: 'Self-service Form W-4', description: 'Sign a new W-4.', on: false, open_today: false, feature: true, blocked_by: ['w4_digital'] },
     );
-    fixture.readiness.counsel_checks.consent = { key: 'consent', name: 'Consent wording', status: 'failed', detail: null };
+    fixture.readiness.counsel_checks.consent = { key: 'consent', name: 'Consent wording', status: 'failed', detail: 'No consent wording is loaded for pay statement and W-2GU.' };
     fixture.readiness.w4_checks = [
       { key: 'w4_digital', name: 'Digital W-4', status: 'failed', detail: 'Turn on Digital W-4 for this company in Modules.' },
-      passed('drt_answer', 'Guam DRT answer'),
+      { key: 'counsel_text', name: 'Signing text', status: 'failed', detail: 'No final Form W-4 edition is available for 2026.' },
+      { key: 'drt_answer', name: 'Guam DRT answer', status: 'failed', detail: 'The employee API has not confirmed a recorded Guam DRT answer.' },
+      { key: 'w4_mfa', name: 'Two-step', status: 'failed', detail: 'Online W-4 signing requires two-step sign-in. Enable REQUIRE_MFA on both services.' },
     ];
     mocks.get.mockResolvedValue({ data: fixture });
     renderPage();
@@ -151,12 +153,19 @@ describe('EmployeeAppSwitch', () => {
     expect(await screen.findByRole('heading', { name: 'Ready to turn on' })).toBeTruthy();
     const w4 = screen.getByText('Digital W-4').closest('li') as HTMLElement;
     expect(within(w4).getByText('Not needed')).toBeTruthy();
-    expect(within(w4).getByText('To use it later: Turn on Digital W-4 for this company in Modules.')).toBeTruthy();
+    expect(within(w4).getByText('To use it later, turn on Digital W-4 for this company in Modules first.')).toBeTruthy();
     expect(screen.queryByText('Digital W-4 is on')).toBeNull();
     expect(within(w4).getByText('Not needed while Self-service Form W-4 is off.')).toBeTruthy();
     expect(within(w4).queryByText('Not ready')).toBeNull();
     expect(within(w4).queryByText(/fixes this/)).toBeNull();
-    const consent = screen.getByText('The electronic delivery consent wording is ready').closest('li') as HTMLElement;
+    for (const [name, note] of [
+      ['Self-service signing text', 'To use it later, Cornerstone loads approved signing text for the current Form W-4 first.'],
+      ['Guam DRT answer', 'To use it later, Cornerstone records the Guam DRT answer first.'],
+      ['Two-step sign-in for self-service W-4', 'To use it later, Shimizu Technology turns on two-step sign-in first.'],
+      ['Electronic delivery consent wording', 'To use it later, Cornerstone loads the approved consent wording first.'],
+    ]) expect(within(screen.getByText(name).closest('li') as HTMLElement).getByText(note)).toBeTruthy();
+    expect(document.body.textContent).not.toContain('REQUIRE_MFA');
+    const consent = screen.getByText('Electronic delivery consent wording').closest('li') as HTMLElement;
     expect(within(consent).getByText('Not needed while Electronic delivery consent is off.')).toBeTruthy();
     expect(screen.queryByText('Not ready')).toBeNull();
   });

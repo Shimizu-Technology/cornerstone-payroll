@@ -7,7 +7,7 @@ import { FileSpreadsheet } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { clientPayrollStatus } from '@/lib/clientPayrollStatus';
+import { clientPayrollStatus, payDateLabel } from '@/lib/clientPayrollStatus';
 import { hasPortalSubmittableAdapter, intakeAdaptersForPayPeriod } from '@/lib/importSources';
 import { currentSubmissionPeriod, formatDate, statusVariant } from '@/lib/payrollSubmissionFormat';
 import { clientPayrollSubmissionsApi, type PeriodSummary } from '@/services/payrollSubmissions';
@@ -34,7 +34,7 @@ function actionLabel(period: PeriodSummary, viewOnly: boolean): string {
 }
 
 function detailLine(period: PeriodSummary): string {
-  const parts = [period.pay_date ? `Pay date ${formatDate(period.pay_date)}` : 'Pay date set by Cornerstone'];
+  const parts = [period.pay_date ? `${payDateLabel(period.client_payroll_status)} ${formatDate(period.pay_date)}` : 'Pay date set by Cornerstone'];
   if (period.status === 'waiting_for_files' && !period.open_for_files) parts.push(`Opens for files ${formatDate(period.opens_on)}`);
   if (period.status === 'waiting_for_files' && period.open_for_files) parts.push('Nothing sent yet');
   return parts.join(' · ');

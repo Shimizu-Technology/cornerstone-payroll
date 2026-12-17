@@ -4,7 +4,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
 import { formatDate, formatDateRange } from '@/lib/display-date';
-import { clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
+import { clientRunPurposeLabel, payDateLabel } from '@/lib/clientPayrollStatus';
 import { employeesPath, payRunPath, payRunsPath } from '@/lib/routes';
 import type { ClientAttentionItem, ClientNextAction } from '@/services/api';
 
@@ -64,7 +64,7 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
       };
     case 'waiting_on_cornerstone': {
       const body = action.status === 'files_sent'
-        ? 'Cornerstone has your files and is preparing payroll. You don’t need to do anything right now.'
+        ? 'Cornerstone has your files. You don’t need to do anything right now.'
         : action.status === 'approved'
           ? 'This payroll is approved. Cornerstone is finishing it.'
           : action.status === 'changes_requested'
@@ -130,7 +130,7 @@ export function ClientNextActionCard({ action, companyId, acceptsFiles, readOnly
             <h3 id="next-action-firm-dates" className="text-sm font-semibold text-neutral-900">Firm schedule dates</h3>
             <FirmScheduleDatesList dates={action.firm_schedule} />
           </section>
-        ) : action.pay_date ? <p className="text-neutral-700">Pay date {formatDate(action.pay_date, { includeWeekday: true })}</p> : null}
+        ) : action.pay_date ? <p className="text-neutral-700">{payDateLabel(action.status)} {formatDate(action.pay_date, { includeWeekday: true })}</p> : null}
         {copy.link && (
           <div className="flex flex-col sm:flex-row">
             <Link to={copy.link.to} className={copy.link.primary ? PRIMARY_LINK : SECONDARY_LINK}>{copy.link.label}</Link>

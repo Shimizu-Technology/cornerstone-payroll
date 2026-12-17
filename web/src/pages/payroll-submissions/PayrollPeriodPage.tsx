@@ -1,4 +1,4 @@
-import { clientPayrollStatus } from '@/lib/clientPayrollStatus';
+import { payDateLabel, portalPeriodStatus } from '@/lib/clientPayrollStatus';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { payRunPath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
@@ -134,7 +134,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const reviewCompanyId = companyId ? Number(companyId) : activeCompanyId;
   const headerDescription = audience === 'client'
     ? period.pay_date
-      ? `${viewOnly ? 'Review' : 'Send and review'} files for this pay period · Pay date ${formatDate(period.pay_date)}`
+      ? `${viewOnly ? 'Review' : 'Send and review'} files for this pay period · ${payDateLabel(period.client_payroll_status)} ${formatDate(period.pay_date)}`
       : `${viewOnly ? 'Review' : 'Send and review'} files for this pay period · Pay date set by Cornerstone`
     : period.pay_date
       ? `Pay date ${formatDate(period.pay_date)}`
@@ -145,7 +145,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
       <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
         {hasInboxReturn ? <InboxReturnLink /> : <Link to={listPath} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline">All pay periods</Link>}
         <section aria-labelledby="period-status" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
-          <div className="flex flex-wrap items-center gap-2"><h2 id="period-status" className="text-base font-semibold text-neutral-950">Status</h2><Badge variant={statusVariant(period.status)}>{audience === 'client' && period.client_payroll_status ? clientPayrollStatus(period.client_payroll_status) : !canSendFiles && period.status === 'waiting_for_files' ? 'Messages and drafts' : period.status_label}</Badge>
+          <div className="flex flex-wrap items-center gap-2"><h2 id="period-status" className="text-base font-semibold text-neutral-950">Status</h2><Badge variant={statusVariant(period.status)}>{audience === 'client' && period.client_payroll_status ? portalPeriodStatus(period, canSendFiles) : !canSendFiles && period.status === 'waiting_for_files' ? 'Messages and drafts' : period.status_label}</Badge>
             {audience === 'staff' && period.pay_period_id && <Link className="text-sm font-medium text-primary-800 underline" to={`/companies/${companyId || activeCompanyId}/pay-runs/${period.pay_period_id}`}>Open pay run</Link>}</div>
           {audience === 'client' && period.review_pay_period_id && reviewCompanyId && (
             <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={payRunPath(reviewCompanyId, period.review_pay_period_id)}>
@@ -191,7 +191,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           {audience === 'staff' ? (
             <p className="text-sm text-neutral-700">Review and approve the preview on the pay run. Payroll files finish when Cornerstone commits that run. Earlier uploaded drafts remain below as history.</p>
           ) : !period.review_pay_period_id && period.client_payroll_status !== 'committed' && (
-            <p className="text-sm text-neutral-700">{period.client_payroll_status === 'not_started' ? 'Cornerstone hasn’t started this payroll yet.' : 'Cornerstone is preparing this payroll.'}</p>
+            <p className="text-sm text-neutral-700">{period.client_payroll_status === 'not_started' ? (current ? 'Cornerstone has your files and hasn’t started this payroll yet.' : 'Cornerstone hasn’t started this payroll yet.') : 'Cornerstone is preparing this payroll.'}</p>
           )}
           {audience === 'staff' && period.pay_period_link_error && <p role="alert" className="break-words text-sm text-warning-950">{period.pay_period_link_error}</p>}
           {audience === 'staff' && period.review_pay_period_id && <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={`/companies/${companyId || activeCompanyId}/pay-runs/${period.review_pay_period_id}`}>Open payroll preview review</Link>}

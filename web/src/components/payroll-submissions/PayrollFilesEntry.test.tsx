@@ -141,3 +141,11 @@ it('gives view-only users a neutral View pay period files card with no Send butt
   expect(screen.getByRole('link', { name: 'View pay period files' }).getAttribute('href')).toBe('/payroll-files/2026-10-19_2026-11-01');
   expect(screen.queryByRole('link', { name: /Send payroll files/ })).toBeNull();
 });
+
+it.each(['not_started', 'preparing'])('shows where the files stand, not the payroll status, while the payroll is %s', async status => {
+  mocks.list.mockResolvedValue({ data: [period({ client_payroll_status: status })], meta: { derives_from_schedule: true } });
+  renderEntry();
+  expect(await screen.findByText('Waiting for files')).toBeTruthy();
+  expect(screen.queryByText(/Being prepared|Not started yet/)).toBeNull();
+  expect(screen.getByText(status === 'not_started' ? /^Expected pay date Nov 5, 2026/ : /^Pay date Nov 5, 2026/)).toBeTruthy();
+});
