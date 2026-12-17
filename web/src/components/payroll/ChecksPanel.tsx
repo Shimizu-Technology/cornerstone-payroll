@@ -198,6 +198,8 @@ export function ChecksPanel({ payPeriod, searchTerm = '', refreshToken = 0, onCh
 
   useEffect(() => {
     setDepositTarget(null); setDeliveryTarget(null); setVoidTarget(null); setReverseTarget(null); setReprintTarget(null);
+    setBatchIssueOpen(false);
+    listStaleAfterIssue.current = false;
     previewRequest.current++;
     setCheckPreview(null);
     setPreviewItem(null);

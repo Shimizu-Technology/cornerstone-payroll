@@ -1,6 +1,6 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { checksApi, type CheckDeliveryMethod } from '@/services/api';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -57,15 +57,15 @@ export function RecordChecksIssuedDialog({ payPeriodId, checks, payDate, readOnl
   const plural = count === 1 ? '' : 's';
   const yearMessage = issueYearMismatch(payDate ?? rows?.[0]?.check_date, deliveredOn) ?? serverYearMessage;
   // The confirmations are about these exact checks; a reloaded or changed
-  // review needs them again. The typed reference and note stay.
+  // review needs them again. The typed reference and note stay. Reset while
+  // rendering, not in an effect: a late effect could clear a box ticked after the review showed.
   const reviewedSet = (rows ?? []).map((row) => row.fingerprint).join('|');
-  const confirmedSet = useRef(reviewedSet);
-  useEffect(() => {
-    if (confirmedSet.current === reviewedSet) return;
-    confirmedSet.current = reviewedSet;
+  const [confirmedSet, setConfirmedSet] = useState(reviewedSet);
+  if (confirmedSet !== reviewedSet) {
+    setConfirmedSet(reviewedSet);
     setAttested(false);
     setYearConfirmed(false);
-  }, [reviewedSet]);
+  }
 
   const submit = async (): Promise<void> => {
     if (readOnly || !rows || rows.length === 0) return;
@@ -100,6 +100,7 @@ export function RecordChecksIssuedDialog({ payPeriodId, checks, payDate, readOnl
         // person reviews what's there now.
         if (isStaleCheckListCode(code)) {
           setAttested(false);
+          setYearConfirmed(false);
           const now = await review.reload();
           setChangedNotice(reviewChangedNotice(outcome.message, rows, now));
           await Promise.resolve(onStale?.(outcome.message)).catch(() => undefined);

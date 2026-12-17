@@ -818,6 +818,13 @@ RSpec.describe "Employee electronic-delivery consents", :portal_notifications, t
       expect(response.parsed_body.dig("data", "delivery_consents", "items").first["answer"]).to eq("paperless")
       get "/api/v1/admin/employees/#{employee.id}", headers: staff_headers
       expect(response.parsed_body.dig("data", "delivery_consents", "items").first["answer"]).to eq("not_answered")
+
+      # While the feature is off nobody is asked, so there are no counts.
+      EmployeeAppActivation.revoke!(company: company, parts: [ "employee_portal.features.delivery_consent" ], actor: staff_user, reason: "Off")
+      get "/api/v1/admin/employees/#{paper.id}", headers: staff_headers
+      summary = response.parsed_body.dig("data", "delivery_consents")
+      expect(summary).to include("feature_enabled" => false, "company_counts" => nil)
+      expect(summary["items"].first["answer"]).to eq("keep_paper")
     end
 
     it "keeps delivery_consents in resolve_configuration_review_item and review_intake_exception responses" do
