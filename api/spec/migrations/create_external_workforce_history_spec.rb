@@ -6,6 +6,8 @@ require Rails.root.join("db/migrate/20261214050519_create_external_workforce_ide
 require Rails.root.join("db/migrate/20261215070000_create_external_workforce_cutoff_carry")
 require Rails.root.join("db/migrate/20261215080000_create_external_workforce_statement_obligations")
 require Rails.root.join("db/migrate/20261215100000_create_external_workforce_conversion")
+require Rails.root.join("db/migrate/20261217090000_create_external_workforce_evidence_holds")
+require Rails.root.join("db/migrate/20261217100000_create_check_non_clearing_proofs")
 
 RSpec.describe "External workforce history migrations" do
   include ExternalWorkforceHistoryHelpers
@@ -21,8 +23,11 @@ RSpec.describe "External workforce history migrations" do
     migration.suppress_messages { migration.public_send(direction) }
   end
 
-  # Conversion (p3.13), statement/obligation evidence (p3.14), and cutoff carry (p3.15) reference snapshot records, so they roll back first and return last.
+  # Check non-clearing proofs (p5.04), evidence holds (p5.01), conversion (p3.13), statement/obligation evidence (p3.14), and cutoff carry (p3.15) reference snapshots
+  # or snapshot records, so they roll back first and return last.
   def roll_back_both
+    migrate(CreateCheckNonClearingProofs, :down)
+    migrate(CreateExternalWorkforceEvidenceHolds, :down)
     migrate(CreateExternalWorkforceConversion, :down)
     migrate(CreateExternalWorkforceStatementObligations, :down)
     migrate(CreateExternalWorkforceCutoffCarry, :down)
@@ -36,6 +41,8 @@ RSpec.describe "External workforce history migrations" do
     migrate(CreateExternalWorkforceCutoffCarry, :up)
     migrate(CreateExternalWorkforceStatementObligations, :up)
     migrate(CreateExternalWorkforceConversion, :up)
+    migrate(CreateExternalWorkforceEvidenceHolds, :up)
+    migrate(CreateCheckNonClearingProofs, :up)
   end
 
   [ false, true ].each do |enforced|

@@ -764,7 +764,8 @@ module Timekeeping
             decision: latest_decision,
             latest_correction: latest_correction,
             current_material_fingerprint: snapshot[:material_evidence_fingerprint],
-            legacy_material_fingerprint: snapshot[:legacy_material_evidence_fingerprint]
+            legacy_material_fingerprint: snapshot[:legacy_material_evidence_fingerprint],
+            previous_material_fingerprint: snapshot[:previous_material_evidence_fingerprint]
           ) ? latest_decision.review_status : "pending"
           if current_status != "pending"
             raise ConflictError.new(
@@ -1655,7 +1656,8 @@ module Timekeeping
         decision: snapshot[:latest_decision],
         latest_correction: snapshot[:latest_correction],
         current_material_fingerprint: snapshot[:material_evidence_fingerprint],
-        legacy_material_fingerprint: snapshot[:legacy_material_evidence_fingerprint]
+        legacy_material_fingerprint: snapshot[:legacy_material_evidence_fingerprint],
+        previous_material_fingerprint: snapshot[:previous_material_evidence_fingerprint]
       )
       policy_summary = Timekeeping::PolicyEvaluator.shift_policy_summary(
         shift: snapshot[:effective_proxy],
@@ -1699,7 +1701,8 @@ module Timekeeping
         )
         [ shift.id, decision_covers_current_material?(
           decision: latest_decision, latest_correction: latest_correction, current_material_fingerprint: snapshot[:material_evidence_fingerprint],
-          legacy_material_fingerprint: snapshot[:legacy_material_evidence_fingerprint]
+          legacy_material_fingerprint: snapshot[:legacy_material_evidence_fingerprint],
+          previous_material_fingerprint: snapshot[:previous_material_evidence_fingerprint]
         ) ]
       rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
         [ shift.id, false ]
@@ -1755,7 +1758,8 @@ module Timekeeping
           decision: latest_decision,
           latest_correction: latest_correction,
           current_material_fingerprint: snapshot[:material_evidence_fingerprint],
-          legacy_material_fingerprint: snapshot[:legacy_material_evidence_fingerprint]
+          legacy_material_fingerprint: snapshot[:legacy_material_evidence_fingerprint],
+          previous_material_fingerprint: snapshot[:previous_material_evidence_fingerprint]
         )
         states[shift.id] = {
           review_status: current ? latest_decision.review_status : "pending",
@@ -2924,7 +2928,8 @@ module Timekeeping
         decision: batch_decision,
         latest_correction: latest_correction,
         current_material_fingerprint: snapshot[:material_evidence_fingerprint],
-        legacy_material_fingerprint: snapshot[:legacy_material_evidence_fingerprint]
+        legacy_material_fingerprint: snapshot[:legacy_material_evidence_fingerprint],
+        previous_material_fingerprint: snapshot[:previous_material_evidence_fingerprint]
       )
         return {
           "shift_id" => shift_id_str,
@@ -3338,7 +3343,8 @@ module Timekeeping
         decision: latest_decision,
         latest_correction: latest_correction,
         current_material_fingerprint: material_fp,
-        legacy_material_fingerprint: snapshot[:legacy_material_evidence_fingerprint]
+        legacy_material_fingerprint: snapshot[:legacy_material_evidence_fingerprint],
+        previous_material_fingerprint: snapshot[:previous_material_evidence_fingerprint]
       )
       reapproval_reason = unless decision_current
         reapproval_reason_for(
@@ -3669,6 +3675,16 @@ module Timekeeping
         split_exceeding_pairs: full_split[:exceeding_pairs].map { |p| [ p[:first_shift].id, p[:second_shift].id ] }.sort
       }
 
+      # Shifts on later dates of the workweek that can't change this shift's
+      # pay (nil when none; see later_neighbor_context). The week's overtime
+      # flags above still count every shift, so a week crossing its threshold
+      # still resets the approval.
+      later_ids = later_neighbor_context(
+        company: company, shift: shift, latest_correction: latest_correction, subject_shifts: subject_shifts,
+        now: now, breaks: breaks, touched_dates: touched_dates_set, split_neighbor_ids: split_neighbor_ids,
+        policy_facts: policy_facts
+      )
+
       # A neighbor shift stays in the fingerprint only when it can change this
       # shift's own pay-relevant result. Everything else on the shift's day or
       # week (an ordinary Tuesday session after an approved Monday) cannot, so
@@ -3682,7 +3698,8 @@ module Timekeeping
       #     unpaid meal intervals, or either shift runs across midnight,
       #   * it shares a workweek with this shift while overtime is active there
       #     (or the week's rules changed midweek, so overtime cannot be proven
-      #     isolated).
+      #     isolated), unless it falls on later dates of that workweek that
+      #     can't change this shift's pay (Timekeeping::LaterWorkweekDays).
       exceeding_neighbor_ids = full_split[:exceeding_pairs].map { |p| p[:related_shift_id] }.to_set
       shift_spans_midnight = touched_dates_set.size > 1
       hot_dates = touched_dates_set.select do |date|
@@ -3694,6 +3711,14 @@ module Timekeeping
 
       legacy_neighbors = []
       material_neighbors = []
+      # The neighbors the rule before later-date neighbors were set aside
+      # counted, less the set-aside ones recorded after the latest decision:
+      # what an approval recorded under that rule hashed, so it keeps
+      # covering the shift (and its worksheet day keeps its revision) when
+      # only such a shift is added. Changes to the shifts it did hash still
+      # reset it.
+      previous_material_neighbors = []
+      decided_at = latest_decision&.created_at
       subject_shifts.each do |other|
         next if other.id == shift.id
 
@@ -3734,11 +3759,14 @@ module Timekeeping
             shift_spans_midnight || other_dates.size > 1
         end
         in_hot_workweek = other_dates.any? { |d| hot_workweeks.include?(resolve_ww.call(d)) }
-        is_material = exceeding_neighbor_ids.include?(other.id) || shares_hot_day || in_hot_workweek
-        material_neighbors << neighbor if is_material
+        always_material = exceeding_neighbor_ids.include?(other.id) || shares_hot_day
+        material_neighbors << neighbor if always_material || (in_hot_workweek && !later_ids&.include?(other.id))
+        added_since_decision = later_ids&.include?(other.id) && decided_at && other.created_at > decided_at
+        previous_material_neighbors << neighbor if (always_material || in_hot_workweek) && !added_since_decision
       end
       legacy_neighbors.sort_by! { |entry| entry[:id] }
       material_neighbors.sort_by! { |entry| entry[:id] }
+      previous_material_neighbors.sort_by! { |entry| entry[:id] }
 
       neighbor_policy_dates = material_neighbors.flat_map { |n| policy_facts[:contributing_dates_by_shift_id].fetch(n[:id], []) }
       workweek_policy = policy_facts[:own_policy_inputs_for].call(neighbor_policy_dates)
@@ -3759,6 +3787,13 @@ module Timekeeping
       legacy_material_fp = compute_material_evidence_fingerprint(
         **fingerprint_args, material_neighbors: legacy_neighbors, workweek_policy: policy_facts[:workweek_policy_inputs]
       )
+      previous_material_fp = if later_ids
+        previous_policy_dates = previous_material_neighbors.flat_map { |n| policy_facts[:contributing_dates_by_shift_id].fetch(n[:id], []) }
+        compute_material_evidence_fingerprint(
+          **fingerprint_args, material_neighbors: previous_material_neighbors,
+          workweek_policy: policy_facts[:own_policy_inputs_for].call(previous_policy_dates)
+        )
+      end
       material_components = build_material_components(
         shift: shift,
         latest_correction: latest_correction,
@@ -3766,7 +3801,9 @@ module Timekeeping
         punches: punches,
         recovery_events: recovery_events,
         applicable_exceptions: all_applicable_exceptions,
-        material_neighbors: material_neighbors,
+        # Explains a reset only: a later shift that pushes the week over its
+        # threshold is still named as the cause.
+        material_neighbors: previous_material_neighbors,
         all_neighbors: legacy_neighbors,
         policy_facts: policy_facts,
         threshold_predicates: threshold_predicates,
@@ -3788,6 +3825,13 @@ module Timekeeping
         policy_facts: policy_facts,
         material_evidence_fingerprint: material_fp,
         legacy_material_evidence_fingerprint: legacy_material_fp,
+        previous_material_evidence_fingerprint: previous_material_fp,
+        # The fingerprint a native worksheet day hashes for this shift: the one
+        # its decision recorded when that is the current one, otherwise (an
+        # approval recorded before later shifts were set aside) the previous
+        # rule's, so neither the deploy nor a change to a set-aside shift gives
+        # an unchanged day a new revision.
+        projection_material_evidence_fingerprint: projection_material_fp(latest_decision, material_fp, previous_material_fp),
         material_components: material_components,
         revision_token: "s#{shift.id}:c#{corr_rev}:d#{dec_num}:e#{material_fp[0, 32]}"
       }
@@ -3932,16 +3976,25 @@ module Timekeeping
     # same-day/same-week neighbor (the rule before B1). Approvals recorded
     # under it keep covering the shift until something really changes, so the
     # narrower rule does not revoke approvals on deploy.
-    def decision_covers_current_material?(decision:, latest_correction:, current_material_fingerprint:, legacy_material_fingerprint: nil)
+    # previous_material_fingerprint: the same for the rule before shifts on
+    # later dates that can't change this shift's pay were set aside, less such
+    # shifts recorded after the decision (see build_material_snapshot).
+    def decision_covers_current_material?(decision:, latest_correction:, current_material_fingerprint:,
+      legacy_material_fingerprint: nil, previous_material_fingerprint: nil)
       return false unless decision
       return false unless decision.target_source_revision == (latest_correction&.revision_number || 0)
       return false unless decision.shift_correction_id == latest_correction&.id
 
       recorded_fp = decision.metadata&.dig("material_evidence_fingerprint")
-      return false if recorded_fp.present? && recorded_fp != current_material_fingerprint &&
-        (legacy_material_fingerprint.blank? || recorded_fp != legacy_material_fingerprint)
+      return true if recorded_fp.blank?
 
-      true
+      [ current_material_fingerprint, legacy_material_fingerprint, previous_material_fingerprint ].compact.include?(recorded_fp)
+    end
+
+    def projection_material_fp(decision, material_fp, previous_material_fp)
+      return material_fp if previous_material_fp.nil? || decision&.metadata&.dig("material_evidence_fingerprint") == material_fp
+
+      previous_material_fp
     end
 
     def compute_material_evidence_fingerprint(
@@ -4083,6 +4136,55 @@ module Timekeeping
           unpaid_break_seconds: shift.unpaid_break_seconds
         }
       end
+    end
+
+    # Neighbor shifts that fall only on dates after this shift's last day in
+    # its workweek (not its split-shift partners), when that later time can't
+    # change this shift's pay (Timekeeping::LaterWorkweekDays): the worker
+    # has no overtime through this shift's last day, is paid straight time
+    # all week, or is paid one rate all week. Overtime is allocated in date
+    # order, so those shifts can't change this shift's overtime either.
+    # Returns their ids, or nil when no such shift exists.
+    def later_neighbor_context(company:, shift:, latest_correction:, subject_shifts:, now:, breaks:, touched_dates:,
+      split_neighbor_ids:, policy_facts:)
+      employee_id = shift.clock_subject&.employee_id
+      last_date = touched_dates.max
+      return unless employee_id && last_date
+
+      candidate_ids = subject_shifts.filter_map do |other|
+        next if other.id == shift.id || split_neighbor_ids.include?(other.id)
+
+        other_latest = other.corrections.max_by { |c| [ c.revision_number, c.id ] }
+        other_dates = Timekeeping::PolicyEvaluator.affected_work_dates(self.class.effective_shift_proxy_for(other, other_latest), now: now)
+        other.id if other_dates.any? && other_dates.all? { |d| d > last_date }
+      end.to_set
+      return if candidate_ids.empty?
+
+      facts = compute_pay_policy_facts(
+        company: company, employee_id: employee_id, shift: shift, latest_correction: latest_correction,
+        subject_shifts: subject_shifts.reject { |other| candidate_ids.include?(other.id) }, now: now, breaks: breaks
+      )
+      employee = policy_rate_employee(company.id, employee_id)
+      inert = policy_facts[:touched_workweeks].all? do |ww_start|
+        breakdown = facts[:workweek_breakdown].fetch(ww_start.iso8601, {})
+        next false if breakdown["unconfirmed_workweek"]
+
+        dates = ww_start..(ww_start + 6.days)
+        straight_time = dates.all? do |date|
+          profile = policy_work_profile_for(company.id, employee_id, date)
+          profile&.confirmed? && profile.overtime_status != "needs_review" && (profile.exempt? || profile.pay_basis == "contractor")
+        end
+        overtime = straight_time ? 0 : breakdown["overtime_seconds"]
+        !Timekeeping::LaterWorkweekDays.change_earlier_pay?(employee: employee, dates: dates, overtime_seconds: overtime)
+      end
+      candidate_ids if inert
+    end
+
+    # The worker with the wage rates that price their time, once per review.
+    def policy_rate_employee(company_id, employee_id)
+      (@policy_rate_employees ||= {})[[ company_id, employee_id ]] ||=
+        Employee.where(company_id: company_id, id: employee_id)
+          .preload(:employee_wage_rates, :employee_wage_rate_versions, :employee_compensation_changes).first
     end
 
     def compute_pay_policy_facts(company:, employee_id:, shift:, latest_correction:, subject_shifts:, now:, breaks: nil)

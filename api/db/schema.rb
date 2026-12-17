@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_15_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_17_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -692,6 +692,57 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_120000) do
     t.index ["payroll_item_id", "event_type"], name: "index_check_events_on_payroll_item_id_and_event_type"
     t.index ["payroll_item_id"], name: "index_check_events_on_payroll_item_id"
     t.index ["user_id"], name: "index_check_events_on_user_id"
+  end
+
+  create_table "check_non_clearing_proofs", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.bigint "payroll_item_id", null: false
+    t.string "source_system", default: "aire", null: false
+    t.bigint "external_workforce_snapshot_id", null: false
+    t.bigint "confirmed_by_user_id", null: false
+    t.string "operation_kind", null: false
+    t.bigint "prior_proof_id"
+    t.string "original_check_number", null: false
+    t.string "normalized_check_number", null: false
+    t.bigint "original_amount_cents", null: false
+    t.string "proof_kind", null: false
+    t.string "pending_presentment_disposition", null: false
+    t.string "evidence_reference", null: false
+    t.string "destruction_attestation_reference"
+    t.date "confirmed_on", null: false
+    t.date "stop_payment_expires_on"
+    t.text "reason", null: false
+    t.string "idempotency_key", null: false
+    t.string "request_digest", null: false
+    t.string "replacement_check_number"
+    t.jsonb "result_payload", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "idempotency_key"], name: "idx_cncp_idempotency", unique: true
+    t.index ["company_id", "pay_period_id", "payroll_item_id", "created_at"], name: "idx_cncp_lookup"
+    t.index ["company_id", "payroll_item_id", "normalized_check_number"], name: "idx_cncp_one_retirement_per_instrument", unique: true, where: "((operation_kind)::text = ANY ((ARRAY['detached_check_reissue'::character varying, 'detached_whole_payroll_void'::character varying])::text[]))"
+    t.index ["company_id", "prior_proof_id"], name: "idx_cncp_one_renewal_per_proof", unique: true, where: "(prior_proof_id IS NOT NULL)"
+    t.index ["confirmed_by_user_id"], name: "idx_cncp_confirmed_by"
+    t.index ["external_workforce_snapshot_id", "company_id", "source_system"], name: "idx_cncp_snapshot"
+    t.index ["id", "company_id"], name: "idx_cncp_tenant_key", unique: true
+    t.index ["pay_period_id", "company_id"], name: "idx_cncp_pay_period"
+    t.index ["payroll_item_id", "company_id"], name: "idx_cncp_payroll_item"
+    t.check_constraint "((proof_kind::text <> ALL (ARRAY['bank_stop_payment_confirmed'::character varying, 'bank_dishonored_and_stop_placed'::character varying]::text[])) OR stop_payment_expires_on IS NOT NULL) AND (stop_payment_expires_on IS NULL OR stop_payment_expires_on >= confirmed_on)", name: "cncp_stop_payment_expiry_check"
+    t.check_constraint "(operation_kind::text = 'detached_check_reissue'::text) = (replacement_check_number IS NOT NULL AND btrim(replacement_check_number::text) <> ''::text)", name: "cncp_replacement_check"
+    t.check_constraint "(operation_kind::text = 'stop_payment_renewal'::text) = (prior_proof_id IS NOT NULL)", name: "cncp_prior_proof_check"
+    t.check_constraint "btrim(evidence_reference::text) <> ''::text AND char_length(evidence_reference::text) <= 255", name: "cncp_evidence_reference_check"
+    t.check_constraint "btrim(idempotency_key::text) <> ''::text AND char_length(idempotency_key::text) <= 100", name: "cncp_idempotency_key_check"
+    t.check_constraint "btrim(normalized_check_number::text) <> ''::text", name: "cncp_normalized_check_number_check"
+    t.check_constraint "btrim(original_check_number::text) <> ''::text", name: "cncp_original_check_number_check"
+    t.check_constraint "char_length(btrim(reason)) >= 10", name: "cncp_reason_check"
+    t.check_constraint "jsonb_typeof(result_payload) = 'object'::text AND result_payload <> '{}'::jsonb AND result_payload ? 'final_disposition'::text", name: "cncp_result_payload_check"
+    t.check_constraint "operation_kind::text = ANY (ARRAY['detached_check_reissue'::character varying, 'detached_whole_payroll_void'::character varying, 'stop_payment_renewal'::character varying]::text[])", name: "cncp_operation_kind_check"
+    t.check_constraint "original_amount_cents > 0", name: "cncp_amount_check"
+    t.check_constraint "proof_kind::text = 'bank_stop_payment_confirmed'::text AND (pending_presentment_disposition::text = ANY (ARRAY['none_confirmed_by_bank'::character varying, 'presentment_blocked_by_stop_payment'::character varying, 'presentment_returned_unpaid_and_blocked'::character varying]::text[])) OR proof_kind::text = 'bank_dishonored_and_stop_placed'::text AND pending_presentment_disposition::text = 'presentment_returned_unpaid_and_blocked'::text OR proof_kind::text = 'bank_stale_dated_non_honorable'::text AND (pending_presentment_disposition::text = ANY (ARRAY['none_confirmed_by_bank'::character varying, 'presentment_rejected_stale_dated'::character varying]::text[])) OR proof_kind::text = 'payer_destroyed_and_bank_positive_pay_voided'::text AND (pending_presentment_disposition::text = ANY (ARRAY['none_confirmed_by_bank'::character varying, 'presentment_blocked_by_positive_pay_void'::character varying]::text[]))", name: "cncp_disposition_check"
+    t.check_constraint "proof_kind::text = 'payer_destroyed_and_bank_positive_pay_voided'::text AND destruction_attestation_reference IS NOT NULL AND btrim(destruction_attestation_reference::text) <> ''::text AND char_length(destruction_attestation_reference::text) <= 255 OR proof_kind::text <> 'payer_destroyed_and_bank_positive_pay_voided'::text AND destruction_attestation_reference IS NULL", name: "cncp_destruction_attestation_check"
+    t.check_constraint "proof_kind::text = ANY (ARRAY['bank_stop_payment_confirmed'::character varying, 'bank_dishonored_and_stop_placed'::character varying, 'bank_stale_dated_non_honorable'::character varying, 'payer_destroyed_and_bank_positive_pay_voided'::character varying]::text[])", name: "cncp_proof_kind_check"
+    t.check_constraint "request_digest::text ~ '^[0-9a-f]{64}$'::text", name: "cncp_request_digest_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "cncp_source_system_check"
   end
 
   create_table "check_print_generations", force: :cascade do |t|
@@ -3383,6 +3434,35 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_120000) do
     t.check_constraint "jsonb_typeof(counts) = 'object'::text AND jsonb_typeof(manifest) = 'object'::text", name: "ext_cutoff_carry_runs_json_check"
     t.check_constraint "source_system::text = 'aire'::text", name: "ext_cutoff_carry_runs_source_check"
   end
+  create_table "external_workforce_evidence_holds", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "source_system", default: "aire", null: false
+    t.string "scope_kind", null: false
+    t.bigint "snapshot_id"
+    t.bigint "employee_id"
+    t.date "covers_from"
+    t.date "covers_through"
+    t.text "reason", null: false
+    t.bigint "placed_by_user_id", null: false
+    t.datetime "placed_at", null: false
+    t.datetime "released_at"
+    t.bigint "released_by_user_id"
+    t.text "release_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "employee_id"], name: "idx_ext_wf_evidence_holds_employee", where: "(employee_id IS NOT NULL)"
+    t.index ["company_id", "snapshot_id"], name: "idx_ext_wf_evidence_holds_snapshot", where: "(snapshot_id IS NOT NULL)"
+    t.index ["company_id"], name: "idx_ext_wf_evidence_holds_active", where: "(released_at IS NULL)"
+    t.index ["placed_by_user_id"], name: "idx_ext_wf_evidence_holds_placed_by"
+    t.index ["released_by_user_id"], name: "idx_ext_wf_evidence_holds_released_by", where: "(released_by_user_id IS NOT NULL)"
+    t.check_constraint "covers_from IS NULL OR covers_through IS NULL OR covers_from <= covers_through", name: "ext_wf_evidence_holds_dates_check"
+    t.check_constraint "length(btrim(reason)) >= 10 AND length(btrim(reason)) <= 2000", name: "ext_wf_evidence_holds_reason_check"
+    t.check_constraint "released_at IS NULL AND released_by_user_id IS NULL AND release_reason IS NULL OR released_at IS NOT NULL AND released_by_user_id IS NOT NULL AND release_reason IS NOT NULL AND length(btrim(release_reason)) >= 10 AND length(btrim(release_reason)) <= 2000 AND released_at >= placed_at", name: "ext_wf_evidence_holds_release_check"
+    t.check_constraint "scope_kind::text = 'company'::text AND snapshot_id IS NULL AND employee_id IS NULL AND covers_from IS NULL AND covers_through IS NULL OR scope_kind::text = 'snapshot'::text AND snapshot_id IS NOT NULL AND employee_id IS NULL AND covers_from IS NULL AND covers_through IS NULL OR scope_kind::text = 'employee'::text AND snapshot_id IS NULL AND employee_id IS NOT NULL AND (covers_from IS NULL) = (covers_through IS NULL) OR scope_kind::text = 'date_range'::text AND snapshot_id IS NULL AND employee_id IS NULL AND covers_from IS NOT NULL AND covers_through IS NOT NULL", name: "ext_wf_evidence_holds_scope_shape_check"
+    t.check_constraint "scope_kind::text = ANY (ARRAY['company'::character varying, 'snapshot'::character varying, 'employee'::character varying, 'date_range'::character varying]::text[])", name: "ext_wf_evidence_holds_scope_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "ext_wf_evidence_holds_source_check"
+  end
+
   create_table "external_workforce_identity_mappings", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.string "source_system", null: false
@@ -11652,6 +11732,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_120000) do
   add_foreign_key "check_events", "payroll_items"
   add_foreign_key "check_events", "payroll_items", column: ["payroll_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_check_events_company_parent"
   add_foreign_key "check_events", "users", on_delete: :restrict
+  add_foreign_key "check_non_clearing_proofs", "check_non_clearing_proofs", column: ["prior_proof_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_cncp_prior_proof_tenant", on_delete: :restrict
+  add_foreign_key "check_non_clearing_proofs", "companies", on_delete: :restrict
+  add_foreign_key "check_non_clearing_proofs", "external_workforce_snapshots", column: ["external_workforce_snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_cncp_snapshot_tenant", on_delete: :restrict
+  add_foreign_key "check_non_clearing_proofs", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_cncp_pay_period_tenant", on_delete: :restrict
+  add_foreign_key "check_non_clearing_proofs", "payroll_items", column: ["payroll_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_cncp_payroll_item_tenant", on_delete: :restrict
+  add_foreign_key "check_non_clearing_proofs", "users", column: "confirmed_by_user_id", on_delete: :restrict
   add_foreign_key "check_print_generations", "check_print_runs"
   add_foreign_key "check_print_generations", "companies"
   add_foreign_key "check_print_generations", "pay_periods"
@@ -12002,6 +12088,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_15_120000) do
   add_foreign_key "external_workforce_cutoff_carry_runs", "companies", on_delete: :restrict
   add_foreign_key "external_workforce_cutoff_carry_runs", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_cutoff_carry_runs_snapshot", on_delete: :restrict
   add_foreign_key "external_workforce_cutoff_carry_runs", "users", column: "actor_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_evidence_holds", "companies", on_delete: :restrict
+  add_foreign_key "external_workforce_evidence_holds", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_wf_evidence_holds_employee", on_delete: :restrict
+  add_foreign_key "external_workforce_evidence_holds", "external_workforce_snapshots", column: ["snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_ext_wf_evidence_holds_snapshot", on_delete: :restrict
+  add_foreign_key "external_workforce_evidence_holds", "users", column: "placed_by_user_id", on_delete: :restrict
+  add_foreign_key "external_workforce_evidence_holds", "users", column: "released_by_user_id", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "companies", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_employee", on_delete: :restrict
   add_foreign_key "external_workforce_identity_mappings", "employees", column: ["proposed_employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ext_workforce_mappings_proposed_employee", on_delete: :restrict

@@ -124,6 +124,10 @@ module Api
              StaffRolePolicy.historical_reconciliation_allowed?(current_user, @pay_period.company) &&
              (e.response_status.nil? || e.response_status >= 500)
             render_saved_manual_review(e)
+          elsif detached_source? && @source.company_id == @pay_period.company_id &&
+             StaffRolePolicy.historical_reconciliation_allowed?(current_user, @pay_period.company)
+            # p5.04: a detached source's saved history, read locally.
+            render_saved_manual_review(e)
           else
             render_source_error(e)
           end
@@ -560,6 +564,7 @@ module Api
 
         def cockpit_client(with_delegation: false)
           require_published_source!
+          require_attached_source!
           capability = StaffRolePolicy.capability_for(controller_path: controller_path, action_name: action_name)
           if capability == :manage_client_configuration &&
             !StaffRolePolicy.allowed?(current_user, capability, company: @pay_period.company)
@@ -576,6 +581,21 @@ module Api
           options = { delegation: delegation }
           options[:actor] = actor if actor
           TimeTracking::Client.new(@source, **options)
+        end
+
+        # p5.04: with the detached gate on, a retired AIRE source is never
+        # called; its saved receipts and status stay in payroll history.
+        def detached_source?
+          gate = Timekeeping::Retirement::DetachedCheckCorrectionGate
+          @source.present? && !@source.active? && gate.flag_on? && gate.enabled_for?(@pay_period.company)
+        end
+
+        def require_attached_source!
+          return unless detached_source?
+
+          raise TimeTracking::Client::Error.new(
+            "The prior time source is detached. Its saved receipts and status stay in payroll history.", response_status: 409
+          )
         end
 
         def require_published_source!
@@ -619,6 +639,7 @@ module Api
         def current_account_link
           return @current_account_link if defined?(@current_account_link)
 
+          require_attached_source!
           @current_account_link = TimeTracking::Client.new(@source, delegation: nil).payroll_account_link(
             external_actor_id: current_user.id
           )
@@ -639,6 +660,7 @@ module Api
 
         def payment_evidence_service
           require_aire_source!
+          require_attached_source!
           @payment_evidence_service ||= TimeTracking::PaymentEvidenceHolds.new(
             pay_period: @pay_period, source: @source,
             client: TimeTracking::Client.for_payroll_actor(@source, actor: current_user)

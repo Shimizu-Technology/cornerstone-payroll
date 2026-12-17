@@ -663,6 +663,10 @@ module Timekeeping
       correction = snap[:latest_correction]
       decision = snap[:latest_decision]
       effective = snap[:effective_calendar]
+      # ShiftReview's fingerprint for a worksheet day (the one the decision
+      # matched), so an unchanged day keeps its revision when only a set-aside
+      # later shift arrives or changes.
+      fingerprint = snap[:projection_material_evidence_fingerprint] || snap[:material_evidence_fingerprint]
 
       ref = {
         "shift_id" => shift.id,
@@ -676,8 +680,8 @@ module Timekeeping
         "reviewer_user_id" => decision&.actor_user_id,
         "reviewer_name" => decision&.auto_approval? ? "System (auto-approval)" : decision&.actor_user&.name,
         "decided_at" => decision&.decided_at&.utc&.iso8601(6),
-        "material_evidence_fingerprint" => snap[:material_evidence_fingerprint],
-        "revision_token" => snap[:revision_token],
+        "material_evidence_fingerprint" => fingerprint,
+        "revision_token" => "s#{shift.id}:c#{snap[:correction_revision]}:d#{snap[:decision_number]}:e#{fingerprint[0, 32]}",
         "day_worked_seconds" => entry[:slice].reported_seconds.round,
         "effective_clocked_in_at" => effective[:clocked_in_at]&.utc&.iso8601(6),
         "effective_clocked_out_at" => effective[:clocked_out_at]&.utc&.iso8601(6),

@@ -30,15 +30,15 @@ RSpec.describe "Company RLS", :rls do
       # Tax and Website tables are forced from creation and verified apart
       # from Payroll's phase.
       expect(RlsTables::ISOLATED_PROTECTED_TABLES & RlsTables::PROTECTED_TABLES).to be_empty
-      # Payroll 312 (origin/main's 251 including demo_organization_email_approvals plus p2.01's 2 time-only tables,
+      # Payroll 314 (origin/main's 251 including demo_organization_email_approvals plus p2.01's 2 time-only tables,
       # p2.02's 3 practice-choices tables, p2.03's 4 work-lines tables, p2.05's 1 hours-report exports table,
       # p2.06's 5 staff-time history tables, p2.07's 1 time-authority boundaries table, p2.08's 3 schedule board tables,
       # p2.09's 2 period-lock and auto-closure tables, CP-0.3's 3 certified payroll setup tables, CP-0.4's 2 wage
-      # determination and rate tables, CP-1.1's certified hours table, p2.10's 3 payroll source seal and late-correction tables, p2.11's 2 native time pay application and authorization tables, p3.06's 4 timekeeping cutoff tables, p3.12's 3 external workforce history tables, p3.07's 2 worker statement delivery tables, CP-1.3a's certified lines table, p3.05's 2 leave request tables, p3.02's 2 clock rules and category switch tables, p3.11's 2 final pay rehearsal tables, p3.09's 1 review batches table, p3.15's 2 cutoff carry tables, p3.14's 3 external workforce statement/obligation tables, p3.16's 2 period ownership fence tables, p3.13's 3 external workforce conversion tables, and p3.17's 2 handoff rehearsal tables),
+      # determination and rate tables, CP-1.1's certified hours table, p2.10's 3 payroll source seal and late-correction tables, p2.11's 2 native time pay application and authorization tables, p3.06's 4 timekeeping cutoff tables, p3.12's 3 external workforce history tables, p3.07's 2 worker statement delivery tables, CP-1.3a's certified lines table, p3.05's 2 leave request tables, p3.02's 2 clock rules and category switch tables, p3.11's 2 final pay rehearsal tables, p3.09's 1 review batches table, p3.15's 2 cutoff carry tables, p3.14's 3 external workforce statement/obligation tables, p3.16's 2 period ownership fence tables, p3.13's 3 external workforce conversion tables, p3.17's 2 handoff rehearsal tables, p5.01's 1 workforce evidence holds table, and p5.04's 1 check non-clearing proofs table),
       # Tax 26 (Phase 2 + compliance templates + tax_client_account_links + p3.06's tax_intake_submissions
       # + p4.02's legacy_tax_id_mappings), Website 6 (Phase 3 p3.05).
       expect([ RlsTables::PROTECTED_TABLES.size, RlsTables::RLS_TAX_PROTECTED_TABLES.size,
-        RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size ]).to eq([ 312, 26, 6 ])
+        RlsTables::RLS_WEBSITE_PROTECTED_TABLES.size ]).to eq([ 314, 26, 6 ])
       expect(RlsDatabase.isolated_table_status(connection))
         .to all(include("installed" => true, "enabled" => true, "forced" => true, "policy" => true))
     end

@@ -45,6 +45,11 @@ class CheckNumberBatchCorrectionService
       end
 
       if effective_changes.any?
+        effective_changes.each do |change|
+          next unless change.fetch(:source_type) == "payroll_item"
+
+          Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.refuse_renumbering!(targets.fetch(target_key(change)), error_class: Error)
+        end
         validate_final_numbers!(effective_changes)
         # Only once the numbers are valid: moving the next check number
         # forward needs this exact change confirmed, or nothing is written.

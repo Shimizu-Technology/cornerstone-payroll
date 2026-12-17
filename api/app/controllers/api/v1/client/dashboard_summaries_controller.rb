@@ -4,9 +4,9 @@ module Api
   module V1
     module Client
       # B-04: GET /api/v1/client/dashboard_summary. Answers { enabled: false }
-      # and nothing else while payroll.firm_ops is off (or on a practice copy),
-      # so those companies keep the existing dashboard. ?fields=counts returns
-      # only pending_changes and attention_items.
+      # and the next payday while payroll.firm_ops is off (or on a practice
+      # copy), so those companies keep the existing dashboard. ?fields=counts
+      # returns only pending_changes and attention_items ({ enabled: false } when off).
       class DashboardSummariesController < BaseController
         def show
           response.headers["Cache-Control"] = "private, no-store"

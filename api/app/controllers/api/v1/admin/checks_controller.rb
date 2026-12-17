@@ -340,18 +340,22 @@ module Api
           end
 
           render_company = render_company_for(@payroll_item.pay_period.company)
-          if render_company.first_hawaiian_4up_checks?
-            generator = FirstHawaiianFourUpCheckGenerator.new(
-              company: render_company,
-              payroll_items: [ @payroll_item ],
-              starting_slot: params[:starting_slot]
-            )
-            pdf_data = generator.generate
-            filename = "fhb_check_#{@payroll_item.check_number || 'UNASSIGNED'}_#{@payroll_item.employee_id}.pdf"
-          else
-            generator = CheckGenerator.new(@payroll_item, company: render_company)
-            pdf_data  = @payroll_item.voided? ? generator.generate_voided : generator.generate
-            filename = generator.filename
+          pdf_data = filename = nil
+          # p5.04: a detached AIRE check renders only under lock, after it matches the live, unretired check.
+          Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.with_verified_pdf(@payroll_item) do
+            if render_company.first_hawaiian_4up_checks?
+              generator = FirstHawaiianFourUpCheckGenerator.new(
+                company: render_company,
+                payroll_items: [ @payroll_item ],
+                starting_slot: params[:starting_slot]
+              )
+              pdf_data = generator.generate
+              filename = "fhb_check_#{@payroll_item.check_number || 'UNASSIGNED'}_#{@payroll_item.employee_id}.pdf"
+            else
+              generator = CheckGenerator.new(@payroll_item, company: render_company)
+              pdf_data  = @payroll_item.voided? ? generator.generate_voided : generator.generate
+              filename = generator.filename
+            end
           end
 
           send_data pdf_data,
@@ -530,6 +534,8 @@ module Api
             period.reload
             @payroll_item.with_source_release_fence do
               @payroll_item.lock!
+              # p5.04: a detached AIRE check is reissued only with bank non-clearing proof.
+              Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.refuse!(@payroll_item, :reprint)
               raise ArgumentError, "Check actions are only available for committed pay periods" unless period.committed?
               raise ArgumentError, "Cannot reissue: paycheck has been reversed" unless @payroll_item.payroll_included?
               raise ArgumentError, "Review the linked source accounting correction before reissuing" if @payroll_item.source_accounting_correction_linked?
