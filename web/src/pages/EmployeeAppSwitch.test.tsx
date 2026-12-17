@@ -159,7 +159,7 @@ describe('EmployeeAppSwitch', () => {
     expect(within(w4).queryByText('Not ready')).toBeNull();
     expect(within(w4).queryByText(/fixes this/)).toBeNull();
     for (const [name, note] of [
-      ['Self-service signing text', 'To use it later, Cornerstone loads approved signing text for the current Form W-4 first.'],
+      ['Self-service signing text', 'No final Form W-4 edition is available for 2026.'],
       ['Guam DRT answer', 'To use it later, Cornerstone records the Guam DRT answer first.'],
       ['Two-step sign-in for self-service W-4', 'To use it later, Shimizu Technology turns on two-step sign-in first.'],
       ['Electronic delivery consent wording', 'To use it later, Cornerstone loads the approved consent wording first.'],
@@ -168,6 +168,31 @@ describe('EmployeeAppSwitch', () => {
     const consent = screen.getByText('Electronic delivery consent wording').closest('li') as HTMLElement;
     expect(within(consent).getByText('Not needed while Electronic delivery consent is off.')).toBeTruthy();
     expect(screen.queryByText('Not ready')).toBeNull();
+  });
+
+  // The switch names a check exactly as its checklist row does, whichever check is left.
+  it.each([
+    ['employee_portal.features.delivery_consent', 'Electronic delivery consent', 'consent', 'Electronic delivery consent wording'],
+    ['employee_portal.features.w4_requests', 'Self-service Form W-4', 'counsel_text', 'Self-service signing text'],
+    ['employee_portal.features.w4_requests', 'Self-service Form W-4', 'drt_answer', 'Guam DRT answer'],
+    ['employee_portal.features.w4_requests', 'Self-service Form W-4', 'w4_mfa', 'Two-step sign-in for self-service W-4'],
+  ])('names the one unfinished check for %s the way the checklist does (%s, %s)', async (key, label, checkKey, title) => {
+    const fixture = state({}, [passed('company', 'This is a live client or a demo company')]);
+    fixture.switches[0].on = true;
+    fixture.switches.push(
+      { key: 'employee_portal.features.tax_forms', label: 'Tax forms', description: 'View tax forms.', on: true, open_today: true, feature: true, blocked_by: [] },
+      { key, label, description: 'Optional.', on: false, open_today: false, feature: true, blocked_by: [checkKey] },
+    );
+    const check = { key: checkKey, name: checkKey, status: 'failed' as const, detail: 'Server detail.' };
+    if (checkKey === 'consent') fixture.readiness.counsel_checks.consent = check;
+    else fixture.readiness.w4_checks = [check];
+    mocks.get.mockResolvedValue({ data: fixture });
+    renderPage();
+
+    expect(await screen.findByText(`Not needed for this client. To use it later, finish 1 check (${title}) in the readiness checklist above.`)).toBeTruthy();
+    expect(within(screen.getByText(title).closest('li') as HTMLElement).getByText('Not needed')).toBeTruthy();
+    const row = screen.getByText(label, { selector: 'p.font-semibold' }).closest('li') as HTMLElement;
+    expect(row.textContent).not.toMatch(/is ready|is recorded/);
   });
 
   it('says an off feature held back only by its own checks is not needed, not an error', async () => {

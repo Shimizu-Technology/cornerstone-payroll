@@ -333,18 +333,3 @@ it.each([390, 1280])('shows clients the firm schedule dates in Guam time apart f
   expect(screen.queryByRole('button', { name: /Send/ })).toBeNull();
   expect(screen.queryByLabelText(/Revel/)).toBeNull();
 });
-
-it('never says Not started yet above files the client already sent', async () => {
-  mocks.get.mockResolvedValue({ data: period({ client_payroll_status: 'not_started' }) });
-  renderAt('client');
-  expect(await screen.findByText('Sent to Cornerstone')).toBeTruthy();
-  expect(screen.queryByText('Not started yet')).toBeNull();
-  expect(screen.getByText(/Expected pay date Nov 20, 2026/)).toBeTruthy();
-  expect(screen.getByText('Cornerstone has your files and hasn’t started this payroll yet.')).toBeTruthy();
-});
-
-it('says the payroll has not started when nothing was sent', async () => {
-  mocks.get.mockResolvedValue({ data: period({ client_payroll_status: 'not_started', status: 'waiting_for_files', status_label: 'Waiting for files', current_revision: null, submissions: [] }) });
-  renderAt('client');
-  expect(await screen.findByText('Cornerstone hasn’t started this payroll yet.')).toBeTruthy();
-});

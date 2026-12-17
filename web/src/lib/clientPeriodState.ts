@@ -28,7 +28,8 @@ const STATES: Record<string, { badge: string; sentence: string }> = {
   approved: { badge: 'Client approved', sentence: 'This payroll is approved. Cornerstone is finishing it.' },
   committed: { badge: 'Finalized', sentence: 'This payroll is finalized.' },
   paid: { badge: 'Paid', sentence: 'Cornerstone marked this payroll as paid.' },
-  voided: { badge: 'Voided', sentence: 'Cornerstone voided this payroll. Any replacement shows in Pay periods.' },
+  // Pay periods never lists a voided run to clients, so this doesn't say voided either.
+  voided: { badge: 'No longer active', sentence: 'This payroll is no longer active. Any replacement shows in Pay periods.' },
 };
 
 /** Until Cornerstone creates the pay period, its pay date is only expected from the schedule. */

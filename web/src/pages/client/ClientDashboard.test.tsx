@@ -74,12 +74,12 @@ it.each([
 });
 
 it.each([
-  ['not_started', /^Expected pay date .*Dec.* 24, 2026$/, true],
+  ['not_started', /^Expected pay date .*Dec.* 24, 2026 · Not started yet$/, true],
   ['preparing', /^Pay date .*Dec.* 24, 2026 · Being prepared$/, false],
 ])('shows one state for the next payroll: %s', async (status, line, notStarted) => {
   vi.mocked(clientPayPeriodsApi.list).mockResolvedValue({
     ...emptyPayroll,
-    open_period: { ref: '2026-12-07_2026-12-20', start_date: '2026-12-07', end_date: '2026-12-20', pay_date: '2026-12-24', client_payroll_status: status },
+    open_period: { ref: '2026-12-07_2026-12-20', start_date: '2026-12-07', end_date: '2026-12-20', pay_date: '2026-12-24', client_payroll_status: 'preparing', client_state: status, pay_date_expected: notStarted },
   } as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
   vi.mocked(clientDashboardApi.summary).mockResolvedValueOnce({ data: { enabled: false, next_payday: { date: '2026-12-24', expected: notStarted } } });
   render(<MemoryRouter><ClientDashboard /></MemoryRouter>);

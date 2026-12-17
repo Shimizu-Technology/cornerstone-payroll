@@ -32,12 +32,12 @@ for (const width of [390, 1280]) {
       '/client/documents': { data: [], meta: { total_count: 0 } },
       '/client/pay_periods': {
         pay_periods: [],
-        open_period: { ref: '2026-12-07_2026-12-20', start_date: '2026-12-07', end_date: '2026-12-20', pay_date: '2026-12-24', client_payroll_status: 'not_started' },
+        open_period: { ref: '2026-12-07_2026-12-20', start_date: '2026-12-07', end_date: '2026-12-20', pay_date: '2026-12-24', client_payroll_status: 'preparing', client_state: 'not_started', pay_date_expected: true },
         meta: { current_page: 1, per_page: 100, total_count: 0, total_pages: 0, statuses: {}, sources: {}, years: [] },
       },
     });
     await page.goto('/app');
-    await expect(page.getByText(/^Expected pay date .*Dec.* 24, 2026$/)).toBeVisible();
+    await expect(page.getByText(/^Expected pay date .*Dec.* 24, 2026 · Not started yet$/)).toBeVisible();
     await expect(page.getByText('Cornerstone hasn’t started this payroll yet. The pay date is set when they do.')).toBeVisible();
     await expect(page.getByText(/Being prepared/)).toHaveCount(0);
     await expect(page.getByText(/Expected/)).toHaveCount(1);
