@@ -7,25 +7,42 @@ module EmployeeLinks
   module InviteEmail
     module_function
 
-    # Returns :sent, :captured, :skipped or :failed.
+    CHANNEL = "employee_link_invite"
+
+    # Returns :sent, :captured, :skipped or :failed. A local production copy's
+    # capture (local_captured) is :captured, never :sent; its decision log
+    # (LocalDeployment::MailEvents) is written only there, after the same
+    # checks and inside the same rescue as everything else.
     def deliver(link:, token:, path:)
-      return :skipped unless PortalNotifications.delivery_enabled? && PortalNotifications::Transport.configured?
+      unless PortalNotifications.delivery_enabled? && PortalNotifications::Transport.configured?
+        record_skip(link) if LocalDeployment::MailEvents.enabled?
+        return :skipped
+      end
 
       url = AppUrl.invite_url(link.company, path: path, secret: token)
       to = link.invite_email
       return :failed unless url && to
-      return :skipped unless DemoOutbound.permit?(company: link.company, email: to, channel: "employee_link_invite")
 
-      response = DemoOutbound.scoped(link.company, channel: "employee_link_invite") do
-        PortalNotifications::Transport.deliver(payload(link, url, path, to),
-          idempotency_key: "employee-link-invite-#{link.id}-#{link.invite_token_digest.first(16)}")
+      LocalDeployment::MailEvents.message(channel: CHANNEL, company: -> { link.company }, upstream: -> { [ to ] }) do
+        next :skipped unless DemoOutbound.permit?(company: link.company, email: to, channel: CHANNEL)
+
+        response = DemoOutbound.scoped(link.company, channel: CHANNEL) do
+          PortalNotifications::Transport.deliver(payload(link, url, path, to),
+            idempotency_key: "employee-link-invite-#{link.id}-#{link.invite_token_digest.first(16)}")
+        end
+        next :skipped if response["suppressed"]
+
+        response["captured"] || response["staging_captured"] || response["local_captured"] ? :captured : :sent
       end
-      return :skipped if response["suppressed"]
-
-      response["captured"] || response["staging_captured"] ? :captured : :sent
     rescue StandardError => error
       Rails.logger.warn("[EmployeeLinks::InviteEmail] Invite email for link #{link.id} failed: #{error.class}")
       :failed
+    end
+
+    def record_skip(link)
+      reason = PortalNotifications.delivery_enabled? ? "transport_not_configured" : "notifications_off"
+      LocalDeployment::MailEvents.record("skipped", recipient: LocalDeployment::MailEvents.read(-> { link.invite_email }), reason: reason,
+        channel: CHANNEL)
     end
 
     def payload(link, url, path, to)

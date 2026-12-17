@@ -179,7 +179,7 @@ module PayrollIntake
             # This row is about to be built and calculated. Recalculation
             # rewrites scheduled loan lines, which an approved run freezes.
             # A rolled-back or all-skipped apply keeps the approval.
-            LoanSchedules.release_frozen_lines!(pay_period, reason: "Payroll intake was applied after approval.")
+            PayrollFrozenLines.release!(pay_period, reason: "Payroll intake was applied after approval.")
             apply_values!(payroll_item, employee, values)
             row.update!(
               employee: employee,
@@ -942,7 +942,7 @@ module PayrollIntake
         end
 
         # As in #call: release an approved run only for a row about to be built.
-        LoanSchedules.release_frozen_lines!(pay_period, reason: "A reviewed payroll import was applied after approval.")
+        PayrollFrozenLines.release!(pay_period, reason: "A reviewed payroll import was applied after approval.")
         apply_values!(payroll_item, employee, values, matched_row: matched_row)
         row.update!(
           employee: employee,

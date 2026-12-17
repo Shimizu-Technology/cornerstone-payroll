@@ -10,6 +10,8 @@ export interface GridLine {
   work_date: string;
   project_id: string;
   classification_id: string;
+  /** '' is the employee's single active rate or hourly rate. */
+  wage_rate_id: string;
   hours: string;
   start_time: string;
 }
@@ -48,6 +50,7 @@ export function linesFromEntries(entries: CertifiedTimeEntry[], employeeId: numb
     work_date: entry.work_date,
     project_id: entry.project_id === null ? '' : String(entry.project_id),
     classification_id: entry.classification_id === null ? '' : String(entry.classification_id),
+    wage_rate_id: entry.employee_wage_rate_id === null ? '' : String(entry.employee_wage_rate_id),
     hours: entry.hours_worked,
     start_time: entry.start_time ?? '',
   }));
@@ -85,6 +88,7 @@ export function gridPayload(lines: GridLine[], dates: string[]): { entries: Cert
         start_time: line.start_time.trim() === '' ? null : line.start_time.trim(),
         project_id: line.project_id === '' ? null : Number(line.project_id),
         classification_id: line.classification_id === '' ? null : Number(line.classification_id),
+        employee_wage_rate_id: line.wage_rate_id === '' ? null : Number(line.wage_rate_id),
         hours_worked: line.hours.trim(),
       });
       keys.push(line.key);

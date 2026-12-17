@@ -85,6 +85,9 @@ module EmployeeLinks
       if pending && !(pending.portal_employee? && pending.awaiting_clerk_binding? && pending.active?)
         return :sign_in
       end
+      # A phone sign-up whose Clerk user still exists finishes by signing in,
+      # or staff reset it first (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+      return :sign_in if pending&.pending_clerk_user_id.present?
       # A demo address already passed the allow-list, and a demo never
       # consults the organization's private placeholder list, so the answer
       # can't reveal which addresses are marked.
@@ -100,6 +103,8 @@ module EmployeeLinks
 
       retried = pending.present?
       changes = { email: @email, name: link.employee.display_name }
+      # An earlier phone sign-up's number leaves with the new email.
+      changes[:sign_in_phone_e164] = nil if pending&.sign_in_phone_e164.present?
       if pending
         # A retry: nothing on the login changes until the new invitation is
         # saved (send_invite). The link already points at it.

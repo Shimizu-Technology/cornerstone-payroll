@@ -58,8 +58,17 @@ require Rails.root.join("db/migrate/20261211080000_create_timekeeping_period_loc
 require Rails.root.join("db/migrate/20261212120100_create_certified_payroll_projects_and_classifications")
 require Rails.root.join("db/migrate/20261212195350_create_certified_payroll_wage_determinations_and_rates")
 require Rails.root.join("db/migrate/20261213035046_create_certified_payroll_time_entries")
+require Rails.root.join("db/migrate/20261214120000_create_payroll_item_certified_lines")
 require Rails.root.join("db/migrate/20261212174524_add_native_ids_to_payroll_crosswalk_tables")
 require Rails.root.join("db/migrate/20261213034339_configure_timekeeping_break_lengths")
+require Rails.root.join("db/migrate/20261213232847_create_timekeeping_cutoff_tables")
+require Rails.root.join("db/migrate/20261213232849_add_timekeeping_cutoff_controls_module_switch_key")
+require Rails.root.join("db/migrate/20261214180500_create_timekeeping_leave_requests")
+require Rails.root.join("db/migrate/20261214212113_create_timekeeping_clock_rules_and_category_switches")
+require Rails.root.join("db/migrate/20261215063000_add_timekeeping_auto_approval_and_review_batches")
+require Rails.root.join("db/migrate/20261215070000_create_external_workforce_cutoff_carry")
+require Rails.root.join("db/migrate/20261215090000_create_timekeeping_period_ownership_fences")
+require Rails.root.join("db/migrate/20261215110000_create_timekeeping_handoff_rehearsals")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
@@ -123,6 +132,28 @@ RSpec.describe CreateCompanyModuleSwitches do
         work_line_native_ids = AddNativeIdsToPayrollCrosswalkTables.new
         work_line_native_ids.suppress_messages { work_line_native_ids.down }
         breaks_recovery = CreateTimekeepingBreaksAndRecoveryTables.new
+        cutoff_tables = CreateTimekeepingCutoffTables.new
+        cutoff_key = AddTimekeepingCutoffControlsModuleSwitchKey.new
+        # Rehearsal receipts reference the ownership fence.
+        rehearsal_tables = CreateTimekeepingHandoffRehearsals.new
+        rehearsal_tables.suppress_messages { rehearsal_tables.down }
+        fence_tables = CreateTimekeepingPeriodOwnershipFences.new
+        fence_tables.suppress_messages { fence_tables.down }
+        # The cutoff carry migration comes off next and goes back before it.
+        cutoff_carry = KioskPlainIndexMigration.wrap(CreateExternalWorkforceCutoffCarry.new)
+        cutoff_carry.suppress_messages { cutoff_carry.down }
+        # The auto-approval migration comes off next and goes back before those.
+        auto_approval_batches = KioskPlainIndexMigration.wrap(AddTimekeepingAutoApprovalAndReviewBatches.new)
+        auto_approval_batches.suppress_messages { auto_approval_batches.down }
+        # The clock rules migration comes off next and goes back before those.
+        clock_rules = CreateTimekeepingClockRulesAndCategorySwitches.new
+        clock_rules.suppress_messages { clock_rules.down }
+        # The leave requests migration comes off next and goes back before it.
+        leave_requests = CreateTimekeepingLeaveRequests.new
+        leave_requests.suppress_messages { leave_requests.down }
+        # The cutoff migrations come off next and go back before those.
+        cutoff_key.suppress_messages { cutoff_key.down }
+        cutoff_tables.suppress_messages { cutoff_tables.down }
         CertifiedPayrollRollbackLocks.acquire!(connection, CreateCertifiedPayrollProjectsAndClassifications)
         # The certified payroll setup tables reference timekeeping sites and work categories.
         certified_payroll_setup = CreateCertifiedPayrollProjectsAndClassifications.new
@@ -130,6 +161,10 @@ RSpec.describe CreateCompanyModuleSwitches do
         certified_payroll_wds = CreateCertifiedPayrollWageDeterminationsAndRates.new
         # The hours entries reference the projects and classifications, so they go first and come back last.
         certified_payroll_hours = CreateCertifiedPayrollTimeEntries.new
+        # The certified lines reference the hours entries and the switch rows, so they go first and come back last.
+        certified_payroll_lines = CreatePayrollItemCertifiedLines.new
+        connection.execute("LOCK TABLE #{CreatePayrollItemCertifiedLines::ROLLBACK_LOCK_ORDER.join(', ')} IN ACCESS EXCLUSIVE MODE")
+        certified_payroll_lines.suppress_messages { certified_payroll_lines.down }
         certified_payroll_hours.suppress_messages { certified_payroll_hours.down }
         certified_payroll_wds.suppress_messages { certified_payroll_wds.down }
         certified_payroll_setup.suppress_messages { certified_payroll_setup.down }
@@ -258,12 +293,32 @@ RSpec.describe CreateCompanyModuleSwitches do
         certified_payroll_setup.suppress_messages { certified_payroll_setup.up }
         certified_payroll_wds.suppress_messages { certified_payroll_wds.up }
         certified_payroll_hours.suppress_messages { certified_payroll_hours.up }
+        certified_payroll_lines.suppress_messages { certified_payroll_lines.up }
         expect(connection.select_value(<<~SQL)).to include("payroll.register_import", "timekeeping.phone_clock", "payroll.filing_corrections_and_notices")
           SELECT pg_get_constraintdef(oid) FROM pg_constraint
           WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check' AND convalidated
         SQL
+        cutoff_tables.suppress_messages { cutoff_tables.up }
+        cutoff_key.suppress_messages { cutoff_key.up }
+        leave_requests.suppress_messages { leave_requests.up }
+        clock_rules.suppress_messages { clock_rules.up }
+        auto_approval_batches.suppress_messages { auto_approval_batches.up }
+        cutoff_carry.suppress_messages { cutoff_carry.up }
+        fence_tables.suppress_messages { fence_tables.up }
+        rehearsal_tables.suppress_messages { rehearsal_tables.up }
 
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
+        cutoff_status = RlsDatabase.table_status(connection).select { |row| CreateTimekeepingCutoffTables::TABLES.map(&:to_s).include?(row.fetch("table")) }
+        expect(cutoff_status.size).to eq(CreateTimekeepingCutoffTables::TABLES.size)
+        expect(cutoff_status).to all(include("policy" => true))
+        carry_status = RlsDatabase.table_status(connection).select { |row| CreateExternalWorkforceCutoffCarry::RECORDS.to_s == row.fetch("table") || CreateExternalWorkforceCutoffCarry::RUNS.to_s == row.fetch("table") }
+        expect(carry_status.size).to eq(2)
+        expect(carry_status).to all(include("policy" => true))
+        fence_status = RlsDatabase.table_status(connection).select do |row|
+          [ "timekeeping_period_ownership_fences", "timekeeping_period_ownership_fence_events" ].include?(row.fetch("table"))
+        end
+        expect(fence_status.size).to eq(2)
+        expect(fence_status).to all(include("policy" => true))
         expect(RlsDatabase.table_status(connection).find { |row| row.fetch("table") == "company_module_switches" })
           .to include("policy" => true, "enabled" => enforced, "forced" => enforced)
       ensure
@@ -299,6 +354,10 @@ RSpec.describe CreateCompanyModuleSwitches do
       migration = CreateTimekeepingPhoneClockTables.new
       CertifiedPayrollRollbackLocks.acquire!(connection, CreateCertifiedPayrollProjectsAndClassifications)
       dependent_migrations = [
+        KioskPlainIndexMigration.wrap(AddTimekeepingAutoApprovalAndReviewBatches.new),
+        CreateTimekeepingClockRulesAndCategorySwitches.new,
+        CreateTimekeepingLeaveRequests.new,
+        CreatePayrollItemCertifiedLines.new,
         CreateCertifiedPayrollTimeEntries.new,
         CreateCertifiedPayrollWageDeterminationsAndRates.new,
         CreateCertifiedPayrollProjectsAndClassifications.new,
@@ -320,13 +379,15 @@ RSpec.describe CreateCompanyModuleSwitches do
       all_tables = tables + child_tables + CreateTimekeepingAssignmentsTables::TABLES +
         CreateTimekeepingKioskTables::TABLES + CreateTimekeepingShiftReviewTables::TABLES +
         CreateTimekeepingPeriodLocksAndAutoClosures::TABLES +
-        CreateTimekeepingScheduleBoard::TABLES +
+        CreateTimekeepingScheduleBoard::TABLES + CreateTimekeepingLeaveRequests::TABLES +
         CreateTimekeepingWorkLines::TABLES +
+        CreateTimekeepingClockRulesAndCategorySwitches::TABLES +
         CreateTimekeepingPracticeChoices::TABLES +
         CreateCertifiedPayrollProjectsAndClassifications::TABLES.map(&:to_s) +
         CreateCertifiedPayrollWageDeterminationsAndRates::TABLES.map(&:to_s) +
-        CreateCertifiedPayrollTimeEntries::TABLES.map(&:to_s) +
-        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s, AddSiteLocationRules::TABLE.to_s ]
+        CreateCertifiedPayrollTimeEntries::TABLES.map(&:to_s) + [ CreatePayrollItemCertifiedLines::TABLE.to_s ] +
+        [ CreateTimekeepingKioskLockEvents::TABLE.to_s, CreateTimekeepingKioskSettings::TABLE.to_s, AddSiteLocationRules::TABLE.to_s ] +
+        AddTimekeepingAutoApprovalAndReviewBatches::TABLES
       all_tables.each do |table|
         connection.execute("ALTER TABLE #{table} ENABLE ROW LEVEL SECURITY")
         connection.execute("ALTER TABLE #{table} FORCE ROW LEVEL SECURITY")

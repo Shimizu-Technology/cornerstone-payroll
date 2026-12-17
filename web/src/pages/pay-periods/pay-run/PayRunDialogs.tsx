@@ -36,6 +36,7 @@ export function PayRunDialogs({
   clientApproverId,
   clientApprovers,
   commitPeriodId,
+  sourceFreshness,
   companyId,
   correctingItem,
   editingItem,
@@ -255,7 +256,7 @@ export function PayRunDialogs({
           </form>
         </DialogContent>
       </Dialog>
-<PayrollCommitDialog open={commitPeriodId === payRunId && payPeriod.id === payRunId && isApproved && !isVoided}
+<PayrollCommitDialog sourceFreshness={sourceFreshness} open={commitPeriodId === payRunId && payPeriod.id === payRunId && isApproved && !isVoided}
         payPeriod={payPeriod} companyName={activeCompany && activeCompany.id === payPeriod.company_id ? activeCompany.name : `Company #${payPeriod.company_id || companyId}`}
         processing={processing}
         onCancel={() => setCommitPeriodId(null)} onConfirm={handleCommit} />

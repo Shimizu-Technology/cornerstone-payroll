@@ -92,9 +92,12 @@ export function Layout() {
   const showClientHeader = routeScope !== null ? routeScope === 'client' : !financePage;
   // The phone header says what the page acts on: the client on client pages, all
   // clients on firm pages, and just you on your own account pages.
-  const routeLabel = resolveNavigationEntry(location.pathname, location.search)?.label ?? 'Cornerstone Payroll';
+  const routeEntry = resolveNavigationEntry(location.pathname, location.search);
+  const routeLabel = routeEntry?.label ?? 'Cornerstone Payroll';
   const staffScopeLabel = financePage
     ? activeOrganizationName || 'All clients'
+    : routeEntry?.phoneScopeLabel
+      ? routeEntry.phoneScopeLabel
     : routeScope === 'personal'
       ? 'Just you'
       : routeScope === 'platform'

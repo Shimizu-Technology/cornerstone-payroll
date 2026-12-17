@@ -210,7 +210,12 @@ export function TimekeepingPolicySettingsCard({ companyId, canApprove = true, on
     setBusy(approved ? 'approve' : 'withdraw');
     try {
       const response = await timekeepingPolicySettingsApi.recordWordingApproval(
-        { approved, note: approved ? note.trim() || undefined : undefined, expectedVersion: data.version },
+        {
+          approved,
+          note: approved ? note.trim() || undefined : undefined,
+          expectedVersion: data.version,
+          expectedWordingRevision: approved ? data.kiosk_wording.revision : undefined,
+        },
         companyId,
       );
       setData(response);

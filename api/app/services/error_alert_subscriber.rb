@@ -18,6 +18,13 @@ class ErrorAlertSubscriber
   SAFE_REQUEST_ID_PATTERN = /\A[A-Za-z0-9._\-]{1,128}\z/
   SAFE_LOCATION_PATTERN = /\A[A-Za-z0-9_:#.?!\-\/]{1,160}\z/
   IGNORED_SOURCES = %w[deprecation.active_support].freeze
+  # Uncaught errors in `rails runner` already show in the terminal of whoever ran
+  # it (every production runner is an interactive session), so they only email
+  # when ERROR_ALERT_INCLUDE_RUNNER=true. Explicit reports made inside a runner,
+  # such as the recovery drill, carry their own source and still send.
+  RUNNER_SOURCE = "application.runner.railties"
+  # Process exits and signals (Interrupt is a SignalException) are never faults.
+  IGNORED_EXCEPTIONS = [ SystemExit, SignalException ].freeze
   # Marks an exception once it has been considered, so the same failure reported
   # twice (our Solid Queue failed_with hook, then the app executor that wraps the
   # job) sends at most one email.
@@ -46,6 +53,8 @@ class ErrorAlertSubscriber
       return nil if error.nil?
       return nil if severity.to_sym == :info
       return nil if IGNORED_SOURCES.include?(source.to_s)
+      return nil if IGNORED_EXCEPTIONS.any? { |klass| error.is_a?(klass) }
+      return nil if source.to_s == RUNNER_SOURCE && @env["ERROR_ALERT_INCLUDE_RUNNER"] != "true"
 
       recipients = parse_recipients
       return nil if recipients.empty?

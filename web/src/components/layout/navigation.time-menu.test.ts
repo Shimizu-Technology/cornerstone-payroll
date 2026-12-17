@@ -52,6 +52,72 @@ describe('Time & shifts for staff', () => {
     expect(timeLabels({ id: 8, demo: false, timekeeping_used: false, aire_source_active: true })).toEqual(['Review time history']);
   });
 
+  it('offers Leave requests on a demo company only, even where a real company has used the phone clock', () => {
+    expect(timeLabels({ id: 7, demo: true, timekeeping_used: true, phone_clock_on: true })).toContain('Leave requests');
+    const real = { id: 9, demo: false, timekeeping_used: true, phone_clock_on: true, aire_source_active: false };
+    expect(timeLabels(real)).not.toContain('Leave requests');
+    expect(getVisibleNavigationGroups(staffContext(real)).flatMap(({ entries }) => entries.map((entry) => entry.id))).not.toContain('timekeeping-leave');
+  });
+
+  it('offers Clock rules on a demo company with the phone clock on only, never on a real company where it is open (p3.02)', () => {
+    expect(setupIds({ id: 7, demo: true, timekeeping_used: true, phone_clock_on: true })).toContain('timekeeping-clock-rules');
+    expect(setupIds({ id: 7, demo: true, timekeeping_used: true, phone_clock_on: false })).not.toContain('timekeeping-clock-rules');
+    const real = { id: 9, demo: false, timekeeping_used: true, phone_clock_on: true, aire_source_active: false };
+    expect(getVisibleNavigationGroups(staffContext(real)).flatMap(({ entries }) => entries.map((entry) => entry.id))).not.toContain('timekeeping-clock-rules');
+  });
+
+  it('shows a real client the timekeeping pages only once the server says the phone clock has been on', () => {
+    expect(timeLabels({ id: 9, demo: false, timekeeping_used: true, aire_source_active: false }))
+      .toEqual(expect.arrayContaining(['Review shifts', 'Time-clock kiosks', 'Timekeeping activity']));
+    expect(timeLabels({ id: 9, demo: false, timekeeping_used: false, aire_source_active: false })).toEqual([]);
+    expect(timeLabels({ id: 9, demo: false, aire_source_active: false })).toEqual([]);
+  });
+
+  it('shows an ordinary real client the timekeeping pages without the practice-only choices and Tax time history', () => {
+    const ordinary = { id: 9, demo: false, timekeeping_used: true, timekeeping_practice_company: false, aire_source_active: false };
+    const labels = timeLabels(ordinary);
+    expect(labels).toEqual(expect.arrayContaining(['Review shifts', 'Time-clock kiosks', 'Timekeeping activity']));
+    expect(labels).not.toContain('Client & task choices');
+    expect(labels).not.toContain('Tax time history');
+    // No hint (an older server) is treated as not the practice company.
+    expect(timeLabels({ id: 9, demo: false, timekeeping_used: true, aire_source_active: false })).not.toContain('Tax time history');
+  });
+
+  it('shows the practice company its choices and Tax time history, and a demo client keeps them', () => {
+    const practice = timeLabels({ id: 10, demo: false, timekeeping_used: true, timekeeping_practice_company: true, aire_source_active: false });
+    expect(practice).toEqual(expect.arrayContaining(['Client & task choices', 'Tax time history']));
+    const demo = timeLabels({ id: 7, demo: true, timekeeping_used: true, aire_source_active: false });
+    expect(demo).toEqual(expect.arrayContaining(['Client & task choices', 'Tax time history']));
+  });
+
+  it('keeps pay stub requests and workforce history demo-only for a real client with the phone clock on', () => {
+    const labels = timeLabels({ id: 9, demo: false, timekeeping_used: true, phone_clock_on: true, aire_source_active: false });
+    expect(labels).not.toContain('Pay stub requests');
+    expect(labels).not.toContain('Workforce history');
+  });
+
+  it('offers Leave requests and Pay stub requests to a real client once cutoff notices are on, never to a client user', () => {
+    const optedIn = {
+      id: 9, demo: false, active: true, timekeeping_used: true, phone_clock_on: true, cutoff_controls_on: true, aire_source_active: false,
+    };
+    const labels = timeLabels(optedIn);
+    expect(labels).toEqual(expect.arrayContaining(['Leave requests', 'Pay stub requests']));
+    // Workforce history stays demo-only.
+    expect(labels).not.toContain('Workforce history');
+    // The cutoff switch without the phone clock open right now shows neither.
+    const clockOff = timeLabels({ ...optedIn, phone_clock_on: false });
+    expect(clockOff).not.toContain('Leave requests');
+    expect(clockOff).not.toContain('Pay stub requests');
+    // An inactive real client keeps them hidden even with the switches open, as does a missing status hint.
+    const inactive = timeLabels({ ...optedIn, active: false });
+    expect(inactive).not.toContain('Leave requests');
+    expect(inactive).not.toContain('Pay stub requests');
+    const noStatus = timeLabels({ ...optedIn, active: undefined });
+    expect(noStatus).not.toContain('Leave requests');
+    expect(getVisibleNavigationGroups({ ...staffContext(optedIn), isClient: true }).flatMap(({ entries }) => entries.map((entry) => entry.id)))
+      .not.toContain('timekeeping-leave');
+  });
+
   it('leaves the section as it was when the server sends no hint', () => {
     expect(timeLabels({ id: 7, demo: true })).toEqual(expect.arrayContaining(['Review shifts', 'Time-clock kiosks', 'Review time history']));
   });

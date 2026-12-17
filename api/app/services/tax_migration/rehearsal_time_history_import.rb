@@ -22,8 +22,8 @@ module TaxMigration
   # leaves the process.
   #
   # ready! refuses before the snapshot is opened unless RehearsalRunner's
-  # preflight! passes and the rehearsal allows the Phone clock switch on a
-  # live practice company (RehearsalDeployment.rehearsal_time_history_allowed?);
+  # preflight! passes and the rehearsal is isolated with no Payroll database
+  # on PRODUCTION_DATABASE_HOSTS (RehearsalDeployment.rehearsal_time_history_allowed?);
   # and unless the organization is active and not a demo, its practice company
   # is live with Phone clock on, the operator is active firm staff who may
   # administer that company (as Payroll's Tax time history page requires),
@@ -114,6 +114,8 @@ module TaxMigration
       raise Refused, "The rehearsal refused: #{error.message}", cause: nil
     end
 
+    # The organization's practice company, which must be live, active and operating.
+    # Also read by operations:tax_migration:enable_rehearsal_phone_clock.
     def self.practice_company!(organization, company)
       practice = TenantScope.as_system(reason: REASON) do
         ClientProfitabilitySetting.find_by(organization_id: organization.id)&.effective_practice_company
@@ -134,7 +136,6 @@ module TaxMigration
         StaffRolePolicy.allowed?(operator, :manage_client_administration, company: company) &&
         operator.payroll_access_allowed?(deactivate_closed_practice: false) && operator.can_access_company?(company.id)
     end
-    private_class_method :practice_company!
 
     def initialize(organization:, operator:, source:, company: nil, generated_at: nil, limits: {}, env: ENV)
       @organization = organization

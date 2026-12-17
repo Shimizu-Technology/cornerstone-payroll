@@ -7,7 +7,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { formatDate } from '@/lib/display-date';
 import { useGuamToday } from '@/lib/useGuamToday';
 import { ApiError } from '@/services/api';
-import { operatingProfileApi, type LayeredSetting, type OperatingProfileResponse } from '@/services/operating-profile';
+import { operatingProfileApi, type LayeredSetting, type LayeredSettings, type OperatingProfileResponse } from '@/services/operating-profile';
 import { changesPay, settingsFor, type ProvenanceChange } from './provenanceChange';
 import { PROVENANCE_LABELS, provenanceLabel, settingValueLabel } from './settingLabels';
 
@@ -20,12 +20,13 @@ const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.st
  * portal preference, can start today; one that changes pay starts at a draft
  * pay period, and the server's refusal offers that date in one click.
  */
-export function ProvenanceChangeDialog({ change, profile, companyId, onClose, onDone }: {
+export function ProvenanceChangeDialog({ change, profile, companyId, layered = profile.layered_settings!, onClose, onDone }: {
   change: ProvenanceChange; profile: OperatingProfileResponse; companyId: number;
+  /** The settings as they stand before the change: today's, or a scheduled version's while it is being edited. */
+  layered?: LayeredSettings;
   onClose: () => void; onDone: (profile: OperatingProfileResponse, message: string) => void;
 }) {
   const today = useGuamToday();
-  const layered = profile.layered_settings!;
   const rows = settingsFor(change, layered.settings);
   const pay = changesPay(rows);
   const latest = profile.history[0];

@@ -35,6 +35,10 @@ module TimekeepingTeamViewsActions
       reason: input["reason"],
       recovery_source: input["recovery_source"],
       refused_clock_action_id: input["refused_clock_action_id"],
+      site_id: input["site_id"],
+      work_category_id: input["work_category_id"],
+      assignment_version: input["assignment_version"],
+      breaks: input["breaks"],
       impersonated: impersonated_session?
     )
     response.headers["X-Idempotent-Replay"] = "true" if result.replayed

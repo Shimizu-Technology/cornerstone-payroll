@@ -22,6 +22,7 @@ import { intakeAdaptersForPayPeriod } from '@/lib/importSources';
 import { payrollTaxSummary } from '@/lib/payroll-tax-summary';
 import { capturedSourceHoursLocked, worksheetHoursInvalid, worksheetPayBasisHold } from '@/lib/captured-source-worksheet';
 import { parsePayRunId } from '@/lib/pay-run-filters';
+import { payrollTimeHold } from '@/lib/payrollTimeHold';
 import { notifyPayrollSourceFreshness } from '@/lib/payroll-source-freshness-event';
 import { ApiError, payPeriodsApi, employeesApi, nonEmployeeChecksApi, type PayrollCommitSnapshot } from '@/services/api';
 
@@ -30,7 +31,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { currentAppPath, payRunsPath, safeInternalReturnPath } from '@/lib/routes';
-import type { AddBackResult, ExpectedEntries, LoanScheduleRunBoard, NewHireDocumentGap, PayPeriod, PayRunWorksheetDraftPayload, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
+import type { AddBackResult, ExpectedEntries, LoanScheduleRunBoard, NewHireDocumentGap, PayPeriod, PayrollSourceFreshness, PayRunWorksheetDraftPayload, PayRunWorksheetDraftState, PayrollItem, Employee, PayrollItemWageRateHours, NonEmployeeCheck, SupplementalPayPeriodSummary, PayPeriodComparisonResponse, PayrollFieldDefinition, PayrollLiabilityReconciliation, PayPeriodPayrollFieldAssignment, PayPeriodPayrollFieldInputs, NamedLoanOption } from '@/types';
 import { applyWorksheetDraftPayload, buildWorksheetDraftPayload, extractUnsavedWorksheetDelta, worksheetDraftHasEdits } from './worksheetDraft';
 import { isWorksheetDraftPending, useWorksheetDraft, worksheetDraftConflict } from './useWorksheetDraft';
 import { preservesWorksheetJobHours, type HoursEntry, type PayrollFieldDraftEntry, MAX_HOURS_PER_PERIOD, toNumber, payrollFieldAmountsEqual, effectiveLoanDeduction, unavailableSavedWageRateLabels, buildHoursMap, derivePayrollUiState, numericRecordsEqual, tipRecordsEqual, hoursRecordsEqual, type PayPeriodDetailProps, type CoverageAcknowledgement, type EmploymentGroup } from './payRunSupport';
@@ -120,6 +121,8 @@ export function usePayRunController({
   } | null>(null);
   const [savedImportReloadRequired, setSavedImportReloadRequired] = useState(false);
   const savedImportReloadRequiredRef = useRef(false);
+  const [sourceFreshness, setSourceFreshness] = useState<PayrollSourceFreshness | null>(null);
+  const sourceHold = payPeriod?.status === 'approved' ? payrollTimeHold(sourceFreshness) : undefined;
   const [commitPeriodId, setCommitPeriodId] = useState<number | null>(null);
   const commitInFlightRef = useRef(false);
   const commitRouteGenerationRef = useRef(0);
@@ -476,6 +479,7 @@ export function usePayRunController({
     // new panel loads.
     setPayPeriod(null);
     setReviewingItem(null);
+    setSourceFreshness(null);
     setCommitPeriodId(null);
     setRefreshSetupOpen(false);
     setSourceCoverageOpen(false);
@@ -1210,10 +1214,14 @@ export function usePayRunController({
   }, [companyId, payRunId]);
 
   useEffect(() => {
-    if (payPeriod?.status !== 'approved' || payPeriod.correction_status === 'voided') setCommitPeriodId(null);
+    if (payPeriod?.status !== 'approved' || payPeriod.correction_status === 'voided') {
+      setCommitPeriodId(null);
+      setSourceFreshness(null);
+    }
   }, [payPeriod?.id, payPeriod?.status, payPeriod?.correction_status]);
 
   const handleCommit = async (confirmedPeriodId: number, snapshot: PayrollCommitSnapshot) => {
+    if (sourceHold) throw new Error(sourceHold);
     if (processing || commitInFlightRef.current) throw new Error('This payroll is already being committed. Wait for it to finish.');
     if (savedImportReloadRequiredRef.current || !payPeriod || payPeriod.id !== payRunId || confirmedPeriodId !== payRunId || commitPeriodId !== confirmedPeriodId ||
         payPeriod.status !== 'approved' || payPeriod.correction_status === 'voided') {
@@ -1925,7 +1933,8 @@ export function usePayRunController({
     coverage: { commitRouteGenerationRef, companyId, handleRefreshSetup, handleRunPayroll, payRunId, pendingCoverageActionRef, processing, setSourceCoverageAcknowledged, setSourceCoverageOpen, setSourceCoverageReason, sourceCoverageAcknowledged, sourceCoverageOpen, sourceCoverageReason },
     reviewDialogs: { companyId, currentPath, loadPayPeriod, payPeriod, payRunId, paymentMethodItem, reviewingItem, setPaymentMethodItem, setReviewingItem },
     summary: { payRunId, contractorItems, hasCorrectionPayBasisHold, payrollItems, totalContractorPay, totalDRTDeposit, totalDeductions, totalGross, totalNet },
-    processing: { onPreviewDownloaded: (revision: number) => setPayPeriod(current => current?.id === payRunId && current.company_id === companyId
+    processing: { sourceHold, setSourceFreshness: isApproved ? setSourceFreshness : undefined,
+      onPreviewDownloaded: (revision: number) => setPayPeriod(current => current?.id === payRunId && current.company_id === companyId
       ? { ...current, last_preview_download: { revision, downloaded_at: new Date().toISOString() } } : current), hasManualHours: Object.values(hoursMap).some(entry => toNumber(entry.regular) + toNumber(entry.overtime) > 0), calculationFailures, canEditPayPeriod, canImportMosa, canImportSpikeIntake, canImportTimeTracking, canLinkAireRecord, companyId, correctionCalculationHeld, enabledIntakeAdapters, financialActionsHeld, handleApprove, handleRunPayroll, handleUnapprove, hasLinkedAireRecord, hasPendingCalculationChanges, hasStagedWorksheetChanges, isApproved, isCalculated, isCommitted, isDraft, isVoided, openIntakeAdapter, openPayDateCorrection, payPeriod, payRunId, payrollItems, processing, processingAction, returnTo, savedImportReloadRequired, setAireRecordsOpen, setCommitPeriodId, setImportModalOpen, setPayrollIntakeImportOpen, setRefreshBaseSalary, setRefreshRecurring, setRefreshSetupOpen, setTimeTrackingAutoPreview, setTimeTrackingImportOpen, standaloneLoanConflicts },
     feedback: { calculationFailures, calculationNotice, calendarRefreshError, companyId, currentPath, documentBlockedEmployees, employees, error, errorFeedbackAttempt, payPeriod, payrollItems, processing, reloadSavedSourceImport, savedImportReloadRequired, timeTrackingImportOpen, worksheetRefreshWarning },
     blockers: { adoptingConfirmedWorkweek, canEditPayPeriod, canImportMosa, canImportSpikeIntake, clientApprovalLoading, companyId, enabledIntakeAdapters, financialActionsHeld, handleAdoptConfirmedWorkweek, handleRunPayroll, hasPendingCalculationChanges, loanSchedule, onLoanScheduleChanged: handleLoanScheduleChanged, openClientApproval, openIntakeAdapter, processing, reloadClientReview, payPeriod, setImportModalOpen, setPayrollIntakeImportOpen },
@@ -1945,7 +1954,7 @@ export function usePayRunController({
     hours: { worksheetDraftBar: worksheetDraft.enabled ? { draft: worksheetDraft, busy: processing, onDiscard: handleDiscardWorksheetDraft, onReload: reloadWorksheetDraft } : null,
       // With autosave on, only edits not saved yet are lost by leaving.
       hasUnsavedWorksheetChanges: worksheetDraft.enabled ? worksheetDraft.unsaved : hasStagedWorksheetChanges,
-      hasStagedWorksheetChanges, additionalEmployeeIds, bonusEdits, bonusMap, companyId, currentPath, departmentFilter, departmentOptions, displayEmployeesForHours, employeeTypeFilter, employees, employmentGroupKey, employmentGroupLabel, employmentGroupTone, estimateWorksheetGross, hoursMap, hoursSortBy, hoursSortDirection, hoursTableOpen, isCalculated, isDraft, loansMap, namedLoanDrafts, namedLoanOptions, payPeriod, payrollFieldAssignmentLookup, payrollFieldDrafts, payrollItemByEmployeeId, payrollItems, resetPayrollFieldDraft, retainedRetirementEntries, salaryOverrideMap, searchTerm, setBonusEdits, setBonusMap, setDepartmentFilter, setEmployeeTypeFilter, setHoursSortBy, setHoursSortDirection, setHoursTableOpen, setNamedLoanDrafts, setSearchTerm, setShowPayrollFields, setShowTipsLoans, showPayrollFields, showTipsLoans, tipsLoansVisibilityModeRef, tipsMap, tipsPaidOutMap, updateHours, updateLoan, updatePayrollFieldDraft, updateSalaryOverride, updateTip, updateTipsPaidOut, updateWageRateHours, worksheetPayrollFields },
+      hasStagedWorksheetChanges, additionalEmployeeIds, bonusEdits, bonusMap, companyId, currentPath, departmentFilter, departmentOptions, displayEmployeesForHours, employeeTypeFilter, employees, employmentGroupKey, employmentGroupLabel, employmentGroupTone, estimateWorksheetGross, hoursMap, hoursSortBy, hoursSortDirection, hoursTableOpen, isCalculated, isDraft, loadPayPeriod, loansMap, namedLoanDrafts, namedLoanOptions, payPeriod, payrollFieldAssignmentLookup, payrollFieldDrafts, payrollItemByEmployeeId, payrollItems, resetPayrollFieldDraft, retainedRetirementEntries, salaryOverrideMap, searchTerm, setBonusEdits, setBonusMap, setDepartmentFilter, setEmployeeTypeFilter, setHoursSortBy, setHoursSortDirection, setHoursTableOpen, setNamedLoanDrafts, setSearchTerm, setShowPayrollFields, setShowTipsLoans, showPayrollFields, showTipsLoans, tipsLoansVisibilityModeRef, tipsMap, tipsPaidOutMap, updateHours, updateLoan, updatePayrollFieldDraft, updateSalaryOverride, updateTip, updateTipsPaidOut, updateWageRateHours, worksheetPayrollFields },
     results: { companyId, currentPath, departmentFilter, departmentOptions, employeeLookup, employeeTypeFilter, employmentGroupKey, employmentGroupLabel, employmentGroupTone, isCalculated, isCommitted, isDraft, payPeriod, payrollItemDisplayedHours, payrollItemNameParts, payrollItems, registerPayrollFieldTotals, registerTotals, resultsSortBy, resultsSortDirection, searchTerm, setCorrectingItem, setDepartmentFilter, setEditingItem, setEmployeeTypeFilter, setReplacingItem, setResultsSortBy, setResultsSortDirection, setReviewingItem, setSearchTerm, sortPayrollItems, visiblePayrollFields },
     employerTaxes: { fitDivergence, isDraft, payrollItems, totalDRTDeposit, totalEmployerMedicare, totalEmployerSS, totalMedicare, totalSS, totalWithholding },
     liabilities: { isCommitted, liabilityError, liabilityLoading, liabilityReconciliation },
@@ -1959,7 +1968,7 @@ export function usePayRunController({
     reports: { companyId, finalRecordRefreshToken, isCommitted, isDraft, payPeriod, payRunId, payrollItems },
     timecardHistory: { isDraft, payPeriod },
     corrections: { commitRouteGenerationRef, correctionRouteGeneration, isCommitted, isCorrection, isVoided, loadPayPeriod, payPeriod, payRunId, returnTo, setCheckPrintRefreshToken, setPayPeriod, setPayrollItems },
-    dialogs: { activeCompany, activeIntakeAdapter, aireRecordsOpen, clientApprovalConfirmed, clientApprovalEvidence, clientApprovalLoading, clientApprovalNotes, clientApprovalOpen, clientApproverId, clientApprovers, commitPeriodId, companyId, correctingItem, editingItem, employeeLookup, employees, handleCommit, handleCorrectPayDate, handleImportComplete, handlePayrollItemSaved, importModalOpen, invalidateAireSource, isApproved, isVoided, linkedAireRecords, loadEligibleEmployees, loadPayPeriod, loadSupplementals, payDateCorrectionDate, payDateCorrectionOpen, payDateCorrectionReason, payDateCorrectionSubmitting, payPeriod, payRunId, payrollIntakeImportOpen, payrollItems, processing, recordClientApproval, reloadSavedSourceImport, replacingItem, reportablePayrollItems, reviewedHoursAdapter, setAdditionalEmployeeIds, setAireRecordsOpen, setClientApprovalConfirmed, setClientApprovalEvidence, setClientApprovalNotes, setClientApprovalOpen, setClientApproverId, setCommitPeriodId, setCorrectingItem, setEditingItem, setEmployees, setHoursMap, setImportModalOpen, setPayDateCorrectionDate, setPayDateCorrectionOpen, setPayDateCorrectionReason, setPayPeriod, setPayrollIntakeImportOpen, setPayrollItems, setReplacingItem, setTimeTrackingAutoPreview, setTimeTrackingImportOpen, timeTrackingAutoPreview, timeTrackingImportOpen, totalNet }
+    dialogs: { sourceFreshness, activeCompany, activeIntakeAdapter, aireRecordsOpen, clientApprovalConfirmed, clientApprovalEvidence, clientApprovalLoading, clientApprovalNotes, clientApprovalOpen, clientApproverId, clientApprovers, commitPeriodId, companyId, correctingItem, editingItem, employeeLookup, employees, handleCommit, handleCorrectPayDate, handleImportComplete, handlePayrollItemSaved, importModalOpen, invalidateAireSource, isApproved, isVoided, linkedAireRecords, loadEligibleEmployees, loadPayPeriod, loadSupplementals, payDateCorrectionDate, payDateCorrectionOpen, payDateCorrectionReason, payDateCorrectionSubmitting, payPeriod, payRunId, payrollIntakeImportOpen, payrollItems, processing, recordClientApproval, reloadSavedSourceImport, replacingItem, reportablePayrollItems, reviewedHoursAdapter, setAdditionalEmployeeIds, setAireRecordsOpen, setClientApprovalConfirmed, setClientApprovalEvidence, setClientApprovalNotes, setClientApprovalOpen, setClientApproverId, setCommitPeriodId, setCorrectingItem, setEditingItem, setEmployees, setHoursMap, setImportModalOpen, setPayDateCorrectionDate, setPayDateCorrectionOpen, setPayDateCorrectionReason, setPayPeriod, setPayrollIntakeImportOpen, setPayrollItems, setReplacingItem, setTimeTrackingAutoPreview, setTimeTrackingImportOpen, timeTrackingAutoPreview, timeTrackingImportOpen, totalNet }
   } };
 }
 

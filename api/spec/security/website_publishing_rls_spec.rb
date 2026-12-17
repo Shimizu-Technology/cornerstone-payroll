@@ -344,8 +344,12 @@ RSpec.describe "Website publishing under enforced RLS", :rls do
       TenantScope.with_website_org(org_a.id) do
         # Never published, so it stays a draft; it never flips to published.
         expect(site_a.reload).to have_attributes(status: "draft", published_release_id: nil)
-        expect(release.reload.status).to eq("unpublished")
+        expect(release.reload).to have_attributes(status: "unpublished", published_at: nil)
+        expect(release.deploy_id).to start_with("mem-")
       end
+      # Its deploy ID was recorded, but it never went live, so it can't be rolled back to (#1332).
+      expect { WebsiteReleaseService.rollback!(organization_id: org_a.id, company_id: nil, release_id: release.id, actor: super_admin) }
+        .to raise_error(WebsiteReleaseService::Refused) { |error| expect(error.code).to eq("website_release_not_restorable") }
     end
 
     it "takes a deploy down when publishing turns off mid-upload, retrying through WebsiteTeardownJob if the host fails" do

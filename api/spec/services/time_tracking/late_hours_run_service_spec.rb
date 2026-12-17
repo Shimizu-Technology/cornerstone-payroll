@@ -2,7 +2,9 @@
 
 require "rails_helper"
 
-RSpec.describe TimeTracking::LateHoursRunService do
+RSpec.describe TimeTracking::LateHoursRunService, :check_write_guard do
+  include PeriodOwnershipFenceHelpers
+
   before { ensure_verified_test_tax_years(2026) }
   let(:company) { create(:company) }
   let(:actor) { create(:user, company: company, organization: company.organization, role: "admin") }
@@ -88,7 +90,7 @@ RSpec.describe TimeTracking::LateHoursRunService do
 
     ActiveSupport::Notifications.subscribed(capture, "sql.active_record") { service.retry!(run.id) }
 
-    expect(locks.compact.first(2)).to eq(%w[companies pay_periods])
+    expect(locks.compact.uniq.first(2)).to eq(%w[companies pay_periods])
   end
 
   context "when the company maps the source category to a differently named earning" do
@@ -345,5 +347,159 @@ RSpec.describe TimeTracking::LateHoursRunService do
     expect(client).not_to receive(:recover_payroll_late_hours)
     expect { service.retry!(saved.id) }.to raise_error(described_class::Error, /Client management/)
     expect(saved.reload).not_to be_closed
+  end
+  describe "under the dated period ownership fence (p3.16, #889)" do
+    let(:fence_error) { Timekeeping::PeriodOwnershipFence::PeriodOwnedByNative }
+
+    # October 1 onward is native-owned, so the origin period is a native period.
+    def fence_origin!(state: "native_active")
+      force_fence!(company, actor, state: state, generation: 1, effective_on: Date.new(2026, 10, 1))
+    end
+
+    it "refuses a new claim for a native-owned origin period before anything reaches the source" do
+      fence_origin!
+      expect { create_run }.to raise_error(fence_error) { |e| expect(e.code).to eq("period_owned_by_native_timekeeping") }
+      expect(TimeTrackingLateHoursRun.count).to eq(0)
+      expect(client).not_to have_received(:create_payroll_late_hours)
+    end
+
+    it "does not let a retry or resume send a claim to the source after the handoff closed the period" do
+      allow(client).to receive(:create_payroll_late_hours).and_raise(TimeTracking::Client::Error, "Lost response")
+      expect { create_run }.to raise_error(TimeTracking::Client::Error)
+      saved = TimeTrackingLateHoursRun.sole
+      expect(client).to have_received(:create_payroll_late_hours).once
+
+      fence_origin!
+      expect { service.retry!(saved.id) }.to raise_error(fence_error)
+      expect { service.send(:resume!, saved) }.to raise_error(fence_error)
+      expect(client).to have_received(:create_payroll_late_hours).once
+      expect(client).not_to have_received(:recover_payroll_late_hours)
+      expect(saved.reload).not_to be_closed
+    end
+
+    it "answers a caller without Client management access with the access error, not the fence" do
+      fence_origin!
+      actor.update!(role: "accountant")
+      expect { create_run }.to raise_error(described_class::Error, /Client management/)
+    end
+
+    it "keeps working for an origin period that the boundary leaves with the external source" do
+      force_fence!(company, actor, state: "native_active", generation: 1, effective_on: Date.new(2026, 10, 16))
+      expect(create_run.adjustment_pay_period).to be_present
+    end
+  end
+
+  describe "the cutover continuity guard (p4.02, #893)" do
+    include LiveLegacyLockTrace
+    let(:guard_class) { Timekeeping::Cutover::LegacyContinuityGuard }
+    # A fresh query each time: the ledger grows during an example.
+    def ledger
+      AuditLog.where(company_id: company.id, record_type: guard_class::LEDGER_RECORD_TYPE).order(:id).to_a
+    end
+
+    def fence!(on: Date.new(2026, 10, 16))
+      force_fence!(company, actor, state: "native_active", generation: 1, effective_on: on)
+    end
+
+    it "writes nothing for a company without a native_active fence" do
+      create_run
+      expect(ledger).to be_empty
+    end
+
+    context "with a native_active fence after the origin period" do
+      before { fence! }
+
+      it "pays the prior-period run once through the guard and replays without another payment" do
+        run = create_run
+
+        expect(run.adjustment_pay_period.payroll_items.count).to eq(1)
+        expect(ledger.map { |row| row.metadata["phase"] }).to eq(%w[started completed])
+        expect(ledger.first.metadata).to include("action_type" => "correction", "target_obligation_key" => "late_hours_run:#{run.id}",
+          "period_start" => "2026-10-01", "period_end" => "2026-10-15")
+        expect(ledger.last.metadata.fetch("outcome")).to include("status" => "applied", "pay_period_id" => run.adjustment_pay_period_id)
+        expect(create_run.id).to eq(run.id)
+        expect(ledger.count).to eq(2)
+      end
+
+      it "refuses a clock change, keeps the start row and resumes with the same evidence" do
+        allow(guard_class).to receive(:clock_fingerprint).and_return("before", "after")
+        expect { create_run }.to raise_error(described_class::Error, guard_class::MESSAGES.fetch("legacy_clock_reopen_forbidden"))
+        run = TimeTrackingLateHoursRun.sole
+        expect(run.adjustment_pay_period.payroll_items).to be_empty
+        expect(run.reload.applied_at).to be_nil
+        expect(ledger.map { |row| row.metadata["phase"] }).to eq(%w[started])
+
+        allow(guard_class).to receive(:clock_fingerprint).and_call_original
+        service.retry!(run.id)
+
+        expect(run.reload.applied_at).to be_present
+        expect(run.adjustment_pay_period.payroll_items.count).to eq(1)
+        expect(ledger.map { |row| row.metadata["phase"] }).to eq(%w[started completed])
+        expect(ledger.map { |row| row.metadata["evidence_sha256"] }.uniq.size).to eq(1)
+      end
+
+      it "locks Organization and Company before the run, the adjustment and the fence on retry and cancel" do
+        allow(guard_class).to receive(:clock_fingerprint).and_return("before", "after")
+        expect { create_run }.to raise_error(described_class::Error)
+        allow(guard_class).to receive(:clock_fingerprint).and_call_original
+        run = TimeTrackingLateHoursRun.sole
+
+        allow(client).to receive(:cancel_payroll_late_hours).and_return("status" => "canceled")
+        cancel_trace = row_lock_trace { service.cancel!(run.id, reason: "Reviewed the unpaid claim; cancel it and pay the current hours") }
+        expect_company_locked_first(cancel_trace, "time_tracking_late_hours_runs", "pay_periods")
+
+        allow(guard_class).to receive(:clock_fingerprint).and_return("before", "after")
+        expect { service.create!(command_id: SecureRandom.uuid, cases: cases, pay_date: "2026-10-24", expected_version: 5) }
+          .to raise_error(described_class::Error)
+        allow(guard_class).to receive(:clock_fingerprint).and_call_original
+        pending_run = TimeTrackingLateHoursRun.where.not(id: run.id).sole
+        retry_trace = row_lock_trace { service.retry!(pending_run.id) }
+        expect_company_locked_first(retry_trace, "time_tracking_late_hours_runs", "pay_periods")
+        expect(pending_run.reload.applied_at).to be_present
+      end
+
+      it "retires the payment of a cancelled claim and lets a new run pay the hours" do
+        allow(guard_class).to receive(:clock_fingerprint).and_return("before", "after")
+        expect { create_run }.to raise_error(described_class::Error)
+        allow(guard_class).to receive(:clock_fingerprint).and_call_original
+        stale = TimeTrackingLateHoursRun.sole
+        allow(client).to receive(:cancel_payroll_late_hours).and_return("status" => "canceled")
+
+        service.cancel!(stale.id, reason: "Reviewed the unpaid claim; cancel it and pay the current hours")
+
+        expect(stale.reload.state).to eq("cancelled")
+        cancellation = ledger.select { |row| row.metadata["action_type"] == "cancellation" }
+        expect(cancellation.map { |row| row.metadata["phase"] }).to eq(%w[started completed])
+        expect(cancellation.last.metadata.fetch("outcome")).to include("status" => "cancelled", "result_code" => "cancelled_in_full")
+        guard = guard_class.for_active_cutover(company)
+        payment_key = Timekeeping::Cutover::LiveLegacyWork.payment_key([ "late_hours_run", stale.id, stale.command_id ])
+        retry_request = guard.build_request(action_type: "correction", target_obligation_key: "late_hours_run:#{stale.id}",
+          period_start: period.start_date, period_end: period.end_date, idempotency_key: payment_key,
+          evidence_sha256: ledger.first.metadata.fetch("evidence_sha256"))
+        expect(guard.evaluate(retry_request).code).to eq("payment_retired")
+
+        replacement = service.create!(command_id: SecureRandom.uuid, cases: cases, pay_date: "2026-10-24", expected_version: 5)
+        expect(replacement.reload.applied_at).to be_present
+        expect(replacement.adjustment_pay_period.payroll_items.count).to eq(1)
+      end
+    end
+
+    it "refuses to import a saved claim once its origin period is no longer a prior period" do
+      template = client.create_payroll_late_hours(external_pay_period_id: calendar.external_pay_period_id, target_external_pay_period_id: "1")
+      allow(client).to receive(:create_payroll_late_hours) do |**request|
+        payload = template.fetch("payroll_batch").deep_dup
+        payload["target_external_pay_period_id"] = request.fetch(:target_external_pay_period_id)
+        payload["employees"].sole["adjustments"].sole.merge!("regular_hours" => 3, "overtime_hours" => 1)
+        payload["export"]["checksum"] = TimeTracking::CanonicalPayload.checksum(payload.except("export"))
+        { "payroll_batch" => payload }
+      end
+      expect { create_run }.to raise_error(described_class::Error, /different hours/)
+      run = TimeTrackingLateHoursRun.sole
+      fence!(on: Date.new(2026, 10, 10))
+
+      expect { service.retry!(run.id) }.to raise_error(described_class::Error, guard_class::MESSAGES.fetch("prior_period_scope_required"))
+      expect(run.adjustment_pay_period.payroll_items).to be_empty
+      expect(ledger).to be_empty
+    end
   end
 end

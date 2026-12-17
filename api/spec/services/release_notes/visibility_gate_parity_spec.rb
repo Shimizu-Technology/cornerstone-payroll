@@ -263,6 +263,8 @@ RSpec.describe "ReleaseNotes::Visibility gate parity", type: :model do
     expect(oracle_switch_on?(profiled_on_company, "employee_portal.features.delivery_consent")).to be(false)
     expect(oracle_switch_on?(practice_copy_company, "employee_portal_enabled")).to be(false)
     expect(oracle_switch_on?(demo_company, "timekeeping.phone_clock")).to be(true)
+    # A live company's Phone clock row without go-live readiness results (as written before general
+    # availability) stays inert, so it is off here.
     expect(oracle_switch_on?(profiled_on_company, "timekeeping.phone_clock")).to be(false)
   end
 

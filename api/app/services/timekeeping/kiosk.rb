@@ -8,6 +8,11 @@ module Timekeeping
   class Kiosk
     include ManagementAudience
 
+    def initialize(audience: :staff, now: nil)
+      super(audience: audience)
+      @now = now
+    end
+
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     PAIRING_CODE_TTL = 15.minutes
     DEFAULT_DEVICE_TTL_DAYS = TimekeepingKioskSetting::DEFAULT_PAIRING_DURATION_DAYS
@@ -136,11 +141,10 @@ module Timekeeping
     end
 
     class << self
-      # Demo companies that have turned the switch on at least once keep
-      # listing and revocation after a pause.
+      # Companies that have properly turned the switch on at least once keep
+      # listing and revocation after a pause (so staff can still revoke tablets).
       def manageable_while_paused?(company)
-        ModuleSwitch.key_allowed_for_company?(company, SWITCH_KEY) &&
-          CompanyModuleSwitch.where(company_id: company.id, key: SWITCH_KEY).exists?
+        ModuleSwitch.ever_activated?(company, SWITCH_KEY)
       end
 
       # Narrow system lookup returning only [id, company_id] so all real work
@@ -172,7 +176,7 @@ module Timekeeping
       raise ModuleSwitch::Off, "This module is off" unless self.class.manageable_while_paused?(company)
 
       # Devices paired or issued under any other activation never work again.
-      open_activation_id = CompanyModuleSwitch.open.where(company_id: company.id, key: SWITCH_KEY).pick(:id)
+      open_activation_id = ModuleSwitch.open_activation_id(company, SWITCH_KEY)
       module_open = open_activation_id.present?
 
       sites = TimekeepingSite.where(company_id: company.id).ordered.to_a
@@ -1093,7 +1097,7 @@ module Timekeeping
           metadata: { kiosk_device_id: device.id, site_id: device.site_id, name: device.name, lock_event_id: event.id }
         )
 
-        open_activation_id = CompanyModuleSwitch.open.where(company_id: locked_company.id, key: SWITCH_KEY).pick(:id)
+        open_activation_id = ModuleSwitch.open_activation_id(locked_company, SWITCH_KEY)
         active_session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id)
           .active
           .where("expires_at > ?", Time.current)
@@ -1278,6 +1282,7 @@ module Timekeeping
       failure_to_raise = nil
       pending_alert = nil
       response_payload = nil
+      notice_company = notice_employee = nil
 
       with_kiosk_company_lock(company_id) do |locked_company, activation|
         device = lock_and_verify_device!(
@@ -1447,17 +1452,22 @@ module Timekeeping
             "assignment_version" => assignment.version,
             "allowed_work_categories" => allowed_categories,
             **policy.break_configuration(settings.break_types),
-            "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar)
+            "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar),
+            # "Send me my pay stub" is offered only where it can be fulfilled (#880).
+            "pay_stub_requests" => WorkerStatements.company_usable?(locked_company.organization, locked_company)
           },
           "session_max_expires_at" => session_max_expires_at(session, device).in_time_zone(calendar[:timezone]).iso8601(3),
           "commit_grant" => serialize_commit_grant(raw_commit_grant, session, calendar[:timezone])
         }
+        notice_company = locked_company
+        notice_employee = employee
       end
 
       # Alerts go out after the commit, never while holding the advisory lock.
       PortalNotifications.timekeeping_kiosk_paused!(**pending_alert) if pending_alert
       raise failure_to_raise if failure_to_raise
 
+      attach_cutoff_notice!(response_payload, notice_company, notice_employee) if notice_company
       response_payload
     end
 
@@ -1609,7 +1619,7 @@ module Timekeeping
             action_type: "clock_in",
             code: "already_clocked_in",
             message: "You are already clocked in.",
-            details: worker_state_details(locked_company, active, Time.current),
+            details: worker_state_details(locked_company, active, current_time),
             company: locked_company,
             subject: subject,
             employee: employee,
@@ -1621,6 +1631,7 @@ module Timekeeping
         end
 
         occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
+        refuse_fenced_punch!(employee, occurred_at, kind: :open)
         calendar = resolve_calendar(locked_company.id, occurred_at)
         Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: calendar[:work_date], to: calendar[:work_date],
           error_class: ConflictError)
@@ -1635,7 +1646,7 @@ module Timekeeping
             action_type: "clock_in",
             code: "overlapping_shift",
             message: "This clock-in overlaps an existing shift.",
-            details: worker_state_details(locked_company, nil, Time.current).merge("conflicting_shift" => serialize_shift(overlapping)),
+            details: worker_state_details(locked_company, nil, current_time).merge("conflicting_shift" => serialize_shift(overlapping)),
             company: locked_company,
             subject: subject,
             employee: employee,
@@ -1644,6 +1655,29 @@ module Timekeeping
             action_key: key,
             fingerprint: fingerprint
           )
+        end
+
+        # The kiosk follows the company's scheduled clocking rules once either
+        # is set (p3.02): the early window and, when required, a scheduled
+        # shift. Without them it clocks in as before.
+        rules = Timekeeping::ClockRules.for(locked_company)
+        if rules.scheduled_rules_on?
+          attendance = Timekeeping::Attendance.evaluate_clock_in(company: locked_company, clock_subject: subject, at: occurred_at, rules: rules)
+          if attendance.refused?
+            next record_rejected_outcome!(
+              action_type: "clock_in",
+              code: attendance.code,
+              message: attendance.message,
+              details: attendance.details,
+              company: locked_company,
+              subject: subject,
+              employee: employee,
+              device: device,
+              session: session,
+              action_key: key,
+              fingerprint: fingerprint
+            )
+          end
         end
 
         shift = TimekeepingShift.create!(
@@ -1732,7 +1766,8 @@ module Timekeeping
           .active
           .lock("FOR UPDATE")
           .first
-        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
+        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee, kind: :close, shift: shift)))
+        refuse_fenced_punch!(employee, occurred_at, kind: :close, shift: shift)
         if shift
           Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: shift.clock_in_work_date,
             to: [ shift.clock_in_work_date, PayrollBusinessClock.date_for(occurred_at) ].max, error_class: ConflictError)
@@ -1889,7 +1924,6 @@ module Timekeeping
         begin_delivery!(delivery, locked_company: locked_company, device: device, subject: subject, action_key: key,
           kind: "break_start")
 
-        assert_kiosk_breaks_allowed!(locked_company)
         unless KioskSettings.for(locked_company).break_types.include?(normalized_type)
           raise ValidationError.new("break_type_not_allowed", "This break type isn't offered at this time clock.")
         end
@@ -1898,7 +1932,8 @@ module Timekeeping
           .active
           .lock("FOR UPDATE")
           .first
-        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
+        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee, shift: shift)))
+        refuse_fenced_punch!(employee, occurred_at, kind: :open, shift: shift)
         reject = lambda do |code, message|
           record_rejected_outcome!(
             action_type: "break_start",
@@ -2007,6 +2042,29 @@ module Timekeeping
       end
     end
 
+    # The employee behind a live worker session on a current paired device,
+    # for side features that never touch clock state (the cutoff notice,
+    # #879). Read only: takes no worker or session row lock.
+    def verified_session_employee(company_id:, device_id:, device_token:, session_token:)
+      device_digest = KioskPinVerifier.digest_token(device_token)
+      session_digest = KioskPinVerifier.digest_token(session_token)
+      raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired.") unless device_digest
+      raise UnauthorizedError.new("kiosk_session_unauthorized", "No active worker session.") unless session_digest
+
+      with_kiosk_company_lock(company_id) do |locked_company, activation|
+        device = lock_and_verify_device!(
+          company: locked_company, activation: activation, device_id: device_id, token_digest: device_digest, lock_mode: "FOR SHARE"
+        )
+        session = TimekeepingKioskSession.where(company_id: locked_company.id, kiosk_device_id: device.id, session_token_digest: session_digest).first
+        unless session&.active? && session.module_switch_id == activation.id
+          raise UnauthorizedError.new("kiosk_session_unauthorized", "Your kiosk session is no longer active. Sign in again.")
+        end
+
+        assert_worker_session_current!(device, session, Time.current)
+        [ locked_company, session.employee ]
+      end
+    end
+
     # Ends a break, and with clock_out: true also clocks out at the same
     # recorded time, in one transaction (Go home). Every refusal is decided
     # before the first write, so a refused request saves only its stored
@@ -2080,12 +2138,12 @@ module Timekeeping
         begin_delivery!(delivery, locked_company: locked_company, device: device, subject: subject, action_key: key,
           kind: clock_out_requested ? "break_end_clock_out" : "break_end")
 
-        assert_kiosk_breaks_allowed!(locked_company)
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .active
           .lock("FOR UPDATE")
           .first
-        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee)))
+        occurred_at = delivery.record!(recheck.call(capture_punch_at!(employee, kind: :close, shift: shift)))
+        refuse_fenced_punch!(employee, occurred_at, kind: :close, shift: shift)
         reject = lambda do |code, message, details = nil|
           record_rejected_outcome!(
             action_type: "break_end",
@@ -2526,7 +2584,9 @@ module Timekeeping
           end
         end
 
-        now = recheck.call(capture_punch_at!(employee))
+        # Undo rewrites the original shift, so its own work dates must still
+        # be ones the native writer owns.
+        now = recheck.call(capture_punch_at!(employee, shift: shift))
         calendar = resolve_calendar(locked_company.id, now)
         policy = PolicySettings.for(locked_company)
         settings = KioskSettings.for(locked_company)
@@ -2906,6 +2966,15 @@ module Timekeeping
 
     private
 
+    # After the sign-in commits, so the cutoff notice (#879) is never part of
+    # the sign-in decision: a failure here leaves the session as it is.
+    def attach_cutoff_notice!(payload, company, employee)
+      notice = Timekeeping::Cutoff.worker_notice(company: company, employee: employee)
+      payload["cutoff_notice"] = notice if notice
+    rescue StandardError => error
+      Rails.logger.error("[Kiosk] cutoff notice unavailable company=#{company.id} error=#{error.class}")
+    end
+
     # Canonical parent lock order for admin mutations:
     #   Organization (FOR SHARE) -> Company (FOR SHARE) -> CompanyModuleSwitch (FOR SHARE)
     #   -> authorize.call(locked_company)
@@ -2919,7 +2988,7 @@ module Timekeeping
             locked_org = OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
             locked_company = Company.lock("FOR SHARE").find(company.id)
             unless locked_company.organization_id == locked_org.id && locked_org.active? &&
-                locked_company.active? && locked_company.operating? && locked_company.demo? && !locked_company.practice_copy?
+                locked_company.active? && locked_company.operating? && !locked_company.practice_copy?
               raise ModuleSwitch::Off, "This module is off"
             end
 
@@ -2952,7 +3021,7 @@ module Timekeeping
             locked_org = OrganizationLock.acquire!(company_row.organization_id, mode: "FOR SHARE")
             locked_company = Company.lock("FOR SHARE").find(company_row.id)
             unless locked_company.organization_id == locked_org.id && locked_org.active? &&
-                locked_company.active? && locked_company.operating? && locked_company.demo? && !locked_company.practice_copy?
+                locked_company.active? && locked_company.operating? && !locked_company.practice_copy?
               raise ModuleSwitch::Off, "This module is off"
             end
 
@@ -3047,10 +3116,10 @@ module Timekeeping
           # archived site and a site_archived refusal carries its context.
           raise ForbiddenError.new("site_archived", "This kiosk site is no longer active.") unless site&.active?
 
-          unless employee && employee_eligible_for_kiosk?(employee, Time.current)
+          unless employee && employee_eligible_for_kiosk?(employee, current_time)
             raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
           end
-          unless credential&.active? && !credential.locked?
+          unless credential&.active? && !credential.locked?(current_time)
             raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.")
           end
           raise ForbiddenError.new("worker_ineligible", "Worker clock profile is unavailable.") unless subject
@@ -3070,7 +3139,7 @@ module Timekeeping
 
             at
           end
-          verified_at = recheck.call(Time.current.floor(6))
+          verified_at = recheck.call(current_time.floor(6))
         rescue ForbiddenError, UnauthorizedError => error
           raise unless on_revalidation_failure == :close_session && DEVICE_FAILURE_CODES.exclude?(error.code)
 
@@ -3135,7 +3204,7 @@ module Timekeeping
 
       !TimekeepingKioskSession.active
         .where(company_id: company_id, kiosk_device_id: device_id, session_token_digest: session_digest)
-        .where("expires_at > ?", Time.current)
+        .where("expires_at > ?", current_time)
         .exists?
     end
 
@@ -3187,7 +3256,7 @@ module Timekeeping
           .lock("FOR UPDATE")
           .find_by(id: probed_session_id)
 
-        raise commit_grant_expired_error unless session && grant_deliverable?(session, Time.current)
+        raise commit_grant_expired_error unless session && grant_deliverable?(session, current_time)
 
         context = { kiosk_session_id: session.id, clock_subject_id: probed_subject_id, employee_id: probed_employee_id }
         unless session.module_switch_id == activation.id && session.site_id == device.site_id &&
@@ -3198,10 +3267,10 @@ module Timekeeping
 
         # Check 5 starts here: an archived site refuses with the context, not 401.
         raise ForbiddenError.new("site_archived", "This kiosk site is no longer active.") unless site&.active?
-        unless employee && employee_eligible_for_kiosk?(employee, Time.current)
+        unless employee && employee_eligible_for_kiosk?(employee, current_time)
           raise ForbiddenError.new("worker_ineligible", "You are not authorized to use this site kiosk.")
         end
-        unless credential.active? && !credential.locked?
+        unless credential.active? && !credential.locked?(current_time)
           raise ForbiddenError.new("worker_ineligible", "Your kiosk access has been disabled.")
         end
         raise ForbiddenError.new("worker_ineligible", "Worker clock profile is unavailable.") unless subject
@@ -3218,7 +3287,7 @@ module Timekeeping
 
           at
         end
-        verified_at = recheck.call(Time.current.floor(6))
+        verified_at = recheck.call(current_time.floor(6))
 
         yield locked_company, activation, device, session, site, employee, subject, assignment, recheck, verified_at
       end
@@ -3277,12 +3346,12 @@ module Timekeeping
       else
         { outcome: "refused", outcome_reason: refusal_reason(action.outcome_payload["code"]) }
       end
-      outcome.merge!(outcome_attended: delivery.attended, outcome_at: Time.current)
+      outcome.merge!(outcome_attended: delivery.attended, outcome_at: current_time)
 
       intent = delivery.intent
       unless intent
         session = delivery.session
-        arrival = delivery.arrival || Time.current
+        arrival = delivery.arrival || current_time
         intent = insert_intent!(
           {
             company_id: locked_company.id,
@@ -3653,7 +3722,7 @@ module Timekeeping
       session.update!(
         status: error.code == "kiosk_session_expired" ? "expired" : "revoked",
         session_token_digest: nil,
-        ended_at: Time.current,
+        ended_at: current_time,
         ended_reason: "extend_revalidation_failed"
       )
     end
@@ -3667,7 +3736,7 @@ module Timekeeping
         raise UnauthorizedError.new("kiosk_device_unauthorized", "This kiosk is not paired or has been revoked.")
       end
 
-      assert_device_current!(device, Time.current)
+      assert_device_current!(device, current_time)
       device
     end
 
@@ -3767,13 +3836,30 @@ module Timekeeping
       true
     end
 
-    def capture_punch_at!(employee)
-      occurred_at = Time.current.floor(6)
+    def current_time
+      @now || Time.current
+    end
+
+    def capture_punch_at!(employee, kind: :open, shift: nil)
+      occurred_at = current_time.floor(6)
       unless employee_eligible_for_kiosk?(employee, occurred_at)
         raise ForbiddenError.new("worker_ineligible", "You are not authorized to clock in or out.")
       end
 
+      refuse_fenced_punch!(employee, occurred_at, kind: kind, shift: shift)
       occurred_at
+    end
+
+    # The dated period ownership fence (p3.16, #889): native writes for a
+    # date open only once the handoff is verified. Checked on arrival, and
+    # again on the recorded time once a delayed punch is backdated
+    # (KioskDelivery.recorded_at), since a punch that arrives just after
+    # midnight can be recorded on the day before. The shift's own Guam work
+    # dates count too.
+    def refuse_fenced_punch!(employee, at, kind:, shift: nil)
+      work_dates = [ PayrollBusinessClock.date_for(at), shift&.clock_in_work_date, shift&.clock_out_work_date ]
+      block = Timekeeping::PeriodOwnershipFence.native_block(company: employee.company_id, work_dates: work_dates.compact.uniq, kind: kind)
+      raise ConflictError.new(block.code, block.message, details: block.details) if block
     end
 
     def invalid_credentials_error
@@ -3943,6 +4029,19 @@ module Timekeeping
         shift.work_choice_record
       end
 
+      auto_approval = nil
+      if action_type == "clock_out"
+        shift.association(:punches).reset
+        auto_approval = Timekeeping::AutoApproval.evaluate_and_approve!(
+          company: company,
+          activation: activation,
+          subject: subject,
+          shift: shift,
+          occurred_at: occurred_at,
+          capture_channel: "kiosk"
+        )
+      end
+
       punches = existing_punches ? existing_punches + [ punch ] : shift.punches.not_undone.order(:occurred_at, :id).to_a
       payload = {
         "action" => action_type,
@@ -3954,6 +4053,8 @@ module Timekeeping
         "punch" => serialize_punch(punch),
         "shift" => serialize_shift(shift, punches: punches, work_choice: work_choice_record)
       }.merge(extra_payload)
+      # An automatic approval is a recorded review decision, which ends the worker's Undo window.
+      payload["undo_available"] = false if auto_approval
 
       TimekeepingClockAction.create!(
         company: company,
@@ -4073,12 +4174,6 @@ module Timekeeping
       end
       payload.merge!(extra)
       Digest::SHA256.hexdigest(JSON.generate(payload))
-    end
-
-    # Kiosk breaks stay demo-only until long-break corrections ship (spec
-    # 8.13), even once the kiosk itself opens to real companies.
-    def assert_kiosk_breaks_allowed!(locked_company)
-      raise ModuleSwitch::Off, "This module is off" unless locked_company.demo?
     end
 
     # Every stored break and clock rejection says where the worker stands,

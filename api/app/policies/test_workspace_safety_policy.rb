@@ -16,8 +16,9 @@ class TestWorkspaceSafetyPolicy
     "api/v1/admin/time_tracking_imports" => %w[correction_confirm correction_delivery_retry],
     "api/v1/admin/payroll_source_freshness" => %w[create_disposition create_delivery],
     "api/v1/admin/check_numbers" => %w[update],
-    "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered void reprint update_check_number replace_check],
+    "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered mark_all_delivered void reprint update_check_number replace_check],
     "api/v1/admin/check_print_runs" => %w[create pdf confirm],
+    "api/v1/admin/detached_check_corrections" => %w[reissue whole_payroll_void_proof stop_payment_renewal],
     "api/v1/admin/check_print_generations" => %w[create],
     "api/v1/admin/check_register" => %w[create_event],
     "api/v1/admin/non_employee_checks" => %w[
@@ -52,8 +53,9 @@ class TestWorkspaceSafetyPolicy
     # A late-correction plan decides which demo payroll pays a native time change.
     "api/v1/admin/payroll_source_freshness" => %w[create_disposition create_delivery],
     # Plain-paper checks only; preprinted bank stock refuses a demo.
-    "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered void reprint update_check_number replace_check],
+    "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered mark_all_delivered void reprint update_check_number replace_check],
     "api/v1/admin/check_print_runs" => %w[create pdf confirm],
+    "api/v1/admin/detached_check_corrections" => %w[reissue whole_payroll_void_proof stop_payment_renewal],
     "api/v1/admin/check_print_generations" => %w[create],
     "api/v1/admin/check_register" => %w[create_event],
     "api/v1/admin/check_numbers" => %w[update],

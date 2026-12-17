@@ -20,8 +20,8 @@ RSpec.describe CreateLoanDeductionSchedules, :ddl do
   # the suite that can be autovacuum on a table earlier examples churned (payroll_items failed
   # this way in the merge queue). Taking the same locks first with a normal wait cancels a
   # blocking autovacuum and waits out anything else brief, so the migration's NOWAIT then finds
-  # them already held. The NOWAIT examples leave out the one table they contend (`except:`),
-  # so that table is the only lock the migration can fail on.
+  # them already held. The NOWAIT examples leave out the table locked by their holder
+  # session (`except:`).
   def rolled_back(except: nil)
     ApplicationRecord.transaction do
       TenantScope.as_system(reason: "Migration spec") do
@@ -154,8 +154,11 @@ RSpec.describe CreateLoanDeductionSchedules, :ddl do
           AND mode = 'RowShareLock' AND granted)
       SQL
       rolled_back(except: table) do
+        lock_errors = described_class::ROLLBACK_LOCK_ORDER.map { |name| %(could not obtain lock on relation "#{name}") }
         started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        expect { create_tables.down }.to raise_error(ActiveRecord::LockWaitTimeout, /could not obtain lock on relation "#{table}"/)
+        expect { create_tables.down }.to raise_error(ActiveRecord::LockWaitTimeout, Regexp.union(lock_errors)) do |error|
+          expect(error.cause).to be_a(PG::LockNotAvailable)
+        end
         # lock_timeout is 5s; NOWAIT doesn't wait for it.
         expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 2
       end

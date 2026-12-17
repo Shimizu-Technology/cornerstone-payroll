@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaxClientDetail } from '@/services/tax-practice';
-import type { StaffPortalLink } from '@/services/tax-portal-access';
+import type { StaffPortalLink, TaxPortalEmailHold } from '@/services/tax-portal-access';
 
 // Every person and address here is fictional.
 
@@ -31,13 +31,20 @@ function link(overrides: Partial<StaffPortalLink> = {}): StaffPortalLink {
   };
 }
 
+const RELEASED: TaxPortalEmailHold = { held: false, released: true, reason: 'released' };
+const HELD: TaxPortalEmailHold = { held: true, released: false, reason: 'env_unset' };
+
+function access(links: StaffPortalLink[], emailHold: TaxPortalEmailHold = RELEASED) {
+  return { links, email_hold: emailHold };
+}
+
 function renderPanel(portalActive = true) {
   return render(<MemoryRouter><TaxPortalAccessPanel client={client} portalActive={portalActive} /></MemoryRouter>);
 }
 
 beforeEach(() => {
   vi.resetAllMocks();
-  mocks.access.list.mockResolvedValue([link()]);
+  mocks.access.list.mockResolvedValue(access([link()]));
   mocks.practice.listClientReturns.mockResolvedValue({ returns: [{ id: 71, tax_year: 2026, return_type: 'individual' }] });
   mocks.practice.listDocuments.mockResolvedValue({ documents: [
     { id: 601, filename: 'signed-form-2848.pdf', category: 'other', downloadable: true },
@@ -49,11 +56,11 @@ afterEach(cleanup);
 
 describe('Staff Portal Access', () => {
   it('lists links with their status and the reason access was allowed', async () => {
-    mocks.access.list.mockResolvedValue([
+    mocks.access.list.mockResolvedValue(access([
       link(),
       link({ id: 22, relationship: 'spouse', authorization_basis: 'form_8821', status: 'invited', invited_email: 'sample.spouse@example.test', accepted_at: null, user_id: null }),
       link({ id: 23, relationship: 'parent', authorization_basis: 'form_2848_poa', status: 'revoked', revoked_at: '2026-12-04T00:00:00Z', revocation_reason: 'No longer needed' }),
-    ]);
+    ]));
     renderPanel();
     const spouse = (await screen.findByText('sample.spouse@example.test')).closest('li') as HTMLElement;
     expect(within(spouse).getByText('Invited')).toBeTruthy();
@@ -69,6 +76,7 @@ describe('Staff Portal Access', () => {
       link: link({ id: 24, relationship: 'parent', authorization_basis: 'form_2848_poa', status: 'invited', invited_email: 'sample.parent@example.test', accepted_at: null, user_id: null, authority_document_id: 601 }),
       invite_token: 'e'.repeat(64),
       invite_url: `https://sample-firm.portal.portal-base.example.test/invite#token=${'e'.repeat(64)}`,
+      email_hold: RELEASED,
     });
     renderPanel();
     await userEvent.click(await screen.findByRole('button', { name: 'Invite someone' }));
@@ -127,5 +135,31 @@ describe('Staff Portal Access', () => {
     expect(await screen.findByText(/The tax portal is off for your firm/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Invite someone' })).toBeNull();
     expect(screen.getByRole('button', { name: 'End access' })).toBeTruthy();
+  });
+
+  it('says client emails are on hold for this firm, including on a new invitation', async () => {
+    mocks.access.invite.mockResolvedValue({
+      link: link({ id: 25, status: 'invited', accepted_at: null, user_id: null }),
+      invite_token: 'f'.repeat(64),
+      invite_url: `https://sample-firm.portal.portal-base.example.test/invite#token=${'f'.repeat(64)}`,
+      email_hold: HELD,
+    });
+    mocks.access.list.mockResolvedValue(access([], HELD));
+    renderPanel();
+    expect(await screen.findByText('Client emails are on hold for this firm.')).toBeTruthy();
+    expect(screen.getByText(/An invitation you create here is a link you send yourself/)).toBeTruthy();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Invite someone' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.type(within(dialog).getByLabelText('Their email'), 'sample.taxpayer@example.test');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create invitation' }));
+    const ready = await screen.findByRole('dialog', { name: 'Invitation ready' });
+    expect(within(ready).getByText(/so the portal didn’t email this invitation/)).toBeTruthy();
+  });
+
+  it('shows no hold notice once the firm is released', async () => {
+    renderPanel();
+    expect(await screen.findByText('sample.taxpayer@example.test')).toBeTruthy();
+    expect(screen.queryByText(/Client emails are on hold/)).toBeNull();
   });
 });

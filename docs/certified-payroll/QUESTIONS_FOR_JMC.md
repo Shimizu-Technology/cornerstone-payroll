@@ -42,6 +42,7 @@ Redacted or sample copies are fine; we replace names and IDs before anything ent
 **Projects and rates**
 - **Q6.** How many prevailing-wage contracts run at once, and how often do WD modifications arrive? *(Configuration.)*
 - **Q7.** Have you needed a missing-trade conformance (SF-1444) or retroactive back pay after award? *(Reorders CP-2.5.)*
+- **Q19** *(new)*. When a worker has a field rate that differs from their shop rate (for example $22 on a job versus $15 in the shop), how is that rate agreed and recorded for each job: offer letter, union scale, per project, per trade? *(Decides how certified hours pick the worker's base rate; until it's recorded, hours with more than one possible rate can't be calculated. CALCULATION_DESIGN.md §1.5.)*
 
 **Deductions and apprentices**
 - **Q10.** What do you deduct besides taxes (health, 401(k), loans or advances, uniforms, tools, housing, garnishments)? Do any loans or advances carry interest or fees, and do you hold signed authorizations? *(Classifies deductions for the Copeland Act check, CP-1.4b; unclassified deductions block covered paychecks until classified.)*

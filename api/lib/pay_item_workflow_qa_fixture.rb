@@ -71,8 +71,11 @@ class PayItemWorkflowQaFixture
     standalone = field(mosa, "Standalone QA deduction", kind: "deduction", tax_treatment: "post_tax_deduction", default_amount: 40)
     assign(inherited, standalone, amount: 40)
 
-    history = period(mosa, [ inherited, explicit_zero, private_owner ], pay_date: Date.new(2026, 9, 15), committed: true, actor: admin)
+    # The fixture is one transaction, so each commit's company lock is held to
+    # the end. Commits take check write locks in ascending company id
+    # (CheckWriteLock), so the first company created commits first.
     chief_history = period(aire, [ chief ], pay_date: Date.new(2026, 9, 15), committed: true, actor: admin)
+    history = period(mosa, [ inherited, explicit_zero, private_owner ], pay_date: Date.new(2026, 9, 15), committed: true, actor: admin)
     regular = period(aire, [ recipient, coworker, chief ], pay_date: Date.new(2026, 10, 15))
     before_start = period(aire, [ recipient ], pay_date: Date.new(2026, 10, 12))
     special = period(aire, [ recipient ], pay_date: Date.new(2026, 10, 16), recurring: false)

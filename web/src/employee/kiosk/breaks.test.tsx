@@ -288,7 +288,7 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     // The server clock runs on from sign-in, so 28:57 there is 28:58 when the forward lock lets the tap through.
     await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:31:03+10:00')));
     await tap('Back to work, End my break');
-    expect(heading('Did you do any work on your break?')).toBeNull();
+    expect(heading('Were you completely off duty for your entire lunch break?')).toBeNull();
     expect(api.endBreak).toHaveBeenCalledTimes(1);
     expect(api.endBreak.mock.calls[0][2]).toMatchObject({ breakId: '88', shiftId: '201' });
     // Undefined here means the wire body has no fully_relieved key (kiosk-api.ts endBreak).
@@ -306,15 +306,15 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     expect(lines).toEqual([
       'Your break has NOT ended yet. Answer to end it.',
       'Meal break · 29 min',
-      'Did you do any work on your break?',
-      'If you did any work on your break, the break is paid.',
+      'Were you completely off duty for your entire lunch break?',
+      'If you worked or had to stay responsible for any duties, your break is paid.',
       'Work means any task, even a short one.',
     ]);
-    expect(info.querySelector('h1')?.textContent).toBe('Did you do any work on your break?');
+    expect(info.querySelector('h1')?.textContent).toBe('Were you completely off duty for your entire lunch break?');
     expect(document.activeElement).toBe(info.querySelector('h1'));
     // Two neutral, equal answers: same classes, no icon, accessible name exactly the label, in band Q.
-    const no = screen.getByRole('button', { name: 'No, I did no work' });
-    const yes = screen.getByRole('button', { name: 'Yes, I did some work' });
+    const no = screen.getByRole('button', { name: 'Yes, completely off duty' });
+    const yes = screen.getByRole('button', { name: 'No, or I’m unsure' });
     expect(no.className).toBe(yes.className);
     for (const answer of [no, yes]) {
       expect(answer.querySelector('svg')).toBeNull();
@@ -347,26 +347,26 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     expect(screen.getByText('Meal break · 1 h 15 min')).toBeTruthy();
   });
 
-  it('"No, I did no work" sends fully_relieved: true immediately; success states the server\'s unpaid result', async () => {
+  it('"Yes, completely off duty" sends fully_relieved: true immediately; success states the server\'s unpaid result', async () => {
     await boot();
     api.endBreak.mockResolvedValue(endResult({ fully_relieved: true, qualifying_unpaid_meal: true, paid: false }));
     await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
     await tap('Back to work, End my break');
-    await tap('No, I did no work');
+    await tap('Yes, completely off duty');
     expect(api.endBreak.mock.calls[0][2]).toMatchObject({ fullyRelieved: true, breakId: '88' });
     expect(api.endBreak.mock.calls[0][2].clockOut).toBeFalsy();
     expect(heading('Your break ended')).toBeTruthy();
     expect(screen.getByText('Meal break: 34 min · unpaid')).toBeTruthy();
   });
 
-  it('"Yes, I did some work" sends fully_relieved: false immediately; success says paid because you did some work', async () => {
+  it('"No, or I’m unsure" sends fully_relieved: false immediately; success says paid because full relief wasn’t confirmed', async () => {
     await boot();
     api.endBreak.mockResolvedValue(endResult({ fully_relieved: false, qualifying_unpaid_meal: false, paid: true }));
     await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
     await tap('Back to work, End my break');
-    await tap('Yes, I did some work');
+    await tap('No, or I’m unsure');
     expect(api.endBreak.mock.calls[0][2]).toMatchObject({ fullyRelieved: false });
-    expect(screen.getByText('Meal break: 34 min · paid because you did some work')).toBeTruthy();
+    expect(screen.getByText('Meal break: 34 min · paid because full relief wasn’t confirmed')).toBeTruthy();
   });
 
   it('Go home asks the same question, then saves the break end and the clock-out in one request immediately (12 #7)', async () => {
@@ -374,8 +374,8 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     api.endBreak.mockResolvedValue(endResult({ fully_relieved: true, qualifying_unpaid_meal: true, paid: false }, { action: 'break_end_clock_out' }));
     await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
     await tap('Go home, End my break and clock out');
-    expect(heading('Did you do any work on your break?')).toBeTruthy();
-    await tap('No, I did no work');
+    expect(heading('Were you completely off duty for your entire lunch break?')).toBeTruthy();
+    await tap('Yes, completely off duty');
     expect(api.endBreak).toHaveBeenCalledTimes(1);
     expect(api.clockOut).not.toHaveBeenCalled();
     expect(api.endBreak.mock.calls[0][2]).toMatchObject({ clockOut: true, fullyRelieved: true, breakId: '88', shiftId: '201' });
@@ -403,14 +403,14 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     });
     await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
     await tap('Go home, End my break and clock out');
-    await tap('Yes, I did some work');
+    await tap('No, or I’m unsure');
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     await flush();
     expect(greeting()).toBeTruthy();
     expect(screen.getByText('Undone. Your clock-out was taken back.')).toBeTruthy();
     expect(screen.getByText("You're still on your meal break.")).toBeTruthy();
     await tap('Go home, End my break and clock out');
-    expect(heading('Did you do any work on your break?')).toBeTruthy();
+    expect(heading('Were you completely off duty for your entire lunch break?')).toBeTruthy();
   });
 
   it('a retry that crossed 30:00 is refused with meal_relief_required: the over-30 line replaces the eyebrow, and the answer goes out with a new key', async () => {
@@ -426,7 +426,7 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     expect(screen.queryByText(/^Meal break · /)).toBeNull();
     expect(screen.queryByText('raw')).toBeNull();
     expect(screen.getByText('Your break has NOT ended yet. Answer to end it.')).toBeTruthy();
-    await tap('No, I did no work');
+    await tap('Yes, completely off duty');
     const [first, second] = api.endBreak.mock.calls.map(([, , params]) => params);
     expect(first.fullyRelieved).toBeUndefined();
     expect(second).toMatchObject({ fullyRelieved: true });
@@ -466,7 +466,7 @@ describe('meal question (4.9, 11.2 #7, 12 #7)', () => {
     api.endBreak.mockResolvedValue(endResult({ break_type: worker.active_break?.break_type ?? 'paid_rest', paid: true }));
     await signIn(session(worker));
     await tap('Back to work, End my break');
-    expect(heading('Did you do any work on your break?')).toBeNull();
+    expect(heading('Were you completely off duty for your entire lunch break?')).toBeNull();
     expect(heading('Your break ended')).toBeTruthy();
   });
 });
@@ -498,7 +498,7 @@ describe('long-break check (4.19, 11.2 #17, #18, 12 #20)', () => {
     expect(screen.getByText('Your manager will fix your break time.')).toBeTruthy();
     expect(screen.getByText('Now choose: back to work, or go home.')).toBeTruthy();
     await tap('Back to work, End my break');
-    expect(heading('Did you do any work on your break?')).toBeNull();
+    expect(heading('Were you completely off duty for your entire lunch break?')).toBeNull();
     expect(api.endBreak.mock.calls[0][2]).toMatchObject({ breakCheck: 'forgot_break_end', breakId: '88' });
     expect(api.endBreak.mock.calls[0][2].fullyRelieved).toBeUndefined();
     expect(screen.getByText('Meal break: paid for now. Your manager will check the time.')).toBeTruthy();
@@ -519,7 +519,7 @@ describe('long-break check (4.19, 11.2 #17, #18, 12 #20)', () => {
     expect(screen.getByText('Your manager will check this break.')).toBeTruthy();
     expect(screen.getByText('It is longer than usual, so it stays paid for now. Now choose: back to work, or go home.')).toBeTruthy();
     await tap('Go home, End my break and clock out');
-    expect(heading('Did you do any work on your break?')).toBeNull();
+    expect(heading('Were you completely off duty for your entire lunch break?')).toBeNull();
     expect(api.endBreak).toHaveBeenCalledTimes(1);
     expect(api.endBreak.mock.calls[0][2]).toMatchObject({ clockOut: true, breakCheck: 'still_on_break' });
     expect(api.endBreak.mock.calls[0][2].fullyRelieved).toBeUndefined();
@@ -539,7 +539,7 @@ describe('long-break check (4.19, 11.2 #17, #18, 12 #20)', () => {
     }));
     await signIn(session(onBreak('unpaid_meal', '2026-12-07T08:26:00+10:00')));
     await tap('Back to work, End my break');
-    await tap('No, I did no work');
+    await tap('Yes, completely off duty');
     expect(screen.getByText('Meal break: 1 h 31 min · paid for now. Your manager will check it.')).toBeTruthy();
     expect(screen.queryByText(/unpaid/)).toBeNull();
   });
@@ -574,7 +574,7 @@ describe('the chained check (4.20, 4.22)', () => {
     await tap('Yes, still on break');
     expect(screen.getByText('Your manager will check this break.')).toBeTruthy();
     await tap('Back to work, End my break');
-    expect(heading('Did you do any work on your break?')).toBeNull();
+    expect(heading('Were you completely off duty for your entire lunch break?')).toBeNull();
     expect(api.endBreak.mock.calls[0][2]).toMatchObject({ shiftCheck: 'still_working', breakCheck: 'still_on_break' });
     expect(api.endBreak.mock.calls[0][2].fullyRelieved).toBeUndefined();
     expect(screen.getByText('Meal break: 4 h 35 min · paid for now. Your manager will check it.')).toBeTruthy();
@@ -587,7 +587,7 @@ describe('the chained check (4.20, 4.22)', () => {
     await tap('Yes, still working');
     await tap('No, I forgot to end it');
     await tap('Go home, End my break and clock out');
-    expect(heading('Did you do any work on your break?')).toBeNull();
+    expect(heading('Were you completely off duty for your entire lunch break?')).toBeNull();
     expect(api.endBreak).toHaveBeenCalledTimes(1);
     expect(api.endBreak.mock.calls[0][2]).toMatchObject({ clockOut: true, shiftCheck: 'still_working', breakCheck: 'forgot_break_end' });
     expect(screen.getByText('Meal break: paid for now. Your manager will check the time.')).toBeTruthy();
@@ -631,7 +631,7 @@ describe('W3 tap safety (4.22, 11.2 #20)', () => {
   const cases: Case[] = [
     { name: 'Go home (meal of 34 min) → meal question', setup: () => signIn(meal()), trigger: () => screen.getByRole('button', { name: 'Go home, End my break and clock out' }), screen: 'mealQuestion' },
     { name: 'the meal button → success', setup: async () => { api.startBreak.mockResolvedValue(startResult('unpaid_meal')); await signIn(); }, trigger: () => screen.getByRole('button', { name: /^Lunch break,/ }), screen: 'success', sends: 1 },
-    { name: '"No, I did no work" → success', setup: async () => { api.endBreak.mockResolvedValue(endResult({ fully_relieved: true, qualifying_unpaid_meal: true, paid: false })); await signIn(meal()); await tap('Back to work, End my break'); }, trigger: () => screen.getByRole('button', { name: 'No, I did no work' }), screen: 'success', sends: 1 },
+    { name: '"Yes, completely off duty" → success', setup: async () => { api.endBreak.mockResolvedValue(endResult({ fully_relieved: true, qualifying_unpaid_meal: true, paid: false })); await signIn(meal()); await tap('Back to work, End my break'); }, trigger: () => screen.getByRole('button', { name: 'Yes, completely off duty' }), screen: 'success', sends: 1 },
     { name: 'Back on the meal question → actions', setup: async () => { await signIn(meal()); await tap('Back to work, End my break'); }, trigger: () => screen.getByRole('button', { name: 'Back' }), screen: 'worker' },
     { name: '"Yes, still working" on a long break → chained check', setup: () => signIn(staleLong()), trigger: () => screen.getByRole('button', { name: 'Yes, still working' }), screen: 'breakCheck' },
     { name: 'chained "No, I forgot to end it" → actions', setup: async () => { await signIn(staleLong()); await tap('Yes, still working'); }, trigger: () => screen.getByRole('button', { name: 'No, I forgot to end it' }), screen: 'worker' },

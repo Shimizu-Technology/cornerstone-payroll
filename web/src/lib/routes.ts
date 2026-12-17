@@ -225,6 +225,20 @@ export function safeInternalReturnPath(value: string | null, fallback: string): 
   }
 }
 
+/** Safe internal return path for Check printing setup, excluding setup itself. */
+export function safeCheckPrintingReturnPath(value: string | null | undefined): string {
+  const safeReturn = value ? safeInternalReturnPath(value, '') : '';
+  if (!safeReturn) return '';
+  const pathname = safeReturn.split(/[?#]/, 1)[0];
+  return pathname === '/check-settings' || pathname.startsWith('/check-settings/') ? '' : safeReturn;
+}
+
+/** Check printing setup, with a way back when it is opened from another page. */
+export function checkPrintingSetupPath(returnTo?: string): string {
+  const back = safeCheckPrintingReturnPath(returnTo) || undefined;
+  return withReturnContext('/check-settings', { returnTo: back });
+}
+
 export function currentAppPath(pathname: string, search = ''): string {
   return `${pathname}${search}`;
 }

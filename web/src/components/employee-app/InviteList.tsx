@@ -225,7 +225,9 @@ export function InviteList({ people, companyId, audience, enabled, canManage, gr
           </DialogHeader>
           {!resend && pending?.scope === 'everyone' && missingEmail > 0 && (
             <p className="text-sm text-neutral-700">
-              {peopleCount(missingEmail)} without a usable email {missingEmail === 1 ? 'isn’t' : 'aren’t'} included. Add their email first.
+              {peopleCount(missingEmail)} {missingEmail === 1 ? 'doesn’t' : 'don’t'} have a usable email. {audience === 'client'
+                ? 'Ask Cornerstone for printed sign-up codes, or add or fix their email first.'
+                : 'Print sign-up codes from their records, or add or fix their email first.'}
             </p>
           )}
           {startError && <p role="alert" className="text-sm text-danger-700">{startError}</p>}

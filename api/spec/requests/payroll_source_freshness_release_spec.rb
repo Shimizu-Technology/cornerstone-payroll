@@ -117,10 +117,13 @@ RSpec.describe "Native time release holds on checks and print runs", type: :requ
 
   it "holds marking a printed check delivered" do
     TenantScope.with_company(company.id) { item.mark_printed!(user: admin) }
+    fingerprint = TenantScope.with_company(company.id) { item.reload.issue_fingerprint }
     change_time!
 
+    # Otherwise valid, so the release hold is the only thing that can refuse it.
     post "/api/v1/admin/payroll_items/#{item.id}/check/mark_delivered", params: {
-      delivered_on: "2026-11-18", delivery_method: "hand_delivered", attestation: true
+      delivered_on: "2026-11-18", delivery_method: "hand_delivery", attestation: true,
+      expected_check_number: item.reload.check_number, expected_net_pay: item.net_pay.to_s, expected_fingerprint: fingerprint
     }
 
     expect(response).to have_http_status(:unprocessable_entity)

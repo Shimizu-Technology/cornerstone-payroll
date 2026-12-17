@@ -38,7 +38,7 @@ module DemoOutbound
   EMPLOYEE_CHANNELS = %w[
     employee_link_invite employee_link_claim employee_link_activation employee_link_bind
     employee_link_activation_notice employee_tax_form_notice employee_pay_stub_notice employee_portal_notification
-    employee_delivery_consent_withdrawal
+    employee_delivery_consent_withdrawal employee_statement_link
   ].freeze
 
   module_function
@@ -279,6 +279,11 @@ module DemoOutbound
     organization ||= company&.organization
     scope = company ? "company_id=#{company.id}" : "company_id= organization_id=#{organization&.id}"
     Rails.logger.info("[DemoOutbound] refused channel=#{channel} #{scope} domain=#{domain}")
+    # A local production copy's decision log (inert elsewhere).
+    if LocalDeployment::MailEvents.enabled?
+      LocalDeployment::MailEvents.record("suppressed", recipient: address, reason: reason || "not_on_demo_list",
+        channel: channel, company_id: company&.id)
+    end
     if tax_channel?(channel)
       return refuse_tax!(organization: organization, channel: channel, domain: domain, digest: digest, user: user, reason: reason)
     end

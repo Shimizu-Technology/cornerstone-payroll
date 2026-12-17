@@ -28,10 +28,15 @@ RSpec.describe PayrollReminderConfig, type: :model do
       expect(config.errors[:recipients]).to be_present
     end
 
-    it "validates email format in recipients" do
-      config = described_class.new(company: company, recipients: [ "not-an-email" ])
-      expect(config).not_to be_valid
-      expect(config.errors[:recipients].first).to include("invalid email")
+    it "identifies an invalid recipient by position without exposing its value", :aggregate_failures do
+      invalid_email = "not-an-email-synthetic-token"
+      config = described_class.new(company: company, recipients: [ "test@example.com", invalid_email ])
+
+      expect { config.save! }.to raise_error(ActiveRecord::RecordInvalid) do |error|
+        expect(error.message).not_to include(invalid_email)
+      end
+      expect(config.errors.full_messages.join).not_to include(invalid_email)
+      expect(config.errors[:recipients].first).to include("invalid email address at position 2")
     end
 
     it "accepts valid recipients" do

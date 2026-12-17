@@ -254,8 +254,8 @@ RSpec.describe "Canonical OrganizationLock ordering, nested-upgrade guard, and p
     company.assign_check_numbers!([ original_item ])
     original_item.reload
     original_item.update!(check_printed_at: Time.current)
-    original_item.mark_delivered!(
-      user: @actor, delivered_on: database_guam_today, delivery_method: "hand_delivery",
+    original_item.mark_delivered!(expected_fingerprint: original_item.issue_fingerprint, expected_check_number: original_item.check_number, expected_net_pay: original_item.net_pay,
+      user: @actor, delivered_on: original_item.pay_period.pay_date, delivery_method: "hand_delivery",
       attestation: true, evidence_reference: "Synthetic verified original delivery"
     )
 

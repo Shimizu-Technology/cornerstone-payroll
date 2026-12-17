@@ -14,6 +14,7 @@ import type { PayPeriodStatus } from '@/types';
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRunsPath } from '@/lib/routes';
+import { NextPayPeriodReadiness } from '@/components/payroll/NextPayPeriodReadiness';
 
 interface DashboardPayload { companyId: number | null; stats: DashboardResponse['stats'] }
 /** Clients whose Home came back with no recent payrolls this session, so a return visit doesn't reserve the card. */
@@ -81,6 +82,7 @@ export function Dashboard(): ReactElement {
     <Header title="Client overview" actions={<Button onClick={() => navigate(payRunsHref)}>{readOnlyWorkspace ? 'Browse Pay Periods' : 'Manage pay periods'}</Button>} />
     <div className="space-y-6 p-4 sm:p-6 lg:p-8">
       {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
+      {!readOnlyWorkspace && <NextPayPeriodReadiness companyId={activeCompanyId} onNavigate={(_alert, path) => navigate(path)} />}
       <Card>
         <CardHeader><div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-lg font-bold text-neutral-950">Current pay period</h2>

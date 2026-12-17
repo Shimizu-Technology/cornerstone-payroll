@@ -2,7 +2,7 @@
 
 require "rails_helper"
 
-RSpec.describe "Remittance recording", type: :request do
+RSpec.describe "Remittance recording", :check_write_guard, type: :request do
   let(:company) { create(:company, next_check_number: 7000) }
   let(:actor) { create(:user, :admin, company:) }
   let(:authority) { PayrollLiabilityPostingService::GUAM_DRT }

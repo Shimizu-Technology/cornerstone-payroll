@@ -1,7 +1,7 @@
 require "rails_helper"
 require "pdf/reader"
 
-RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
+RSpec.describe "Api::V1::Admin::NonEmployeeChecks", :check_write_guard, type: :request do
   let!(:company) { create(:company) }
   let!(:other_company) { create(:company) }
   let!(:pay_period) { create(:pay_period, company: company) }

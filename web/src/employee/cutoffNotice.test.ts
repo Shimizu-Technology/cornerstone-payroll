@@ -1,0 +1,28 @@
+import { describe, expect, it } from 'vitest';
+import { parseCutoffNotice } from './api';
+import { cutoffNoticeTitle } from './cutoffNoticeText';
+
+const RAW = {
+  notice_id: '143.0.1797490800', stage: '24h', cutoff_at: '2026-12-17T17:00:00+10:00', time_zone: 'Pacific/Guam',
+  period: { start_date: '2026-12-01', end_date: '2026-12-15' }, acknowledged: false,
+};
+
+describe('phone cutoff notice (#879)', () => {
+  it('parses the server notice and refuses anything malformed', () => {
+    expect(parseCutoffNotice(RAW)).toEqual({
+      noticeId: '143.0.1797490800', stage: '24h', cutoffAt: '2026-12-17T17:00:00+10:00', timeZone: 'Pacific/Guam',
+      period: { startDate: '2026-12-01', endDate: '2026-12-15' }, acknowledged: false,
+    });
+    expect(parseCutoffNotice(null)).toBeNull();
+    expect(parseCutoffNotice({ ...RAW, stage: 'none' })).toBeNull();
+    expect(parseCutoffNotice({ ...RAW, period: null })).toBeNull();
+  });
+
+  it('words each stage in the cutoff time zone', () => {
+    const notice = parseCutoffNotice(RAW)!;
+    expect(cutoffNoticeTitle(notice)).toBe('Time for Dec 1–15 locks Thu, Dec 17, 5:00 PM.');
+    expect(cutoffNoticeTitle({ ...notice, stage: '4h' })).toBe('Time for Dec 1–15 locks soon, Thu, Dec 17, 5:00 PM.');
+    expect(cutoffNoticeTitle({ ...notice, stage: 'locked', period: { startDate: '2026-12-16', endDate: '2027-01-01' } }))
+      .toBe('Time for Dec 16–Jan 1 is locked.');
+  });
+});

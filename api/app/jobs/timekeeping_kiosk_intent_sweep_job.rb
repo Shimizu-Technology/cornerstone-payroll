@@ -41,7 +41,7 @@ class TimekeepingKioskIntentSweepJob < ApplicationJob
   def sweep_company!(company_id, cutoff, now)
     ActiveRecord::Base.uncached do
       company = Company.find_by(id: company_id)
-      next unless company&.active? && company.operating? && company.demo? && !company.practice_copy? &&
+      next unless company&.active? && company.operating? && !company.practice_copy? &&
         company.organization&.active?
 
       loop do

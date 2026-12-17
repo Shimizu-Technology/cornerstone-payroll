@@ -12,65 +12,97 @@ module Timekeeping
 
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
     WINDOW_REFUSAL_CODES = %w[clock_in_too_early scheduled_shift_ended].freeze
+    # p3.02's required-schedule refusal, listed only where clock rules are available.
+    CLOCK_RULE_REFUSAL_CODES = %w[schedule_required].freeze
+
     REFUSALS_LIMIT = 50
 
     Error = Timekeeping::ShiftReview::Error
     ForbiddenError = Timekeeping::ShiftReview::ForbiddenError
     ValidationError = Timekeeping::ShiftReview::ValidationError
 
+    # The refused clock-ins a reviewer sees and may record work against.
+    def self.refusal_codes(company)
+      Timekeeping::ClockRules.available?(company) ? WINDOW_REFUSAL_CODES + CLOCK_RULE_REFUSAL_CODES : WINDOW_REFUSAL_CODES
+    end
+
     def whos_working_payload(company:, actor:)
       assigned_group_ids = authorize_reader!(company: company, actor: actor, action_name: "whos_working")
-      now = Time.current.floor(6)
+      whos_working_for_groups(company: company, assigned_group_ids: assigned_group_ids)
+    end
+
+    # Live, uncached Who's Working board for a caller's already-authorized
+    # review groups. Shared by staff Team Activity, Today attention, and the
+    # company-scoped time supervisor workspace (#881).
+    def whos_working_for_groups(company:, assigned_group_ids:, now: Time.current.floor(6))
       today = PayrollBusinessClock.date_for(now)
+      group_ids = Array(assigned_group_ids).uniq
 
-      active_shifts = TimekeepingShift.active.where(company_id: company.id)
-        .includes(:breaks, :attendance, :work_choice_record, clock_subject: :employee)
-        .order(:clocked_in_at, :id)
-        .to_a
-      active_shifts = visible_shifts(company, active_shifts, assigned_group_ids)
-
-      # Yesterday's overnight shifts still running count as today's.
-      todays_scheduled = TimekeepingScheduledShift.scheduled
-        .where(company_id: company.id, work_date: (today - 1)..today)
-        .includes(:employee)
-        .ordered
-        .to_a
-        .select { |row| row.work_date == today || row.ends_at > now }
-      todays_scheduled = visible_scheduled(company, todays_scheduled, assigned_group_ids)
-      covered_ids = covered_scheduled_shift_ids(company, todays_scheduled)
-
-      # A scheduled shift is covered if attendance matched it (including early
-      # phone clock-ins) or if any non-undone active or completed clock shift
-      # for the worker overlaps its window. An earlier split shift that ended
-      # before a later clock-in still shows as missed.
-      not_clocked_in = todays_scheduled.reject do |row|
-        covered_ids.include?(row.id)
-      end.map do |row|
-        {
-          "employee_id" => row.employee_id,
-          "full_name" => row.employee.full_name,
-          "state" => scheduled_state(row, now),
-          "scheduled_shift" => Timekeeping::Attendance.serialize_scheduled_shift(row)
-        }
+      if group_ids.empty? && !client_manager_company_scope?
+        return empty_whos_working_payload(company: company, now: now, today: today, review_groups_assigned: false)
       end
 
-      working = active_shifts.map { |shift| serialize_active_shift(shift, now) }
-      {
-        "company_id" => company.id,
-        "timezone" => PayrollBusinessClock::TIME_ZONE,
-        "as_of" => now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
-        "work_date" => today.iso8601,
-        "working" => working,
-        "scheduled_not_clocked_in" => not_clocked_in,
-        "summary" => {
-          "working_count" => working.count { |row| row["status"] == "working" },
-          "on_break_count" => working.count { |row| row["status"] == "on_break" },
-          "starting_count" => not_clocked_in.count { |row| row["state"] == "starting" },
-          "late_count" => not_clocked_in.count { |row| row["state"] == "late" },
-          "missed_count" => not_clocked_in.count { |row| row["state"] == "missed" },
-          "upcoming_count" => not_clocked_in.count { |row| row["state"] == "upcoming" }
+      ActiveRecord::Base.uncached do
+        active_shifts = TimekeepingShift.active.where(company_id: company.id)
+          .includes(:breaks, :attendance, :work_category_switches,
+            work_choice_record: :schedule, clock_subject: :employee)
+          .order(:clocked_in_at, :id)
+          .to_a
+        active_shifts = visible_shifts(company, active_shifts, group_ids)
+
+        # Yesterday's overnight shifts still running count as today's.
+        todays_scheduled = TimekeepingScheduledShift.scheduled
+          .where(company_id: company.id, work_date: (today - 1)..today)
+          .includes(:employee)
+          .ordered
+          .to_a
+          .select { |row| row.work_date == today || row.ends_at > now }
+        todays_scheduled = visible_scheduled(company, todays_scheduled, group_ids)
+        covered_ids = covered_scheduled_shift_ids(company, todays_scheduled)
+        rules = Timekeeping::ClockRules.for(company)
+        policy = Timekeeping::PolicySettings.for(company)
+
+        # A scheduled shift is covered if attendance matched it (including early
+        # phone clock-ins) or if any non-undone active or completed clock shift
+        # for the worker overlaps its window. An earlier split shift that ended
+        # before a later clock-in still shows as missed.
+        not_clocked_in = todays_scheduled.reject do |row|
+          covered_ids.include?(row.id)
+        end.map do |row|
+          {
+            "employee_id" => row.employee_id,
+            "full_name" => row.employee.full_name,
+            "state" => scheduled_state(row, now, rules),
+            "scheduled_shift" => Timekeeping::Attendance.serialize_scheduled_shift(row, rules)
+          }
+        end
+
+        # Category switches (p3.02) are demo-only and staff-only: elsewhere the
+        # row shows the clock-in category, as before.
+        switches_open = !client_manager_company_scope? && Timekeeping::ClockRules.available?(company)
+        categories_by_subject = switches_open ? assigned_categories_by_subject(company, active_shifts.map(&:clock_subject_id)) : nil
+        working = active_shifts.map { |shift| serialize_active_shift(shift, now, categories_by_subject, policy: policy) }
+        {
+          **policy.break_configuration(Timekeeping::PolicySettings.break_types_for(company)),
+          "company_id" => company.id,
+          "timezone" => PayrollBusinessClock::TIME_ZONE,
+          "as_of" => now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
+          "work_date" => today.iso8601,
+          "review_groups_assigned" => true,
+          "working" => working,
+          "scheduled_not_clocked_in" => not_clocked_in,
+          "summary" => {
+            "total_clocked_in" => working.size,
+            "working_count" => working.count { |row| row["status"] == "working" },
+            "on_break_count" => working.count { |row| row["status"] == "on_break" },
+            "stale_count" => working.count { |row| row["stale"] },
+            "starting_count" => not_clocked_in.count { |row| row["state"] == "starting" },
+            "late_count" => not_clocked_in.count { |row| row["state"] == "late" },
+            "missed_count" => not_clocked_in.count { |row| row["state"] == "missed" },
+            "upcoming_count" => not_clocked_in.count { |row| row["state"] == "upcoming" }
+          }
         }
-      }
+      end
     end
 
     def activity_payload(company:, actor:, week_start: nil)
@@ -150,6 +182,7 @@ module Timekeeping
       refusals, refusals_truncated = visible_refusals(company, assigned_group_ids, first_day, last_day)
 
       {
+        **Timekeeping::PolicySettings.for(company).break_configuration(Timekeeping::PolicySettings.break_types_for(company)),
         "company_id" => company.id,
         "timezone" => PayrollBusinessClock::TIME_ZONE,
         "week_start" => first_day.iso8601,
@@ -255,10 +288,52 @@ module Timekeeping
       end
       scope = scope.where.not(id: self_employee_ids) if self_employee_ids.any?
 
-      scope.distinct
-        .to_a
-        .map { |employee| { "employee_id" => employee.id, "full_name" => employee.full_name } }
+      employees = scope.distinct.to_a
+      choices_by_employee = worker_work_choices_by_employee(company, employees.map(&:id), assigned_group_ids)
+      employees
+        .map do |employee|
+          row = { "employee_id" => employee.id, "full_name" => employee.full_name }
+          choices = choices_by_employee[employee.id]
+          row["work_choices"] = choices if choices
+          row
+        end
         .sort_by { |row| [ row["full_name"].to_s.downcase, row["employee_id"] ] }
+    end
+
+    # Active and recent historical assigned sites and work categories per worker,
+    # for staff-assisted manual entries (#1324). Enforces the caller's
+    # review-group scope on the bulk assignment query itself so a concurrent
+    # transfer or cross-group history can never leak another group's choices.
+    # Names and IDs only — never pay rates or wages.
+    def worker_work_choices_by_employee(company, employee_ids, assigned_group_ids)
+      return {} if employee_ids.empty?
+
+      cutoff = Time.current - Timekeeping::StaffAssistedEntry::MAX_LOOKBACK
+      scope = TimekeepingWorkerAssignment
+        .where(company_id: company.id, employee_id: employee_ids)
+        .where("superseded_at IS NULL OR superseded_at > ?", cutoff)
+      scope = scope.where(review_group_id: assigned_group_ids) unless client_manager_company_scope?
+
+      assignments_by_employee = scope
+        .order(version: :desc, assigned_at: :desc, id: :desc)
+        .includes(assignment_sites: :site, assignment_categories: :work_category)
+        .to_a
+        .group_by(&:employee_id)
+
+      assignments_by_employee.each_with_object({}) do |(employee_id, rows), map|
+        snapshots = rows
+          .first(Timekeeping::Assignments::HISTORY_LIMIT)
+          .map { |assignment| Timekeeping::Assignments.serialize_choice_snapshot(assignment) }
+        next unless snapshots.any? { |snap| snap["allowed_sites"].any? || snap["allowed_work_categories"].any? }
+
+        active_snapshot = snapshots.find { |snap| snap["effective_to"].nil? }
+        map[employee_id] = {
+          "assignment_version" => active_snapshot&.fetch("assignment_version"),
+          "allowed_sites" => active_snapshot ? active_snapshot["allowed_sites"] : [],
+          "allowed_work_categories" => active_snapshot ? active_snapshot["allowed_work_categories"] : [],
+          "history" => snapshots
+        }
+      end
     end
 
     def assignment_history(company, subject_ids)
@@ -273,10 +348,10 @@ module Timekeeping
         &.review_group_id
     end
 
-    def scheduled_state(row, now)
+    def scheduled_state(row, now, rules)
       if row.ends_at <= now
         "missed"
-      elsif now > row.starts_at + row.early_clock_in_minutes.minutes
+      elsif now > row.starts_at + Timekeeping::Attendance.early_clock_in_minutes(row, rules).minutes
         # Same boundary Attendance uses between on time and late.
         "late"
       elsif row.starts_at <= now
@@ -304,7 +379,7 @@ module Timekeeping
           LIMIT 1)
       SQL
       actions = TimekeepingClockAction.where(company_id: company.id, action_type: "clock_in", outcome_kind: "rejected")
-        .where("outcome_payload ->> 'code' IN (?)", WINDOW_REFUSAL_CODES)
+        .where("outcome_payload ->> 'code' IN (?)", self.class.refusal_codes(company))
         .where(created_at: from...to)
       actions = actions.where("#{effective_group} IN (?)", assigned_group_ids) unless client_manager_company_scope?
       actions = actions
@@ -355,22 +430,94 @@ module Timekeeping
       (0..6).map { |offset| week_start + offset }
     end
 
-    def serialize_active_shift(shift, now)
+    # The active work categories on each worker's current assignment, for a
+    # reviewer recording a missed switch (p3.02). Names only, never pay.
+    def assigned_categories_by_subject(company, subject_ids)
+      return {} if subject_ids.empty?
+
+      TimekeepingWorkerAssignment.active.where(company_id: company.id, clock_subject_id: subject_ids.uniq)
+        .includes(assignment_categories: :work_category)
+        .to_h do |assignment|
+          categories = assignment.assignment_categories.filter_map(&:work_category).select(&:active?).sort_by { |row| [ row.name.downcase, row.id ] }
+          [ assignment.clock_subject_id, categories.map { |row| { "id" => row.id.to_s, "name" => row.name } } ]
+        end
+    end
+
+    def empty_whos_working_payload(company:, now:, today:, review_groups_assigned:)
+      {
+        "company_id" => company.id,
+        "timezone" => PayrollBusinessClock::TIME_ZONE,
+        "as_of" => now.in_time_zone(PayrollBusinessClock::TIME_ZONE).iso8601,
+        "work_date" => today.iso8601,
+        "review_groups_assigned" => review_groups_assigned,
+        "working" => [],
+        "scheduled_not_clocked_in" => [],
+        "summary" => {
+          "total_clocked_in" => 0,
+          "working_count" => 0,
+          "on_break_count" => 0,
+          "stale_count" => 0,
+          "starting_count" => 0,
+          "late_count" => 0,
+          "missed_count" => 0,
+          "upcoming_count" => 0
+        }
+      }
+    end
+
+    # `categories_by_subject` is nil where category switches are closed.
+    def serialize_active_shift(shift, now, categories_by_subject = nil, policy: nil)
       active_break = shift.breaks.find(&:active?)
       employee = shift.clock_subject.employee
       worked = Timekeeping::PolicyEvaluator.effective_worked_seconds(shift, now: now, breaks: shift.breaks.to_a)
+      elapsed_seconds = [ (now.to_r - shift.clocked_in_at.to_r).floor, 0 ].max
+      break_elapsed_seconds = active_break ? [ (now.to_r - active_break.started_at.to_r).floor, 0 ].max : nil
+      stale_flag, stale_reason = evaluate_open_clock_risk(shift: shift, now: now, elapsed_seconds: elapsed_seconds, policy: policy)
       {
         "employee_id" => employee&.id,
         "full_name" => employee&.full_name,
         "shift_id" => shift.id.to_s,
         "status" => shift.status,
         "clocked_in_at" => shift.clocked_in_at.in_time_zone(shift.timezone).iso8601,
+        "elapsed_seconds" => elapsed_seconds,
         "worked_seconds_so_far" => worked,
         "on_break_since" => active_break&.started_at&.in_time_zone(shift.timezone)&.iso8601,
+        "break_elapsed_seconds" => break_elapsed_seconds,
         "break_type" => active_break&.break_type,
-        "work_category_name" => shift.work_choice_record&.work_category_name_snapshot,
+        **work_category_fields(shift, categories_by_subject),
         "site_name" => shift.work_choice_record&.site_name_snapshot,
+        "stale" => stale_flag,
+        "stale_reason" => stale_reason,
         "attendance" => Timekeeping::Attendance.shift_payload(shift.attendance)
+      }
+    end
+
+    def evaluate_open_clock_risk(shift:, now:, elapsed_seconds:, policy:)
+      if elapsed_seconds >= Timekeeping::StuckShifts::THRESHOLD.to_i
+        return [ true, "overdue_auto_close" ]
+      end
+
+      if policy
+        check = Timekeeping::StaleShiftCheck.call(shift: shift, at: now, policy: policy)
+        return [ true, check[:reason] ] if Timekeeping::StaleShiftCheck.stale?(check)
+        return [ true, "long_unscheduled" ] if Timekeeping::StaleShiftCheck.long_unscheduled?(check)
+      end
+
+      if elapsed_seconds >= (Timekeeping::StuckShifts::THRESHOLD - 2.hours).to_i
+        return [ true, "approaching_auto_close" ]
+      end
+
+      [ false, nil ]
+    end
+
+    def work_category_fields(shift, categories_by_subject)
+      return { "work_category_name" => shift.work_choice_record&.work_category_name_snapshot } if categories_by_subject.nil?
+
+      current_category_id, current_category_name = Timekeeping::CategorySwitches.current_category(shift)
+      {
+        "work_category_id" => current_category_id&.to_s,
+        "work_category_name" => current_category_name,
+        "allowed_work_categories" => categories_by_subject.fetch(shift.clock_subject_id, [])
       }
     end
   end

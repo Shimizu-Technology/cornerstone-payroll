@@ -1903,6 +1903,7 @@ export interface PayPeriod {
   worksheet_draft?: PayRunWorksheetDraft | null;
   hours_sources?: import('@/services/hours-source-choice').HoursSources | null;
   native_hours_preview_available?: boolean;
+  native_time_pay_available?: boolean;
   rollback_review_required?: boolean;
   rollback_review_id?: string | null;
   can_retry_payroll_job?: boolean;
@@ -2227,6 +2228,10 @@ export interface PayrollRateExplanation {
 
 export interface PayrollItem {
   hours_source_label?: string | null;
+  /** Regular and overtime hours came from certified hours; they change on the certified hours grid or after Reset. */
+  certified_hours?: boolean;
+  /** The worker has certified hours entered on this run (detail view only). */
+  certified_hours_entered?: boolean;
   pay_stub_available?: boolean;
   draft_earning_sources?: {
     custom_earnings?: string | null;
@@ -2796,6 +2801,8 @@ export interface CheckPrintQueueResponse {
     printed: number;
     voided: number;
     check_stock_type: CheckStockType;
+    /** The client's next automatic check number; saving a number at or past it moves it forward, once confirmed. */
+    next_check_number: number;
     slot_count: number;
     printer_profile: {
       id: number;
@@ -2881,6 +2888,13 @@ export interface CheckSettings {
   active_printer_profile_id: number | null;
   active_printer_profile_name: string | null;
   active_printer_profile_lock_version: number | null;
+}
+
+/** Confirms that saving check numbers may move the next check number from expected to confirmed. */
+export interface NextCheckNumberAdvanceConfirmation {
+  confirm_next_check_number_advance: true;
+  expected_next_check_number: number;
+  confirmed_next_check_number: number;
 }
 
 export type CheckRegisterSourceType = 'payroll_item' | 'non_employee_check';

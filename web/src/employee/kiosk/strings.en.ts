@@ -122,6 +122,8 @@ export const STRINGS = {
   'actions.exitSub': 'Change nothing',
   'actions.leaving': "I'm going home now",
   'actions.leavingSub': "My clock-in didn't save",
+  'actions.payStub': 'Pay stub',
+  'actions.payStubSub': 'Email it to me',
   'common.tryAgain': 'Try again',
   'common.cancel': 'Cancel',
   'common.back': 'Back',
@@ -129,9 +131,21 @@ export const STRINGS = {
 
   // Notices (4.5, 4.7, 4.10, 4.15)
   'notice.canceled.t': 'Canceled. Nothing was saved.',
+  'notice.payStubSent.t': 'Your request was sent to the office.',
+  'notice.payStubSent.b': 'They will email your pay stub to you.',
+  'notice.payStubAlready.t': 'You already asked.',
+  'notice.payStubAlready.b': 'The office will email your pay stub to you.',
+  'notice.payStubLimited.t': 'You asked a lot today.',
+  'notice.payStubLimited.b': "We can't take another request today. Ask the office, or try again tomorrow.",
+  'notice.payStubFailed.t': 'Your request did not go through.',
+  'notice.payStubUnconfirmed.t': "We aren't sure your request went through.",
+  'notice.payStubUnconfirmed.b': 'The office may not have it yet. Try again, or ask the office.',
   'notice.undone.t': 'Undone. Your {action} was taken back.',
   'notice.statusChanged.b': "Your status just changed. Here's where you are now.",
   'notice.workListChanged.b': 'Your work list just changed. Please choose again.',
+  'notice.tooEarly.b': "It's too early to clock in for your shift. Try again closer to your start time, or tell your manager.",
+  'notice.shiftEnded.b': 'Your scheduled shift has already ended. Tell your manager so they can record your time.',
+  'notice.scheduleRequired.b': "You don't have a shift scheduled right now. Tell your manager if you need to work.",
   'notice.generic.b': 'Something went wrong. Try again, or tell your manager.',
   'notice.forgotBreak.t': 'Your manager will fix your break time.',
   'notice.forgotBreak.b': 'Now choose: back to work, or go home.',
@@ -167,11 +181,11 @@ export const STRINGS = {
   'meal.notEnded': 'Your break has NOT ended yet. Answer to end it.',
   'meal.eyebrow': 'Meal break · {dur}',
   'meal.over30': 'Your break reached the lunch minimum, so we need to ask.',
-  'meal.payLine': 'If you did any work on your break, the break is paid.',
-  'meal.question': 'Did you do any work on your break?',
+  'meal.payLine': 'If you worked or had to stay responsible for any duties, your break is paid.',
+  'meal.question': 'Were you completely off duty for your entire lunch break?',
   'meal.help': 'Work means any task, even a short one.',
-  'meal.no': 'No, I did no work',
-  'meal.yes': 'Yes, I did some work',
+  'meal.offDuty': 'Yes, completely off duty',
+  'meal.notOffDuty': 'No, or I’m unsure',
 
   // Checks (4.19, 4.20, 4.21)
   'check.eyebrow': 'Please check',
@@ -226,8 +240,8 @@ export const STRINGS = {
   'cd.longBreak': 'This break is longer than usual, so your manager will check it. It stays paid for now.',
   'cd.forgotOut': 'Your manager will fix the clock-out time.',
   'cd.mealThenOut': '{type}: {dur}, then clock out',
-  'cd.breakAnswer.true': 'You did no work',
-  'cd.breakAnswer.false': 'You did some work',
+  'cd.breakAnswer.true': 'You were completely off duty',
+  'cd.breakAnswer.false': 'Full relief wasn’t confirmed',
 
   // Saving and failures (4.11, 4.15)
   'saving.t.clock_in': 'Saving your clock-in…',
@@ -279,7 +293,7 @@ export const STRINGS = {
   'success.newShiftBtn': 'Clock in for a new shift',
   'pay.paid': 'paid',
   'pay.unpaid': 'unpaid',
-  'pay.workedPaid': 'paid because you did some work',
+  'pay.workedPaid': 'paid because full relief wasn’t confirmed',
   'pay.underMinimum': 'paid (under {minutes} minutes)',
   'pay.onDuty': 'paid (on-duty meal)',
   'pay.mealStart': 'unpaid if off duty for {minutes}+ min',
@@ -382,6 +396,14 @@ export const STRINGS = {
   'dur.word.minutes': '{n} minutes',
   'region.actions': 'Actions',
   'region.answers': 'Answers',
+  // Cutoff notice (#879). Never blocks a punch.
+  'cutoff.t24': 'Time for {period} locks {when}.',
+  'cutoff.t4': 'Time for {period} locks soon, {when}.',
+  'cutoff.tLocked': 'Time for {period} is locked.',
+  'cutoff.b': 'Tell your manager now about any missed punch.',
+  'cutoff.bLocked': 'Tell your manager about any missed punch.',
+  'cutoff.ok': 'Got it',
+  'cutoff.done': 'Thanks. You saw this.',
 } as const;
 
 export type StringKey = keyof typeof STRINGS;

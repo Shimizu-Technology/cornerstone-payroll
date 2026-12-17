@@ -543,6 +543,46 @@ test.describe('signing up on a phone', () => {
     expect(log.requests.some((r) => r.path === '/employee/links')).toBe(true);
   });
 
+  test('a printed code, then a phone number instead of an email; a text-code sign-in finishes it (phone sign-in)', async ({ page }) => {
+    const log = await mockEmployeeApi(page, {
+      branding: { ...branding, phone_sign_in: true },
+      activation: () => ({ status: 200, body: { next: 'sign_in_phone', sign_up_url: null, message: null } }),
+    });
+    await page.goto(`/activate?${tenantQuery}`);
+    await fillDetails(page, { code: 'abcde-fghjk' });
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    await page.getByRole('button', { name: 'Use my phone number instead' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Your phone number' })).toBeVisible();
+    await expect(page.getByLabel('Your email')).toHaveCount(0);
+    await page.getByLabel('Your mobile number').fill('671 555 0123');
+    await page.getByLabel('Choose a password').fill('Fictional-Pass-2026');
+    await page.getByLabel('Type the password again').fill('Fictional-Pass-2026');
+    await page.getByRole('checkbox', { name: /Employee App Terms/ }).check();
+    await expectPhoneBasics(page);
+    await snap(page, '24-sign-up-phone', true);
+    await page.getByRole('button', { name: 'Create account' }).click();
+
+    // Clerk's sign-in, with the number filled in, texts the code.
+    await expect(page).toHaveURL(/\/sign-up\/phone/);
+    await expect(page.getByTestId('dev-preview-sign-in-phone')).toContainText('+16715550123');
+    const activations = log.requests.filter((r) => r.path === '/employee/activation');
+    expect(activations).toHaveLength(1);
+    expect(activations[0].body).toEqual({ code: 'ABCDEFGHJK', date_of_birth: '1990-04-07', ssn_last4: '1234', phone: '+16715550123',
+      password: 'Fictional-Pass-2026', terms_version: 'test-v1' });
+    await page.getByRole('button', { name: 'Continue as preview employee' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Hi, Tala' })).toBeVisible();
+  });
+
+  test('an employer without phone sign-in shows only the email', async ({ page }) => {
+    await mockEmployeeApi(page);
+    await page.goto(`/activate?${tenantQuery}`);
+    await fillDetails(page, { code: 'abcde-fghjk' });
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Your email' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Use my phone number instead' })).toHaveCount(0);
+  });
+
   test('the terms checkbox lines up with its first line, like the notices checkbox, at 320, 375 and 390px', async ({ page }) => {
     await mockEmployeeApi(page);
     await page.goto(`/activate?${tenantQuery}#token=${TOKEN}`);
@@ -812,5 +852,17 @@ test.describe('next payday on a phone set to another time zone', () => {
     await mockEmployeeApi(page, { context: { ...context, next_payday: '2026-12-04' } });
     await page.goto(`/?${tenantQuery}`);
     await expect(page.getByText('In 9 days')).toBeVisible();
+    await expect(page.getByText(/^Expected\./)).toHaveCount(0);
+  });
+
+  test('says when the date is the pay schedule\'s expected one', async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-12-12T09:00:00+10:00'));
+    await signIn(page);
+    await mockEmployeeApi(page, { context: { ...context, next_payday: '2026-12-18', next_payday_expected: true } });
+    await page.goto(`/?${tenantQuery}`);
+    await expect(page.getByText('In 6 days')).toBeVisible();
+    await expect(page.getByText('Expected. The date is set when payroll starts.')).toBeVisible();
+    await expectPhoneBasics(page);
+    await snap(page, '30-home-expected-payday');
   });
 });

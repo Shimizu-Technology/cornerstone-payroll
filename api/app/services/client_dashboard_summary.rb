@@ -4,7 +4,8 @@
 # action, what is waiting on the client, and the firm schedule dates (Files
 # due, Approve by, Pay date) for the cycle the action is about. Firm dates are
 # Cornerstone's working deadlines in Guam time, never statutory tax deposit
-# dates. Read only: it takes no locks and writes nothing.
+# dates. While firm_ops is off it answers only the next payday. Read only: it
+# takes no locks and writes nothing.
 #
 # The next action is the first that applies:
 #   approve_payroll        a published payroll preview awaits client approval
@@ -37,7 +38,9 @@ class ClientDashboardSummary
   # counts_only: just pending_changes and attention_items, for the portal
   # badge refresh, without walking the pay period catalog.
   def call(counts_only: false)
-    return { enabled: false } unless enabled?
+    return { enabled: false } if !enabled? && counts_only
+    # Without firm_ops the dashboard still shows the next payday.
+    return { enabled: false, next_payday: next_payday } unless enabled?
 
     items = attention_items
     payload = { enabled: true, can_act: can_act?, pending_changes: items.sum { |item| item[:count] }, attention_items: items }
@@ -52,6 +55,13 @@ class ClientDashboardSummary
   end
 
   private
+
+  # The next regular payday: a real pay period's settled date, or the date
+  # the confirmed pay schedule expects (PaySchedule::NextPayday).
+  def next_payday
+    result = PaySchedule::NextPayday.for(@company)
+    { date: result.pay_date.iso8601, expected: result.expected } if result
+  end
 
   # Matches PayrollReview::RevisionService.client_can_decide?: View As reads only.
   def can_act?

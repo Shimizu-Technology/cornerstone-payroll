@@ -457,7 +457,7 @@ RSpec.describe "Employee app branding and Help contacts", type: :request do
           "favicon_32" => "#{base}/#{version}-#{digest}-favicon-32.png",
           "favicon_48" => "#{base}/#{version}-#{digest}-favicon-48.png"
         },
-        "main_phone" => "671-555-0100", "demo" => false
+        "main_phone" => "671-555-0100", "demo" => false, "phone_sign_in" => false
       )
       raw = response.body
       [ "Avery Example", "avery@example.test", "671-555-0111", "General manager", company_a.brand_logo_storage_key,

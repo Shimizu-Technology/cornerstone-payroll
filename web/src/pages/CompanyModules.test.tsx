@@ -114,6 +114,19 @@ describe('CompanyModules', () => {
     expect(refreshCompanies).toHaveBeenCalledTimes(1);
   });
 
+  it('shows switch-on warnings in the turn-on form without blocking it', async () => {
+    const certified: CompanyModule = {
+      ...off, key: 'payroll.certified_payroll', label: 'Certified payroll',
+      activation_warnings: ['Pay periods on this schedule split workweeks. Overtime is checked across both payrolls.'],
+    };
+    vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [certified] });
+    const user = userEvent.setup();
+    render(<CompanyModules companyId={7} canManage />);
+    await user.click(await screen.findByRole('button', { name: 'Turn on Certified payroll' }));
+    expect(screen.getByText('Pay periods on this schedule split workweeks. Overtime is checked across both payrolls.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Confirm turn on' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it.each(['Client', 'Cornerstone'])('requires selecting %s as the Guam new-hire report submitter before saving', async submitter => {
     const report = { ...off, key: 'hr.new_hire_report', label: 'Guam new-hire reports',
       required_checks: { submitter: 'Who submits?' }, missed_task_sources: 2 };
@@ -470,12 +483,12 @@ describe('CompanyModules', () => {
         ...off,
         key: 'timekeeping.phone_clock',
         label: 'Phone clock',
-        activation_blocker: 'Phone clock is available for demo companies only during Phase 1.',
+        activation_blocker: 'This timekeeping module is available for demo companies only during Phase 1.',
       };
       vi.mocked(moduleSwitchesApi.get).mockResolvedValue({ ...defaultStatus, modules: [phoneClockBlocked] });
       render(<CompanyModules companyId={7} canManage />);
 
-      expect(await screen.findByText('Phone clock is available for demo companies only during Phase 1.')).toBeTruthy();
+      expect(await screen.findByText('This timekeeping module is available for demo companies only during Phase 1.')).toBeTruthy();
       expect(screen.queryByRole('button', { name: 'Turn on Phone clock' })).toBeNull();
     });
 

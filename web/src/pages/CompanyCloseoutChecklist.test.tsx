@@ -35,8 +35,9 @@ const firmItem = (template: typeof eftps | typeof summary, position: number, ove
   auto_check_signal: template.auto_check_signal, proof_required: template.proof_required, due_offset_days_from_payday: null, default_assignee_id: null,
   default_assignee: null, position, override_id: null, firm_template: template, ...overrides,
 });
-const checklist = (items: CompanyChecklistItem[]): CompanyChecklist => ({
-  company_id: 7, company_name: 'Example Client', organization_id: 1, generation: { active: true }, items, firm_templates: [eftps, summary], core_steps: [],
+const REVISION = 'a'.repeat(64);
+const checklist = (items: CompanyChecklistItem[], revision = REVISION): CompanyChecklist => ({
+  company_id: 7, company_name: 'Example Client', organization_id: 1, revision, generation: { active: true }, items, firm_templates: [eftps, summary], core_steps: [],
   catalog: { auto_check_signals: ['none', 'eftps_recorded', 'guam_withholding_recorded'], categories: ['tax_remittance', 'benefits_remittance', 'client_communication', 'other'], due_offset_range: [-7, 14], company_item_key_prefix: 'company_' },
 });
 
@@ -109,7 +110,7 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     expect(closeoutChecklistsApi.updateCompany).toHaveBeenCalledWith(7, [
       { item_key: 'send_client_summary', enabled: false, label: null, category: null, auto_check_signal: null, proof_required: null, due_offset_days_from_payday: null, default_assignee_id: null },
       { item_key: 'company_401_k_remittance', enabled: true, label: '401(k) remittance', category: 'benefits_remittance', auto_check_signal: 'none', proof_required: false, due_offset_days_from_payday: null, default_assignee_id: null, position: 0 },
-    ]);
+    ], REVISION);
     expect(await screen.findByText(/Close-out checklist saved/)).toBeTruthy();
     // The saved client item comes back from payroll and stays listed as this client's own.
     expect(within(within(screen.getByRole('table')).getByRole('row', { name: /401\(k\) remittance/ })).getByText('Client item')).toBeTruthy();
@@ -127,7 +128,7 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     expect(within(row).getByText('Firm name: Confirm EFTPS deposit')).toBeTruthy();
     await user.click(within(row).getByRole('button', { name: 'Use firm default' }));
     await user.click(screen.getByRole('button', { name: 'Save checklist' }));
-    expect(closeoutChecklistsApi.updateCompany).toHaveBeenCalledWith(7, []);
+    expect(closeoutChecklistsApi.updateCompany).toHaveBeenCalledWith(7, [], REVISION);
   });
 
   it('keeps a firm override’s other fields while changing only what differs from the firm', async () => {
@@ -207,6 +208,88 @@ describe('Company close-out checklist overrides', { timeout: 15_000 }, () => {
     await user.click(within(await screen.findByRole('table')).getByRole('checkbox', { name: 'Include Send client summary on pay runs' }));
     await user.click(screen.getByRole('button', { name: 'Save checklist' }));
     expect((await screen.findByRole('alert')).textContent).toBe('Payroll is briefly paused for maintenance. Nothing was saved. Try again in a few minutes.');
+  });
+
+  it('sends the loaded revision, then the saved one, and refuses to overwrite someone else’s change until refreshed', async () => {
+    const saved = 'b'.repeat(64);
+    const latest = 'c'.repeat(64);
+    vi.mocked(closeoutChecklistsApi.updateCompany)
+      .mockResolvedValueOnce(checklist([firmItem(eftps, 0), firmItem(summary, 1, { source: 'firm_override', enabled: false, override_id: 3 })], saved))
+      .mockRejectedValueOnce(new ApiError('This client’s closeout checklist was changed by someone else.', 409, undefined,
+        { code: 'stale_closeout_checklist_revision', current_revision: latest }));
+    open();
+    const user = userEvent.setup();
+    await user.click(within(await screen.findByRole('table')).getByRole('checkbox', { name: 'Include Send client summary on pay runs' }));
+    await user.click(screen.getByRole('button', { name: 'Save checklist' }));
+    expect(await screen.findByText(/Close-out checklist saved/)).toBeTruthy();
+    expect(vi.mocked(closeoutChecklistsApi.updateCompany).mock.calls[0][2]).toBe(REVISION);
+
+    await user.click(within(screen.getByRole('table')).getByRole('checkbox', { name: 'Include Confirm EFTPS deposit on pay runs' }));
+    await user.click(screen.getByRole('button', { name: 'Save checklist' }));
+    expect(vi.mocked(closeoutChecklistsApi.updateCompany).mock.calls[1][2]).toBe(saved);
+    const conflict = await screen.findByRole('alert');
+    expect(conflict.textContent).toContain('Someone else changed this client’s close-out checklist after you opened it, so nothing was saved.');
+    // The stale edit can't be saved again or kept editing; only a refresh moves on.
+    expect((screen.getByRole('button', { name: 'Save checklist' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(screen.getByRole('table')).getByRole('checkbox', { name: 'Include Confirm EFTPS deposit on pay runs' }) as HTMLInputElement).disabled).toBe(true);
+    expect(closeoutChecklistsApi.updateCompany).toHaveBeenCalledTimes(2);
+
+    vi.mocked(closeoutChecklistsApi.getCompany).mockResolvedValue(checklist([firmItem(eftps, 0), firmItem(summary, 1, { label: 'Send the client summary' })], latest));
+    await user.click(within(conflict).getByRole('button', { name: 'Refresh checklist' }));
+    const table = await screen.findByRole('table');
+    expect(within(table).getByRole('row', { name: /Send the client summary/ })).toBeTruthy();
+    expect(screen.queryByText(/Someone else changed/)).toBeNull();
+    expect(closeoutChecklistsApi.getCompany).toHaveBeenCalledTimes(2);
+  });
+
+  it('refreshes only the checklist after a conflict, keeping an unsaved core steps edit and the restored-draft notice locked', async () => {
+    const latest = 'c'.repeat(64);
+    // A restored unsaved draft: its "Discard them" can't run while a conflict is showing either.
+    window.sessionStorage.setItem('company-checklist-draft:2:7', JSON.stringify({
+      base: JSON.stringify([firmItem(eftps, 0), firmItem(summary, 1)]),
+      rows: [eftps, summary].map((template) => ({ item_key: template.item_key, firm: true, override: template === summary, label: template.label, category: template.category,
+        enabled: template !== summary, auto_check_signal: template.auto_check_signal, proof_required: template.proof_required, due_offset_days_from_payday: null,
+        default_assignee_id: null, template })),
+    }));
+    vi.mocked(closeoutChecklistsApi.updateCompany).mockRejectedValueOnce(new ApiError('Changed by someone else.', 409, undefined,
+      { code: 'stale_closeout_checklist_revision', current_revision: latest }));
+    open();
+    const user = userEvent.setup();
+    expect(await screen.findByText('We kept your unsaved changes from before.')).toBeTruthy();
+    const core = await screen.findByTestId('fulfillment-step-defaults');
+    const useStep = within(screen.getByTestId('defaults-prep_tax_checks')).getByLabelText('Use this step') as HTMLInputElement;
+    await user.click(useStep);
+    expect(useStep.checked).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: 'Save checklist' }));
+    const conflict = await screen.findByRole('alert');
+    expect((screen.getByRole('button', { name: 'Discard them' }) as HTMLButtonElement).disabled).toBe(true);
+
+    vi.mocked(closeoutChecklistsApi.getCompany).mockResolvedValue(checklist([firmItem(eftps, 0), firmItem(summary, 1, { label: 'Send the client summary' })], latest));
+    await user.click(within(conflict).getByRole('button', { name: 'Refresh checklist' }));
+    expect(await screen.findByRole('row', { name: /Send the client summary/ })).toBeTruthy();
+    expect(screen.queryByText(/Someone else changed/)).toBeNull();
+    // The core steps card never unmounted or reloaded, so its unsaved edit is still there.
+    expect(screen.getByTestId('fulfillment-step-defaults')).toBe(core);
+    expect((within(screen.getByTestId('defaults-prep_tax_checks')).getByLabelText('Use this step') as HTMLInputElement).checked).toBe(false);
+    expect(fulfillmentDefaults.defaults).toHaveBeenCalledTimes(1);
+    expect(closeoutChecklistsApi.getCompany).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the conflict showing and says so when the refresh itself fails', async () => {
+    vi.mocked(closeoutChecklistsApi.updateCompany).mockRejectedValueOnce(new ApiError('Changed by someone else.', 409, undefined,
+      { code: 'stale_closeout_checklist_revision', current_revision: 'c'.repeat(64) }));
+    open();
+    const user = userEvent.setup();
+    await user.click(within(await screen.findByRole('table')).getByRole('checkbox', { name: 'Include Send client summary on pay runs' }));
+    await user.click(screen.getByRole('button', { name: 'Save checklist' }));
+    await screen.findByText(/Someone else changed/);
+    vi.mocked(closeoutChecklistsApi.getCompany).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await user.click(screen.getByRole('button', { name: 'Refresh checklist' }));
+    expect(await screen.findByText('The close-out checklist could not be loaded. Check your connection and try again.')).toBeTruthy();
+    expect(screen.getByText(/Someone else changed/)).toBeTruthy();
+    expect(screen.getByRole('table')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Refresh checklist' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it('shows the four core fulfillment steps above custom checklist items using the firm-checklist names', async () => {

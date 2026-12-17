@@ -49,10 +49,13 @@ interface World {
   coreStepDefaults: Record<string, unknown>;
   profiles: Record<number, Profile>;
   overrides: Record<number, Override[]>;
+  /** Saves of each company's checklist, standing in for its revision fingerprint. */
+  checklistSaves: Record<number, number>;
   runs: Record<number, { companyId: number; voided: boolean; editable: boolean; items: RunChecklistItem[] }>;
   writes: { path: string; body: Record<string, unknown> }[];
 }
 
+const checklistRevision = (world: World, companyId: number) => (world.checklistSaves[companyId] ?? 0).toString(16).padStart(64, '0');
 const firmNow = (world: World, on = today) => [...world.firm].reverse().find((row) => row.effective_on <= on && (!row.ends_on || row.ends_on >= on));
 
 function firmPayload(world: World, saved?: FirmVersion) {
@@ -109,7 +112,8 @@ function profilePayload(world: World, companyId: number, on = today) {
   const profile = world.profiles[companyId];
   const name = companies.find((company) => company.id === companyId)!.name;
   const row = (state: ProfileState, number: number, effectiveOn: string) => ({ id: 100 + number, effective_on: effectiveOn, ends_on: null, version: number, options: optionsOf(state),
-    offering: 'payroll_service', hours_source: 'manual', intake_adapter: null, client_portal_enabled: profile.clientPortal, employee_portal_enabled: false, persisted: true, reason: null });
+    offering: 'payroll_service', hours_source: 'manual', intake_adapter: null, client_portal_enabled: profile.clientPortal, employee_portal_enabled: false, persisted: true, reason: null,
+    legacy_pinned: state.legacyPinned, explicit_override_keys: state.legacyPinned ? [] : Object.keys(state.explicit) });
   const version = row(profile, profile.version, '2026-11-01');
   const scheduled = profile.scheduled ? row(profile.scheduled, profile.scheduled.version, profile.scheduled.effectiveOn) : null;
   const entry = (id: string, label: string, section: string, type: string, def: Value, allowed: unknown, extra: object = {}) => ({
@@ -129,6 +133,8 @@ function profilePayload(world: World, companyId: number, on = today) {
     effective: scheduled && on >= scheduled.effective_on ? scheduled : version, history: scheduled ? [scheduled, version] : [version], scheduled_row: scheduled, catalog,
     editable_keys: catalog.map((field) => field.id).filter((id) => id !== 'employee_portal_enabled'), locked_keys: ['employee_portal_enabled'],
     offering_presets: {}, connected_source_active: false, layered_settings: layered(world, companyId, on),
+    // Like the API: the scheduled version as it resolves from its start, while it is still ahead.
+    scheduled_layered_settings: scheduled && scheduled.effective_on > on ? layered(world, companyId, scheduled.effective_on) : null,
   };
 }
 
@@ -150,7 +156,8 @@ function companyChecklist(world: World, companyId: number) {
     position: world.templates.length + row.position, override_id: 2, firm_template: null,
   }));
   return {
-    company_id: companyId, company_name: companies.find((company) => company.id === companyId)!.name, organization_id: organizationId, generation: { active: true },
+    company_id: companyId, company_name: companies.find((company) => company.id === companyId)!.name, organization_id: organizationId,
+    revision: checklistRevision(world, companyId), generation: { active: true },
     items: [...firm, ...own], firm_templates: world.templates, core_steps: [], catalog: CHECKLIST_CATALOG,
   };
 }
@@ -195,6 +202,7 @@ function baseWorld(overrides: Partial<World> = {}): World {
       9: { legacyPinned: false, explicit: {}, pinned: {}, clientPortal: false, lock: 1, version: 1 },
     },
     overrides: {},
+    checklistSaves: {},
     runs: {
       55: { companyId: 8, voided: false, editable: true, items: [
         runItem({}),
@@ -313,10 +321,18 @@ async function mockApi(page: Page, world: World) {
       } else body = profilePayload(world, companyId, new URL(request.url()).searchParams.get('on') ?? today);
     } else if ((match = path.match(/^\/admin\/companies\/(\d+)\/checklist_items$/))) {
       const companyId = Number(match[1]);
-      if (method === 'PATCH') {
-        world.overrides[companyId] = (input.items as Override[]).map((item, index) => ({ position: index, ...item }));
+      const current = checklistRevision(world, companyId);
+      if (method === 'PATCH' && 'expected_revision' in input && input.expected_revision !== current) {
+        status = 409;
+        body = { code: 'stale_closeout_checklist_revision', current_revision: current,
+          error: "This client's closeout checklist was changed by someone else. Refresh to review the latest settings before saving." };
+      } else {
+        if (method === 'PATCH') {
+          world.overrides[companyId] = (input.items as Override[]).map((item, index) => ({ position: index, ...item }));
+          world.checklistSaves[companyId] = (world.checklistSaves[companyId] ?? 0) + 1;
+        }
+        body = companyChecklist(world, companyId);
       }
-      body = companyChecklist(world, companyId);
     } else if ((match = path.match(/^\/admin\/pay_periods\/(\d+)\/custom_checklist_items(?:\/(\d+))?$/))) {
       const run = world.runs[Number(match[1])];
       if (method === 'PATCH') {
@@ -551,10 +567,11 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await page.getByRole('button', { name: 'Save operating profile' }).click();
     await expect(page.getByText('Version 5 saved, effective Dec 14, 2026.')).toBeVisible();
     expect(world.writes.at(-1)!.body).toMatchObject({ effective_on: nextDraft, changes: { 'employee_portal.former_access_years': 3 } });
-    // The Dec 14 version is scheduled; on Dec 7 Client B still inherits the firm's 5 years.
+    // The Dec 14 version is scheduled and being edited, so its own override shows; payroll keeps the firm's 5 years until then.
     const metaB = page.locator('[data-setting-meta="employee_portal.former_access_years"]');
-    await expect(metaB.getByText('Source: Firm default', { exact: true })).toBeVisible();
     await expect(page.getByText('Editing scheduled version 5')).toBeVisible();
+    await expect(metaB.getByText('Source: Client override', { exact: true })).toBeVisible();
+    await expect(metaB.getByText('Inherited value: 5 years.')).toBeVisible();
     await expect(yearsB).toHaveValue('3');
     expect(world.profiles[8].explicit).toEqual({});
     expect(world.profiles[8].scheduled).toMatchObject({ effectiveOn: nextDraft, explicit: { 'employee_portal.former_access_years': 3 } });
@@ -601,7 +618,8 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
     await own.getByRole('button', { name: 'Add item' }).click();
     await page.getByRole('button', { name: 'Save checklist' }).click();
     await expect(page.getByText(/Close-out checklist saved/)).toBeVisible();
-    expect(world.writes.at(-1)!.body).toEqual({ items: [expect.objectContaining({ item_key: 'company_401_k_remittance', label: '401(k) remittance' })] });
+    expect(world.writes.at(-1)!.body).toEqual({ items: [expect.objectContaining({ item_key: 'company_401_k_remittance', label: '401(k) remittance' })],
+      expected_revision: '0'.repeat(64) });
 
     // A firm item added later still reaches Client B next to its own item.
     world.templates = [...world.templates, { item_key: 'file_guam_w_1', label: 'File Guam W-1', category: 'filing', default_enabled: true, auto_check_signal: 'guam_withholding_recorded', proof_required: false }];
@@ -695,6 +713,25 @@ test.describe('Firm defaults, provenance and close-out checklists (J4)', () => {
       if (width === 390) expect(company.scrollsAcross).toBe(true);
       await expectNoHorizontalOverflow(page);
       await expectNoPrices(page);
+
+      // Someone else saves this client's checklist first: nothing is overwritten, and Refresh shows theirs.
+      const theirs: Override = { item_key: 'file_guam_w_1', enabled: false, label: null, category: null, auto_check_signal: null, proof_required: null, position: 0 };
+      world.overrides[7] = [theirs];
+      world.checklistSaves[7] = 1;
+      await page.getByRole('table').getByRole('checkbox', { name: 'Include Confirm EFTPS deposit on pay runs' }).uncheck();
+      await page.getByRole('button', { name: 'Save checklist' }).click();
+      const conflict = page.getByRole('alert').filter({ hasText: 'Someone else changed this client’s close-out checklist' });
+      await expect(conflict).toBeVisible();
+      expect(world.overrides[7]).toEqual([theirs]);
+      await expect(page.getByRole('button', { name: 'Save checklist' })).toBeDisabled();
+      await conflict.scrollIntoViewIfNeeded();
+      // A 44px target on a phone; desktop buttons are 40px for a mouse.
+      if (width === 390) await expectTappableInView(page, conflict.getByRole('button', { name: 'Refresh checklist' }));
+      else await expect(conflict.getByRole('button', { name: 'Refresh checklist' })).toBeInViewport({ ratio: 1 });
+      await expectNoHorizontalOverflow(page);
+      await conflict.getByRole('button', { name: 'Refresh checklist' }).click();
+      await expect(page.getByRole('table').getByRole('checkbox', { name: 'Include File Guam W-1 on pay runs' })).not.toBeChecked();
+      await expect(conflict).toHaveCount(0);
 
       // Adopt firm defaults: Cancel and the action stay on screen; only the dialog body scrolls.
       await page.goto('/companies/10/operating-profile');

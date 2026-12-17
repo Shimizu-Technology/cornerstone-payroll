@@ -10,6 +10,7 @@ require_relative "staging_database_policy"
 require_relative "connected_payroll_mode"
 require_relative "staging_storage_policy"
 require_relative "local_deployment"
+require_relative "local_deployment/clerk_target"
 require_relative "rehearsal_deployment"
 
 # Deployment containment is independent of Rails.env and company payroll mode.
@@ -304,7 +305,16 @@ class StagingOutboundPolicy
     end
 
     def http_request!(http, request, env: ENV, body: nil)
-      return http_host!(http.address, http.port, http.use_ssl?, env: env) if LocalDeployment.local?(env)
+      if LocalDeployment.local?(env)
+        http_host!(http.address, http.port, http.use_ssl?, env: env)
+        # Every Clerk write goes to the pinned instance with its verified key.
+        begin
+          LocalDeployment::ClerkTarget.authorize_request!(http.address, request, env: env)
+        rescue LocalDeployment::ClerkTarget::Refused => e
+          raise Blocked, "Clerk request blocked by the local Clerk target guard: #{e.message}"
+        end
+        return true
+      end
       if RehearsalDeployment.rehearsal?(env)
         http_host!(http.address, http.port, http.use_ssl?, env: env)
         raise Blocked, "Request blocked by rehearsal deployment policy" unless RehearsalDeployment.request_allowed?(http.address, request.path, request.method, env: env)

@@ -49,17 +49,15 @@ RSpec.describe "Certified payroll module switch" do
     expect(ModuleSwitch::NOTES.fetch(key)).to eq("Not usable yet: screens arrive in follow-up releases.")
     expect(ModuleSwitch::CHECKS.fetch(key).keys).to eq(%w[pay_schedule workweek certifying_official demo_script])
     expect(ModuleSwitch::SECOND_FACTOR_KEYS).to include(key)
-    expect(ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS).not_to include(key)
+    # CP-1.3a (CALCULATION_DESIGN.md D5, §2.2): approve and commit lock it first.
+    expect(ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS.first).to eq(key)
   end
 
-  it "refuses a real company with its own blocker and leaves the phone clock blocker word for word" do
+  it "refuses a real company with its own blocker, and Phone clock no longer has a demo-only blocker" do
     expect(ModuleSwitch.demo_only_blocker(key)).to eq("Certified payroll is available for demo companies only until release.")
-    expect(ModuleSwitch.demo_only_blocker("timekeeping.phone_clock"))
-      .to eq("Phone clock is available for demo companies only during Phase 1.")
+    expect { ModuleSwitch.demo_only_blocker("timekeeping.phone_clock") }.to raise_error(KeyError)
 
     expect { turn_on(company) }.to raise_error(ModuleSwitch::Invalid, ModuleSwitch.demo_only_blocker(key))
-    expect { ModuleSwitch.turn_on!(company, "timekeeping.phone_clock", actor: actor, expected_id: nil) }
-      .to raise_error(ModuleSwitch::Invalid, ModuleSwitch.demo_only_blocker("timekeeping.phone_clock"))
 
     # A stray row on a real company still reads as off.
     CompanyModuleSwitch.create!(company: company, key: key, turned_on_at: now, turned_on_by: actor)

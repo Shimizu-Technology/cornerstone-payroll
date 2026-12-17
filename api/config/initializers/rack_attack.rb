@@ -349,6 +349,12 @@ class Rack::Attack
     throttle_ip(request) if kiosk_sign_in?(request)
   end
 
+  # Emailed pay stub links (#880): the token is the only credential, so a
+  # caller gets a few tries a minute, not enough to guess one.
+  throttle("statement_links/ip", limit: 20, period: 1.minute) do |request|
+    throttle_ip(request) if TenantSubdomainRegistry::STATEMENT_LINK_PATH.match?(throttle_path(request))
+  end
+
   # Staged Public Personal Tax Intake (#987): anonymous submissions per IP
   # (a walk-in kiosk shares the office IP), uploads per IP and per upload
   # token (a digest, so the store never holds the token).

@@ -58,6 +58,7 @@ module AirePayrollCalendar
         next replay if replay
 
         authorize!
+        Timekeeping::PeriodOwnershipFence.require_external_writable!(pay_period: @pay_period)
         calendar_period = @pay_period.aire_payroll_calendar_period
         raise Error, "Publish this pay period to time tracking before changing its lock time" unless calendar_period
         source = calendar_period.time_tracking_source
@@ -117,10 +118,12 @@ module AirePayrollCalendar
     # AIRE's regular batch for this period reached Payroll, even if its
     # finalization event or publication bookkeeping has not.
     def self.finalized_import?(pay_period, source)
-      TimeTrackingImport.where(pay_period_id: pay_period.id, time_tracking_source_id: source.id)
-        .where.not(external_batch_id: nil)
+      finalized_imports.where(pay_period_id: pay_period.id, time_tracking_source_id: source.id).exists?
+    end
+
+    def self.finalized_imports
+      TimeTrackingImport.where.not(external_batch_id: nil)
         .where("raw_payload->>'purpose' IS DISTINCT FROM 'supplemental'")
-        .exists?
     end
 
     # The first whole minute at least MIN_LEAD from now.

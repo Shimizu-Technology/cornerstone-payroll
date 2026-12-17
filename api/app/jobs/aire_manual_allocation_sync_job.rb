@@ -10,6 +10,7 @@ class AireManualAllocationSyncJob < ConnectedPayrollJob
 
   def perform(allocation_id)
     allocation = TimeTrackingManualAllocation.includes(:created_by, :time_tracking_source, :pay_period, :payroll_item).find(allocation_id)
+    return if Timekeeping::Retirement::LegacyConnectionPolicy.stop?(allocation)
     TimeTracking::ManualAllocationService.new(
       pay_period: allocation.pay_period,
       source: allocation.time_tracking_source,

@@ -1,7 +1,7 @@
 # Timekeeping: Phone Clock, Breaks, Exceptions, and Manual Recovery (Phase 1)
 
 **Status:** Implemented (PR `#910`, merge commit pending; `#906` merged on `main`)
-**Scope:** M6 Phase 1 (`p1.01` phone clock + `p1.02` breaks, Guam meal/split-shift policy evidence, and auditable manual recovery), shipped behind per-company `CompanyModuleSwitch` (`timekeeping.phone_clock`), off for real clients.
+**Scope:** M6 Phase 1 (`p1.01` phone clock + `p1.02` breaks, Guam meal/split-shift policy evidence, and auditable manual recovery), shipped behind per-company `CompanyModuleSwitch` (`timekeeping.phone_clock`), off for real clients. General availability and its go-live gates are in `docs/TIMEKEEPING_PHONE_CLOCK_GA.md`.
 
 ## What became code-complete
 

@@ -33,14 +33,27 @@ module Timekeeping
     end
 
     # Development and test derive a stable key from secret_key_base so a fresh
-    # checkout works without editing credentials. Production requires the
+    # checkout works without editing credentials, and so does the local
+    # production copy (ops/local-prod: RAILS_ENV=production with
+    # DEPLOYMENT_ENV=local, which LocalDeployment.validate! accepts), from its
+    # own SECRET_KEY_BASE. Hosted production and staging require the
     # credential, which ProductionReadiness checks whenever a kiosk is in use.
-    def key(version)
+    def key(version, env: ENV)
       configured = Rails.application.credentials[credential_name(version)]
       return configured if configured.present?
-      return Rails.application.key_generator.generate_key("timekeeping-kiosk-lookup-v#{Integer(version)}", 32) if Rails.env.local?
+      return derived_key(version) if Rails.env.local? || local_production_copy?(env)
 
       raise KeyUnavailable, "Timekeeping kiosk lookup key version #{Integer(version)} is unavailable"
+    end
+
+    def derived_key(version)
+      Rails.application.key_generator.generate_key("timekeeping-kiosk-lookup-v#{Integer(version)}", 32)
+    end
+
+    def local_production_copy?(env)
+      LocalDeployment.local?(env) && LocalDeployment.validate!(env: env)
+    rescue LocalDeployment::ConfigurationError
+      false
     end
 
     # Versions sign-in needs right now: the current one as soon as any company
@@ -50,7 +63,7 @@ module Timekeeping
     # version an active credential's PIN lookup digest uses.
     def required_versions(now: Time.current)
       TenantScope.as_system(reason: "Check kiosk lookup key versions for production readiness") do
-        module_enabled = CompanyModuleSwitch.open.where(key: Timekeeping::Kiosk::SWITCH_KEY).exists?
+        module_enabled = ModuleSwitch.any_open?(Timekeeping::Kiosk::SWITCH_KEY)
         recent = TimekeepingKioskLockEvent.where(occurred_at: (now - 24.hours)..)
           .where.not(code_digest_key_version: nil)
           .distinct

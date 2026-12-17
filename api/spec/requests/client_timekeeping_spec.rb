@@ -16,7 +16,7 @@ RSpec.describe "Client portal Time workspace", type: :request do
 
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
-    ENV[DemoOutbound::ENV_KEY] = "manager@client-time.example,viewer@client-time.example,supervisor@client-time.example"
+    ENV[DemoOutbound::ENV_KEY] = "manager@client-time.example,viewer@client-time.example,supervisor@client-time.example,stranger@client-time.example"
     travel_to(Time.find_zone!("Pacific/Guam").local(2026, 12, 7, 14)) { example.run }
   ensure
     ENV[DemoOutbound::ENV_KEY] = saved
@@ -47,6 +47,17 @@ RSpec.describe "Client portal Time workspace", type: :request do
     expect(response.status).to eq(status), "#{verb} #{path}: #{response.status} #{response.parsed_body['code'] if response.media_type == 'application/json'}"
     expect(response.headers["Cache-Control"]).to include("private", "no-store")
     response.parsed_body
+  end
+
+  it "refuses Sign in as sessions on the batch list, bulk review and undo" do
+    act = { act: { "sub" => "user_support" } }
+    get "/api/v1/client/timekeeping_reviews/batches", headers: headers_for(**act)
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+    post "/api/v1/client/timekeeping_reviews/batches/1/undo", params: { action_key: "act-undo", reason: "No" }.to_json,
+      headers: headers_for(**act).merge("CONTENT_TYPE" => "application/json")
+    expect(response).to have_http_status(:forbidden)
+    expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
   end
 
   it "denies both kiosk rosters to time supervisors without disclosing pay" do
@@ -167,14 +178,133 @@ RSpec.describe "Client portal Time workspace", type: :request do
   end
 
   it "schedules a worker, clears the shift and archives the preset" do
-    preset = call_time(:post, "schedule_board/presets", { name: "Day", start_time_minutes: 540, end_time_minutes: 1020,
+    preset = call_schedule(:post, "schedule_board/presets", { name: "Day", start_time_minutes: 540, end_time_minutes: 1020,
       early_clock_in_minutes: 5 }, status: 201).dig("preset", "id")
-    call_time(:patch, "schedule_board/presets/#{preset}", { name: "Weekday" })
-    shift = call_time(:post, "schedule_board/shifts", { employee_ids: [ worker.id ], work_dates: [ "2026-12-08" ],
+    call_schedule(:patch, "schedule_board/presets/#{preset}", { name: "Weekday" })
+    shift = call_schedule(:post, "schedule_board/shifts", { employee_ids: [ worker.id ], work_dates: [ "2026-12-08" ],
       preset_id: preset }, status: 201).dig("scheduled_shifts", 0, "id")
-    call_time(:get, "schedule_board")
-    call_time(:post, "schedule_board/shifts/#{shift}/clear", { reason: "Swap" })
-    call_time(:post, "schedule_board/presets/#{preset}/archive")
+    call_schedule(:get, "schedule_board")
+    call_schedule(:post, "schedule_board/shifts/#{shift}/clear", { reason: "Swap" })
+    call_schedule(:post, "schedule_board/presets/#{preset}/archive")
+  end
+
+  # p3.05 (#878): the shared schedule board actions reach the client namespace.
+  def pay_fields = /pay_rate|pay_type|pay_frequency|hourly_rate|salary/
+
+  # A successful client schedule response never carries pay or money fields.
+  def call_schedule(verb, path, params = {}, **options)
+    body = call_time(verb, path, params, **options)
+    expect(response.body).not_to match(pay_fields), "#{verb} #{path} disclosed a pay field"
+    body
+  end
+
+  def seed_week!
+    presets = call_schedule(:post, "schedule_board/presets/suggested", {}, status: 201).fetch("presets")
+    expect(presets.map { |preset| preset["name"] }).to match_array(%w[Morning Mid Closing])
+    ids = presets.to_h { |preset| [ preset["name"], preset["id"] ] }
+    shifts = call_schedule(:post, "schedule_board/shifts",
+      { employee_ids: [ worker.id ], work_dates: %w[2026-12-08 2026-12-09], preset_id: ids["Morning"] }, status: 201).fetch("scheduled_shifts")
+    [ ids, shifts ]
+  end
+
+  def schedule_counts
+    TenantScope.with_company(company.id) { [ TimekeepingScheduledShift.count, TimekeepingSchedulePreset.count ] }
+  end
+
+  it "lets a client manager add suggested presets, copy a week, edit a shift and clear one day" do
+    ids, shifts = seed_week!
+    expect(call_schedule(:post, "schedule_board/presets/suggested", {}, status: 201)).to include("presets" => [], "skipped_names" => %w[Morning Mid Closing])
+
+    copied = call_schedule(:post, "schedule_board/copy_week",
+      { source_week_start: "2026-12-06", target_week_start: "2026-12-13", expected_count: 2 }, status: 201)
+    expect(copied).to include("created_count" => 2, "skipped" => [])
+    expect(call_schedule(:get, "schedule_board", { week_start: "2026-12-13" }).fetch("workers").flat_map { |row| row["shifts"] }.size).to eq(2)
+
+    edited = call_schedule(:post, "schedule_board/shifts/#{shifts.first['id']}/replace", { preset_id: ids["Closing"], reason: "Swapped to close" })
+    expect(edited.dig("scheduled_shift", "preset_id")).to eq(ids["Closing"])
+    expect(edited.dig("cleared_scheduled_shift", "status")).to eq("cleared")
+
+    board = call_schedule(:get, "schedule_board", { week_start: "2026-12-06" })
+    day_ids = board.fetch("workers").flat_map { |row| row["shifts"] }
+      .select { |shift| shift["work_date"] == "2026-12-09" && shift["status"] == "scheduled" && !shift["worked"] }.map { |shift| shift["id"] }.sort
+    expect(day_ids.size).to eq(1)
+    cleared = call_schedule(:post, "schedule_board/clear_week",
+      { week_start: "2026-12-06", work_date: "2026-12-09", reason: "Closed", expected_count: 1, expected_clearable_shift_ids: day_ids })
+    expect(cleared).to include("cleared_count" => 1)
+    call_schedule(:post, "schedule_board/clear_week",
+      { week_start: "2026-12-06", work_date: "2026-12-09", reason: "Closed", expected_count: 1 }, status: 422)
+    expect(response.body).not_to match(pay_fields)
+  end
+
+  it "keeps staff-only leave summaries off the client schedule board" do
+    seed_week!
+    TenantScope.with_company(company.id) do
+      subject = TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: worker.id)
+      guam = Time.find_zone!("Pacific/Guam")
+      request = TimekeepingLeaveRequest.create!(
+        company: company, clock_subject: subject, employee: worker, requested_by_user: admin, leave_type: "sick",
+        start_date: Date.new(2026, 12, 10), end_date: Date.new(2026, 12, 10), starts_at: guam.local(2026, 12, 10), ends_at: guam.local(2026, 12, 11)
+      )
+      TimekeepingLeaveRequestEvent.create!(company: company, leave_request: request, version: 0, event_type: "submitted",
+        to_status: "pending", actor_user: admin, actor_role: "worker", created_at: Time.current)
+    end
+
+    board = call_schedule(:get, "schedule_board", { week_start: "2026-12-06" })
+    expect(board.fetch("workers").map { |row| row["employee_id"] }).to include(worker.id)
+    expect(board.fetch("workers").flat_map(&:keys)).not_to include("leave")
+    expect(response.body).not_to match(/leave_type|Sick/)
+
+    # The staff board still shows it.
+    get "/api/v1/admin/timekeeping_schedule_board", params: { week_start: "2026-12-06" }, headers: headers_for(admin)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("workers").flat_map { |row| row["leave"] || [] }.map { |row| row["leave_type"] }).to eq([ "sick" ])
+  end
+
+  it "refuses every new schedule write for a client viewer with no writes" do
+    ids, shifts = seed_week!
+    before = schedule_counts
+    headers = headers_for(viewer)
+    {
+      "schedule_board/presets/suggested" => {},
+      "schedule_board/copy_week" => { source_week_start: "2026-12-06", target_week_start: "2026-12-13", expected_count: 2 },
+      "schedule_board/shifts/#{shifts.first['id']}/replace" => { preset_id: ids["Closing"], reason: "Swap" },
+      "schedule_board/clear_week" => { week_start: "2026-12-06", work_date: "2026-12-08", reason: "Closed", expected_count: 1,
+                                       expected_clearable_shift_ids: [ shifts.first["id"] ] }
+    }.each do |path, body|
+      process(:post, "/api/v1/client/timekeeping_#{path}", params: body, headers: headers, as: :json)
+      expect(response.status).to eq(403), path
+      expect(response.parsed_body["code"]).to eq("client_view_only")
+      expect(response.body).not_to match(pay_fields)
+    end
+    expect(schedule_counts).to eq(before)
+  end
+
+  it "keeps the new schedule writes closed to another company and to a company with the phone clock off" do
+    ids, shifts = seed_week!
+    before = schedule_counts
+    off = create_live_demo_company(organization: organization, name: "Phone clock off", fixture_key: "phone-clock-off")
+    stranger = create(:user, organization: organization, company: off, role: :client, client_access_level: "manager",
+      email: "stranger@client-time.example", clerk_id: "user_time_stranger")
+    CompanyAssignment.create!(user: stranger, company: off)
+    bodies = {
+      "schedule_board/presets/suggested" => {},
+      "schedule_board/copy_week" => { source_week_start: "2026-12-06", target_week_start: "2026-12-13", expected_count: 2 },
+      "schedule_board/shifts/#{shifts.first['id']}/replace" => { preset_id: ids["Closing"], reason: "Swap" },
+      "schedule_board/clear_week" => { week_start: "2026-12-06", work_date: "2026-12-08", reason: "Closed", expected_count: 1,
+                                       expected_clearable_shift_ids: [ shifts.first["id"] ] }
+    }
+    bodies.each do |path, body|
+      url = "/api/v1/client/timekeeping_#{path}"
+      process(:post, url, params: body, headers: headers_for(stranger, target: company), as: :json)
+      cross_company = [ response.status, response.body ]
+      expect(cross_company.first).to eq(403), "#{path} across companies"
+      expect(cross_company.last).not_to match(pay_fields), "#{path} across companies disclosed a pay field"
+      process(:post, url, params: body, headers: headers_for(stranger, target: off), as: :json)
+      expect(response.status).to eq(404), "#{path} with the phone clock off"
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+      expect(response.body).not_to match(pay_fields)
+    end
+    expect(schedule_counts).to eq(before)
   end
 
   it "records live time and sees the whole team without any reviewer grants" do
@@ -185,6 +315,43 @@ RSpec.describe "Client portal Time workspace", type: :request do
     expect(response.body).to include(worker.full_name)
     call_time(:post, "team/staff_assisted_clock_outs", punch.merge(action_key: "clock-out", shift_id: id, clocked_out_at: "2026-12-07T13:00:00+10:00"))
     expect(call_time(:get, "team/activity").fetch("recordable_workers")).to include(include("employee_id" => worker.id))
+  end
+
+  it "never sends clock rules, hours alerts or category switches to the client portal, even on a demo company (p3.02)" do
+    id = call_time(:post, "team/staff_assisted_clock_ins",
+      { employee_id: worker.id, reason: "Phone unavailable", action_key: "rules-in", clocked_in_at: "2026-12-07T09:00:00+10:00" },
+      status: 201).dig("shift", "id")
+    TenantScope.with_company(company.id) do
+      expect(Timekeeping::ClockRules.available?(company)).to be(true)
+      TimekeepingClockRule.create!(company: company, early_clock_in_minutes: 0, schedule_required: true,
+        daily_alert_minutes: 1, weekly_alert_minutes: 1, updated_by_user: admin)
+      category = TimekeepingWorkCategory.create!(company: company, name: "Rules Prep", code: "RP", status: "active", created_by_user: admin)
+      shift = TimekeepingShift.find(id)
+      TimekeepingWorkCategorySwitch.create!(
+        company: company, clock_subject: shift.clock_subject, shift: shift, employee: worker, sequence_number: 1,
+        to_work_category: category, to_work_category_name: category.name, switched_at: Time.zone.parse("2026-12-07T10:00:00+10:00"),
+        work_date: Date.new(2026, 12, 7), timezone: "Pacific/Guam", capture_channel: "manual_recovery", actor_user: admin,
+        client_action_key: "rules-switch", request_fingerprint: "b" * 64, reason: "Inserted for the client check", created_at: Time.current
+      )
+    end
+
+    row = call_time(:get, "team/whos_working").fetch("working").sole
+    expect(row.keys).not_to include("work_category_id", "allowed_work_categories")
+    queue = call_time(:get, "reviews")
+    expect(queue.fetch("summary")).not_to have_key("hours_alert_count")
+    expect(queue.fetch("shifts").sole.keys).not_to include("hours_alert", "work_category")
+    detail = call_time(:get, "reviews/shifts/#{id}").fetch("shift")
+    expect(detail.keys).not_to include("hours_alert", "work_category")
+    expect(detail.fetch("history").pluck("kind")).not_to include("work_category_switch")
+    expect(response.body).not_to match(/Rules Prep|Inserted for the client check|threshold_minutes|pay_rate/)
+
+    process(:get, "/api/v1/client/timekeeping_clock_rules", headers: headers_for)
+    expect(response).to have_http_status(:not_found)
+    process(:post, "/api/v1/client/timekeeping_team/staff_assisted_category_switches", headers: headers_for, as: :json,
+      params: { employee_id: worker.id, shift_id: id, action_key: "client-switch", work_category_id: "1", switched_at: "2026-12-07T11:00:00+10:00",
+                reason: "Try" })
+    expect(response).to have_http_status(:not_found)
+    expect(TenantScope.with_company(company.id) { TimekeepingWorkCategorySwitch.where(company_id: company.id).count }).to eq(1)
   end
 
   it "keeps the audit group out of both portals without hiding an actual archived group with the same name" do
@@ -247,6 +414,12 @@ RSpec.describe "Client portal Time workspace", type: :request do
     end
     bulk = { action_key: "bulk-review", review_status: "approved", reason: "Verified", items: [ revision(id).merge(shift_id: id) ] }
     expect(call_time(:post, "reviews/bulk_decisions", bulk).dig("summary", "saved")).to eq(1)
+
+    # The batch covers a shift with no review group; a client manager sees it and can undo it (p3.09).
+    batch_id = call_time(:get, "reviews/batches").fetch("batches").sole.fetch("id")
+    undone = call_time(:post, "reviews/batches/#{batch_id}/undo", { action_key: "undo-bulk", reason: "Recheck" })
+    expect(undone.fetch("summary")).to include("reverted" => 1, "preserved" => 0)
+    expect(call_time(:get, "reviews").dig("shifts", 0, "current_review_status")).to eq("pending")
   end
 
   it "attests exceptions and filters both fresh and replayed employer evidence" do

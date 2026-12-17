@@ -10,6 +10,9 @@ class TenantSubdomainRegistry
   TERMS_PATH = %r{\A/api/v1/public/employee_terms(?:/(?:terms|privacy)/[1-9]\d{0,5})?/?\z}
   TERMS_METHODS = %w[GET OPTIONS].freeze
   PORTAL_PATH = %r{\A/api/v1/(?:auth|employee|kiosk)/}
+  # An emailed pay stub link's page (#880): no credentials, POST only.
+  STATEMENT_LINK_PATH = %r{\A/api/v1/public/statement_links/(?:lookup|download)/?\z}
+  STATEMENT_LINK_METHODS = %w[POST OPTIONS].freeze
   BRANDING_METHODS = %w[GET HEAD OPTIONS].freeze
   MANIFEST_PATH = %r{\A/api/v1/public/tenant_branding/manifest(?:/[a-z0-9-]+\.webmanifest)?/?\z}
   MANIFEST_METHODS = %w[GET HEAD OPTIONS].freeze
@@ -120,9 +123,20 @@ class TenantSubdomainRegistry
       primary_color: hex_color(branding["primary_color"]),
       accent_color: hex_color(branding["accent_color"]),
       main_phone: (company.phone.to_s.strip.presence unless branding["show_main_phone"] == false),
-      demo: company.demo?
+      demo: company.demo?,
+      # Whether sign-up offers "Use my phone number instead" (the API still decides).
+      phone_sign_in: phone_sign_in_for(company)
     }
   end
+
+  # Read in the company's own tenant scope when the caller (the public
+  # branding request) has none.
+  def self.phone_sign_in_for(company)
+    return EmployeeLinks.phone_sign_in_allowed?(company) if TenantScope.current
+
+    TenantScope.with_company(company.id) { EmployeeLinks.phone_sign_in_allowed?(company) }
+  end
+  private_class_method :phone_sign_in_for
 
   # W3C Web App Manifest for an enabled company's employee subdomain, or nil
   # when the subdomain is disabled, unknown, or inactive.

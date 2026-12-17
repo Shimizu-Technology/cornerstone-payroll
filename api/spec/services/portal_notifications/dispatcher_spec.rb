@@ -287,6 +287,27 @@ RSpec.describe PortalNotifications::Dispatcher, :portal_notifications do
     end
   end
 
+  # M1.3 regression: a local production copy's capture is never "sent".
+  it "records a local production copy's capture as skipped (local_captured), not sent" do
+    with_portal_email(transport: nil) do
+      allow(StagingMailTransport).to receive(:available?).and_return(true)
+      allow(StagingMailTransport).to receive(:deliver).and_return({ "id" => "local-1", "local_captured" => true, "message_id" => "msg-1" })
+      client_message!
+      dispatch_at(3.minutes.from_now)
+      expect(deliveries_for(staff).sole).to have_attributes(status: "skipped", skip_reason: "local_captured", sent_at: nil, provider_message_id: nil)
+    end
+  end
+
+  it "still records a provider acceptance as sent with its message id" do
+    with_portal_email(transport: nil) do
+      allow(StagingMailTransport).to receive(:available?).and_return(true)
+      allow(StagingMailTransport).to receive(:deliver).and_return({ "id" => "re_accepted" })
+      client_message!
+      dispatch_at(3.minutes.from_now)
+      expect(deliveries_for(staff).sole).to have_attributes(status: "sent", provider_message_id: "re_accepted")
+    end
+  end
+
   it "skips when delivery is enabled but email is not configured" do
     with_portal_email(transport: nil, from: nil) do
       client_message!

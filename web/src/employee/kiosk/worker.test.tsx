@@ -289,6 +289,15 @@ describe('immediate tap-time save and audited Undo (Item 5)', () => {
     expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
   });
 
+  it('offers no Undo after an automatic approval ended the undo window', async () => {
+    await boot();
+    api.clockOut.mockResolvedValue(clockOutResult({ undo_available: false }));
+    await signIn(session(working()));
+    await tap('Clock out');
+    expect(heading("You're clocked out")).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull();
+  });
+
   it('shows a clear alert if Undo expires on the server', async () => {
     await boot();
     vi.spyOn(kioskApi, 'undoAction').mockRejectedValue(new KioskApiError('expired', 409, 'undo_window_expired'));
@@ -767,7 +776,7 @@ describe('tap safety matrix (4.22, 11.2 #20)', () => {
         active_break: { id: '88', break_type: 'unpaid_meal', started_at: '2026-12-07T08:26:00+10:00', open_check: { state: 'ok' } },
       })),
       trigger: () => screen.getByRole('button', { name: 'Back to work, End my break' }),
-      expectAfter: () => expect(heading('Did you do any work on your break?')).toBeTruthy(),
+      expectAfter: () => expect(heading('Were you completely off duty for your entire lunch break?')).toBeTruthy(),
     },
     {
       name: '"Yes, still working" → actions',

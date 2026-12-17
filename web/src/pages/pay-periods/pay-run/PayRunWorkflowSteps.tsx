@@ -33,7 +33,7 @@ function Step({ id, title, number, current, summary, children, savedStatus }: { 
 
 export function PayRunSteps({ sections }: { sections: PayRunSections }) {
   const { payPeriod } = sections.processing;
-  const state = payRunSteps(payPeriod);
+  const state = payRunSteps(payPeriod, sections.processing.sourceHold);
   const hours = sections.results.payrollItems.reduce((sum, item) => sum + sections.results.payrollItemDisplayedHours(item), 0);
   const committedAt = payPeriod.committed_at || payPeriod.lifecycle?.committed?.timestamp;
   const hasFeedback = Boolean((sections.feedback.error && payRunErrorHasDetail(sections.feedback)) || sections.feedback.calendarRefreshError || sections.feedback.worksheetRefreshWarning || sections.feedback.savedImportReloadRequired || sections.feedback.calculationFailures.length);

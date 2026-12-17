@@ -5,6 +5,10 @@ class PayrollItem < ApplicationRecord
   include TrainingBaselineImmutable
   PAYROLL_ADJUSTMENTS_SOURCE_KEY = "payroll_adjustments_source"
   CUSTOM_EARNINGS_SOURCE_KEY = "custom_earnings_source"
+  # Kept as saved on each rate bucket. regular_pay and overtime_pay are the
+  # exact cents Payroll time recorded and exact_rate the rate they were
+  # computed at (Timekeeping::NativeExactPay decides which paychecks use them).
+  PASSTHROUGH_WAGE_RATE_KEYS = %w[source_bucket_key source_lines regular_pay overtime_pay exact_rate].freeze
   EMPLOYEE_DEFAULT_ADJUSTMENTS_SOURCE = "employee_default"
   MANUAL_ADJUSTMENTS_SOURCE = "manual"
   FLOOR_CAPPED_LOANS_KEY = "floor_capped_loan_payments"
@@ -30,6 +34,7 @@ class PayrollItem < ApplicationRecord
   has_many :payroll_item_earnings, dependent: :destroy
   has_many :payroll_item_field_entries, dependent: :destroy
   has_many :loan_schedule_lines, class_name: "PayrollItemLoanScheduleLine", dependent: :delete_all
+  has_many :certified_lines, class_name: "PayrollItemCertifiedLine", dependent: :delete_all
   has_many :loan_transactions, dependent: :nullify
   has_many :payroll_liability_entries, dependent: :restrict_with_error
   has_many :payroll_time_allocations, dependent: :destroy
@@ -94,6 +99,7 @@ class PayrollItem < ApplicationRecord
   validate :payroll_adjustments_are_valid
   validate :imported_source_inputs_reconcile
   validate :native_clock_preview_is_non_payable
+  validate :certified_hours_unchanged, on: :update
 
   # Validate that each employee only appears once per pay period
   validates :employee_id, uniqueness: { scope: :pay_period_id }
@@ -201,12 +207,16 @@ class PayrollItem < ApplicationRecord
 
   # A verified package prepares a check without asserting that paper was printed.
   # Keep updated_at stable: the package manifest snapshots the rendering inputs.
+  # Package generation holds the check write lock already; the lock is then free.
   def mark_package_prepared!(user:, ip_address: nil)
     ensure_financial_source_payment_ready!
     return if check_prepared_at.present? && check_prepared_source_updated_at == updated_at
 
-    update_columns(check_prepared_at: Time.current, check_prepared_source_updated_at: updated_at)
-    check_events.create!(user: user, event_type: "prepared", check_number: check_number, ip_address: ip_address)
+    ApplicationRecord.transaction do
+      CheckWriteLock.lock!(company_id: company_id, pay_period_ids: [ pay_period_id ])
+      update_columns(check_prepared_at: Time.current, check_prepared_source_updated_at: updated_at)
+      check_events.create!(user: user, event_type: "prepared", check_number: check_number, ip_address: ip_address)
+    end
   end
 
   # ---------------------------------------------------------------------------
@@ -219,6 +229,7 @@ class PayrollItem < ApplicationRecord
   # @return [Hash] { already_printed: Boolean, event: CheckEvent }
   def mark_printed!(user:, ip_address: nil)
     ApplicationRecord.transaction do
+      CheckWriteLock.lock!(company_id: company_id, pay_period_ids: [ pay_period_id ])
       # One native-time verification under the release fence covers every
       # check below, including the printed event's own validation.
       with_source_release_fence do
@@ -249,16 +260,217 @@ class PayrollItem < ApplicationRecord
     end
   end
 
-  def mark_delivered!(user:, delivered_on:, delivery_method:, attestation:, evidence_reference: nil, note: nil, ip_address: nil)
+  # The check's number or amount changed after someone reviewed it, so their
+  # attestation is about a different check.
+  class ReviewedCheckChanged < ArgumentError
+    def initialize(message = "A check changed since you opened this (its number, amount, payee or address, or it was reissued). Review and try again.")
+      super
+    end
+  end
+
+  # The issue date is in another calendar year than the check's date. Real for
+  # a late-December payday handed out in January, so it needs a confirmation.
+  class IssueYearConfirmationRequired < ArgumentError; end
+
+  REVIEW_REQUIRED_MESSAGE = "Refresh and review the check before recording it as issued"
+
+  # Only these count as a yes on payment evidence; "no", "false", "0" and a
+  # missing value are all a no.
+  AFFIRMATIVE_VALUES = [ true, "true", "1" ].freeze
+
+  def self.affirmed?(value)
+    AFFIRMATIVE_VALUES.include?(value)
+  end
+
+  # Marks every unprinted check in a committed pay period printed, under the
+  # check write lock and in ascending id order. Returns how many.
+  def self.mark_all_printed!(pay_period, user:, ip_address: nil)
     ApplicationRecord.transaction do
-      with_source_release_fence do
-        mark_delivered_under_fence!(user: user, delivered_on: delivered_on, delivery_method: delivery_method,
-          attestation: attestation, evidence_reference: evidence_reference, note: note, ip_address: ip_address)
+      CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
+      # One fenced native-time verification covers every check (p2.10).
+      PayrollSourceFreshness.fence_release!(pay_period) do
+        pay_period.payroll_items.unprinted.with_check_number.order(:id).to_a.each do |item|
+          item.mark_printed!(user: user, ip_address: ip_address)
+        end.size
       end
     end
+  end
+
+  # Logs a batch PDF download for each check, in one INSERT. Under the check
+  # write lock first: the insert's foreign keys share-lock the company and
+  # each paycheck, so without it a download could hold paychecks while bulk
+  # printing holds the company. Rows go in payroll item id order like every
+  # other check writer, whatever order the PDF uses. Payment readiness is
+  # verified once under the native-time release fence (p2.10).
+  def self.record_batch_download!(pay_period, items, user:, ip_address: nil)
+    items = items.sort_by(&:id)
+    return 0 if items.empty?
+
+    ApplicationRecord.transaction do
+      CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
+      PayrollSourceFreshness.fence_release!(pay_period) do
+        policy = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy
+        policy.preloading_retirements(pay_period.company, items.map(&:id)) do
+          items.reject(&:voided?).each(&:ensure_financial_source_payment_ready!)
+        end
+        # p5.04: a detached AIRE check is re-read under lock before its bytes are served.
+        Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.verify_batch!(pay_period, items)
+        now = Time.current
+        CheckEvent.insert_all!(items.map do |item|
+          { payroll_item_id: item.id, company_id: item.company_id, user_id: user.id, event_type: "batch_downloaded",
+            check_number: item.check_number, ip_address: ip_address, effective_on: PayrollBusinessClock.today,
+            details: {}, created_at: now, updated_at: now }
+        end)
+        items.size
+      end
+    end
+  end
+
+  # The handoff details every delivery needs, checked the same way for one
+  # check or a batch. Returns the issue date.
+  def self.delivery_issue_date!(delivered_on:, delivery_method:, attestation:)
+    raise ArgumentError, "Confirm the delivery attestation" unless affirmed?(attestation)
+    raise ArgumentError, "Select how the check was delivered" unless CheckEvent::DELIVERY_EVIDENCE_TYPES.include?(delivery_method.to_s)
+
+    effective_on = Date.iso8601(delivered_on.to_s)
+    raise ArgumentError, "Issue date cannot be in the future" if effective_on > PayrollBusinessClock.today
+
+    effective_on
   rescue Date::Error
     raise ArgumentError, "Delivery date is invalid"
   end
+
+  # An issue date against the payroll it pays: never before the pay period
+  # starts, and a release in another year than the check date (the pay
+  # date's year; check dates can't leave it) needs year_change_confirmed.
+  # Returns true when that confirmation was needed and given.
+  def self.check_issue_date_for_period!(effective_on, pay_period, year_change_confirmed:)
+    if pay_period.start_date && effective_on < pay_period.start_date
+      raise ArgumentError, "Issue date cannot be before the pay period starts (#{pay_period.start_date.strftime('%b %-d, %Y')})"
+    end
+
+    check_year = pay_period.pay_date&.year
+    return false if check_year.nil? || check_year == effective_on.year
+    return true if affirmed?(year_change_confirmed)
+
+    raise IssueYearConfirmationRequired,
+      "This check is dated #{check_year} but was released in #{effective_on.year}. Confirm the date is right."
+  end
+
+  # The reviewed net amount as a decimal, or nil when it is missing or not a number.
+  def self.reviewed_amount(value)
+    return nil if value.nil? || value.is_a?(Hash) || value.is_a?(Array) || value.to_s.strip.empty?
+
+    amount = BigDecimal(value.to_s.strip)
+    amount.finite? ? amount : nil
+  rescue ArgumentError, TypeError
+    nil
+  end
+
+  # The instrument fingerprint for this check alone (CheckIssueReview).
+  def issue_fingerprint
+    CheckIssueReview.new([ self ]).fingerprint(self)
+  end
+
+  # Records this check issued. "Record issued" attests that a specific
+  # physical check was released, so every caller passes the check number,
+  # net amount and instrument fingerprint (CheckIssueReview) the person
+  # reviewed; all three are compared under the row lock.
+  def mark_delivered!(user:, delivered_on:, delivery_method:, attestation:, expected_check_number:, expected_net_pay:,
+    expected_fingerprint:, evidence_reference: nil, note: nil, ip_address: nil, year_change_confirmed: false)
+    raise ArgumentError, REVIEW_REQUIRED_MESSAGE unless reviewed_fields_present?(expected_check_number, expected_net_pay, expected_fingerprint)
+    raise ArgumentError, "Check actions are only available for committed pay periods" unless pay_period.committed?
+
+    effective_on = self.class.delivery_issue_date!(delivered_on: delivered_on, delivery_method: delivery_method, attestation: attestation)
+    year_confirmed = self.class.check_issue_date_for_period!(effective_on, pay_period, year_change_confirmed: year_change_confirmed)
+    ApplicationRecord.transaction do
+      CheckWriteLock.lock!(company_id: company_id, pay_period_ids: [ pay_period_id ])
+      with_source_release_fence do
+        # LiveLegacyWork's company lock, already satisfied by the check write
+        # lock, before this paycheck's row lock (p4.02, #893).
+        Timekeeping::Cutover::LiveLegacyWork.with_company_lock(company) do
+          lock!
+          deliver_locked!(user: user, effective_on: effective_on, year_confirmed: year_confirmed, delivery_method: delivery_method,
+            evidence_reference: evidence_reference, note: note, ip_address: ip_address,
+            expected_check_number: expected_check_number, expected_net_pay: expected_net_pay, expected_fingerprint: expected_fingerprint)
+        end
+      end
+    end
+  end
+
+  # The part of a delivery that needs this row locked. The caller holds the
+  # check write lock, the release fence, LiveLegacyWork's company lock and
+  # this row's lock, and has checked the shared handoff details (effective_on,
+  # year_confirmed). review: the request's CheckIssueReview, built after the
+  # row locks; one is built here when the caller has none.
+  def deliver_locked!(user:, effective_on:, year_confirmed:, delivery_method:, evidence_reference:, note:, ip_address:,
+    expected_check_number:, expected_net_pay:, expected_fingerprint:, review: nil)
+    CheckWriteLock.require_held!(company_id: company_id, pay_period_id: pay_period_id)
+    raise ArgumentError, REVIEW_REQUIRED_MESSAGE unless reviewed_fields_present?(expected_check_number, expected_net_pay, expected_fingerprint)
+    review ||= CheckIssueReview.new([ self ])
+    raise ArgumentError, "Cannot mark a voided check as delivered" if voided?
+    raise ArgumentError, "This paycheck was reversed" unless payroll_included?
+
+    # What was reviewed must be this check before anything can be recorded or
+    # replayed: its number and amount, and its fingerprint as recorded by an
+    # earlier delivery of it or as it is now. A retry of the recorded
+    # delivery passes even if the payee's address changed since; a stale or
+    # renumbered check is refused here, so LegacyContinuityGuard never
+    # replays a receipt to a request about a different check.
+    fingerprint = review.fingerprint(self)
+    existing = review.delivery_for(self)
+    known = [ existing&.details&.[]("reviewed_fingerprint"), fingerprint ].compact
+    unless matches_review?(expected_check_number, expected_net_pay) &&
+        known.any? { |value| ActiveSupport::SecurityUtils.secure_compare(value, expected_fingerprint.to_s.strip) }
+      raise ReviewedCheckChanged
+    end
+
+    # Prior-period issuance under a native_active period ownership fence is
+    # late legacy work (p4.02, #893), one or many checks alike: it runs
+    # through LegacyContinuityGuard after this row's lock.
+    receipt_evidence = { "check_number" => check_number, "delivered_on" => effective_on.iso8601,
+      "delivery_method" => delivery_method.to_s, "evidence_reference" => evidence_reference.to_s.strip.presence }
+    with_legacy_cutover_guard("receipt", key_parts: [ "check_receipt", check_number ], evidence: receipt_evidence,
+      outcome: lambda { |result|
+        { "status" => "received", "receipt_id" => result[:event].id, "payroll_item_id" => id,
+          "result_code" => result[:already_delivered] ? "no_change" : "receipt_recorded" }
+      },
+      replay: ->(outcome) { { already_delivered: true, event: check_events.find(outcome.fetch("receipt_id")) } }) do
+      record_reviewed_delivery!(review: review, fingerprint: fingerprint, existing: existing, user: user, effective_on: effective_on,
+        year_confirmed: year_confirmed, delivery_method: delivery_method, evidence_reference: evidence_reference, note: note,
+        ip_address: ip_address)
+    end
+  end
+
+  # Records the delivered event for a check whose review deliver_locked! has
+  # already matched. A retry of a check already issued under this number is
+  # that issue: it returns the recorded event, even if older history marks
+  # the number. Only new issuance is checked against everything below.
+  def record_reviewed_delivery!(review:, fingerprint:, existing:, user:, effective_on:, year_confirmed:, delivery_method:,
+    evidence_reference:, note:, ip_address:)
+    return { already_delivered: true, event: existing } if existing
+
+    # A dead instrument's number can't be released again, even if older data carries it.
+    raise ArgumentError, Company.retired_check_number_message(check_number) if review.retired?(self)
+    ensure_financial_source_payment_ready!
+    unless check_printed_at.present? || (check_prepared? && review.package_current?(self))
+      raise ArgumentError, "Generate a current check package before marking it delivered"
+    end
+
+    event = check_events.create!(
+      user: user,
+      event_type: "delivered",
+      check_number: check_number,
+      effective_on: effective_on,
+      evidence_type: delivery_method,
+      evidence_reference: evidence_reference.to_s.strip.presence,
+      reason: note.to_s.strip.presence,
+      details: { attested: true, reviewed_fingerprint: fingerprint }.merge(year_confirmed ? { issue_year_confirmed: true } : {}),
+      ip_address: ip_address
+    )
+    { already_delivered: false, event: event }
+  end
+  private :record_reviewed_delivery!
 
   # Void this check.  Does NOT delete the record.
   # @param user [User]   the admin performing the void
@@ -272,6 +484,13 @@ class PayrollItem < ApplicationRecord
   def ensure_financial_source_payment_ready!
     TimeTracking::FinancialCorrectionService.require_payment_ready!(self)
     PayrollSourceFreshness.require_release_ready!(pay_period)
+    # p5.04: a replacement check is released only while the check it replaced
+    # is still blocked, and a check proof retired is never released, even
+    # after the flag is turned off; never queried for a live real company in
+    # production.
+    if Timekeeping::Retirement::DetachedCheckCorrectionGate.eligible_scope?(company)
+      Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.verify_release!(self)
+    end
   rescue TimeTracking::FinancialCorrectionService::Error, PayrollSourceFreshness::Error => e
     raise ArgumentError, e.message
   end
@@ -295,6 +514,52 @@ class PayrollItem < ApplicationRecord
   # printed in one year and reported in the other. nil when the date fits.
   # A committed payroll's pay date can't change tax year, so its fix is a
   # check date in that year or a void and re-run.
+  # docs/certified-payroll/CALCULATION_DESIGN.md §1.4 step 4: the certified
+  # calculator may write a marked paycheck's worked hours only inside this
+  # block, and only for this paycheck. The database trigger reads the same
+  # permission from a transaction-local setting, restored on the way out.
+  CERTIFIED_CALCULATION_SETTING = "cornerstone.certified_calculation_item"
+
+  def self.writing_certified_hours(item)
+    ids = (ActiveSupport::IsolatedExecutionState[:certified_calculation_item_ids] ||= [])
+    setting = connection.quote(CERTIFIED_CALCULATION_SETTING)
+    previous = connection.select_value("SELECT current_setting(#{setting}, true)")
+    connection.select_value("SELECT set_config(#{setting}, #{connection.quote(item.id.to_s)}, true)")
+    ids.push(item.id)
+    begin
+      yield
+    ensure
+      ids.pop
+      begin
+        connection.select_value("SELECT set_config(#{setting}, #{connection.quote(previous.to_s)}, true)")
+      rescue ActiveRecord::StatementInvalid
+        nil # The transaction is aborting; its rollback restores the setting.
+      end
+    end
+  end
+
+  def self.writing_certified_hours_for?(item)
+    item.id && Array(ActiveSupport::IsolatedExecutionState[:certified_calculation_item_ids]).last == item.id
+  end
+
+  # The worked part of a paycheck as the trigger compares it: scalar regular
+  # and overtime hours, and each rate bucket's regular and overtime hours by
+  # identity, leaving out buckets with none. Holiday and PTO aren't part of it.
+  def self.certified_worked_hours(hours_worked, overtime_hours, custom_columns_data)
+    data = custom_columns_data.is_a?(Hash) ? custom_columns_data.stringify_keys : {}
+    buckets = Array(data["wage_rate_hours"]).filter_map do |entry|
+      next unless entry.is_a?(Hash)
+
+      entry = entry.stringify_keys
+      regular = BigDecimal(entry["regular_hours"].presence&.to_s || "0", exception: false) || BigDecimal("0")
+      overtime = BigDecimal(entry["overtime_hours"].presence&.to_s || "0", exception: false) || BigDecimal("0")
+      next if regular.zero? && overtime.zero?
+
+      [ (entry["employee_wage_rate_id"].presence || entry["source_bucket_key"].presence || entry["label"]).to_s, regular, overtime ]
+    end
+    [ BigDecimal(hours_worked.to_s.presence || "0"), BigDecimal(overtime_hours.to_s.presence || "0"), buckets.sort ]
+  end
+
   def self.check_date_year_problem(check_date, pay_period)
     pay_date = pay_period&.pay_date
     return if check_date.blank? || pay_date.blank? || check_date.year == pay_date.year
@@ -346,7 +611,10 @@ class PayrollItem < ApplicationRecord
   end
 
   def void!(user:, reason:, ip_address: nil, payroll_obligation_retained: true)
-    message = payroll_obligation_retained ? TimeTracking::PaymentCancellationBridge.blocker_for(self) : TimeTracking::PaymentCancellationBridge.resolution_blocker_for(self)
+    # p5.04: a detached AIRE check is retired by bank proof, checked under
+    # lock below, never by the detached source's cancellation support.
+    detached = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.applies?(self)
+    message = payroll_obligation_retained && !detached ? TimeTracking::PaymentCancellationBridge.blocker_for(self) : TimeTracking::PaymentCancellationBridge.resolution_blocker_for(self)
     raise ArgumentError, message if message
     raise ArgumentError, "This paycheck has already been reversed" unless payroll_included?
     raise ArgumentError, "This item has an exact source accounting correction. Voiding is held until its disposition and source receipt can be reversed together; review the linked correction with payroll support." if source_accounting_correction_linked?
@@ -356,36 +624,60 @@ class PayrollItem < ApplicationRecord
     raise ArgumentError, "No check number assigned" if check_number.blank?
     raise ArgumentError, "Void reason is required (minimum 10 characters)" if reason.blank? || reason.length < 10
 
+    # The check write lock (organization, company, pay period) first, then
+    # LiveLegacyWork's company lock, which it already satisfies, so a
+    # prior-period void under a native_active fence keeps the fence
+    # transitions' lock order (p4.02, #893) with no second or stronger
+    # organization or company lock. Reversal and payroll void callers already
+    # hold both.
     ApplicationRecord.transaction do
-      lock! # SELECT ... FOR UPDATE to prevent concurrent double-void
-      message = payroll_obligation_retained ? TimeTracking::PaymentCancellationBridge.blocker_for(self) : TimeTracking::PaymentCancellationBridge.resolution_blocker_for(self)
-      raise ArgumentError, message if message
-      raise ArgumentError, "This paycheck has already been reversed" unless payroll_included?
-      raise ArgumentError, "This item has an exact source accounting correction; review the linked correction before voiding" if source_accounting_correction_linked?
-      raise ArgumentError, "Already voided" if voided? # re-check under lock
-      raise ArgumentError, "This payroll check is linked to a duplicate software record; review that reconciliation before voiding" if duplicate_check_linked?
-      raise ArgumentError, "Reverse the clearing evidence before voiding this check" if CheckReconciliationStatus.for(self) == "cleared"
+      CheckWriteLock.lock!(company_id: company_id, pay_period_ids: [ pay_period_id ])
+      Timekeeping::Cutover::LiveLegacyWork.with_company_lock(company) do
+        lock! # SELECT ... FOR UPDATE to prevent concurrent double-void
+        # p5.04: a detached AIRE check is voided only with bank non-clearing proof.
+        detached = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.applies?(self)
+        Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.require_void_authority!(self) if detached
+        message = payroll_obligation_retained && !detached ? TimeTracking::PaymentCancellationBridge.blocker_for(self) : TimeTracking::PaymentCancellationBridge.resolution_blocker_for(self)
+        raise ArgumentError, message if message
+        raise ArgumentError, "This paycheck has already been reversed" unless payroll_included?
+        raise ArgumentError, "This item has an exact source accounting correction; review the linked correction before voiding" if source_accounting_correction_linked?
+        raise ArgumentError, "Already voided" if voided? # re-check under lock
+        raise ArgumentError, "This payroll check is linked to a duplicate software record; review that reconciliation before voiding" if duplicate_check_linked?
+        raise ArgumentError, "Reverse the clearing evidence before voiding this check" if CheckReconciliationStatus.for(self) == "cleared"
 
-      cancel_payment = payroll_obligation_retained && PayrollPaymentMethodEligibility.new(self).check_has_activity?
-      update!(
-        voided: true,
-        voided_at: Time.current,
-        voided_by_user_id: user.id,
-        void_reason: reason
-      )
-      check_events.create!(
-        user: user,
-        event_type: "voided",
-        check_number: check_number,
-        reason: reason,
-        evidence_reference: reason.to_s.strip.first(200),
-        details: {
-          payroll_obligation_retained: payroll_obligation_retained,
-          payment_delivery_change: cancel_payment,
-          original_check_cancelled: cancel_payment
-        },
-        ip_address: ip_address
-      )
+        # A detached check's proof is the cancellation evidence; nothing is sent to the detached source.
+        cancel_payment = payroll_obligation_retained && !detached && PayrollPaymentMethodEligibility.new(self).check_has_activity?
+        # A prior-period void under a native_active fence retires this check
+        # number's instrument key in the cutover ledger.
+        void_evidence = { "check_number" => check_number, "reason_sha256" => Digest::SHA256.hexdigest(reason.to_s),
+          "payroll_obligation_retained" => payroll_obligation_retained }
+        with_legacy_cutover_guard("cancellation", key_parts: [ "check_void", check_number ], payment_key_parts: [ "check", check_number ],
+          evidence: void_evidence,
+          outcome: lambda { |event|
+            { "status" => "cancelled", "cancellation_id" => event.id, "payroll_item_id" => id, "result_code" => "cancelled_in_full" }
+          },
+          replay: ->(outcome) { check_events.find(outcome.fetch("cancellation_id")) }) do
+          update!(
+            voided: true,
+            voided_at: Time.current,
+            voided_by_user_id: user.id,
+            void_reason: reason
+          )
+          check_events.create!(
+            user: user,
+            event_type: "voided",
+            check_number: check_number,
+            reason: reason,
+            evidence_reference: reason.to_s.strip.first(200),
+            details: {
+              payroll_obligation_retained: payroll_obligation_retained,
+              payment_delivery_change: cancel_payment,
+              original_check_cancelled: cancel_payment
+            },
+            ip_address: ip_address
+          )
+        end
+      end
     end
   end
 
@@ -835,6 +1127,7 @@ class PayrollItem < ApplicationRecord
   # Calculate and store all values
   def calculate!(annual_fica_context: nil, preserve_entered_pay_rates: false)
     ApplicationRecord.transaction do
+      refuse_caller_certified_hours!
       PayrollCorrectionPayBasisGuard.validate!(self)
       # Validate a clean copy of the persisted period. Calculating an item built
       # through `pay_period.payroll_items` leaves that unsaved item in the
@@ -865,14 +1158,18 @@ class PayrollItem < ApplicationRecord
         preserve_entered_pay_rates: preserve_entered_pay_rates
       )
       recalculation_required = PayrollCompensationImpact.recalculation_required?(self)
-      calculator.calculate
-      if recalculation_required && PayrollReadinessPolicy.stale_item_rates?(
-          item: self, employee: employee, pay_period: calculation_period, snapshot: calculation_context_snapshot.to_h
-        )
-        self.calculation_context_snapshot = calculation_context_snapshot.merge(PayrollCompensationImpact::RECALCULATION_KEY => true)
+      calculator.certified_payroll.refuse_ordinary_calculation!
+      self.class.writing_certified_hours(self) do
+        calculator.calculate
+        if recalculation_required && PayrollReadinessPolicy.stale_item_rates?(
+            item: self, employee: employee, pay_period: calculation_period, snapshot: calculation_context_snapshot.to_h
+          )
+          self.calculation_context_snapshot = calculation_context_snapshot.merge(PayrollCompensationImpact::RECALCULATION_KEY => true)
+        end
+        save!
       end
-      save!
       LoanSchedules::Lines.sync!(self, calculator.loan_schedule_lines) unless calculator.loan_schedule_lines.nil?
+      CertifiedPayroll::Lines.sync!(self, calculator.certified_lines) unless calculator.certified_lines.nil?
       TimeTracking::SourceEarningsConservation.validate!(self, calculated: true, employee: employee)
     end
   rescue *PayrollCalculationHistory::ERRORS => e
@@ -884,7 +1181,7 @@ class PayrollItem < ApplicationRecord
     Array(entries).map do |entry|
       normalized = normalize_wage_rate_entry(entry)
       {
-        **normalized.stringify_keys.slice("source_bucket_key", "source_lines"),
+        **normalized.stringify_keys.slice(*PASSTHROUGH_WAGE_RATE_KEYS),
         "employee_wage_rate_id" => normalized["employee_wage_rate_id"] || normalized[:employee_wage_rate_id],
         "label" => normalized["label"] || normalized[:label],
         "rate" => (normalized["rate"] || normalized[:rate]).to_f,
@@ -905,7 +1202,7 @@ class PayrollItem < ApplicationRecord
       next if label.blank?
 
       {
-        **normalized.stringify_keys.slice("source_bucket_key", "source_lines"),
+        **normalized.stringify_keys.slice(*PASSTHROUGH_WAGE_RATE_KEYS),
         "employee_wage_rate_id" => normalized["employee_wage_rate_id"] || normalized[:employee_wage_rate_id],
         "label" => label,
         "rate" => round_currency_value(normalized["rate"] || normalized[:rate]).to_f,
@@ -927,39 +1224,27 @@ class PayrollItem < ApplicationRecord
 
   private
 
-  def mark_delivered_under_fence!(user:, delivered_on:, delivery_method:, attestation:, evidence_reference:, note:, ip_address:)
-    ensure_financial_source_payment_ready!
-    raise ArgumentError, "Cannot mark a voided check as delivered" if voided?
-    raise ArgumentError, "Generate a current check package before marking it delivered" unless check_printed_at.present? || (check_prepared? && CheckPackagePreparation.current_for?(self))
-    raise ArgumentError, "Check actions are only available for committed pay periods" unless pay_period.committed?
-    raise ArgumentError, "Confirm the delivery attestation" unless ActiveModel::Type::Boolean.new.cast(attestation)
-    unless CheckEvent::DELIVERY_EVIDENCE_TYPES.include?(delivery_method.to_s)
-      raise ArgumentError, "Select how the check was delivered"
-    end
+  def reviewed_fields_present?(expected_check_number, expected_net_pay, expected_fingerprint)
+    expected_check_number.to_s.strip.present? && self.class.reviewed_amount(expected_net_pay) && expected_fingerprint.is_a?(String) &&
+      expected_fingerprint.strip.present?
+  end
 
-    effective_on = Date.iso8601(delivered_on.to_s)
-    raise ArgumentError, "Issue date cannot be in the future" if effective_on > PayrollBusinessClock.today
+  # Prior-period check work on a company whose period ownership fence is
+  # native_active is late legacy work (p4.02, #893): it runs through
+  # LegacyContinuityGuard with this paycheck as the obligation, a key bound to
+  # the check number and a digest of the request as evidence. Native-period
+  # checks and companies without that fence run the block as before. Called
+  # after this paycheck's row lock, so the guard's advisory locks come last.
+  def with_legacy_cutover_guard(action_type, key_parts:, evidence:, outcome:, replay:, payment_key_parts: nil, &)
+    Timekeeping::Cutover::LiveLegacyWork.call(company: company, period: pay_period, action_type: action_type,
+      obligation_key: "payroll_item:#{id}", key_parts: [ id, *key_parts ],
+      payment_key_parts: payment_key_parts && [ id, *payment_key_parts ],
+      evidence_sha256: Timekeeping::Cutover::LiveLegacyWork.digest(evidence.merge("payroll_item_id" => id)),
+      outcome: outcome, replay: replay, prior_only: true, &)
+  end
 
-    lock!
-    ensure_financial_source_payment_ready!
-    raise ArgumentError, "Cannot mark a voided check as delivered" if voided?
-    raise ArgumentError, "Generate a current check package before marking it delivered" unless check_printed_at.present? || (check_prepared? && CheckPackagePreparation.current_for?(self))
-
-    existing = check_events.find_by(event_type: "delivered", check_number: check_number)
-    return { already_delivered: true, event: existing } if existing
-
-    event = check_events.create!(
-      user: user,
-      event_type: "delivered",
-      check_number: check_number,
-      effective_on: effective_on,
-      evidence_type: delivery_method,
-      evidence_reference: evidence_reference.to_s.strip.presence,
-      reason: note.to_s.strip.presence,
-      details: { attested: true },
-      ip_address: ip_address
-    )
-    { already_delivered: false, event: event }
+  def matches_review?(expected_check_number, expected_net_pay)
+    check_number.to_s == expected_check_number.to_s.strip && net_pay.to_d == self.class.reviewed_amount(expected_net_pay)
   end
 
   def prevent_retired_history_mutation
@@ -1108,6 +1393,35 @@ class PayrollItem < ApplicationRecord
         errors.add(:payroll_adjustments, "must include a label, positive amount, and valid tax treatment")
       end
     end
+  end
+
+  # §1.4 step 2 and M2: the calculator's permission covers only its own
+  # writes, so worked hours a caller changed on a marked paycheck before
+  # calculating (a worksheet or source apply) are refused here, never saved
+  # under that permission (review round 1, GPT 6).
+  def refuse_caller_certified_hours!
+    return unless persisted? && attribute_in_database("certified_calculated_at").present?
+
+    saved = self.class.certified_worked_hours(attribute_in_database("hours_worked"), attribute_in_database("overtime_hours"),
+      attribute_in_database("custom_columns_data"))
+    return if saved == self.class.certified_worked_hours(hours_worked, overtime_hours, custom_columns_data)
+
+    raise CertifiedPayroll::CalculationError, "Regular hours for #{employee&.full_name || 'this employee'} come from certified hours. " \
+      "Change them on the certified hours grid, or reset certified pay."
+  end
+
+  # §1.4 step 2: on a marked paycheck, regular and overtime hours (scalar and
+  # bucket) come from certified hours. An unchanged value isn't a change, so a
+  # worksheet echo passes; holiday and PTO stay editable.
+  def certified_hours_unchanged
+    return if attribute_in_database("certified_calculated_at").nil? || self.class.writing_certified_hours_for?(self)
+
+    saved = self.class.certified_worked_hours(attribute_in_database("hours_worked"), attribute_in_database("overtime_hours"),
+      attribute_in_database("custom_columns_data"))
+    return if saved == self.class.certified_worked_hours(hours_worked, overtime_hours, custom_columns_data)
+
+    errors.add(:base, "Regular hours for #{employee&.full_name || 'this employee'} come from certified hours. " \
+      "Change them on the certified hours grid, or reset certified pay.")
   end
 
   def native_clock_preview_is_non_payable

@@ -21,7 +21,9 @@ module CertifiedPayroll
         projects: projects(company, entries),
         classifications: classifications(company, entries),
         entries: entries.map { |entry| entry(entry, zone) },
-        warnings: pay_period ? warnings(pay_period, entries, zone) : []
+        warnings: pay_period ? warnings(pay_period, entries, zone) : [],
+        # docs/certified-payroll/CALCULATION_DESIGN.md §5.2: shown as a banner.
+        schedule_alignment_warning: ScheduleAlignment.warning(company)
       }
     end
 
@@ -82,6 +84,7 @@ module CertifiedPayroll
         start_time: start_time(record, zone),
         started_at: record.started_at&.iso8601, project_id: record.project_id, project_code: record.project&.code,
         classification_id: record.classification_id, classification_name: record.classification&.name,
+        employee_wage_rate_id: record.employee_wage_rate_id,
         hours_worked: hours(record.hours_worked), source_type: record.source_type
       }
     end
@@ -95,8 +98,12 @@ module CertifiedPayroll
       listed = Employee.where(company_id: company.id).w2_employees
         .where("status = 'active' OR (termination_date IS NOT NULL AND termination_date >= ?)", period.start_date)
       ids = listed.pluck(:id) | entries.map(&:employee_id)
-      Employee.where(company_id: company.id, id: ids).order(Arel.sql("lower(last_name), lower(first_name), id")).map do |employee|
-        { id: employee.id, name: employee.full_name, employment_type: employee.employment_type }
+      Employee.where(company_id: company.id, id: ids).includes(:employee_wage_rates).order(Arel.sql("lower(last_name), lower(first_name), id")).map do |employee|
+        # The pay rates certified hours can name (CALCULATION_DESIGN.md §1.5).
+        wage_rates = employee.employee_wage_rates.sort_by { |rate| [ rate.is_primary ? 0 : 1, rate.label.to_s ] }.map do |rate|
+          { id: rate.id, label: rate.label, rate: rate.rate&.to_d&.to_s("F"), active: rate.active, is_primary: rate.is_primary }
+        end
+        { id: employee.id, name: employee.full_name, employment_type: employee.employment_type, wage_rates: wage_rates }
       end
     end
 
@@ -123,7 +130,8 @@ module CertifiedPayroll
       lines = entries.map do |entry|
         TimeEntries::Line.new(line: entry.id, employee_id: entry.employee_id, work_date: entry.work_date,
           sequence_in_day: entry.sequence_in_day, start_time: start_time(entry, zone), project_id: entry.project_id,
-          classification_id: entry.classification_id, hours_worked: entry.hours_worked, errors: [], warnings: [])
+          classification_id: entry.classification_id, employee_wage_rate_id: entry.employee_wage_rate_id,
+          hours_worked: entry.hours_worked, errors: [], warnings: [])
       end
       TimeEntries::Batch.new(pay_period: period, lines: lines).warnings.map do |warning|
         { entry_id: warning[:line], message: warning[:message] }
@@ -150,6 +158,7 @@ module CertifiedPayroll
             sequence_in_day: line.sequence_in_day, start_time: line.start_time.presence,
             project_code: line.project&.code || raw.dig(line.line, :project).presence,
             classification_name: line.classification&.name || raw.dig(line.line, :classification).presence,
+            pay_rate_label: line.employee_wage_rate&.label || raw.dig(line.line, :pay_rate).presence,
             hours_worked: line.hours_worked.is_a?(BigDecimal) ? hours(line.hours_worked) : line.hours_worked.to_s,
             errors: line.errors, warnings: line.warnings
           }
