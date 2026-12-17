@@ -21,10 +21,10 @@ RSpec.describe "Workforce evidence holds RLS isolation (p5.01)", :rls, type: :mo
     enforce_as_runtime_role!
   end
 
-  it "registers the holds table as direct-protected (EXPECT_RLS 313)" do
+  it "registers the holds table as direct-protected (EXPECT_RLS 314)" do
     expect(RlsTables::RLS_PROTECTED_TABLES).to include("external_workforce_evidence_holds")
     expect(RlsTables::RLS_PARENT_PROTECTED_TABLES).not_to have_key("external_workforce_evidence_holds")
-    expect(RlsTables::RLS_PROTECTED_TABLES.size + RlsTables::RLS_PARENT_PROTECTED_TABLES.size).to eq(313)
+    expect(RlsTables::RLS_PROTECTED_TABLES.size + RlsTables::RLS_PARENT_PROTECTED_TABLES.size).to eq(314)
   end
 
   it "isolates holds by company, refuses a cross-company scope, and keeps holds release-only for the runtime role" do

@@ -56,6 +56,7 @@ require_relative "../db/migrate/support/timekeeping_period_ownership_fence_guard
 require_relative "../db/migrate/support/external_workforce_conversion_guards"
 require_relative "../db/migrate/support/timekeeping_handoff_rehearsal_guards"
 require_relative "../db/migrate/support/external_workforce_evidence_hold_guards"
+require_relative "../db/migrate/support/check_non_clearing_proof_guards"
 
 # Ruby schema dumps cannot represent PostgreSQL functions and triggers. This
 # versioned snapshot restores the current migration-defined guards without
@@ -230,7 +231,8 @@ module DatabaseIntegrity
       TimekeepingPeriodOwnershipFenceGuards.schema_sql +
       ExternalWorkforceConversionGuards.schema_sql +
       TimekeepingHandoffRehearsalGuards.schema_sql +
-      ExternalWorkforceEvidenceHoldGuards.schema_sql
+      ExternalWorkforceEvidenceHoldGuards.schema_sql +
+      CheckNonClearingProofGuards.schema_sql
   end
 
   def self.normalize_trigger(definition, namespace)

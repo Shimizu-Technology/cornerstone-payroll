@@ -190,7 +190,12 @@ class PayPeriodLifecycleService
 
     PortalNotifications.enqueue_commit_receipt_after_commit!(created_receipt, actor: actor) if created_receipt
     AirePayrollAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:batch]) if acknowledgement_ids[:batch].any?
-    AirePayrollEntryAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:entries])
+    # p5.04: an empty list would sweep every pending acknowledgement, so a
+    # detached-gated commit that recorded none dispatches none.
+    gate = Timekeeping::Retirement::DetachedCheckCorrectionGate
+    unless acknowledgement_ids[:entries].empty? && gate.flag_on? && gate.enabled_for?(pay_period.company)
+      AirePayrollEntryAcknowledgement.dispatch_pending!(ids: acknowledgement_ids[:entries])
+    end
 
     pay_period
   end
@@ -594,7 +599,13 @@ class PayPeriodLifecycleService
   end
 
   def record_aire_processing_acknowledgements
-    return { batch: [], entries: [] } if pay_period.company.demo?
+    if pay_period.company.demo?
+      # p5.04: a demo's detached correction still records its locally
+      # accepted corrected-hours links; nothing is ever sent from a demo.
+      gate = Timekeeping::Retirement::DetachedCheckCorrectionGate
+      record_financial_source_correction! if gate.flag_on? && gate.enabled_for?(pay_period.company)
+      return { batch: [], entries: [] }
+    end
 
     result = { batch: [], entries: record_financial_source_correction!.map(&:id) }
     pay_period.time_tracking_imports.includes(:time_tracking_source).where(status: "applied").find_each do |import|

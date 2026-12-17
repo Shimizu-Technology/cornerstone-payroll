@@ -60,7 +60,8 @@ module Api
             :evidence_type,
             :evidence_reference,
             :reason,
-            :idempotency_key
+            :idempotency_key,
+            :instrument_check_number
           )
         end
 

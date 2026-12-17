@@ -694,6 +694,57 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_120000) do
     t.index ["user_id"], name: "index_check_events_on_user_id"
   end
 
+  create_table "check_non_clearing_proofs", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "pay_period_id", null: false
+    t.bigint "payroll_item_id", null: false
+    t.string "source_system", default: "aire", null: false
+    t.bigint "external_workforce_snapshot_id", null: false
+    t.bigint "confirmed_by_user_id", null: false
+    t.string "operation_kind", null: false
+    t.bigint "prior_proof_id"
+    t.string "original_check_number", null: false
+    t.string "normalized_check_number", null: false
+    t.bigint "original_amount_cents", null: false
+    t.string "proof_kind", null: false
+    t.string "pending_presentment_disposition", null: false
+    t.string "evidence_reference", null: false
+    t.string "destruction_attestation_reference"
+    t.date "confirmed_on", null: false
+    t.date "stop_payment_expires_on"
+    t.text "reason", null: false
+    t.string "idempotency_key", null: false
+    t.string "request_digest", null: false
+    t.string "replacement_check_number"
+    t.jsonb "result_payload", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "idempotency_key"], name: "idx_cncp_idempotency", unique: true
+    t.index ["company_id", "pay_period_id", "payroll_item_id", "created_at"], name: "idx_cncp_lookup"
+    t.index ["company_id", "payroll_item_id", "normalized_check_number"], name: "idx_cncp_one_retirement_per_instrument", unique: true, where: "((operation_kind)::text = ANY ((ARRAY['detached_check_reissue'::character varying, 'detached_whole_payroll_void'::character varying])::text[]))"
+    t.index ["company_id", "prior_proof_id"], name: "idx_cncp_one_renewal_per_proof", unique: true, where: "(prior_proof_id IS NOT NULL)"
+    t.index ["confirmed_by_user_id"], name: "idx_cncp_confirmed_by"
+    t.index ["external_workforce_snapshot_id", "company_id", "source_system"], name: "idx_cncp_snapshot"
+    t.index ["id", "company_id"], name: "idx_cncp_tenant_key", unique: true
+    t.index ["pay_period_id", "company_id"], name: "idx_cncp_pay_period"
+    t.index ["payroll_item_id", "company_id"], name: "idx_cncp_payroll_item"
+    t.check_constraint "((proof_kind::text <> ALL (ARRAY['bank_stop_payment_confirmed'::character varying, 'bank_dishonored_and_stop_placed'::character varying]::text[])) OR stop_payment_expires_on IS NOT NULL) AND (stop_payment_expires_on IS NULL OR stop_payment_expires_on >= confirmed_on)", name: "cncp_stop_payment_expiry_check"
+    t.check_constraint "(operation_kind::text = 'detached_check_reissue'::text) = (replacement_check_number IS NOT NULL AND btrim(replacement_check_number::text) <> ''::text)", name: "cncp_replacement_check"
+    t.check_constraint "(operation_kind::text = 'stop_payment_renewal'::text) = (prior_proof_id IS NOT NULL)", name: "cncp_prior_proof_check"
+    t.check_constraint "btrim(evidence_reference::text) <> ''::text AND char_length(evidence_reference::text) <= 255", name: "cncp_evidence_reference_check"
+    t.check_constraint "btrim(idempotency_key::text) <> ''::text AND char_length(idempotency_key::text) <= 100", name: "cncp_idempotency_key_check"
+    t.check_constraint "btrim(normalized_check_number::text) <> ''::text", name: "cncp_normalized_check_number_check"
+    t.check_constraint "btrim(original_check_number::text) <> ''::text", name: "cncp_original_check_number_check"
+    t.check_constraint "char_length(btrim(reason)) >= 10", name: "cncp_reason_check"
+    t.check_constraint "jsonb_typeof(result_payload) = 'object'::text AND result_payload <> '{}'::jsonb AND result_payload ? 'final_disposition'::text", name: "cncp_result_payload_check"
+    t.check_constraint "operation_kind::text = ANY (ARRAY['detached_check_reissue'::character varying, 'detached_whole_payroll_void'::character varying, 'stop_payment_renewal'::character varying]::text[])", name: "cncp_operation_kind_check"
+    t.check_constraint "original_amount_cents > 0", name: "cncp_amount_check"
+    t.check_constraint "proof_kind::text = 'bank_stop_payment_confirmed'::text AND (pending_presentment_disposition::text = ANY (ARRAY['none_confirmed_by_bank'::character varying, 'presentment_blocked_by_stop_payment'::character varying, 'presentment_returned_unpaid_and_blocked'::character varying]::text[])) OR proof_kind::text = 'bank_dishonored_and_stop_placed'::text AND pending_presentment_disposition::text = 'presentment_returned_unpaid_and_blocked'::text OR proof_kind::text = 'bank_stale_dated_non_honorable'::text AND (pending_presentment_disposition::text = ANY (ARRAY['none_confirmed_by_bank'::character varying, 'presentment_rejected_stale_dated'::character varying]::text[])) OR proof_kind::text = 'payer_destroyed_and_bank_positive_pay_voided'::text AND (pending_presentment_disposition::text = ANY (ARRAY['none_confirmed_by_bank'::character varying, 'presentment_blocked_by_positive_pay_void'::character varying]::text[]))", name: "cncp_disposition_check"
+    t.check_constraint "proof_kind::text = 'payer_destroyed_and_bank_positive_pay_voided'::text AND destruction_attestation_reference IS NOT NULL AND btrim(destruction_attestation_reference::text) <> ''::text AND char_length(destruction_attestation_reference::text) <= 255 OR proof_kind::text <> 'payer_destroyed_and_bank_positive_pay_voided'::text AND destruction_attestation_reference IS NULL", name: "cncp_destruction_attestation_check"
+    t.check_constraint "proof_kind::text = ANY (ARRAY['bank_stop_payment_confirmed'::character varying, 'bank_dishonored_and_stop_placed'::character varying, 'bank_stale_dated_non_honorable'::character varying, 'payer_destroyed_and_bank_positive_pay_voided'::character varying]::text[])", name: "cncp_proof_kind_check"
+    t.check_constraint "request_digest::text ~ '^[0-9a-f]{64}$'::text", name: "cncp_request_digest_check"
+    t.check_constraint "source_system::text = 'aire'::text", name: "cncp_source_system_check"
+  end
+
   create_table "check_print_generations", force: :cascade do |t|
     t.bigint "check_print_run_id"
     t.bigint "company_id", null: false
@@ -11690,6 +11741,12 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_120000) do
   add_foreign_key "check_events", "payroll_items"
   add_foreign_key "check_events", "payroll_items", column: ["payroll_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_check_events_company_parent"
   add_foreign_key "check_events", "users", on_delete: :restrict
+  add_foreign_key "check_non_clearing_proofs", "check_non_clearing_proofs", column: ["prior_proof_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_cncp_prior_proof_tenant", on_delete: :restrict
+  add_foreign_key "check_non_clearing_proofs", "companies", on_delete: :restrict
+  add_foreign_key "check_non_clearing_proofs", "external_workforce_snapshots", column: ["external_workforce_snapshot_id", "company_id", "source_system"], primary_key: ["id", "company_id", "source_system"], name: "fk_cncp_snapshot_tenant", on_delete: :restrict
+  add_foreign_key "check_non_clearing_proofs", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_cncp_pay_period_tenant", on_delete: :restrict
+  add_foreign_key "check_non_clearing_proofs", "payroll_items", column: ["payroll_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_cncp_payroll_item_tenant", on_delete: :restrict
+  add_foreign_key "check_non_clearing_proofs", "users", column: "confirmed_by_user_id", on_delete: :restrict
   add_foreign_key "check_print_generations", "check_print_runs"
   add_foreign_key "check_print_generations", "companies"
   add_foreign_key "check_print_generations", "pay_periods"
