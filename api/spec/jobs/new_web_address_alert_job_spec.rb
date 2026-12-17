@@ -3,6 +3,8 @@
 require "rails_helper"
 
 RSpec.describe NewWebAddressAlertJob do
+  include ActiveSupport::Testing::TimeHelpers
+
   let(:company) { create(:company, name: "Example Grill\nBcc: x@example.test\u0007", subdomain_slug: "example-grill") }
   # Cornerstone staff, whose own company isn't the one being set up.
   let(:actor) { create(:user, company: create(:company, organization: company.organization), role: :org_admin, name: "Avery Admin") }
@@ -40,9 +42,36 @@ RSpec.describe NewWebAddressAlertJob do
     run!
     expect(sent.size).to eq(1)
     expect(sent.first).to include(to: %w[ops@example.test backup@example.test], from: "alerts@example.test",
-      subject: "Web address to set up: Example Grill Bcc: x@example.test", idempotency_key: "new-web-address-#{activation.id}")
+      subject: "Web address to check: Example Grill Bcc: x@example.test", idempotency_key: "new-web-address-#{activation.id}")
     expect(sent.first[:text]).to include("Address: example-grill.shimizu-technology.com", "Turned on by: Avery Admin")
     expect(sent.first[:text].lines.map(&:strip)).not_to include("Bcc: x@example.test")
+  end
+
+  it "says when it was turned on and checked, in Guam time, and to check again before setting it up" do
+    travel_to(Time.utc(2026, 12, 17, 10, 5)) { activation }
+    travel_to(Time.utc(2026, 12, 17, 10, 7)) { run! }
+    expect(sent.sole[:text]).to include("turned on at Dec 17, 2026 8:05 PM Guam time.",
+      "It wasn't responding when we checked at Dec 17, 2026 8:07 PM Guam time.",
+      "Before setting it up, check that it's still turned on and still not responding.")
+  end
+
+  it "sends the same text again when a failed delivery is retried later" do
+    tries = []
+    allow(Resend::Emails).to receive(:send) do |payload, options: {}|
+      tries << payload.merge(options)
+      raise Timeout::Error if tries.one?
+
+      { "id" => "sent" }
+    end
+    previous_adapter = ActiveJob::Base.queue_adapter
+    ActiveJob::Base.queue_adapter = :test
+    run!
+    retried = ActiveJob::Base.queue_adapter.enqueued_jobs.sole
+    travel(10.minutes) { RlsSpecContext.strict { ActiveJob::Base.execute(retried) } }
+    expect(tries.size).to eq(2)
+    expect(tries.uniq.size).to eq(1)
+  ensure
+    ActiveJob::Base.queue_adapter = previous_adapter if previous_adapter
   end
 
   it "reuses the same idempotency key on a retry, so one turn-on is one email, and a later turn-on is another" do
