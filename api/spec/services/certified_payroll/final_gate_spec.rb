@@ -158,16 +158,32 @@ RSpec.describe "Certified payroll FinalGate (CP-1.3a §10 C-G)" do
   end
 
   describe "E: overtime and split weeks (F3)" do
-    it "E1 passes 40 h and blocks 40.25 h" do
+    # CP-1.3b: a week over 40 on one certified paycheck pays overtime and
+    # passes; the same hours split across two payrolls still block (G5).
+    it "E1 passes 40 h, pays overtime on 40.25 h on one paycheck, and blocks 40.25 h split across two payrolls" do
       certified_entries!(run, worker, admin, week(8..12, 8))
       certified_calculate!(run, worker)
       expect { certified_approve!(run, admin) }.not_to raise_error
 
-      other = create(:employee, company: company, first_name: "Ana", last_name: "Reyes")
+      other = create(:employee, company: company, first_name: "Ana", last_name: "Reyes", pay_rate: 15)
       second = weekly_run!(company, "2026-06-14", "2026-06-20", "2026-06-26")
       certified_entries!(second, other, admin, week(15..19, 8) + [ [ "2026-06-20", "0.25", nil, nil ] ])
-      certified_calculate!(second, other)
-      expect { certified_approve!(second, admin) }.to raise_error(gate_error, /Ana Reyes worked 40.25 hours in the week of June 14, 2026/)
+      item = certified_calculate!(second, other)
+      # RR = (40 x 17.48 + 0.25 x 15.00) / 40.25 = 702.95 / 40.25; premium 0.25 x 0.5 x RR = 2.1830... -> 2.18.
+      expect([ item.hours_worked, item.overtime_hours ]).to eq([ 40, BigDecimal("0.25") ])
+      expect(item.certified_lines.sum(:ot_premium_amount)).to eq(BigDecimal("2.18"))
+      expect { certified_approve!(second, admin) }.not_to raise_error
+
+      third = weekly_run!(company, "2026-06-21", "2026-06-27", "2026-07-03")
+      certified_entries!(third, other, admin, week(22..26, 8))
+      certified_calculate!(third, other)
+      extra = weekly_run!(company, "2026-06-26", "2026-06-27", "2026-07-03", run_purpose: "bonus")
+      certified_entries!(extra, other, admin, [ [ "2026-06-27", "0.25", nil, nil ] ])
+      certified_calculate!(extra, other)
+      message = "Ana Reyes worked 40.25 hours in the week of June 21, 2026. Overtime on certified payroll is paid only when all of " \
+        "the week's hours are certified hours on one payroll, so this payroll can't be approved."
+      expect { certified_approve!(third, admin) }.to raise_error(gate_error, message)
+      expect { certified_approve!(extra, admin) }.to raise_error(gate_error, message)
     end
 
     it "E2 blocks a certified run and an ordinary run in one week in both approval orders, and a run created after commit" do

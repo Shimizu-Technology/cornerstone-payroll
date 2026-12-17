@@ -11,13 +11,20 @@ module CertifiedPayroll
 
     module_function
 
-    # exact: [[ordering_key, BigDecimal dollars >= 0]] for one workweek.
-    # Returns the allocated dollars (two decimals) in the same order.
+    # exact: [[ordering_key, dollars >= 0]] for one workweek, each a BigDecimal
+    # or (for the overtime premium, whose weighted regular rate need not be a
+    # terminating decimal) an exact Rational. Integer arithmetic keeps either
+    # exact. Returns the allocated dollars (two decimals) in the same order.
     def allocate(exact)
-      cents = exact.map { |_key, amount| amount * HUNDRED }
+      cents = exact.map { |_key, amount| amount * 100 }
       floors = cents.map { |value| value.floor }
       remainders = cents.zip(floors).map { |value, floor| value - floor }
-      total = cents.sum(BigDecimal("0")).round(0, BigDecimal::ROUND_HALF_UP).to_i
+      sum = cents.sum(0)
+      total = case sum
+      when Integer then sum
+      when Rational then sum.round(half: :up)
+      else sum.round(0, BigDecimal::ROUND_HALF_UP).to_i
+      end
       k = total - floors.sum
 
       receivers = exact.each_index.select { |index| remainders[index].positive? }

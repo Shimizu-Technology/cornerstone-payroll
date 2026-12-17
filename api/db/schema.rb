@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_17_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_18_090000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -485,6 +485,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_130000) do
     t.check_constraint "name::text = btrim(name::text) AND char_length(name::text) >= 1 AND name::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_classifications_name_shape"
     t.check_constraint "status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL OR status::text = 'active'::text AND archived_at IS NULL AND archived_by_user_id IS NULL", name: "certified_payroll_classifications_archival_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'archived'::character varying]::text[])", name: "certified_payroll_classifications_status_check"
+  end
+
+  create_table "certified_payroll_ot_agreements", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.date "agreed_on", null: false
+    t.date "effective_on", null: false
+    t.date "ends_on"
+    t.string "document_storage_key", limit: 500, null: false
+    t.text "note"
+    t.bigint "recorded_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "employee_id", "effective_on"], name: "idx_certified_payroll_ot_agreements_employee_dates"
+    t.index ["employee_id", "company_id"], name: "idx_certified_payroll_ot_agreements_employee"
+    t.index ["id", "company_id"], name: "idx_certified_payroll_ot_agreements_tenant_key", unique: true
+    t.index ["recorded_by_user_id"], name: "idx_certified_payroll_ot_agreements_recorded_by"
+    t.check_constraint "agreed_on <= effective_on", name: "certified_payroll_ot_agreements_advance_check"
+    t.check_constraint "btrim(document_storage_key::text) <> ''::text", name: "certified_payroll_ot_agreements_document_check"
+    t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "certified_payroll_ot_agreements_dates_check"
   end
 
   create_table "certified_payroll_project_regimes", force: :cascade do |t|
@@ -11758,6 +11778,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_130000) do
   add_foreign_key "certified_payroll_classifications", "timekeeping_work_categories", column: ["timekeeping_work_category_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_classifications_category", on_delete: :restrict
   add_foreign_key "certified_payroll_classifications", "users", column: "archived_by_user_id", name: "fk_certified_payroll_classifications_archived_by", on_delete: :restrict
   add_foreign_key "certified_payroll_classifications", "users", column: "created_by_user_id", name: "fk_certified_payroll_classifications_created_by", on_delete: :restrict
+  add_foreign_key "certified_payroll_ot_agreements", "companies", on_delete: :restrict
+  add_foreign_key "certified_payroll_ot_agreements", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_ot_agreements_employee", on_delete: :restrict
+  add_foreign_key "certified_payroll_ot_agreements", "users", column: "recorded_by_user_id", name: "fk_certified_payroll_ot_agreements_recorded_by", on_delete: :restrict
   add_foreign_key "certified_payroll_project_regimes", "certified_payroll_projects", column: ["project_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_project_regimes_project", on_delete: :restrict
   add_foreign_key "certified_payroll_project_regimes", "companies", on_delete: :restrict
   add_foreign_key "certified_payroll_project_regimes", "users", column: "created_by_user_id", name: "fk_certified_payroll_project_regimes_created_by", on_delete: :restrict

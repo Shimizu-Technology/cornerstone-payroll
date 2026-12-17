@@ -1,0 +1,20 @@
+# Every setting combination for J2 (BUILD_PLAN.md CP-1.3b acceptance 1),
+# hand-computed in expected_workings.md. Only the method changes the result:
+# all 6 overtime hours fall on private lines, which have no WD floor and no
+# fringe offset, so neither project setting reaches them, and neither setting
+# changes an OT-eligible basic rate (Laborer's fringe is 0.00 and Carpenter's
+# applied basic equals its WD base, so no excess cash offsets fringe).
+run: A
+dimensions:
+  method: [weighted_average, rate_in_effect]
+  PROJ-A.weighted_ot_floor_mode: [per_classification_wd_floor, weekly_weighted_only]
+  PROJ-A.excess_cash_fringe_ot_treatment: [include_full_cash_rate, exclude_up_to_wd_fringe]
+outcomes:
+  - when: { method: weighted_average }
+    gross_pay: "797.27"
+    line_premiums: ["0.00", "0.00", "0.00", "0.00", "0.00", "0.00", "15.86", "31.73"]
+    line_premium_rates: [~, ~, ~, ~, ~, ~, "7.9313", "7.9313"]
+  - when: { method: rate_in_effect }
+    gross_pay: "794.68"
+    line_premiums: ["0.00", "0.00", "0.00", "0.00", "0.00", "0.00", "15.00", "30.00"]
+    line_premium_rates: [~, ~, ~, ~, ~, ~, "7.5000", "7.5000"]

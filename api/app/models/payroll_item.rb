@@ -968,6 +968,13 @@ class PayrollItem < ApplicationRecord
     if signed_correction_components?
       return payroll_item_earnings.select { |earning| earning.category == "overtime" }.sum { |earning| earning.amount.to_d }
     end
+    # A certified paycheck pays straight time on every hour in its regular rows
+    # and the half-time premium in its overtime rows, so its overtime pay is
+    # the premium on its saved lines (docs/certified-payroll/
+    # CALCULATION_DESIGN.md §5.3, §11.5). The same value is added to YTD on
+    # commit and taken off on void. Only a paycheck carrying the certified
+    # marker reads this; every other paycheck is unchanged.
+    return certified_lines.sum(:ot_premium_amount).to_d if certified_calculated_at.present?
     return salary_overtime_pay if salary?
     return 0 unless hourly?
 

@@ -1,4 +1,4 @@
-# Certified Payroll — Calculation Design (CP-1.3a)
+# Certified Payroll — Calculation Design (CP-1.3a, CP-1.3b)
 
 **Status:** Approved by the GPT and Gemini final reviews at revision 6; non-blocking follow-ups folded in revision 7 (review rounds 1–5 resolved; see the tables at the end, the invariant map in §5.5 and the acceptance checklist in §10). Required by [BUILD_PLAN.md](BUILD_PLAN.md) §7 ("Design notes for deep phases") before slice CP-1.3a starts. No code yet.
 **Date:** December 14, 2026
@@ -549,6 +549,8 @@ The cross-paycheck allocator that would lift G6 is open item O11.
 
 ### 5.3 What CP-1.3b changes, and the room CP-1.3a leaves
 
+As built: see §11.
+
 | CP-1.3b change | Room left in CP-1.3a |
 |---|---|
 | Split each line's hours into regular and OT by `(work_date, started_at NULLS LAST, sequence_in_day, pay_period_id, id)` across all non-voided pay periods in the workweek | Lines store all ordering fields; `CertifiedPayrollTimeEntry.in_day_order` already sorts this way (`api/app/models/certified_payroll_time_entry.rb:29-31`). Hour columns and their CHECKs exist. |
@@ -1033,8 +1035,8 @@ JMC items point to [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md) and keep the pla
 | O1 | Does the D2 hours rule fit how JMC will enter hours? | Fail on disagreement (accepted in review). | Q12, Q8 |
 | O2 | Should staleness also flag setup that changed and changed back? | No: values are compared. | — |
 | O3 | How does JMC agree and record per-job field rates that differ from a worker's shop rate? | D3: recorded per entry, single active rate otherwise, fail closed when ambiguous. | **Q19 (new)** |
-| O4 | How are bonuses classified (discretionary or not) and tied to the weeks they were earned in, for CP-1.3b? | Proposed CP-1.3b default: every bonus and taxable addition on a covered paycheck is non-discretionary unless staff mark it discretionary with a reason; allocated to its recorded earning period; equal spreading only when that period can't be identified (29 CFR 778.209). | SR-02 (adjacent) |
-| O5 | How does certified OT premium feed W-2 Box 12 TT (qualified overtime)? | Out of CP-1.3a scope; delegated paychecks drop out of the automatic proposal. | CP-1.3b |
+| O4 | How are bonuses classified (discretionary or not) and tied to the weeks they were earned in, for CP-1.3b? | Proposed CP-1.3b default: every bonus and taxable addition on a covered paycheck is non-discretionary unless staff mark it discretionary with a reason; allocated to its recorded earning period; equal spreading only when that period can't be identified (29 CFR 778.209). | SR-02 (adjacent). **CP-1.3b as built:** no discretionary mark or earning period exists yet, so every counted addition is non-discretionary and spread per certified hour (778.209(b)); §11.3. |
+| O5 | How does certified OT premium feed W-2 Box 12 TT (qualified overtime)? | Out of CP-1.3a scope; delegated paychecks drop out of the automatic proposal. **Still open after CP-1.3b** (§11.9). | CP-1.3b |
 | O6 | With the switch off and entries present, warn or stay silent? | Today's path plus a reviewable warning in CP-1.4. | BUILD_PLAN ground rules |
 | O7 | Can conformance status change on a rate a frozen line used? | Allowed; CP-2.5 owns the retro process. | CP-2.5 |
 | O8 | Should the CEO register get a cash-fringe column? | No change; it is in Gross. | — |
@@ -1057,7 +1059,7 @@ JMC items point to [QUESTIONS_FOR_JMC.md](QUESTIONS_FOR_JMC.md) and keep the pla
 | R7 | Test-workspace, training-replay and migration-promotion cloners copy earning rows but not frozen lines or entries. | Certified companies are demo-only; add both tables to those cloners, or refuse delegation in clones, before CP-5.3. |
 | R8 | `TimeEntries.replace!` moving to `FOR UPDATE` changes CP-1.1's lock mode. | §2.4 item 4; the order (Company first) is unchanged. |
 | R9 | The new global tax rule could leak into other companies' evidence. | D13 filter on global rows only; tests with and without the switch and with a company override. |
-| R10 | A company's own lower weekly OT threshold (a timekeeping policy setting) isn't read by G5. | G5 never uses more than 40; CP-1.3b reads the company policy when it computes OT. |
+| R10 | A company's own lower weekly OT threshold (a timekeeping policy setting) isn't read by G5. | G5 never uses more than 40; CP-1.3b reads the company policy when it computes OT. **Closed by CP-1.3b** (§11.2). |
 | R11 | G6 blocks most covered weeks on pay schedules not aligned to the workweek (offset weekly, semimonthly). | Switch-on warning in the `pay_schedule` check (§5.2); O11 lifts it. Weekly DBRA runs aligned to the workweek and aligned 5801 biweekly runs are unaffected. |
 | R12 | A write path the note doesn't list could still change hours or pay. | The marker validation and DB trigger (§1.4), FinalGate at every money boundary (§5.4), and the line and setup triggers (§3.2, §3.3) hold whatever the path; per-path checks are UX only (§5.6). |
 | R13 | Fail-closed refusals added in round 3 (native plus certified on one paycheck, negative chains, switch-off voids, split covered weeks) will stop some real workflows. | Each message names the fix; the deferred support is recorded as O11, O12 and O13; certified payroll stays demo-only until CP-5.3. |
@@ -1173,6 +1175,103 @@ Every money-boundary scenario raised in review rounds 1–5, as a must-have spec
 
 ---
 
+
+## 11. CP-1.3b as built: CWHSSA/FLSA overtime
+
+CP-1.3b pays overtime on a delegated paycheck. It replaces CP-1.3a's interim G5 blocker only where the calculation covers the week; every other FinalGate rule is unchanged. The module is still demo-only (no switch, entitlement or demo-list change), and nothing here runs for a paycheck without certified entries.
+
+### 11.1 Data flow
+
+`WeeklyCalculation` still groups a paycheck's certified entries by workweek. Per workweek it now:
+
+1. sorts the week's rows by the SPEC §4.2 key `(work_date, started_at NULLS LAST, sequence_in_day, pay_period_id, id)`;
+2. stops if any rule set in force that week sets an `ot_multiplier` other than 1.5 (all four regimes set 1.5 today; a different multiplier raises `CalculationError` instead of paying 1.5);
+3. reads the thresholds (§11.2) and the method (§11.4);
+4. hands one `OvertimeAllocation::Input` per line (hours, applied basic and cash rates, plan credit, the line's WD-backed regime floors, its project's two OT settings) to `CertifiedPayroll::OvertimeAllocation`, which returns per line the regular and overtime hours, the OT-eligible basic rate, and the premium rate and premium as exact Rationals;
+5. rounds the week's premium once (half up) and allocates its cents with `CentAllocation` (floored cents, largest remainder, ties by ordering key; SPEC §5.2 step 7). `CentAllocation` now also takes exact Rationals; its BigDecimal path is unchanged.
+
+Each frozen line stores `regular_hours`, `overtime_hours`, `ot_basic_rate`, `ot_premium_rate` (rounded to 4 dp for display, nil without overtime), `ot_premium_amount` and `overtime_method`. The line `trace` keeps the exact premium, the cents added, the week's additions and an `overtime` block: method, agreement id, thresholds, week hours, week overtime hours, regular rate and premium rate, each as a decimal and an exact fraction. Straight time and cash in lieu are still paid on every hour (§1.2), so overtime adds only the premium.
+
+### 11.2 Hours and thresholds
+
+The weekly threshold is the lowest of the statutory 40 (29 U.S.C. § 207(a)(1); 40 U.S.C. § 3702(a); 22 GCA § 3107(a)), the company workweek policy in effect on the week's first day (`CompanyWorkweek#weekly_overtime_threshold_hours`, which can't exceed 40; this closes R10), and the weekly threshold of each rule set on the week's covered lines. The daily threshold is the lowest of the company's `daily_overtime_threshold_hours` and any rule set's `daily_ot_threshold_hours`; none of the four rule sets sets one today.
+
+Hours past the daily threshold on a day are overtime (the day's last hours in order). The remaining hours count toward the weekly threshold in order, and every hour past it is overtime. A daily overtime hour never counts toward the weekly threshold, so overtime = max(total − weekly, daily excess) and nothing is counted twice.
+
+**Scope.** Overtime is computed only when one delegating paycheck holds every hour the employee worked in the workweek (§11.6). Attribution across paychecks waits for O11.
+
+### 11.3 Regular rate and premium
+
+OT-eligible basic rate per line (SPEC §5.2 step 3; fringe and cash in lieu never enter it, 29 CFR 5.32):
+
+- `include_full_cash_rate`: the applied basic rate B.
+- `exclude_up_to_wd_fringe` (40 U.S.C. § 3142(e); 29 CFR 5.32(c)): offset = the largest, over the line's regimes that allow offset, of min(max(B − base, 0), max(fringe − P − C, 0)); OT-eligible basic = max(B − offset, every WD base on the line).
+
+Weighted average (29 CFR 778.115): RR = (Σ OT-eligible basic × hours + regular-rate additions for the week) / hours worked in the week, kept as an exact fraction. Premium per OT hour: 0.5 × max(RR, the line's highest WD base) when the line's project uses `per_classification_wd_floor`, else 0.5 × RR; private lines (no WD) 0.5 × RR.
+
+Rate in effect (29 U.S.C. § 207(g)(2)): premium per OT hour = 0.5 × the line's OT-eligible basic rate + 0.5 × additions per hour worked in the week (29 CFR 778.209(a)). The floor mode doesn't apply.
+
+**Regular-rate additions (O4 default, `CertifiedPayroll::RegularRateAdditions`).** Counted: the paycheck's bonus, custom earnings, taxable payroll adjustments and service-charge wages, each rounded to cents, negative amounts ignored. They are treated as non-discretionary (29 CFR 778.208–778.210), because nothing yet lets staff mark one discretionary (778.211), and spread over the paycheck's certified hours at an equal amount per hour, because no earning period is recorded (778.209(b)). Left out: tips (531.60), non-taxable additions such as reimbursements (778.217), holiday and PTO pay (778.218–778.219). Recurring payroll fields are not counted: their amount can depend on gross pay, which depends on the premium, so FinalGate blocks a certified overtime paycheck that carries one (§11.6).
+
+### 11.4 Method and advance agreements
+
+`certified_payroll_ot_agreements` (migration `20261218090000`, company-scoped, standard company RLS policy, in `RLS_PROTECTED_TABLES`; EXPECT_RLS 316 → 317) holds employee, `agreed_on`, `effective_on`, optional `ends_on`, `document_storage_key`, note and `recorded_by_user_id`. The database refuses an agreement made after it takes effect (`agreed_on <= effective_on`, since 207(g)(2) requires an agreement in advance), dates out of order, a blank document key, and an employee from another company. An employee-workweek uses `rate_in_effect` when an agreement's dates cover the whole week (effective on or before the first day, ending on or after the last); otherwise `weighted_average`. The agreement id is kept in the line trace. There is no admin screen or API for agreements yet.
+
+### 11.5 Rows, `overtime_pay` and YTD
+
+`EarningRows` adds one `overtime` row per project and classification label with overtime, labelled `"<label> OT premium"`, hours = OT hours, rate = `ot_premium_rate`, amount = Σ `ot_premium_amount`; regular rows keep straight time on all hours, and cash fringe rows are unchanged. The row order is regular, overtime, cash fringe. `HourlyPayrollCalculator` needed no change: its certified branch already sums `ot_premium_amount`.
+
+`PayrollItem#overtime_pay` returns the sum of the frozen lines' `ot_premium_amount` when `certified_calculated_at` is set, so `EmployeeYtdTotal` adds the premium on commit and reverses the same amount on void. Ordinary paychecks never carry the marker, so their `overtime_pay` is computed as before.
+
+### 11.6 FinalGate G5 after CP-1.3b
+
+`OvertimeWeek` keeps G6 and its member list (delegating chains, ordinary paychecks, supplementals, no-paycheck runs). G5 now blocks only when:
+
+- the week has overtime (total hours past the weekly threshold, or a day past the daily threshold; unplaceable ordinary hours that could reach the daily threshold fail closed) and the hours are not all certified hours on one delegating paycheck: "X worked N hours in the week of DATE. Overtime on certified payroll is paid only when all of the week's hours are certified hours on one payroll, so this payroll can't be approved." (or the daily variant naming the day and threshold);
+- the one certified paycheck has overtime and an active recurring payroll field with an amount;
+- another paycheck or supplemental overlapping the overtime week carries a regular-rate addition, because the calculation counts additions only from the paycheck that holds the hours.
+
+FinalGate's rebuild runs the same calculation, so F1 staleness covers the overtime columns. Every other rule (E, G4, F1–F6, negative chains) is unchanged.
+
+### 11.7 Golden cases
+
+Each case's hand computation, with citations, is in its fixture's `expected_workings.md`; `certified_payroll_golden_spec.rb` checks every figure and every combination in `expected_matrix.yml` (each combination must match exactly one outcome).
+
+#### 11.7.1 `j2_split_trades_private_ot`
+
+Was blocked by the interim rule. Weighted average: 46 h, 6 OT hours on the private lines (Fri 2, Sat 4), premium 6 × 7.9313 = 47.59 (15.86 + 31.73 after cent allocation), gross 797.27, approval allowed. Rate in effect: 6 × 0.5 × 15.00 = 45.00, gross 794.68.
+
+#### 11.7.2 `mixed_week_covered_under_40_total_over_40`
+
+Covered hours under 40, total 45: the 5 private Saturday hours are overtime at 0.5 × RR = 8.4644, premium 42.32, gross 847.87.
+
+#### 11.7.3 `private_week_over_40`
+
+45 private hours at 15.00: 5 OT at 7.50 = 37.50, gross 712.50, the same as today's ordinary hourly pay for that week.
+
+#### 11.7.4 `two_covered_projects_same_week` (BUILD_PLAN §6.3)
+
+Two covered projects with different settings in one 48-hour week. RR = 1139.52 / 48 = 23.74; the Carpenter line (weekly weighted only) gets 2 × 11.87 = 23.74 and the Operator line (per-classification floor) 6 × 15.00 = 90.00; gross 1403.26. Swapping Saturday's sequence moves the overtime (gross 1390.74), and the same entries always give the same split. The 32 setting combinations give six outcomes: 1403.26, 1384.48, 1403.52, 1385.52, 1397.00 and 1397.52.
+
+#### 11.7.5 `nondiscretionary_bonus_in_regular_rate`
+
+A 90.00 bonus on a 45-hour week joins the regular rate (29 CFR 778.209). Private at 15.00: RR = (675.00 + 90.00) / 45 = 17.00, premium 5 × 8.50 = 42.50, gross 807.50. Carpenter: RR = (45 × 17.48 + 90.00) / 45 = 19.48, premium 5 × 9.74 = 48.70, gross 981.55.
+
+### 11.8 Tests
+
+- `overtime_allocation_spec.rb`: hours splits (weekly, daily, same-day), both floor modes, both excess-cash treatments, rate in effect, exact RR, thresholds with a company workweek, method selection, the advance check, the multiplier refusal, and §6.2 invariants 2, 3, 4 and 6 over 500 seeded weeks.
+- `overtime_spec.rb`: §6.2 invariants 1–6 through the real calculator over seeded weeks; an ordinary hourly worker in the same pay period keeps identical gross, rows, taxes, net and `overtime_pay`; the three G5 blocks; a lower company threshold; YTD add and reverse; historical recalculation from frozen lines.
+- `final_gate_spec.rb` E1 and `money_review_round_one_spec.rb` GPT 4 now show overtime paid on one paycheck and blocked when split across payrolls.
+- Migration and RLS specs for the agreements table; the RLS count specs move to 317.
+- `golden_payroll_regression_spec.rb` and `api/spec/parity/*` pass with no edits.
+
+### 11.9 Defaults and open items
+
+- O4: all additions non-discretionary, spread per certified hour (§11.3). A discretionary flag and an earning period come later.
+- O5: delegated paychecks still drop out of the automatic Box 12 TT proposal; certified premium doesn't feed it yet.
+- O11: overtime across more than one paycheck in a week stays blocked.
+- A multiplier other than 1.5 stops the calculation.
+- Runs calculated before CP-1.3b read as stale at F1 and need recalculating before approval (demo-only data).
 
 ## Review
 
