@@ -26,6 +26,7 @@ function stubApi(activation: (body: Record<string, unknown>) => Answer): Array<R
     if (path === '/public/employee_terms') {
       return Response.json({ version: '2026-12-12-test', title: 'Employee App Terms', terms_url: '/terms', privacy_url: '/privacy' });
     }
+    if (path === '/employee/phone_sign_in') return Response.json({ available: true });
     if (path === '/employee/activation') {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       bodies.push(body);
@@ -233,6 +234,7 @@ describe('signing in with a phone', () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
       const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, '');
       if (path !== '/employee/phone_sign_in') return new Response(null, { status: 404 });
+      if (init?.method !== 'POST') return Response.json({ available: true });
       calls.push({ body: JSON.parse(String(init?.body)), authorization: new Headers(init?.headers).get('Authorization') });
       return answer();
     }));
@@ -249,12 +251,14 @@ describe('signing in with a phone', () => {
   }
 
   it('sends the number and password to Payroll without a session, then asks for the texted code', async () => {
-    const calls = stubSignIn(() => Response.json({ ticket: 'one-use' }));
+    const calls = stubSignIn(() => Response.json({ ticket: 'one-use', device_token: 'device-mark' }));
     await enterPhone();
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Enter the code' })).toBeTruthy();
     expect(screen.getByText('We sent a 6-digit code to the phone ending in 0123.')).toBeTruthy();
     expect(calls).toEqual([{ body: { phone: '+16715550123', password: 'Fictional-Pass-2026' }, authorization: null }]);
+
+    expect(localStorage.getItem('employee-phone-sign-in-device')).toBe('device-mark');
 
     await userEvent.type(screen.getByLabelText('Code'), '111111');
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
@@ -265,9 +269,27 @@ describe('signing in with a phone', () => {
     await vi.waitFor(() => expect(sessionStorage.getItem('employee-dev-preview-signed-in')).toBe('true'));
   });
 
+  it('sends back the mark this device was given', async () => {
+    localStorage.setItem('employee-phone-sign-in-device', 'device-mark');
+    const calls = stubSignIn(() => Response.json({ error: 'no', code: 'phone_sign_in_failed' }, { status: 422 }));
+    await enterPhone();
+    await screen.findByText(/don't match/);
+    expect(calls[0].body).toMatchObject({ device_token: 'device-mark' });
+  });
+
+  it.each([[{ available: false }, 200], [{}, 500]])('shows no phone button on the shared address while no employer offers it (%j %s)', async (body, status) => {
+    const fetched = vi.fn<typeof fetch>(async () => Response.json(body, { status }));
+    vi.stubGlobal('fetch', fetched);
+    window.history.pushState({}, '', '/sign-in');
+    render(<EmployeeApp />);
+    await screen.findByTestId('dev-preview-sign-in');
+    await vi.waitFor(() => expect(fetched).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole('button', { name: 'Sign in with my phone number' })).toBeNull();
+  });
+
   it.each([
     [422, 'phone_sign_in_failed', "That phone number and password don't match. Check them and try again, or ask your manager for help."],
-    [422, 'phone_sign_in_off', "Phone sign-in isn't available for this employer. Use your email, or ask your manager."],
     [503, 'phone_sign_in_unavailable', "We couldn't sign you in right now. Try again in a minute."],
   ])('explains a %s %s', async (status, code, message) => {
     stubSignIn(() => Response.json({ error: 'no', code }, { status }));

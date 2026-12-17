@@ -5,10 +5,15 @@ module Api
     module EmployeePortal
       # POST /api/v1/employee/phone_sign_in { phone, password }: the first
       # step of a phone login's sign-in, before any session exists
-      # (EmployeeLinks::PhoneSignIn). Answers { ticket } for Clerk, which then
-      # texts the code. Rate limited per address in
-      # config/initializers/rack_attack.rb and per number in
-      # EmployeeLinks::PhoneSignInAttempts.
+      # (EmployeeLinks::PhoneSignIn). Answers { ticket, device_token }: the
+      # ticket for Clerk, which then texts the code, and the device's own mark
+      # for its next sign-in (EmployeeLinks::PhoneSignInDevice). Only the
+      # employee app's own pages may call it. Limited in
+      # EmployeeLinks::PhoneSignInAttempts, after the per-address limits in
+      # config/initializers/rack_attack.rb.
+      #
+      # GET answers { available }: whether the shared employee app address,
+      # where the employer isn't known yet, should offer a phone number at all.
       class PhoneSignInsController < ActionController::API
         include EmployeePortalRequestContext
         include EmployeeLinkCheckParams
@@ -20,19 +25,23 @@ module Api
         # wait for the next full step (EmployeeLinks::ResponseFloor).
         REFUSAL_STEP = 1.5
 
+        def show
+          response.headers["Cache-Control"] = "no-store"
+          render json: { available: EmployeeLinks.phone_sign_in_anywhere? }
+        end
+
         def create
           response.headers["Cache-Control"] = "no-store"
-          return head :forbidden if request.headers[ViewAsGrant::HEADER]
-          return render json: { error: INVALID }, status: :bad_request if (request.query_parameters.keys & %w[phone password]).any?
+          return head :forbidden if request.headers[ViewAsGrant::HEADER] || !EmployeeLinks::AppUrl.app_origin?(request.headers["Origin"])
+          return render json: { error: INVALID }, status: :bad_request if (request.query_parameters.keys & %w[phone password device_token]).any?
 
           link_check_started!
           result = EmployeeLinks::PhoneSignIn.call(phone: link_body_param(:phone), password: link_body_param(:password),
+            ip: Rack::Attack.throttle_ip(Rack::Attack::Request.new(request.env)), device_token: link_body_param(:device_token),
             site_company: site_company)
           wait_for_response_floor(step: REFUSAL_STEP) unless result.outcome == :ticket
           case result.outcome
-          when :ticket then render json: { ticket: result.ticket }
-          when :phone_sign_in_off
-            render json: { error: "Phone sign-in isn't available for this employer.", code: "phone_sign_in_off" }, status: :unprocessable_content
+          when :ticket then render json: { ticket: result.ticket, device_token: result.device }
           when :limited
             response.headers["Retry-After"] = result.retry_after.to_s
             render json: { error: "Too many tries.", code: "phone_sign_in_limited" }, status: :too_many_requests

@@ -27,6 +27,7 @@ import { PhoneSignInForm } from './phoneSignIn';
 import { PAPERLESS_PATH } from './paperlessState';
 import { birthDate, currentInviteToken, forgetInviteToken, normalizeCode, rateLimitedText, signInPhone, takeInviteToken } from './signupState';
 import { BrandMark, EmpButton, Field, FormMessage } from './ui';
+import { usePhoneOffered } from './usePhoneOffered';
 
 // ---------- Identity fields ----------
 
@@ -306,12 +307,9 @@ export function ActivateScreen(): ReactElement {
   const token = currentInviteToken();
   const api = useAnonymousApi();
   const company = useCompany();
-  const brand = useBrand();
   const navigate = useNavigate();
-  // Offered where the employer allows it, and on the shared address, where the
-  // employer isn't known until the check (the API refuses it when it's off).
   // Only for a printed code: an emailed invite link is for someone with email.
-  const phoneOffered = !token && (brand.phoneSignIn === true || brand.isFallback);
+  const phoneOffered = usePhoneOffered() && !token;
   const [method, setMethod] = useState<'email' | 'phone'>('email');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');

@@ -20,10 +20,29 @@ const codeProblems: Record<PhoneCodeProblem, string> = {
   failed: "We couldn't check that code. Try again, or start over.",
 };
 
+// Marks this device as one that gave the right password before, so other
+// people's wrong guesses at the number can't stop it. It opens nothing.
+const DEVICE_KEY = 'employee-phone-sign-in-device';
+
+function readDeviceToken(): string | null {
+  try {
+    return localStorage.getItem(DEVICE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function keepDeviceToken(token: string): void {
+  try {
+    localStorage.setItem(DEVICE_KEY, token);
+  } catch {
+    // Storage blocked: the shared limits apply to the next sign-in.
+  }
+}
+
 function startProblem(error: unknown): string {
   if (!(error instanceof EmployeeApiError)) return TRY_LATER;
   if (error.kind === 'phone_sign_in_failed') return NO_MATCH;
-  if (error.kind === 'phone_sign_in_off') return "Phone sign-in isn't available for this employer. Use your email, or ask your manager.";
   if (error.kind === 'rate_limited') return rateLimitedText(error.retryAfterSeconds);
   if (error.kind === 'offline' || error.kind === 'network') return "We couldn't connect. Check your internet and try again.";
   return TRY_LATER;
@@ -69,7 +88,9 @@ export function PhoneSignInForm({ phoneNumber, onUseEmail }: { phoneNumber?: str
     if (!number || !password) return;
     setWorking(true);
     try {
-      const next = await beginPhoneSignIn(await api.startPhoneSignIn(number, password));
+      const started = await api.startPhoneSignIn(number, password, readDeviceToken());
+      if (started.deviceToken) keepDeviceToken(started.deviceToken);
+      const next = await beginPhoneSignIn(started.ticket);
       setPassword('');
       setCode('');
       setCodeError(undefined);

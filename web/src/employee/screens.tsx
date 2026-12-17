@@ -6,6 +6,7 @@ import { useDocumentTitle } from './hooks';
 import { PhoneSignInForm } from './phoneSignIn';
 import { clearSigningOut } from './routing';
 import { forgetInviteToken, signInReturn } from './signupState';
+import { usePhoneOffered } from './usePhoneOffered';
 import { BrandMark, DemoPill, EmpButton, EmpButtonLink } from './ui';
 
 // Its phone-number formatting library is large; the sign-in screens show without waiting for it.
@@ -66,9 +67,7 @@ export function SignInScreen(): ReactElement {
   // would otherwise send the person to Home instead of back to an invite.
   // signInReturn also keeps it for this tab, so a reload there still returns.
   const [redirectTo] = useState(() => signInReturn(location.state));
-  // Where the employer allows it, and on the shared address, where the
-  // employer isn't known yet (the API refuses it when it's off).
-  const phoneOffered = brand.phoneSignIn === true || brand.isFallback;
+  const phoneOffered = usePhoneOffered();
   const [byPhone, setByPhone] = useState(false);
   return (
     <main className="emp-auth emp-auth-top">

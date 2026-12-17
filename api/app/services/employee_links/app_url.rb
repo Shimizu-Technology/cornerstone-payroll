@@ -75,6 +75,19 @@ module EmployeeLinks
       end
     end
 
+    # Whether a browser Origin is the employee app's: an enabled client
+    # subdomain or the shared EMPLOYEE_APP_URL. Outside production, also the
+    # local development servers.
+    def app_origin?(origin)
+      return false unless origin.is_a?(String) && origin.present?
+      return true if TenantSubdomainRegistry.enabled_origin_company_id(origin)
+
+      shared = TenantSubdomainRegistry.https_url(ENV["EMPLOYEE_APP_URL"].to_s.strip)
+      return true if shared && origin == URI(shared).origin
+
+      !Rails.env.production? && PayrollCors.static_origin?(origin)
+    end
+
     # The company's address is turned on, so its origin may sign in and call
     # the API. It may not open yet: invite links wait for subdomain_ready?.
     def subdomain_live?(company)

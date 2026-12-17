@@ -1052,10 +1052,16 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       return outcome;
     },
     /** A phone sign-in's first step, before any session: a one-use Clerk ticket, which then needs the texted code. */
-    async startPhoneSignIn(phone: string, password: string): Promise<string> {
-      const body = record(await request<unknown>('/employee/phone_sign_in', { method: 'POST', body: { phone, password }, anonymous: true }));
+    async startPhoneSignIn(phone: string, password: string, deviceToken: string | null): Promise<{ ticket: string; deviceToken: string | null }> {
+      const body = record(await request<unknown>('/employee/phone_sign_in', {
+        method: 'POST', body: { phone, password, ...(deviceToken ? { device_token: deviceToken } : {}) }, anonymous: true,
+      }));
       if (typeof body?.ticket !== 'string' || !body.ticket) throw new EmployeeApiError('server');
-      return body.ticket;
+      return { ticket: body.ticket, deviceToken: typeof body.device_token === 'string' ? body.device_token : null };
+    },
+    /** Whether any employer offers phone sign-in; asked only on the shared address. */
+    async phoneSignInAvailable(signal?: AbortSignal): Promise<boolean> {
+      return record(await request<unknown>('/employee/phone_sign_in', { anonymous: true, signal }))?.available === true;
     },
     /** Adds employee access to the login the person is signed in with. Behind step-up. */
     async claimLink(check: IdentityCheck, termsVersion: string | null): Promise<EmployeeLink | null> {

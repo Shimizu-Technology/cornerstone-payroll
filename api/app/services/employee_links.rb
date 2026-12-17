@@ -129,6 +129,23 @@ module EmployeeLinks
       CompanyFeatures.for(company).phone_sign_in?
   end
 
+  # Whether any live company offers phone sign-in. The shared employee app
+  # address shows no phone button until one does.
+  def self.phone_sign_in_anywhere?
+    return false unless MfaPolicy.enabled?
+
+    date = PayrollBusinessClock.today
+    read = lambda do
+      ClientOperatingProfile.active_on(date).reorder(nil).where(employee_portal_enabled: true)
+        .where("client_operating_profiles.options @> ?", { employee_portal: { phone_sign_in: true } }.to_json)
+        .joins(:company).merge(Company.active.operating.joins(:organization).merge(Organization.active))
+        .includes(company: :organization).any? { |profile| phone_sign_in_allowed?(profile.company) }
+    end
+    RequestPathCache.store.fetch([ "phone-sign-in-anywhere", date.iso8601 ], expires_in: TenantSubdomainRegistry::CACHE_TTL) do
+      TenantScope.current ? read.call : TenantScope.as_system(reason: "Check whether any company offers phone sign-in", &read)
+    end
+  end
+
   # Whether a phone login's own company still has phone sign-in on. Turning
   # the setting off stops its phone logins as well as new sign-ups; turning it
   # on again lets them back in. Read in that company's scope when the caller

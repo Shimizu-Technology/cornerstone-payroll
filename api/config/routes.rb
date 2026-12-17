@@ -339,6 +339,7 @@ Rails.application.routes.draw do
           post :sign
         end
         post :activation, to: "activations#create", format: false
+        get :phone_sign_in, to: "phone_sign_ins#show", format: false
         post :phone_sign_in, to: "phone_sign_ins#create", format: false
         get :links, to: "account#links", format: false
         post "links/claim", to: "account#claim", format: false

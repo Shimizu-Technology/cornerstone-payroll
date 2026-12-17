@@ -303,10 +303,10 @@ class Rack::Attack
     throttle_ip(request) if employee_activation?(request)
   end
 
-  # The password step of a phone sign-in: Clerk doesn't limit it, so each
-  # number has its own limit too (EmployeeLinks::PhoneSignInAttempts). This
-  # one bounds an address trying many numbers, and the threads its refusals
-  # hold; a shift signing in on one Wi-Fi stays under it.
+  # The password step of a phone sign-in. The limits that count are in
+  # EmployeeLinks::PhoneSignInAttempts, shared by every process; these stop a
+  # flood from one address early and bound the threads its refusals hold. A
+  # shift signing in on one Wi-Fi stays under them.
   EMPLOYEE_PHONE_SIGN_IN_PATH = %r{\A/api/v1/employee/phone_sign_in(?:[/.]|\z)}
 
   throttle("employee/phone_sign_in_ip", limit: 100, period: 15.minutes) do |request|
