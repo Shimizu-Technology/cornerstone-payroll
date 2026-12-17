@@ -512,9 +512,9 @@ class OperatingProfileCatalog
       default: false,
       allowed: [ true, false ].freeze,
       capability: :manage_client_administration,
-      what: "Lets an employee with no email sign up and sign in to the employee app with a mobile phone number and a text-message code.",
-      example: "false by default; true for a restaurant whose staff often have no email. Needs the Clerk phone sign-in settings first.",
-      effect: "Offers \"Use my phone number instead\" at sign-up. Email sign-up keeps working.",
+      what: "Lets an employee with no email sign up and sign in to the employee app with a mobile phone number, a password and a text-message code.",
+      example: "false by default; true for a restaurant whose staff often have no email. Turning it on first tries a phone sign-up on a throwaway account and stops if Clerk isn't set up for it.",
+      effect: "Offers \"Use my phone number instead\" at sign-up and sign-in. Turning it off also stops existing phone logins until it is on again. Email sign-in keeps working.",
       requires: [ "employee_portal_enabled" ].freeze
     ),
     Entry.new(

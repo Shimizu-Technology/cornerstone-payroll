@@ -270,7 +270,8 @@ module EmployeeAppRolloutActions
       name: result.link.employee.display_name,
       code: result.code,
       url: EmployeeLinks::AppUrl.entry_url(current_company, path: result.path, origin: @link_origin),
-      expires_at: result.link.invite_expires_at
+      expires_at: result.link.invite_expires_at,
+      phone_sign_in: EmployeeLinks.phone_sign_in_allowed?(current_company)
     } }
   end
 

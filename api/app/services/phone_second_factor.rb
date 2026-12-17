@@ -29,6 +29,9 @@ module PhoneSecondFactor
     return false unless subject.is_a?(String) && ClerkInvitationService::SUBJECT_PATTERN.match?(subject)
     return false if user.clerk_id.present? && user.clerk_id != subject
 
+    # Turning the company's setting off turns its phone logins off at once.
+    return false unless EmployeeLinks.phone_sign_in_on_for?(user)
+
     # Checked before the per-session pass, so a dashboard change that makes a
     # text code a first factor shuts phone logins out within the guard's
     # own short cache.

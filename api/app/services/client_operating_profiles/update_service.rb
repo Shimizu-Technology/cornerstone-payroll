@@ -33,6 +33,7 @@ module ClientOperatingProfiles
     # Profile flags that turn on a plan-gated module (Portals & HR).
     ENTITLEMENT_GATED_IDS = ([ EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL ] | EmployeeAppSwitch::KEYS).freeze
     LIFECYCLE_MODE = "client_portal.employee_lifecycle_mode"
+    PHONE_SIGN_IN = "employee_portal.phone_sign_in"
 
     def initialize(company:, actor:, effective_on:, changes:, reason:, lock_version:, reset_override_keys: nil,
       adopt_firm_defaults: false)
@@ -48,6 +49,7 @@ module ClientOperatingProfiles
 
     def call
       validate_request!
+      check_phone_sign_in!
       Company.transaction(requires_new: true) do
         # Organization FOR SHARE before the company, matching the entitlement
         # writers, so the re-read in save_profile! sees a committed plan.
@@ -75,6 +77,19 @@ module ClientOperatingProfiles
     end
 
     private
+
+    # Phone sign-in turns on only once a phone sign-up works at Clerk and its
+    # password can't be reset by text. It calls Clerk, so it runs before any
+    # lock, for someone allowed to make the change (checked again under them).
+    def check_phone_sign_in!
+      return unless @changes[PHONE_SIGN_IN] == true
+
+      authorize!
+      return if @company.client_operating_profiles.history_order.first&.option_value(PHONE_SIGN_IN) == true
+
+      result = PhoneSignInReadiness.check
+      raise Invalid, "Phone sign-in can't be turned on yet. #{result.problem}" unless result.ready?
+    end
 
     def provenance_only?
       @changes.empty?

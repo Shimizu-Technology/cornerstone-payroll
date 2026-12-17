@@ -128,9 +128,9 @@ class PayrollInvitation
   end
 
   # An employee phone sign-up (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md): instead of
-  # an invitation, the Clerk user itself, with the phone as its only
-  # identifier and this login's id and nonce in its public metadata. The
-  # person then signs in with a text code, which binds it (bind_from_metadata).
+  # an invitation, the Clerk user itself, with the phone, no email, and this
+  # login's id and nonce in its public metadata. The person then signs in
+  # with the password and a text code, which binds it (bind_from_metadata).
   #
   # Under the login's lock: a retry with the same phone and an unexpired
   # nonce keeps the Clerk user already made ({ success: true, existing: true });

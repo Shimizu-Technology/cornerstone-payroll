@@ -58,7 +58,7 @@ export interface EmployeeBrand {
   isFallback: boolean;
   /** True only when this employer is a demo company (D-3). */
   demo: boolean;
-  /** Sign-up offers "Use my phone number instead" (the API still decides). */
+  /** Sign-up and sign-in offer a phone number (the API still decides). */
   phoneSignIn?: boolean;
   action: string;
   /** True when the action color isn't the client's color as entered. */

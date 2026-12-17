@@ -18,7 +18,7 @@ RSpec.describe ClerkInvitationService do
     it "makes a phone user with the chosen password and the given metadata, and returns its ids" do
       create = stub_request(:post, users_url)
         .with(body: { phone_number: [ "+16715550123" ], password: "Fictional-Pass-2026",
-                      public_metadata: { payroll_user_id: 7, payroll_sign_in: "phone" } }.to_json)
+                      public_metadata: { payroll_user_id: 7, payroll_sign_in: "phone" }, skip_user_requirement: true }.to_json)
         .to_return(status: 200, body: { id: "user_phone", phone_numbers: [ { id: "idn_phone", phone_number: "+16715550123" } ] }.to_json)
 
       result = described_class.new.create_phone_user(phone_number: "+16715550123", password: "Fictional-Pass-2026",
@@ -77,6 +77,29 @@ RSpec.describe ClerkInvitationService do
       expect(service.update_user_password("user_phone", "Another-Fictional-2026")).to eq(success: true)
       expect(reserve).to have_been_requested.once
       expect(password).to have_been_requested.once
+    end
+
+    it "checks a password, telling a wrong one apart from a Clerk that can't answer" do
+      verify = stub_request(:post, "#{users_url}/user_phone/verify_password").with(body: { password: "Fictional-Pass-2026" }.to_json)
+        .to_return({ status: 200, body: { verified: true }.to_json }, { status: 422, body: "{}" }, { status: 404, body: "{}" },
+          { status: 429, body: "{}" }, { status: 500, body: "{}" }, { status: 200, body: "{}" })
+      service = described_class.new
+      answers = Array.new(6) { service.verify_password("user_phone", "Fictional-Pass-2026") }
+
+      expect(answers).to eq([ :verified, :wrong, :wrong, nil, nil, :wrong ])
+      expect(service.verify_password("user_phone", "")).to eq(:wrong)
+      expect(service.verify_password("../instance", "Fictional-Pass-2026")).to be_nil
+      expect(verify).to have_been_requested.times(6)
+    end
+
+    it "makes a ticket good for one minute" do
+      stub_request(:post, "https://api.clerk.com/v1/sign_in_tokens").with(body: { user_id: "user_phone", expires_in_seconds: 60 }.to_json)
+        .to_return({ status: 200, body: { token: "ticket" }.to_json }, { status: 500, body: "{}" })
+      service = described_class.new
+
+      expect(service.create_sign_in_ticket("user_phone")).to eq("ticket")
+      expect(service.create_sign_in_ticket("user_phone")).to be_nil
+      expect(service.create_sign_in_ticket("../instance")).to be_nil
     end
 
     it "summarizes how a Clerk user can sign in" do

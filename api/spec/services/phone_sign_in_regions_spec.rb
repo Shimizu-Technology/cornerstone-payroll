@@ -5,15 +5,17 @@ require "rails_helper"
 # Where a sign-in phone may be from: config/phone_sign_in_regions.yml, turned
 # on by PHONE_SIGN_IN_REGIONS (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
 RSpec.describe PhoneSignInRegions do
-  it "places US, Guam and Northern Mariana Islands numbers, and turns all three on by default" do
+  it "places US, Guam and Northern Mariana Islands numbers, and turns on only the US and Guam by default" do
     expect(described_class.region_for("+12125550123")).to eq("US")
     expect(described_class.region_for("+16715550123")).to eq("GU")
     expect(described_class.region_for("+16705550123")).to eq("MP")
     # 656 is Tampa (an 813 overlay), not Canada.
     expect(described_class.region_for("+16565550123")).to eq("US")
-    expect(described_class.enabled(env: {})).to eq(%w[GU MP US])
-    expect(described_class.labels(env: {})).to eq([ "Guam", "Northern Mariana Islands", "United States" ])
-    %w[+12125550123 +16715550123 +16705550123].each { |phone| expect(described_class.allowed?(phone, env: {})).to be(true) }
+    expect(described_class.enabled(env: {})).to eq(%w[GU US])
+    expect(described_class.labels(env: {})).to eq([ "Guam", "United States" ])
+    %w[+12125550123 +16715550123].each { |phone| expect(described_class.allowed?(phone, env: {})).to be(true) }
+    expect(described_class.allowed?("+16705550123", env: {})).to be(false)
+    expect(described_class.allowed?("+16705550123", env: { "PHONE_SIGN_IN_REGIONS" => "US,GU,MP" })).to be(true)
   end
 
   it "refuses the rest of +1 (Canada, the Caribbean, Puerto Rico, toll-free, service codes) and other countries" do

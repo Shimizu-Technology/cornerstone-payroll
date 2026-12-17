@@ -273,17 +273,18 @@ RSpec.describe "Employee app phone sign-in", type: :request do
     it "refuses a number from a region that isn't on before any check, naming the allowed places" do
       invite = printed_code!(employee)
 
-      [ "+44 20 7946 0958", "555-0123", "671-055-0123", "416 555 0123" ].each do |phone|
+      [ "+44 20 7946 0958", "555-0123", "671-055-0123", "416 555 0123", "670 555 0123" ].each do |phone|
         phone_activation(employee, code: invite.code, phone: phone)
         expect(response).to have_http_status(:unprocessable_content)
         expect(response.parsed_body).to include("code" => "phone_number_unsupported",
-          "regions" => [ "Guam", "Northern Mariana Islands", "United States" ])
+          "regions" => [ "Guam", "United States" ])
       end
       expect(clerk).not_to have_received(:create_phone_user)
       expect(invite.link.reload.failed_activation_attempts).to eq(0)
     end
 
-    it "accepts a Northern Mariana Islands number" do
+    it "accepts a Northern Mariana Islands number once that region is on" do
+      allow(PhoneSignInRegions).to receive(:enabled).and_return(%w[GU MP US])
       invite = printed_code!(employee)
       phone_activation(employee, code: invite.code, phone: "670 555 0123")
 
@@ -687,6 +688,21 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(invite.link.reload).to be_invited
     end
 
+    it "stops a bound phone login while the company has phone sign-in off, and lets it back in after" do
+      phone_clerk_user!("user_phone_1")
+      get "/api/v1/auth/me", headers: phone_session
+      expect(invite.link.reload).to be_active
+
+      allow_phone_sign_in!(company, allowed: false)
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "mfa_required")
+
+      allow_phone_sign_in!(company)
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:ok)
+    end
+
     context "with two-step sign-in required" do
       def second_step_headers = phone_session
 
@@ -783,6 +799,147 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect_sign_in_phone
       expect(clerk).to have_received(:revoke_invitation).with("inv_1")
       expect(invite.link.reload.user).to have_attributes(email: nil, sign_in_phone_e164: PHONE, clerk_invitation_id: nil)
+    end
+  end
+
+  describe "signing in: the number and password, before any session" do
+    let(:cache) { ActiveSupport::Cache::MemoryStore.new }
+    let(:no_such_user) { EmployeeLinks::PhoneSignIn::NO_SUCH_USER }
+
+    before do
+      allow_phone_sign_in!(company)
+      allow(Rails).to receive(:cache).and_return(cache)
+      allow(clerk).to receive(:verify_password) { |subject, password| subject == "user_phone_1" && password == PASSWORD ? :verified : :wrong }
+      allow(clerk).to receive(:create_sign_in_ticket).with("user_phone_1").and_return("one-use-ticket")
+    end
+
+    # A phone sign-up whose Clerk account is as Payroll made it. bound: the
+    # person has signed in once and the link is active.
+    def phone_login!(bound: true)
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      account = phone_clerk_user!("user_phone_1")
+      allow(clerk).to receive(:lookup_user).with("user_phone_1").and_return(user: account)
+      get "/api/v1/auth/me", headers: phone_session if bound
+      invite.link.reload
+    end
+
+    def phone_sign_in(phone: "671-555-0123", password: PASSWORD, headers: {}, query: "")
+      post "/api/v1/employee/phone_sign_in#{query}", params: { phone: phone, password: password }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json" }.merge(headers)
+    end
+
+    def expect_failed
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq("error" => Api::V1::EmployeePortal::PhoneSignInsController::FAILED, "code" => "phone_sign_in_failed")
+    end
+
+    it "answers a ticket for the right number and password, at sign-up's last step and afterwards" do
+      [ false, true ].each do |bound|
+        bound ? get("/api/v1/auth/me", headers: phone_session) : phone_login!(bound: false)
+        phone_sign_in
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body).to eq("ticket" => "one-use-ticket")
+        expect(response.headers["Cache-Control"]).to include("no-store")
+      end
+    end
+
+    it "gives one answer, after the same Clerk check, for a wrong password, an unknown number, and a login that may not sign in" do
+      link = phone_login!
+      phone_sign_in(password: "Wrong-Pass-2026")
+      expect_failed
+      expect(clerk).to have_received(:verify_password).with("user_phone_1", "Wrong-Pass-2026")
+
+      phone_sign_in(phone: "671 555 0177")
+      expect_failed
+      expect(clerk).to have_received(:verify_password).with(no_such_user, PASSWORD).once
+
+      allow_phone_sign_in!(company, allowed: false)
+      phone_sign_in
+      expect_failed
+      allow_phone_sign_in!(company)
+
+      link.user.update_columns(active: false)
+      phone_sign_in
+      expect_failed
+      expect(clerk).to have_received(:verify_password).with(no_such_user, PASSWORD).exactly(3).times
+      expect(clerk).not_to have_received(:create_sign_in_ticket)
+    end
+
+    it "never gives a ticket for an account Clerk wouldn't ask a text code of, or has locked or banned" do
+      phone_login!
+      open_phone = [ { "phone_number" => PHONE, "reserved_for_second_factor" => false, "verification" => { "status" => "verified" } } ]
+      [ { "phone_numbers" => open_phone }, { "email_addresses" => [ { "email_address" => "added.later@example.net" } ] },
+        { "username" => "someone" }, { "locked" => true }, { "banned" => true } ].each do |change|
+        allow(clerk).to receive(:lookup_user).with("user_phone_1").and_return(user: phone_clerk_user!("user_phone_1", **change))
+        phone_sign_in
+        expect_failed
+      end
+      expect(clerk).not_to have_received(:create_sign_in_ticket)
+    end
+
+    it "stops a number after ten tries, known or not, without asking Clerk again, and starts over after a sign-in" do
+      phone_login!
+      9.times { phone_sign_in(password: "Wrong-Pass-2026") }
+      phone_sign_in
+      expect(response).to have_http_status(:ok)
+
+      [ PHONE, "+16715550177" ].each do |phone|
+        10.times { phone_sign_in(phone: phone, password: "Wrong-Pass-2026") }
+        expect_failed
+        phone_sign_in(phone: phone)
+        expect(response).to have_http_status(:too_many_requests)
+        expect(response.parsed_body).to include("code" => "phone_sign_in_limited")
+        expect(response.headers["Retry-After"].to_i).to be_between(1, 3600)
+      end
+      expect(clerk).to have_received(:verify_password).exactly(30).times
+    end
+
+    it "refuses when tries can't be counted, Clerk can't answer, or Clerk's settings aren't right" do
+      phone_login!
+      allow(clerk).to receive(:verify_password).and_return(nil)
+      phone_sign_in
+      expect(response).to have_http_status(:service_unavailable)
+
+      allow(clerk).to receive(:verify_password).and_return(:verified)
+      allow(cache).to receive(:increment).and_return(nil)
+      phone_sign_in
+      expect(response).to have_http_status(:service_unavailable)
+
+      allow(cache).to receive(:increment).and_call_original
+      allow(ClerkPhoneSignInGuard).to receive(:safe?).and_return(false)
+      phone_sign_in
+      expect(response).to have_http_status(:service_unavailable)
+      expect(clerk).not_to have_received(:create_sign_in_ticket)
+    end
+
+    it "takes the number and password only from the body, never with a Sign in as grant, and only as text" do
+      phone_login!
+      phone_sign_in(query: "?phone=%2B16715550123")
+      expect(response).to have_http_status(:bad_request)
+      phone_sign_in(headers: { ViewAsGrant::HEADER => "1" })
+      expect(response).to have_http_status(:forbidden)
+      [ { phone: [ PHONE ] }, { password: { "a" => "b" } }, { password: "x" * 257 }, { phone: "" } ].each do |bad|
+        phone_sign_in(**bad)
+        expect_failed
+      end
+      expect(clerk).not_to have_received(:verify_password)
+    end
+
+    it "holds every refusal to full steps of time, so how long Clerk took says little" do
+      pauses = []
+      allow(EmployeeLinks::ResponseFloor).to receive(:enabled?).and_return(true)
+      allow(EmployeeLinks::ResponseFloor).to receive(:pause) { |seconds| pauses << seconds }
+      step = Api::V1::EmployeePortal::PhoneSignInsController::REFUSAL_STEP
+      { 0.4 => 1.1, 1.4 => 0.1, 1.6 => 1.4 }.each do |elapsed, wait|
+        allow(EmployeeLinks::ResponseFloor).to receive(:now).and_return(100.0 + elapsed)
+        EmployeeLinks::ResponseFloor.wait_since(100.0, step: step)
+        expect(pauses.pop).to be_within(0.001).of(wait)
+      end
+
+      allow(EmployeeLinks::ResponseFloor).to receive(:now).and_call_original
+      phone_sign_in(phone: "671 555 0177")
+      expect(pauses.pop).to be_between(0, step)
     end
   end
 

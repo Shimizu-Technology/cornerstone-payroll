@@ -18,8 +18,16 @@ module EmployeeLinks
       Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
-    def wait_since(started_at)
+    # step: for an answer that can outlast the minimum (it waits on Clerk),
+    # the next full multiple of step, so which side of it the work fell on is
+    # all the time can say.
+    def wait_since(started_at, step: nil)
       return unless enabled?
+
+      if step
+        elapsed = now - started_at
+        return pause(((elapsed / step).floor + 1) * step - elapsed)
+      end
 
       remaining = MINIMUM + (SecureRandom.random_number * JITTER) - (now - started_at)
       pause(remaining.clamp(0, MINIMUM + JITTER)) if remaining.positive?

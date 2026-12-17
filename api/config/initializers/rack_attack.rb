@@ -303,6 +303,20 @@ class Rack::Attack
     throttle_ip(request) if employee_activation?(request)
   end
 
+  # The password step of a phone sign-in: Clerk doesn't limit it, so each
+  # number has its own limit too (EmployeeLinks::PhoneSignInAttempts). This
+  # one bounds an address trying many numbers, and the threads its refusals
+  # hold; a shift signing in on one Wi-Fi stays under it.
+  EMPLOYEE_PHONE_SIGN_IN_PATH = %r{\A/api/v1/employee/phone_sign_in(?:[/.]|\z)}
+
+  throttle("employee/phone_sign_in_ip", limit: 100, period: 15.minutes) do |request|
+    throttle_ip(request) if request.post? && EMPLOYEE_PHONE_SIGN_IN_PATH.match?(throttle_path(request))
+  end
+
+  throttle("employee/phone_sign_in_burst", limit: 20, period: 1.minute) do |request|
+    throttle_ip(request) if request.post? && EMPLOYEE_PHONE_SIGN_IN_PATH.match?(throttle_path(request))
+  end
+
   throttle("employee/activation_token", limit: 5, period: 15.minutes) do |request|
     request.env["payroll.activation_token_digest"]
   end

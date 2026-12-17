@@ -9,6 +9,7 @@ import { isPhoneLogin, PHONE_LOGIN_HIDDEN_SECTIONS } from '@/lib/phoneLoginSecti
 import { ui as clerkUi } from '@clerk/ui';
 import type { EmployeeBrand } from './brand';
 import { EmployeeApiError, StepUpCancelledError, StepUpRequiredError } from './api';
+import { beginClerkPhoneSignIn } from './clerkPhoneSignIn';
 import { EmployeeAuthContext, type EmployeeAuthValue } from './contexts';
 import { BootScreen, SignInLoadErrorScreen } from './StateScreens';
 
@@ -49,22 +50,20 @@ function appearanceFor(brand: EmployeeBrand): ClerkProviderProps['appearance'] {
       socialButtonsBlockButton: { minHeight: '52px', borderRadius: '999px' },
       socialButtonsBlockButtonText: { fontSize: '1.06rem', fontWeight: 700, color: '#0f172a' },
       footer: { background: 'transparent' },
-      // The account modal too: a phone added under Profile would become a
-      // text-code sign-in, not a second step (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+      // The account modal too: text codes are set up under Two-step
+      // verification instead (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
       profileSection__phoneNumbers: { display: 'none' },
     },
   };
 }
 
-function ClerkSignInForm({ redirectTo, phoneNumber }: { redirectTo: string; phoneNumber?: string }): ReactElement {
+function ClerkSignInForm({ redirectTo }: { redirectTo: string }): ReactElement {
   return (
     <SignIn
       routing="hash"
       withSignUp={false}
       forceRedirectUrl={redirectTo}
       fallbackRedirectUrl="/"
-      // A phone sign-up's first sign-in: Clerk texts a code to this number.
-      initialValues={phoneNumber ? { phoneNumber } : undefined}
       // Clerk also uses footerAction for switching factors. Hide only its
       // SignInStart sign-up prompt, since employees start from an invite.
       appearance={{ elements: { footerAction__signIn: { display: 'none' } } }}
@@ -161,11 +160,12 @@ export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactEle
     secondStepSetUp,
     signOut: (redirectUrl = '/') => signOut({ redirectUrl }),
     SignInForm: ClerkSignInForm,
+    beginPhoneSignIn: (ticket) => beginClerkPhoneSignIn(clerk, ticket),
     SignUpForm: ClerkSignUpForm,
     stepUp,
     openAccountSettings: () => openUserProfile(phoneLogin ? { appearance: { elements: PHONE_LOGIN_HIDDEN_SECTIONS } } : undefined),
     AccountSecurityPanel: AccountSecurityProfile,
-  }), [isSignedIn, email, secondStepSetUp, getToken, signOut, stepUp, openUserProfile, phoneLogin]);
+  }), [isSignedIn, email, secondStepSetUp, getToken, signOut, stepUp, openUserProfile, phoneLogin, clerk]);
   return <EmployeeAuthContext.Provider value={value}>{children}</EmployeeAuthContext.Provider>;
 }
 

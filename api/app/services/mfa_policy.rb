@@ -26,8 +26,7 @@ class MfaPolicy
   end
 
   # A phone sign-in login always needs one, whatever REQUIRE_MFA says: its
-  # first factor is a text code, so a SIM swap alone would otherwise open it
-  # (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+  # password alone never opens it (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
   def self.required_for?(user:, env: ENV, surface: nil)
     return false unless user.present?
     return true if surface == :tax_portal
@@ -53,7 +52,7 @@ class MfaPolicy
   # email code) re-verified through Clerk within the window.
   #
   # user: the signed-in login; a phone sign-in login always needs the second
-  # factor, since another text code would be its first factor again.
+  # factor.
   def self.recently_step_up_verified?(payload, env: ENV, max_age_minutes: STEP_UP_MAX_AGE_MINUTES, now: Time.current, user: nil)
     if enabled?(env: env) || phone_login?(user)
       recently_verified_second_factor?(payload, max_age_minutes: max_age_minutes, now: now)
@@ -66,9 +65,9 @@ class MfaPolicy
     second_factor_enrolled?(payload) && (factor_ages(payload)&.last || -1) >= 0
   end
 
-  # verified_second_factor?, plus, for a phone sign-in login, the rule that
-  # its second factor isn't a text code to its own sign-in phone
-  # (PhoneSecondFactor). Every other login is judged exactly as before.
+  # verified_second_factor?, plus, for a phone sign-in login, the rules of
+  # PhoneSecondFactor (its Clerk account's shape, Clerk's settings and the
+  # company's setting). Every other login is judged exactly as before.
   def self.verified_for?(user, payload)
     return false unless verified_second_factor?(payload)
     return true unless user.respond_to?(:phone_sign_in?) && user.phone_sign_in?
@@ -82,11 +81,12 @@ class MfaPolicy
 
   # The 403 body when a session lacks the second factor MFA requires: set one
   # up first (not enrolled), or sign in again and finish it (enrolled).
-  # A phone login whose only second factor is a text code to its own
-  # sign-in phone is sent to set up another one.
+  # A phone login whose Clerk account no longer passes PhoneSecondFactor is
+  # sent to its settings; one whose company turned phone sign-in off is sent
+  # to sign in again, where the app says so.
   def self.denial_body(payload, user: nil)
-    phone_unenrolled = user.respond_to?(:phone_sign_in?) && user.phone_sign_in? && verified_second_factor?(payload) &&
-      !PhoneSecondFactor.verified?(user, payload)
+    phone_unenrolled = phone_login?(user) && verified_second_factor?(payload) &&
+      EmployeeLinks.phone_sign_in_on_for?(user) && !PhoneSecondFactor.verified?(user, payload)
     if second_factor_enrolled?(payload) && !phone_unenrolled
       { error: ERROR_MESSAGE, code: ERROR_CODE }
     else

@@ -96,9 +96,12 @@ class ClerkInvitationService
 
   # An employee phone sign-up's Clerk user (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md):
   # made through the Backend API, which an invite-only instance allows, with
-  # the phone as its only identifier and the password the person chose. The
-  # phone is then reserved for the second step (reserve_phone_for_second_factor),
-  # so every sign-in is the password and then a text code to it.
+  # only the phone and the password the person chose. Clerk doesn't accept the
+  # phone at sign-in (ClerkPhoneSignInGuard), which is also what lets it be
+  # reserved for the second step (reserve_phone_for_second_factor): Payroll
+  # starts every sign-in (EmployeeLinks::PhoneSignIn) and Clerk finishes it
+  # with a text code. skip_user_requirement: the instance requires an email of
+  # everyone else, and this person has none.
   #
   # Returns { success:, user_id:, phone_number_id: } or a failure; conflict:
   # :phone_taken when another Clerk user already holds the number, and
@@ -113,7 +116,8 @@ class ClerkInvitationService
     StagingOutboundPolicy.clerk_target!(email: nil, id: nil)
     raise "CLERK_SECRET_KEY not configured" unless configured?
 
-    response = post_json("/users", { phone_number: [ phone_number ], password: password, public_metadata: public_metadata })
+    response = post_json("/users", { phone_number: [ phone_number ], password: password, public_metadata: public_metadata,
+      skip_user_requirement: true })
     if response.is_a?(Net::HTTPSuccess)
       body = parse_body(response)
       id = body["id"]
@@ -165,6 +169,38 @@ class ClerkInvitationService
 
   CLERK_PHONE_ID = /\Aidn_[a-zA-Z0-9]+\z/
 
+  # Whether this is the user's password: :verified, :wrong (also for a user
+  # Clerk doesn't have), or nil when Clerk couldn't say. Clerk neither counts
+  # nor limits these, so the caller must (EmployeeLinks::PhoneSignInAttempts).
+  def verify_password(subject, password)
+    return unless valid_subject?(subject) && configured?
+    return :wrong unless password.is_a?(String) && password.present?
+
+    StagingOutboundPolicy.clerk_target!(email: nil, id: nil)
+    response = post_json("/users/#{subject}/verify_password", { password: password })
+    return parse_body(response)["verified"] == true ? :verified : :wrong if response.is_a?(Net::HTTPSuccess)
+
+    :wrong if [ 400, 404, 422 ].include?(response.code.to_i)
+  rescue *REQUEST_ERRORS => e
+    Rails.logger.warn("[ClerkInvitation] Clerk password check failed: #{e.class}")
+    nil
+  end
+
+  SIGN_IN_TICKET_SECONDS = 60
+
+  # A single-use, short-lived ticket that starts this user's Clerk sign-in.
+  # It stands for the first step only: Clerk still asks for the second.
+  def create_sign_in_ticket(subject)
+    return unless valid_subject?(subject) && configured?
+
+    StagingOutboundPolicy.clerk_target!(email: nil, id: nil)
+    response = post_json("/sign_in_tokens", { user_id: subject, expires_in_seconds: SIGN_IN_TICKET_SECONDS })
+    parse_body(response)["token"].presence if response.is_a?(Net::HTTPSuccess)
+  rescue *REQUEST_ERRORS => e
+    Rails.logger.warn("[ClerkInvitation] Clerk sign-in ticket failed: #{e.class}")
+    nil
+  end
+
   # Merges into a Clerk user's public metadata (a phone sign-up's new nonce).
   # Only the backend can write it. Returns { success: }.
   def update_public_metadata(subject, public_metadata)
@@ -180,15 +216,14 @@ class ClerkInvitationService
   end
 
   # What a Clerk user can sign in with, for a phone sign-in login: its
-  # verified phone numbers (sign-in ones, and ones reserved for two-step
-  # sign-in), and whether it has any email, password, social, web3 or
-  # username login, or an authenticator app.
+  # verified phone numbers (and which are reserved for two-step sign-in),
+  # whether it has any email, password, social, web3 or username login, or an
+  # authenticator app.
   def self.phone_summary(user)
     return {} unless user.is_a?(Hash)
 
     phones = Array(user["phone_numbers"]).select { |entry| entry.is_a?(Hash) && entry["phone_number"].is_a?(String) }
     {
-      # Every verified phone; with phone sign-in on, each is a sign-in identifier.
       verified_phones: phones.select { |entry| entry.dig("verification", "status") == "verified" }.map { |entry| entry["phone_number"] },
       sign_in_phones: phones.select { |entry| entry.dig("verification", "status") == "verified" && entry["reserved_for_second_factor"] != true }
         .map { |entry| entry["phone_number"] },

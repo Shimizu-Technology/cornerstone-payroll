@@ -4,8 +4,8 @@
 //   date of birth and SSN last 4, then their email, sent as one check. Then
 //   Clerk's own sign-up opens from the invitation URL the API returns, on
 //   /sign-up, and /sign-up/done binds the new login (/auth/me). Where the
-//   employer allows it, a phone number instead of the email: then Clerk's
-//   sign-in with a text code, on /sign-up/phone, and the same /sign-up/done
+//   employer allows it, a phone number and password instead of the email: then
+//   signing in with them and a text code, on /sign-up/phone, and the same /sign-up/done
 //   (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
 // - /claim: someone who already has a login signs in, then the same check
 //   plus step-up adds the employee access to that login.
@@ -23,6 +23,7 @@ import type { IdentityCheck } from './contracts';
 import { useBrand, useEmployeeAuth } from './contexts';
 import { CantSignIn } from './help';
 import { useDocumentTitle, useSignOut } from './hooks';
+import { PhoneSignInForm } from './phoneSignIn';
 import { PAPERLESS_PATH } from './paperlessState';
 import { birthDate, currentInviteToken, forgetInviteToken, normalizeCode, rateLimitedText, signInPhone, takeInviteToken } from './signupState';
 import { BrandMark, EmpButton, Field, FormMessage } from './ui';
@@ -156,7 +157,7 @@ function NoMatchMessage(): ReactElement {
 }
 
 type Failure = 'no_match' | 'rate_limited' | 'offline' | 'network' | 'server' | 'cancelled' | 'mfa_setup' | 'mfa_required' | 'signed_out' | 'terms_updated'
-  | 'email_mismatch' | 'code_retired' | 'employee_app_unavailable' | 'phone_sign_in_off' | 'phone_code_only';
+  | 'email_mismatch' | 'code_retired' | 'employee_app_unavailable' | 'phone_sign_in_off' | 'phone_code_only' | 'phone_unavailable';
 
 function failureOf(error: unknown): Failure {
   if (error instanceof StepUpCancelledError) return 'cancelled';
@@ -234,6 +235,9 @@ function FailureMessage({ failure, cancelledText, retryAfterSeconds, onRetry }: 
   }
   if (failure === 'phone_sign_in_off') {
     return <FormMessage tone="bad">Phone sign-up isn't available for this employer. Use your email, or ask your manager.</FormMessage>;
+  }
+  if (failure === 'phone_unavailable') {
+    return <FormMessage tone="bad">Phone sign-up isn't working right now. If trying again doesn't help, use your email or ask your manager.</FormMessage>;
   }
   if (failure === 'phone_code_only') {
     return <FormMessage tone="bad">Phone sign-up needs the printed sign-up code from your employer. Use your email, or ask your manager for a printed code.</FormMessage>;
@@ -382,7 +386,8 @@ export function ActivateScreen(): ReactElement {
         setWorking(false);
         return;
       }
-      const result = failureOf(error);
+      const reason = failureOf(error);
+      const result = reason === 'server' && method === 'phone' ? 'phone_unavailable' : reason;
       if (result === 'terms_updated') {
         setAgreed(false);
         reload();
@@ -562,11 +567,10 @@ export function SignUpAccountScreen(): ReactElement {
 }
 
 /**
- * /sign-up/phone: a phone sign-up's account exists in Clerk; signing in with a
- * text code to that number proves the phone, and /sign-up/done binds it.
+ * /sign-up/phone: a phone sign-up's account exists in Clerk; signing in with
+ * the password and a text code proves the phone, and /sign-up/done binds it.
  */
 export function PhoneSignInScreen(): ReactElement {
-  const { SignInForm } = useEmployeeAuth();
   const location = useLocation();
   const raw = (location.state as { phone?: unknown } | null)?.phone;
   const phone = typeof raw === 'string' ? signInPhone(raw) : null;
@@ -575,9 +579,9 @@ export function PhoneSignInScreen(): ReactElement {
     <AuthFrame back="/">
       <div className="space-y-2">
         <p className="emp-step">Last step</p>
-        <p className="emp-lead">Sign in with your phone number and the password you just chose. Then enter the code we text you to finish setting up.</p>
+        <p className="emp-lead">Use the password you just chose. Then enter the code we text you to finish setting up.</p>
       </div>
-      <SignInForm redirectTo="/sign-up/done" phoneNumber={phone ?? undefined} />
+      <PhoneSignInForm phoneNumber={phone ?? undefined} />
     </AuthFrame>
   );
 }

@@ -3,15 +3,15 @@
 require "rails_helper"
 require "webmock/rspec"
 
-# Password then a text code is two factors only while Clerk never takes a
-# text code as a phone's first factor (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md §4).
+# A password, then a text code, is two factors only while nobody can start a
+# Clerk sign-in from the phone itself (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md §4).
 RSpec.describe ClerkPhoneSignInGuard do
   let(:cache) { ActiveSupport::Cache::MemoryStore.new }
   let(:issuer) { "https://clerk.example.test" }
 
   # The shape Clerk's Frontend API environment returned on the development
   # instance with the §8 settings applied (Dec 17, 2026).
-  def settings(phone_first: [], phone_second: [ "phone_code" ], identifier: true, password: true, mode: "restricted")
+  def settings(phone_first: [], phone_second: [ "phone_code" ], identifier: false, password: true, mode: "restricted")
     { "sign_up" => { "mode" => mode }, "attributes" => {
       "phone_number" => { "enabled" => true, "used_for_first_factor" => identifier, "first_factors" => phone_first,
                           "used_for_second_factor" => phone_second.any?, "second_factors" => phone_second },
@@ -21,12 +21,12 @@ RSpec.describe ClerkPhoneSignInGuard do
 
   before { Current.reset }
 
-  it "passes only when the phone is an identifier, has no first factors, takes text codes as the second step, and passwords are on" do
+  it "passes only when the phone is no sign-in identifier, has no first factors, takes text codes as the second step, and passwords are on" do
     expect(described_class.settings_safe?(settings)).to be(true)
     expect(described_class.settings_safe?(settings(phone_first: [ "phone_code" ]))).to be(false)
     expect(described_class.settings_safe?(settings(phone_first: [ "reset_password_phone_code" ]))).to be(false)
     expect(described_class.settings_safe?(settings(phone_second: []))).to be(false)
-    expect(described_class.settings_safe?(settings(identifier: false))).to be(false)
+    expect(described_class.settings_safe?(settings(identifier: true))).to be(false)
     expect(described_class.settings_safe?(settings(password: false))).to be(false)
     expect(described_class.settings_safe?(nil)).to be(false)
   end

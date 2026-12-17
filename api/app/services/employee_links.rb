@@ -129,6 +129,18 @@ module EmployeeLinks
       CompanyFeatures.for(company).phone_sign_in?
   end
 
+  # Whether a phone login's own company still has phone sign-in on. Turning
+  # the setting off stops its phone logins as well as new sign-ups; turning it
+  # on again lets them back in. Read in that company's scope when the caller
+  # has none.
+  def self.phone_sign_in_on_for?(user)
+    company = user.company
+    return false unless company && !company.demo?
+
+    read = -> { CompanyFeatures.for(company).phone_sign_in? }
+    TenantScope.current ? read.call : TenantScope.with_company(company.id, &read)
+  end
+
   # phone_sign_in_allowed?, and Clerk set up so a text code is only ever the
   # second step (ClerkPhoneSignInGuard). For starting and finishing a phone
   # sign-up; the public branding uses phone_sign_in_allowed? alone.

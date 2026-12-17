@@ -17,6 +17,7 @@ const auth: EmployeeAuthValue = {
   signOut: async () => undefined,
   SignInForm: ({ redirectTo }) => <div data-testid="sign-in-form">{redirectTo}</div>,
   SignUpForm: () => <div />,
+  beginPhoneSignIn: async () => ({ verify: async () => null, resend: async () => null }),
   stepUp: async (fn) => fn(),
   openAccountSettings: () => undefined,
   AccountSecurityPanel: () => <div />,

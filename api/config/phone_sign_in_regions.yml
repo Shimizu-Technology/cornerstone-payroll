@@ -1,7 +1,8 @@
 # Where an employee's sign-in phone may be from (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
-# PHONE_SIGN_IN_REGIONS turns regions on by code (default "US,GU,MP"). Each
+# PHONE_SIGN_IN_REGIONS turns regions on by code (default "US,GU"). Each
 # turned-on region must also be on Clerk's SMS country allowlist, or Clerk
-# can't text it. Adding a country is a new entry here plus the env value.
+# can't text it. MP stays off until Clerk confirms it texts +1 670: Clerk's
+# country list doesn't name the Northern Mariana Islands. Adding a country is a new entry here plus the env value.
 #
 # A region is a calling code plus either:
 #   area_codes: only these (national numbers start with one of them), or

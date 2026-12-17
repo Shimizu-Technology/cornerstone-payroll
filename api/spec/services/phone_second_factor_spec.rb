@@ -2,8 +2,8 @@
 
 require "rails_helper"
 
-# The second step for a phone sign-in login: an authenticator app or text
-# codes to another phone, never text codes to the sign-in phone itself
+# What a phone sign-in login's Clerk account must look like: a phone and a
+# password, the phone reserved for the second step, and no other way in
 # (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
 RSpec.describe PhoneSecondFactor do
   let(:company) { create(:company) }
@@ -20,6 +20,7 @@ RSpec.describe PhoneSecondFactor do
   before { Current.reset }
 
   before { allow(ClerkPhoneSignInGuard).to receive(:safe?).and_return(true) }
+  before { allow(EmployeeLinks).to receive(:phone_sign_in_on_for?).and_return(true) }
 
   def clerk_user(totp: false, password: true, phones: [ [ "+16715550123", true ] ])
     {
@@ -79,6 +80,17 @@ RSpec.describe PhoneSecondFactor do
       Current.reset
       allow(ClerkPhoneSignInGuard).to receive(:safe?).and_return(false)
       expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(false)
+    end
+
+    it "checks the company's setting even for a session whose pass is cached, and sends it to sign in again" do
+      allow(ClerkInvitationService).to receive(:new).and_return(clerk)
+      allow(clerk).to receive(:fetch_user).with("user_phone").and_return(clerk_user)
+      expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(true)
+
+      Current.reset
+      allow(EmployeeLinks).to receive(:phone_sign_in_on_for?).with(phone_login).and_return(false)
+      expect(described_class.verified?(phone_login, payload, clerk: clerk, cache: cache)).to be(false)
+      expect(MfaPolicy.denial_body(payload, user: phone_login)).to include(code: MfaPolicy::ERROR_CODE)
     end
 
     it "never remembers a refusal, so setting up the second step counts at once" do

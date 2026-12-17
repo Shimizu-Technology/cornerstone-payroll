@@ -18,6 +18,7 @@ const noopAuth: EmployeeAuthValue = {
   signOut: async () => undefined,
   SignInForm: () => <div data-testid="sign-in-form">Form</div>,
   SignUpForm: () => <div data-testid="sign-up-form">Form</div>,
+  beginPhoneSignIn: async () => ({ verify: async () => null, resend: async () => null }),
   stepUp: async (fn) => fn(),
   openAccountSettings: () => undefined,
   AccountSecurityPanel: () => <div />,

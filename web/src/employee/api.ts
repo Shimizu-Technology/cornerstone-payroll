@@ -48,7 +48,7 @@ export type EmployeeApiErrorKind =
   | 'email_code_daily_limit' | 'emergency_contact_limit' | 'personal_email_required' | 'address_on_file_changed'
   | 'access_proof_invalid' | 'disclosure_outdated' | 'no_active_consent' | 'consent_active' | 'terms_updated' | 'terms_acceptance_required'
   | 'email_mismatch' | 'code_retired' | 'phone_sign_in_off' | 'phone_code_only' | 'phone_number_unsupported'
-  | 'password_required' | 'password_rejected'
+  | 'password_required' | 'password_rejected' | 'phone_sign_in_failed'
   | 'already_clocked_in' | 'not_clocked_in' | 'shift_on_break' | 'shift_mismatch' | 'overlapping_shift'
   | 'already_on_break' | 'not_on_break' | 'break_mismatch' | 'overlapping_break'
   | 'active_break_end_required' | 'no_active_break' | 'inconsistent_active_break' | 'invalid_break_time'
@@ -206,6 +206,8 @@ export function errorForStatus(
   if (status === 422 && (code === 'password_required' || code === 'password_rejected')) {
     return new EmployeeApiError(code, status, null, null, record(body));
   }
+  // The one answer for a phone sign-in's wrong number, wrong password, or no such login.
+  if (status === 422 && code === 'phone_sign_in_failed') return new EmployeeApiError('phone_sign_in_failed', status);
   // Any other 403 is treated like 404 so nothing leaks.
   if (status === 403 || status === 404) return new EmployeeApiError('not_found', status);
   if (status === 429 && code === 'email_code_daily_limit') return new EmployeeApiError(code, status);
@@ -1048,6 +1050,12 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       const outcome = parseActivation(await request<unknown>('/employee/activation', { method: 'POST', body, anonymous: true }), pageOrigin);
       if (!outcome) throw new EmployeeApiError('server');
       return outcome;
+    },
+    /** A phone sign-in's first step, before any session: a one-use Clerk ticket, which then needs the texted code. */
+    async startPhoneSignIn(phone: string, password: string): Promise<string> {
+      const body = record(await request<unknown>('/employee/phone_sign_in', { method: 'POST', body: { phone, password }, anonymous: true }));
+      if (typeof body?.ticket !== 'string' || !body.ticket) throw new EmployeeApiError('server');
+      return body.ticket;
     },
     /** Adds employee access to the login the person is signed in with. Behind step-up. */
     async claimLink(check: IdentityCheck, termsVersion: string | null): Promise<EmployeeLink | null> {
