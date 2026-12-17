@@ -19,7 +19,7 @@ const documents = [
 const sensitiveSetting = {
   id: 'client_portal.sensitive_documents_visible', label: 'Sensitive documents visible to client users', section: 'client_portal', storage: 'option',
   type: 'boolean', default: false, allowed: [true, false], requires: [],
-  what: "Controls whether client users see Onboarding (W-4, W-9) and Direct Deposit files in the portal's documents, messages and checklists. Identity files are never shown to them, on or off.",
+  what: "Controls whether client users see Onboarding (W-4, W-9) and Direct Deposit files in the portal's documents, messages and checklists. Identity files stay private, on or off: the only client user who can see one is the person who uploaded it.",
   example: 'Off for most clients. Turn it on only if the employer needs these files in the portal.',
   effect: "When off, client users don't see these files, except ones they uploaded themselves. It goes by the category chosen at upload, so a file saved under another category, such as Miscellaneous, isn't hidden. Signed paper W-4 and W-9 scans have their own section and access rules.",
 };
@@ -82,7 +82,7 @@ for (const width of [390, 1280]) {
 
     await form.getByLabel('Category').selectOption('identity');
     await expect(visible).toBeDisabled();
-    await expect(form.getByText('Identity and I-9 files are never shown to client users.')).toBeVisible();
+    await expect(form.getByText('Identity and I-9 files can’t be shared with client users.')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
     if (screenshotDir) {
       await visible.scrollIntoViewIfNeeded();

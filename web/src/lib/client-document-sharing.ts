@@ -14,7 +14,7 @@ export interface ClientSharing {
 /** sensitiveVisible is undefined until the list loads; treat that as off. */
 export function clientSharing(category: string, sensitiveVisible?: boolean): ClientSharing {
   if (category === 'identity') {
-    return { canShare: false, startsShared: false, reason: 'Identity and I-9 files are never shown to client users.' };
+    return { canShare: false, startsShared: false, reason: 'Identity and I-9 files can’t be shared with client users.' };
   }
   if (!SETTING_PRIVATE.includes(category)) return { canShare: true, startsShared: true, reason: null };
   if (sensitiveVisible) {

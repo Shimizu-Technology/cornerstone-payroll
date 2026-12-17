@@ -268,6 +268,58 @@ RSpec.describe "Client document privacy", type: :request do
     expect_hidden_text(%w[identity])
   end
 
+  it "answers a kept file they can't see exactly like a missing one" do
+    period = PayrollSubmissionPeriod.create!(company: company, start_date: Date.new(2026, 11, 2), end_date: Date.new(2026, 11, 15),
+      status: "submitted", source: "schedule")
+    submission = period.submissions.create!(company: company, revision: 1, submitted_by: staff, submitted_by_name_snapshot: staff.name,
+      submitted_at: Time.current, content_fingerprint: "a" * 64, request_fingerprint: "b" * 64)
+    files.values_at("identity", "misc").each.with_index(1) do |file, position|
+      submission.submission_documents.create!(company: company, client_document: file, role: "attachment", position: position,
+        sha256: "c" * 64, file_name_snapshot: file.file_name, file_size_snapshot: 10)
+    end
+    company.update!(payroll_intake_source_types: %w[mosa_revel])
+    answer = lambda do |id|
+      post "/api/v1/client/payroll_submission_periods/#{period.id}/submissions", headers: headers(manager),
+        params: { revel_payroll: synthetic_pdf, no_changes: true, workbook_choice: "none", based_on_revision: 1, keep_document_ids: [ id ] }
+      [ response.status, response.body ]
+    end
+
+    missing = answer.call(ClientDocument.maximum(:id) + 100)
+    expect(missing.first).to eq(422)
+    expect(answer.call(files["identity"].id)).to eq(missing)
+    expect(period.submissions.count).to eq(1)
+    # A file they can see still carries forward.
+    expect(answer.call(files["misc"].id).first).to eq(201)
+    expect(period.submissions.reload.first.submission_documents.map(&:client_document_id)).to include(files["misc"].id)
+  end
+
+  it "doesn't let a credential reveal or replace an attached file they can't see" do
+    ModuleSwitch.turn_on!(company, "hr.checklists", actor: staff, expected_id: nil)
+    types = %w[Health Food].map do |name|
+      EmployeeCredentials::Manager.create_type!(company: company, actor: staff, attrs: { name: "#{name} Certificate", owner_party: "client" })
+    end
+    ModuleSwitch.turn_on!(company, "hr.credentials", actor: staff, expected_id: nil)
+    ModuleSwitch.turn_on!(company, "hr.checklists.client_view", actor: staff, expected_id: nil, checks: { "staff_script" => "Passed" })
+    hidden, empty = types.zip([ files["identity"].id, nil ]).map do |type, document_id|
+      EmployeeCredentials::Manager.record!(employee: worker, actor: staff,
+        attrs: { company_credential_type_id: type.id, issued_on: "2026-01-01", client_document_id: document_id })
+    end
+    answer = lambda do |credential, document_id|
+      patch "/api/v1/client/employees/#{worker.id}/credentials/#{credential.id}", headers: headers(manager),
+        params: { client_document_id: document_id }, as: :json
+      [ response.status, response.parsed_body["error"] ]
+    end
+
+    missing = ClientDocument.maximum(:id) + 100
+    [ nil, 0, missing, files["identity"].id, files["employee_onboarding"].id ].each do |document_id|
+      expect(answer.call(hidden, document_id)).to eq(answer.call(empty, document_id)), document_id.inspect
+    end
+    expect(answer.call(hidden, files["identity"].id)).to eq([ 422, "Linked document was not found for this company" ])
+    expect(answer.call(hidden, files["misc"].id)).to eq([ 422, "This credential's file can't be changed here. Ask Cornerstone to update it." ])
+    expect(hidden.reload.client_document_id).to eq(files["identity"].id)
+    expect(answer.call(empty, files["misc"].id).first).to eq(200)
+  end
+
   it "doesn't alert the client about a file they can't see" do
     available = lambda do |category|
       event = PortalNotificationEvent.new(company: company, subject: files[category], event_type: "client_upload")
@@ -289,7 +341,7 @@ RSpec.describe "Client document privacy", type: :request do
       show_sensitive!
       expect { staff_upload(category: "identity", visible_to_client: true) }.not_to change(ClientDocument, :count)
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body.fetch("error")).to start_with("Identity files are never shown to client users.")
+      expect(response.parsed_body.fetch("error")).to start_with("Identity files can't be shared with client users.")
 
       staff_upload(category: "identity")
       expect(response).to have_http_status(:created), response.body
@@ -308,6 +360,27 @@ RSpec.describe "Client document privacy", type: :request do
         staff_upload(category: category, visible_to_client: true)
         expect(response).to have_http_status(:created), response.body
         expect(response.parsed_body.fetch("data").sole).to include("visible_to_client" => true, "client_visibility" => "shared")
+      end
+    end
+
+    it "returns a saved keyed upload after the setting is turned off, and refuses a new one" do
+      attrs = { category: "direct_deposit", visible_to_client: true }
+      show_sensitive!
+      staff_upload(**attrs, upload_key: "first")
+      expect(response).to have_http_status(:created), response.body
+      saved = response.parsed_body.fetch("data").pluck("id")
+
+      company.client_operating_profiles.find_each { |profile| profile.update_columns(options: profile.options.except("client_portal")) }
+      expect(CompanyFeatures.for(company).sensitive_documents_visible?).to be(false)
+      expect_any_instance_of(R2StorageService).not_to receive(:upload)
+      expect { staff_upload(**attrs, upload_key: "first") }.not_to change(ClientDocument, :count)
+      expect(response).to be_successful, response.body
+      expect(response.parsed_body.fetch("data").pluck("id")).to eq(saved)
+
+      [ { upload_key: "second" }, {} ].each do |key|
+        expect { staff_upload(**attrs, **key) }.not_to change(ClientDocument, :count)
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.fetch("error")).to include("operating profile hides")
       end
     end
 

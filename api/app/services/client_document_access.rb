@@ -6,8 +6,9 @@
 # so a hidden file is the same as a missing one everywhere.
 #
 # - A file staff marked staff-only is never shown.
-# - Identity files are never shown, whatever the company's setting says.
-#   Form I-9 scans follow the same rule in SignedFormUploadActions.
+# - The only client user who sees an Identity file is the one who uploaded it,
+#   whatever the company's setting says. Staff can't share one. Form I-9 scans
+#   are never shown to client users; SignedFormUploadActions sees to that.
 # - Onboarding and direct deposit files are shown only while the company's
 #   "Sensitive documents visible to client users" setting is on.
 # - A client user still sees a file they uploaded themselves.
@@ -19,7 +20,7 @@ class ClientDocumentAccess
   SETTING_PRIVATE_CATEGORIES = %w[employee_onboarding direct_deposit].freeze
   PRIVATE_CATEGORIES = (ALWAYS_PRIVATE_CATEGORIES + SETTING_PRIVATE_CATEGORIES).freeze
 
-  IDENTITY_REASON = "Identity files are never shown to client users."
+  IDENTITY_REASON = "Identity files can't be shared with client users."
   SETTING_REASON = "This company's operating profile hides onboarding and direct deposit files from client users."
 
   def initialize(company:, user: nil)

@@ -259,5 +259,5 @@ it.each([false, true])('starts an employee file unshared and follows the sensiti
   await user.selectOptions(screen.getByLabelText('Document type'), 'identity');
   expect(visible.disabled).toBe(true);
   expect(visible.checked).toBe(false);
-  expect(screen.getByText('Identity and I-9 files are never shown to client users.')).toBeTruthy();
+  expect(screen.getByText('Identity and I-9 files can’t be shared with client users.')).toBeTruthy();
 });

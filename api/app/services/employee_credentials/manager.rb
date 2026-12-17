@@ -204,7 +204,11 @@ module EmployeeCredentials
             if attrs.key?(:client_document_id)
               raw_doc_id = attrs[:client_document_id]
               requested_doc_id = (raw_doc_id.nil? || (raw_doc_id.is_a?(String) && raw_doc_id.strip.empty?)) ? nil : raw_doc_id.to_i
-              if credential.client_document_id.present?
+              # A client who can't see the attached file gets the same answers as
+              # if there were none, except that they can't replace it.
+              hidden_attachment = client_audience && credential.client_document_id.present? &&
+                !ClientDocumentAccess.new(company: company, user: actor).visible?(credential.client_document)
+              if credential.client_document_id.present? && !hidden_attachment
                 if requested_doc_id != credential.client_document_id
                   raise Invalid, "Linked document is immutable once attached; record a new credential row for corrections"
                 end
@@ -219,6 +223,7 @@ module EmployeeCredentials
                   client_audience: client_audience,
                   actor: actor
                 )
+                raise Invalid, "This credential's file can't be changed here. Ask Cornerstone to update it." if hidden_attachment
               end
             end
             if ActiveModel::Type::Boolean.new.cast(attrs[:verify]) && credential.verified_at.nil?

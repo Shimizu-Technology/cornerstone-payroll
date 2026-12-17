@@ -24,7 +24,6 @@ class ClientDocumentUploadService
   def upload!
     files = uploaded_files
     raise ArgumentError, "at least one file is required" if files.empty?
-    refuse_private_sharing!
 
     raise ArgumentError, "Choose no more than 10 files at a time." if files.size > MAX_FILES
     raise ArgumentError, "Choose one file." if @for_link && files.size != 1
@@ -44,6 +43,9 @@ class ClientDocumentUploadService
     if (saved = saved_upload(fingerprint, files.size))
       return Result.new(documents: saved, uploaded_keys: [], document_requirement: nil, replayed: true)
     end
+    # After the retry check: a retry of a saved upload gets its result back
+    # even if the setting has been turned off since.
+    refuse_private_sharing!
     ensure_attachable_requirement!(document_requirement)
 
     uploaded_keys = []

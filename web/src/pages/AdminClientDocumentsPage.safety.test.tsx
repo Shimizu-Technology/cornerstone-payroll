@@ -271,7 +271,7 @@ it('never offers to share an Identity file, and says why', async () => {
   fireEvent.change(form.querySelectorAll('select')[0], { target: { value: 'identity' } });
   expect(visible.disabled).toBe(true);
   expect(visible.checked).toBe(false);
-  expect(screen.getByText('Identity and I-9 files are never shown to client users.')).toBeTruthy();
+  expect(screen.getByText('Identity and I-9 files can’t be shared with client users.')).toBeTruthy();
   await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement, new File(['synthetic'], 'passport.pdf', { type: 'application/pdf' }));
   await user.click(screen.getByRole('button', { name: 'Share Document' }));
   expect(await screen.findByText('Document saved. Client users can’t see it.')).toBeTruthy();
