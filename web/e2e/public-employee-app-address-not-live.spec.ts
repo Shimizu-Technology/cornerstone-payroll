@@ -43,9 +43,9 @@ for (const width of [390, 1280]) {
     await mockApi(page, false);
 
     await page.goto(`/companies/${companyId}/employee-app`);
-    const note = page.getByText(`Employees will sign in at ${host}. It isn't live yet.`);
+    const note = page.getByText("This company's web address isn't live yet.");
     await expect(note).toBeVisible();
-    await expect(page.getByText(`Employees sign in at ${host}.`)).toHaveCount(0);
+    await expect(page.getByText(host)).toHaveCount(0);
     await expectNoSidewaysScroll(page);
     await note.scrollIntoViewIfNeeded();
     if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${width}-employee-app-not-live.png` });

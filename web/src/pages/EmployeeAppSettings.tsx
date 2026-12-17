@@ -650,7 +650,7 @@ export function EmployeeAppSettings(): ReactElement {
                     <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">
                       {settings.subdomain.ready
                         ? `Employees sign in at ${settings.subdomain.host}.`
-                        : `Employees will sign in at ${settings.subdomain.host}. It isn't live yet.`}
+                        : "This company's web address isn't live yet."}
                     </p>
                   )}
                 </CardContent>

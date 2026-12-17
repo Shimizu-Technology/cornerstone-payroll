@@ -88,8 +88,8 @@ describe('EmployeeAppSettings', () => {
       cleanup();
       mocks.get.mockResolvedValue({ data: at(ready) });
       renderPage();
-      expect(await screen.findByText("Employees will sign in at example-grill.shimizu-technology.com. It isn't live yet.")).toBeTruthy();
-      expect(screen.queryByText(/^Employees sign in at/)).toBeNull();
+      expect(await screen.findByText("This company's web address isn't live yet.")).toBeTruthy();
+      expect(screen.queryByText(/example-grill\.shimizu-technology\.com/)).toBeNull();
     }
   });
 

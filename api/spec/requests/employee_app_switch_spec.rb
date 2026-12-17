@@ -174,6 +174,7 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
     end
 
     it "alerts operations once each time the web address is turned on, never for other switches or a turn-off" do
+      previous_adapter = ActiveJob::Base.queue_adapter
       ActiveJob::Base.queue_adapter = :test
       expect { switch!({ "employee_portal_enabled" => true }) }.not_to have_enqueued_job(NewWebAddressAlertJob)
       expect { switch!({ "subdomain_enabled" => true }) }.to have_enqueued_job(NewWebAddressAlertJob).exactly(:once)
@@ -181,10 +182,16 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       expect { switch!({ "employee_portal.features.stubs" => true }) }.not_to have_enqueued_job(NewWebAddressAlertJob)
       expect { switch!({ "subdomain_enabled" => false }, recent: false) }.not_to have_enqueued_job(NewWebAddressAlertJob)
       expect { switch!({ "subdomain_enabled" => true }) }.to have_enqueued_job(NewWebAddressAlertJob).exactly(:once)
+
+      turn_on_directly!(demo, %w[employee_portal_enabled])
+      expect { switch!({ "subdomain_enabled" => true }, target: demo) }.not_to have_enqueued_job(NewWebAddressAlertJob)
+      expect(response).to have_http_status(:ok), response.body
+    ensure
+      ActiveJob::Base.queue_adapter = previous_adapter
     end
 
     it "still turns the web address on when the alert can't be queued" do
-      allow(NewWebAddressAlertJob).to receive(:perform_later).and_raise(ActiveJob::EnqueueError)
+      expect(NewWebAddressAlertJob).to receive(:perform_later).once.and_raise(ActiveJob::EnqueueError)
       switch!({ "employee_portal_enabled" => true })
       switch!({ "subdomain_enabled" => true })
       expect(response).to have_http_status(:ok), response.body

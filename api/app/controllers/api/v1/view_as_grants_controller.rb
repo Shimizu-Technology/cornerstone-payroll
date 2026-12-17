@@ -22,13 +22,14 @@ module Api
               target_payload(user, user.name) if grant.client_target
             end
           employees = []
-          if employee_site_enabled?
+          site_ready = employee_site_ready?
+          if site_ready
             employees = Employee.where(company_id: @support_company.id)
               .where("concat_ws(' ', first_name, last_name) ILIKE ?", pattern)
               .order(:last_name, :first_name, :id).limit(30).map { |employee| target_payload(employee, employee.display_name) }
           end
           render json: { clients: clients.first(30), employees: employees, employee_site_enabled: employee_site_enabled?,
-            employee_site_ready: employee_site_ready? }
+            employee_site_ready: site_ready }
         end
       end
 

@@ -3,8 +3,9 @@
 require "rails_helper"
 
 RSpec.describe NewWebAddressAlertJob do
-  let(:company) { create(:company, name: "Example Grill\nBcc: x@example.test", subdomain_slug: "example-grill") }
-  let(:actor) { create(:user, company: company, role: :org_admin, name: "Avery Admin") }
+  let(:company) { create(:company, name: "Example Grill\nBcc: x@example.test\u0007", subdomain_slug: "example-grill") }
+  # Cornerstone staff, whose own company isn't the one being set up.
+  let(:actor) { create(:user, company: create(:company, organization: company.organization), role: :org_admin, name: "Avery Admin") }
   let(:ready) { false }
   let(:sent) { [] }
   let(:activation) { activate!(company) }
@@ -24,6 +25,10 @@ RSpec.describe NewWebAddressAlertJob do
   end
 
   def activate!(target)
+    unless target.client_operating_profiles.exists?
+      target.client_operating_profiles.create!(effective_on: PayrollBusinessClock.today, version: 1, offering: "payroll_service",
+        hours_source: "manual", employee_portal_enabled: true, options: { subdomain_enabled: true })
+    end
     EmployeeAppActivation.activate!(company: target, part: EmployeeAppSwitch::SUBDOMAIN, actor: actor, checks: [])
   end
 
@@ -60,6 +65,15 @@ RSpec.describe NewWebAddressAlertJob do
   it "sends nothing for a demo company, or once the address is turned off again" do
     run!(activate!(create(:company, demo: true, subdomain_slug: "harborfinch")))
     EmployeeAppActivation.revoke!(company: company, parts: [ activation.part ], actor: actor, reason: "Not yet")
+    run!
+    expect(sent).to be_empty
+  end
+
+  it "sends nothing once the company has no usable address" do
+    activation
+    company.update_columns(subdomain_slug: nil)
+    run!
+    company.update_columns(subdomain_slug: "example-grill", active: false)
     run!
     expect(sent).to be_empty
   end

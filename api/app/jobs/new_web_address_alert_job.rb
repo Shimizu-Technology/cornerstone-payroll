@@ -24,9 +24,9 @@ class NewWebAddressAlertJob < ApplicationJob
     company = Company.find_by(id: company_id)
     return unless company&.live_payroll?
 
-    # Turned off again before this ran: nothing to set up.
+    # Turned off again, or the company closed, before this ran: nothing to set up.
     activation = EmployeeAppActivation.open.find_by(id: activation_id, company_id: company_id, part: EmployeeAppSwitch::SUBDOMAIN)
-    return unless activation && !EmployeeLinks::SubdomainReadiness.ready?(company)
+    return unless activation && EmployeeLinks::AppUrl.address_ready(company) == false
 
     recipients = OpsAlertMail.recipients
     from = OpsAlertMail.from_email
@@ -41,7 +41,7 @@ class NewWebAddressAlertJob < ApplicationJob
   private
 
   def message(company, activation)
-    name = company.name.squish
+    name = plain(company.name)
     host = TenantSubdomainRegistry.tenant_host(company.subdomain_slug)
     {
       subject: "Web address to set up: #{name}".truncate(160),
@@ -50,11 +50,13 @@ class NewWebAddressAlertJob < ApplicationJob
 
         Company: #{name}
         Address: #{host}
-        Turned on by: #{activation.activated_by&.name.to_s.squish.presence || "Unknown"}
+        Turned on by: #{plain(activation.activated_by&.name).presence || "Unknown"}
 
         Employee app invites and sign-up codes for this company wait until the address is live.
         The setup steps are in docs/CLIENT_SUBDOMAIN_ACTIVATION.md.
       TEXT
     }
   end
+
+  def plain(value) = value.to_s.gsub(/[[:cntrl:]]+/, " ").squish
 end

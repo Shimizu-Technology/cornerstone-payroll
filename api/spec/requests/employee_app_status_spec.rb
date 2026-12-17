@@ -387,7 +387,8 @@ RSpec.describe "Employee app status report", type: :request, employee_terms_fixt
     expect(response.body).not_to include("Not answered")
 
     report = EmployeeAppStatusReport.new(company, now: now)
-    expect(report.sheet(report.export_rows).fetch(:rows).flatten).not_to include("Not answered")
+    expect(report.sheet(report.export_rows).fetch(:rows).to_h { |row| [ row[0], row.values_at(10, 12) ] })
+      .to include("Ben Example" => [ "Not applicable", "Not applicable" ], "Ana Sample" => [ "Paperless", "Keep paper" ])
 
     company.client_operating_profiles.sole.update!(options: { employee_portal: { features: { delivery_consent: true } } })
     activate_employee_app!(company)

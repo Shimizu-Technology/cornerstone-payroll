@@ -74,6 +74,10 @@ function SupportForm({ companyId, companyName }: { companyId: number; companyNam
 
   // Turned on, but the company's address doesn't open the employee app yet.
   const employeeSiteNotLive = targets?.employee_site_enabled === true && targets.employee_site_ready === false;
+  if (employeeSiteNotLive && type === 'employee') {
+    setType('client');
+    setTarget('');
+  }
   const people = type === 'client' ? targets?.clients : targets?.employees;
   const retryLoad = () => { setTargetError(''); setTargets(null); setLoadAttempt((attempt) => attempt + 1); };
   const missing = [!target && 'choose a person', !reason.trim() && 'enter a reason'].filter(Boolean).join(' and ');

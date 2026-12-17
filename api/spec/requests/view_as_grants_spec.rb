@@ -108,7 +108,7 @@ RSpec.describe "View-only support sessions", type: :request do
     allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(false)
 
     get "#{grant_path}/targets", headers: authenticated.merge("X-Company-Id" => company.id.to_s)
-    expect(response.parsed_body).to include("employee_site_enabled" => true, "employee_site_ready" => false)
+    expect(response.parsed_body).to include("employee_site_enabled" => true, "employee_site_ready" => false, "employees" => [])
     expect { start(employee, type: "employee") }.not_to change(ViewAsGrant, :count)
     expect(response).to have_http_status(:unprocessable_content)
     expect(response.parsed_body["error"]).to include("isn't live yet")
