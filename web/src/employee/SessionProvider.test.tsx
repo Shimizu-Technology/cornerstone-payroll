@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EmployeeAuthContext, useEmployeeSession, type EmployeeAuthValue } from './contexts';
 import { useSignOut } from './hooks';
 import { isSigningOut } from './routing';
-import { EmployeeSessionProvider, SESSION_LOAD_TIMEOUT_MS } from './SessionProvider';
+import { EmployeeSessionProvider, PAYDAY_REFRESH_GAP_MS, SESSION_LOAD_TIMEOUT_MS } from './SessionProvider';
 import { SignOutProvider } from './SignOut';
 
 function auth(overrides: Partial<EmployeeAuthValue> = {}): EmployeeAuthValue {
@@ -206,5 +206,49 @@ describe('W-4 draft discard before an employer switch', () => {
     await act(async () => { switchEmployer.click(); await vi.advanceTimersByTimeAsync(0); });
     expect(screen.getByTestId('employer').textContent).toBe('5');
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('payday while the app stays open', () => {
+  function Payday(): ReactElement {
+    const { state } = useEmployeeSession();
+    return <output data-testid="payday">{state.status === 'ready' ? `${state.info.nextPayday}|${state.info.nextPaydayExpected ? 'expected' : 'set'}` : state.status}</output>;
+  }
+
+  it('re-reads the payday when the employee comes back, keeping the session, and ignores a failed read', async () => {
+    const contexts = [
+      () => Response.json({ first_name: 'Tala', status: 'active', next_payday: '2026-12-24', next_payday_expected: true, features: { stubs: true } }),
+      () => Response.json({ first_name: 'Tala', status: 'active', next_payday: '2026-12-23', next_payday_expected: false, features: { stubs: true } }),
+      () => new Response(null, { status: 500 }),
+    ];
+    const fetchMock = respond({
+      '/employee/links': () => Response.json({ links: [{ id: 42, company_name: 'Coral Kitchen', status: 'active' }] }),
+      '/employee/context': () => contexts.shift()!(),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const now = vi.spyOn(Date, 'now');
+    let clock = 1_000_000;
+    now.mockImplementation(() => clock);
+    render(<Providers value={auth()}><EmployeeSessionProvider><Payday /><SessionState /></EmployeeSessionProvider></Providers>);
+    await waitFor(() => expect(screen.getByTestId('payday').textContent).toBe('2026-12-24|expected'));
+    const contextCalls = (): number => fetchMock.mock.calls.filter(([input]) => String(input).includes('/employee/context')).length;
+
+    // Too soon after opening: no extra request.
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(contextCalls()).toBe(1);
+
+    // Back later: payroll started, so the real date replaces the expected one.
+    clock += PAYDAY_REFRESH_GAP_MS + 1;
+    act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await waitFor(() => expect(screen.getByTestId('payday').textContent).toBe('2026-12-23|set'));
+    expect(stateText()).toBe('ready');
+
+    // A failed read keeps what's shown and the open session.
+    clock += PAYDAY_REFRESH_GAP_MS + 1;
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(contextCalls()).toBe(3));
+    expect(screen.getByTestId('payday').textContent).toBe('2026-12-23|set');
+    expect(stateText()).toBe('ready');
+    now.mockRestore();
   });
 });

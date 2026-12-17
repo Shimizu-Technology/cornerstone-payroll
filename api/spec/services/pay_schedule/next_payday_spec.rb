@@ -109,6 +109,27 @@ RSpec.describe PaySchedule::NextPayday do
     expect(described_class.for(company, today: Date.new(2026, 12, 16))).to have_attributes(pay_date: Date.new(2027, 1, 1), expected: true)
   end
 
+  it "doesn't let a voided run with no replacement move the projection past its cycle" do
+    schedule = biweekly!(offset: 5)
+    run!(Date.new(2026, 11, 30), Date.new(2026, 12, 13), Date.new(2026, 12, 18), schedule: schedule,
+      correction_status: "voided", voided_at: Time.current)
+
+    # Nov 30 - Dec 13 still has to be paid: it's the next expected payday, not the cycle after.
+    expect(result).to have_attributes(pay_date: Date.new(2026, 12, 18), expected: true)
+  end
+
+  it "projects nothing while today's schedule is unconfirmed, even with a confirmed one starting later" do
+    # Today's schedule is unconfirmed and ends Dec 13; a confirmed weekly one starts Dec 14.
+    schedule!(confirmed: false, frequency: "weekly", period_rule: "weekly", period_start_weekday: 1,
+      period_anchor_date: Date.new(2026, 12, 7), pay_date_offset_days: 5, ends_on: Date.new(2026, 12, 13))
+    schedule!(frequency: "weekly", period_rule: "weekly", period_start_weekday: 1, period_anchor_date: Date.new(2026, 12, 14),
+      pay_date_offset_days: 5, effective_on: Date.new(2026, 12, 14))
+    # A voided Dec 7 - 13 run, payable Dec 18.
+    run!(Date.new(2026, 12, 7), Date.new(2026, 12, 13), Date.new(2026, 12, 18), correction_status: "voided", voided_at: Time.current)
+
+    expect(result).to be_nil
+  end
+
   it "skips a cycle whose payday already passed" do
     biweekly!(offset: 5)
 

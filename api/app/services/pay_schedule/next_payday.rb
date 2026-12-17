@@ -9,9 +9,9 @@ module PaySchedule
   # uses. Nothing is created: the projection is only a date to show.
   #
   # No schedule, an unconfirmed one, or one with manual dates projects
-  # nothing. A projection starts after the last regular run's period, so it
-  # never repeats a cycle Cornerstone already ran or voided. Days are Guam
-  # days (PayrollBusinessClock).
+  # nothing. A projection starts after the last regular run's period that
+  # wasn't voided, so it never repeats a cycle Cornerstone already ran. Days
+  # are Guam days (PayrollBusinessClock).
   class NextPayday
     Result = Struct.new(:pay_date, :expected, :pay_period, keyword_init: true)
 
@@ -73,11 +73,14 @@ module PaySchedule
     private
 
     def expected_entry
-      # Projected from the schedule in effect today, from its first day at the earliest.
+      # Projected from the schedule in effect today, from its first day at the
+      # earliest. Today's schedule must itself be confirmed with set dates, so a
+      # confirmed schedule starting later can't stand in for an unconfirmed one.
       schedule = CompanyPaySchedule.for_date(@company.id, @today)
-      return unless schedule
+      return unless schedule&.confirmed? && !schedule.manual_dates?
 
-      last_end = self.class.regular_runs(@company.id).maximum(:end_date)
+      # A voided run that nothing replaced isn't a payroll that happened.
+      last_end = self.class.regular_runs(@company.id).where("correction_status IS DISTINCT FROM ?", "voided").maximum(:end_date)
       cursor = [ @today - LOOKBACK, schedule.effective_on, last_end&.next_day ].compact.max
       catalog = PayrollSubmissions::Catalog.new(company: @company, today: @today)
       MAX_CYCLES.times do
