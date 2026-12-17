@@ -136,6 +136,7 @@ class StaffRolePolicy
     "api/v1/admin/external_workforce_history" => :manage_external_workforce_history,
     "api/v1/admin/external_workforce_conversions" => :manage_external_workforce_history,
     "api/v1/admin/external_workforce_cutoff_carries" => :manage_external_workforce_history,
+    "api/v1/admin/workforce_evidence" => :manage_external_workforce_history,
     "api/v1/admin/timekeeping_period_ownership_fences" => :manage_period_ownership_fence,
     "api/v1/admin/timekeeping_handoff_rehearsals" => :manage_period_ownership_fence,
     "api/v1/admin/overrides_report" => :manage_client_administration,
