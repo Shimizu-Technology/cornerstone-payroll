@@ -21,6 +21,8 @@ on:
 permissions:
   contents: read
   actions: read
+  # Pulls the CI pgbouncer mirror from this repo's GHCR (backend-checks).
+  packages: read
 
 concurrency:
   group: quality-${{ github.event_name }}-${{ github.ref }}
@@ -184,7 +186,7 @@ jobs:
     timeout-minutes: 30
     services:
       postgres:
-        image: postgres:16
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -246,7 +248,7 @@ jobs:
     timeout-minutes: 10
     services:
       postgres:
-        image: postgres:16
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -258,8 +260,12 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      # Docker Hub's edoburu/pgbouncer, copied by ci-image-mirror.yml (same digest).
       pgbouncer:
-        image: edoburu/pgbouncer:v1.24.1-p1
+        image: ghcr.io/shimizu-technology/cornerstone-payroll-ci-pgbouncer:v1.24.1-p1
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           DB_HOST: postgres
           DB_USER: postgres
@@ -663,7 +669,7 @@ jobs:
     timeout-minutes: 18
     services:
       postgres:
-        image: postgres:16
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
