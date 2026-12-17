@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_17_120000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_17_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1845,6 +1845,49 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_120000) do
     t.check_constraint "ended_at IS NULL AND ended_by_id IS NULL AND end_reason IS NULL OR ended_at IS NOT NULL AND ended_by_id IS NOT NULL AND length(btrim(end_reason::text)) > 0", name: "employee_app_early_access_windows_end_shape_check"
     t.check_constraint "expires_on >= ((created_at AT TIME ZONE 'UTC'::text) AT TIME ZONE 'Pacific/Guam'::text)::date AND expires_on <= (((created_at AT TIME ZONE 'UTC'::text) AT TIME ZONE 'Pacific/Guam'::text)::date + 30)", name: "employee_app_early_access_windows_expiry_check"
     t.check_constraint "length(btrim(reason::text)) > 0", name: "employee_app_early_access_windows_reason_check"
+  end
+
+  create_table "employee_app_invite_group_results", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_app_invite_group_id", null: false
+    t.bigint "employee_id", null: false
+    t.string "employee_name", null: false
+    t.string "outcome", null: false
+    t.text "message"
+    t.boolean "staff_only", default: false, null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id"], name: "idx_ea_invite_group_results_company"
+    t.index ["employee_app_invite_group_id", "company_id"], name: "idx_ea_invite_group_results_group"
+    t.index ["employee_app_invite_group_id", "employee_id"], name: "idx_ea_invite_group_results_person", unique: true
+    t.check_constraint "btrim(outcome::text) <> ''::text", name: "ea_invite_group_results_outcome_check"
+  end
+
+  create_table "employee_app_invite_groups", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "queued_audit_log_id", null: false
+    t.string "operation", null: false
+    t.string "request_key", null: false
+    t.bigint "employee_ids", null: false, array: true
+    t.bigint "started_by_user_id"
+    t.string "started_by_name"
+    t.boolean "started_by_staff", default: false, null: false
+    t.string "ip_address"
+    t.string "user_agent"
+    t.string "request_id"
+    t.datetime "started_at", null: false
+    t.datetime "finished_at"
+    t.datetime "superseded_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "request_key"], name: "idx_ea_invite_groups_request_key", unique: true
+    t.index ["company_id", "started_at"], name: "idx_ea_invite_groups_company_started"
+    t.index ["company_id"], name: "idx_ea_invite_groups_one_open", unique: true, where: "((finished_at IS NULL) AND (superseded_at IS NULL))"
+    t.index ["id", "company_id"], name: "idx_ea_invite_groups_tenant_key", unique: true
+    t.index ["queued_audit_log_id"], name: "idx_ea_invite_groups_queued_audit_log", unique: true
+    t.index ["started_by_user_id"], name: "idx_ea_invite_groups_started_by"
+    t.check_constraint "btrim(request_key::text) <> ''::text", name: "ea_invite_groups_request_key_check"
+    t.check_constraint "cardinality(employee_ids) > 0", name: "ea_invite_groups_employee_ids_check"
+    t.check_constraint "operation::text = ANY (ARRAY['invite'::character varying, 'resend'::character varying]::text[])", name: "ea_invite_groups_operation_check"
   end
 
   create_table "employee_change_requests", force: :cascade do |t|
@@ -11875,6 +11918,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_120000) do
   add_foreign_key "employee_app_early_access_windows", "organizations", on_delete: :restrict
   add_foreign_key "employee_app_early_access_windows", "users", column: "ended_by_id", on_delete: :restrict
   add_foreign_key "employee_app_early_access_windows", "users", column: "set_by_id", on_delete: :restrict
+  add_foreign_key "employee_app_invite_group_results", "companies", on_delete: :restrict
+  add_foreign_key "employee_app_invite_group_results", "employee_app_invite_groups", column: ["employee_app_invite_group_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_ea_invite_group_results_group", on_delete: :restrict
+  add_foreign_key "employee_app_invite_groups", "companies", on_delete: :restrict
+  add_foreign_key "employee_app_invite_groups", "users", column: "started_by_user_id", on_delete: :nullify
   add_foreign_key "employee_change_requests", "companies"
   add_foreign_key "employee_change_requests", "employee_account_links", column: ["requested_by_link_id", "employee_id", "company_id"], primary_key: ["id", "employee_id", "company_id"], name: "fk_employee_change_requests_requester_link"
   add_foreign_key "employee_change_requests", "employee_change_requests", column: ["supersedes_w4_request_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_change_requests_supersedes_w4", on_delete: :restrict
