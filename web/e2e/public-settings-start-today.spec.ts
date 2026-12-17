@@ -58,6 +58,7 @@ async function mockApi(page: Page) {
 
 for (const width of [390, 1280]) {
   test(`phone sign-in starts today on its own, but not with a pay setting, at ${width}px`, async ({ page }) => {
+    await page.clock.setFixedTime(new Date(`${today}T09:00:00+10:00`));
     await page.setViewportSize({ width, height: 844 });
     const saves = await mockApi(page);
     await page.goto(`/companies/${companyId}/operating-profile`);

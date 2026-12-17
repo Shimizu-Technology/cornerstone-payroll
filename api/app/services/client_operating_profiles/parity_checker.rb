@@ -81,6 +81,7 @@ module ClientOperatingProfiles
       # firm default is dated, so mixing dates would report false differences.
       values_by_version = { baseline.version => OperatingProfileCatalog.values_for(baseline, default_on: as_of) }
       overrides_by_version = { baseline.version => {} }
+      replays_by_version = {}
       stored_chain_start_by_version = { baseline.version => (baseline if stored_workbook_defaults?(baseline)) }
       effective_overrides = {}
       persisted_chain_start = stored_chain_start_by_version[baseline.version] if baseline.id == persisted.id
@@ -104,9 +105,12 @@ module ClientOperatingProfiles
           values_by_version.fetch(parent_version).dup
         end
         overrides = overrides_by_version.fetch(parent_version).dup
+        rewind_later_amendments!(replays_by_version[parent_version], rows, values, overrides)
+        replay = { values: values.dup, overrides: overrides.dup, applied: [] }
         rows.each do |audit|
           changes = audited_changes(profile, parent, audit.metadata, values)
           if changes
+            replay[:applied] << [ audit, changes ]
             values.merge!(changes)
             overrides.merge!(changes)
           else
@@ -126,6 +130,7 @@ module ClientOperatingProfiles
         stored_chain_start = stored_workbook_defaults?(profile) ? (stored_chain_start_by_version[parent_version] || profile) : nil
         values_by_version[profile.version] = values
         overrides_by_version[profile.version] = overrides
+        replays_by_version[profile.version] = replay
         stored_chain_start_by_version[profile.version] = stored_chain_start
         if profile.id == persisted.id
           effective_overrides = overrides.dup
@@ -143,6 +148,30 @@ module ClientOperatingProfiles
       (differences | current_differences).map do |field|
         Difference.new(company_id: company.id, company_name: company.name, field: field,
           reason: schedule_fields.include?(field) ? "pay schedule changed" : nil)
+      end
+    end
+
+    # A start-today save (TodayForwardWriter) amends a version and every later
+    # one, each with its own audit. A version already written from the amended
+    # one started without that change, so take it back out of the parent's
+    # replayed values and let the version's own audit apply it. A setting no
+    # audit of its own names stays, so a version the save missed is reported.
+    # Only that writer's audits are taken out; every other one replays as it
+    # always has.
+    def rewind_later_amendments!(parent_replay, rows, values, overrides)
+      return unless parent_replay && rows.any?
+
+      named = rows.flat_map { |audit| audit.metadata.is_a?(Hash) ? Array(audit.metadata["changed_fields"]) : [] }
+
+      later, kept = parent_replay.fetch(:applied).partition do |audit, _changes|
+        audit.id > rows.first.id && audit.metadata["amended"] == true && audit.metadata["source"] == TodayForwardWriter::AUDIT_SOURCE
+      end
+      kept_changes = kept.map(&:last).reduce({}, :merge)
+      values_then = parent_replay.fetch(:values).merge(kept_changes)
+      overrides_then = parent_replay.fetch(:overrides).merge(kept_changes)
+      later.flat_map { |_audit, changes| changes.keys }.uniq.intersection(named).each do |key|
+        values[key] = values_then.fetch(key)
+        overrides_then.key?(key) ? overrides[key] = overrides_then.fetch(key) : overrides.delete(key)
       end
     end
 

@@ -27,6 +27,7 @@ import { ProvenanceBadge } from '@/components/platform/layered/ProvenanceBadge';
 import { ProvenanceChangeDialog } from '@/components/platform/layered/ProvenanceChangeDialog';
 import { settingsFor, type ProvenanceChange } from '@/components/platform/layered/provenanceChange';
 import { SETTING_VALUE_LABELS, provenanceLabel, settingValueLabel } from '@/components/platform/layered/settingLabels';
+import { useGuamToday } from '@/lib/useGuamToday';
 import { FIRM_DEFAULTS_TAB, companyCloseoutChecklistPath, employeeAppSwitchPath, organizationPackagePath } from '@/lib/routes';
 
 const sectionLabels: Record<string, string> = {
@@ -40,6 +41,8 @@ const sectionLabels: Record<string, string> = {
   platform: 'Platform features',
 };
 
+// Choosing Today keeps meaning today if the page stays open past midnight.
+const TODAY = 'today';
 const workbookOvertimeFields = ['overtime.mode', 'workweek.alignment'];
 
 const settingValueLabels: Record<string, Record<string, string>> = {
@@ -429,7 +432,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const baseline = draftFor(profile);
   const [draft, setDraft] = useState(() => draftFor(data));
   const [workbookOvertimeEdits, setWorkbookOvertimeEdits] = useState<Settings>({});
-  const [effectiveOn, setEffectiveOn] = useState('');
+  const [dateChoice, setDateChoice] = useState('');
   const [reason, setReason] = useState('');
   const reasonId = useId();
   const dateHelpId = useId();
@@ -456,6 +459,10 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const adapterField = visibleCatalog.find((field) => field.id === 'intake_adapter');
   const adapters = Array.isArray(adapterField?.allowed) ? adapterField.allowed.map(String) : [];
   const hoursSourceSelection = draft.hours_source === 'intake_adapter' ? draft.intake_adapter : draft.hours_source;
+  // The page can stay open past Guam midnight, so today isn't always the date it loaded on.
+  const guamToday = useGuamToday();
+  const today = guamToday > profile.as_of ? guamToday : profile.as_of;
+  const effectiveOn = dateChoice === TODAY ? today : dateChoice;
   const switchingToWorkbook = rulesFormat(draft) === 'cornerstone_workbook' && rulesFormat(baseline) !== rulesFormat(draft);
   const workbookDefaults = switchingToWorkbook ? profile.workbook_overtime_defaults?.[effectiveOn || earliestDate] : undefined;
   const formValues = { ...draft, ...workbookOvertimeEdits };
@@ -493,21 +500,24 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
   const canStartToday = changedKeys.length > 0 && changedKeys.every((key) => todayForward.includes(key));
   const mixedWithToday = !canStartToday && changedKeys.some((key) => todayForward.includes(key));
   const effectiveDates = canStartToday
-    ? [profile.as_of, ...profile.available_effective_dates.filter((date) => date !== profile.as_of)] : profile.available_effective_dates;
-  const startsOn = effectiveDates.includes(effectiveOn) ? effectiveOn : canStartToday ? profile.as_of : '';
+    ? [today, ...profile.available_effective_dates.filter((date) => date !== today)] : profile.available_effective_dates;
+  const startsOn = effectiveDates.includes(effectiveOn) ? effectiveOn : canStartToday ? today : '';
   // With no draft open, say so only once there's a change to save.
   const draftHelp = earliestDate ? `Earliest available draft period starts ${formatDate(earliestDate)}.`
     : Object.keys(changes).length ? 'These changes need a draft pay period to start in, and none is available yet. Create the next pay period, then save.' : '';
+  const scheduled = profile.history.filter((version) => version.effective_on > today);
+  const scheduledHelp = scheduled.length > 1 ? ' The versions already scheduled get them too.'
+    : scheduled.length ? ` The version scheduled for ${formatDate(scheduled[0].effective_on)} gets them too.` : '';
   const dateHelp = canStartToday
-    ? `These settings don’t affect pay, so they can start today.${startsOn === profile.as_of && latest?.effective_on > profile.as_of ? ` The version scheduled for ${formatDate(latest.effective_on)} gets them too.` : ''}`
+    ? `These settings don’t affect pay, so they can start today.${startsOn === today ? scheduledHelp : ''}`
     : [mixedWithToday && 'Phone sign-in, former employee access and the year-end contact can start today if you save them on their own.', draftHelp].filter(Boolean).join(' ');
   const modeBlocked = changes[LIFECYCLE_MODE_KEY] === 'client_managed' && preflight?.ready !== true;
   const overtimeBlocked = formValues['workweek.alignment'] === 'warn_if_offset' && formValues['overtime.mode'] !== 'source_reports';
   const saveBlocked = modeBlocked || overtimeBlocked;
-  const correctionDate = latest?.version > 1 && latest.effective_on > profile.as_of ? latest.effective_on : null;
+  const correctionDate = latest?.version > 1 && latest.effective_on > today ? latest.effective_on : null;
   const layered = profile.layered_settings;
   // While a scheduled version is being edited, each setting's layer, inherited value and Reset describe that version
-  // from its start date; the firm defaults summary and Adopt stay on today's.
+  // from its start date; the firm defaults summary and Adopt stay on today's. These values were loaded as of as_of.
   const editingScheduled = Boolean(latest) && latest.effective_on > profile.as_of;
   const fieldLayered = (editingScheduled && profile.scheduled_layered_settings) || layered;
   const layeredByKey = new Map((fieldLayered?.settings ?? []).map((setting) => [setting.key, setting]));
@@ -592,7 +602,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
       setWorkbookOvertimeEdits({});
       setSaved(`Version ${response.saved.version} ${startsOn === correctionDate ? 'corrected' : 'saved'}, effective ${formatDate(response.saved.effective_on)}.`);
       requestAnimationFrame(() => savedNotice.current?.focus());
-      setEffectiveOn('');
+      setDateChoice('');
       setReason('');
       setPresetNote('');
       if (changes[LIFECYCLE_MODE_KEY] !== undefined) void refreshCompanies();
@@ -699,9 +709,9 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                 <CardContent className="space-y-4">
                   <Select label="Effective date" required value={startsOn} className="min-h-11 text-base sm:max-w-xs sm:text-sm"
                     disabled={!effectiveDates.length} aria-describedby={dateHelp ? dateHelpId : undefined}
-                    placeholder="Select a draft pay period" onChange={(event) => setEffectiveOn(event.target.value)}>
+                    placeholder="Select a draft pay period" onChange={(event) => setDateChoice(canStartToday && event.target.value === today ? TODAY : event.target.value)}>
                     {effectiveDates.map((date) => (
-                      <option key={date} value={date}>{canStartToday && date === profile.as_of ? `Today (${date})` : date}{date === correctionDate ? ' (correct scheduled version)' : ''}</option>
+                      <option key={date} value={date}>{canStartToday && date === today ? `Today (${date})` : date}{date === correctionDate ? ' (correct scheduled version)' : ''}</option>
                     ))}
                   </Select>
                   {dateHelp && <p id={dateHelpId} className="text-sm text-neutral-600">{dateHelp}</p>}

@@ -13,7 +13,8 @@ module ClientOperatingProfiles
   #   defaults that are unset today, and payroll reads an unset value
   #   differently from a stored one.
   # - Before each write, every other setting must resolve the same, for every
-  #   pay period the version reaches. Otherwise nothing is saved.
+  #   pay period the version reaches. The same goes for earlier days that had
+  #   no saved version and get one. Otherwise nothing is saved.
   class TodayForwardWriter
     # Add a key only if payroll, tax and filing amounts never read it.
     KEYS = %w[
@@ -79,6 +80,14 @@ module ClientOperatingProfiles
       change = check!(current, attributes, resolved_before: resolved_before)
       return unless change
 
+      # These days had no saved version until now, and payroll can resolve a
+      # saved one differently.
+      if starts_today
+        refuse_changes_before_today!(current, from: @today - 1, otherwise: "Save it tomorrow instead.")
+      elsif resolved_before.nil?
+        refuse_changes_before_today!(current, from: current.effective_on, otherwise: "Choose the start of a draft pay period.")
+      end
+
       if starts_today
         current.update!(effective_on: @today - 1, ends_on: @today - 1)
       else
@@ -135,7 +144,17 @@ module ClientOperatingProfiles
 
       refuse_other_changes!(previous, candidate, on: on, resolved_before: resolved_before)
       changed = after.keys.reject { |key| after.fetch(key) == before.fetch(key) }
-      { before: before.slice(*changed), after: after.slice(*changed), explicit_override_keys: provenance }
+      { before: before.slice(*changed), after: after.slice(*changed), explicit_override_keys: provenance,
+        resolved: resolved_changes(previous, candidate, on: on, resolved_before: resolved_before) }
+    end
+
+    # What the named settings resolved to before and after. A company that
+    # followed its firm can pin the value its own version already stored.
+    def resolved_changes(previous, candidate, on:, resolved_before:)
+      sources = ResolvedSettings.source_types(@company, previous, candidate)
+      before, after = [ resolved_before, candidate ].map { |profile| resolve(profile, sources, on: on) }
+      changed = ResolvedSettings.changed_keys(before, after)
+      { before: ResolvedSettings.slice(before, changed), after: ResolvedSettings.slice(after, changed) }
     end
 
     def refuse_other_changes!(previous, candidate, on:, resolved_before:)
@@ -143,14 +162,35 @@ module ClientOperatingProfiles
       periods = @periods.select { |period| period.end_date >= on && (previous.ends_on.nil? || period.end_date <= previous.ends_on) }
       checks = [ on, *later_firm_default_dates(on, previous.ends_on) ].map { |date| { on: date } } +
         periods.map { |period| { pay_period: period } }
+      refuse_differences!(checks, resolved_before, candidate, sources, allowed: @changes.keys,
+        otherwise: "Choose the start of a draft pay period.")
+    end
+
+    def refuse_changes_before_today!(baseline, from:, otherwise:)
+      yesterday = @today - 1
+      checks = [ from, yesterday ].uniq.map { |date| { on: date } } +
+        @company.pay_periods.where(end_date: from..yesterday).order(:id).map { |period| { pay_period: period } }
+      refuse_differences!(checks, nil, baseline, ResolvedSettings.source_types(@company, baseline), allowed: [], otherwise: otherwise)
+    end
+
+    def refuse_differences!(checks, before, after, sources, allowed:, otherwise:)
       same = checks.all? do |at|
-        before = ResolvedSettings.values(company: @company, profile: resolved_before, source_types: sources, **at)
-        after = ResolvedSettings.values(company: @company, profile: candidate, source_types: sources, **at)
-        (ResolvedSettings.changed_keys(before, after) - @changes.keys).empty?
+        (ResolvedSettings.changed_keys(resolve(before, sources, **at), resolve(after, sources, **at)) - allowed).empty?
       end
       return if same
 
-      raise UpdateService::Invalid, "Saving this today would also change a pay setting, so nothing was saved. Choose the start of a draft pay period."
+      raise UpdateService::Invalid, "Saving this today would also change a pay setting, so nothing was saved. #{otherwise}"
+    end
+
+    # ResolvedSettings plus the files each upload format asks for.
+    def resolve(profile, sources, **at)
+      ResolvedSettings.values(company: @company, profile: profile, source_types: sources, **at).tap do |result|
+        sources.each do |source|
+          settings = PayrollIntake::EffectiveSettings.for(company: @company, source_type: source, preloaded_profile: profile,
+            pay_period: at[:pay_period], on: at[:on] || at[:pay_period].end_date)
+          result.fetch(source)["intake.required_sources"] = settings.required_sources
+        end
+      end
     end
 
     def later_firm_default_dates(after, ends_on)
@@ -167,7 +207,8 @@ module ClientOperatingProfiles
       metadata[:parent_version] = parent_version if parent_version
       overrides_before, overrides_after = change.fetch(:explicit_override_keys)
       if overrides_before.sort != overrides_after.sort
-        metadata.merge!(explicit_override_keys: { before: overrides_before, after: overrides_after }, provenance_only: changed.empty?)
+        metadata.merge!(explicit_override_keys: { before: overrides_before, after: overrides_after }, provenance_only: changed.empty?,
+          resolved_before_values: change.dig(:resolved, :before), resolved_after_values: change.dig(:resolved, :after))
       end
       AuditLog.record!(
         user: @actor, company_id: @company.id, organization_id: @company.organization_id,

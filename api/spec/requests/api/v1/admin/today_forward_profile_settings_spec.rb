@@ -66,8 +66,19 @@ RSpec.describe "Operating profile settings that start today", type: :request do
     end
   end
 
-  def parity_passes?
-    [ today, today + 30 ].all? { |on| ClientOperatingProfiles::ParityChecker.call(companies: Company.where(id: company.id), on: on).passed? }
+  def parity_differences
+    [ today, today + 4, today + 30 ].flat_map do |on|
+      ClientOperatingProfiles::ParityChecker.call(companies: Company.where(id: company.id), on: on).differences.map(&:field)
+    end.uniq
+  end
+
+  def saved!(**arguments)
+    save(**arguments)
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  def baseline!(**attributes)
+    ClientOperatingProfile.create!(ClientOperatingProfiles::LegacyProfileBuilder.baseline_attributes_for(company, before: today - 60).merge(attributes))
   end
 
   it "allows exactly these settings, none of which payroll calculates from" do
@@ -124,6 +135,34 @@ RSpec.describe "Operating profile settings that start today", type: :request do
     end
   end
 
+  # Payroll reads a client's per-file settings only while no version is saved,
+  # so moving a first version back a day can change what that day resolves.
+  it "saves nothing when a first version starting today would move onto a day it changes pay settings for" do
+    company.update!(payroll_intake_source_types: %w[mosa_revel], payroll_intake_settings: { "mosa_revel" => { "tips_default" => "already_paid_out" } })
+    baseline = ClientOperatingProfile.create!(ClientOperatingProfiles::LegacyProfileBuilder.new(company).attributes.merge(effective_on: today))
+    create(:pay_period, :calculated, company: company, start_date: today - 14, end_date: today - 1, pay_date: today + 3)
+
+    expect { save }.not_to change { [ ClientOperatingProfile.order(:id).map(&:attributes), AuditLog.count ] }
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to include("would also change a pay setting, so nothing was saved. Save it tomorrow instead.")
+
+    # It works the next day, with nothing before it touched.
+    travel 1.day do
+      save(on: PayrollBusinessClock.today)
+      expect(response).to have_http_status(:ok), response.body
+      expect(baseline.reload).to have_attributes(effective_on: today, ends_on: today)
+    end
+  end
+
+  it "moves a first version starting today back a day when no pay setting changes" do
+    ClientOperatingProfile.create!(ClientOperatingProfiles::LegacyProfileBuilder.new(company).attributes.merge(effective_on: today))
+    rules = pay_rules
+    save
+    expect(response).to have_http_status(:ok), response.body
+    expect(pay_rules).to eq(rules)
+    expect(company.client_operating_profiles.order(:version).pluck(:effective_on, :ends_on)).to eq([ [ today - 1, today - 1 ], [ today, nil ] ])
+  end
+
   it "stores only the named settings, and leaves unset ones unset" do
     before = profile!(version: 2, options: { "tips" => { "default" => "already_paid_out" } })
     save(changes: { "employee_portal.phone_sign_in" => true })
@@ -153,6 +192,132 @@ RSpec.describe "Operating profile settings that start today", type: :request do
       "before_values" => { "employee_portal.phone_sign_in" => false }, "after_values" => { "employee_portal.phone_sign_in" => true })
   end
 
+  # The real operating_profiles:parity check, over audits the real saves wrote.
+  describe "replaying the audit trail" do
+    let(:contact) { "year_end.contact.name" }
+    let(:later_rule) { { "year_end.kind_of_employer" => "S" } }
+
+    before { baseline! }
+
+    def schedule!(changes, on: today + 4) = saved!(changes: changes, on: on)
+
+    def versions = company.client_operating_profiles.order(:effective_on).pluck(:version)
+
+    it "passes when today's version is amended along with a scheduled version that inherited the contact" do
+      saved!(changes: { contact => "First Contact" })
+      schedule!(later_rule)
+      expect(parity_differences).to be_empty
+
+      saved!(changes: { contact => "Second Contact" })
+      expect(versions).to eq([ 1, 2, 3 ])
+      expect(company.client_operating_profiles.where(version: [ 2, 3 ]).map { |profile| profile.option_value(contact) }.uniq).to eq([ "Second Contact" ])
+      expect(parity_differences).to be_empty
+    end
+
+    it "passes when today's version is split ahead of a scheduled version" do
+      schedule!(later_rule)
+      saved!(changes: { contact => "Second Contact" })
+      expect(versions).to eq([ 1, 3, 2 ])
+      expect(parity_differences).to be_empty
+    end
+
+    it "passes after two saves on the same day with a scheduled version" do
+      schedule!(later_rule)
+      saved!(changes: { contact => "Second Contact" })
+      saved!(changes: { contact => "Third Contact", "employee_portal.phone_sign_in" => true })
+      expect(versions).to eq([ 1, 3, 2 ])
+      expect(parity_differences).to be_empty
+    end
+
+    it "passes when the scheduled version had already changed the same setting" do
+      schedule!(later_rule.merge(contact => "Scheduled Contact"))
+      saved!(changes: { contact => "Second Contact" })
+      expect(parity_differences).to be_empty
+      saved!(changes: { contact => "Scheduled Contact" })
+      expect(parity_differences).to be_empty
+    end
+
+    it "passes when a version written from today's had already changed the same setting" do
+      saved!(changes: { contact => "First Contact" })
+      schedule!(later_rule.merge(contact => "Second Contact"))
+      saved!(changes: { contact => "Second Contact" })
+      saved!(changes: { contact => "Third Contact" })
+      expect(parity_differences).to be_empty
+    end
+
+    it "passes when one of two scheduled versions was written from the other" do
+      create(:pay_period, company: company, start_date: today + 18, end_date: today + 31, pay_date: today + 36)
+      schedule!(later_rule)
+      schedule!({ "tips.default" => "already_paid_out" }, on: today + 18)
+      saved!(changes: { contact => "Second Contact" })
+      saved!(changes: { contact => "Third Contact" })
+      expect(versions).to eq([ 1, 4, 2, 3 ])
+      expect(parity_differences).to be_empty
+    end
+
+    it "passes when a scheduled version is corrected after today's amendment" do
+      saved!(changes: { contact => "First Contact" })
+      schedule!(later_rule)
+      saved!(changes: { contact => "Second Contact" })
+      schedule!({ "year_end.kind_of_employer" => "T" })
+      expect(parity_differences).to be_empty
+    end
+
+    it "still catches a scheduled version that doesn't match its audit" do
+      saved!(changes: { contact => "First Contact" })
+      schedule!(later_rule)
+      saved!(changes: { contact => "Second Contact" })
+      scheduled = company.client_operating_profiles.find_by!(version: 3)
+
+      [ [ "contact", "name", contact ], [ "kind_of_employer", nil, "year_end.kind_of_employer" ] ].each do |key, nested, field|
+        options = scheduled.reload.options
+        tampered = options.deep_dup
+        nested ? tampered["year_end"][key][nested] = "First Contact" : tampered["year_end"][key] = "N"
+        scheduled.update_column(:options, tampered)
+        expect(parity_differences).to include(field)
+        scheduled.reload.update_column(:options, options)
+      end
+
+      # An audit that starts from a value the version never had.
+      audit!(scheduled, before: "Someone Else", after: "Second Contact")
+      expect(parity_differences).to include("profile.audit.v3")
+    end
+
+    it "still catches a scheduled version a save missed" do
+      saved!(changes: { contact => "First Contact" })
+      schedule!(later_rule)
+      current = company.client_operating_profiles.find_by!(version: 2)
+      options = current.options.deep_dup
+      options["year_end"]["contact"]["name"] = "Second Contact"
+      current.update_column(:options, options)
+      audit!(current, before: "First Contact", after: "Second Contact")
+      expect(parity_differences).to include(contact)
+    end
+
+    def audit!(profile, before:, after:)
+      AuditLog.record!(user: actor, company_id: company.id, organization_id: company.organization_id, record_id: profile.id,
+        record_type: profile.class.name, action: ClientOperatingProfiles::UpdateService::AUDIT_ACTION, event_category: "configuration",
+        metadata: { version: profile.version, effective_on: profile.effective_on.iso8601, amended: true, changed_fields: [ contact ],
+          source: ClientOperatingProfiles::TodayForwardWriter::AUDIT_SOURCE, before_values: { contact => before }, after_values: { contact => after } })
+    end
+  end
+
+  it "replays a workbook client's first version whose stored tips differ from the ones payroll uses" do
+    company.update!(payroll_intake_source_types: %w[cornerstone_workbook],
+      payroll_intake_settings: { "cornerstone_workbook" => { "tips_default" => "already_paid_out" } })
+    expect(baseline!.option_value("tips.default")).to eq("paid_in_check")
+    saved!
+    split = company.client_operating_profiles.find_by!(version: 2)
+    expect(split.option_value("tips.default")).to eq("already_paid_out")
+    expect(AuditLog.find_by!(record_id: split.id, record_type: "ClientOperatingProfile").metadata)
+      .to include("before_values" => include("tips.default" => "paid_in_check"), "after_values" => include("tips.default" => "already_paid_out"))
+    expect(parity_differences).to be_empty
+
+    saved!(changes: { "year_end.kind_of_employer" => "S" }, on: today + 4)
+    saved!(changes: { "year_end.contact.name" => "Second Contact" })
+    expect(parity_differences).to be_empty
+  end
+
   it "moves the conflict check on even when the scheduled version already had the value" do
     profile!(ends_on: today + 3)
     scheduled = profile!(version: 2, effective_on: today + 4, options: { "employee_portal" => { "phone_sign_in" => true } })
@@ -170,7 +335,7 @@ RSpec.describe "Operating profile settings that start today", type: :request do
     expect(response).to have_http_status(:ok), response.body
     expect(CompanyFeatures.for(company.reload)).to have_attributes(phone_sign_in?: true)
     expect(CompanyFeatures.for(company).option("year_end.contact.name")).to eq("Second Contact")
-    expect(parity_passes?).to be(true)
+    expect(parity_differences).to be_empty
 
     expect { save(changes: { "year_end.contact.name" => "Second Contact" }) }.not_to change(AuditLog, :count)
     expect(response).to have_http_status(:unprocessable_entity)
@@ -183,6 +348,29 @@ RSpec.describe "Operating profile settings that start today", type: :request do
     expect(response.parsed_body.fetch("saved")).to include("legacy_pinned" => false,
       "explicit_override_keys" => %w[employee_portal.former_access_years tips.default])
     expect(CompanyFeatures.for(company.reload).former_access_years).to eq(5)
+  end
+
+  it "audits the resolved value when it pins what the version already stored" do
+    OrganizationConfigDefault.create!(organization: company.organization, version: 1, effective_on: today, reason: "Firm standard",
+      options: { "employee_portal.former_access_years" => 5 })
+    profile!(version: 2, legacy_pinned: false, explicit_override_keys: [], options: { "employee_portal" => { "former_access_years" => 2 } })
+    expect(CompanyFeatures.for(company).former_access_years).to eq(5)
+    save(changes: { "employee_portal.former_access_years" => 2 })
+    expect(response).to have_http_status(:ok), response.body
+    expect(CompanyFeatures.for(company.reload).former_access_years).to eq(2)
+    expect(AuditLog.where(action: ClientOperatingProfiles::UpdateService::AUDIT_ACTION).last.metadata).to include("provenance_only" => true,
+      "resolved_before_values" => { "features" => { "employee_portal.former_access_years" => 5 } },
+      "resolved_after_values" => { "features" => { "employee_portal.former_access_years" => 2 } })
+  end
+
+  it "needs Portals & HR to change former employee access while the plan is enforced" do
+    profile!
+    owner = create(:user, company: company, organization: company.organization, role: "super_admin")
+    PlatformEntitlements::InitialAssigner.new(actor: owner, reason: "Assign the spec plan")
+      .assign_company!(company: company, plan_key: "base", enforcement_mode: "enforced", addon_module_keys: [])
+    expect { save(changes: { "employee_portal.former_access_years" => 4 }) }.not_to change(ClientOperatingProfile, :count)
+    expect(response).to have_http_status(:forbidden), response.body
+    expect(response.parsed_body).to include("code" => "module_not_entitled", "module_key" => "company.portals_and_hr")
   end
 
   it "keeps a client-managed company's activation" do
@@ -199,6 +387,16 @@ RSpec.describe "Operating profile settings that start today", type: :request do
         .not_to change { [ ClientOperatingProfile.order(:id).map(&:attributes), AuditLog.count ] }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("error")).to start_with("Nothing was saved. Phone sign-in, former employee access and the year-end contact can start today only")
+    end
+  end
+
+  it "refuses these settings saved with a reset or firm defaults" do
+    profile!(version: 2, legacy_pinned: false, explicit_override_keys: %w[tips.default])
+    [ { reset_override_keys: %w[tips.default] }, { adopt_firm_defaults: true } ].each do |extra|
+      expect { save(changes: access_changes.slice("employee_portal.phone_sign_in"), **extra) }
+        .not_to change { [ ClientOperatingProfile.order(:id).map(&:attributes), AuditLog.count ] }
+      expect(response).to have_http_status(:unprocessable_entity), response.body
+      expect(response.parsed_body.fetch("error")).to start_with("Nothing was saved.")
     end
   end
 
