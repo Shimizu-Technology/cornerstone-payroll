@@ -17,10 +17,11 @@ module EmployeeLinks
   # The password is used for that one call to Clerk. It is never stored, logged
   # or put in a job, an audit row or an error message.
   #
-  # Outcomes: :ticket, :failed, :limited, :unavailable.
+  # Outcomes: :ticket, :failed, :limited, :unavailable, and :invalid for a
+  # request without a usable number and password, refused before any work.
   class PhoneSignIn
-    Result = Data.define(:outcome, :ticket, :device, :retry_after) do
-      def initialize(outcome:, ticket: nil, device: nil, retry_after: nil) = super
+    Result = Data.define(:outcome, :ticket, :retry_after) do
+      def initialize(outcome:, ticket: nil, retry_after: nil) = super
 
       # Never shows the ticket, whatever prints this.
       def inspect = "#<#{self.class} outcome=#{outcome}>"
@@ -35,7 +36,7 @@ module EmployeeLinks
       new(...).call
     end
 
-    # ip: the caller's address. device_token: what an earlier sign-in on this
+    # ip: the caller's address. device_token: what a finished sign-in on this
     # device was given (PhoneSignInDevice). site_company: the company whose
     # subdomain the request came from, if any.
     def initialize(phone:, password:, ip:, device_token: nil, site_company: nil, clerk: ClerkInvitationService.new, cache: Rails.cache)
@@ -52,23 +53,23 @@ module EmployeeLinks
     def inspect = "#<#{self.class}>"
 
     def call
-      return Result.new(outcome: :failed) if @phone.blank? || @password.blank? || @password.length > MAX_PASSWORD
+      return Result.new(outcome: :invalid) if @phone.blank? || @password.blank? || @password.length > MAX_PASSWORD
       # Staging Clerk calls go only to named testers, who are email addresses.
       return Result.new(outcome: :unavailable) if StagingOutboundPolicy.staging? || !ClerkPhoneSignInGuard.safe?
 
-      user = login
-      attempts = PhoneSignInAttempts.new(@phone, ip: @ip, device: PhoneSignInDevice.id_for(user, @device_token), cache: @cache)
+      attempts = PhoneSignInAttempts.new(@phone, ip: @ip, device: PhoneSignInDevice.id_for(@phone, @device_token), cache: @cache)
       case attempts.take
       when :unavailable then return Result.new(outcome: :unavailable)
       when :limited then return Result.new(outcome: :limited, retry_after: attempts.retry_after)
       end
 
+      user = login
       subject = user && (user.clerk_id.presence || user.pending_clerk_user_id.presence)
       checked = @clerk.verify_password(subject || NO_SUCH_USER, @password)
       return Result.new(outcome: :unavailable) if checked.nil?
       return Result.new(outcome: :failed) unless subject && checked == :verified
 
-      start(user, subject, attempts)
+      start(user, subject)
     end
 
     private
@@ -84,7 +85,7 @@ module EmployeeLinks
     # The password is right. The ticket is given only for an account that
     # Clerk will ask for the text code, and that isn't locked or banned there
     # (a ticket would work on a locked one).
-    def start(user, subject, attempts)
+    def start(user, subject)
       account = @clerk.lookup_user(subject)
       return Result.new(outcome: :unavailable) if account.nil?
 
@@ -98,8 +99,7 @@ module EmployeeLinks
       ticket = @clerk.create_sign_in_ticket(subject)
       return Result.new(outcome: :unavailable) unless ticket
 
-      attempts.clear
-      Result.new(outcome: :ticket, ticket: ticket, device: PhoneSignInDevice.issue(user))
+      Result.new(outcome: :ticket, ticket: ticket)
     end
   end
 end

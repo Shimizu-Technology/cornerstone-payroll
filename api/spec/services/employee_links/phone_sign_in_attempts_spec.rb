@@ -32,12 +32,30 @@ RSpec.describe EmployeeLinks::PhoneSignInAttempts do
     stub_const("#{described_class}::GLOBAL_LIMIT", 103)
     expect(Rails.logger).to receive(:error).with(/Everyone's sign-in limit/).once
     expect(Array.new(6) { |n| take(phone: "+1671556#{1000 + n}", ip: "192.0.2.#{n}") }.tally).to eq(ok: 3, limited: 3)
-    expect(take(ip: "192.0.2.99", device: "7:known")).to eq(:ok)
+    expect(take(ip: "192.0.2.99", device: "known")).to eq(:ok)
   end
 
-  it "counts an IPv6 home as one network, and an IPv4 address the same however it's written" do
-    expect(described_class.network("2001:db8:1:2:aaaa::1")).to eq(described_class.network("2001:db8:1:2:bbbb::9"))
-    expect(described_class.network("2001:db8:1:3::1")).not_to eq(described_class.network("2001:db8:1:2::1"))
+  it "gives a known device its own ten, and a number's known devices fifty together" do
+    expect(Array.new(11) { take(device: "a") }.tally).to eq(ok: 10, limited: 1)
+    results = %w[b c d e f].flat_map { |device| Array.new(10) { take(device: device) } }
+    expect(results.tally).to eq(ok: 40, limited: 10)
+    expect(take).to eq(:ok)
+  end
+
+  it "counts on Solid Cache under a lock on the key, which a new hour's first tries need" do
+    solid = instance_double(SolidCache::Store, increment: 1)
+    allow(solid).to receive(:is_a?) { |type| type == SolidCache::Store }
+    connection = instance_double(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter)
+    entry = class_double(ActiveRecord::Base, connection: connection)
+    allow(entry).to receive(:transaction).and_yield
+    stub_const("SolidCache::Entry", entry)
+    expect(connection).to receive(:execute).with(/\ASELECT pg_advisory_xact_lock\(-?\d+\)\z/).exactly(4).times
+    expect(described_class.new("+16715550123", ip: "203.0.113.5", cache: solid, now: now).take).to eq(:ok)
+  end
+
+  it "counts an IPv6 customer as one network, and an IPv4 address the same however it's written" do
+    expect(described_class.network("2001:db8:1:2:aaaa::1")).to eq(described_class.network("2001:db8:1:ff:bbbb::9"))
+    expect(described_class.network("2001:db8:1:100::1")).not_to eq(described_class.network("2001:db8:1:2::1"))
     expect(described_class.network("::ffff:203.0.113.5")).to eq("203.0.113.5")
     expect(described_class.network("nonsense")).to eq("nonsense")
   end

@@ -13,9 +13,13 @@ module EmployeeLinks
   # spend at most 10 of a number's 50, and using up someone's number takes
   # five networks, not ten guesses.
   #
-  # A device that has signed in to this login before (EmployeeLinks::PhoneSignInDevice)
-  # has its own 10 and none of the shared limits. Nobody else's guesses can
-  # stop an employee on the phone they normally use.
+  # A device that has finished a sign-in with this number before, text code
+  # included (EmployeeLinks::PhoneSignInDevice), has its own 10 and none of the
+  # shared limits. Nobody else's guesses can stop an employee on the phone they
+  # normally use. All of a number's known devices together get 50.
+  #
+  # A right password doesn't start a count over: each one can send a text, and
+  # it may not be the owner who knows it.
   #
   # Every number is counted the same way, whether or not it has a login, so
   # being stopped says nothing about it. Tries are counted before the password
@@ -24,30 +28,32 @@ module EmployeeLinks
   class PhoneSignInAttempts
     WINDOW = 1.hour
     DEVICE_LIMIT = 10
+    KNOWN_DEVICES_LIMIT = 50
     NUMBER_AND_NETWORK_LIMIT = 10
     NETWORK_LIMIT = 100
     NUMBER_LIMIT = 50
     GLOBAL_LIMIT = 2_000
 
     # ip: the caller's address. device: a PhoneSignInDevice ID already checked
-    # against this number's login, or nil.
+    # against this number, or nil.
     def initialize(phone, ip:, device: nil, cache: Rails.cache, now: Time.current)
       @cache = cache
       @now = now
       network = self.class.network(ip)
       @limits = if device
-        [ [ "device", device, DEVICE_LIMIT ] ]
+        [ [ "device", "#{phone}|#{device}", DEVICE_LIMIT ], [ "known_devices", phone, KNOWN_DEVICES_LIMIT ] ]
       else
         [ [ "number_and_network", "#{phone}|#{network}", NUMBER_AND_NETWORK_LIMIT ], [ "network", network, NETWORK_LIMIT ],
           [ "number", phone, NUMBER_LIMIT ], [ "everyone", "", GLOBAL_LIMIT ] ]
       end
     end
 
-    # One home's IPv6 addresses share a /64, so they count as one network.
+    # One customer's IPv6 addresses share a /56, the usual size a provider
+    # gives one, so they count as one network.
     def self.network(ip)
       address = IPAddr.new(ip.to_s)
       address = address.native
-      address.ipv6? ? address.mask(64).to_s : address.to_s
+      address.ipv6? ? address.mask(56).to_s : address.to_s
     rescue IPAddr::Error
       ip.to_s
     end
@@ -57,7 +63,7 @@ module EmployeeLinks
       return :unavailable unless shared_store?
 
       @limits.each do |name, value, limit|
-        count = @cache.increment(key(name, value), 1, expires_in: WINDOW + 1.minute)
+        count = increment(key(name, value))
         return :unavailable unless count.is_a?(Integer)
         next if count <= limit
 
@@ -70,20 +76,24 @@ module EmployeeLinks
       :unavailable
     end
 
-    # After a right password: this person's own count starts over. The shared
-    # ones don't.
-    def clear
-      name, value, = @limits.first
-      @cache.delete(key(name, value))
-    rescue StandardError
-      nil
-    end
-
     def retry_after
       WINDOW.to_i - (@now.to_i % WINDOW.to_i)
     end
 
     private
+
+    # Solid Cache reads a count and writes it back under a row lock, but a new
+    # hour's count has no row to lock yet, so tries made at the same moment
+    # could all read "none". A lock on the key itself covers that too.
+    def increment(key)
+      add = -> { @cache.increment(key, 1, expires_in: WINDOW + 1.minute) }
+      return add.call unless @cache.is_a?(SolidCache::Store)
+
+      SolidCache::Entry.transaction do
+        SolidCache::Entry.connection.execute("SELECT pg_advisory_xact_lock(#{Digest::SHA256.digest(key).unpack1("q>")})")
+        add.call
+      end
+    end
 
     # A per-process store would give each server process its own count.
     def shared_store?

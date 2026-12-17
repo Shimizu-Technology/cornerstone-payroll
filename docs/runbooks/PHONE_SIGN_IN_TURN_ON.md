@@ -2,11 +2,11 @@
 
 Phone sign-in lets an employee with no email use the employee app: printed code, phone number and password, then a text code. It is off for every company until staff turn it on, and it needs **no change to Clerk's sign-in settings in production**. Why it works this way: `docs/EMPLOYEE_APP_PHONE_SIGN_IN.md` (§4, §15).
 
-> **Not ready yet.** The app hasn't been rehearsed end to end with this design (§11 there). Step 0 has to pass first.
+> **Rehearsed on Clerk's development instance on Dec 18, 2026 (§11 there), not yet in production.** Finish step 0 first.
 
 ## 0. Before the first company
 
-- [ ] The rehearsal in §11 passed, with `REQUIRE_MFA` on.
+- [x] The rehearsal in §11 passed, with `REQUIRE_MFA` on (Dec 18, 2026).
 - [ ] Production has `REQUIRE_MFA=true`. Phone sign-up stays off without it.
 - [ ] The cost is agreed. **Guam is $0.10 a text.** One sign-in a week is about $0.43 per employee a month, about $17 for 40 people.
 - [ ] Northern Mariana Islands (+1 670) stays off. To add it, get Clerk's answer on reach and price, add it to Clerk's SMS allowlist, then set `PHONE_SIGN_IN_REGIONS=US,GU,MP` on the API.
@@ -43,7 +43,7 @@ It has only been run on the development instance. If production Clerk refuses th
 
 ## 4. Roll back
 
-**One company:** turn the company setting off. New phone sign-ups and existing phone logins both stop once the change takes effect. Turning it on again lets the same logins back in. Email users aren't affected, and nothing changes in Clerk.
+**One company:** turn the company setting off, choosing **today** as the effective date. Today is offered when this is the only change being saved, even in the middle of a pay period. New phone sign-ups and existing phone logins both stop at once. If a later version of the operating profile is already scheduled, today isn't offered: turn the employee app off for that company instead (**Turn employee app on or off**), which stops email logins there too. Turning phone sign-in on again lets the same logins back in, but like other changes it starts with a draft pay period. Email users aren't affected, and nothing changes in Clerk.
 
 **Every company:** turn it off for each company that has it.
 

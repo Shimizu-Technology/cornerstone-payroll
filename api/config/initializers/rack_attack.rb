@@ -305,16 +305,16 @@ class Rack::Attack
 
   # The password step of a phone sign-in. The limits that count are in
   # EmployeeLinks::PhoneSignInAttempts, shared by every process; these stop a
-  # flood from one address early and bound the threads its refusals hold. A
+  # flood from one network early and bound the threads its refusals hold. A
   # shift signing in on one Wi-Fi stays under them.
   EMPLOYEE_PHONE_SIGN_IN_PATH = %r{\A/api/v1/employee/phone_sign_in(?:[/.]|\z)}
 
   throttle("employee/phone_sign_in_ip", limit: 100, period: 15.minutes) do |request|
-    throttle_ip(request) if request.post? && EMPLOYEE_PHONE_SIGN_IN_PATH.match?(throttle_path(request))
+    EmployeeLinks::PhoneSignInAttempts.network(throttle_ip(request)) if request.post? && EMPLOYEE_PHONE_SIGN_IN_PATH.match?(throttle_path(request))
   end
 
   throttle("employee/phone_sign_in_burst", limit: 20, period: 1.minute) do |request|
-    throttle_ip(request) if request.post? && EMPLOYEE_PHONE_SIGN_IN_PATH.match?(throttle_path(request))
+    EmployeeLinks::PhoneSignInAttempts.network(throttle_ip(request)) if request.post? && EMPLOYEE_PHONE_SIGN_IN_PATH.match?(throttle_path(request))
   end
 
   throttle("employee/activation_token", limit: 5, period: 15.minutes) do |request|

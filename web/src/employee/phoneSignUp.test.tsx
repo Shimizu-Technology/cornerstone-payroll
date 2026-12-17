@@ -12,6 +12,7 @@ vi.hoisted(() => {
 });
 
 import EmployeeApp from '../EmployeeApp';
+import { createEmployeeApi } from './api';
 import { brandFrom } from './brand';
 import { beginClerkPhoneSignIn } from './clerkPhoneSignIn';
 import { parseActivation } from './contracts';
@@ -251,14 +252,15 @@ describe('signing in with a phone', () => {
   }
 
   it('sends the number and password to Payroll without a session, then asks for the texted code', async () => {
-    const calls = stubSignIn(() => Response.json({ ticket: 'one-use', device_token: 'device-mark' }));
+    const calls = stubSignIn(() => Response.json({ ticket: 'one-use' }));
     await enterPhone();
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Enter the code' })).toBeTruthy();
     expect(screen.getByText('We sent a 6-digit code to the phone ending in 0123.')).toBeTruthy();
     expect(calls).toEqual([{ body: { phone: '+16715550123', password: 'Fictional-Pass-2026' }, authorization: null }]);
 
-    expect(localStorage.getItem('employee-phone-sign-in-device')).toBe('device-mark');
+    // The password alone marks nothing; the mark comes with a signed-in session's links.
+    expect(localStorage.getItem('employee-phone-sign-in-device')).toBeNull();
 
     await userEvent.type(screen.getByLabelText('Code'), '111111');
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
@@ -267,6 +269,16 @@ describe('signing in with a phone', () => {
     await userEvent.type(screen.getByLabelText('Code'), '424 242');
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
     await vi.waitFor(() => expect(sessionStorage.getItem('employee-dev-preview-signed-in')).toBe('true'));
+  });
+
+  it('keeps the mark a signed-in phone login is given, and ignores an answer without one', async () => {
+    const answers = [{ links: [], phone_device_token: 'device-mark' }, { links: [] }];
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(answers.shift())));
+    const api = createEmployeeApi({ baseUrl: '/api/v1', getToken: async () => 'session' });
+    await api.links();
+    expect(localStorage.getItem('employee-phone-sign-in-device')).toBe('device-mark');
+    await api.links();
+    expect(localStorage.getItem('employee-phone-sign-in-device')).toBe('device-mark');
   });
 
   it('sends back the mark this device was given', async () => {

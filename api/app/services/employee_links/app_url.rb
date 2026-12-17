@@ -83,7 +83,7 @@ module EmployeeLinks
       return true if TenantSubdomainRegistry.enabled_origin_company_id(origin)
 
       shared = TenantSubdomainRegistry.https_url(ENV["EMPLOYEE_APP_URL"].to_s.strip)
-      return true if shared && origin == URI(shared).origin
+      return true if shared && origin == URI(shared).origin.downcase
 
       !Rails.env.production? && PayrollCors.static_origin?(origin)
     end

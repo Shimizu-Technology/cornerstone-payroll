@@ -840,7 +840,7 @@ RSpec.describe "Employee app phone sign-in", type: :request do
         bound ? get("/api/v1/auth/me", headers: phone_session) : phone_login!(bound: false)
         phone_sign_in
         expect(response).to have_http_status(:ok)
-        expect(response.parsed_body).to match("ticket" => "one-use-ticket", "device_token" => be_present)
+        expect(response.parsed_body).to eq("ticket" => "one-use-ticket")
         expect(response.headers["Cache-Control"]).to include("no-store")
       end
     end
@@ -870,7 +870,7 @@ RSpec.describe "Employee app phone sign-in", type: :request do
     it "never gives a ticket for an account Clerk wouldn't ask a text code of, or has locked or banned" do
       phone_login!
       open_phone = [ { "phone_number" => PHONE, "reserved_for_second_factor" => false, "verification" => { "status" => "verified" } } ]
-      [ { "phone_numbers" => open_phone }, { "email_addresses" => [ { "email_address" => "added.later@example.net" } ] },
+      [ { "phone_numbers" => open_phone }, { "phone_numbers" => open_phone, "totp_enabled" => true }, { "email_addresses" => [ { "email_address" => "added.later@example.net" } ] },
         { "username" => "someone" }, { "locked" => true }, { "banned" => true } ].each do |change|
         allow(clerk).to receive(:lookup_user).with("user_phone_1").and_return(user: phone_clerk_user!("user_phone_1", **change))
         phone_sign_in
@@ -879,11 +879,12 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(clerk).not_to have_received(:create_sign_in_ticket)
     end
 
-    it "stops a number after ten tries from one network, known or not, without asking Clerk again, and starts over after a sign-in" do
+    it "stops a number after ten tries from one network, known or not, without asking Clerk again, and a right password doesn't start the count over" do
       phone_login!
-      9.times { phone_sign_in(password: "Wrong-Pass-2026") }
-      phone_sign_in
+      10.times { phone_sign_in(ip: "198.51.100.7") }
       expect(response).to have_http_status(:ok)
+      phone_sign_in(ip: "198.51.100.7")
+      expect(response).to have_http_status(:too_many_requests)
 
       [ PHONE, "+16715550177" ].each do |phone|
         10.times { phone_sign_in(phone: phone, password: "Wrong-Pass-2026") }
@@ -915,9 +916,12 @@ RSpec.describe "Employee app phone sign-in", type: :request do
     end
 
     it "never lets someone else's guesses stop the phone the employee normally signs in on" do
-      link = phone_login!
+      phone_login!
+      # The password alone gives no mark; a signed-in session, past the text code, does.
       phone_sign_in
-      device = response.parsed_body.fetch("device_token")
+      expect(response.parsed_body).not_to have_key("device_token")
+      get "/api/v1/employee/links", headers: phone_session
+      device = response.parsed_body.fetch("phone_device_token")
 
       # Six networks use up every guess this number has.
       6.times { |network| 10.times { phone_sign_in(password: "Wrong-Pass-2026", ip: "198.51.100.#{network}") } }
@@ -927,14 +931,37 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       phone_sign_in(device: device, ip: "198.51.100.0")
       expect(response).to have_http_status(:ok)
 
-      # The mark is no password, has its own ten tries, and is only this login's.
-      10.times { phone_sign_in(device: device, password: "Wrong-Pass-2026") }
+      # The mark is no password, has its own ten tries, and is only this number's.
+      9.times { phone_sign_in(device: device, password: "Wrong-Pass-2026") }
       expect_failed
       phone_sign_in(device: device)
       expect(response).to have_http_status(:too_many_requests)
-      someone = create(:user, role: :portal_employee, company: company)
-      expect(EmployeeLinks::PhoneSignInDevice.id_for(link.user, EmployeeLinks::PhoneSignInDevice.issue(someone))).to be_nil
-      expect(EmployeeLinks::PhoneSignInDevice.id_for(link.user, "forged")).to be_nil
+      marks = EmployeeLinks::PhoneSignInDevice
+      expect(marks.id_for(PHONE, device)).to be_present
+      expect(marks.id_for("+16715550177", device)).to be_nil
+      expect(marks.id_for(PHONE, "forged")).to be_nil
+    end
+
+    it "gives no device mark to a session that hasn't finished the text code" do
+      phone_login!
+      get "/api/v1/employee/links", headers: bearer("user_phone_1", fva: [ 0, -1 ], two_factor_enabled: true)
+      expect(response).not_to have_http_status(:ok)
+      expect(response.body).not_to include("phone_device_token")
+    end
+
+    it "closes one employer's link when that employer turns the setting off, even while another still has it on" do
+      link = phone_login!
+      user = link.user
+      other = create(:company, organization: company.organization)
+      email_login = build(:user, role: :portal_employee, company: other)
+      expect(EmployeeLinks.phone_login_allowed_at?(user, company)).to be(true)
+      expect(EmployeeLinks.phone_login_allowed_at?(user, other)).to be(false)
+      expect(EmployeeLinks.phone_login_allowed_at?(email_login, other)).to be(true)
+
+      azp = EmployeeLinkHelpers::APP_URL
+      expect(EmployeeLinks.openable?(user, link, azp: azp)).to be(true)
+      allow(EmployeeLinks).to receive(:phone_login_allowed_at?).with(user, link.company).and_return(false)
+      expect(EmployeeLinks.openable?(user, link, azp: azp)).to be(false)
     end
 
     it "refuses staff, client and email logins, even with the right password for their Clerk account" do
@@ -1000,8 +1027,10 @@ RSpec.describe "Employee app phone sign-in", type: :request do
 
     it "offers a phone number on the shared address only while a live company has it on" do
       allow(RequestPathCache).to receive(:store).and_return(ActiveSupport::Cache::NullStore.new)
-      available = -> { get("/api/v1/employee/phone_sign_in"); response.parsed_body }
+      ask = ->(origin) { get("/api/v1/employee/phone_sign_in", headers: { "Origin" => origin }.compact); response.parsed_body }
+      available = -> { ask.call(EmployeeLinkHelpers::APP_URL) }
       expect(available.call).to eq("available" => true)
+      expect([ "https://evil.example", nil ].map(&ask)).to all(eq("available" => false))
 
       company.update_columns(active: false)
       expect(available.call).to eq("available" => false)
@@ -1040,6 +1069,10 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       allow(EmployeeLinks::ResponseFloor).to receive(:now).and_call_original
       phone_sign_in(phone: "671 555 0177")
       expect(pauses.pop).to be_between(0, step)
+      # A request with nothing to check says nothing about a number, so it holds no thread.
+      phone_sign_in(phone: "")
+      expect_failed
+      expect(pauses).to be_empty
     end
   end
 

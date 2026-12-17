@@ -151,7 +151,14 @@ module EmployeeLinks
   # on again lets them back in. Read in that company's scope when the caller
   # has none.
   def self.phone_sign_in_on_for?(user)
-    company = user.company
+    phone_login_allowed_at?(user, user.company)
+  end
+
+  # A phone login also needs the setting on at each company it opens: one
+  # employer turning it off closes that employer's link, whatever the others
+  # allow. Other logins aren't affected.
+  def self.phone_login_allowed_at?(user, company)
+    return true unless user.phone_sign_in?
     return false unless company && !company.demo?
 
     read = -> { CompanyFeatures.for(company).phone_sign_in? }
@@ -373,7 +380,7 @@ module EmployeeLinks
   end
 
   def self.openable?(user, link, azp:, origin: nil)
-    !link.activation_locked? && link.portal_enabled? && origin_allows_company?(azp, link.company_id) &&
+    !link.activation_locked? && link.portal_enabled? && phone_login_allowed_at?(user, link.company) && origin_allows_company?(azp, link.company_id) &&
       demo_boundary_allows?(user, link.company) && demo_request_allowed?(link.company, azp) &&
       demo_origin_allowed?(link.company, origin) && demo_address_listed?(user, link.company)
   end

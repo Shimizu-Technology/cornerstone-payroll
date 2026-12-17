@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactElement } from 
 import { createEmployeeApi, EmployeeApiError } from './api';
 import { API_BASE_URL } from './config';
 import { useEmployeeAuth, type PhoneCodeProblem, type PhoneCodeStep } from './contexts';
+import { readPhoneDeviceToken } from './phoneSignInDevice';
 import { rateLimitedText, signInPhone } from './signupState';
 import { EmpButton, Field, FormMessage } from './ui';
 
@@ -19,26 +20,6 @@ const codeProblems: Record<PhoneCodeProblem, string> = {
   too_many: 'Too many tries. Wait a minute, then send a new code.',
   failed: "We couldn't check that code. Try again, or start over.",
 };
-
-// Marks this device as one that gave the right password before, so other
-// people's wrong guesses at the number can't stop it. It opens nothing.
-const DEVICE_KEY = 'employee-phone-sign-in-device';
-
-function readDeviceToken(): string | null {
-  try {
-    return localStorage.getItem(DEVICE_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function keepDeviceToken(token: string): void {
-  try {
-    localStorage.setItem(DEVICE_KEY, token);
-  } catch {
-    // Storage blocked: the shared limits apply to the next sign-in.
-  }
-}
 
 function startProblem(error: unknown): string {
   if (!(error instanceof EmployeeApiError)) return TRY_LATER;
@@ -89,8 +70,7 @@ export function PhoneSignInForm({ phoneNumber, lastStep = false, onUseEmail }: {
     if (!number || !password) return;
     setWorking(true);
     try {
-      const started = await api.startPhoneSignIn(number, password, readDeviceToken());
-      if (started.deviceToken) keepDeviceToken(started.deviceToken);
+      const started = await api.startPhoneSignIn(number, password, readPhoneDeviceToken());
       const next = await beginPhoneSignIn(started.ticket);
       setPassword('');
       setCode('');

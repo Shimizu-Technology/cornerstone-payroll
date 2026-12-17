@@ -14,6 +14,7 @@ import {
   parseTimeOnlyEntryResult, parseTimeOnlyState, parseWorkspaces,
   type TimeOnlyEntry, type TimeOnlyState, type WorkspaceDestinations,
 } from './time-only-contracts';
+import { keepPhoneDeviceToken } from './phoneSignInDevice';
 import { parseWorkLinesState, parseWorkLog, type SavedWorkLog, type WorkLinesState } from './work-lines-contracts';
 import { parseWorkSummary, type WorkSummaryState } from './work-summary-contracts';
 import { parseClockCategorySwitchResult, type ClockCategorySwitchResult } from './clock-rules-contracts';
@@ -542,7 +543,9 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
   return {
     request,
     async links(signal?: AbortSignal): Promise<EmployeeLink[]> {
-      return parseLinks(await request<unknown>('/employee/links', { signal }));
+      const body = await request<unknown>('/employee/links', { signal });
+      keepPhoneDeviceToken(record(body)?.phone_device_token);
+      return parseLinks(body);
     },
     /** Other destinations for this login (staff console, time entry). Never stops the employee app from opening. */
     async workspaces(signal?: AbortSignal): Promise<WorkspaceDestinations> {
@@ -1052,12 +1055,12 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       return outcome;
     },
     /** A phone sign-in's first step, before any session: a one-use Clerk ticket, which then needs the texted code. */
-    async startPhoneSignIn(phone: string, password: string, deviceToken: string | null): Promise<{ ticket: string; deviceToken: string | null }> {
+    async startPhoneSignIn(phone: string, password: string, deviceToken: string | null): Promise<{ ticket: string }> {
       const body = record(await request<unknown>('/employee/phone_sign_in', {
         method: 'POST', body: { phone, password, ...(deviceToken ? { device_token: deviceToken } : {}) }, anonymous: true,
       }));
       if (typeof body?.ticket !== 'string' || !body.ticket) throw new EmployeeApiError('server');
-      return { ticket: body.ticket, deviceToken: typeof body.device_token === 'string' ? body.device_token : null };
+      return { ticket: body.ticket };
     },
     /** Whether any employer offers phone sign-in; asked only on the shared address. */
     async phoneSignInAvailable(signal?: AbortSignal): Promise<boolean> {

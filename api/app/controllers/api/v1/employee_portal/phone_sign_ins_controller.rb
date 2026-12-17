@@ -5,15 +5,15 @@ module Api
     module EmployeePortal
       # POST /api/v1/employee/phone_sign_in { phone, password }: the first
       # step of a phone login's sign-in, before any session exists
-      # (EmployeeLinks::PhoneSignIn). Answers { ticket, device_token }: the
-      # ticket for Clerk, which then texts the code, and the device's own mark
-      # for its next sign-in (EmployeeLinks::PhoneSignInDevice). Only the
+      # (EmployeeLinks::PhoneSignIn). Answers { ticket }, for
+      # Clerk, which then texts the code. Only the
       # employee app's own pages may call it. Limited in
       # EmployeeLinks::PhoneSignInAttempts, after the per-address limits in
       # config/initializers/rack_attack.rb.
       #
       # GET answers { available }: whether the shared employee app address,
       # where the employer isn't known yet, should offer a phone number at all.
+      # Never to an address POST would refuse.
       class PhoneSignInsController < ActionController::API
         include EmployeePortalRequestContext
         include EmployeeLinkCheckParams
@@ -27,7 +27,7 @@ module Api
 
         def show
           response.headers["Cache-Control"] = "no-store"
-          render json: { available: EmployeeLinks.phone_sign_in_anywhere? }
+          render json: { available: EmployeeLinks::AppUrl.app_origin?(request.headers["Origin"]) && EmployeeLinks.phone_sign_in_anywhere? }
         end
 
         def create
@@ -39,9 +39,9 @@ module Api
           result = EmployeeLinks::PhoneSignIn.call(phone: link_body_param(:phone), password: link_body_param(:password),
             ip: Rack::Attack.throttle_ip(Rack::Attack::Request.new(request.env)), device_token: link_body_param(:device_token),
             site_company: site_company)
-          wait_for_response_floor(step: REFUSAL_STEP) unless result.outcome == :ticket
+          wait_for_response_floor(step: REFUSAL_STEP) unless result.outcome.in?(%i[ticket invalid])
           case result.outcome
-          when :ticket then render json: { ticket: result.ticket, device_token: result.device }
+          when :ticket then render json: { ticket: result.ticket }
           when :limited
             response.headers["Retry-After"] = result.retry_after.to_s
             render json: { error: "Too many tries.", code: "phone_sign_in_limited" }, status: :too_many_requests
