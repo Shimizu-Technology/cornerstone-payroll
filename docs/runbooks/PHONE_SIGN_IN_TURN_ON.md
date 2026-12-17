@@ -36,14 +36,14 @@ It has only been run on the development instance. If production Clerk refuses th
 ## 3. Turn it on for one company
 
 1. Pick one company that isn't a demo and already uses the employee app.
-2. Open the company's **Operating profile**, turn on **Employees can sign in with a phone number**, and save. Saving runs the step 2 check again and stops with the reason if it fails. From the first company on, the shared employee app address also offers a phone number to everyone there.
+2. Open the company's **Operating profile**, turn on **Employees can sign in with a phone number**, and save it on its own with **Today** as the date. Saving runs the step 2 check again and saves nothing, with the reason, if it fails. From the first company on, the shared employee app address also offers a phone number to everyone there.
 3. With one employee in person, print a sign-up code from their **Employee app** panel. The sheet says they can use a phone number. They choose **Use my phone number instead**, pick a password, sign in with both, and enter the text code. They have 1 hour to finish; after that they start again with the same checks.
 4. Confirm the panel shows **Signs in with phone ending** and the right last 4 digits, and that they can sign out and back in with **Sign in with my phone number**.
 5. Watch the audit log for `mfa_required_denied` from phone logins, and Clerk's SMS usage, for a week before adding a company.
 
 ## 4. Roll back
 
-**One company:** turn the company setting off, choosing **today** as the effective date. Today is offered when this is the only change being saved, even in the middle of a pay period. New phone sign-ups and existing phone logins both stop at once. If a later version of the operating profile is already scheduled, today isn't offered: turn the employee app off for that company instead (**Turn employee app on or off**), which stops email logins there too. Turning phone sign-in on again lets the same logins back in, but like other changes it starts with a draft pay period. Email users aren't affected, and nothing changes in Clerk.
+**One company:** turn the company setting off with **Today** as the effective date, and save it on its own. Today is offered even in the middle of a pay period, and any version already scheduled gets the change too. New phone sign-ups and existing phone logins both stop at once. Turning it on again, which can also start today, runs the step 2 check again and then lets the same logins back in. Email users aren't affected, and nothing changes in Clerk.
 
 **Every company:** turn it off for each company that has it.
 

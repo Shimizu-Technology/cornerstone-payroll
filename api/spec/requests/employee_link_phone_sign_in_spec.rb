@@ -949,6 +949,43 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(response.body).not_to include("phone_device_token")
     end
 
+    it "stops a signed-in phone login and new ones as soon as staff save the setting off from today, and lets them back in" do
+      link = phone_login!
+      today = PayrollBusinessClock.today
+      first = company.client_operating_profiles.order(:effective_on).last
+      first.update_columns(effective_on: today - 60, ends_on: today + 13)
+      scheduled = ClientOperatingProfile.create!(first.attributes.except("id", "created_at", "updated_at")
+        .merge("effective_on" => today + 14, "ends_on" => nil, "version" => first.version + 1, "reason" => "Scheduled change"))
+      staff.update!(role: :org_admin, clerk_id: "user_staff")
+      allow(PhoneSignInReadiness).to receive(:check).and_return(PhoneSignInReadiness::Result.new(problem: nil))
+      save = lambda do |on|
+        patch "/api/v1/admin/companies/#{company.id}/operating_profile",
+          params: { effective_on: today.iso8601, reason: "Phone sign-in", changes: { "employee_portal.phone_sign_in" => on },
+                    lock_version: company.client_operating_profiles.history_order.first.lock_version }.to_json,
+          headers: bearer("user_staff", fva: [ 0, 0 ], two_factor_enabled: true).merge("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:ok), response.body
+      end
+      # The session's second step is remembered before the change.
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:ok)
+
+      save.call(false)
+      expect(scheduled.reload.option_value("employee_portal.phone_sign_in")).to be(false)
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:forbidden)
+      phone_sign_in
+      expect_failed
+      expect(EmployeeLinks.openable?(link.user.reload, link.reload, azp: EmployeeLinkHelpers::APP_URL)).to be(false)
+      travel(15.days) { expect(EmployeeLinks.phone_sign_in_on_for?(link.user)).to be(false) }
+
+      save.call(true)
+      expect(PhoneSignInReadiness).to have_received(:check).once
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:ok)
+      phone_sign_in
+      expect(response.parsed_body).to eq("ticket" => "one-use-ticket")
+    end
+
     it "closes one employer's link when that employer turns the setting off, even while another still has it on" do
       link = phone_login!
       user = link.user
