@@ -183,7 +183,7 @@ jobs:
       matrix:
         group: [1, 2]
     runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 30
+    timeout-minutes: 45  # ~2x the usual ~23 min run; successful runs have reached 29.4 min
     services:
       postgres:
         image: public.ecr.aws/docker/library/postgres:16
