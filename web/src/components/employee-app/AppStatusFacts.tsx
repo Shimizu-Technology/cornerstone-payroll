@@ -40,9 +40,9 @@ export function TermsFact({ terms, notInvited = false }: { terms: TermsAcceptanc
   );
 }
 
-/** notAsked: paperless delivery is off, so nobody has been asked yet. */
+/** notAsked: paperless delivery is off, so there is no answer to miss. Answers given earlier still show. */
 export function AnswerCell({ fact, notAsked = false }: { fact: AnswerFact; notAsked?: boolean }) {
-  if (notAsked && fact.answer === 'not_answered') return <Badge variant="outline">Not asked yet</Badge>;
+  if (notAsked && fact.answer === 'not_answered') return <Badge variant="outline">Not applicable</Badge>;
   const tone = fact.answer === 'paperless' ? 'success' : fact.answer === 'keep_paper' ? 'info' : 'outline';
   return (
     <div className="space-y-1">
@@ -68,8 +68,8 @@ export function AgreementFacts({ agreements }: { agreements: EmployeeAgreements 
         )}
       </Fact>
       <Fact label="Employee App Terms and Privacy"><TermsFact terms={agreements.terms} notInvited={account.status === 'not_invited'} /></Fact>
-      <Fact label="Pay stubs"><AnswerCell fact={agreements.pay_statements} /></Fact>
-      <Fact label="W-2GU"><AnswerCell fact={agreements.w2gu} /></Fact>
+      <Fact label="Pay stubs"><AnswerCell fact={agreements.pay_statements} notAsked={!agreements.delivery_consent_enabled} /></Fact>
+      <Fact label="W-2GU"><AnswerCell fact={agreements.w2gu} notAsked={!agreements.delivery_consent_enabled} /></Fact>
       {!agreements.delivery_consent_enabled && (
         <p className="text-xs text-neutral-600 sm:col-span-2">Employees aren’t asked about paperless yet. Paper copies continue.</p>
       )}

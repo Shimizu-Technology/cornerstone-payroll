@@ -191,14 +191,14 @@ describe('Employee app status report', () => {
     expect(screen.getByText(/Employees aren’t asked about paperless pay stubs or W-2GU yet/)).toBeTruthy();
   });
 
-  it('hides the paperless count and shows "Not asked yet" while paperless delivery is off', async () => {
+  it('hides the paperless count and shows "Not applicable" while paperless delivery is off', async () => {
     mocks.get.mockResolvedValue({ data: { ...report([ben, cy]), delivery_consent_enabled: false } });
     openPage();
     const table = await screen.findByRole('table');
     const chips = screen.getByRole('group', { name: 'Show only' });
     expect(within(chips).queryByRole('button', { name: /No paperless answer/ })).toBeNull();
     expect(within(chips).getByRole('button', { name: /Hasn’t accepted terms/ })).toBeTruthy();
-    expect(within(table).getAllByText('Not asked yet').length).toBeGreaterThan(0);
+    expect(within(table).getAllByText('Not applicable').length).toBeGreaterThan(0);
     expect(within(table).queryByText('Not answered')).toBeNull();
   });
 

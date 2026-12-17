@@ -106,8 +106,9 @@ module EmployeeAppSwitch
           reason: "Employee app switch: #{reason}", today: @today)
         window = early_access_window(turned_on)
         turned_on.each do |key|
-          EmployeeAppActivation.activate!(company: company, part: key, actor: fresh_actor, early_access_window: window,
+          activation = EmployeeAppActivation.activate!(company: company, part: key, actor: fresh_actor, early_access_window: window,
             checks: readiness.checks_for(key).map { |check| check.as_json.slice(:key, :status) })
+          alert_web_address(activation) if key == SUBDOMAIN
         end
         audit!(fresh_actor, reason, turned_on, turned_off, window, demo_only: demo_only)
         { turned_on: turned_on, turned_off: turned_off, values: after }
@@ -180,6 +181,13 @@ module EmployeeAppSwitch
         raise NotReady, failures if failures.any?
       end
       [ after, turned_on, turned_off ]
+    end
+
+    # Someone still has to set the address up by hand, so operations hears about it.
+    def alert_web_address(activation)
+      return unless company.live_payroll?
+
+      ActiveRecord.after_all_transactions_commit { NewWebAddressAlertJob.enqueue_for(activation) }
     end
 
     def early_access_window(turned_on)

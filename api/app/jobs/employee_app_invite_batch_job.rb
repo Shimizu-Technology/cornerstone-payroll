@@ -11,10 +11,10 @@ class EmployeeAppInviteBatchJob < ApplicationJob
 
   def perform(company_id, batch_id)
     company = Company.find_by(id: company_id)
-    batch = company && EmployeeAppInviteBatch.find(company, batch_id)
-    return unless batch
+    return unless company
 
-    more = with_batch_lock(batch_id) { batch.process_slice! }
+    # Loaded under the lock, so it includes what the run before this one did.
+    more = with_batch_lock(batch_id) { EmployeeAppInviteBatch.find(company, batch_id)&.process_slice! }
     self.class.perform_later(company_id, batch_id) if more
   end
 

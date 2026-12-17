@@ -1,6 +1,6 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
-import { useEffect, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { checksApi } from '@/services/api';
 import type { CheckItem } from '@/types';
 import { Button } from '@/components/ui/button';
@@ -29,6 +29,8 @@ export function RecordCheckDeliveryDialog({ item, payDate, readOnly = false, onC
   const [evidenceReference, setEvidenceReference] = useState('');
   const [note, setNote] = useState('');
   const [attested, setAttested] = useState(false);
+  const [detailsChanged, setDetailsChanged] = useState(false);
+  const confirmAgainId = useId();
   const [yearConfirmed, setYearConfirmed] = useState(false);
   const [serverYearMessage, setServerYearMessage] = useState<string | null>(null);
   const [changedNotice, setChangedNotice] = useState<ReviewChangedNotice | null>(null);
@@ -39,18 +41,27 @@ export function RecordCheckDeliveryDialog({ item, payDate, readOnly = false, onC
   const lastReviewed = useRef(reviewed);
   if (reviewed) lastReviewed.current = reviewed;
   const shown = reviewed ?? lastReviewed.current;
-  // The confirmations are about this exact check; a changed review needs them again.
-  const confirmedFingerprint = useRef(reviewed?.fingerprint);
-  useEffect(() => {
-    if (!reviewed || confirmedFingerprint.current === reviewed.fingerprint) return;
-    confirmedFingerprint.current = reviewed.fingerprint;
+  // The confirmations are about this exact check; a reloaded or changed review needs them again.
+  // Reset while rendering, not in an effect: a late effect could clear a box ticked after the review showed.
+  const reviewedFingerprint = reviewed?.fingerprint ?? null;
+  const [confirmedFingerprint, setConfirmedFingerprint] = useState(reviewedFingerprint);
+  if (confirmedFingerprint !== reviewedFingerprint) {
+    setConfirmedFingerprint(reviewedFingerprint);
     setAttested(false);
     setYearConfirmed(false);
-  }, [reviewed]);
+    setDetailsChanged(false);
+  }
   const yearMessage = issueYearMismatch(payDate ?? reviewed?.check_date, deliveredOn) ?? serverYearMessage;
   const [saving, setSaving] = useState(false);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const run = useRunWithFeedback();
+
+  // The confirmation is about the date and method on screen; changing either one needs it again.
+  const askAgain = (): void => {
+    if (!attested) return;
+    setAttested(false);
+    setDetailsChanged(true);
+  };
 
   const submit = async (): Promise<void> => {
     if (readOnly || !reviewed) return;
@@ -78,6 +89,8 @@ export function RecordCheckDeliveryDialog({ item, payDate, readOnly = false, onC
         // again, say what changed, and ask again.
         if (isStaleCheckListCode(code)) {
           setAttested(false);
+          setYearConfirmed(false);
+          setDetailsChanged(false);
           const now = await review.reload();
           setChangedNotice(reviewChangedNotice(outcome.message, [ reviewed ], now));
           await Promise.resolve(onStale?.(outcome.message)).catch(() => undefined);
@@ -100,23 +113,24 @@ export function RecordCheckDeliveryDialog({ item, payDate, readOnly = false, onC
         </DialogHeader>
         <ReviewedChecks rows={review.rows} loading={review.loading} error={review.error} onRetry={() => void review.reload()} changedNotice={changedNotice} />
         <div className="grid gap-4 sm:grid-cols-2">
-          <Input label="Issue date" type="date" value={deliveredOn} onChange={(event) => { setDeliveredOn(event.target.value); setServerYearMessage(null); setYearConfirmed(false); }} />
-          <Select label="How it was issued" value={deliveryMethod} onChange={(event) => setDeliveryMethod(event.target.value as typeof deliveryMethod)}>
+          <Input label="Issue date" type="date" disabled={saving} value={deliveredOn} onChange={(event) => { setDeliveredOn(event.target.value); setServerYearMessage(null); setYearConfirmed(false); askAgain(); }} />
+          <Select label="How it was issued" disabled={saving} value={deliveryMethod} onChange={(event) => { setDeliveryMethod(event.target.value as typeof deliveryMethod); askAgain(); }}>
             <option value="hand_delivery">Hand delivery</option>
             <option value="mail">Mailed</option>
             <option value="courier">Courier / delivery service</option>
             <option value="other">Other documented method</option>
           </Select>
-          <Input className="sm:col-span-2" label="Reference (optional)" helperText="Mail receipt, courier reference, or internal handoff reference." value={evidenceReference} onChange={(event) => setEvidenceReference(event.target.value)} />
-          <Input className="sm:col-span-2" label="Note (optional)" value={note} onChange={(event) => setNote(event.target.value)} />
+          <Input className="sm:col-span-2" label="Reference (optional)" helperText="Mail receipt, courier reference, or internal handoff reference." disabled={saving} value={evidenceReference} onChange={(event) => setEvidenceReference(event.target.value)} />
+          <Input className="sm:col-span-2" label="Note (optional)" disabled={saving} value={note} onChange={(event) => setNote(event.target.value)} />
         </div>
         <label className="flex items-start gap-2 rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm leading-5 text-primary-900">
-          <input className="mt-1 h-4 w-4" type="checkbox" checked={attested} disabled={!reviewed} onChange={(event) => setAttested(event.target.checked)} />
+          <input className="mt-1 h-4 w-4" type="checkbox" checked={attested} disabled={saving || !reviewed} aria-describedby={detailsChanged ? confirmAgainId : undefined} onChange={(event) => { setAttested(event.target.checked); setDetailsChanged(false); }} />
           <span>I confirm this check was released using the method and date above. Any linked time tracking hours will be marked as paid.</span>
         </label>
+        <p id={confirmAgainId} role="status" className="text-sm font-medium text-amber-800">{detailsChanged && 'You changed the date or method. Confirm again.'}</p>
         {yearMessage && (
           <label className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm leading-5 text-amber-950">
-            <input className="mt-1 h-4 w-4" type="checkbox" checked={yearConfirmed} onChange={(event) => setYearConfirmed(event.target.checked)} aria-label="Confirm the issue year" />
+            <input className="mt-1 h-4 w-4" type="checkbox" checked={yearConfirmed} disabled={saving} onChange={(event) => setYearConfirmed(event.target.checked)} aria-label="Confirm the issue year" />
             <span>{yearMessage}</span>
           </label>
         )}

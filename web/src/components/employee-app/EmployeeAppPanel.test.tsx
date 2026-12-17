@@ -372,6 +372,9 @@ describe('Employee app panel', () => {
     });
     const facts = await screen.findByLabelText('Agreements');
     expect(facts.textContent).toContain('Not asked yet');
+    // Nobody is asked while paperless is off, so it isn't a missing answer.
+    expect(within(facts).getAllByText('Not applicable')).toHaveLength(2);
+    expect(facts.textContent).not.toContain('Not answered');
     expect(facts.textContent).not.toContain('Not accepted');
   });
 

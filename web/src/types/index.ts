@@ -753,8 +753,8 @@ export interface EmployeeDeliveryConsentsSummary {
   feature_enabled: boolean;
   paper_delivery_continues: boolean;
   items: EmployeeDeliveryConsentItem[];
-  /** How the company's active employees answered, per kind. */
-  company_counts?: Partial<Record<EmployeeDeliveryConsentItem['kind'], EmployeeDeliveryAnswerCounts>>;
+  /** How the company's active employees answered, per kind; null while the feature is off. */
+  company_counts?: Partial<Record<EmployeeDeliveryConsentItem['kind'], EmployeeDeliveryAnswerCounts>> | null;
 }
 
 export type EmployeeW4ElectionSource =

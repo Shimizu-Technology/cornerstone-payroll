@@ -380,6 +380,23 @@ RSpec.describe "Employee app status report", type: :request, employee_terms_fixt
     expect(CSV.parse(response.body).last.values_at(10, 12)).to eq([ "Keep paper", "Not applicable (1099)" ])
   end
 
+  it "marks unanswered paperless questions as not applicable in the exports while paperless is off, and keeps real answers" do
+    get path(staff, "/csv"), headers: headers(staff)
+    expect(CSV.parse(response.body).drop(1).to_h { |row| [ row[0], row.values_at(10, 12) ] })
+      .to include("Ben Example" => [ "Not applicable", "Not applicable" ], "Ana Sample" => [ "Paperless", "Keep paper" ])
+    expect(response.body).not_to include("Not answered")
+
+    report = EmployeeAppStatusReport.new(company, now: now)
+    expect(report.sheet(report.export_rows).fetch(:rows).to_h { |row| [ row[0], row.values_at(10, 12) ] })
+      .to include("Ben Example" => [ "Not applicable", "Not applicable" ], "Ana Sample" => [ "Paperless", "Keep paper" ])
+
+    company.client_operating_profiles.sole.update!(options: { employee_portal: { features: { delivery_consent: true } } })
+    activate_employee_app!(company)
+    get path(staff, "/csv"), headers: headers(staff)
+    expect(CSV.parse(response.body).drop(1).to_h { |row| [ row[0], row.values_at(10, 12) ] })
+      .to include("Ben Example" => [ "Not answered", "Not answered" ])
+  end
+
   it "computes an export only for the employees its department, role and name filters leave" do
     queried_ids = []
     allow(DeliveryConsents::Answers).to receive(:by_employee).and_wrap_original do |original, company_id, ids|
