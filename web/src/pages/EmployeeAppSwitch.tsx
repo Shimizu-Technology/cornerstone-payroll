@@ -120,7 +120,6 @@ function CompanySwitch({ companyId }: { companyId: number }) {
   if (!state) return <WorkspaceLoader label="Checking readiness" />;
 
   const checks = [...state.readiness.checks, state.readiness.counsel_checks.terms, state.readiness.counsel_checks.consent, ...(state.readiness.w4_checks ?? [])];
-  const names = Object.fromEntries(checks.map((check) => [check.key, plainName(check)]));
   const master = state.switches.find((item) => item.key === MASTER);
   const taxFormsOn = state.switches.some((item) => item.key === TAX_FORMS && item.on);
   const featureOf = (check: ReadinessCheck): string | null =>
@@ -131,6 +130,7 @@ function CompanySwitch({ companyId }: { companyId: number }) {
     const row = feature ? state.switches.find((item) => item.key === feature) : undefined;
     return row && !row.on ? row.label : null;
   };
+  const names = Object.fromEntries(checks.map((check) => [check.key, checkTitle(check, isNotNeeded(check, offFeature(check)))]));
   const featureByCheck = Object.fromEntries(checks.map((check) => [check.key, featureOf(check)]));
   const inUse = checks.filter((check) => !offFeature(check));
 
@@ -244,12 +244,12 @@ const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boo
   terms: { label: 'The employee app terms and privacy notice are ready', owner: 'Cornerstone' },
   consent: { label: 'The electronic delivery consent wording is ready', owner: 'Cornerstone', offLabel: 'Electronic delivery consent wording',
     laterNote: 'To use it later, Cornerstone loads the approved consent wording first.' },
+  // counsel_text has no laterNote: the server's detail also covers a year with no final W-4 edition.
   // offLabel, laterNote and turnOnFirst: "Digital W-4 is on" reads as already done while it's off,
   // and the server's details are a mix of instructions and statements.
   w4_digital: { label: 'Digital W-4 is on', owner: 'Cornerstone', offLabel: 'Digital W-4',
     laterNote: 'To use it later, turn on Digital W-4 for this company in Modules first.', turnOnFirst: "turn on Digital W-4 in Modules first. It's off now." },
-  counsel_text: { label: 'Self-service signing text is ready', owner: 'Cornerstone', offLabel: 'Self-service signing text',
-    laterNote: 'To use it later, Cornerstone loads approved signing text for the current Form W-4 first.' },
+  counsel_text: { label: 'Self-service signing text is ready', owner: 'Cornerstone', offLabel: 'Self-service signing text' },
   drt_answer: { label: 'Guam DRT answer is recorded', owner: 'Cornerstone', offLabel: 'Guam DRT answer',
     laterNote: 'To use it later, Cornerstone records the Guam DRT answer first.' },
   w4_mfa: { label: 'Self-service W-4 requires two-step sign-in', owner: 'Shimizu Technology', showDetail: true, offLabel: 'Two-step sign-in for self-service W-4',
@@ -258,6 +258,16 @@ const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boo
 
 function plainName(check: ReadinessCheck): string {
   return CHECK_COPY[check.key]?.label ?? check.name;
+}
+
+// Unfinished, but only needed to turn on a feature that's off: not a problem today.
+function isNotNeeded(check: ReadinessCheck, offFeature: string | null): boolean {
+  return check.status === 'failed' && offFeature !== null;
+}
+
+// The checklist and the switches name a check the same way.
+function checkTitle(check: ReadinessCheck, notNeeded: boolean): string {
+  return (notNeeded && CHECK_COPY[check.key]?.offLabel) || plainName(check);
 }
 
 function ReadinessSummary({ master, checks, names }: { master: SwitchRow; checks: ReadinessCheck[]; names: Record<string, string> }) {
@@ -328,8 +338,7 @@ function CheckRow({ check, scope, offFeature, showDiagnostics }: {
   check: ReadinessCheck; scope: string | null; offFeature: string | null; showDiagnostics: boolean;
 }) {
   const owner = CHECK_COPY[check.key]?.owner ?? 'Shimizu Technology';
-  // Unfinished, but only needed to turn on a feature that's off: not a problem today.
-  const notNeeded = check.status === 'failed' && offFeature !== null;
+  const notNeeded = isNotNeeded(check, offFeature);
   // Cornerstone's own checks and waivers explain themselves in plain words;
   // the platform checks name server settings, so they stay in the details.
   const plainDetail = hasPlainCheckDetail(check);
@@ -347,7 +356,7 @@ function CheckRow({ check, scope, offFeature, showDiagnostics }: {
       <span className="mt-0.5 shrink-0">{icon}</span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
-          <p className="font-medium text-neutral-900 [overflow-wrap:anywhere]">{(notNeeded && CHECK_COPY[check.key]?.offLabel) || plainName(check)}</p>
+          <p className="font-medium text-neutral-900 [overflow-wrap:anywhere]">{checkTitle(check, notNeeded)}</p>
           <Badge variant={check.status === 'passed' ? 'success' : notNeeded ? 'default' : check.status === 'waived' ? 'warning' : 'danger'}>{label}</Badge>
         </div>
         {scope && <p className="text-xs font-medium text-neutral-500">{scope}</p>}

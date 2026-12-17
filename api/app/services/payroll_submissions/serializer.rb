@@ -4,9 +4,7 @@ module PayrollSubmissions
   # One projection for both audiences. Client output never includes staff-only
   # drafts or their files. Published review links expose no calculated amounts.
   class Serializer
-    # With no pay period yet, Cornerstone hasn't started this payroll. A draft
-    # they uploaded here, or a finished period, means they did.
-    NOT_STARTED_STATUSES = %w[waiting_for_files submitted received in_review].freeze
+    FILE_STATES = { "submitted" => "files_sent", "received" => "files_received", "in_review" => "files_in_review" }.freeze
 
     def initialize(current_user:, catalog:)
       @user = current_user
@@ -72,12 +70,12 @@ module PayrollSubmissions
       end
       unless @staff
         payload[:client_payroll_status] = case payload[:status]
-        when *(NOT_STARTED_STATUSES unless pay_period) then "not_started"
         when "paid" then pay_period&.client_finished? ? "committed" : "preparing"
         when "draft_ready" then payload[:review_pay_period_id] ? "pending" : "preparing"
         when "approved", "changes_requested" then payload[:review_pay_period_id] ? payload[:status] : "preparing"
         else "preparing"
         end
+        payload.merge!(client_state_fields(entry, payload))
       end
       if payload[:status] == "paid" && record && record.file_requests.any?(&:outstanding?)
         payload[:status] = "in_review"
@@ -177,6 +175,37 @@ module PayrollSubmissions
     end
 
     private
+
+    # The one status every client screen shows. The web app keeps the wording
+    # (clientPeriodState.ts). pay_date_expected: no pay period that exists has
+    # this date, so it only comes from the schedule.
+    def client_state_fields(entry, payload)
+      existing = @catalog.existing_pay_periods(entry)
+      pay_date = @catalog.voided_pay_period?(entry) ? existing.first.pay_date : payload[:pay_date]
+      {
+        client_state: client_state(entry, payload, started: existing.any?), pay_date: pay_date,
+        pay_date_expected: pay_date.present? && existing.none? { |period| period.pay_date == pay_date }
+      }
+    end
+
+    def client_state(entry, payload, started:)
+      record = entry.record
+      pay_period = @catalog.live_pay_period(entry)
+      return "voided" if @catalog.voided_pay_period?(entry)
+      return "committed" if pay_period&.client_finished?
+
+      review = payload[:client_payroll_status]
+      return "pending" if review == "pending"
+      return "files_requested" if record&.file_requests&.any? { |request| request.status == "requested" }
+      return review if review.in?(%w[approved changes_requested])
+
+      status = record&.status || "waiting_for_files"
+      return { "draft_ready" => "draft_shared" }.fetch(status, status) if !pay_period && status.in?(%w[draft_ready approved changes_requested paid])
+      return FILE_STATES.fetch(status) if FILE_STATES.key?(status) && payload[:current_revision]
+      return payload[:open_for_files] ? "waiting_for_files" : "not_open" if status == "waiting_for_files" && payload[:accepts_files]
+
+      started ? "preparing" : "not_started"
+    end
 
     def override_approval_label
       @staff ? "Approved by Cornerstone for the client" : "Approved by Cornerstone on your behalf"

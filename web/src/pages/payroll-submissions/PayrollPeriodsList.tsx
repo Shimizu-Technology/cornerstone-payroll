@@ -5,7 +5,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { Header } from '@/components/layout/Header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { payDateLabel, portalPeriodStatus } from '@/lib/clientPayrollStatus';
+import { clientPeriodState } from '@/lib/clientPeriodState';
 import { hasPortalSubmittableAdapter } from '@/lib/importSources';
 import { formatDate, formatGuam, statusVariant } from '@/lib/payrollSubmissionFormat';
 import { FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
@@ -45,18 +45,18 @@ export function PayrollPeriodsList({ audience }: { audience: 'client' | 'staff' 
               <span className="min-w-0">
                 <span className="block font-semibold text-neutral-950">Payroll {formatDateRange(row.start_date, row.end_date) || row.label}</span>
                 <span className="mt-1 block text-sm text-neutral-600">
-                  {row.pay_date ? `${audience === 'client' ? payDateLabel(row.client_payroll_status) : 'Pay date'} ${formatDate(row.pay_date)}` : 'Pay date set by Cornerstone'}
+                  {row.pay_date ? `${clientPeriodState(row).payDateLabel} ${formatDate(row.pay_date)}` : 'Pay date set by Cornerstone'}
                   {row.current_revision ? ` · Revision ${row.current_revision} sent ${formatGuam(row.last_submitted_at)}` : ''}
                   {(row.accepts_files ?? canSend) && !row.open_for_files && row.status === 'waiting_for_files' ? ` · Opens ${formatDate(row.opens_on)}` : ''}
                 </span>
-                {row.firm_schedule && <span className="mt-1 block"><FirmScheduleDatesList dates={row.firm_schedule} compact /></span>}
+                {row.firm_schedule && <span className="mt-1 block"><FirmScheduleDatesList dates={row.firm_schedule} payDateExpected={row.pay_date_expected} compact /></span>}
                 {audience === 'client' && row.status === 'in_review' && row.client_payroll_status === 'committed' && (
                   <span className="mt-1 block text-sm text-neutral-700">{row.status_label}</span>
                 )}
               </span>
               <span className="flex shrink-0 items-center gap-2">
                 {row.unread && <Badge variant="warning">New</Badge>}
-                <Badge variant={statusVariant(row.status)}>{audience === 'client' ? portalPeriodStatus(row, row.accepts_files ?? canSend) : row.status_label}</Badge>
+                <Badge variant={statusVariant(row.status)}>{audience === 'client' ? clientPeriodState(row).badge : row.status_label}</Badge>
               </span>
             </Link>
           </li>)}

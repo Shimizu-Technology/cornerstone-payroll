@@ -1,22 +1,14 @@
 import type { ReactElement } from 'react';
-import { clientPayrollStatus, payDateLabel } from '@/lib/clientPayrollStatus';
+import { clientPeriodState, type ClientPeriodFacts } from '@/lib/clientPeriodState';
 import { formatDate } from '@/lib/display-date';
 
-/**
- * Where a client's next payroll stands. Before Cornerstone creates the pay
- * period, the date is only expected from the schedule and nothing is being
- * prepared, so it says what happens next instead of a status.
- */
-export function OpenPeriodStatus({ period }: { period: { pay_date?: string | null; client_payroll_status: string } }): ReactElement {
-  const started = period.client_payroll_status !== 'not_started';
-  const payDate = period.pay_date
-    ? `${payDateLabel(period.client_payroll_status)} ${formatDate(period.pay_date)}`
-    : 'Pay date to be set';
-  if (started) return <p className="text-sm">{payDate} · {clientPayrollStatus(period.client_payroll_status)}</p>;
+/** Where a client's next payroll stands: its pay date, its status, and what that means. */
+export function OpenPeriodStatus({ period }: { period: ClientPeriodFacts & { pay_date?: string | null } }): ReactElement {
+  const state = clientPeriodState(period);
   return (
     <>
-      <p className="text-sm">{payDate}</p>
-      <p className="text-sm">Cornerstone hasn’t started this payroll yet. The pay date is set when they do.</p>
+      <p className="text-sm">{period.pay_date ? `${state.payDateLabel} ${formatDate(period.pay_date)}` : 'Pay date to be set'} · {state.badge}</p>
+      {state.sentence && <p className="text-sm">{state.sentence}{state.key === 'not_started' ? ' The pay date is set when they do.' : ''}</p>}
     </>
   );
 }

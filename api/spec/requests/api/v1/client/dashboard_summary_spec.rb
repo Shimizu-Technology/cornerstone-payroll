@@ -163,17 +163,13 @@ RSpec.describe "B-04 client dashboard summary", type: :request do
       expect(action.fetch("last_submitted_at")).to be_present
     end
 
-    it "skips Send payroll files when portal files are off, and says Being prepared only once a pay period exists" do
+    it "skips Send payroll files when portal files are off and says Being prepared" do
       company.update!(payroll_intake_source_types: [])
       on_guam_date(2026, 12, 14)
       data = summary
       expect(data.fetch("accepts_files")).to be(false)
-      expect(data.fetch("next_action")).to include("kind" => "waiting_on_cornerstone", "status" => "not_started",
-        "status_label" => "Not started yet", "start_date" => "2026-11-29", "period_ref" => nil)
-
-      create(:pay_period, company: company, start_date: Date.new(2026, 11, 29), end_date: Date.new(2026, 12, 12), pay_date: Date.new(2026, 12, 18))
-      expect(summary.fetch("next_action")).to include("kind" => "waiting_on_cornerstone", "status" => "being_prepared",
-        "status_label" => "Being prepared", "start_date" => "2026-11-29", "period_ref" => nil)
+      expect(data.fetch("next_action")).to include("kind" => "waiting_on_cornerstone", "status" => "being_prepared",
+        "status_label" => "Being prepared", "start_date" => "2026-11-29")
     end
 
     it "puts a pending payroll approval first, then waits on Cornerstone once the client approves" do

@@ -177,6 +177,14 @@ module PayrollSubmissions
       )
     end
 
+    # Every pay period that exists for this entry: the linked one, voided or
+    # not, or all the unclaimed ones with its dates. Empty means Cornerstone
+    # hasn't created the pay period yet.
+    def existing_pay_periods(entry)
+      linked = entry.record ? entry.record.pay_period : entry.pay_period
+      linked ? [ linked ] : matching_candidates(entry.start_date, entry.end_date)
+    end
+
     def voided_pay_period?(entry)
       (entry.record&.pay_period || entry.pay_period)&.correction_status == "voided"
     end

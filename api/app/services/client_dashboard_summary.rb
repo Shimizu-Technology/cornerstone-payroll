@@ -12,8 +12,7 @@
 #   send_files             Cornerstone requested files for a period, or portal
 #                          payroll files are on and an open period waits for files
 #   waiting_on_cornerstone the client's files are with Cornerstone ("Files sent"),
-#                          or Cornerstone is preparing payroll without them ("Being prepared"),
-#                          or hasn't created the pay period yet ("Not started yet")
+#                          or Cornerstone is preparing payroll without them ("Being prepared")
 #   schedule_only          the next period has not opened yet: dates only, no upload link
 #   none                   nothing active or scheduled
 #
@@ -214,16 +213,11 @@ class ClientDashboardSummary
     when "approved" then [ "approved", "Payroll approved" ]
     when "changes_requested" then [ "changes_requested", "Changes requested" ]
     else
-      if row[:current_revision] then [ "files_sent", "Files sent" ]
-      elsif row[:client_payroll_status] == "not_started" then [ "not_started", "Not started yet" ]
-      else [ "being_prepared", "Being prepared" ]
-      end
+      row[:current_revision] ? [ "files_sent", "Files sent" ] : [ "being_prepared", "Being prepared" ]
     end
-    # Without portal files there is nothing to open until Cornerstone has a payroll to show.
-    nothing_to_open = !files_enabled? && status.in?(%w[being_prepared not_started])
     {
       kind: "waiting_on_cornerstone", status: status, status_label: label, can_act: false,
-      **period_fields(row), period_ref: (row[:ref] unless nothing_to_open), last_submitted_at: row[:last_submitted_at]
+      **period_fields(row), period_ref: row[:ref], last_submitted_at: row[:last_submitted_at]
     }
   end
 
@@ -236,7 +230,8 @@ class ClientDashboardSummary
   def period_fields(row)
     {
       start_date: row[:start_date], end_date: row[:end_date], pay_date: row[:pay_date], opens_on: row[:opens_on],
-      pay_period_id: row[:review_pay_period_id], firm_schedule: row[:firm_schedule]
+      pay_period_id: row[:review_pay_period_id], firm_schedule: row[:firm_schedule],
+      client_state: row[:client_state], pay_date_expected: row[:pay_date_expected]
     }
   end
 

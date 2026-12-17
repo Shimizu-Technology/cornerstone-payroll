@@ -40,20 +40,6 @@ RSpec.describe PayrollSubmissions::Serializer do
     expect(serializer.summary(catalog.resolve(record.id.to_s))).to include(status: "in_review", status_label: "Payroll in progress")
   end
 
-  it "tells a client payroll hasn't started until a pay period exists, even with files sent" do
-    record = PayrollSubmissionPeriod.create!(company: company, start_date: Date.new(2026, 11, 2), end_date: Date.new(2026, 11, 15),
-      pay_date: Date.new(2026, 11, 20), source: "schedule", status: "submitted")
-    client = create(:user, company: company, role: "client")
-    status = lambda do
-      catalog = PayrollSubmissions::Catalog.new(company: company, today: Date.new(2026, 11, 17))
-      described_class.new(current_user: client, catalog: catalog).summary(catalog.resolve(record.id.to_s))[:client_payroll_status]
-    end
-    expect(status.call).to eq("not_started")
-
-    create(:pay_period, company: company, start_date: record.start_date, end_date: record.end_date, pay_date: record.pay_date)
-    expect(status.call).to eq("preparing")
-  end
-
   it "does not show a paid submission as finalized when its linked run was voided" do
     record = add_period(0)
     record.pay_period.update_column(:correction_status, "voided")

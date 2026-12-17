@@ -4,13 +4,16 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
 import { formatDate, formatDateRange } from '@/lib/display-date';
-import { clientRunPurposeLabel, payDateLabel } from '@/lib/clientPayrollStatus';
+import { clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
+import { clientPeriodState } from '@/lib/clientPeriodState';
 import { employeesPath, payRunPath, payRunsPath } from '@/lib/routes';
 import type { ClientAttentionItem, ClientNextAction } from '@/services/api';
 
 const PRIMARY_LINK = 'inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-full bg-primary-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2';
 const SECONDARY_LINK = 'inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-full border border-neutral-300 bg-white px-5 py-2.5 text-sm font-semibold text-neutral-900 hover:bg-neutral-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2';
 const TEXT_LINK = 'inline-flex min-h-11 items-center font-semibold text-primary-800 underline';
+
+const NOTHING_TO_DO = new Set(['files_sent', 'files_received', 'files_in_review', 'not_started', 'preparing']);
 
 type ActionCopy = { eyebrow: string; title: string; body: string; link?: { to: string; label: string; primary: boolean } };
 
@@ -21,6 +24,7 @@ function filesPath(ref: string): string {
 // readOnly: a client viewer or a View As session, who can never act here.
 function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: boolean, readOnly: boolean): ActionCopy {
   const canAct = action.can_act === true;
+  const state = clientPeriodState(action);
   switch (action.kind) {
     case 'approve_payroll':
       return {
@@ -63,17 +67,9 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
           : undefined,
       };
     case 'waiting_on_cornerstone': {
-      const body = action.status === 'files_sent'
-        ? 'Cornerstone has your files. You don’t need to do anything right now.'
-        : action.status === 'approved'
-          ? 'This payroll is approved. Cornerstone is finishing it.'
-          : action.status === 'changes_requested'
-            ? 'Cornerstone is updating payroll with the changes you asked for.'
-            : action.status === 'not_started'
-              ? 'Cornerstone hasn’t started this payroll yet. You don’t need to do anything right now.'
-              : 'Cornerstone is preparing this payroll. You don’t need to do anything right now.';
+      const body = [state.sentence, NOTHING_TO_DO.has(state.key ?? 'preparing') && 'You don’t need to do anything right now.'].filter(Boolean).join(' ');
       // Without portal files there is nothing to open on the files page while Cornerstone prepares payroll.
-      const filesLink = action.period_ref && (acceptsFiles || !['being_prepared', 'not_started'].includes(action.status ?? ''))
+      const filesLink = action.period_ref && (acceptsFiles || action.status !== 'being_prepared')
         ? { to: filesPath(action.period_ref), label: action.status === 'files_sent' ? 'View what you sent' : 'Open pay period files', primary: false }
         : undefined;
       const link = action.pay_period_id
@@ -87,7 +83,7 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
         title: 'Next payroll',
         body: acceptsFiles
           ? `This pay period opens for files on ${formatDate(action.opens_on)}. Nothing to send before then.`
-          : 'Cornerstone prepares this payroll after the pay period ends.',
+          : state.key === 'preparing' ? state.sentence : 'Cornerstone prepares this payroll after the pay period ends.',
       };
     default:
       return { eyebrow: 'Payroll', title: 'No payroll in progress', body: 'Cornerstone will set up the next pay period.' };
@@ -108,7 +104,9 @@ export function ClientNextActionCard({ action, companyId, acceptsFiles, readOnly
   const copy = actionCopy(action, companyId, acceptsFiles, readOnly);
   const purposeLabel = action.kind === 'approve_payroll' ? clientRunPurposeLabel({ run_purpose: action.run_purpose }) : null;
   const range = action.start_date && action.end_date ? formatDateRange(action.start_date, action.end_date) : '';
-  const badge = action.kind === 'schedule_only' && action.opens_on ? `Opens ${formatDate(action.opens_on)}` : action.status_label;
+  const state = clientPeriodState(action);
+  // The approval badge says who can approve; every other badge is the shared status.
+  const badge = action.kind === 'approve_payroll' ? action.status_label : state.badge;
   const highlighted = action.can_act === true;
   return (
     <Card role="region" aria-labelledby="next-action-heading" className={highlighted ? 'border-primary-300 bg-primary-50/60' : undefined}>
@@ -128,9 +126,9 @@ export function ClientNextActionCard({ action, companyId, acceptsFiles, readOnly
         {action.firm_schedule ? (
           <section aria-labelledby="next-action-firm-dates" className="space-y-2">
             <h3 id="next-action-firm-dates" className="text-sm font-semibold text-neutral-900">Firm schedule dates</h3>
-            <FirmScheduleDatesList dates={action.firm_schedule} />
+            <FirmScheduleDatesList dates={action.firm_schedule} payDateExpected={action.pay_date_expected} />
           </section>
-        ) : action.pay_date ? <p className="text-neutral-700">{payDateLabel(action.status)} {formatDate(action.pay_date, { includeWeekday: true })}</p> : null}
+        ) : action.pay_date ? <p className="text-neutral-700">{state.payDateLabel} {formatDate(action.pay_date, { includeWeekday: true })}</p> : null}
         {copy.link && (
           <div className="flex flex-col sm:flex-row">
             <Link to={copy.link.to} className={copy.link.primary ? PRIMARY_LINK : SECONDARY_LINK}>{copy.link.label}</Link>

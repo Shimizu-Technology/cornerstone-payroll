@@ -3,7 +3,6 @@ import { clientPayrollStatus, clientPayRunStatus } from './clientPayrollStatus';
 
 it.each([
   ['draft', undefined, 'Being prepared'],
-  ['not_started', undefined, 'Not started yet'],
   ['approved', 'pending', 'Ready for your review'],
   ['approved', 'approved', 'Client approved'],
   ['committed', 'approved', 'Finalized'],

@@ -2,6 +2,7 @@ import { useState, type FormEvent, type ReactElement } from 'react';
 import { useFeedback } from '@/components/ui/action-feedback';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { payDateLabel } from '@/lib/clientPeriodState';
 import { formatDate } from '@/lib/display-date';
 import type { FirmScheduleDates } from '@/services/api';
 
@@ -9,7 +10,7 @@ export const FIRM_SCHEDULE_NOTE = 'Cornerstone’s working deadlines for this pa
 export const FIRM_SCHEDULE_TIME_ZONE_NOTE = 'Dates are Guam time (ChST).';
 
 /** C-01 Files due, Approve by and Pay date for one pay cycle (payroll.firm_ops). */
-export function FirmScheduleDatesList({ dates, compact = false }: { dates: FirmScheduleDates; compact?: boolean }): ReactElement {
+export function FirmScheduleDatesList({ dates, compact = false, payDateExpected = false }: { dates: FirmScheduleDates; compact?: boolean; payDateExpected?: boolean }): ReactElement {
   const rows: { label: string; value: string | null; overridden?: boolean; clamped?: boolean; savedOverride?: string | null }[] = [
     {
       label: 'Files due',
@@ -25,7 +26,7 @@ export function FirmScheduleDatesList({ dates, compact = false }: { dates: FirmS
       clamped: dates.approval_due_clamped,
       savedOverride: dates.approval_due_saved_override,
     },
-    { label: 'Pay date', value: dates.pay_date },
+    { label: payDateLabel(payDateExpected), value: dates.pay_date },
   ];
   if (compact) {
     return <span className="block text-sm text-neutral-700">
