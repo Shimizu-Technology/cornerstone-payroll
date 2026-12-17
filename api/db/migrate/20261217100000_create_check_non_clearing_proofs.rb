@@ -42,6 +42,8 @@ class CreateCheckNonClearingProofs < ActiveRecord::Migration[8.1]
       execute "SET LOCAL app.rls_mode = 'system'"
       CheckNonClearingProofGuards.refuse_retained_evidence!(connection)
 
+      # The reconciliation guard without the retired-check branch, as before.
+      execute CheckNonClearingProofGuards.reconciliation_guard_sql(retired_instruments: false)
       drop_table TABLE if table_exists?(TABLE)
       execute "DROP FUNCTION IF EXISTS protect_check_non_clearing_proofs()"
       execute "DROP FUNCTION IF EXISTS guard_check_non_clearing_proof_insert()"

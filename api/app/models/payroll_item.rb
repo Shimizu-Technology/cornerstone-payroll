@@ -309,7 +309,10 @@ class PayrollItem < ApplicationRecord
     ApplicationRecord.transaction do
       CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
       PayrollSourceFreshness.fence_release!(pay_period) do
-        items.reject(&:voided?).each(&:ensure_financial_source_payment_ready!)
+        policy = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy
+        policy.preloading_reissues(pay_period.company, items.map(&:id)) do
+          items.reject(&:voided?).each(&:ensure_financial_source_payment_ready!)
+        end
         # p5.04: a detached AIRE check is re-read under lock before its bytes are served.
         Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.verify_batch!(pay_period, items)
         now = Time.current

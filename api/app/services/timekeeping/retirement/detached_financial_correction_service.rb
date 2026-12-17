@@ -62,10 +62,17 @@ module Timekeeping
             proof.active_on?(PayrollBusinessClock.today) && !policy.cleared?(predecessor, proof.normalized_check_number)
           raise error_class, "The prior check needs active bank non-clearing proof recorded before the whole-payroll void"
         end
-        receipt = TimeTracking::PaymentCancellationBridge.original_receipt(predecessor, allocation, predecessor.check_number)
+        # Every earlier check a local reissue replaced must still be blocked too.
+        if (problem = policy.replacement_release_problem(predecessor))
+          raise error_class, problem
+        end
+        # Bank proof is for the current check; AIRE's receipt names the check
+        # it was told about, reached only through this paycheck's own reissues.
+        number = policy.receipt_check_number(predecessor)
+        receipt = TimeTracking::PaymentCancellationBridge.original_receipt(predecessor, allocation, number)
         snapshot = proof.external_workforce_snapshot
-        unless receipt && policy.receipt_matches?(receipt, allocation, predecessor) && policy.installation_matches?(allocation) &&
-            (receipt.delivered_at.present? || policy.snapshot_corroborates?(snapshot, receipt, predecessor))
+        unless receipt && policy.receipt_matches?(receipt, allocation, predecessor, check_number: number) && policy.installation_matches?(allocation) &&
+            (receipt.delivered_at.present? || policy.snapshot_corroborates?(snapshot, receipt, predecessor, check_number: number))
           raise error_class, "The prior check's exact AIRE receipt is missing"
         end
         LocalVoidEvidence.new(event_id: "detached_void_proof:#{proof.id}:void_event:#{void_event.id}", id: nil,
@@ -194,9 +201,12 @@ module Timekeeping
         item = @item
         DetachedProofWrite.require_lock!(item)
         snapshot = DetachedProofWrite.snapshot_for(@request, company)
-        rows = DetachedInstrumentRetirementPolicy.verify_eligible!(item, snapshot: snapshot)
+        policy = DetachedInstrumentRetirementPolicy
+        rows = policy.verify_eligible!(item, snapshot: snapshot, operation: CheckNonClearingProof::WHOLE_PAYROLL_VOID)
         DetachedProofWrite.verify_instrument!(@request, item)
-        DetachedInstrumentRetirementPolicy.verify_original_receipts!(item, rows, snapshot)
+        # A corrective paycheck's lines were verified through its accepted
+        # corrected-hours chain; AIRE never issued a receipt for its check.
+        policy.verify_original_receipts!(item, rows, snapshot) unless policy.corrected_hours_successor?(item)
 
         audit = AuditLog.record!(user: user, company_id: company.id, action: AUDIT_ACTION, record_type: "PayrollItem",
           record_id: item.id, metadata: DetachedProofWrite.audit_metadata(@request, digest), ip_address: @ip_address)

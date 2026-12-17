@@ -57,20 +57,12 @@ module Api
         end
 
         def pdf
-          # p5.04: a package holding a detached AIRE check is served only after locked verification.
-          return send_detached_package if Timekeeping::Retirement::DetachedCheckCorrectionGate.flag_on? &&
-            Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.print_run_applies?(@run)
-
-          ids = @run.manifest.select { |entry| entry["source_type"] == "payroll_item" }.map { |entry| entry["source_id"] }
-          # One native-time verification under the release fence covers the
-          # whole package (p2.10).
-          CheckPrintRun.transaction do
-            PayrollSourceFreshness.fence_release!(@run.pay_period) do
-              PayrollItem.where(id: ids, company_id: current_company_id).each do |item|
-                item.ensure_financial_source_payment_ready! unless item.voided?
-              end
-            end
-          end
+          # p5.04: wherever detached corrections could run (never a live real
+          # company in production), the final release decision is made under
+          # the check write lock after the storage read, against the manifest
+          # as it stands then.
+          guarded = Timekeeping::Retirement::DetachedCheckCorrectionGate.eligible_scope?(@run.pay_period.company)
+          release_ready! unless guarded && Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.print_run_applies?(@run)
           if @run.prepared?
             state, issue = CheckPrintRunHistoryVerifier.new(runs: [ @run ]).call.fetch(@run.id)
             return render json: { error: issue }, status: :conflict if state == "outdated"
@@ -83,6 +75,7 @@ module Api
           unless data.bytesize == @run.byte_size && Digest::SHA256.hexdigest(data) == @run.sha256
             return render json: { error: "The generated check package failed its integrity check" }, status: :unprocessable_entity
           end
+          release_ready!(locked: true) if guarded
 
           send_data data,
                     filename: @run.filename,
@@ -104,40 +97,23 @@ module Api
 
         private
 
-        # The stored bytes are read and integrity-checked first, outside any
-        # lock. Then, in one transaction, the check write lock before the
-        # release fence, and every paycheck in the manifest verified against
-        # its locked row; the bytes are sent only after that passes.
-        def send_detached_package
-          if @run.prepared?
-            state, issue = CheckPrintRunHistoryVerifier.new(runs: [ @run ]).call.fetch(@run.id)
-            return render json: { error: issue }, status: :conflict if state == "outdated"
-          elsif !@run.confirmed?
-            CheckPrintRunSelectionVerifier.new(run: @run).call
-          end
-
-          data = R2StorageService.new.download(@run.storage_key)
-          return render json: { error: "The generated check package is unavailable" }, status: :not_found unless data
-          unless data.bytesize == @run.byte_size && Digest::SHA256.hexdigest(data) == @run.sha256
-            return render json: { error: "The generated check package failed its integrity check" }, status: :unprocessable_entity
-          end
-
+        # Every live paycheck of the package is payment-ready, verified once
+        # under the native-time release fence (p2.10). locked: under the check
+        # write lock, taken before the fence, with every guarded paycheck of
+        # the manifest matched to its locked row, so a detach and reissue
+        # committed during the storage read refuses the download.
+        def release_ready!(locked: false)
           policy = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy
-          ids = policy.print_run_item_ids(@run)
+          ids = @run.manifest.select { |entry| entry["source_type"] == "payroll_item" }.map { |entry| entry["source_id"] }
           CheckPrintRun.transaction do
-            CheckWriteLock.lock!(company_id: @run.company_id, pay_period_ids: [ @run.pay_period_id ])
+            CheckWriteLock.lock!(company_id: @run.company_id, pay_period_ids: [ @run.pay_period_id ]) if locked
             PayrollSourceFreshness.fence_release!(@run.pay_period) do
-              PayrollItem.where(id: ids, company_id: current_company_id).order(:id).each do |item|
-                item.ensure_financial_source_payment_ready! unless item.voided?
-              end
-              policy.verify_print_run!(@run)
+              items = PayrollItem.where(id: ids, company_id: current_company_id).order(:id).to_a
+              check = -> { items.each { |item| item.ensure_financial_source_payment_ready! unless item.voided? } }
+              locked ? policy.preloading_reissues(@run.pay_period.company, items.map(&:id), &check) : check.call
+              policy.verify_print_run!(@run) if locked && policy.print_run_applies?(@run)
             end
           end
-
-          send_data data,
-                    filename: @run.filename,
-                    type: "application/pdf",
-                    disposition: params[:disposition] == "attachment" ? "attachment" : "inline"
         end
 
         def set_pay_period

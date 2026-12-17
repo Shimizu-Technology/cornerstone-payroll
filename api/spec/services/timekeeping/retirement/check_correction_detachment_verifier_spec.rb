@@ -9,9 +9,14 @@ require "rails_helper"
 RSpec.describe Timekeeping::Retirement::CheckCorrectionDetachmentVerifier, :check_write_guard, :detached_check_corrections do
   include_context "detached AIRE correction fixtures"
 
+  let(:retained_entry) do
+    { "id" => allocation.source_time_entry_id, "user_id" => allocation.source_user_id,
+      "work_date" => allocation.original_work_date.iso8601 }
+  end
+
   before do
     issue_original_check!
-    verified_snapshot!(company, actor)
+    verified_snapshot!(company, actor, time_entries: [ retained_entry ])
   end
 
   def verify
@@ -41,7 +46,7 @@ RSpec.describe Timekeeping::Retirement::CheckCorrectionDetachmentVerifier, :chec
       "manual_allocations")
     expect(gate.dig("detail", "refused").values).to all(be(true))
     readers = report["checks"].find { |check| check["key"] == "detached_historical_readers" }
-    expect(readers["detail"]).to include("hours_evidence_saved_only" => true, "payment_sync_read" => true)
+    expect(readers["detail"]).to include("hours_evidence_saved_only" => true, "payment_sync_read" => true, "retained_time_records_read" => 1)
     expect(readers.dig("detail", "receipts_read")).to be_positive
   end
 
@@ -74,6 +79,22 @@ RSpec.describe Timekeeping::Retirement::CheckCorrectionDetachmentVerifier, :chec
     gate = verify["checks"].find { |check| check["key"] == "non_clearing_proof_gate" }
     expect(gate).to include("status" => "fail")
     expect(gate.dig("detail", "error_class")).to eq("RuntimeError")
+  end
+
+  it "fails a probe refused by a guard other than the one it targets" do
+    enable_detached_gate!
+    verifier = described_class.new(company: company, actor: actor)
+    refusal = Timekeeping::Retirement::DetachedInstrumentRetirementPolicy::Refusal
+    expect(verifier.send(:refused?, expect: /Mixed source ownership/) { raise refusal, "Partial or changed AIRE hours" }).to be(false)
+    expect(verifier.send(:refused?, expect: /Mixed source ownership/) { raise refusal, "Mixed source ownership needs review" }).to be(true)
+  end
+
+  it "fails the historical readers check without a retained time record for the candidate" do
+    enable_detached_gate!
+    verified_snapshot!(company, actor, time_entries: [ retained_entry.merge("user_id" => "someone-else") ])
+    readers = verify["checks"].find { |check| check["key"] == "detached_historical_readers" }
+    expect(readers).to include("status" => "fail")
+    expect(readers["detail"]).to include("hours_evidence_saved_only" => true, "retained_time_records_read" => 0)
   end
 
   it "carries no name, reference text or amount" do

@@ -88,6 +88,56 @@ RSpec.describe Timekeeping::Retirement::DetachedFinancialCorrectionService, :che
     expect(item.reload.check_print_count).to eq(1)
   end
 
+  it "retires a detached corrective payroll's paper check with whole-payroll proof, and voids that payroll" do
+    record_proof!
+    void_original!
+    correction, item = corrective_run!
+    item.update_columns(check_number: "9100") if item.check_number.blank?
+    item.reload
+    expect(item.effective_payment_delivery_method).to eq("paper_check")
+
+    # A reissue never takes a corrected-hours paycheck.
+    reissue = Timekeeping::Retirement::DetachedCheckReissueService.new(payroll_item: item, actor: actor,
+      params: proof_params(item, idempotency_key: "reissue-corrective"))
+    expect { reissue.call }.to raise_error(Timekeeping::Retirement::DetachedInstrumentRetirementPolicy::Refusal, /Corrected-hours/)
+
+    outcome = record_proof!(item, idempotency_key: "wpv-corrective")
+    expect(outcome.replayed).to be(false)
+    expect(outcome.proof).to have_attributes(payroll_item_id: item.id, operation_kind: CheckNonClearingProof::WHOLE_PAYROLL_VOID)
+    PayPeriodCorrectionService.void!(authorization: rollback, pay_period: correction, actor: actor, reason: "Correct the corrective payroll")
+    expect(correction.reload).to be_voided
+    expect(item.reload).to be_voided
+  end
+
+  it "refuses whole-payroll proof for a corrective paycheck whose accepted chain no longer verifies" do
+    record_proof!
+    void_original!
+    _correction, item = corrective_run!
+    item.update_columns(check_number: "9100") if item.check_number.blank?
+    allow(Timekeeping::Retirement::OfflineReceiptVerifier).to receive(:verify!)
+      .and_raise(Timekeeping::Retirement::OfflineReceiptVerifier::Error, "tampered")
+    expect { record_proof!(item.reload, idempotency_key: "wpv-corrective") }
+      .to raise_error(Timekeeping::Retirement::DetachedInstrumentRetirementPolicy::Refusal, /chain needs review: tampered/)
+    expect(CheckNonClearingProof.where(payroll_item_id: item.id)).to be_empty
+  end
+
+  it "voids and corrects a payroll whose check was reissued first, through the original receipt" do
+    Timekeeping::Retirement::DetachedCheckReissueService.new(payroll_item: PayrollItem.find(original_item.id), actor: actor,
+      params: proof_params(original_item, idempotency_key: "reissue-first")).call
+    reissued = original_item.reload
+    expect(reissued.check_number).not_to eq(reissued.reprint_of_check_number)
+
+    record_proof!(reissued)
+    void_original!
+    correction, item = corrective_run!
+    expect(correction).to be_committed
+    link = item.time_tracking_financial_correction_links.sole
+    expect(link.accepted_receipt.dig("predecessor_void_evidence", "original_receipt_event_id"))
+      .to eq(AirePayrollEntryAcknowledgement.where(payroll_item_id: original_item.id, payment_reference: reissued.reprint_of_check_number)
+        .order(:id).last.event_id)
+    expect(TimeTracking::FinancialCorrectionService.require_payment_ready!(item)).to be(true)
+  end
+
   it "never pays the same hours or retires the same check twice" do
     record_proof!
     void_original!

@@ -166,18 +166,20 @@ module Timekeeping
       # database guard), rolled back either way. Any other error propagates.
       # A database refusal counts only when it is the proof table's own guard,
       # by its message; any other database error is a failure, not a refusal.
-      def refused?
+      # expect: the refusal's message must match it, so a probe passes only
+      # on the guard it targets.
+      def refused?(expect: nil)
         ActiveRecord::Base.transaction(requires_new: true) do
           yield
           raise ActiveRecord::Rollback
         end
         false
-      rescue *REFUSALS
-        true
+      rescue *REFUSALS => error
+        expect.nil? || expect.match?(error.message)
       rescue ActiveRecord::StatementInvalid => error
         raise unless error.cause.is_a?(PG::CheckViolation) && PROOF_GUARD_MESSAGES.match?(error.message)
 
-        true
+        expect.nil? || expect.match?(error.message)
       end
 
       # Setup a probe needs before its refused step. It must succeed: a
@@ -310,58 +312,94 @@ module Timekeeping
         key = "non_clearing_proof_gate"
         today = PayrollBusinessClock.date_for(@now)
         proofs_before = CheckNonClearingProof.where(company_id: company.id).count
+        # Each probe names the refusal it must end in; its setup runs outside
+        # the refusal matcher (probe_setup!), so a refused setup, or a
+        # different guard refusing first, fails the probe instead of passing it.
         probes = {
-          "bare_paper_return" => -> { reissue(proof_params(proof_kind: "check_recovered_by_payer")) },
-          "positive_pay_without_destruction_reference" => lambda {
-            reissue(proof_params(proof_kind: CheckNonClearingProof::DESTRUCTION, stop_payment_expires_on: nil,
-              pending_presentment_disposition: "presentment_blocked_by_positive_pay_void"))
-          },
-          "unresolved_pending_presentment" => lambda {
-            reissue(proof_params(proof_kind: "bank_dishonored_and_stop_placed", pending_presentment_disposition: "none_confirmed_by_bank"))
-          },
-          "expired_stop_payment" => -> { reissue(proof_params(confirmed_on: (today - 10).iso8601, stop_payment_expires_on: (today - 1).iso8601)) },
-          "future_confirmation" => -> { reissue(proof_params(confirmed_on: (today + 1).iso8601)) },
-          "cleared_check" => -> { reconcile_cleared!(item) && reissue(proof_params) },
+          "bare_paper_return" => [ /Choose a valid proof kind/, -> { reissue(proof_params(proof_kind: "check_recovered_by_payer")) } ],
+          "positive_pay_without_destruction_reference" => [
+            /Payer destruction attestation reference must be/,
+            lambda {
+              reissue(proof_params(proof_kind: CheckNonClearingProof::DESTRUCTION, stop_payment_expires_on: nil,
+                pending_presentment_disposition: "presentment_blocked_by_positive_pay_void"))
+            }
+          ],
+          "unresolved_pending_presentment" => [
+            /pending presentment disposition for this proof kind/,
+            -> { reissue(proof_params(proof_kind: "bank_dishonored_and_stop_placed", pending_presentment_disposition: "none_confirmed_by_bank")) }
+          ],
+          "expired_stop_payment" => [
+            /already expired/, -> { reissue(proof_params(confirmed_on: (today - 10).iso8601, stop_payment_expires_on: (today - 1).iso8601)) }
+          ],
+          "future_confirmation" => [ /cannot be in the future/, -> { reissue(proof_params(confirmed_on: (today + 1).iso8601)) } ],
+          "cleared_check" => [
+            /original check already cleared/,
+            lambda {
+              target = item
+              probe_setup! { reconcile_cleared!(target) }
+              reissue(proof_params(target))
+            }
+          ],
           # Proof first, then the bank reports the check cleared, then the
           # check is voided: the status reads "voided", and the whole-payroll
           # void's own preflight must still refuse it from the clearing history.
-          "cleared_then_voided_check" => lambda {
-            target = item
-            blockers = probe_setup! do
-              DetachedFinancialCorrectionService.new(payroll_item: target, actor: @actor, params: proof_params(target)).record_void_proof!
-              reconcile_cleared!(target)
-              PayrollItem.where(id: target.id).update_all(voided: true, voided_at: Time.current)
-              raise "status did not hide the clearing" unless CheckReconciliationStatus.for(PayrollItem.find(target.id)) == "voided"
+          "cleared_then_voided_check" => [
+            /\Apreflight refused\z/,
+            lambda {
+              target = item
+              blockers = probe_setup! do
+                DetachedFinancialCorrectionService.new(payroll_item: target, actor: @actor, params: proof_params(target)).record_void_proof!
+                reconcile_cleared!(target)
+                PayrollItem.where(id: target.id).update_all(voided: true, voided_at: Time.current)
+                raise "status did not hide the clearing" unless CheckReconciliationStatus.for(PayrollItem.find(target.id)) == "voided"
 
-              PayrollRevisionPaymentPreflight.new(pay_period: target.pay_period).call[:blockers]
-            end
-            # Only this paycheck's own clearing refusal, read from its
-            # clearing history, counts: never another paycheck's missing proof.
-            raise Policy::Refusal, "preflight refused" if blockers.include?("Employee check #{target.check_number}: #{Policy::CHECK_CLEARED}")
-          },
-          "partial_allocations" => lambda {
-            target = item
-            PayrollItem.where(id: target.id).update_all(hours_worked: target.hours_worked.to_d + 1)
-            reissue(proof_params(target))
-          },
-          "mixed_sources" => lambda {
-            target = item
-            reissue(proof_params(target)) if mixed_allocation!(target)
-          },
-          "manual_allocations" => lambda {
-            target = item
-            reissue(proof_params(target)) if manual_allocation!(target)
-          },
-          "mismatched_check_number" => -> { reissue(proof_params(original_check_number: "#{item.check_number}9")) },
-          "mismatched_cents" => -> { reissue(proof_params(original_amount_cents: (Policy.cents(item.net_pay) + 1).to_s)) }
+                PayrollRevisionPaymentPreflight.new(pay_period: target.pay_period).call[:blockers]
+              end
+              # Only this paycheck's own clearing refusal, read from its
+              # clearing history, counts: never another paycheck's missing proof.
+              raise Policy::Refusal, "preflight refused" if blockers.include?("Employee check #{target.check_number}: #{Policy::CHECK_CLEARED}")
+            }
+          ],
+          "partial_allocations" => [
+            /Partial or changed AIRE hours/,
+            lambda {
+              target = item
+              probe_setup! { PayrollItem.where(id: target.id).update_all(hours_worked: target.hours_worked.to_d + 1) }
+              reissue(proof_params(target))
+            }
+          ],
+          "mixed_sources" => [
+            /Mixed source ownership/,
+            lambda {
+              target = item
+              probe_setup! { mixed_allocation!(target) }
+              reissue(proof_params(PayrollItem.find(target.id)))
+            }
+          ],
+          "manual_allocations" => [
+            /Manual or mixed AIRE allocations/,
+            lambda {
+              target = item
+              probe_setup! { manual_allocation!(target) }
+              reissue(proof_params(target))
+            }
+          ],
+          "mismatched_check_number" => [
+            /number changed since it was opened/, -> { reissue(proof_params(original_check_number: "#{item.check_number}9")) }
+          ],
+          "mismatched_cents" => [
+            /exact net pay in cents/, -> { reissue(proof_params(original_amount_cents: (Policy.cents(item.net_pay) + 1).to_s)) }
+          ]
         }
-        outcomes = probes.transform_values { |probe| refused?(&probe) }
+        outcomes = probes.transform_values { |expected, probe| refused?(expect: expected, &probe) }
         proofs_after = CheckNonClearingProof.where(company_id: company.id).count
         passed = outcomes.values.all? && proofs_after == proofs_before
         result(key, passed ? "pass" : "fail", "refused" => outcomes, "proofs_written" => proofs_after - proofs_before)
       end
 
-      # A second retired AIRE source owning one more line of the paycheck.
+      # A second retired AIRE source owning one more line of the paycheck,
+      # with the paycheck's REG and OT raised by that line, so its hours
+      # still equal its allocations and only the mixed-source guard refuses.
       def mixed_allocation!(target)
         row = target.time_tracking_entry_allocations.order(:id).first
         other = TimeTrackingSource.new(company_id: company.id, name: "#{LABEL} second source", source_type: "aire_services",
@@ -374,6 +412,8 @@ module Timekeeping
           "time_tracking_source_id" => other.id, "source_time_entry_id" => "#{row.source_time_entry_id}-rehearsal",
           "created_at" => Time.current, "updated_at" => Time.current
         ))
+        PayrollItem.where(id: target.id).update_all(hours_worked: target.hours_worked.to_d + row.regular_hours,
+          overtime_hours: target.overtime_hours.to_d + row.overtime_hours)
       end
 
       # An unvoided manual allocation on the paycheck.
@@ -475,13 +515,35 @@ module Timekeeping
           "receipts_read" => target.aire_payroll_entry_acknowledgements.count,
           "status_summaries_read" => imports.count { |import| TimeTracking::AllocationStatusSummary.call(import).is_a?(Hash) },
           "payment_sync_read" => true,
+          # No network: the live reader declines without calling AIRE.
           "hours_evidence_saved_only" => %w[unavailable not_linked].include?(evidence[:status].to_s),
+          # Saved access: the retained snapshot serves the candidate's own
+          # time entries, checksums verified, for its AIRE worker.
+          "retained_time_records_read" => retained_time_records_read(target),
           "accepted_receipts_verified" => verified,
           "accepted_receipts" => accepted_links.count
         }
         passed = detail["receipts_read"].positive? && detail["status_summaries_read"] == imports.size && imports.any? &&
-          detail["hours_evidence_saved_only"] && detail["accepted_receipts_verified"] == detail["accepted_receipts"]
+          detail["hours_evidence_saved_only"] && detail["retained_time_records_read"].positive? &&
+          detail["accepted_receipts_verified"] == detail["accepted_receipts"]
         result(key, passed ? "pass" : "fail", detail)
+      end
+
+      # How many of the candidate's frozen time entries the verified retained
+      # AIRE snapshot holds as intact time_entry records for the same worker;
+      # 0 unless it holds every one.
+      def retained_time_records_read(target)
+        rows = target.time_tracking_entry_allocations.order(:id).to_a
+        return 0 if rows.empty? || @snapshot.nil?
+
+        restorer = WorkforceEvidenceRestorer.new(company: company)
+        records = ExternalWorkforceSnapshotRecord.where(company_id: company.id, snapshot_id: @snapshot.id, record_type: "time_entry",
+          source_id: rows.map { |row| row.source_time_entry_id.to_s }.uniq).index_by(&:source_id)
+        found = rows.count do |row|
+          record = records[row.source_time_entry_id.to_s]
+          record && restorer.record_problem(record).nil? && record.payload["user_id"].to_s == row.source_user_id.to_s
+        end
+        found == rows.size ? found : 0
       end
 
       def pay_digest(target)

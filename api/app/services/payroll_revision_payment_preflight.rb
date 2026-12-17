@@ -8,6 +8,7 @@ class PayrollRevisionPaymentPreflight
   def initialize(pay_period:, lock: false, payroll_item: nil)
     @pay_period = pay_period
     @locked = lock
+    @single_paycheck = payroll_item.present?
     items = pay_period.payroll_items.reportable.order(:id)
     items = items.where(id: payroll_item.id) if payroll_item
     @employee_items = (lock ? items.lock : items).to_a
@@ -20,6 +21,7 @@ class PayrollRevisionPaymentPreflight
 
   def call(reopen: false)
     blockers = []
+    bank_proof_backed_ids = []
     if RemittanceSettlement.unresolved_for_period(pay_period).exists?
       blockers << PayrollLiabilityPaymentGuard::UNRESOLVED_PROOF_MESSAGE
     end
@@ -36,12 +38,19 @@ class PayrollRevisionPaymentPreflight
       reconciled = item.check_reconciliation_events.where(check_number: item.check_number).order(:created_at, :id).last
       # p5.04: a delivered detached AIRE check stopped at the bank (active
       # whole-payroll proof) is reversed with the payroll; clearing never is.
-      delivered &&= !Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.delivered_check_retired?(item)
+      if delivered && Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.delivered_check_retired?(item)
+        delivered = false
+        bank_proof_backed_ids << item.id
+      end
       if delivered || reconciled&.event_type.in?(%w[cleared replacement_required])
         blockers << "Employee check #{item.check_number} has issued or clearing evidence; use the paid-check correction workflow"
       end
     end
-    blockers.concat(Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.whole_payroll_void_blockers(pay_period, employee_items))
+    # p5.04: the period-wide detached check is for whole-payroll voids only;
+    # a single-paycheck reversal is held by its own paycheck's void authority.
+    unless @single_paycheck
+      blockers.concat(Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.whole_payroll_void_blockers(pay_period, employee_items))
+    end
     other_payments.each do |payment|
       next if released_bookkeeping_only?(payment)
 
@@ -72,10 +81,14 @@ class PayrollRevisionPaymentPreflight
     {
       eligible: blockers.empty?, blockers: blockers.uniq, requires_unpaid_acknowledgement: true,
       later_committed_run_ids: later_ids,
+      # p5.04: delivered checks accepted on active bank stop-payment proof
+      # rather than as unissued, for a separate operator acknowledgement.
+      bank_proof_backed_payroll_item_ids: bank_proof_backed_ids,
       employee_checks: employee_items.filter_map do |item|
         next unless item.check_number.present? || item.net_pay.to_d.positive?
         { id: item.id, check_number: item.check_number, payee: item.employee_full_name,
-          amount: item.net_pay.to_f, status: item.check_status, already_voided: item.voided? }
+          amount: item.net_pay.to_f, status: item.check_status, already_voided: item.voided?,
+          bank_proof_backed: bank_proof_backed_ids.include?(item.id) }
       end,
       other_payments: other_payments.map do |payment|
         { id: payment.id, check_number: payment.check_number, payee: payment.payable_to,

@@ -22,6 +22,12 @@
 # - a stale-dated proof is confirmed at least 180 days after the check date.
 # Row-level (UPDATE, DELETE) and statement-level (TRUNCATE) triggers refuse
 # every change after insert.
+#
+# It also extends the check reconciliation insert guard
+# (validate_check_reconciliation_event_insert, db/integrity.sql) so the bank
+# clearing of a check a detached reissue retired can be recorded, under that
+# check's own number and amount as its reissue proof names them. Every other
+# reconciliation is checked exactly as before.
 module CheckNonClearingProofGuards
   TABLE = "check_non_clearing_proofs"
   FUNCTION_NAMES = %w[
@@ -41,7 +47,49 @@ module CheckNonClearingProofGuards
       "Check non-clearing proof must be retained. Roll back application code instead."
   end
 
+  RECONCILIATION_FUNCTION = /CREATE OR REPLACE FUNCTION validate_check_reconciliation_event_insert\(\).*?\$\$ LANGUAGE plpgsql;/m
+  RECONCILIATION_DECLARE_ANCHOR = "  latest_effective_on date;\n"
+  RECONCILIATION_NUMBER_ANCHOR = "  IF coalesce(btrim(source_number, blank_space), '') = '' OR NEW.check_number IS DISTINCT FROM source_number THEN\n"
+  RETIRED_INSTRUMENT_SQL = <<~SQL.indent(2)
+    -- p5.04: a check a detached reissue retired is reconciled under the
+    -- number and amount its reissue proof names, only to record or reverse
+    -- the bank's clearing of it.
+    IF NEW.payroll_item_id IS NOT NULL AND NEW.check_number IS DISTINCT FROM source_number THEN
+      SELECT p.original_check_number, p.original_amount_cents INTO retired_number, retired_amount_cents
+      FROM check_non_clearing_proofs p
+      WHERE p.company_id = NEW.company_id AND p.payroll_item_id = NEW.payroll_item_id
+        AND p.operation_kind = 'detached_check_reissue' AND p.original_check_number = NEW.check_number
+      ORDER BY p.id DESC
+      LIMIT 1;
+      IF retired_number IS NOT NULL THEN
+        IF NEW.event_type NOT IN ('cleared', 'clearing_reversed') THEN
+          RAISE EXCEPTION 'a retired check can only have its bank clearing recorded or reversed' USING ERRCODE = 'check_violation';
+        END IF;
+        source_number := retired_number;
+        source_amount := retired_amount_cents::numeric / 100;
+        source_voided := false;
+      END IF;
+    END IF;
+  SQL
+
+  # The check reconciliation insert guard, as db/integrity.sql defines it,
+  # with (retired_instruments: true) or without the retired-check branch.
+  def self.reconciliation_guard_sql(retired_instruments: true)
+    original = File.read(File.expand_path("../../integrity.sql", __dir__))[RECONCILIATION_FUNCTION]
+    unless original&.include?(RECONCILIATION_DECLARE_ANCHOR) && original.include?(RECONCILIATION_NUMBER_ANCHOR)
+      raise "The check reconciliation insert guard changed; review the retired-check branch"
+    end
+    return original unless retired_instruments
+
+    original.sub(RECONCILIATION_DECLARE_ANCHOR, "#{RECONCILIATION_DECLARE_ANCHOR}  retired_number text;\n  retired_amount_cents bigint;\n")
+      .sub(RECONCILIATION_NUMBER_ANCHOR, "#{RETIRED_INSTRUMENT_SQL}#{RECONCILIATION_NUMBER_ANCHOR}")
+  end
+
   def self.schema_sql
+    proof_guards_sql + "\n" + reconciliation_guard_sql + "\n"
+  end
+
+  def self.proof_guards_sql
     <<~SQL
       CREATE OR REPLACE FUNCTION check_non_clearing_proof_identity(value text) RETURNS text
       LANGUAGE sql IMMUTABLE AS $$

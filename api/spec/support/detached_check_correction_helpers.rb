@@ -49,11 +49,18 @@ module DetachedCheckCorrectionHelpers
   end
 
   # A verified retained AIRE snapshot, with any receipt records given.
-  def verified_snapshot!(company, admin, records: [])
+  # time_entries: retained AIRE time_entry payloads, each with its "id".
+  def verified_snapshot!(company, admin, records: [], time_entries: [])
     TenantScope.with_company(company.id) do
       snapshot = ExternalWorkforceSnapshot.create!(company: company, source_system: "aire", snapshot_key: "p504-#{SecureRandom.hex(6)}",
         contract_version: 1, bundle_sha256: SecureRandom.hex(32), manifest_canonical: "{}", manifest_sha256: Digest::SHA256.hexdigest("{}"),
-        expected_record_count: records.size, started_by_user: admin, last_attempt_at: Time.current)
+        expected_record_count: records.size + time_entries.size, started_by_user: admin, last_attempt_at: Time.current)
+      time_entries.each do |payload|
+        canonical = ExternalWorkforceHistory::Contract.canonical_json(payload)
+        ExternalWorkforceSnapshotRecord.create!(company: company, snapshot: snapshot, source_system: "aire", record_type: "time_entry",
+          source_id: payload.fetch("id").to_s, canonical_payload: canonical, payload_sha256: Digest::SHA256.hexdigest(canonical),
+          payload_bytesize: canonical.bytesize, chunk_index: 0)
+      end
       records.each_with_index do |payload, index|
         canonical = JSON.generate(payload)
         ExternalWorkforceSnapshotRecord.create!(company: company, snapshot: snapshot, source_system: "aire",

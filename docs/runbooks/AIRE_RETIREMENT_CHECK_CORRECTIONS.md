@@ -58,6 +58,15 @@ Body fields: `proof_kind`, `pending_presentment_disposition`, `evidence_referenc
 3. Create, calculate, approve and commit the correction run as usual. Each corrected line is accepted locally; nothing is sent to AIRE. A demo company records the same local acceptance.
 4. Print and deliver the corrected checks as usual. Release is held if a predecessor's stop payment has lapsed: renew it first.
 
+Notes on the steps:
+
+- After a detached reissue (`#9000` reissued as `#9001`), record whole-payroll proof for the current check, `#9001`. AIRE's original receipt still names `#9000`; it is found through the paycheck's own reissue proof, never from another check. The void also needs `#9000`'s stop payment still in force and `#9000` never cleared.
+- A detached corrective payroll whose check went out on paper can itself be voided the same way: record whole-payroll proof for its check (its accepted corrected-hours chain is verified offline in place of an AIRE receipt), then void it.
+- If the bank later reports that a retired check cleared, record it in the check register with `instrument_check_number` set to the retired number (for example `9000`). Only a cleared, or a reversal of that clearing, can be recorded against a retired check, and only one its paycheck's reissue proof names. The replacement is then held.
+- The preflight lists the delivered checks it accepted on bank proof in `bank_proof_backed_payroll_item_ids` (and `bank_proof_backed: true` on each of those `employee_checks`). The admin override's unpaid acknowledgement (`web/src/components/payroll/CorrectionPanel.tsx`) still asks the operator to confirm that every listed payment was not issued, which is not true for a stopped delivered check. Splitting that acknowledgement for bank-proof-backed checks is a frontend follow-up after January 16, and must land before the gate is switched on for a real company.
+- A single-paycheck reversal checks only its own paycheck's proof (at its void); the payroll-wide detached check applies to whole-payroll voids.
+- Check PDFs, batch downloads and print-run packages stay held for a paycheck with recorded proof even if the gate's flag is later turned off. Print-run packages are re-checked under the check write lock after the stored file is read.
+
 A correction AIRE accepted before it was detached keeps working: its void receipt (delivered to AIRE before detachment) and its retained acceptance are verified offline, with no new proof.
 
 The AIRE cockpit, with the gate on and its source detached, never calls AIRE: live reads answer that the source is detached, and the manual review and payment evidence pages show saved history.
