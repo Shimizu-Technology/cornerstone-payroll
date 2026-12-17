@@ -406,7 +406,7 @@ describe('Client operating profile editor', () => {
 
   describe('settings that can start today', () => {
     const phone: CatalogEntry = { ...baseEntry, requires: [], id: 'employee_portal.phone_sign_in', label: 'Employees can sign in with a phone number',
-      section: 'employee_portal', storage: 'option', type: 'nullable_string', default: null, allowed: null };
+      section: 'employee_portal', storage: 'option', type: 'boolean', default: false, allowed: [true, false] };
     const withPhone = { ...fixture, catalog: [...catalog, phone], editable_keys: [...fixture.editable_keys, phone.id],
       available_effective_dates: [] as string[], today_forward_keys: [phone.id] };
 
@@ -417,7 +417,7 @@ describe('Client operating profile editor', () => {
       open();
 
       const user = userEvent.setup();
-      await user.type(await screen.findByLabelText(phone.label), 'on');
+      await user.selectOptions(await screen.findByRole('combobox', { name: phone.label }), 'on');
       const date = screen.getByLabelText('Effective date') as HTMLSelectElement;
       expect(date.value).toBe('2026-11-23');
       expect(within(date).getByRole('option', { name: 'Today (2026-11-23)' })).toBeTruthy();
@@ -425,7 +425,7 @@ describe('Client operating profile editor', () => {
       await user.type(screen.getByLabelText('Reason for change'), 'Staff have no email');
       await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
       expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
-        effective_on: '2026-11-23', changes: { [phone.id]: 'on' },
+        effective_on: '2026-11-23', changes: { [phone.id]: true },
       }));
     });
 
@@ -434,7 +434,7 @@ describe('Client operating profile editor', () => {
       open();
 
       const user = userEvent.setup();
-      await user.type(await screen.findByLabelText(phone.label), 'on');
+      await user.selectOptions(await screen.findByRole('combobox', { name: phone.label }), 'on');
       await user.type(screen.getByLabelText('Reason for change'), 'Staff have no email');
       await user.selectOptions(screen.getByRole('combobox', { name: 'Tips default' }), 'already_paid_out');
       expect((screen.getByLabelText('Effective date') as HTMLSelectElement).value).toBe('');
