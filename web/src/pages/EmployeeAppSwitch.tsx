@@ -457,7 +457,7 @@ function SwitchItem({ row, names, company, onlyOwnChecks, masterOn, taxFormsOn, 
         {!row.on && needsMaster && <p className="mt-1 text-sm text-neutral-600">Turn on the employee app first.</p>}
         {!needsMaster && notWanted && (
           <p className="mt-1 text-sm text-neutral-700">
-            Not needed for this client. To use it later, first finish {checkCount}{onlyCheck} in the readiness checklist above.
+            Not needed for this client. To use it later, finish {checkCount}{onlyCheck} in the readiness checklist above.
           </p>
         )}
         {!row.on && !needsMaster && blocked && !notWanted && (

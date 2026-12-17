@@ -95,7 +95,7 @@ describe('Employee app rollout', () => {
     await user.click(await screen.findByRole('button', { name: 'Invite everyone not yet invited (2)' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Invite 2 people?' }));
     expect(dialog.getByText(/2 people will get an email at the address on file/)).toBeTruthy();
-    expect(dialog.getByText('1 person has no email. Ask Cornerstone for printed sign-up codes, or add their email first.')).toBeTruthy();
+    expect(dialog.getByText('1 person doesn’t have a usable email. Ask Cornerstone for printed sign-up codes, or add or fix their email first.')).toBeTruthy();
     await user.click(dialog.getByRole('button', { name: 'Send 2 invites' }));
 
     expect(mocks.post).toHaveBeenCalledWith('/client/employee_app_rollout/7/invite',
@@ -207,7 +207,7 @@ describe('Employee app rollout', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Invite everyone not yet invited (2)' }));
     const dialog = within(screen.getByRole('dialog', { name: 'Invite 2 people?' }));
-    expect(dialog.getByText('1 person has no email. Print sign-up codes from their records, or add their email first.')).toBeTruthy();
+    expect(dialog.getByText('1 person doesn’t have a usable email. Print sign-up codes from their records, or add or fix their email first.')).toBeTruthy();
     expect(dialog.queryByText(/Ask Cornerstone/)).toBeNull();
   });
 

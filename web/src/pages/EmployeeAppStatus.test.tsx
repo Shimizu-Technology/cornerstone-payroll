@@ -202,6 +202,22 @@ describe('Employee app status report', () => {
     expect(within(table).queryByText('Not answered')).toBeNull();
   });
 
+  it('drops a paperless filter left on once paperless delivery turns off, so nobody is hidden', async () => {
+    // Paperless delivery is on for the first load and off from then on.
+    let calls = 0;
+    mocks.get.mockImplementation(async (_path: string, params: Record<string, string>) => {
+      calls += 1;
+      const employees = params.filter === 'no_paperless_answer' ? [cy] : [ben, cy, ana];
+      return { data: { ...report(employees), delivery_consent_enabled: calls === 1 } };
+    });
+    const user = openPage();
+    await user.click(await screen.findByRole('button', { name: /No paperless answer/ }));
+    await waitFor(() => expect(mocks.get.mock.calls.some(([, params]) => params.filter === 'no_paperless_answer')).toBe(true));
+    await waitFor(() => expect(lastQuery()?.filter).toBeUndefined());
+    expect(screen.queryByRole('button', { name: /No paperless answer/ })).toBeNull();
+    expect(await screen.findByText('Showing 3 employees')).toBeTruthy();
+  });
+
   it('adds icon-text spacing on export buttons and 44px touch height on mobile employee links', async () => {
     openPage();
     const list = await screen.findByRole('list', { name: 'Employees' });

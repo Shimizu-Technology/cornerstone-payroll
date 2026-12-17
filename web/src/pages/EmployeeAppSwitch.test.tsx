@@ -171,7 +171,7 @@ describe('EmployeeAppSwitch', () => {
     renderPage();
 
     const row = (await screen.findByText('Self-service Form W-4', { selector: 'p' })).closest('li') as HTMLElement;
-    expect(within(row).getByText('Not needed for this client. To use it later, first finish 1 check (Digital W-4 is on) in the readiness checklist above.')).toBeTruthy();
+    expect(within(row).getByText('Not needed for this client. To use it later, finish 1 check (Digital W-4 is on) in the readiness checklist above.')).toBeTruthy();
     expect(within(row).queryByText(/Can't turn on yet/)).toBeNull();
     expect((within(row).getByRole('button', { name: 'Turn on' }) as HTMLButtonElement).disabled).toBe(true);
   });

@@ -77,6 +77,13 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
     return () => { current = false; };
   }, [api, params, attempt]);
 
+  // Its chip is hidden while paperless delivery is off, so a filter left on from
+  // before would hide people with no way to clear it. Drop it and reload.
+  const consentOff = report ? !report.delivery_consent_enabled : false;
+  useEffect(() => {
+    if (consentOff) setFilter((current) => (current === 'no_paperless_answer' ? null : current));
+  }, [consentOff]);
+
   const rows = useMemo(() => sortRows(report?.employees ?? [], sort.key, sort.direction), [report, sort]);
   const returnTo = employeeAppStatusPath(companyId);
   const recordPath = (employeeId: number) => employeePath(companyId, employeeId, 'overview', { returnTo });

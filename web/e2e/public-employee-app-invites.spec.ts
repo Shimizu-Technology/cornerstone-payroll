@@ -76,7 +76,7 @@ for (const width of [390, 1280]) {
     await expect(page.getByRole('group', { name: 'Show only' }).getByRole('button', { name: 'Needs attention 1' })).toBeVisible();
     await page.getByRole('button', { name: `Invite everyone not yet invited (${total})` }).click();
     const dialog = page.getByRole('dialog', { name: `Invite ${total} people?` });
-    await expect(dialog.getByText('1 person has no email. Ask Cornerstone for printed sign-up codes, or add their email first.')).toBeVisible();
+    await expect(dialog.getByText('1 person doesn’t have a usable email. Ask Cornerstone for printed sign-up codes, or add or fix their email first.')).toBeVisible();
     if (process.env.E2E_SCREENSHOT_DIR) {
       await page.waitForTimeout(500); // let the dialog finish sliding in
       await page.screenshot({ path: `${process.env.E2E_SCREENSHOT_DIR}/${width}-invite-everyone-confirm.png` });

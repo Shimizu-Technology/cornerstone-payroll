@@ -124,7 +124,7 @@ for (const width of [390, 1280]) {
     await page.goto(`/companies/${companyId}/employee-app/switch`);
 
     const row = page.getByRole('listitem').filter({ has: page.getByText('Self-service Form W-4', { exact: true }) });
-    const note = row.getByText('Not needed for this client. To use it later, first finish 1 check (Digital W-4 is on) in the readiness checklist above.');
+    const note = row.getByText('Not needed for this client. To use it later, finish 1 check (Digital W-4 is on) in the readiness checklist above.');
     await expect(note).toBeVisible();
     await expect(page.getByText(/Can't turn on yet/)).toHaveCount(0);
     await expect(row.getByRole('button', { name: 'Turn on' })).toBeDisabled();
