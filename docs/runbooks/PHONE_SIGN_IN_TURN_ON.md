@@ -36,7 +36,7 @@ It has only been run on the development instance. If production Clerk refuses th
 ## 3. Turn it on for one company
 
 1. Pick one company that isn't a demo and already uses the employee app.
-2. Open the company's **Operating profile**, turn on **Employees can sign in with a phone number**, and save. Saving runs the step 2 check again and stops with the reason if it fails.
+2. Open the company's **Operating profile**, turn on **Employees can sign in with a phone number**, and save. Saving runs the step 2 check again and stops with the reason if it fails. From the first company on, the shared employee app address also offers a phone number to everyone there.
 3. With one employee in person, print a sign-up code from their **Employee app** panel. The sheet says they can use a phone number. They choose **Use my phone number instead**, pick a password, sign in with both, and enter the text code. They have 1 hour to finish; after that they start again with the same checks.
 4. Confirm the panel shows **Signs in with phone ending** and the right last 4 digits, and that they can sign out and back in with **Sign in with my phone number**.
 5. Watch the audit log for `mfa_required_denied` from phone logins, and Clerk's SMS usage, for a week before adding a company.
@@ -51,4 +51,4 @@ Employees with phone logins need another way to see their pay while it's off, so
 
 **One employee's phone is lost or compromised:** an organization admin uses **Replace phone login** in the Employee app panel after checking who the person is in person.
 
-**An employee is stopped after too many tries:** it clears at the top of the hour.
+**An employee is stopped after too many tries:** it clears at the top of the hour. A phone they have signed in on before has its own count, so wrong guesses from elsewhere don't stop it. If `[PhoneSignIn] Everyone's sign-in limit is reached` appears in the logs, someone is guessing from many places: consider turning the setting off.

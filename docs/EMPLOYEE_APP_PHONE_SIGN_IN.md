@@ -39,16 +39,30 @@ Retries:
 
 ## 3. Sign-in
 
-The app's sign-in screen offers **Sign in with my phone number** where the company allows it, and on the shared address, where the employer isn't known yet. Clerk's own form is unchanged and never takes a phone number.
+The app's sign-in screen offers **Sign in with my phone number** where the company allows it. The shared address, where the employer isn't known yet, offers it (there and at sign-up) only once at least one live company has the setting on (`GET /api/v1/employee/phone_sign_in`). Until then employees see no change anywhere. Clerk's own form is unchanged and never takes a phone number.
 
-1. The person types the number and password into our form, which posts them to `POST /api/v1/employee/phone_sign_in` (`EmployeeLinks::PhoneSignIn`).
+1. The person types the number and password into our form, which posts them to `POST /api/v1/employee/phone_sign_in` (`EmployeeLinks::PhoneSignIn`). Only the employee app's own addresses may call it: a missing or different `Origin` is refused before anything is checked.
 2. Payroll finds the login with that number, asks Clerk to check the password (`POST /v1/users/{id}/verify_password`), reads the Clerk account, and refuses unless it is exactly the shape §4 requires and isn't locked or banned. Then it asks Clerk for a **ticket**: single use, good for 60 seconds.
 3. The browser gives Clerk the ticket. Clerk answers `needs_second_factor` with the text code as the only choice. The browser code refuses to go on if Clerk says anything else.
 4. The person enters the code, and Clerk opens the session.
 
-**A wrong number and a wrong password look the same.** An unknown number, a wrong password, a login that is closed, and a company that turned the setting off all get `phone_sign_in_failed`, after the same Clerk call (an unknown number is checked against a Clerk user that doesn't exist). Refusals wait for the next full 1.5 seconds, because Clerk answers about 0.08 seconds faster for a user it doesn't have.
+**Every refusal about the number looks the same.** An unknown number, a wrong password, a locked Clerk account, a closed login, a staff, client or email login, and a company that turned the setting off all get `phone_sign_in_failed`, after the same Clerk call (a number that can't sign in is checked against a Clerk user that doesn't exist). Refusals wait for the next full 1.5 seconds, because Clerk answers about 0.08 seconds faster for a user it doesn't have.
 
-**Limits.** Clerk doesn't limit or lock these password checks, so Payroll does: 10 tries per number per clock hour, counted before the check and the same for unknown numbers (`PhoneSignInAttempts`), plus 20 a minute and 100 per 15 minutes per address. If tries can't be counted, sign-in is refused. Someone who knows an employee's number can use up its tries and block sign-in until the hour is up.
+**Limits** (`PhoneSignInAttempts`). Clerk doesn't limit or lock these password checks, so Payroll does. Each limit is per clock hour and counted before the password is checked, the same for unknown numbers:
+
+| What is counted | Tries an hour |
+| --- | --- |
+| One number from one network | 10 |
+| One network, any number | 100 |
+| One number, any network | 50 |
+| Everyone together | 2,000 |
+| A device that gave this login's right password before | Its own 10, and none of the limits above |
+
+- **Locking someone out isn't cheap.** With a plain limit of 10 per number, anyone who knew an employee's number could have blocked them for an hour with 10 guesses. Now one network can spend only 10 of a number's 50, so it takes five networks, every hour. Even then the phone the employee normally signs in on keeps working, because it has its own count. That device mark (`PhoneSignInDevice`, kept in the browser for 180 days) is signed, belongs to one login and opens nothing: the password and text code are still needed. **What remains:** someone using five or more networks can keep an employee from signing in on a *new* device.
+- **The counts are shared by every server process** (Solid Cache, in the database). If the store is down, can't count, or isn't a shared one in production, sign-in is refused with "try again in a minute". Email sign-in isn't affected.
+- `Rack::Attack` also stops one address at 20 a minute and 100 per 15 minutes, before any of this.
+
+**The password** is used for one call to Clerk. It is never stored, and it is filtered from request logs, Sentry and audit rows; no job carries it. The ticket is returned only in the response body, and the browser sends it to Clerk in a request body, never in a URL.
 
 Phone logins may add an authenticator app or a passkey later. Email users see no change.
 
@@ -130,7 +144,7 @@ Production needs **no sign-in setting changed**. The MFA rollout runbook already
 ## 11. Rollout and rehearsal
 
 1. Rehearse on the Clerk development instance and a local copy, with `REQUIRE_MFA` on: printed code → phone and password → text code → bound; sign out and in; a wrong password, a wrong code, and too many tries; step-up; the 1-hour window; Replace phone login, then sign up again; the company setting turned off and on; and an email employee and a staff user signing in as before, at 390 and 1280 pixels.
-   **Not run yet with this design.** The development instance's session tokens also lack the `two_factor_enabled` claim that production has, so with `REQUIRE_MFA` on every login there is told to set up two-step sign-in. Add `{"two_factor_enabled": "{{user.two_factor_enabled}}"}` to that instance's session token first.
+   **Not run yet with this design.** The development instance's session tokens now carry `{"two_factor_enabled": "{{user.two_factor_enabled}}"}`, as production's do (added Dec 17, 2026, and meant to stay). With it, an email and password login still signed in, and the app's own token check accepted it, reading the claim as `false`. Sign-in on staging itself couldn't be checked: its address didn't resolve.
 2. Then follow `docs/runbooks/PHONE_SIGN_IN_TURN_ON.md`.
 
 ## 12. What the code changes
@@ -145,7 +159,7 @@ Production needs **no sign-in setting changed**. The MFA rollout runbook already
 | Binding | `EmployeeLinks::Bind` uses the phone rule (`sign_up_phone_refusal`) for a phone login and skips the contact-email save. |
 | MFA | `MfaPolicy.verified_for?`, `PhoneSecondFactor` (the account's shape and the company setting) and `ClerkPhoneSignInGuard` (the phone never starts a sign-in); applied only to phone logins (`MfaEnforceable`, `/auth/me`, cable tickets, binding). Phone logins always need a second step and second-factor step-up, whatever `REQUIRE_MFA` says. |
 | Clerk | `create_phone_user` (with the password), `reserve_phone_for_second_factor`, `update_user_password`. |
-| Sign-in | `POST /api/v1/employee/phone_sign_in`, `EmployeeLinks::PhoneSignIn`, `PhoneSignInAttempts`; `ClerkInvitationService#verify_password`, `#create_sign_in_ticket`; `phoneSignIn.tsx`, `clerkPhoneSignIn.ts`. |
+| Sign-in | `POST /api/v1/employee/phone_sign_in`, `EmployeeLinks::PhoneSignIn`, `PhoneSignInAttempts`, `PhoneSignInDevice`, `AppUrl.app_origin?`; `ClerkInvitationService#verify_password`, `#create_sign_in_ticket`; `phoneSignIn.tsx`, `clerkPhoneSignIn.ts`. |
 | Turn-on check | `PhoneSignInReadiness`, run by the operating profile save and `phone_sign_in:check`. |
 | Printed sheet | Says an employee with no email can use a phone number, only where the company allows it. |
 | Staff view | `sign_in_method` and `sign_in_phone_last4` on the employee app status row. |
@@ -220,7 +234,8 @@ Probed on the Clerk development instance with throwaway accounts shaped like the
 
 - With phone sign-in on, the reserve fails even for an account that has a username. The setting is the cause, not only the missing email.
 - A ticket for an account whose phone isn't reserved signs in with **no** second step. So Payroll checks the account before making a ticket, and refuses the session afterwards too.
-- A used ticket is refused. After 4 wrong codes Clerk ends the attempt.
+- **Tickets**, checked on accounts with only a phone and password: the ticket lasts 60 seconds (one used after 77 was refused, `ticket_expired_code`). A second use is refused (`sign_in_token_already_used_code`), and so is an altered one (`ticket_invalid_code`). The finished session belongs to the user it was made for. Before the text code there is no session, and entering the password again, an authenticator code, a backup code or an email code doesn't make one. Trying a ticket at Clerk's sign-up stopped at its bot check, so that path wasn't settled; it should make no difference, because the account already exists.
+- After 4 wrong codes Clerk ends the attempt.
 - In open access mode Clerk's sign-up form says whether a number is taken. In invite-only mode, which production uses, taken and free numbers get the same refusal.
 - Changing the password or the phone in account settings asks for a fresh second step.
 
