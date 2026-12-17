@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RecordChecksIssuedDialog } from './RecordChecksIssuedDialog';
@@ -161,5 +161,77 @@ describe('RecordChecksIssuedDialog', () => {
 
     await act(async () => { resolveFirst({ data: { checks: [{ ...reviewRows[0], payee: 'Stale Payee' }] } }); });
     expect(screen.queryByText('Stale Payee')).toBeNull();
+  });
+
+  it('asks again when the date or method changes after confirming, but not when the note does', async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await screen.findByRole('list', { name: 'Checks to record' });
+    const box = screen.getByRole('checkbox', { name: /I confirm these 2 checks/ }) as HTMLInputElement;
+    const save = screen.getByRole('button', { name: 'Record 2 as issued' }) as HTMLButtonElement;
+    const askedAgain = () => screen.queryByText('You changed the date or method. Confirm again.');
+
+    // Filling in the details first asks for nothing extra.
+    await user.selectOptions(screen.getByLabelText(/How (it was|they were) issued/), 'mail');
+    expect(askedAgain()).toBeNull();
+
+    await user.click(box);
+    await user.type(screen.getByLabelText('Note (optional)'), 'Front desk');
+    await user.type(screen.getByLabelText('Reference (optional)'), 'Log 9');
+    expect(box.checked).toBe(true);
+    expect(askedAgain()).toBeNull();
+
+    await user.selectOptions(screen.getByLabelText(/How (it was|they were) issued/), 'courier');
+    expect(box.checked).toBe(false);
+    expect(save.disabled).toBe(true);
+    expect(askedAgain()).toBeTruthy();
+    expect(box.getAttribute('aria-describedby')).toBe(askedAgain()!.id);
+
+    await user.click(box);
+    expect(askedAgain()).toBeNull();
+    fireEvent.change(screen.getByLabelText('Issue date'), { target: { value: '2026-03-21' } });
+    expect(box.checked).toBe(false);
+    expect(askedAgain()).toBeTruthy();
+
+    await user.click(box);
+    await user.click(save);
+    await waitFor(() => expect(apiMocks.markAllDelivered).toHaveBeenCalledWith(9, expect.objectContaining({
+      delivered_on: '2026-03-21', delivery_method: 'courier', attestation: true, note: 'Front desk', evidence_reference: 'Log 9',
+    })));
+  });
+
+  it('keeps the confirmation and details after a denied save', async () => {
+    const user = userEvent.setup();
+    apiMocks.markAllDelivered.mockRejectedValueOnce(new Error('Workspace access expired.'));
+    renderDialog();
+    await screen.findByRole('list', { name: 'Checks to record' });
+    await user.selectOptions(screen.getByLabelText(/How (it was|they were) issued/), 'courier');
+    const box = screen.getByRole('checkbox', { name: /I confirm these 2 checks/ }) as HTMLInputElement;
+    await user.click(box);
+    await user.click(screen.getByRole('button', { name: 'Record 2 as issued' }));
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Workspace access expired.');
+    expect(box.checked).toBe(true);
+    expect((screen.getByLabelText(/How (it was|they were) issued/) as HTMLSelectElement).value).toBe('courier');
+    expect(screen.queryByText('You changed the date or method. Confirm again.')).toBeNull();
+  });
+
+  it('locks the details while a save is running, so they match what is being recorded', async () => {
+    const user = userEvent.setup();
+    let refuse!: (error: Error) => void;
+    apiMocks.markAllDelivered.mockReturnValueOnce(new Promise((_resolve, reject) => { refuse = reject; }));
+    renderDialog({ payDate: '2025-12-31' });
+    await screen.findByRole('list', { name: 'Checks to record' });
+    const box = screen.getByRole('checkbox', { name: /I confirm these 2 checks/ }) as HTMLInputElement;
+    const fields = [box, screen.getByRole('checkbox', { name: 'Confirm the issue year' }), screen.getByLabelText('Issue date'),
+      screen.getByLabelText(/How (it was|they were) issued/), screen.getByLabelText('Reference (optional)'), screen.getByLabelText('Note (optional)')] as HTMLInputElement[];
+    await user.click(box);
+    await user.click(fields[1]);
+    await user.click(screen.getByRole('button', { name: 'Record 2 as issued' }));
+
+    expect(fields.map((field) => field.disabled)).toEqual(fields.map(() => true));
+    await act(async () => { refuse(new Error('Workspace access expired.')); });
+    expect(fields.map((field) => field.disabled)).toEqual(fields.map(() => false));
+    expect(box.checked).toBe(true);
   });
 });

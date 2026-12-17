@@ -76,6 +76,27 @@ describe('EmployeeDeliveryConsentPanel', () => {
     expect(screen.queryByText(/^Company:/)).toBeNull();
   });
 
+  it('calls an unanswered kind not applicable and hides company counts while the feature is off', () => {
+    render(
+      <EmployeeDeliveryConsentPanel
+        summary={{
+          feature_enabled: false,
+          paper_delivery_continues: true,
+          items: [{
+            kind: 'pay_statements', status: 'not_consented', answer: 'not_answered', disclosure_version: null, disclosure_status: 'approved',
+            given_at: null, withdrawn_at: null, method: null, electronic_only_ready: false, paper_continues: true,
+          }],
+          company_counts: { pay_statements: { paperless: 0, keep_paper: 0, not_answered: 12, total: 12 } },
+        }}
+      />,
+    );
+
+    expect(screen.getByText('Not applicable')).toBeTruthy();
+    expect(screen.getByText('Not asked. Paper copies continue.')).toBeTruthy();
+    expect(screen.queryByText(/not answered|hasn't answered/i)).toBeNull();
+    expect(screen.queryByText(/^Company:/)).toBeNull();
+  });
+
   it('shows the employee answer and how the company answered, so staff see who still needs paper', () => {
     render(
       <EmployeeDeliveryConsentPanel

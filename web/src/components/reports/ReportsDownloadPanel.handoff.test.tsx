@@ -24,10 +24,17 @@ it('opens saved Form 500 above the package, owns focus and returns it to the pac
  const form=await screen.findByRole('dialog',{name:'Form 500'});await within(form).findByDisplayValue('Synthetic');await waitFor(()=>expect(form.contains(document.activeElement)).toBe(true));expect(form.closest('[inert]')).toBeNull();expect(dialog.closest('[inert]')).not.toBeNull();
  await user.keyboard('{Escape}');await waitFor(()=>expect(screen.queryByRole('dialog',{name:'Form 500'})).toBeNull());expect(document.activeElement).toBe(trigger);expect(dialog.closest('[inert]')).toBeNull();
 });
+// Records, when the PDF is requested, whether the editor still holds the page. The editor's exit
+// is a real 120ms timer, so checking for "not requested yet" after the click can lose to it.
+function recordEditorAtRequest(request: typeof api.pdf, name: string, opener: HTMLElement): boolean[] {
+ const held: boolean[]=[];const respond=request.getMockImplementation()!;
+ request.mockImplementation((...args: unknown[])=>{held.push(screen.queryByRole('dialog',{name})!==null||opener.closest('[inert]')!==null);return respond(...args);});
+ return held;
+}
 it('opens the generated PDF only after the editor releases focus, then returns to the report opener',async():Promise<void>=>{
- const {user,trigger,dialog}=await openPackage();await user.click(within(dialog).getByRole('button',{name:'Generate Full Print Package'}));
- expect(api.pdf).not.toHaveBeenCalled();await waitFor(()=>expect(screen.queryByRole('dialog',{name:'Edit Full Print Package'})).toBeNull());
- const pdf=await screen.findByRole('dialog',{name:'Full Print Package'});await waitFor(()=>expect(pdf.contains(document.activeElement)).toBe(true));expect(pdf.closest('[inert]')).toBeNull();await user.tab({shift:true});expect(pdf.contains(document.activeElement)).toBe(true);
+ const {user,trigger,dialog}=await openPackage();const held=recordEditorAtRequest(api.pdf,'Edit Full Print Package',trigger);await user.click(within(dialog).getByRole('button',{name:'Generate Full Print Package'}));
+ await waitFor(()=>expect(screen.queryByRole('dialog',{name:'Edit Full Print Package'})).toBeNull());
+ const pdf=await screen.findByRole('dialog',{name:'Full Print Package'});await waitFor(()=>expect(held).toEqual([false]));await waitFor(()=>expect(pdf.contains(document.activeElement)).toBe(true));expect(pdf.closest('[inert]')).toBeNull();await user.tab({shift:true});expect(pdf.contains(document.activeElement)).toBe(true);
  await user.keyboard('{Escape}');await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());expect(document.activeElement).toBe(trigger);
 });
 
@@ -77,9 +84,9 @@ it('hands sign-off generation to its preview after exit and ignores a cancelled 
  const user=userEvent.setup();render(<MemoryRouter><ReportsDownloadPanel payPeriodId={2} payPeriodStatus="committed" payDate="2026-10-15" /></MemoryRouter>);
  const row=screen.getByText('Check Sign-Off Sheet',{exact:true}).parentElement!.parentElement!;const trigger=within(row).getByRole('button',{name:'View'});
  await user.click(trigger);const editor=await screen.findByRole('dialog',{name:'Edit Check Sign-Off Sheet'});await within(editor).findByDisplayValue('Example, Avery');
- await user.click(within(editor).getByRole('button',{name:'Generate Sign-Off Sheet'}));expect(api.signoffPdf).not.toHaveBeenCalled();
+ const held=recordEditorAtRequest(api.signoffPdf,'Edit Check Sign-Off Sheet',trigger);await user.click(within(editor).getByRole('button',{name:'Generate Sign-Off Sheet'}));
  await waitFor(()=>expect(screen.queryByRole('dialog',{name:'Edit Check Sign-Off Sheet'})).toBeNull());
- const pdf=await screen.findByRole('dialog',{name:'Check Sign-Off Sheet'});await waitFor(()=>expect(pdf.contains(document.activeElement)).toBe(true));
+ const pdf=await screen.findByRole('dialog',{name:'Check Sign-Off Sheet'});await waitFor(()=>expect(held).toEqual([false]));await waitFor(()=>expect(pdf.contains(document.activeElement)).toBe(true));
  await user.keyboard('{Escape}');await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull());expect((trigger as HTMLButtonElement).disabled).toBe(false);expect(document.activeElement).toBe(trigger);
  await act(async (): Promise<void> => { finish({blob:new Blob(['late signoff']),filename:'signoff.pdf'}); });expect(URL.createObjectURL).not.toHaveBeenCalled();expect(screen.queryByRole('dialog')).toBeNull();
 });
