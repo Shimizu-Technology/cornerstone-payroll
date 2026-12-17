@@ -3,8 +3,8 @@
 module CertifiedPayroll
   # CWHSSA and FLSA overtime for one employee-workweek of certified lines
   # (docs/certified-payroll/SPEC.md §5.2 steps 1-6; CALCULATION_DESIGN.md §11).
-  # Pure: no queries except the threshold and agreement look-ups in the class
-  # methods, which WeeklyCalculation and FinalGate share.
+  # Pure: no queries except the threshold look-up in the class methods, which
+  # WeeklyCalculation and FinalGate share.
   #
   # Steps, for lines already in SPEC §4.2 order
   # (work_date, started_at NULLS LAST, sequence_in_day, pay_period_id, id):
@@ -14,10 +14,10 @@ module CertifiedPayroll
   #    the weekly threshold in order, and every hour past it is overtime. A
   #    daily overtime hour never counts toward the weekly threshold, so nothing
   #    is counted twice: overtime = max(total - weekly, daily excess).
-  # 2. Method, per employee workweek: weighted_average (29 CFR 778.115) unless a
-  #    recorded advance agreement covers the whole week and the week's work is
-  #    of different kinds (rate_in_effect_allowed?), then rate_in_effect
-  #    (29 U.S.C. § 207(g)(2)).
+  # 2. Method: always weighted_average (29 CFR 778.115). The rate in effect
+  #    under an advance agreement (29 U.S.C. § 207(g)(2)) isn't supported; it
+  #    needs recorded evidence that the work differs (CALCULATION_DESIGN.md
+  #    §11.4, issue #1405).
   # 3. OT-eligible basic rate per line. Fringe and cash in lieu never enter it
   #    (29 CFR 5.32). include_full_cash_rate: the applied basic rate.
   #    exclude_up_to_wd_fringe (40 U.S.C. § 3142(e)): the applied basic rate
@@ -25,11 +25,9 @@ module CertifiedPayroll
   # 4. Regular rate (weighted average): (Σ OT-eligible basic × hours +
   #    non-discretionary additions earned in the week) / hours worked in the
   #    week (29 CFR 778.115, 778.208-778.210).
-  # 5. Premium per overtime hour on line i: weighted average, 0.5 × the regular
-  #    rate, raised to 0.5 × the line's highest WD base when the line's project
-  #    uses per_classification_wd_floor; rate in effect, 0.5 × the line's
-  #    OT-eligible basic rate plus 0.5 × additions per hour worked
-  #    (29 CFR 778.209(a)).
+  # 5. Premium per overtime hour on line i: 0.5 × the regular rate, raised to
+  #    0.5 × the line's highest WD base when the line's project uses
+  #    per_classification_wd_floor.
   #
   # Rates and the premium are exact Rationals; WeeklyCalculation rounds the
   # week's premium once and allocates its cents (SPEC §5.2 step 7).
@@ -38,19 +36,15 @@ module CertifiedPayroll
     STATUTORY = BigDecimal("40")
     TIME_AND_A_HALF = BigDecimal("1.5")
     WEIGHTED = "weighted_average"
-    RATE_IN_EFFECT = "rate_in_effect"
     PER_CLASSIFICATION = "per_classification_wd_floor"
     EXCLUDE = "exclude_up_to_wd_fringe"
     ZERO = BigDecimal("0")
 
     # floors: the line's WD-backed regimes as { base:, fringe:, offset: }.
-    # kind: the kind of work, the line's classification id (nil for private work).
     Input = Data.define(:work_date, :hours, :applied_basic_rate, :applied_cash_fringe_rate, :plan_credit, :floors,
-      :floor_mode, :excess_cash_treatment, :kind) do
-      def initialize(kind: nil, **fields) = super
-    end
+      :floor_mode, :excess_cash_treatment)
     Split = Data.define(:regular_hours, :overtime_hours, :ot_basic_rate, :premium_rate, :premium)
-    Week = Data.define(:method, :agreement_id, :weekly_threshold, :daily_threshold, :hours, :overtime_hours, :additions,
+    Week = Data.define(:method, :weekly_threshold, :daily_threshold, :hours, :overtime_hours, :additions,
       :regular_rate, :splits)
 
     # The thresholds in force for an employee-workweek: the lowest weekly
@@ -77,44 +71,21 @@ module CertifiedPayroll
 
     # Every rule set in force sets 1.5 today. A different multiplier isn't
     # supported yet, so it stops the calculation instead of paying 1.5.
-    def self.check_multiplier!(regime_dates)
+    # name and week_start: the worker and workweek the message names (round 2, fix 5).
+    def self.check_multiplier!(regime_dates, name:, week_start:)
       odd = rule_values(regime_dates, "ot_multiplier").find { |value| value != TIME_AND_A_HALF }
       return unless odd
 
-      raise CalculationError, "An overtime multiplier of #{odd.to_s('F')} isn't supported yet. Certified overtime pays time and a half."
+      raise CalculationError, "#{name}'s certified hours in the week of #{CertifiedPayroll::LongDate.call(week_start)} fall under a " \
+        "rule set with an overtime multiplier of #{odd.to_s('F')}. Certified payroll pays only time and a half today, so it can't " \
+        "calculate this week. Contact Cornerstone support to pay it."
     end
 
-    # [method, agreement] for an employee-workweek (SPEC §5.2 step 2). With
-    # inputs, an agreement is used only when rate_in_effect_allowed?.
-    def self.method_for(company_id:, employee_id:, week_start:, inputs: nil)
-      agreement = CertifiedPayrollOtAgreement.covering_week(company_id: company_id, employee_id: employee_id, week_start: week_start).first
-      return [ WEIGHTED, nil ] unless agreement
-      return [ WEIGHTED, nil ] if inputs && !rate_in_effect_allowed?(inputs)
-
-      [ RATE_IN_EFFECT, agreement ]
-    end
-
-    # 29 U.S.C. § 207(g)(2) covers "two or more kinds of work for which
-    # different hourly ... rates have been established". A different rate for
-    # the same work (a night or shift differential) is not a different kind of
-    # work (29 CFR 778.207(b)), so the rate in effect applies only when the
-    # week's lines are of two or more kinds (classifications; private work is
-    # one kind) and no kind carries more than one basic rate in the week.
-    # Otherwise the weighted average applies whatever the agreement says.
-    def self.rate_in_effect_allowed?(inputs)
-      rates = inputs.group_by(&:kind).transform_values { |list| list.map { |input| input.applied_basic_rate.to_d }.uniq }
-      rates.size >= 2 && rates.values.all?(&:one?)
-    end
-
-    def initialize(inputs:, method:, weekly_threshold:, daily_threshold:, additions:, agreement_id: nil)
-      raise ArgumentError, "Unknown overtime method #{method}" unless [ WEIGHTED, RATE_IN_EFFECT ].include?(method)
-
+    def initialize(inputs:, weekly_threshold:, daily_threshold:, additions:)
       @inputs = inputs
-      @method = method
       @weekly = weekly_threshold
       @daily = daily_threshold
       @additions = additions.to_r
-      @agreement_id = agreement_id
     end
 
     def call
@@ -124,11 +95,11 @@ module CertifiedPayroll
       regular_rate = (@inputs.zip(basics).sum(Rational(0)) { |input, basic| basic.to_r * input.hours.to_r } + @additions) / total.to_r
       splits = @inputs.each_with_index.map do |input, index|
         hours = overtime[index]
-        rate = hours.positive? ? premium_rate(input, basics[index], regular_rate, total) : Rational(0)
+        rate = hours.positive? ? premium_rate(input, regular_rate) : Rational(0)
         Split.new(regular_hours: input.hours - hours, overtime_hours: hours, ot_basic_rate: basics[index], premium_rate: rate,
           premium: hours.to_r * rate)
       end
-      Week.new(method: @method, agreement_id: @agreement_id, weekly_threshold: @weekly, daily_threshold: @daily, hours: total,
+      Week.new(method: WEIGHTED, weekly_threshold: @weekly, daily_threshold: @daily, hours: total,
         overtime_hours: overtime.sum(ZERO), additions: @additions, regular_rate: regular_rate, splits: splits)
     end
 
@@ -165,9 +136,7 @@ module CertifiedPayroll
     end
 
     # Steps 4 and 5.
-    def premium_rate(input, basic, regular_rate, total)
-      return HALF * basic.to_r + HALF * @additions / total.to_r if @method == RATE_IN_EFFECT
-
+    def premium_rate(input, regular_rate)
       bases = input.floors.map { |floor| floor[:base] }
       floor = input.floor_mode == PER_CLASSIFICATION && bases.any? ? bases.max.to_r : Rational(0)
       HALF * [ regular_rate, floor ].max

@@ -8,7 +8,7 @@ module RlsTables
     accounting_handoff_measurements admin_overrides agency_notice_documents agency_notice_events agency_notices
     aire_history_operations aire_history_reviews aire_payroll_calendar_periods
     aire_payroll_cutoff_overrides aire_payroll_entry_acknowledgements
-    aire_verified_history_rollout_receipts audit_logs certified_payroll_classifications certified_payroll_ot_agreements
+    aire_verified_history_rollout_receipts audit_logs certified_payroll_classifications
     certified_payroll_project_regimes certified_payroll_projects certified_payroll_time_entries
     certified_payroll_wage_determinations certified_payroll_wd_rates check_events check_non_clearing_proofs check_print_generations
     check_print_runs check_reconciliation_events check_signoff_sheets

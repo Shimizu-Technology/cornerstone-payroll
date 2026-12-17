@@ -20,12 +20,6 @@ RSpec.describe "Certified overtime money review (CP-1.3b)" do
   def carpenter(days, hours) = days.map { |day| [ format("2026-06-%02d", day), hours, j2.fetch(:project), j2.fetch(:carpenter) ] }
   def private_hours(days, hours) = days.map { |day| [ format("2026-06-%02d", day), hours, nil, nil ] }
 
-  def agreement!(effective_on: "2026-01-04", **attributes)
-    CertifiedPayrollOtAgreement.create!({ company: company, employee: worker, agreed_on: Date.new(2026, 1, 1),
-      effective_on: Date.iso8601(effective_on), document_storage_key: "certified_payroll/synthetic/agreement.pdf",
-      recorded_by: admin }.merge(attributes))
-  end
-
   describe "P1-1: regular-rate additions on a committed certified check with overtime" do
     let(:message) do
       "Joaquin Cruz's certified paycheck on the June 7–13 payroll has overtime, so changing its bonus or other additions changes the " \
@@ -104,9 +98,9 @@ RSpec.describe "Certified overtime money review (CP-1.3b)" do
       # The old Sunday week (June 7-13) holds 45 hours: the greater calculation pays 712.50.
       expect(item.gross_pay).to eq(BigDecimal("675.00"))
       expect { certified_approve!(run, admin) }.to raise_error(gate_error,
-        "Joaquin Cruz has certified hours in the week of June 7, 2026, and the company's workweek changes during it (on June 12, 2026). " \
-        "Overtime across a workweek change isn't calculated yet, so this payroll can't be approved. Move the workweek change to a date " \
-        "outside weeks with certified hours, or take these hours off certified payroll.")
+        "Joaquin Cruz has certified hours in the week of June 7, 2026, which overlaps a change to the company's workweek on " \
+        "June 12, 2026. Overtime across a workweek change isn't calculated yet, so this payroll can't be approved. Move the " \
+        "workweek change to a date outside weeks with certified hours, or take these hours off certified payroll.")
     end
   end
 
@@ -131,54 +125,17 @@ RSpec.describe "Certified overtime money review (CP-1.3b)" do
     end
   end
 
-  describe "P1-4: rate in effect needs different kinds of work (29 U.S.C. 207(g)(2))" do
-    it "uses the weighted average for one classification at a night and a day rate" do
+  describe "P1-4: two rates in one week" do
+    it "uses the weighted average for one classification at a night and a day rate (29 CFR 778.115)" do
       night = worker.employee_wage_rates.create!(label: "Night", rate: 20, is_primary: false, active: true)
       day = worker.employee_wage_rates.create!(label: "Day", rate: 15, is_primary: true, active: true)
       lines = (8..11).map { |date| [ format("2026-06-%02d", date), 9, j2.fetch(:project), j2.fetch(:laborer), { wage_rate: night } ] } +
         [ [ "2026-06-12", 9, j2.fetch(:project), j2.fetch(:laborer), { wage_rate: day } ] ]
       certified_entries!(run, worker, admin, lines)
-      agreement!
       item = certified_calculate!(run, worker)
       # RR = (36 x 20 + 9 x 15) / 45 = 19.00; premium 5 x 9.50 = 47.50; gross 855.00 + 47.50.
       expect(item.gross_pay).to eq(BigDecimal("902.50"))
       expect(item.certified_lines.pluck(:overtime_method).uniq).to eq([ "weighted_average" ])
-    end
-  end
-
-  describe "P2-1: agreement freshness" do
-    def two_trades!
-      certified_entries!(run, worker, admin, carpenter(8..11, 9) + [ [ "2026-06-12", 9, j2.fetch(:project), j2.fetch(:laborer) ] ])
-    end
-
-    it "finds the paycheck stale when the agreement it used is replaced after calculation" do
-      two_trades!
-      first = agreement!
-      item = certified_calculate!(run, worker)
-      expect(item.certified_lines.pluck(:overtime_method).uniq).to eq([ "rate_in_effect" ])
-      first.destroy!
-      agreement!
-      expect { certified_approve!(run, admin) }.to raise_error(gate_error, /changed after this payroll was calculated/)
-      certified_calculate!(run, worker)
-      expect { certified_approve!(run, admin) }.not_to raise_error
-    end
-
-    it "finds the paycheck stale when the agreement's document changes after calculation" do
-      two_trades!
-      used = agreement!
-      certified_calculate!(run, worker)
-      used.update!(document_storage_key: "certified_payroll/synthetic/agreement-v2.pdf")
-      expect { certified_approve!(run, admin) }.to raise_error(gate_error, /changed after this payroll was calculated/)
-    end
-
-    it "refuses changing or deleting an agreement an approved payroll used, but allows its note" do
-      two_trades!
-      used = agreement!
-      certified_calculate!(run, worker)
-      certified_commit!(run, admin)
-      expect { used.reload.update!(ends_on: Date.new(2026, 6, 30)) }.to raise_error(ActiveRecord::StatementInvalid, /used on an approved payroll/)
-      expect { used.reload.destroy! }.to raise_error(ActiveRecord::StatementInvalid, /used on an approved payroll/)
-      expect { used.reload.update!(note: "Scanned copy filed") }.not_to raise_error
     end
   end
 
@@ -202,17 +159,6 @@ RSpec.describe "Certified overtime money review (CP-1.3b)" do
       expect(lines.map { |line| [ line.label, line.hours.to_f, line.amount.to_f ] })
         .to eq([ [ "Gross", 45.0, 712.5 ], [ "Regular Pay", 40.0, 600.0 ], [ "Overtime Pay", 5.0, 112.5 ] ])
       expect(item.payroll_item_earnings.map { |earning| PayrollItemEarning.units_only?(earning, item) }.uniq).to eq([ false ])
-    end
-  end
-
-  describe "an agreement made the day it takes effect" do
-    it "is refused by the model and the database" do
-      expect { agreement!(effective_on: "2026-01-01") }.to raise_error(ActiveRecord::RecordInvalid, /must be made before/)
-      expect do
-        CertifiedPayrollOtAgreement.insert!({ company_id: company.id, employee_id: worker.id, agreed_on: Date.new(2026, 1, 1),
-          effective_on: Date.new(2026, 1, 1), document_storage_key: "x", recorded_by_user_id: admin.id,
-          created_at: Time.current, updated_at: Time.current })
-      end.to raise_error(ActiveRecord::StatementInvalid, /advance_check/)
     end
   end
 end

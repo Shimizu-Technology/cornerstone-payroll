@@ -8,7 +8,7 @@ counted across all of the employee's hours in the workweek, covered and private 
 29 U.S.C. § 207(a)(1); 29 CFR 778.103), so a week with 35 covered hours still has 5 overtime hours.
 
 Threshold 40. Order: Mon-Fri Carpenter 7 each (running 35), Sat private 10 (35 -> 45): 5 regular + 5 overtime.
-Weighted average (no agreement): RR = (611.80 + 150.00) / 45 = 761.80 / 45 = 16.928888...
+Weighted average (29 CFR 778.115): RR = (611.80 + 150.00) / 45 = 761.80 / 45 = 16.928888...
 The OT hours are on a private line: premium per hour 0.5 x RR = 380.90 / 45 = 8.464444... (displayed 8.4644).
 Premium exact 5 x 8.464444... = 42.322222... -> 42.32 (one line, so it takes the whole rounded total).
 

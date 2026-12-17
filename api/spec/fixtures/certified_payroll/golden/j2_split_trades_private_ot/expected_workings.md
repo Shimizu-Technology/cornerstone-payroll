@@ -22,7 +22,7 @@ Hours in SPEC §4.2 order (work_date, started_at NULLS LAST, sequence_in_day): r
 8, 16, 20 (Wed 07:00 Laborer), 24 (Wed 11:00 Carpenter), 32, 36 (Fri seq 1 Carpenter), 42 (Fri seq 2 private), 46 (Sat private).
 Fri private line crosses 40: 4 regular + 2 overtime. Sat private: 4 overtime. Overtime = 46 - 40 = 6.
 
-Method: no overtime agreement, so weighted average (29 CFR 778.115).
+Method: weighted average, the only method certified overtime uses (29 CFR 778.115).
 
 OT-eligible basic rate (SPEC §5.2 step 3), default include_full_cash_rate: each line's applied basic.
 (exclude_up_to_wd_fringe gives the same rates here: Laborer offset = min(15.00 - 11.45, max(0.00 - 0 - 0, 0)) = 0;
@@ -43,8 +43,5 @@ Gross 729.68 + 20.00 + 47.59 = 797.27. Approval allowed.
 
 ## Every setting combination (expected_matrix.yml)
 
-- weighted_average, any floor mode, any excess-cash treatment: as above, premium 47.59, gross 797.27.
+- Any floor mode, any excess-cash treatment: as above, premium 47.59, gross 797.27.
   The floor mode doesn't reach private lines (SPEC §5.2 step 6: private lines use 0.5 x RR).
-- rate_in_effect (an agreement covers the whole week, 29 U.S.C. § 207(g)(2)): premium per OT hour = 0.5 x the line's
-  OT-eligible basic rate = 0.5 x 15.00 = 7.50. Fri 2 x 7.50 = 15.00; Sat 4 x 7.50 = 30.00; total 45.00.
-  Gross 729.68 + 20.00 + 45.00 = 794.68.

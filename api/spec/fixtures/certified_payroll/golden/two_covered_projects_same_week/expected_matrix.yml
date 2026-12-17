@@ -1,37 +1,29 @@
 # Every setting combination for run A (BUILD_PLAN.md CP-1.3b acceptance 1), hand-computed in
-# expected_workings.md. Four of the five settings can change the result; PROJ-A's excess-cash treatment
+# expected_workings.md. Certified overtime always uses the weighted average (29 CFR 778.115).
+# Two of the four settings can change the result; PROJ-A's excess-cash treatment
 # can't (the Operator's applied basic equals its WD base, so there is no excess cash to exclude) and
 # PROJ-B's floor mode can't (Carpenter's WD base 17.48 is below every regular rate here). Each
 # combination must match exactly one outcome.
 run: A
 dimensions:
-  method: [weighted_average, rate_in_effect]
   PROJ-A.weighted_ot_floor_mode: [per_classification_wd_floor, weekly_weighted_only]
   PROJ-A.excess_cash_fringe_ot_treatment: [include_full_cash_rate, exclude_up_to_wd_fringe]
   PROJ-B.weighted_ot_floor_mode: [per_classification_wd_floor, weekly_weighted_only]
   PROJ-B.excess_cash_fringe_ot_treatment: [include_full_cash_rate, exclude_up_to_wd_fringe]
 outcomes:
-  - when: { method: weighted_average, PROJ-A.weighted_ot_floor_mode: per_classification_wd_floor, PROJ-B.excess_cash_fringe_ot_treatment: exclude_up_to_wd_fringe }
+  - when: { PROJ-A.weighted_ot_floor_mode: per_classification_wd_floor, PROJ-B.excess_cash_fringe_ot_treatment: exclude_up_to_wd_fringe }
     gross_pay: "1403.26"
     line_premiums: ["0.00", "0.00", "0.00", "0.00", "0.00", "0.00", "23.74", "90.00"]
     line_premium_rates: [~, ~, ~, ~, ~, ~, "11.8700", "15.0000"]
-  - when: { method: weighted_average, PROJ-A.weighted_ot_floor_mode: weekly_weighted_only, PROJ-B.excess_cash_fringe_ot_treatment: exclude_up_to_wd_fringe }
+  - when: { PROJ-A.weighted_ot_floor_mode: weekly_weighted_only, PROJ-B.excess_cash_fringe_ot_treatment: exclude_up_to_wd_fringe }
     gross_pay: "1384.48"
     line_premiums: ["0.00", "0.00", "0.00", "0.00", "0.00", "0.00", "23.74", "71.22"]
     line_premium_rates: [~, ~, ~, ~, ~, ~, "11.8700", "11.8700"]
-  - when: { method: weighted_average, PROJ-A.weighted_ot_floor_mode: per_classification_wd_floor, PROJ-B.excess_cash_fringe_ot_treatment: include_full_cash_rate }
+  - when: { PROJ-A.weighted_ot_floor_mode: per_classification_wd_floor, PROJ-B.excess_cash_fringe_ot_treatment: include_full_cash_rate }
     gross_pay: "1403.52"
     line_premiums: ["0.00", "0.00", "0.00", "0.00", "0.00", "0.00", "24.00", "90.00"]
     line_premium_rates: [~, ~, ~, ~, ~, ~, "12.0000", "15.0000"]
-  - when: { method: weighted_average, PROJ-A.weighted_ot_floor_mode: weekly_weighted_only, PROJ-B.excess_cash_fringe_ot_treatment: include_full_cash_rate }
+  - when: { PROJ-A.weighted_ot_floor_mode: weekly_weighted_only, PROJ-B.excess_cash_fringe_ot_treatment: include_full_cash_rate }
     gross_pay: "1385.52"
     line_premiums: ["0.00", "0.00", "0.00", "0.00", "0.00", "0.00", "24.00", "72.00"]
     line_premium_rates: [~, ~, ~, ~, ~, ~, "12.0000", "12.0000"]
-  - when: { method: rate_in_effect, PROJ-B.excess_cash_fringe_ot_treatment: exclude_up_to_wd_fringe }
-    gross_pay: "1397.00"
-    line_premiums: ["0.00", "0.00", "0.00", "0.00", "0.00", "0.00", "17.48", "90.00"]
-    line_premium_rates: [~, ~, ~, ~, ~, ~, "8.7400", "15.0000"]
-  - when: { method: rate_in_effect, PROJ-B.excess_cash_fringe_ot_treatment: include_full_cash_rate }
-    gross_pay: "1397.52"
-    line_premiums: ["0.00", "0.00", "0.00", "0.00", "0.00", "0.00", "18.00", "90.00"]
-    line_premium_rates: [~, ~, ~, ~, ~, ~, "9.0000", "15.0000"]

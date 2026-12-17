@@ -28,7 +28,7 @@ no daily threshold, multiplier 1.5). Employee base 18.00, no fringe plans (P = 0
 No start times, so Saturday's order is the sequence (SPEC §4.2). Overtime = 48 - 40 = 8, the last 8 hours in that order
 (29 U.S.C. § 207(a)(1); 40 U.S.C. § 3702(a)). Every ST and cash product is exact to the cent (k = 0).
 
-Method: no agreement, so weighted average (29 CFR 778.115).
+Method: weighted average, the only method certified overtime uses (29 CFR 778.115).
 
 OT-eligible basic rate (SPEC §5.2 step 3; fringe and cash in lieu never enter it, 29 CFR 5.32):
 - Operator, `include_full_cash_rate`: 30.00. (Under `exclude_up_to_wd_fringe` the same: offset = min(max(30.00 - 30.00, 0), ...) = 0.)
@@ -63,15 +63,12 @@ same entries always give the same split (SPEC §4.2; invariant 6.2 #6).
 
 Base: ST 1152.00 + cash 137.52 = 1289.52.
 
-| Method | A floor | B excess | RR | Carpenter 2 h | Operator 6 h | Premium | Gross |
-|---|---|---|---|---|---|---|---|
-| weighted | per-classification | exclude | 1139.52/48 = 23.74 | 2 x 11.87 = 23.74 | 6 x max(11.87, 15.00) = 90.00 | 113.74 | 1403.26 |
-| weighted | weekly only | exclude | 23.74 | 23.74 | 6 x 11.87 = 71.22 | 94.96 | 1384.48 |
-| weighted | per-classification | include | 1152.00/48 = 24.00 | 2 x 12.00 = 24.00 | 6 x max(12.00, 15.00) = 90.00 | 114.00 | 1403.52 |
-| weighted | weekly only | include | 24.00 | 24.00 | 6 x 12.00 = 72.00 | 96.00 | 1385.52 |
-| rate in effect | any | exclude | n/a | 2 x 0.5 x 17.48 = 17.48 | 6 x 0.5 x 30.00 = 90.00 | 107.48 | 1397.00 |
-| rate in effect | any | include | n/a | 2 x 0.5 x 18.00 = 18.00 | 90.00 | 108.00 | 1397.52 |
+| A floor | B excess | RR | Carpenter 2 h | Operator 6 h | Premium | Gross |
+|---|---|---|---|---|---|---|
+| per-classification | exclude | 1139.52/48 = 23.74 | 2 x 11.87 = 23.74 | 6 x max(11.87, 15.00) = 90.00 | 113.74 | 1403.26 |
+| weekly only | exclude | 23.74 | 23.74 | 6 x 11.87 = 71.22 | 94.96 | 1384.48 |
+| per-classification | include | 1152.00/48 = 24.00 | 2 x 12.00 = 24.00 | 6 x max(12.00, 15.00) = 90.00 | 114.00 | 1403.52 |
+| weekly only | include | 24.00 | 24.00 | 6 x 12.00 = 72.00 | 96.00 | 1385.52 |
 
 Settings that can't change run A: PROJ-A's excess-cash treatment (Operator B = WD base, no excess cash) and PROJ-B's floor
-mode (0.5 x max(RR, 17.48) = 0.5 x RR, since RR >= 23.74 > 17.48). Rate in effect (29 U.S.C. § 207(g)(2)) pays 0.5 x the
-line's OT-eligible basic rate and ignores the floor mode, which only applies to the weighted average.
+mode (0.5 x max(RR, 17.48) = 0.5 x RR, since RR >= 23.74 > 17.48).

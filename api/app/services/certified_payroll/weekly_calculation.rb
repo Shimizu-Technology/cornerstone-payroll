@@ -44,7 +44,6 @@ module CertifiedPayroll
       resolved = entries.map { |entry| [ entry, resolve(entry, base) ] }
 
       lines = []
-      @agreements = {}
       # The workweek in effect on each work date now, never the week stored at
       # entry: a workweek change after entry regroups the lines, and F1 then
       # finds the saved ones stale (review round 1, GPT 1).
@@ -98,7 +97,7 @@ module CertifiedPayroll
     # SPEC §5.2 steps 1-6 for one workweek of this paycheck, rows in line order.
     def overtime_week(week, rows, additions)
       regime_dates = rows.flat_map { |entry, (result, _)| result.regime_floors.map { |floor| [ floor.regime_key, entry.work_date ] } }
-      OvertimeAllocation.check_multiplier!(regime_dates)
+      OvertimeAllocation.check_multiplier!(regime_dates, name: @employee.full_name, week_start: week)
       weekly, daily = OvertimeAllocation.thresholds(company_id: @company.id, week_start: week, regime_dates: regime_dates)
       inputs = rows.map do |entry, (result, _)|
         OvertimeAllocation::Input.new(work_date: entry.work_date, hours: entry.hours_worked.to_d,
@@ -107,13 +106,9 @@ module CertifiedPayroll
           floors: result.regime_floors.select(&:wage_determination_id).map do |floor|
             { base: floor.base, fringe: floor.fringe, offset: floor.excess_cash_offsets_fringe_allowed }
           end,
-          floor_mode: result.weighted_ot_floor_mode, excess_cash_treatment: result.excess_cash_fringe_ot_treatment,
-          kind: entry.classification_id)
+          floor_mode: result.weighted_ot_floor_mode, excess_cash_treatment: result.excess_cash_fringe_ot_treatment)
       end
-      method, agreement = OvertimeAllocation.method_for(company_id: @company.id, employee_id: @employee.id, week_start: week, inputs: inputs)
-      @agreements[week] = agreement
-      OvertimeAllocation.new(inputs: inputs, method: method, weekly_threshold: weekly, daily_threshold: daily,
-        additions: additions, agreement_id: agreement&.id).call
+      OvertimeAllocation.new(inputs: inputs, weekly_threshold: weekly, daily_threshold: daily, additions: additions).call
     end
 
     def workweek_of(entry)
@@ -144,8 +139,7 @@ module CertifiedPayroll
         h2b_ccpwr_floor_rate: nil, parity_floor_rate: nil, ot_basic_rate: split.ot_basic_rate,
         ot_premium_rate: split.overtime_hours.positive? ? decimal4(split.premium_rate) : nil,
         st_basic_amount: basic, cash_fringe_amount: cash, ot_premium_amount: premium,
-        overtime_method: week.method, ot_agreement_id: @agreements[workweek_of(entry)]&.id,
-        ot_agreement_facts: @agreements[workweek_of(entry)]&.facts, weighted_ot_floor_mode: result.weighted_ot_floor_mode,
+        overtime_method: week.method, weighted_ot_floor_mode: result.weighted_ot_floor_mode,
         excess_cash_fringe_ot_treatment: result.excess_cash_fringe_ot_treatment, ccpwr_offsets_fringe: result.ccpwr_offsets_fringe == true,
         is_apprentice: false, apprentice_ratio_override_to_journeyworker: false, apprentice_level: nil,
         trace: {
@@ -159,7 +153,7 @@ module CertifiedPayroll
             "ot_premium" => ((premium * 100) - (split.premium * 100).floor).to_i },
           "regular_rate_additions" => fraction(week.additions),
           "overtime" => {
-            "method" => week.method, "agreement_id" => week.agreement_id,
+            "method" => week.method,
             "weekly_threshold" => week.weekly_threshold.to_s("F"), "daily_threshold" => week.daily_threshold&.to_s("F"),
             "week_hours" => week.hours.to_s("F"), "week_overtime_hours" => week.overtime_hours.to_s("F"),
             "regular_rate" => fraction(week.regular_rate), "premium_rate" => fraction(split.premium_rate)

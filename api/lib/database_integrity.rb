@@ -46,7 +46,6 @@ require_relative "../db/migrate/support/website_module_guards"
 require_relative "../db/migrate/support/tax_client_portal_core_guards"
 require_relative "../db/migrate/support/certified_payroll_guards"
 require_relative "../db/migrate/support/certified_payroll_line_guards"
-require_relative "../db/migrate/support/certified_payroll_ot_agreement_guards"
 require_relative "../db/migrate/support/tax_intake_guards"
 require_relative "../db/migrate/support/legacy_tax_id_mapping_guards"
 require_relative "../db/migrate/support/legacy_tax_redirect_guards"
@@ -223,7 +222,6 @@ module DatabaseIntegrity
       CertifiedPayrollGuards.time_entry_schema_sql(schema) +
       CertifiedPayrollGuards.ccpwr_schema_sql(schema) +
       CertifiedPayrollLineGuards.schema_sql(schema) +
-      CertifiedPayrollOtAgreementGuards.schema_sql +
       TaxIntakeGuards.schema_sql(schema, include_legacy_source_id: true) +
       LegacyTaxIdMappingGuards.schema_sql(schema) +
       LegacyTaxRedirectGuards.schema_sql(schema) +

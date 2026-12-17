@@ -147,7 +147,8 @@ RSpec.describe "Certified payroll overtime (CP-1.3b)" do
       bonus_run = weekly_run!(company, "2026-06-12", "2026-06-13", "2026-06-19", run_purpose: "bonus")
       certified_calculate!(bonus_run, worker, bonus: 100)
       message = "Joaquin Cruz has overtime in the week of June 7, 2026 and a bonus or other addition on the June 12–13 (off-cycle) payroll. " \
-        "Certified overtime includes such pay in the regular rate only when it is on the same payroll as the hours, so this payroll can't be approved."
+        "Certified overtime includes such pay in the regular rate only when it is on the same payroll as the hours, so this payroll can't be approved. " \
+        "Move the addition to the June 7–13 payroll with the hours."
       expect { certified_approve!(run, admin) }.to raise_error(gate_error, message)
       expect { certified_approve!(bonus_run, admin) }.to raise_error(gate_error, message)
 

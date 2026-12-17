@@ -67,9 +67,22 @@ module CertifiedPayroll
       RegularRateAdditions.components(item).sort_by { |source, amount| [ source, amount ] }
     end
 
+    # One workweek: void and a correction run recalculate the premium with the
+    # addition (proven in overtime_money_review_spec). More than one workweek:
+    # the correction run holds the whole pay period and G5 blocks it (P1-3), so
+    # there is no route yet and the message says so before anyone voids
+    # (round 2, fix 4; issue #1404).
     def additions_message(item)
       run = PayPeriod.find(item.pay_period_id)
-      "#{Employee.find(item.employee_id).full_name}'s certified paycheck on the #{OvertimeWeek.run_label(run)} payroll has overtime, " \
+      name = Employee.find(item.employee_id).full_name
+      if PayrollItemCertifiedLine.where(payroll_item_id: item.id).distinct.count(:workweek_started_on) > 1
+        return "#{name}'s certified paycheck on the #{OvertimeWeek.run_label(run)} payroll covers more than one workweek and has " \
+          "overtime, so a bonus or other addition can't be added to it yet: certified overtime can't tell which week it was earned " \
+          "in. Don't void the payroll for this, because a correction run would be blocked too. Contact Cornerstone support to pay " \
+          "the addition."
+      end
+
+      "#{name}'s certified paycheck on the #{OvertimeWeek.run_label(run)} payroll has overtime, " \
         "so changing its bonus or other additions changes the overtime premium. Void the payroll and pay it again on a correction run instead."
     end
 

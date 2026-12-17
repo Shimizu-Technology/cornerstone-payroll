@@ -17,7 +17,6 @@ module CertifiedPayroll
     :h2b_ccpwr_floor_rate, :parity_floor_rate, :ot_basic_rate, :ot_premium_rate,
     :st_basic_amount, :cash_fringe_amount, :ot_premium_amount,
     :overtime_method, :weighted_ot_floor_mode, :excess_cash_fringe_ot_treatment, :ccpwr_offsets_fringe,
-    :ot_agreement_id, :ot_agreement_facts,
     :is_apprentice, :apprentice_ratio_override_to_journeyworker, :apprentice_level, :trace,
     keyword_init: true
   )
@@ -30,14 +29,12 @@ module CertifiedPayroll
     PLAIN_FIELDS = %i[
       line_index time_entry_id employee_id pay_period_id sequence_in_day project_id project_code classification_id
       classification_code classification_name employee_wage_rate_id company_module_switch_id
-      overtime_method weighted_ot_floor_mode excess_cash_fringe_ot_treatment ccpwr_offsets_fringe ot_agreement_id
+      overtime_method weighted_ot_floor_mode excess_cash_fringe_ot_treatment ccpwr_offsets_fringe
       is_apprentice apprentice_ratio_override_to_journeyworker apprentice_level
     ].freeze
     # The fields G2 and F1(a) compare, and the paycheck's digest covers (§3.5).
-    # ot_agreement_facts: the overtime agreement's dates and document as the
-    # calculation read them (§11.4), so a changed agreement makes the line stale.
     COMPARED = (PLAIN_FIELDS + %i[work_date workweek_started_on started_at] + HOUR_FIELDS + RATE_FIELDS + AMOUNT_FIELDS +
-      %i[rule_set_versions regime_floors binding_regime_keys ot_agreement_facts]).freeze
+      %i[rule_set_versions regime_floors binding_regime_keys]).freeze
     FLOOR_DECIMALS = %w[base fringe cash_fringe_required].freeze
 
     def self.from_record(record)
@@ -80,7 +77,6 @@ module CertifiedPayroll
         end.sort.to_h
       end
       payload[:binding_regime_keys] = Array(binding_regime_keys).map(&:to_s).sort
-      payload[:ot_agreement_facts] = ot_agreement_facts&.to_h&.transform_keys(&:to_s)&.sort&.to_h
       payload.transform_keys(&:to_s).sort.to_h
     end
 

@@ -7,15 +7,15 @@ require "rails_helper"
 # comment beside it, then BUILD_PLAN §6.2 invariants 2-4 and 6 over seeded
 # generated weeks.
 RSpec.describe CertifiedPayroll::OvertimeAllocation do
-  def input(date, hours, basic, cash: "0", floors: [], floor_mode: nil, excess: nil, credit: "0", kind: nil)
+  def input(date, hours, basic, cash: "0", floors: [], floor_mode: nil, excess: nil, credit: "0")
     described_class::Input.new(work_date: Date.iso8601(date), hours: BigDecimal(hours.to_s), applied_basic_rate: BigDecimal(basic.to_s),
       applied_cash_fringe_rate: BigDecimal(cash.to_s), plan_credit: BigDecimal(credit.to_s),
       floors: floors.map { |base, fringe, offset| { base: BigDecimal(base.to_s), fringe: BigDecimal(fringe.to_s), offset: offset } },
-      floor_mode: floor_mode, excess_cash_treatment: excess, kind: kind)
+      floor_mode: floor_mode, excess_cash_treatment: excess)
   end
 
-  def allocate(inputs, weekly: "40", daily: nil, method: "weighted_average", additions: 0)
-    described_class.new(inputs: inputs, method: method, weekly_threshold: BigDecimal(weekly), daily_threshold: daily && BigDecimal(daily),
+  def allocate(inputs, weekly: "40", daily: nil, additions: 0)
+    described_class.new(inputs: inputs, weekly_threshold: BigDecimal(weekly), daily_threshold: daily && BigDecimal(daily),
       additions: additions).call
   end
 
@@ -78,12 +78,9 @@ RSpec.describe CertifiedPayroll::OvertimeAllocation do
       expect(no_offset.splits.first.ot_basic_rate).to eq(BigDecimal("18"))
     end
 
-    # Rate in effect: 0.5 x the line's rate, plus 0.5 x additions per hour (29 CFR 778.209(a)).
-    # 45 h at 15.00 with 90.00 of additions: 0.5 x 15 + 0.5 x 90 / 45 = 7.50 + 1.00 = 8.50.
-    it "pays rate in effect as half the line's rate plus half the additions per hour" do
-      week = allocate([ input("2026-06-08", 40, 15), input("2026-06-12", 5, 20) ], method: "rate_in_effect", additions: 90)
-      expect(week.splits.last.premium_rate).to eq(11) # 0.5 x 20.00 + 0.5 x 90 / 45 = 10.00 + 1.00
-      expect(week.splits.last.premium).to eq(55)
+    it "always uses the weighted average" do
+      expect(allocate([ input("2026-06-08", 40, 15), input("2026-06-12", 5, 20) ]).method).to eq("weighted_average")
+      expect(described_class).not_to respond_to(:method_for)
     end
 
     it "carries the regular rate as an exact fraction" do
@@ -106,52 +103,16 @@ RSpec.describe CertifiedPayroll::OvertimeAllocation do
         regime_dates: [ [ "federal_dbra", Date.new(2026, 6, 8) ] ])).to eq([ 38, 10 ])
     end
 
-    # 29 U.S.C. § 207(g)(2): two or more kinds of work, each at its own established rate.
-    it "allows the rate in effect only for two or more kinds of work with one rate each" do
-      two_kinds = [ input("2026-06-08", 36, 20, kind: 1), input("2026-06-12", 9, 15, kind: 2) ]
-      differential = [ input("2026-06-08", 36, 20, kind: 1), input("2026-06-12", 9, 15, kind: 1) ]
-      one_kind = [ input("2026-06-08", 36, 20, kind: 1), input("2026-06-12", 9, 20, kind: 1) ]
-      private_and_covered = [ input("2026-06-08", 36, 20, kind: 1), input("2026-06-12", 9, 15) ]
-      two_private_rates = [ input("2026-06-08", 36, 20, kind: 1), input("2026-06-11", 4, 15), input("2026-06-12", 5, 16) ]
-      expect(described_class.rate_in_effect_allowed?(two_kinds)).to be(true)
-      expect(described_class.rate_in_effect_allowed?(private_and_covered)).to be(true)
-      expect(described_class.rate_in_effect_allowed?(differential)).to be(false)
-      expect(described_class.rate_in_effect_allowed?(one_kind)).to be(false)
-      expect(described_class.rate_in_effect_allowed?(two_private_rates)).to be(false)
-    end
-
-    it "uses rate in effect only when an agreement covers the whole week" do
-      employee = create(:employee, company: company)
-      user = create(:user, company: company)
-      CertifiedPayrollOtAgreement.create!(company: company, employee: employee, agreed_on: Date.new(2026, 6, 1),
-        effective_on: Date.new(2026, 6, 9), document_storage_key: "certified_payroll/synthetic/a.pdf", recorded_by: user)
-      partial = described_class.method_for(company_id: company.id, employee_id: employee.id, week_start: Date.new(2026, 6, 7))
-      whole = described_class.method_for(company_id: company.id, employee_id: employee.id, week_start: Date.new(2026, 6, 14))
-      expect(partial).to eq([ "weighted_average", nil ])
-      expect(whole.first).to eq("rate_in_effect")
-      one_kind = [ input("2026-06-15", 36, 20, kind: 1), input("2026-06-19", 9, 15, kind: 1) ]
-      expect(described_class.method_for(company_id: company.id, employee_id: employee.id, week_start: Date.new(2026, 6, 14),
-        inputs: one_kind)).to eq([ "weighted_average", nil ])
-    end
-
-    it "refuses an agreement made after it takes effect" do
-      employee = create(:employee, company: company)
-      user = create(:user, company: company)
-      agreement = CertifiedPayrollOtAgreement.new(company: company, employee: employee, agreed_on: Date.new(2026, 6, 10),
-        effective_on: Date.new(2026, 6, 9), document_storage_key: "certified_payroll/synthetic/a.pdf", recorded_by: user)
-      expect(agreement).not_to be_valid
-      expect { agreement.save!(validate: false) }.to raise_error(ActiveRecord::StatementInvalid, /advance_check/)
-    end
-
     it "stops on a rule set whose multiplier isn't 1.5" do
       v1 = CertifiedPayrollRuleSet.find_by!(regime_key: "federal_dbra", version: 1)
       v1.update!(effective_to: Date.new(2026, 6, 1))
       CertifiedPayrollRuleSet.create!(regime_key: "federal_dbra", version: 2, effective_from: Date.new(2026, 6, 2),
         params: v1.params.merge("ot_multiplier" => "2.0"), source_citations: v1.source_citations, review_refs: v1.review_refs,
         approved_at: Time.current)
-      expect { described_class.check_multiplier!([ [ "federal_dbra", Date.new(2026, 6, 8) ] ]) }
-        .to raise_error(CertifiedPayroll::CalculationError, /multiplier of 2.0 isn't supported/)
-      expect { described_class.check_multiplier!([ [ "federal_dbra", Date.new(2026, 5, 8) ] ]) }.not_to raise_error
+      expect { described_class.check_multiplier!([ [ "federal_dbra", Date.new(2026, 6, 8) ] ], name: "Joaquin Cruz", week_start: Date.new(2026, 6, 7)) }
+        .to raise_error(CertifiedPayroll::CalculationError, /Joaquin Cruz's certified hours in the week of June 7, 2026 .* multiplier of 2.0/)
+      expect { described_class.check_multiplier!([ [ "federal_dbra", Date.new(2026, 5, 8) ] ], name: "Joaquin Cruz", week_start: Date.new(2026, 5, 3)) }
+        .not_to raise_error
     end
   end
 
@@ -184,9 +145,8 @@ RSpec.describe CertifiedPayroll::OvertimeAllocation do
       500.times do |trial|
         inputs = generated_week(random)
         daily = random.rand < 0.3 ? BigDecimal("8") : nil
-        method = random.rand < 0.2 ? "rate_in_effect" : "weighted_average"
         additions = random.rand < 0.3 ? BigDecimal(random.rand(0..20000).to_s) / 100 : 0
-        week = allocate(inputs, daily: daily&.to_s, method: method, additions: additions)
+        week = allocate(inputs, daily: daily&.to_s, additions: additions)
         context = "trial #{trial}"
 
         # 4: overtime hours = max(total - 40, daily excess, 0).
@@ -196,7 +156,7 @@ RSpec.describe CertifiedPayroll::OvertimeAllocation do
           expect(split.regular_hours + split.overtime_hours).to eq(line.hours), context
           expect(split.overtime_hours).to be >= 0, context
           # 3: with per_classification_wd_floor each OT hour's premium >= 0.5 x the line's highest base.
-          if split.overtime_hours.positive? && method == "weighted_average" && line.floor_mode == "per_classification_wd_floor"
+          if split.overtime_hours.positive? && line.floor_mode == "per_classification_wd_floor"
             expect(split.premium_rate).to be >= Rational(1, 2) * line.floors.map { |floor| floor[:base] }.max.to_r, context
           end
           # The OT-eligible rate never drops below a WD base or exceeds the applied basic rate.
@@ -207,11 +167,11 @@ RSpec.describe CertifiedPayroll::OvertimeAllocation do
         # 2: cash in lieu never enters the premium when no excess cash is excluded.
         no_cash = inputs.map { |line| line.with(applied_cash_fringe_rate: ZERO, excess_cash_treatment: "include_full_cash_rate") }
         with_cash = inputs.map { |line| line.with(excess_cash_treatment: "include_full_cash_rate") }
-        expect(allocate(with_cash, daily: daily&.to_s, method: method, additions: additions).splits.map(&:premium))
-          .to eq(allocate(no_cash, daily: daily&.to_s, method: method, additions: additions).splits.map(&:premium)), context
+        expect(allocate(with_cash, daily: daily&.to_s, additions: additions).splits.map(&:premium))
+          .to eq(allocate(no_cash, daily: daily&.to_s, additions: additions).splits.map(&:premium)), context
 
         # 6: same inputs, same result.
-        expect(allocate(inputs, daily: daily&.to_s, method: method, additions: additions)).to eq(week), context
+        expect(allocate(inputs, daily: daily&.to_s, additions: additions)).to eq(week), context
 
         # Step 7: the week's premium is rounded once and its cents allocated back exactly.
         cents = CertifiedPayroll::CentAllocation.allocate(week.splits.each_with_index.map { |split, index| [ [ index ], split.premium ] })

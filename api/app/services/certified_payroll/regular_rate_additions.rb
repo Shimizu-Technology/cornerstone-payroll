@@ -26,8 +26,12 @@ module CertifiedPayroll
     # [[source, BigDecimal dollars]] with a positive amount.
     def components(payroll_item)
       rows = [ [ "bonus", money(payroll_item.bonus) ] ]
+      # Read as the paycheck pays them (PayrollEarningsRounding.line_amount), so
+      # text such as "500abc" counts as the 500.00 it pays (round 2, fix 3;
+      # input validation is issue #1407).
       Array(payroll_item.custom_earnings).each do |earning|
-        rows << [ "custom_earning", money(earning.is_a?(Hash) ? (earning["amount"] || earning[:amount]) : nil) ]
+        amount = earning.is_a?(Hash) ? (earning["amount"] || earning[:amount]) : nil
+        rows << [ "custom_earning", PayrollEarningsRounding.line_amount(amount) ]
       end
       payroll_item.active_payroll_adjustments.each do |adjustment|
         rows << [ "taxable_adjustment", money(adjustment["amount"]) ] if adjustment["treatment"] == "taxable_addition"

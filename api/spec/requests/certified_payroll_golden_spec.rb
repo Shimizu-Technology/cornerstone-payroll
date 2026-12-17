@@ -10,8 +10,9 @@ require "rails_helper"
 # Company FOR UPDATE and approved through PayPeriodLifecycleService.
 #
 # CP-1.3b (CALCULATION_DESIGN.md §11): a case may set per-project overtime
-# settings, give a run its own worksheet (a bonus, for example) and list
-# overtime agreements; expected lines may carry their overtime split. A case
+# settings and give a run its own worksheet (a bonus, for example); expected
+# lines may carry their overtime split. Overtime is always the weighted
+# average (29 CFR 778.115). A case
 # with expected_matrix.yml is also calculated under every combination of the
 # settings it lists, and each combination must match exactly one hand-computed
 # outcome.
@@ -22,13 +23,12 @@ RSpec.describe "Certified payroll golden cases (CP-1.3a, CP-1.3b)" do
     layered_dbra_and_ch55_offset j1_layered_regimes j1_wd_revision_mid_period synthetic_wd_rate_change_mid_week
     penny_allocation_three_lines govguam_5801_biweekly_two_workweeks holiday_on_covered_week partial_excess_cash_offset
     entry_rate_below_minimum_wage two_covered_projects_same_week nondiscretionary_bonus_in_regular_rate
-    rate_in_effect_kinds_of_work
+    two_rates_one_week_weighted
   ].freeze
   MATRIX_CASES = %w[j2_split_trades_private_ot two_covered_projects_same_week].freeze
 
-  # overrides: { "PROJ-A" => { "weighted_ot_floor_mode" => ... } }; agreement: record an
-  # overtime agreement covering every run (rate in effect).
-  def build_case(input, overrides: {}, agreement: false)
+  # overrides: { "PROJ-A" => { "weighted_ot_floor_mode" => ... } }.
+  def build_case(input, overrides: {})
     setup = certified_setup!
     company, admin = setup.values_at(:company, :admin)
     open_certified_switch!(company, admin)
@@ -66,13 +66,6 @@ RSpec.describe "Certified payroll golden cases (CP-1.3a, CP-1.3b)" do
           { sequence_in_day: row.fetch("sequence", 1), start_time: row["start_time"], wage_rate: wage_rates[row["wage_rate"]] } ]
       end
       certified_entries!(runs.fetch(key), employee, admin, lines)
-    end
-    agreements = Array(input["agreements"])
-    agreements += [ { "agreed_on" => "2025-12-01", "effective_on" => "2026-01-01" } ] if agreement
-    agreements.each do |row|
-      CertifiedPayrollOtAgreement.create!(company: company, employee: employee, agreed_on: Date.iso8601(row.fetch("agreed_on")),
-        effective_on: Date.iso8601(row.fetch("effective_on")), ends_on: row["ends_on"] && Date.iso8601(row["ends_on"]),
-        document_storage_key: "certified_payroll/synthetic/ot_agreement.pdf", recorded_by: admin)
     end
     worksheets = input.fetch("runs").to_h do |row|
       [ row.fetch("key"), input.fetch("worksheet", {}).merge(row.fetch("worksheet", {})).to_h { |key, value| [ key.to_sym, BigDecimal(value.to_s) ] } ]
@@ -115,7 +108,7 @@ RSpec.describe "Certified payroll golden cases (CP-1.3a, CP-1.3b)" do
             [ decimal_text(line.regular_hours, 4), decimal_text(line.overtime_hours, 4), decimal_text(line.ot_basic_rate, 4),
               line.ot_premium_rate && decimal_text(line.ot_premium_rate, 4), decimal_text(line.ot_premium_amount, 2) ]
           end).to eq(want.fetch("overtime_lines"))
-          expect(lines.map(&:overtime_method).uniq).to eq([ want.fetch("overtime_method", "weighted_average") ])
+          expect(lines.map(&:overtime_method).uniq).to eq([ "weighted_average" ])
         else
           expect(lines.map(&:overtime_hours).uniq).to eq([ 0 ])
           expect(lines.map(&:ot_premium_amount).uniq).to eq([ 0 ])
@@ -156,19 +149,19 @@ RSpec.describe "Certified payroll golden cases (CP-1.3a, CP-1.3b)" do
         expect(outcomes.size).to eq(1), "expected one outcome for #{combination}, found #{outcomes.size}"
         want = outcomes.first
 
-        overrides = combination.except("method").each_with_object({}) do |(key, value), settings|
+        overrides = combination.each_with_object({}) do |(key, value), settings|
           project, setting = key.split(".")
           (settings[project] ||= {})[setting] = value
         end
         input = YAML.safe_load_file(GOLDEN_ROOT.join(name, "input.yml"))
-        built = build_case(input, overrides: overrides, agreement: combination.fetch("method") == "rate_in_effect")
+        built = build_case(input, overrides: overrides)
         run_key = matrix.fetch("run")
         run = built.fetch(:runs).fetch(run_key)
         item = certified_calculate!(run, built.fetch(:employee), **built.fetch(:worksheets).fetch(run_key))
         lines = item.certified_lines.in_line_order.to_a
 
         expect(decimal_text(item.gross_pay, 2)).to eq(want.fetch("gross_pay"))
-        expect(lines.map(&:overtime_method).uniq).to eq([ combination.fetch("method") ])
+        expect(lines.map(&:overtime_method).uniq).to eq([ "weighted_average" ])
         expect(lines.map { |line| decimal_text(line.ot_premium_amount, 2) }).to eq(want.fetch("line_premiums"))
         expect(lines.map { |line| line.ot_premium_rate && decimal_text(line.ot_premium_rate, 4) }).to eq(want.fetch("line_premium_rates"))
         expect { certified_approve!(run, built.fetch(:admin)) }.not_to raise_error

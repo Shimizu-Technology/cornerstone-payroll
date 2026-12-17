@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_18_090000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_17_130000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -485,26 +485,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_090000) do
     t.check_constraint "name::text = btrim(name::text) AND char_length(name::text) >= 1 AND name::text !~ '[[:cntrl:]]'::text", name: "certified_payroll_classifications_name_shape"
     t.check_constraint "status::text = 'archived'::text AND archived_at IS NOT NULL AND archived_by_user_id IS NOT NULL OR status::text = 'active'::text AND archived_at IS NULL AND archived_by_user_id IS NULL", name: "certified_payroll_classifications_archival_check"
     t.check_constraint "status::text = ANY (ARRAY['active'::character varying, 'archived'::character varying]::text[])", name: "certified_payroll_classifications_status_check"
-  end
-
-  create_table "certified_payroll_ot_agreements", force: :cascade do |t|
-    t.bigint "company_id", null: false
-    t.bigint "employee_id", null: false
-    t.date "agreed_on", null: false
-    t.date "effective_on", null: false
-    t.date "ends_on"
-    t.string "document_storage_key", limit: 500, null: false
-    t.text "note"
-    t.bigint "recorded_by_user_id", null: false
-    t.datetime "created_at", null: false
-    t.datetime "updated_at", null: false
-    t.index ["company_id", "employee_id", "effective_on"], name: "idx_certified_payroll_ot_agreements_employee_dates"
-    t.index ["employee_id", "company_id"], name: "idx_certified_payroll_ot_agreements_employee"
-    t.index ["id", "company_id"], name: "idx_certified_payroll_ot_agreements_tenant_key", unique: true
-    t.index ["recorded_by_user_id"], name: "idx_certified_payroll_ot_agreements_recorded_by"
-    t.check_constraint "agreed_on < effective_on", name: "certified_payroll_ot_agreements_advance_check"
-    t.check_constraint "btrim(document_storage_key::text) <> ''::text", name: "certified_payroll_ot_agreements_document_check"
-    t.check_constraint "ends_on IS NULL OR ends_on >= effective_on", name: "certified_payroll_ot_agreements_dates_check"
   end
 
   create_table "certified_payroll_project_regimes", force: :cascade do |t|
@@ -6133,14 +6113,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_090000) do
     t.jsonb "trace", default: {}, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.bigint "ot_agreement_id"
-    t.jsonb "ot_agreement_facts"
     t.index ["classification_id", "company_id"], name: "idx_certified_lines_classification", where: "(classification_id IS NOT NULL)"
     t.index ["company_id", "employee_id", "workweek_started_on"], name: "idx_certified_lines_employee_week"
     t.index ["company_id", "pay_period_id", "employee_id"], name: "idx_certified_lines_period_employee"
     t.index ["company_module_switch_id", "company_id"], name: "idx_certified_lines_switch"
     t.index ["employee_wage_rate_id", "employee_id"], name: "idx_certified_lines_wage_rate", where: "(employee_wage_rate_id IS NOT NULL)"
-    t.index ["ot_agreement_id", "company_id"], name: "idx_certified_lines_ot_agreement", where: "(ot_agreement_id IS NOT NULL)"
     t.index ["payroll_item_id", "line_index"], name: "idx_certified_lines_item_index", unique: true
     t.index ["payroll_item_id", "time_entry_id"], name: "idx_certified_lines_item_entry", unique: true
     t.index ["project_id", "company_id"], name: "idx_certified_lines_project", where: "(project_id IS NOT NULL)"
@@ -6148,7 +6125,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_090000) do
     t.index ["time_entry_id", "company_id"], name: "idx_certified_lines_time_entry"
     t.index ["wage_determination_ids"], name: "idx_certified_lines_wd_ids", using: :gin
     t.index ["wd_rate_ids"], name: "idx_certified_lines_wd_rate_ids", using: :gin
-    t.check_constraint "(ot_agreement_id IS NULL) = (ot_agreement_facts IS NULL) AND (ot_agreement_facts IS NULL OR jsonb_typeof(ot_agreement_facts) = 'object'::text)", name: "certified_lines_ot_agreement_check"
     t.check_constraint "array_position(project_regime_ids, NULL::bigint) IS NULL AND array_position(wage_determination_ids, NULL::bigint) IS NULL AND array_position(wd_rate_ids, NULL::bigint) IS NULL AND array_position(binding_regime_keys, NULL::text) IS NULL", name: "certified_lines_id_arrays_check"
     t.check_constraint "employee_base_rate >= 0::numeric AND applied_basic_rate >= 0::numeric AND actual_plan_fringe_credit >= 0::numeric AND applied_wd_fringe_credit >= 0::numeric AND applied_cash_fringe_rate >= 0::numeric", name: "certified_lines_rates_check"
     t.check_constraint "hours_worked <> 'NaN'::numeric AND st_basic_amount <> 'NaN'::numeric AND cash_fringe_amount <> 'NaN'::numeric AND ot_premium_amount <> 'NaN'::numeric AND employee_base_rate <> 'NaN'::numeric AND applied_basic_rate <> 'NaN'::numeric AND applied_cash_fringe_rate <> 'NaN'::numeric", name: "certified_lines_finite_check"
@@ -11782,9 +11758,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_090000) do
   add_foreign_key "certified_payroll_classifications", "timekeeping_work_categories", column: ["timekeeping_work_category_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_classifications_category", on_delete: :restrict
   add_foreign_key "certified_payroll_classifications", "users", column: "archived_by_user_id", name: "fk_certified_payroll_classifications_archived_by", on_delete: :restrict
   add_foreign_key "certified_payroll_classifications", "users", column: "created_by_user_id", name: "fk_certified_payroll_classifications_created_by", on_delete: :restrict
-  add_foreign_key "certified_payroll_ot_agreements", "companies", on_delete: :restrict
-  add_foreign_key "certified_payroll_ot_agreements", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_ot_agreements_employee", on_delete: :restrict
-  add_foreign_key "certified_payroll_ot_agreements", "users", column: "recorded_by_user_id", name: "fk_certified_payroll_ot_agreements_recorded_by", on_delete: :restrict
   add_foreign_key "certified_payroll_project_regimes", "certified_payroll_projects", column: ["project_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_certified_payroll_project_regimes_project", on_delete: :restrict
   add_foreign_key "certified_payroll_project_regimes", "companies", on_delete: :restrict
   add_foreign_key "certified_payroll_project_regimes", "users", column: "created_by_user_id", name: "fk_certified_payroll_project_regimes_created_by", on_delete: :restrict
