@@ -304,13 +304,14 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                       {device.status === 'paired' && device.expires_at ? formatDate(device.expires_at, timeZone) : '—'}
                     </td>
                     <td className="border-b border-neutral-100 px-3 py-3">
+                      {/* sm:min-h-11 replaces the small Button's sm:min-h-0, so these stay 44px on desktop too. */}
                       <div data-scroll-row className="flex flex-nowrap items-start gap-2 overflow-x-auto">
                         {(ownPause || delay) && (
                           <Button
                             type="button"
                             size="sm"
                             variant="danger"
-                            className="min-h-11 shrink-0 whitespace-nowrap"
+                            className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11"
                             disabled={busy !== null}
                             loading={rowBusy === 'unlock'}
                             loadingLabel="Unlocking…"
@@ -324,7 +325,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                             type="button"
                             size="sm"
                             variant={endsIn !== null && renewReason === null ? 'primary' : 'outline'}
-                            className="min-h-11 shrink-0 whitespace-nowrap"
+                            className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11"
                             disabled={busy !== null || renewReason !== null}
                             loading={rowBusy === 'renew'}
                             loadingLabel="Renewing…"
@@ -342,7 +343,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                             type="button"
                             size="sm"
                             variant="outline"
-                            className="min-h-11 shrink-0 whitespace-nowrap"
+                            className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11"
                             disabled={busy !== null || revokingId !== null || moving}
                             onClick={() => openMoveDialog(device)}
                           >
@@ -353,7 +354,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                           type="button"
                           size="sm"
                           variant="outline"
-                          className="min-h-11 shrink-0 whitespace-nowrap border-red-300 text-red-700"
+                          className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11 border-red-300 text-red-700"
                           disabled={revokingId !== null}
                           loading={revokingId === device.id}
                           loadingLabel="Revoking…"
@@ -362,7 +363,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
                           {device.re_pair_required ? 'Remove old pairing' : 'Revoke kiosk'}
                         </Button>
                         {workspace.module_open && device.status === 'pending_pairing' && (
-                          <Button type="button" size="sm" variant="outline" className="min-h-11 shrink-0 whitespace-nowrap" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
+                          <Button type="button" size="sm" variant="outline" className="min-h-11 shrink-0 whitespace-nowrap sm:min-h-11" disabled={revokingId !== null} onClick={() => onNewCode?.(device)}>New code</Button>
                         )}
                       </div>
                       {/* Reserved under the buttons so a refusal never moves them (UI-07). */}

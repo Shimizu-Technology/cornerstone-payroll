@@ -473,7 +473,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
                     <button
                       type="submit"
                       disabled={creating || !selectedSiteId || !deviceName.trim()}
-                      className="grid w-full rounded-lg bg-neutral-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                      className="grid min-h-11 w-full content-center rounded-lg bg-neutral-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
                     >
                       {/* Both labels share one cell so the button never resizes (UI-07). */}
                       <span className={`col-start-1 row-start-1 ${creating ? 'invisible' : ''}`} aria-hidden={creating || undefined}>Create pairing code</span>
