@@ -256,6 +256,32 @@ describe('ChecksPanel earnings statements', () => {
     expect(apiMocks.markDelivered).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['Record Issued', 'Record check issued'],
+    ['Record all as issued (1)', 'Record 1 check as issued'],
+  ])('keeps a confirmation ticked the moment the review shows (%s)', async (open, title) => {
+    // A review this slow to render makes React yield before running its effects, as on a busy machine.
+    const row = { payroll_item_id: 42, check_number: '8101', net_pay: '960.0', payee_address: null, check_date: null, fingerprint: 'f-42', get payee() {
+      const until = performance.now() + 20;
+      while (performance.now() < until) { /* hold the thread */ }
+      return 'Reviewed payee';
+    } };
+    apiMocks.issueReview.mockResolvedValue({ data: { checks: [row] } });
+    renderStatements();
+    fireEvent.click((await screen.findAllByRole('button', { name: open }))[0]);
+    const dialog = screen.getByRole('dialog', { name: title });
+    const box = within(dialog).getByRole('checkbox', { name: /I confirm this check was released/ }) as HTMLInputElement;
+    // Typing first matters: until another update lands, React runs the review's effects right away.
+    fireEvent.change(within(dialog).getByRole('textbox', { name: 'Note (optional)' }), { target: { value: 'Front desk' } });
+    // Tick inside the wait: the box is enabled, but that render's effects haven't run yet.
+    await waitFor(() => {
+      expect(box.disabled).toBe(false);
+      fireEvent.click(box);
+    });
+    await act(async () => {});
+    expect(box.checked).toBe(true);
+  });
+
   it('shows a statement-only employee once with amounts and no physical-payment actions', async () => {
     renderStatements();
     const statement = await screen.findByRole('listitem', { name: 'Earnings statement for Casey Zero' });
