@@ -230,7 +230,8 @@ class ClientDashboardSummary
   def period_fields(row)
     {
       start_date: row[:start_date], end_date: row[:end_date], pay_date: row[:pay_date], opens_on: row[:opens_on],
-      pay_period_id: row[:review_pay_period_id], firm_schedule: row[:firm_schedule]
+      pay_period_id: row[:review_pay_period_id], firm_schedule: row[:firm_schedule],
+      client_state: row[:client_state], pay_date_expected: row[:pay_date_expected]
     }
   end
 

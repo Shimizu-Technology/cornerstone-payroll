@@ -71,6 +71,8 @@ export type PeriodSummary = {
   current_revision: number | null; last_submitted_at: string | null; status_changed_at: string | null;
   review_pay_period_id?: number | null;
   client_payroll_status?: string;
+  /** Client answers only: the one status every screen shows, and whether the pay date is only expected. */
+  client_state?: string; pay_date_expected?: boolean;
   pay_period_link_error?: string;
   pay_period_id?: number | null; source?: 'pay_period' | 'schedule'; unread?: boolean; latest_client_event_id?: number;
   firm_schedule?: FirmScheduleDates;

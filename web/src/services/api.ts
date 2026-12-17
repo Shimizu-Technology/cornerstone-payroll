@@ -2457,6 +2457,9 @@ export interface ClientNextAction {
   requested_count?: number;
   thread_id?: number;
   firm_schedule?: FirmScheduleDates | null;
+  /** The period's status and whether its pay date is only expected; see clientPeriodState. */
+  client_state?: string;
+  pay_date_expected?: boolean;
 }
 
 export type ClientAttentionKind = 'payroll_approvals' | 'employee_change_requests' | 'returned_employee_updates';
@@ -7781,6 +7784,9 @@ export interface ClientOpenPayrollPeriod {
   pay_date: string | null;
   review_pay_period_id?: number;
   client_payroll_status: string;
+  client_state?: string;
+  pay_date_expected?: boolean;
+  opens_on?: string;
 }
 
 export interface ClientPayrollHistoryResponse {
