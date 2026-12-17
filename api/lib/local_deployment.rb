@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "digest"
 require "fileutils"
 require "json"
 require "securerandom"
@@ -7,6 +8,7 @@ require "time"
 require "uri"
 require_relative "database_connection_timeouts"
 require_relative "staging_database_policy"
+require_relative "local_deployment/mail_events"
 
 # DEPLOYMENT_ENV=local runs the production build (RAILS_ENV=production) on a
 # developer machine: loopback databases and Redis, disk storage, mail written
@@ -40,6 +42,12 @@ module LocalDeployment
   ROOT_DOMAIN_PATTERN = /\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+localhost\z/
   CLERK_DEVELOPMENT_ISSUER = %r{\Ahttps://[a-z0-9-]+\.clerk\.accounts\.dev/?\z}
   CLERK_API_HOST = "api.clerk.com"
+  # ops/local-prod's Clerk stub mode signs its own session tokens
+  # (stub_session.py): this issuer, key ids starting with this prefix, keys
+  # served from a clerk-stub.*.localhost host. ClerkTokenVerifier accepts them
+  # only when clerk_stub? is true, and nothing else then.
+  STUB_CLERK_ISSUER = "https://local-prod-stub.clerk.accounts.dev"
+  STUB_KEY_ID_PREFIX = "stub-"
   LIVE_KEY = /\A(?:sk|pk)_live_/
 
   module_function
@@ -190,21 +198,43 @@ module LocalDeployment
   end
 
   # Writes each message as one JSON file instead of sending it. Attachments
-  # keep their names and sizes only.
+  # are kept as bytes under attachments/<message_id>/, each with its SHA-256,
+  # and every recipient gets a captured event in events.jsonl (MailEvents).
   def capture_mail!(payload, options: {}, env: ENV)
+    # Joins the sender's message, or opens one, so the capture file and every
+    # recipient's event share one message_id.
+    MailEvents.message(channel: "mail_transport") { write_capture(payload, options, env) }
+  end
+
+  def write_capture(payload, options, env)
     dir = env.fetch("LOCAL_MAIL_CAPTURE_DIR")
     FileUtils.mkdir_p(dir, mode: 0o700)
     id = "local-#{Time.now.utc.strftime('%Y%m%dT%H%M%S%6N')}-#{SecureRandom.hex(4)}"
+    message_id = MailEvents.current_message_id || "msg-#{SecureRandom.hex(8)}"
     message = payload.to_h.transform_keys(&:to_s)
-    message["attachments"] = Array(message["attachments"]).map do |attachment|
-      attachment = attachment.to_h.transform_keys(&:to_s)
-      content = attachment["content"]
-      { "filename" => attachment["filename"], "bytes" => content.is_a?(Array) ? content.length : content.to_s.bytesize }
+    message["message_id"] = message_id
+    message["attachments"] = Array(message["attachments"]).each_with_index.map do |attachment, index|
+      store_attachment(dir, message_id, id, index, attachment.to_h.transform_keys(&:to_s))
     end
     message["idempotency_key"] = options[:idempotency_key] if options[:idempotency_key]
     message["captured_at"] = Time.now.utc.iso8601(6)
     File.open(File.join(dir, "#{id}.json"), File::WRONLY | File::CREAT | File::EXCL, 0o600) { |file| file.write(JSON.pretty_generate(message)) }
-    { "id" => id, "local_captured" => true }
+    %w[to cc bcc].flat_map { |key| Array(message[key]) }.uniq.each do |recipient|
+      MailEvents.record("captured", recipient: recipient, capture_id: id)
+    end
+    { "id" => id, "local_captured" => true, "message_id" => message_id }
+  end
+
+  # The exact bytes the transport would have sent (a byte array, or a string
+  # as given), under attachments/<message_id>/<capture id>-<n>-<name>.
+  def store_attachment(dir, message_id, capture_id, index, attachment)
+    content = attachment["content"]
+    bytes = content.is_a?(Array) ? content.pack("C*") : content.to_s.b
+    name = File.basename(attachment["filename"].to_s).gsub(/[^A-Za-z0-9._-]/, "_").presence || "attachment"
+    relative = File.join("attachments", message_id, "#{capture_id}-#{index}-#{name}")
+    FileUtils.mkdir_p(File.join(dir, File.dirname(relative)), mode: 0o700)
+    File.open(File.join(dir, relative), File::WRONLY | File::CREAT | File::EXCL, 0o600, binmode: true) { |file| file.write(bytes) }
+    { "filename" => attachment["filename"], "bytes" => bytes.bytesize, "sha256" => Digest::SHA256.hexdigest(bytes), "path" => relative }
   end
 
   def fail!(message)

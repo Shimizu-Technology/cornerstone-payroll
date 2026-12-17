@@ -17,7 +17,9 @@
 # - Kitchen's timekeeping fixtures: the phone clock switch (an audited demo
 #   override), one pinned site, an enabled location policy, active site
 #   assignments for Employee 01 (phone) and Employee 02 (kiosk), and Employee
-#   02's kiosk PIN, read from standard input (up.sh keeps it only in Keychain).
+#   02's kiosk PIN, read from standard input (up.sh keeps it only in Keychain);
+# - the isolation probes' known records for Kitchen and Catering, the capture
+#   tests' recipients and the demo organization's list of its staff (M1.3).
 #
 # The employee app switch, subdomains and invitations stay off: up.sh's
 # activate_tenants phase turns Kitchen's on through the staff app, as in
@@ -242,3 +244,125 @@ Current.set(user: actor) do
   end
 end
 puts "identities=#{logins.keys.sort.join(',')}"
+
+# -- Isolation and capture fixtures (M1.3) --------------------------------------
+# Known records per employer for the isolation probes, the capture tests'
+# recipients, and the demo organization's own list of its staff addresses
+# (fixtures.json, isolation and capture).
+
+isolation = fixtures.fetch("isolation")
+capture = fixtures.fetch("capture")
+# Staff notices (admin overrides, account-team alerts) go to the firm's own
+# staff, whose addresses a demo organization must list to reach them.
+TenantScope.as_system(reason: "List the local mirror's staff addresses on its demo organization") do
+  identities.each_value.select { |identity| capture.fetch("organization_staff_roles").include?(identity.fetch("role")) }.each do |identity|
+    DemoOrganizationEmailApproval.find_or_create_by!(organization: organization, email: identity.fetch("email")) do |approval|
+      approval.source = "admin_added"
+      approval.created_by = actor
+    end
+  end
+end
+
+shift = isolation.fetch("shift")
+isolation.fetch("companies").each do |spec|
+  company = companies.fetch(spec.fetch("company"))
+  employee = find_employee.call(company, spec.fetch("employee"))
+  key = company.test_workspace_manifest.fetch("demo_fixture_key")
+  Current.set(user: actor) do
+    TenantScope.with_company(company.id) do
+      switch = Timekeeping::PhoneClock::SWITCH_KEY
+      unless ModuleSwitch.on?(company, switch)
+        latest = CompanyModuleSwitch.where(company_id: company.id, key: switch).order(id: :desc).first&.id
+        ModuleSwitch.turn_on_for_demo!(company, switch, actor: actor, expected_id: latest, reason: isolation.fetch("phone_clock_override"))
+      end
+      assignments = Timekeeping::Assignments.new
+      site = spec["site_code"] && TimekeepingSite.find_by!(company_id: company.id, code: spec.fetch("site_code"))
+      site ||= TimekeepingSite.find_by(company_id: company.id, code: spec.dig("site", "code")) ||
+        TimekeepingSite.find(assignments.create_site!(company: company, params: spec.fetch("site").slice("name", "code").symbolize_keys,
+          authorize: authorize).fetch(:id))
+      group_spec = spec.fetch("review_group")
+      group = TimekeepingReviewGroup.find_by(company_id: company.id, code: group_spec.fetch("code")) ||
+        TimekeepingReviewGroup.find(assignments.create_review_group!(company: company, authorize: authorize,
+          params: group_spec.slice("name", "code").symbolize_keys).fetch(:id))
+      # The staff admin records the fixture shift, as a reviewer of the worker's
+      # group; nobody may assign themselves, so qa-superadmin assigns them.
+      unless TimekeepingReviewGroupReviewer.exists?(review_group_id: group.id, user_id: actor.id)
+        granter = logins.fetch("qa-superadmin")
+        assignments.assign_reviewer!(company: company, review_group_id: group.id, user_id: actor.id, authorize: ->(_locked) { granter },
+          actor: granter)
+      end
+      unless TimekeepingWorkerAssignment.active.exists?(company_id: company.id, employee_id: employee.id)
+        assignments.assign_worker!(company: company, employee_id: employee.id, authorize: authorize,
+          params: { site_ids: [ site.id ], primary_site_id: site.id, review_group_id: group.id })
+      end
+
+      # A short shift recorded live (clock in, then out a moment later): a
+      # reviewer can only record time after the worker's group assignment.
+      action_key = "lp-isolation-#{key}"
+      unless TimekeepingPunch.exists?(company_id: company.id, client_action_key: [ "#{action_key}-in", "#{action_key}-out" ])
+        # Exactly one second long, whatever the scheduling, so every build
+        # stores the same worked time. It starts at the next whole second
+        # (after the worker's assignment) and both instants are past when used.
+        entry = Timekeeping::StaffAssistedEntry.new
+        clocked_in_at = Time.current.change(usec: 0) + 1.second
+        sleep(clocked_in_at - Time.current + 0.1)
+        opened = entry.clock_in!(company: company, actor: actor, employee_id: employee.id, action_key: "#{action_key}-in",
+          clocked_in_at: clocked_in_at.iso8601(6), reason: shift.fetch("reason"))
+        sleep 1.5
+        entry.clock_out!(company: company, actor: actor, employee_id: employee.id, shift_id: opened.payload.dig("shift", "id"),
+          action_key: "#{action_key}-out", clocked_out_at: (clocked_in_at + 1.second).iso8601(6), reason: shift.fetch("reason"))
+      end
+      day = Time.find_zone!("Pacific/Guam").today - shift.fetch("days_ago")
+
+      card = Timecard.find_or_create_by!(company: company, employee_name: isolation.dig("timecard", "employee_name")) do |timecard|
+        timecard.ocr_status = "reviewed"
+        timecard.period_start = day - 6
+        timecard.period_end = day
+        timecard.applied_employee = employee
+      end
+      PunchEntry.find_or_create_by!(timecard: card, company_id: company.id, date: day) do |entry|
+        entry.clock_in = shift.fetch("timecard_clock_in")
+        entry.clock_out = shift.fetch("timecard_clock_out")
+        entry.hours_worked = 4.0
+      end
+
+      # One posted pay stub per worker, for the employee app's statement probe
+      # (a statement's id is its employee document's id).
+      paid = PayrollItem.joins(:pay_period).where(company_id: company.id, employee_id: employee.id, pay_periods: { status: "committed" })
+        .order("pay_periods.pay_date").last || abort("#{spec.fetch('employee')} has no committed paycheck for the statement probe")
+      EmployeeDocuments::PostPayStub.new(paid).call unless EmployeeDocument.exists?(payroll_item_id: paid.id)
+      abort "no pay stub posted for #{spec.fetch('employee')}" unless EmployeeDocument.exists?(payroll_item_id: paid.id, status: "posted")
+
+      document = isolation.fetch("document")
+      unless ClientDocument.exists?(company_id: company.id, file_name: document.fetch("file_name"))
+        data = "Isolation probe document for #{company.name} (local mirror fixture).\n"
+        file_key = "client-documents/#{company.id}/local-mirror/#{document.fetch('file_name')}"
+        R2StorageService.new.upload(file_key, data, content_type: "text/plain")
+        ClientDocument.create!(company: company, employee: employee, title: document.fetch("title"), category: document.fetch("category"),
+          file_name: document.fetch("file_name"), file_key: file_key, content_type: "text/plain", file_size: data.bytesize,
+          uploaded_by: actor, visible_to_client: true, scan_status: "clean", preview_status: "not_required")
+      end
+      punches = TimekeepingPunch.where(company_id: company.id, employee_id: employee.id).count
+      puts "isolation company=#{key} employee=#{spec.fetch('employee')} punches=#{punches} punch_entries=#{card.punch_entries.count} stub=#{paid.id} " \
+           "documents=#{ClientDocument.where(company_id: company.id, file_name: document.fetch('file_name')).count}"
+    end
+  end
+end
+
+reminder = capture.fetch("reminder")
+reminder_company = companies.fetch(reminder.fetch("company"))
+approve.call(reminder_company, reminder.fetch("approved"))
+TenantScope.with_company(reminder_company.id) do
+  config = PayrollReminderConfig.find_or_initialize_by(company: reminder_company)
+  config.assign_attributes(enabled: true, recipients: [ reminder.fetch("approved"), reminder.fetch("unapproved") ])
+  config.save!
+  abort "#{reminder.fetch('unapproved')} must stay off #{reminder_company.name}'s list" if DemoEmailApproval.approved?(company_id: reminder_company.id, email: reminder.fetch("unapproved"))
+end
+unlisted = capture.fetch("unapproved_employee")
+unlisted_company = companies.fetch(unlisted.fetch("company"))
+unlisted_employee = find_employee.call(unlisted_company, unlisted.fetch("employee"))
+TenantScope.with_company(unlisted_company.id) do
+  unlisted_employee.update!(email: unlisted.fetch("email")) unless unlisted_employee.email == unlisted.fetch("email")
+  abort "#{unlisted.fetch('employee')}'s address must stay off the list" if DemoEmailApproval.approved?(company_id: unlisted_company.id, email: unlisted.fetch("email"))
+end
+puts "capture reminder=#{reminder_company.test_workspace_manifest['demo_fixture_key']} unapproved_employee=#{unlisted.fetch('employee')}"

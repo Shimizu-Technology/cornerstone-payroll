@@ -111,6 +111,14 @@ else
   fail "rls:status report" "unreadable or unknown phase"
 fi
 
+echo "== Demo-shape guards (owner maintenance, read-only)"
+# Structural checks run as the owner, through maint.sh's identity check.
+if guards="$("$LP_DIR/maint.sh" local_prod:synthetic:guards 2>&1)"; then
+  pass "both demo-shape triggers: table, INSERT and UPDATE, BEFORE, row level, enabled, function, body hash and grants"
+else
+  fail "demo-shape triggers" "$(grep -E '^FAIL|refus|abort' <<<"$guards" | head -3 | tr '\n' ';')"
+fi
+
 echo "== Employee app switch readiness (computed by staff web)"
 if out="$(cd "$API_DIR" && with_env staff "$staff_snapshot" bundle exec rails runner "$LP_DIR/readiness.rb" 2>"$LOGS/smoke-readiness.err")"; then
   pass "every readiness check passes for every employee-app employer in fixtures.lock, mfa included"
@@ -133,8 +141,7 @@ PY
 
 echo "== Post-start activation (activate_tenants)"
 activation_skip=""
-[[ "$(cat "$STATE/clerk-mode" 2>/dev/null)" == stub ]] && activation_skip=stub
-[[ -z "$activation_skip" && "$(cat "$STATE/phase" 2>/dev/null)" == shadow ]] && activation_skip=shadow
+[[ "$(cat "$STATE/phase" 2>/dev/null)" == shadow ]] && activation_skip=shadow
 if activation="$(python3 -I - "$STATE/activation.json" "$activation_skip" <<'PY'
 import json, sys
 path, skip = sys.argv[1:3]
@@ -147,8 +154,7 @@ ok = data.get("passed") is True and kitchen.get("employee_portal_enabled") is Tr
 sys.exit(0 if ok else f"Kitchen {kitchen}, Catering {catering}")
 PY
 )"; then
-  if [[ "$activation_skip" == stub ]]; then echo "SKIP  activation (Clerk stub mode: no Clerk sign-in; recorded as skipped)"
-  elif [[ "$activation_skip" == shadow ]]; then echo "SKIP  activation (RLS shadow phase: the switch needs enforced RLS; recorded as skipped)"
+  if [[ "$activation_skip" == shadow ]]; then echo "SKIP  activation (RLS shadow phase: the switch needs enforced RLS; recorded as skipped)"
   else pass "Kitchen's employee app is on and Catering's is off (activation.json)"; fi
 else
   fail "Kitchen's employee app is on and Catering's is off" "see $STATE/activation.json"

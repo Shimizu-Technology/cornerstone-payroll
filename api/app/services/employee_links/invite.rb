@@ -67,6 +67,9 @@ module EmployeeLinks
       return result unless @delivery == "email"
 
       result.with(email_status: InviteEmail.deliver(link: result.link, token: result.token, path: result.path))
+    rescue Error => error
+      record_refusal(error)
+      raise
     end
 
     # The login this invite must go to, if any: for an email invite, a login
@@ -83,6 +86,22 @@ module EmployeeLinks
       return unless @explain_demo_refusal && @delivery == "email" && company.demo? && @employee.email.present?
 
       raise Error, DemoAccess::NOT_APPROVED_SENTENCE unless DemoOutbound.listed?(company, @employee.email)
+    end
+
+    REFUSAL_REASONS = {
+      DemoAccess::NOT_APPROVED_SENTENCE => "demo_approval_required",
+      Company::DEMO_RECIPIENT_REFUSED_MESSAGE => "demo_recipient_refused"
+    }.freeze
+
+    # A local production copy's mail decision log (inert elsewhere): an emailed
+    # invite refused to the caller is a refusal, not a suppression or a skip.
+    def record_refusal(error)
+      return unless LocalDeployment::MailEvents.enabled? && @delivery == "email"
+
+      LocalDeployment::MailEvents.record("refused", recipient: @employee.email, reason: REFUSAL_REASONS.fetch(error.message, "invite_refused"),
+        channel: InviteEmail::CHANNEL, company_id: @employee.company_id)
+    rescue StandardError
+      nil # The log is evidence only; the caller still gets the original refusal.
     end
 
     # A bound employee-only login that had a link to this employee record
