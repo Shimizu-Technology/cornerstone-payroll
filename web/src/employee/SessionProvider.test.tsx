@@ -226,11 +226,15 @@ describe('payday while the app stays open', () => {
       '/employee/context': () => contexts.shift()!(),
     });
     vi.stubGlobal('fetch', fetchMock);
-    const now = vi.spyOn(Date, 'now');
-    let clock = 1_000_000;
-    now.mockImplementation(() => clock);
+    // Only the clock is faked: fetch, React and waitFor keep real timers.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-17T09:00:00+10:00'));
+    const later = (): void => { vi.setSystemTime(Date.now() + PAYDAY_REFRESH_GAP_MS + 1); };
     render(<Providers value={auth()}><EmployeeSessionProvider><Payday /><SessionState /></EmployeeSessionProvider></Providers>);
     await waitFor(() => expect(screen.getByTestId('payday').textContent).toBe('2026-12-24|expected'));
+    // The screen can show before the listener effect runs (that commit happened
+    // outside act); flush it so the events below have someone to hear them.
+    await act(async () => {});
     const contextCalls = (): number => fetchMock.mock.calls.filter(([input]) => String(input).includes('/employee/context')).length;
 
     // Too soon after opening: no extra request.
@@ -238,17 +242,18 @@ describe('payday while the app stays open', () => {
     expect(contextCalls()).toBe(1);
 
     // Back later: payroll started, so the real date replaces the expected one.
-    clock += PAYDAY_REFRESH_GAP_MS + 1;
+    later();
     act(() => { document.dispatchEvent(new Event('visibilitychange')); });
     await waitFor(() => expect(screen.getByTestId('payday').textContent).toBe('2026-12-23|set'));
     expect(stateText()).toBe('ready');
 
     // A failed read keeps what's shown and the open session.
-    clock += PAYDAY_REFRESH_GAP_MS + 1;
+    later();
     act(() => { window.dispatchEvent(new Event('focus')); });
     await waitFor(() => expect(contextCalls()).toBe(3));
+    // The failed read has settled: what's shown and the session stay as they were.
+    await act(async () => {});
     expect(screen.getByTestId('payday').textContent).toBe('2026-12-23|set');
     expect(stateText()).toBe('ready');
-    now.mockRestore();
   });
 });
