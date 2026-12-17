@@ -15,6 +15,15 @@ const documents = [
   file(3, 'Work permit', 'identity', 'uploader_only'),
 ];
 
+// The wording comes from OperatingProfileCatalog; a server spec holds it.
+const sensitiveSetting = {
+  id: 'client_portal.sensitive_documents_visible', label: 'Sensitive documents visible to client users', section: 'client_portal', storage: 'option',
+  type: 'boolean', default: false, allowed: [true, false], requires: [],
+  what: "Controls whether client users see Onboarding (W-4, W-9) and Direct Deposit files in the portal's documents, messages and checklists. Identity files are never shown to them, on or off.",
+  example: 'Off for most clients. Turn it on only if the employer needs these files in the portal.',
+  effect: "When off, client users don't see these files, except ones they uploaded themselves. It goes by the category chosen at upload, so a file saved under another category, such as Miscellaneous, isn't hidden. Signed paper W-4 and W-9 scans have their own section and access rules.",
+};
+
 async function mockApi(page: Page, sensitiveVisible: boolean): Promise<string[]> {
   const uploads: string[] = [];
   await page.route('**/api/v1/**', async (route) => {
@@ -30,6 +39,17 @@ async function mockApi(page: Page, sensitiveVisible: boolean): Promise<string[]>
     } else if (path.endsWith('/companies')) {
       body = { companies: [{ id: companyId, name: 'Starfruit Lane Kitchen', pay_frequency: 'biweekly', active: true, payroll_environment: 'live' }],
         current_company_id: companyId, can_switch_company: false };
+    } else if (path.endsWith('/portal_notification_recipients')) {
+      body = { data: { recipient_count: 1, lead_user_id: 2, backup_user_id: null, needs_lead: false, extra_emails: [], max_extra_emails: 10,
+        ineligible_listed_users: [], unnotified_event_count: 0, email_delivery_enabled: true, company_id: companyId,
+        eligible_users: [{ id: 2, name: 'Example Administrator', email: 'staff@example.test', role: 'org_admin', selected: true, team_role: 'lead' }] } };
+    } else if (path.endsWith('/operating_profile')) {
+      const version = { id: 1, version: 1, effective_on: '2026-11-22', ends_on: null, persisted: true, reason: null, offering: 'payroll_service',
+        hours_source: 'manual', intake_adapter: null, client_portal_enabled: true, employee_portal_enabled: false, options: {} };
+      body = { client_name: 'Starfruit Lane Kitchen', as_of: '2026-12-12', lock_version: 1, effective: version, history: [version], catalog: [sensitiveSetting],
+        editable_keys: [sensitiveSetting.id], locked_keys: [], available_effective_dates: [], offering_presets: {}, connected_source_active: false };
+    } else if (path.endsWith('/module_switches')) {
+      body = { guam_today: '2026-12-12', practice_copy: false, modules: [] };
     } else if (path.endsWith('/admin/client_documents')) {
       if (request.method() === 'POST') uploads.push(request.postData() ?? '');
       body = request.method() === 'POST'
@@ -53,6 +73,7 @@ for (const width of [390, 1280]) {
     await expect(page.getByText('Signed W-4').filter({ visible: true })).toBeVisible();
     await expect(page.getByText('Only the client user who uploaded it can see it').filter({ visible: true })).toBeVisible();
     await expect(visible).toBeChecked();
+    await expect(page.getByText('Action needs attention')).toHaveCount(0);
 
     await form.getByLabel('Category').selectOption('employee_onboarding');
     await expect(visible).toBeDisabled();
@@ -88,6 +109,22 @@ for (const width of [390, 1280]) {
     await expect(visible).not.toBeChecked();
     await visible.check();
     await expect(visible).toBeChecked();
+    if (screenshotDir) await visible.scrollIntoViewIfNeeded();
     if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${width}-direct-deposit-upload.png` });
+  });
+
+  test(`the setting's help fits and can be closed at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await mockApi(page, false);
+    await page.goto(`/companies/${companyId}/operating-profile`);
+    await page.getByRole('button', { name: `Help for ${sensitiveSetting.label}` }).click();
+    const help = page.getByRole('dialog', { name: sensitiveSetting.label });
+    await expect(help.getByText(sensitiveSetting.effect)).toBeVisible();
+    const close = help.getByRole('button', { name: 'Close help' });
+    await expect(close).toBeInViewport();
+    expect(await help.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${width}-setting-help.png` });
+    await close.click();
+    await expect(help).toBeHidden();
   });
 }
