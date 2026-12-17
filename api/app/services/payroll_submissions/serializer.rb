@@ -199,7 +199,9 @@ module PayrollSubmissions
             "employee_names" => row["employee_ids"] && row["employee_ids"].map { |id| employee_names[id] }
           ).compact
         end,
-        documents: submission.submission_documents.map do |link|
+        documents: submission.submission_documents.filter_map do |link|
+          next unless @documents.document_visible?(link.client_document)
+
           { role: link.role, sha256: (link.sha256 if @staff), file_name: link.file_name_snapshot, file_size: link.file_size_snapshot,
             document: @documents.document(link.client_document) }.compact
         end

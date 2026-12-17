@@ -246,3 +246,18 @@ it.each([true, false])('loads older documents across pages (client: %s)', async 
   expect(files.getAllByText(/^Employee file \d+$/)).toHaveLength(3);
   expect(screen.queryByRole('button', { name: 'Load more documents' })).toBeNull();
 });
+
+it.each([false, true])('starts an employee file unshared and follows the sensitive documents setting (on: %s)', async (on) => {
+  const user = userEvent.setup();
+  mocks.documents.mockResolvedValue({ data: [{ ...document, client_visibility: 'staff_only' }], meta: { total_count: 1, total_pages: 1, current_page: 1, per_page: 50, sensitive_documents_visible: on } });
+  mount();
+  await screen.findByRole('button', { name: `Save ${identity} status` });
+  const visible = screen.getByRole('checkbox', { name: 'Visible in client portal' }) as HTMLInputElement;
+  expect(visible.checked).toBe(false);
+  expect(visible.disabled).toBe(!on);
+  expect(screen.getByText(/ · Staff only$/)).toBeTruthy();
+  await user.selectOptions(screen.getByLabelText('Document type'), 'identity');
+  expect(visible.disabled).toBe(true);
+  expect(visible.checked).toBe(false);
+  expect(screen.getByText('Identity and I-9 files are never shown to client users.')).toBeTruthy();
+});

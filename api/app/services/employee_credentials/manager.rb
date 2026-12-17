@@ -106,7 +106,7 @@ module EmployeeCredentials
             terminated_employee = employee.status == "terminated"
 
             document = resolve_client_document!(company: company, employee: employee,
-              document_id: attrs[:client_document_id], client_audience: client_audience)
+              document_id: attrs[:client_document_id], client_audience: client_audience, actor: actor)
 
             existing_active = EmployeeCredential.where(
               company_id: company.id,
@@ -216,7 +216,8 @@ module EmployeeCredentials
                   company: company,
                   employee: employee,
                   document_id: requested_doc_id,
-                  client_audience: client_audience
+                  client_audience: client_audience,
+                  actor: actor
                 )
               end
             end
@@ -451,11 +452,11 @@ module EmployeeCredentials
         parse_date!(raw, label)
       end
 
-      def resolve_client_document!(company:, employee:, document_id:, client_audience:)
+      def resolve_client_document!(company:, employee:, document_id:, client_audience:, actor:)
         return nil if document_id.nil? || (document_id.is_a?(String) && document_id.strip.empty?)
 
         scope = ClientDocument.where(company_id: company.id)
-        scope = scope.client_visible if client_audience
+        scope = ClientDocumentAccess.new(company: company, user: actor).scope(scope) if client_audience
         doc = scope.find_by(id: document_id)
         raise Invalid, "Linked document was not found for this company" unless doc
         raise Invalid, "Archived documents cannot be linked" if doc.archived?

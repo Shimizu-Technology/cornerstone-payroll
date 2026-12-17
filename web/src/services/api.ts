@@ -5765,6 +5765,12 @@ export interface ClientDocumentListMeta extends BoundedListMeta {
   employee_linked_count: number;
 }
 
+export interface AdminClientDocumentListMeta extends BoundedListMeta {
+  employee_linked_count?: number;
+  unique_uploaders_count?: number;
+  sensitive_documents_visible?: boolean;
+}
+
 export type BoundedListParams = { page?: number; per_page?: number };
 
 export interface ClientDocument {
@@ -5783,6 +5789,8 @@ export interface ClientDocument {
   uploaded_by_id: number;
   uploaded_by_name?: string | null;
   visible_to_client: boolean;
+  /** Staff lists only: who at the client can see the file now, after the category rules. */
+  client_visibility?: 'shared' | 'uploader_only' | 'staff_only';
   shared_by_staff: boolean;
   created_at: string;
   archived_at?: string | null;
@@ -6221,7 +6229,7 @@ export const clientTeamAccessApi = {
 
 export const adminClientDocumentsApi = {
   list: (params?: { category?: string; employee_id?: number; uploaded_by_id?: number; search?: string; attachable?: boolean } & BoundedListParams) =>
-    api.get<{ data: ClientDocument[]; meta: BoundedListMeta & { employee_linked_count?: number; unique_uploaders_count?: number } }>('/admin/client_documents', params),
+    api.get<{ data: ClientDocument[]; meta: AdminClientDocumentListMeta }>('/admin/client_documents', params),
   get: (id: number) => api.get<{ data: ClientDocument }>(`/admin/client_documents/${id}`),
   review: (id: number) => api.post<{ data: ClientDocument }>(`/admin/client_documents/${id}/review`),
   upload: (formData: FormData, companyId?: number) =>
