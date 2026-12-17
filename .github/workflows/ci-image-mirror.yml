@@ -1,0 +1,53 @@
+name: CI image mirror
+
+# Copies the Docker Hub images CI needs and that have no official non-Docker Hub
+# mirror into this repo's GHCR, so CI lanes never depend on Docker Hub's
+# anonymous pull limits (Dec 16 2026: "unauthorized" then "toomanyrequests"
+# failed every backend and browser lane). Official images such as postgres come
+# from public.ecr.aws/docker/library instead and need no copy here.
+# Runs only when this file changes. Bump the tag and digest together, let this
+# run on the PR branch, then point quality.yml at the new tag.
+on:
+  push:
+    paths:
+      - ".github/workflows/ci-image-mirror.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ci-image-mirror-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Mirror CI images to GHCR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - source: docker.io/edoburu/pgbouncer:v1.24.1-p1@sha256:3db3d7223e93af52b4116f642951a1a5fa44702a88c2a59cf7562cac19320c9e
+            target: ghcr.io/shimizu-technology/cornerstone-payroll-ci-pgbouncer:v1.24.1-p1
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Copies the multi-arch index as-is, so the mirror keeps the upstream digest.
+      - name: Copy image
+        env:
+          SOURCE: ${{ matrix.source }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          for attempt in 1 2 3; do
+            if docker buildx imagetools create --tag "$TARGET" "$SOURCE"; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            sleep $((attempt * 30))
+          done
+          docker buildx imagetools inspect "$TARGET"

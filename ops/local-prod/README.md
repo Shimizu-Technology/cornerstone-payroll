@@ -143,7 +143,7 @@ After a reviewed change to a listed file, refresh its hash with `cd api && bundl
 
 A fresh build that fails marks its home `FAILED`; `up.sh` never reuses it. Purge it with `down.sh --purge`. A home seeded before the managed identities and timekeeping fixtures existed is refused too (bootstrap runs once); purge it and run `up.sh` again.
 
-Bootstrap leaves the employee app switch off. `up.sh`'s last phase, `activate_tenants`, runs once RLS is enforced and Caddy and the employee API are healthy. `qa-admin` signs in with TOTP (the step-up) and turns on Kitchen's employee app and web address through the staff API. Catering stays off. Both outcomes are read back into `activation.json`, and a failure fails `up.sh`. Stub mode, and an RLS shadow run (the switch needs enforced RLS), record the phase as skipped.
+Bootstrap leaves the employee app switch off. `up.sh`'s last phase, `activate_tenants`, runs once RLS is enforced and Caddy and the employee API are healthy. `qa-admin` signs in with TOTP (the step-up) and turns on Kitchen's employee app and web address through the staff API. Catering stays off. Both outcomes are read back into `activation.json`, and a failure fails `up.sh`. Stub mode makes the same staff API calls with a stub session token (below). An RLS shadow run records the phase as skipped, because the switch needs enforced RLS.
 
 ### Signing in
 
@@ -154,11 +154,76 @@ Bootstrap leaves the employee app switch off. `up.sh`'s last phase, `activate_te
 
 ### Clerk stub mode
 
-`LOCAL_PROD_CLERK_MODE=stub` replaces `clerk_setup.py` with `clerk_stub.py`, which makes no Clerk request. It writes a fictional user id for every identity in `fixtures.json` and records, in `clerk-stub.json`, every Clerk connection anything in it attempted (`up.sh` and `smoke.sh` require none). The app gets inert Clerk settings and a stub MFA attestation that says so. Nothing reads the Clerk keys file, `activate_tenants` is skipped, and `smoke.sh` skips the browser sign-in. A home keeps the Clerk mode it was built with. Without the flag, nothing changes.
+`LOCAL_PROD_CLERK_MODE=stub` replaces `clerk_setup.py` with `clerk_stub.py`, which makes no Clerk request. It writes a fictional user id for every identity in `fixtures.json` and records, in `clerk-stub.json`, every Clerk connection anything in it attempted (`up.sh` and `smoke.sh` require none). The app gets inert Clerk settings and a stub MFA attestation that says so. Nothing reads the Clerk keys file, and `smoke.sh` skips the browser sign-in. A home keeps the Clerk mode it was built with. Without the flag, nothing changes.
 
 ```sh
 LOCAL_PROD_CLERK_MODE=stub LOCAL_PROD_HOME=~/.cplp/$(openssl rand -hex 4) ops/local-prod/up.sh
 ```
+
+Stub mode is its own token issuer, so the API can still be used as any managed identity (`stub_session.py`):
+
+- `up.sh` creates an RSA key in `clerk-stub/signing-key.pem` (mode 600) and serves only its public JWKS at `https://clerk-stub.cornerstone.localhost:8443`. In stub mode only, `CLERK_API_BASE` points the API's token verifier there.
+- `stub_session.py token HOME IDENTITY AZP` signs a short session token for an identity in `clerk.json`, shaped like Clerk's, with a second factor verified at sign-in. `stub_session.py request …` makes one API call with one. Tokens are never logged.
+- `activate_tenants` uses one: `qa-admin` turns Kitchen's employee app and web address on through the staff API, and Catering stays off. `smoke.sh` checks the result as it does in real mode.
+- A purge or reset deletes the key, so every token it signed stops working.
+
+### Demo-shape guards
+
+`up.sh` installs two `BEFORE INSERT OR UPDATE` row triggers on every run, after seeding and before bootstrap writes any organization or company (`local_prod:synthetic:install_guards`, `api/lib/local_prod/demo_guards.rb`):
+
+- an organization must have `demo = true`;
+- a company must be one of the two demo shapes, NULLs refused:
+  - `demo` true, `live` payroll, no test-workspace purpose (the converted shape);
+  - `demo` false, `migration_rehearsal` payroll, purpose `demo` (what `DemoCompany::Seed` builds before `DemoCompany::ConvertToFlag` converts it).
+
+So bootstrap's seed and conversion run under them. Their functions live in the owner's `local_prod_guard` schema, with `EXECUTE` revoked from `PUBLIC` and `payroll_app` (PostgreSQL checks it only when a trigger is created, so they still fire for `payroll_app`). They are enabled `ALWAYS` and named to fire before the app's own guards.
+
+The installer runs cluster identity (stage 1, then stage 2) first and refuses any other target with no DDL. The triggers are never in a migration, `db/schema.rb` or `DatabaseIntegrity`'s snapshot, and `spec/lib/local_prod/demo_guards_spec.rb` keeps it that way. `smoke.sh` reads them back through `maint.sh local_prod:synthetic:guards`: table, events, timing, row level, enabled state, function, its body hash and grants.
+
+### Captured mail and the decision log
+
+In `mail/`:
+
+- `local-*.json`: one captured message each, with its `message_id`;
+- `attachments/<message_id>/`: each attachment's bytes, with its SHA-256 in the message file;
+- `events.jsonl`: one line per decision (`LocalDeployment::MailEvents`). A sender opens a message before any recipient filtering:
+  - `{event: "message", upstream_recipients}`: the recipients as configured;
+  - one `{event: "recipient", recipient, outcome, reason}` per recipient, under the same `message_id`.
+
+The four outcomes are:
+- `captured`: written to `mail/`;
+- `suppressed`: dropped by `DemoOutbound`;
+- `skipped`: no delivery attempted, for example with notifications off;
+- `refused`: refused to the caller, for example an emailed invite to an address that isn't on the demo's list.
+
+A suppressed or refused message has no capture file: its event is the evidence. A local capture is never counted as a delivery: invitations report `captured`, the pay-period-not-ready reminder records `captured`, and portal notifications are `skipped` with `local_captured`. Hosted deployments write none of this.
+
+### Live acceptance tests (M1.3)
+
+`test/acceptance.py` checks a running stub-mode home under `~/.cplp`. Rails probes run through `test/acceptance/rails.sh`, which checks cluster identity first. API calls use stub session tokens. Evidence goes to `OUT_DIR`.
+
+```sh
+export LOCAL_PROD_HOME=~/.cplp/<id> LOCAL_PROD_AUDIT_RUN=<run id> LOCAL_PROD_CLERK_MODE=stub DEV_LIFECYCLE_SESSION=<session>
+python3 -I ops/local-prod/test/acceptance.py guards OUT_DIR        # readback, then every shape as the owner and as payroll_app
+python3 -I ops/local-prod/test/acceptance.py isolation OUT_DIR     # API and payroll_app SQL, with positive controls
+python3 -I ops/local-prod/test/acceptance.py capture OUT_DIR       # reminder, invitations, an attachment; the decision log
+python3 -I ops/local-prod/test/acceptance.py wrong-target OUT_DIR  # five wrong targets: statement log and checksums unchanged
+python3 -I ops/local-prod/test/acceptance.py reset OUT_DIR         # change everything, audit.sh reset, prove it is gone
+```
+
+`capture` and `reset` change the run, so run them on a run you will reset or abort. `wrong-target` turns on statement logging, creates a decoy database and a decoy cluster on port 55433 in its own `~/.cplp` home, and removes all three when it ends.
+
+The bootstrap gives the probes known records (`fixtures.json`, `isolation` and `capture`). Kitchen and Catering each get:
+- an employee;
+- a staff-assisted shift (two `timekeeping_punches` rows);
+- a legacy timecard with a `punch_entries` row;
+- a client document.
+
+The capture fixtures are:
+- a Kitchen reminder to one approved and one unapproved address;
+- Employee 03 with an address that isn't on Kitchen's list.
+
+The demo organization's own list also holds its staff identities' addresses, so staff notices reach them.
 
 ## Synthetic audit runs (`audit.sh`)
 

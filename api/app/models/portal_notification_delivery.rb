@@ -10,7 +10,7 @@ class PortalNotificationDelivery < ApplicationRecord
   RECIPIENT_SOURCES = %w[explicit_list fallback_staff].freeze
   SKIP_REASONS = %w[no_recipients actor_only preference_off coalesced already_read recipient_removed access_revoked resource_unavailable
     email_delivery_disabled email_not_configured staging_contained recipient_not_allowed destination_changed
-    foreign_account_suppressed module_switched_off].freeze
+    foreign_account_suppressed module_switched_off local_captured].freeze
 
   belongs_to :portal_notification_event
   belongs_to :user, optional: true

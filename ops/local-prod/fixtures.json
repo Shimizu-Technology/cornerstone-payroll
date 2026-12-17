@@ -44,5 +44,25 @@
     ],
     "kiosk_device": "Kitchen kiosk",
     "unlinked_invitee": { "employee": "employee-07", "email": "qa-employee-07+clerk_test@example.com" }
+  },
+  "isolation": {
+    "about": "Known records the isolation probes (M1.3, ops/local-prod/test/acceptance.py) read as each tenant and refuse across tenants: one employee, one staff-assisted shift (two timekeeping_punches rows), one legacy timecard with a punch_entries row, one client document and one posted pay stub (the employee app's statement) per company. Catering's phone clock goes on for its shift, as Kitchen's does.",
+    "phone_clock_override": "Demo setup reserves timekeeping.phone_clock (DemoCompany::EnableFeatures); the local mirror turns it on for Harbor Finch Catering's isolation fixture shift.",
+    "companies": [
+      { "company": "harbor-finch-kitchen", "employee": "employee-01", "site_code": "HFK-MAIN",
+        "review_group": { "name": "Kitchen floor", "code": "kitchen-floor" } },
+      { "company": "harbor-finch-catering", "employee": "employee-11", "site": { "name": "Harbor Finch Catering", "code": "HFC-MAIN" },
+        "review_group": { "name": "Catering floor", "code": "catering-floor" } }
+    ],
+    "shift": { "reason": "Local mirror isolation fixture shift", "timecard_clock_in": "08:00", "timecard_clock_out": "12:00", "days_ago": 1 },
+    "document": { "title": "Isolation probe document", "category": "misc", "file_name": "isolation-probe.txt" },
+    "timecard": { "employee_name": "Isolation probe" }
+  },
+  "capture": {
+    "about": "Recipients the capture tests use (M1.3): a Kitchen reminder with one approved and one unapproved address, and Employee 03 with an address that is not on Kitchen's list. Employee 07 (timekeeping.unlinked_invitee) is the approved, unlinked invitee; Employee 01 is linked.",
+    "reminder": { "company": "harbor-finch-kitchen", "approved": "qa-reminder-approved+clerk_test@example.com",
+      "unapproved": "qa-reminder-unapproved+clerk_test@example.com" },
+    "unapproved_employee": { "company": "harbor-finch-kitchen", "employee": "employee-03", "email": "qa-employee-03-unapproved+clerk_test@example.com" },
+    "organization_staff_roles": ["super_admin", "org_admin", "accountant", "manager"]
   }
 }

@@ -37,11 +37,11 @@ data c2e6c20284fc7800c071bdf72bbf20bbd7165165e7c78a0a992e8525da90a1fa api/app/se
 data f56e45c11014bb7b02532fb6322215bc7d644c373100413bee281498bb1a0c4d api/app/services/platform_plan_catalog.rb
 
 # Run by local_prod:synthetic:bootstrap.
-bootstrap 5f9e4c7e38ec91b2fb1d5998732e962826f52539395c542ef4ebf130e9f68544 ops/local-prod/bootstrap.rb
+bootstrap ae1a5b729faaef271c51a563e4c5d096ad2b23472cd88d5fe2f062249b19aff7 ops/local-prod/bootstrap.rb
 
 # The managed identities and timekeeping fixtures bootstrap.rb and the Clerk
 # scripts (clerk_guard.py, clerk_setup.py, clerk_stub.py) read.
-fixtures 4043dd1ce85ad8e1656f9ef128c3a5cca9615d1b95172749f3039711a2a91400 ops/local-prod/fixtures.json
+fixtures a0419f4cbb073e8dd86eebcc39b9690835fbce357e3abb7c0f9406f9ba2fb3be ops/local-prod/fixtures.json
 
 # The Employee App Terms and Privacy Notice bootstrap records as a draft: the
 # pair web/deploy/employee/_redirects serves at /terms and /privacy.
@@ -90,6 +90,7 @@ code - api/app/models/daily_time_record.rb
 code - api/app/models/deduction_type.rb
 code - api/app/models/delivery_disclosure.rb
 code - api/app/models/demo_email_approval.rb
+code - api/app/models/demo_organization_email_approval.rb
 code - api/app/models/department.rb
 code - api/app/models/employee.rb
 code - api/app/models/employee_account_link.rb
@@ -97,6 +98,7 @@ code - api/app/models/employee_change_request.rb
 code - api/app/models/employee_compensation_change.rb
 code - api/app/models/employee_configuration_review_resolution.rb
 code - api/app/models/employee_deduction.rb
+code - api/app/models/employee_document.rb
 code - api/app/models/employee_loan.rb
 code - api/app/models/employee_payroll_field.rb
 code - api/app/models/employee_placeholder_email.rb
@@ -135,6 +137,7 @@ code - api/app/models/organization_module_switch.rb
 code - api/app/models/pay_component_tax_rule.rb
 code - api/app/models/pay_period_excluded_employee.rb
 code - api/app/models/pay_period_worksheet_draft.rb
+code - api/app/models/payroll_bridge_overlap_decision.rb
 code - api/app/models/payroll_field_definition.rb
 code - api/app/models/payroll_go_live_review.rb
 code - api/app/models/payroll_intake_row.rb
@@ -150,6 +153,7 @@ code - api/app/models/payroll_item_loan_schedule_line.rb
 code - api/app/models/payroll_liability_entry.rb
 code - api/app/models/payroll_liability_posting.rb
 code - api/app/models/payroll_parallel_run_review.rb
+code - api/app/models/payroll_reminder_config.rb
 code - api/app/models/payroll_review_package.rb
 code - api/app/models/payroll_standing_change.rb
 code - api/app/models/payroll_submission_period.rb
@@ -158,6 +162,7 @@ code - api/app/models/portal_file_request.rb
 code - api/app/models/portal_notification_delivery.rb
 code - api/app/models/portal_notification_event.rb
 code - api/app/models/prior_provider_history_onboarding.rb
+code - api/app/models/punch_entry.rb
 code - api/app/models/tax_bracket.rb
 code - api/app/models/tax_client.rb
 code - api/app/models/tax_client_account_link.rb
@@ -172,22 +177,35 @@ code - api/app/models/time_tracking_import.rb
 code - api/app/models/time_tracking_manual_allocation.rb
 code - api/app/models/time_tracking_source.rb
 code - api/app/models/timecard.rb
+code - api/app/models/timekeeping_break.rb
+code - api/app/models/timekeeping_clock_action.rb
+code - api/app/models/timekeeping_clock_rule.rb
 code - api/app/models/timekeeping_clock_subject.rb
 code - api/app/models/timekeeping_kiosk_device.rb
 code - api/app/models/timekeeping_kiosk_session.rb
 code - api/app/models/timekeeping_kiosk_setting.rb
 code - api/app/models/timekeeping_kiosk_worker_credential.rb
 code - api/app/models/timekeeping_location_policy.rb
+code - api/app/models/timekeeping_period_lock.rb
+code - api/app/models/timekeeping_period_ownership_fence.rb
+code - api/app/models/timekeeping_punch.rb
+code - api/app/models/timekeeping_recovery_event.rb
 code - api/app/models/timekeeping_review_group.rb
 code - api/app/models/timekeeping_review_group_reviewer.rb
 code - api/app/models/timekeeping_schedule.rb
+code - api/app/models/timekeeping_scheduled_shift.rb
+code - api/app/models/timekeeping_shift.rb
+code - api/app/models/timekeeping_shift_attendance.rb
 code - api/app/models/timekeeping_site.rb
 code - api/app/models/timekeeping_work_category.rb
+code - api/app/models/timekeeping_work_category_switch.rb
+code - api/app/models/timekeeping_work_choice_record.rb
 code - api/app/models/timekeeping_worker_assignment.rb
 code - api/app/models/timekeeping_worker_assignment_category.rb
 code - api/app/models/timekeeping_worker_assignment_site.rb
 code - api/app/models/user.rb
 code - api/app/policies/staff_role_policy.rb
+code - api/app/policies/test_workspace_access_policy.rb
 code - api/app/services/aba_routing_number.rb
 code - api/app/services/below_threshold_fica_context.rb
 code - api/app/services/certified_payroll/final_gate.rb
@@ -207,12 +225,18 @@ code - api/app/services/demo_company/convert_to_flag.rb
 code - api/app/services/demo_company/create.rb
 code - api/app/services/demo_company/entitlements.rb
 code - api/app/services/demo_outbound.rb
+code - api/app/services/demo_pdf_footer.rb
+code - api/app/services/earnings_statement_eligibility.rb
 code - api/app/services/email_input.rb
 code - api/app/services/employee_compensation_change_service.rb
 code - api/app/services/employee_configuration_review_service.rb
 code - api/app/services/employee_contact_validator.rb
 code - api/app/services/employee_credentials/manager.rb
 code - api/app/services/employee_document_readiness.rb
+code - api/app/services/employee_documents/freeze_pdf.rb
+code - api/app/services/employee_documents/post_pay_stub.rb
+code - api/app/services/employee_documents/printed_figures.rb
+code - api/app/services/employee_documents/revision_classification.rb
 code - api/app/services/employee_intake_policy.rb
 code - api/app/services/employee_links.rb
 code - api/app/services/employee_links/email_change.rb
@@ -240,6 +264,8 @@ code - api/app/services/hr_task_sources.rb
 code - api/app/services/loan_schedules.rb
 code - api/app/services/loan_schedules/commit_effects.rb
 code - api/app/services/loan_schedules/lines.rb
+code - api/app/services/loan_schedules/statement_text.rb
+code - api/app/services/money_text.rb
 code - api/app/services/named_payroll_loan_input.rb
 code - api/app/services/organization_lock.rb
 code - api/app/services/organization_module_switch_service.rb
@@ -248,6 +274,8 @@ code - api/app/services/pay_period_lifecycle_service.rb
 code - api/app/services/pay_period_unverified_changes.rb
 code - api/app/services/pay_period_worksheet_drafts.rb
 code - api/app/services/pay_schedule/nth_weekday_calendar.rb
+code - api/app/services/pay_stub_generator.rb
+code - api/app/services/payroll_bridge_overlap.rb
 code - api/app/services/payroll_business_clock.rb
 code - api/app/services/payroll_calculation_context.rb
 code - api/app/services/payroll_calculator.rb
@@ -255,6 +283,7 @@ code - api/app/services/payroll_compensation_impact.rb
 code - api/app/services/payroll_component_mirrors.rb
 code - api/app/services/payroll_correction_pay_basis_guard.rb
 code - api/app/services/payroll_earnings_rounding.rb
+code - api/app/services/payroll_earnings_ytd_breakdown.rb
 code - api/app/services/payroll_employer_contributions.rb
 code - api/app/services/payroll_expected_entries.rb
 code - api/app/services/payroll_go_live_gate.rb
@@ -267,11 +296,13 @@ code - api/app/services/payroll_intake/adapters/spike_email.rb
 code - api/app/services/payroll_intake/descriptor.rb
 code - api/app/services/payroll_intake/registry.rb
 code - api/app/services/payroll_item_activity.rb
+code - api/app/services/payroll_labels.rb
 code - api/app/services/payroll_legacy_employer_components.rb
 code - api/app/services/payroll_liability_backfill_service.rb
 code - api/app/services/payroll_liability_posting_service.rb
 code - api/app/services/payroll_loan_configuration_guard.rb
 code - api/app/services/payroll_operational_deadlines.rb
+code - api/app/services/payroll_payment_label.rb
 code - api/app/services/payroll_readiness_policy.rb
 code - api/app/services/payroll_retirement_calculation.rb
 code - api/app/services/payroll_retirement_configuration_guard.rb
@@ -279,10 +310,14 @@ code - api/app/services/payroll_retirement_totals.rb
 code - api/app/services/payroll_review/calculation_snapshot.rb
 code - api/app/services/payroll_review/revision_service.rb
 code - api/app/services/payroll_run_eligibility.rb
+code - api/app/services/payroll_source_earning_label.rb
 code - api/app/services/payroll_source_freshness.rb
+code - api/app/services/payroll_statement_ytd_breakdown.rb
+code - api/app/services/payroll_statement_ytd_sources.rb
 code - api/app/services/payroll_submissions/link_pay_period.rb
 code - api/app/services/payroll_wage_warnings.rb
 code - api/app/services/payroll_ytd_snapshot_refresh.rb
+code - api/app/services/pdf_footer.rb
 code - api/app/services/phone_sign_in_regions.rb
 code - api/app/services/platform_entitlements/company_view.rb
 code - api/app/services/platform_entitlements/firm_operations.rb
@@ -315,12 +350,15 @@ code - api/app/services/quickbooks_payroll_report_data.rb
 code - api/app/services/r2_storage_service.rb
 code - api/app/services/remittance_estimate_readiness.rb
 code - api/app/services/salary_payroll_calculator.rb
+code - api/app/services/signed_correction_earnings.rb
 code - api/app/services/staging_quarantine.rb
 code - api/app/services/time_tracking/financial_correction_service.rb
 code - api/app/services/time_tracking/paid_correction_target.rb
 code - api/app/services/time_tracking/payment_cancellation_bridge.rb
 code - api/app/services/time_tracking/source_earnings_conservation.rb
 code - api/app/services/timekeeping/assignments.rb
+code - api/app/services/timekeeping/attendance.rb
+code - api/app/services/timekeeping/clock_rules.rb
 code - api/app/services/timekeeping/kiosk.rb
 code - api/app/services/timekeeping/kiosk_lockout.rb
 code - api/app/services/timekeeping/kiosk_lookup_key.rb
@@ -330,11 +368,16 @@ code - api/app/services/timekeeping/kiosk_settings.rb
 code - api/app/services/timekeeping/management_audience.rb
 code - api/app/services/timekeeping/native_exact_pay.rb
 code - api/app/services/timekeeping/native_pay_apply.rb
+code - api/app/services/timekeeping/period_locks.rb
+code - api/app/services/timekeeping/period_ownership_fence.rb
 code - api/app/services/timekeeping/phone_clock.rb
+code - api/app/services/timekeeping/policy_evaluator.rb
 code - api/app/services/timekeeping/retirement/detached_check_correction_gate.rb
 code - api/app/services/timekeeping/retirement/legacy_connection_policy.rb
+code - api/app/services/timekeeping/shift_closure.rb
 code - api/app/services/timekeeping/shift_review.rb
 code - api/app/services/timekeeping/site_location_rules.rb
+code - api/app/services/timekeeping/staff_assisted_entry.rb
 code - api/app/services/w4_assisted_signing.rb
 code - api/app/services/w4_employee_entries.rb
 code - api/app/services/w4_employee_signing.rb

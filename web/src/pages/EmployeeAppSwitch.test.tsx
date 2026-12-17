@@ -159,6 +159,39 @@ describe('EmployeeAppSwitch', () => {
     expect(screen.queryByText('Not ready')).toBeNull();
   });
 
+  it('says an off feature held back only by its own checks is not needed, not an error', async () => {
+    const fixture = state({}, [passed('company', 'This is a live client or a demo company')]);
+    fixture.switches[0].on = true;
+    fixture.switches.push(
+      { key: 'employee_portal.features.tax_forms', label: 'Tax forms', description: 'View tax forms.', on: true, open_today: true, feature: true, blocked_by: [] },
+      { key: 'employee_portal.features.w4_requests', label: 'Self-service Form W-4', description: 'Sign a new W-4.', on: false, open_today: false, feature: true, blocked_by: ['w4_digital'] },
+    );
+    fixture.readiness.w4_checks = [{ key: 'w4_digital', name: 'Digital W-4', status: 'failed', detail: null }];
+    mocks.get.mockResolvedValue({ data: fixture });
+    renderPage();
+
+    const row = (await screen.findByText('Self-service Form W-4', { selector: 'p' })).closest('li') as HTMLElement;
+    expect(within(row).getByText('Not needed for this client. To use it later, finish 1 check (Digital W-4 is on) in the readiness checklist above.')).toBeTruthy();
+    expect(within(row).queryByText(/Can't turn on yet/)).toBeNull();
+    expect((within(row).getByRole('button', { name: 'Turn on' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('still says an off feature can’t turn on when a check outside it holds it back', async () => {
+    const fixture = state({}, [passed('company', 'This is a live client or a demo company')]);
+    fixture.switches[0].on = true;
+    fixture.switches.push(
+      { key: 'employee_portal.features.tax_forms', label: 'Tax forms', description: 'View tax forms.', on: true, open_today: true, feature: true, blocked_by: [] },
+      { key: 'employee_portal.features.w4_requests', label: 'Self-service Form W-4', description: 'Sign a new W-4.', on: false, open_today: false, feature: true, blocked_by: ['w4_digital', 'company'] },
+    );
+    fixture.readiness.w4_checks = [{ key: 'w4_digital', name: 'Digital W-4', status: 'failed', detail: null }];
+    mocks.get.mockResolvedValue({ data: fixture });
+    renderPage();
+
+    const row = (await screen.findByText('Self-service Form W-4', { selector: 'p' })).closest('li') as HTMLElement;
+    expect(within(row).getByText(/Can't turn on yet: 2 checks to finish/)).toBeTruthy();
+    expect(within(row).queryByText(/Not needed for this client/)).toBeNull();
+  });
+
   it('keeps an unfinished check as Not ready while its feature is on', async () => {
     const fixture = state({}, [passed('company', 'This is a live client or a demo company')]);
     fixture.switches[0].on = true;

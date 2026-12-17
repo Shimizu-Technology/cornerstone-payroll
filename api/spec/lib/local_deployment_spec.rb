@@ -283,13 +283,14 @@ RSpec.describe LocalDeployment do
             options: { idempotency_key: "key-1" })
           expect(response).to include("local_captured" => true)
 
-          files = Dir.children(dir)
-          expect(files).to eq([ "#{response.fetch('id')}.json" ])
-          path = File.join(dir, files.first)
+          expect(Dir.children(dir)).to contain_exactly("#{response.fetch('id')}.json", "attachments", "events.jsonl")
+          path = File.join(dir, "#{response.fetch('id')}.json")
           expect(File.stat(path).mode & 0o777).to eq(0o600)
           message = JSON.parse(File.read(path))
           expect(message).to include("to" => [ "employee@example.test" ], "subject" => "Invite", "html" => "<p>Hi</p>", "idempotency_key" => "key-1")
-          expect(message["attachments"]).to eq([ { "filename" => "stub.pdf", "bytes" => 3 } ])
+          expect(message["attachments"]).to eq([ { "filename" => "stub.pdf", "bytes" => 3, "sha256" => Digest::SHA256.hexdigest("PDF"),
+            "path" => "attachments/#{response.fetch('message_id')}/#{response.fetch('id')}-0-stub.pdf" } ])
+          expect(File.binread(File.join(dir, message["attachments"].first["path"]))).to eq("PDF")
         end
       end
     end
@@ -297,7 +298,9 @@ RSpec.describe LocalDeployment do
     it "counts byte-array attachments by length" do
       Dir.mktmpdir do |dir|
         response = described_class.capture_mail!({ to: [ "a@example.test" ], attachments: [ { filename: "w2.pdf", content: "PDF!".bytes } ] }, env: local_env.merge("LOCAL_MAIL_CAPTURE_DIR" => dir))
-        expect(JSON.parse(File.read(File.join(dir, "#{response['id']}.json")))["attachments"]).to eq([ { "filename" => "w2.pdf", "bytes" => 4 } ])
+        attachment = JSON.parse(File.read(File.join(dir, "#{response['id']}.json")))["attachments"].sole
+        expect(attachment).to include("filename" => "w2.pdf", "bytes" => 4, "sha256" => Digest::SHA256.hexdigest("PDF!"))
+        expect(File.binread(File.join(dir, attachment["path"]))).to eq("PDF!")
       end
     end
 
@@ -307,7 +310,7 @@ RSpec.describe LocalDeployment do
           mail = Mail.new { to "employee@example.test"; from "payroll@example.test"; subject "Your W-2"; body "Ready" }
           expect(Resend::Emails).not_to receive(:send)
           mail.deliver
-          message = JSON.parse(File.read(File.join(dir, Dir.children(dir).first)))
+          message = JSON.parse(File.read(Dir[File.join(dir, "local-*.json")].sole))
           expect(message).to include("to" => [ "employee@example.test" ], "subject" => "Your W-2", "text" => "Ready")
         end
       end

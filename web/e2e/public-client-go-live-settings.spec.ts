@@ -2,6 +2,8 @@ import { expect, test, type Page } from '@playwright/test';
 
 // Going live with a restaurant that uses no time tracking and no W-4: How this
 // client runs confirms a save in view, and the employee app pages agree with it.
+// Set E2E_SCREENSHOT_DIR to save shots.
+const screenshotDir = process.env.E2E_SCREENSHOT_DIR;
 const companyId = 3;
 const entry = { storage: 'option', what: 'What it does.', example: 'Example.', effect: 'Effect.', requires: [] };
 const catalog = [
@@ -25,7 +27,7 @@ const passed = (key: string) => ({ key, name: key, status: 'passed', detail: nul
 const switchRow = (key: string, label: string, on: boolean, feature: boolean, blockedBy: string[] = []) =>
   ({ key, label, description: `${label}.`, on, open_today: on, feature, blocked_by: blockedBy });
 
-async function mockApi(page: Page) {
+async function mockApi(page: Page, appOn = false) {
   let current = version(1, 'paid_in_check', '2026-11-22');
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
@@ -54,8 +56,9 @@ async function mockApi(page: Page) {
       body = { data: {
         company: { id: companyId, name: 'Starfruit Lane Kitchen', demo: false, live: true, subdomain_slug: 'starfruit' },
         switches: [
-          switchRow('employee_portal_enabled', 'Employee app', false, false),
+          switchRow('employee_portal_enabled', 'Employee app', appOn, false),
           switchRow('subdomain_enabled', 'Company web address', false, false),
+          ...(appOn ? [switchRow('employee_portal.features.tax_forms', 'Tax forms', true, true)] : []),
           switchRow('employee_portal.features.w4_requests', 'Self-service Form W-4', false, true, ['w4_digital']),
         ],
         stays_off: [],
@@ -113,5 +116,22 @@ for (const width of [390, 1280]) {
     await expect(page.getByText('Not ready', { exact: true })).toHaveCount(0);
     await expect(page.getByText('Cornerstone fixes this')).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  });
+
+  test(`the self-service W-4 switch reads "Not needed for this client", not an error, at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await mockApi(page, true);
+    await page.goto(`/companies/${companyId}/employee-app/switch`);
+
+    const row = page.getByRole('listitem').filter({ has: page.getByText('Self-service Form W-4', { exact: true }) });
+    const note = row.getByText('Not needed for this client. To use it later, finish 1 check (Digital W-4 is on) in the readiness checklist above.');
+    await expect(note).toBeVisible();
+    await expect(page.getByText(/Can't turn on yet/)).toHaveCount(0);
+    await expect(row.getByRole('button', { name: 'Turn on' })).toBeDisabled();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    if (screenshotDir) {
+      await note.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${screenshotDir}/${width}-w4-switch-row.png` });
+    }
   });
 }

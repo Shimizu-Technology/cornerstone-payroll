@@ -5,7 +5,11 @@ rewrites Netlify applies: the dist's own _headers and _redirects (written by
 web/scripts/finalize-surface-dist.mjs) are translated, not restated, so a
 change to either file reaches the local copy on the next build.
 
-usage: caddyfile.py STATE ROOT_DOMAIN HTTPS_PORT STAFF_PORT EMPLOYEE_PORT ADMIN
+usage: caddyfile.py STATE ROOT_DOMAIN HTTPS_PORT STAFF_PORT EMPLOYEE_PORT ADMIN [STUB_KEYS_DIR]
+
+With STUB_KEYS_DIR (Clerk stub mode), https://clerk-stub.ROOT_DOMAIN:PORT
+serves that directory: the home's own JWKS for stub session tokens
+(stub_session.py), and nothing else.
 """
 
 import os
@@ -119,6 +123,7 @@ def site_body(dist, default_cache=None, proxy_upstreams=None):
 
 def main():
     state, root, port, staff_port, employee_port, admin = sys.argv[1:7]
+    stub_keys = sys.argv[7] if len(sys.argv) > 7 else None
     certs = os.path.join(state, "certs")
     tls = f'\ttls "{certs}/site.pem" "{certs}/site-key.pem"'
     proxy_upstreams = {
@@ -136,6 +141,7 @@ def main():
         f"https://payroll.{root}:{port} {{\n{tls}\n{site_body(os.path.join(state, 'web', 'staff'), NETLIFY_DEFAULT_CACHE, proxy_upstreams)}\n}}",
         f"https://api.{root}:{port} {{\n{tls}\n\treverse_proxy 127.0.0.1:{staff_port}\n}}",
         f"https://employee-api.{root}:{port} {{\n{tls}\n\treverse_proxy 127.0.0.1:{employee_port}\n}}",
+        *([f'https://clerk-stub.{root}:{port} {{\n{tls}\n\troot * "{stub_keys}"\n\tfile_server\n}}'] if stub_keys else []),
         # Every other name is a client's employee address, as on the employee site.
         f"https://*.{root}:{port} {{\n{tls}\n{site_body(os.path.join(state, 'web', 'employee'), proxy_upstreams=proxy_upstreams)}\n}}",
     ]
