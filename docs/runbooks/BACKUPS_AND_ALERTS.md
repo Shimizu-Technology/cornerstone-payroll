@@ -58,6 +58,8 @@ Set on **all three production Render services** (`cornerstone-payroll-usw`, `cor
 
 Web requests, Solid Queue jobs, the Tax document scanner alerts and the recovery drill are unaffected.
 
+The same recipients and sender also get one email when a client company's web address is turned on before it opens the employee app (`NewWebAddressAlertJob`). It isn't throttled, counts once per turn-on, and is never sent for demo companies or outside production.
+
 Uses the existing `RESEND_API_KEY` and `RESEND_FROM_EMAIL` already configured on Render. Use dedicated operational alert addresses rather than vendor login/recovery addresses.
 
 **Staging and local containment:**

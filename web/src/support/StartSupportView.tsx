@@ -4,13 +4,14 @@ import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useCompany } from '@/contexts/CompanyContext';
-import { stepUpErrorMessage, useStepUpRequest } from '@/lib/useStepUpRequest';
+import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
+import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import api, { getApiBaseUrl } from '@/services/api';
 import type { SupportGrant } from './grant';
 import { trackedFetch } from '@/lib/tracked-fetch';
 
 interface Target { id: string; name: string }
-interface Targets { clients: Target[]; employees: Target[]; employee_site_enabled: boolean }
+interface Targets { clients: Target[]; employees: Target[]; employee_site_enabled: boolean; employee_site_ready?: boolean }
 const controlClass = 'mt-1 block w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-base';
 
 export function StartSupportView() {
@@ -41,7 +42,7 @@ function SupportForm({ companyId, companyName }: { companyId: number; companyNam
     return () => { abort.abort(); window.clearTimeout(timer); };
   }, [companyId, query, loadAttempt]);
 
-  const request = useStepUpRequest((token: string) => trackedFetch(`${getApiBaseUrl()}/auth/view_as`, {
+  const request = useOptionalStepUpRequest((token: string) => trackedFetch(`${getApiBaseUrl()}/auth/view_as`, {
     method: 'POST', cache: 'no-store', redirect: 'error',
     headers: { Authorization: `Bearer ${token}`, 'X-Company-Id': String(companyId), 'Content-Type': 'application/json' },
     body: JSON.stringify({ target_type: type, target_id: target, reason }),
@@ -71,6 +72,8 @@ function SupportForm({ companyId, companyName }: { companyId: number; companyNam
     }
   };
 
+  // Turned on, but the company's address doesn't open the employee app yet.
+  const employeeSiteNotLive = targets?.employee_site_enabled === true && targets.employee_site_ready === false;
   const people = type === 'client' ? targets?.clients : targets?.employees;
   const retryLoad = () => { setTargetError(''); setTargets(null); setLoadAttempt((attempt) => attempt + 1); };
   const missing = [!target && 'choose a person', !reason.trim() && 'enter a reason'].filter(Boolean).join(' and ');
@@ -82,14 +85,19 @@ function SupportForm({ companyId, companyName }: { companyId: number; companyNam
         <p className="text-sm text-neutral-700">Open a view-only session for up to 30 minutes. The client can see this access in their support log.</p>
         <fieldset disabled={starting} className="space-y-4">
           <label className="block text-sm font-medium">View
-            <select className={controlClass} value={type} onChange={(event) => {
+            <select className={controlClass} value={type} aria-describedby={employeeSiteNotLive ? 'support-view-hint' : undefined} onChange={(event) => {
               setType(event.target.value === 'employee' ? 'employee' : 'client');
               setTarget('');
             }}>
               <option value="client">Client portal</option>
-              <option value="employee" disabled={!targets?.employee_site_enabled}>Employee app</option>
+              <option value="employee" disabled={!targets?.employee_site_enabled || employeeSiteNotLive}>Employee app</option>
             </select>
           </label>
+          {employeeSiteNotLive && (
+            <p id="support-view-hint" className="-mt-2 text-sm text-neutral-600">
+              The employee app can't be viewed yet: this company's web address isn't live.
+            </p>
+          )}
           <label className="block text-sm font-medium">Find by name
             <Input className="mt-1 text-base" value={query} onChange={(event) => {
               setQuery(event.target.value); setTarget(''); setTargets(null); setTargetError('');

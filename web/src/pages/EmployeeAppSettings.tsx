@@ -646,7 +646,13 @@ export function EmployeeAppSettings(): ReactElement {
                       mainPhone: form.show_main_phone ? mainPhone : null,
                     }}
                   />
-                  {settings.subdomain.host && <p className="text-xs text-neutral-600">Employees sign in at {settings.subdomain.host}.</p>}
+                  {settings.subdomain.host && (
+                    <p className="text-xs text-neutral-600 [overflow-wrap:anywhere]">
+                      {settings.subdomain.ready
+                        ? `Employees sign in at ${settings.subdomain.host}.`
+                        : `Employees will sign in at ${settings.subdomain.host}. It isn't live yet.`}
+                    </p>
+                  )}
                 </CardContent>
               </Card>
 

@@ -173,6 +173,24 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       expect(response.parsed_body.dig("data", "company", "subdomain_ready")).to be(true)
     end
 
+    it "alerts operations once each time the web address is turned on, never for other switches or a turn-off" do
+      ActiveJob::Base.queue_adapter = :test
+      expect { switch!({ "employee_portal_enabled" => true }) }.not_to have_enqueued_job(NewWebAddressAlertJob)
+      expect { switch!({ "subdomain_enabled" => true }) }.to have_enqueued_job(NewWebAddressAlertJob).exactly(:once)
+      expect(response).to have_http_status(:ok), response.body
+      expect { switch!({ "employee_portal.features.stubs" => true }) }.not_to have_enqueued_job(NewWebAddressAlertJob)
+      expect { switch!({ "subdomain_enabled" => false }, recent: false) }.not_to have_enqueued_job(NewWebAddressAlertJob)
+      expect { switch!({ "subdomain_enabled" => true }) }.to have_enqueued_job(NewWebAddressAlertJob).exactly(:once)
+    end
+
+    it "still turns the web address on when the alert can't be queued" do
+      allow(NewWebAddressAlertJob).to receive(:perform_later).and_raise(ActiveJob::EnqueueError)
+      switch!({ "employee_portal_enabled" => true })
+      switch!({ "subdomain_enabled" => true })
+      expect(response).to have_http_status(:ok), response.body
+      expect(stored).to include("subdomain_enabled" => true)
+    end
+
     it "keeps operating_profiles:parity explaining every version it writes" do
       switch!({ "employee_portal_enabled" => true })
       switch!({ "employee_portal.features.stubs" => true })

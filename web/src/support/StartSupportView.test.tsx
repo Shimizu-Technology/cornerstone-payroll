@@ -57,3 +57,19 @@ it('says what is missing while the start button is disabled', async () => {
   expect(screen.queryByText(/Enter a reason|Choose a person/)).toBeNull();
   expect(start.getAttribute('aria-describedby')).toBeNull();
 });
+
+it("says why the employee app can't be viewed while the company's web address isn't live", async () => {
+  api.get.mockResolvedValue({ ...people, employee_site_enabled: true, employee_site_ready: false });
+  render(<StartSupportView />);
+
+  expect(await screen.findByText(/this company's web address isn't live/)).toBeTruthy();
+  const option = screen.getByRole('option', { name: 'Employee app' }) as HTMLOptionElement;
+  expect(option.disabled).toBe(true);
+
+  cleanup();
+  api.get.mockResolvedValue({ ...people, employee_site_enabled: true, employee_site_ready: true });
+  render(<StartSupportView />);
+  await screen.findByRole('option', { name: 'Sample Manager' });
+  expect((screen.getByRole('option', { name: 'Employee app' }) as HTMLOptionElement).disabled).toBe(false);
+  expect(screen.queryByText(/isn't live/)).toBeNull();
+});

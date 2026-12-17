@@ -102,6 +102,24 @@ RSpec.describe "View-only support sessions", type: :request do
     end
   end
 
+  it "won't open the employee app at a company address that isn't live yet" do
+    enable_employee_surface!
+    employee.update!(status: "active")
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(false)
+
+    get "#{grant_path}/targets", headers: authenticated.merge("X-Company-Id" => company.id.to_s)
+    expect(response.parsed_body).to include("employee_site_enabled" => true, "employee_site_ready" => false)
+    expect { start(employee, type: "employee") }.not_to change(ViewAsGrant, :count)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body["error"]).to include("isn't live yet")
+    start(client)
+    expect(response).to have_http_status(:created)
+
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(true)
+    get "#{grant_path}/targets", headers: authenticated.merge("X-Company-Id" => company.id.to_s)
+    expect(response.parsed_body).to include("employee_site_ready" => true)
+  end
+
   it "rejects staff targets, out-of-organization companies, and targets without company access" do
     other_org_company = create(:company)
     other_org_client = create(:user, company: other_org_company, role: :client)
