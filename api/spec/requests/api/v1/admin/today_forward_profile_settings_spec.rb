@@ -233,6 +233,18 @@ RSpec.describe "Operating profile settings that start today", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
     end
 
+    it "saves nothing when another save turns it off after the check was skipped" do
+      version = profile!(options: phone(true))
+      not_ready!
+      allow(OrganizationLock).to receive(:acquire!).and_wrap_original do |original, *args, **options|
+        original.call(*args, **options).tap { version.update_columns(options: phone(false)) }
+      end
+
+      save(changes: { key => true })
+      expect(response).to have_http_status(:conflict)
+      expect(company.client_operating_profiles.count).to eq(1)
+    end
+
     it "turns off today and in every scheduled version, without needing Clerk" do
       not_ready!
       profile!(options: phone(true), ends_on: today + 3)

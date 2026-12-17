@@ -43,7 +43,7 @@ It has only been run on the development instance. If production Clerk refuses th
 
 ## 4. Roll back
 
-**One company:** turn the company setting off with **Today** as the effective date, and save it on its own. Today is offered even in the middle of a pay period, and any version already scheduled gets the change too. New phone sign-ups and existing phone logins both stop at once. Turning it on again, which can also start today, runs the step 2 check again and then lets the same logins back in. Email users aren't affected, and nothing changes in Clerk.
+**One company:** turn the company setting off with **Today** as the effective date, and save it on its own. Today is offered even in the middle of a pay period, and any version already scheduled gets the change too. New phone sign-ups and existing phone logins both stop at once. Someone who works for two clients and signed up at this one can't sign in for the other job either until it's back on. Turning it on again, which can also start today, runs the step 2 check again and then lets the same logins back in. Email users aren't affected, and nothing changes in Clerk.
 
 **Every company:** turn it off for each company that has it.
 

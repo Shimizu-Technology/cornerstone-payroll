@@ -986,6 +986,50 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect(response.parsed_body).to eq("ticket" => "one-use-ticket")
     end
 
+    it "lets a rehired person sign in to their closed login only while an invite to it is open, and reactivates it" do
+      link = phone_login!
+      user = link.user
+      as_staff_in(company) { EmployeeLinks::Close.revoke!(link, reason: "Left the job", actor: staff) }
+      expect(user.reload).to have_attributes(active: false, deactivation_reason: "last_employee_link_closed")
+      phone_sign_in
+      expect_failed
+
+      invite = printed_code!(employee.reload)
+      expect(invite).to have_attributes(path: "reactivate")
+      expect(invite.link.claim_user_id).to eq(user.id)
+      invite.link.update_columns(invite_expires_at: 1.minute.ago)
+      phone_sign_in
+      expect_failed
+      invite.link.update_columns(invite_expires_at: 1.day.from_now)
+      user.update_columns(deactivation_reason: "deactivated")
+      phone_sign_in
+      expect_failed
+      user.update_columns(deactivation_reason: "last_employee_link_closed")
+
+      phone_sign_in
+      expect(response.parsed_body).to eq("ticket" => "one-use-ticket")
+      # The session alone opens nothing until the invite check passes.
+      clerk_session!("sess_rehired", user_id: "user_phone_1",
+        created_at: user.deactivated_at + EmployeeLinks::SessionFence::SESSION_SKEW_ALLOWANCE + 1.second)
+      get "/api/v1/employee/links", headers: phone_session(sid: "sess_rehired")
+      expect(response).to have_http_status(:not_found)
+
+      post "/api/v1/employee/links/reactivate", params: activation_params(employee, code: invite.code).to_json,
+        headers: phone_session(sid: "sess_rehired").merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:created), response.body
+      expect(user.reload).to be_active
+      expect(invite.link.reload).to have_attributes(status: "active", user_id: user.id)
+    end
+
+    it "gives no ticket once the company's employee app is off, whatever the phone setting still says" do
+      phone_login!
+      company.client_operating_profiles.sole.update_columns(employee_portal_enabled: false)
+      phone_sign_in
+      expect_failed
+      expect(EmployeeLinks.phone_sign_in_allowed?(company)).to be(false)
+      expect(clerk).not_to have_received(:create_sign_in_ticket)
+    end
+
     it "closes one employer's link when that employer turns the setting off, even while another still has it on" do
       link = phone_login!
       user = link.user

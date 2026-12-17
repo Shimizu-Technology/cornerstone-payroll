@@ -79,7 +79,18 @@ module EmployeeLinks
       return if @site_company && !EmployeeLinks.phone_sign_in_allowed?(@site_company)
 
       user = User.find_by(sign_in_phone_e164: @phone)
-      user if user&.portal_employee? && user.active? && user.phone_sign_in? && EmployeeLinks.phone_sign_in_allowed?(user.company)
+      user if user&.portal_employee? && user.phone_sign_in? && EmployeeLinks.phone_sign_in_allowed?(user.company) &&
+        (user.active? || rehired?(user))
+    end
+
+    # A login that closed with its last link, whose rehired person now holds
+    # an open invite sent to it. They sign in first, then pass the invite
+    # check (Reactivate); until then the session opens nothing.
+    def rehired?(user)
+      EmployeeAccountLink.where(claim_user_id: user.id).includes(:employee, :company).any? do |link|
+        link.invite_open? && !link.activation_locked? && Reactivate.eligible_login?(user, link.employee) &&
+          EmployeeLinks.phone_sign_in_allowed?(link.company)
+      end
     end
 
     # The password is right. The ticket is given only for an account that

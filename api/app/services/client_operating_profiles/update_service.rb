@@ -64,6 +64,7 @@ module ClientOperatingProfiles
         unless @lock_version == (previous&.lock_version || 0)
           raise Conflict, "The operating profile changed. Reload the latest version before saving."
         end
+        confirm_phone_sign_in_check!
 
         blocked = blocked_lifecycle_revert_profile
         next save_profile!(blocked, amend: true) if blocked
@@ -96,6 +97,16 @@ module ClientOperatingProfiles
 
       result = PhoneSignInReadiness.check
       raise Invalid, "Phone sign-in can't be turned on yet. #{result.problem}" unless result.ready?
+
+      @phone_sign_in_checked = true
+    end
+
+    # Under the company's lock: if the check was skipped because the setting
+    # was already on, and another save has turned it off since, stop.
+    def confirm_phone_sign_in_check!
+      return if @changes[PHONE_SIGN_IN] != true || @phone_sign_in_checked || phone_sign_in_on_from_today?
+
+      raise Conflict, "The operating profile changed. Reload the latest version before saving."
     end
 
     def phone_sign_in_on_from_today?
