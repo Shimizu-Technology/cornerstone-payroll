@@ -2,15 +2,18 @@
 
 # A company's group of employee app email invites (or resends), sent in the
 # background by EmployeeAppInviteBatchJob so a manager can invite everyone at
-# once. Its state lives in append-only audit rows, so nothing new is stored:
-# one "queued" row (who, which employees, the request key) and one "result"
-# row per employee, then a "finished" row. The page polls #payload.
+# once. Its state lives in employee_app_invite_groups (who, which employees,
+# the request key) and employee_app_invite_group_results (one row per
+# employee). The same steps are also written as audit rows ("queued", "result"
+# per employee, "finished") for the history. The page polls #payload. A
+# batch's ID is its queued audit row's, as it was before the tables existed.
 #
 # Never sends twice: a repeated request key returns the batch it started; only
-# one batch runs per company at a time, and an older one stops once a newer
-# one starts; the job skips anyone who already has a result row; and a resend
-# skips anyone whose invite went out in the last RESEND_GAP (so starting the
-# same group again after a stall sends only the rest).
+# one batch runs per company at a time (the database allows one open), and an
+# older one stops once a newer one starts; the job skips anyone who already has
+# a result row; and a resend skips anyone whose invite went out in the last
+# RESEND_GAP (so starting the same group again after a stall sends only the
+# rest).
 class EmployeeAppInviteBatch
   QUEUED = "employee_app_invites#queued"
   RESULT = "employee_app_invites#result"
@@ -46,72 +49,101 @@ class EmployeeAppInviteBatch
 
   Request = Data.define(:remote_ip, :user_agent, :request_id)
 
-  attr_reader :queued
+  attr_reader :group
 
   def self.start!(company:, actor:, operation:, employee_ids:, request_key:, request: nil)
     raise ArgumentError, "unknown operation" unless OPERATIONS.include?(operation)
 
     batch = nil
     replayed = false
-    ApplicationRecord.transaction do
-      ApplicationRecord.connection.execute(
-        ApplicationRecord.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(?, ?)", LOCK_NAMESPACE, company.id ])
-      )
-      if (existing = recent(company).where("metadata ->> 'request_key' = ?", request_key).first)
+    with_company_lock(company) do
+      AuditImport.groups!(company)
+      if (existing = EmployeeAppInviteGroup.find_by(company_id: company.id, request_key: request_key))
         batch = new(existing)
         replayed = true
         next
       end
       raise EmployeeLinks::Error, ALREADY_RUNNING if latest(company)&.running?
 
-      batch = new(AuditLog.record!(
-        user: actor, organization_id: company.organization_id, company_id: company.id,
-        action: QUEUED, record_type: "Company", record_id: company.id, subject_name: company.name,
-        event_category: "security",
-        metadata: { operation: operation, employee_ids: employee_ids, request_key: request_key, actor_id: actor.id },
-        ip_address: request&.remote_ip || Current.ip_address, user_agent: request&.user_agent || Current.user_agent,
-        request_id: request&.request_id || Current.request_id
-      ))
+      # Anything still open has stopped; this group takes over.
+      EmployeeAppInviteGroup.open.where(company_id: company.id).update_all(superseded_at: Time.current, updated_at: Time.current)
+      batch = new(create_group!(company, actor, operation, employee_ids, request_key, request))
     end
     # A replay of a group that never started (its job was lost) queues it again.
     batch.enqueue! if !replayed || (batch.running? && batch.results.empty?)
     [ batch, replayed ]
   end
 
-  def self.recent(company)
-    AuditLog.where(company_id: company.id, action: QUEUED, created_at: SHOWN_FOR.ago..)
+  def self.create_group!(company, actor, operation, employee_ids, request_key, request)
+    ip_address = request&.remote_ip || Current.ip_address
+    user_agent = request&.user_agent || Current.user_agent
+    request_id = request&.request_id || Current.request_id
+    queued = AuditLog.record!(
+      user: actor, organization_id: company.organization_id, company_id: company.id,
+      action: QUEUED, record_type: "Company", record_id: company.id, subject_name: company.name,
+      event_category: "security",
+      metadata: { operation: operation, employee_ids: employee_ids, request_key: request_key, actor_id: actor.id },
+      ip_address: ip_address, user_agent: user_agent, request_id: request_id
+    )
+    EmployeeAppInviteGroup.create!(
+      company_id: company.id, queued_audit_log_id: queued.id, operation: operation, request_key: request_key,
+      employee_ids: employee_ids, started_by_user_id: actor.id, started_by_name: queued.actor_name,
+      started_by_staff: queued.actor_type == "staff_user", ip_address: ip_address, user_agent: user_agent,
+      request_id: request_id, started_at: queued.created_at
+    )
+  end
+  private_class_method :create_group!
+
+  # Serializes starting a group for one company, across releases.
+  def self.with_company_lock(company)
+    ApplicationRecord.transaction do
+      ApplicationRecord.connection.execute(
+        ApplicationRecord.sanitize_sql_array([ "SELECT pg_advisory_xact_lock(?, ?)", LOCK_NAMESPACE, company.id ])
+      )
+      yield
+    end
   end
 
+  def self.recent(company)
+    import_from_audit(company)
+    EmployeeAppInviteGroup.where(company_id: company.id, started_at: SHOWN_FOR.ago..)
+  end
+
+  # A view-only support session may not write, so it shows what's stored.
+  def self.import_from_audit(company)
+    return if Current.view_as_grant || !AuditImport.groups_missing?(company)
+
+    with_company_lock(company) { AuditImport.groups!(company) }
+  end
+  private_class_method :import_from_audit
+
   def self.latest(company)
-    row = recent(company).order(created_at: :desc, id: :desc).first
-    row && new(row)
+    group = recent(company).order(queued_audit_log_id: :desc).first
+    group && new(group)
   end
 
   def self.find(company, id)
-    row = recent(company).find_by(id: id)
-    row && new(row)
+    group = recent(company).find_by(queued_audit_log_id: id)
+    group && new(group)
   end
 
-  def initialize(queued)
-    @queued = queued
+  def initialize(group)
+    @group = group
+    AuditImport.progress!(group) unless Current.view_as_grant
   end
 
-  def id = queued.id
-  def company_id = queued.company_id
-  def operation = queued.metadata.fetch("operation")
-  def employee_ids = queued.metadata.fetch("employee_ids")
-  def started_at = queued.created_at
+  def id = group.queued_audit_log_id
+  def company_id = group.company_id
+  def operation = group.operation
+  def employee_ids = group.employee_ids
+  def started_at = group.started_at
 
   def actor
-    @actor ||= User.find_by(id: queued.metadata["actor_id"])
+    @actor ||= group.started_by_user
   end
 
-  Row = Data.define(:record_id, :subject_name, :metadata, :created_at)
-
   def results
-    AuditLog.where(company_id: company_id, action: RESULT, created_at: started_at..)
-      .where("metadata ->> 'batch_id' = ?", id.to_s).order(:id)
-      .pluck(:record_id, :subject_name, :metadata, :created_at).map { |values| Row.new(*values) }
+    EmployeeAppInviteGroupResult.where(employee_app_invite_group_id: group.id, company_id: company_id).order(:id).to_a
   end
 
   def enqueue!
@@ -129,21 +161,16 @@ class EmployeeAppInviteBatch
   end
 
   def superseded?
-    self.class.recent(Company.new(id: company_id)).where("id > ?", id).exists?
-  end
-
-  def finished_row
-    AuditLog.where(company_id: company_id, action: FINISHED, created_at: started_at..)
-      .where("metadata ->> 'batch_id' = ?", id.to_s).first
+    group.reload.superseded_at.present?
   end
 
   def remaining_ids(rows = results)
-    done = rows.to_set { |row| row.record_id }
+    done = rows.to_set(&:employee_id)
     employee_ids.reject { |employee_id| done.include?(employee_id) }
   end
 
-  def running?(rows = results, finished = finished_row)
-    return false if finished || remaining_ids(rows).empty?
+  def running?(rows = results)
+    return false if group.finished_at || remaining_ids(rows).empty?
 
     last_progress = [ started_at, rows.last&.created_at ].compact.max
     last_progress > STALLED_AFTER.ago
@@ -152,12 +179,11 @@ class EmployeeAppInviteBatch
   # for_staff: false hides staff names and staff-only reasons from a client.
   def payload(for_staff: true)
     rows = results
-    finished = finished_row
-    state = if finished || remaining_ids(rows).empty? then "finished"
-    elsif running?(rows, finished) then "running"
+    state = if group.finished_at || remaining_ids(rows).empty? then "finished"
+    elsif running?(rows) then "running"
     else "stopped"
     end
-    outcomes = rows.map { |row| row.metadata["outcome"] }
+    outcomes = rows.map(&:outcome)
     {
       id: id,
       operation: operation,
@@ -167,12 +193,12 @@ class EmployeeAppInviteBatch
       sent: outcomes.count { |outcome| %w[sent captured].include?(outcome) },
       problems: outcomes.count { |outcome| %w[failed error skipped].include?(outcome) },
       started_at: started_at.iso8601,
-      finished_at: finished&.created_at&.iso8601,
+      finished_at: group.finished_at&.iso8601,
       already_sent: outcomes.count("already_sent"),
-      started_by: for_staff || queued.actor_type != "staff_user" ? queued.actor_name : "Cornerstone",
+      started_by: for_staff || !group.started_by_staff ? group.started_by_name : "Cornerstone",
       results: shown_results(rows).map do |row|
-        { id: row.record_id, name: row.subject_name, outcome: row.metadata["outcome"],
-          message: for_staff ? row.metadata["message"] : client_message(row.metadata) }.compact
+        { id: row.employee_id, name: row.employee_name, outcome: row.outcome,
+          message: for_staff ? row.message : client_message(row) }.compact
       end
     }
   end
@@ -203,18 +229,18 @@ class EmployeeAppInviteBatch
 
   # Every problem row, and the latest SHOWN_RESULTS of the rest.
   def shown_results(rows)
-    ok = rows.reject { |row| problem?(row.metadata["outcome"]) }
-    hidden = ok.first([ ok.size - SHOWN_RESULTS, 0 ].max).to_set(&:record_id)
-    rows.reject { |row| hidden.include?(row.record_id) }
+    ok = rows.reject { |row| problem?(row.outcome) }
+    hidden = ok.first([ ok.size - SHOWN_RESULTS, 0 ].max).to_set(&:employee_id)
+    rows.reject { |row| hidden.include?(row.employee_id) }
   end
 
   def problem?(outcome)
     %w[failed error skipped].include?(outcome)
   end
 
-  def client_message(metadata)
-    message = metadata["message"]
-    return message if message.nil? || metadata["staff_only"] != true
+  def client_message(row)
+    message = row.message
+    return message if message.nil? || !row.staff_only
     # A web address that isn't live is the client's to know about, in their words.
     return EmployeeLinks::AppUrl::NOT_LIVE_FOR_CLIENT if message == EmployeeLinks::AppUrl::NOT_LIVE
 
@@ -222,29 +248,44 @@ class EmployeeAppInviteBatch
   end
 
   def finish!
-    unless finished_row
-      AuditLog.record!(
-        user: actor, actor: (AuditActor.system_job("Employee app invites") unless actor),
-        organization_id: queued.organization_id, company_id: company_id,
-        action: FINISHED, record_type: "Company", record_id: company_id, subject_name: queued.subject_name,
+    group.with_lock do
+      next if group.finished_at
+
+      finished = AuditLog.record!(
+        **audit_identity, action: FINISHED, record_type: "Company", record_id: company_id, subject_name: company_name,
         event_category: "security", metadata: { batch_id: id.to_s }
       )
+      group.update!(finished_at: finished.created_at)
     end
     false
   end
 
   def record_result(employee_id, employee, company, links, stop: false)
     outcome, message = stop ? [ "error", SUPERSEDED ] : deliver(employee, company, links[employee_id])
-    AuditLog.record!(
-      user: actor, actor: (AuditActor.system_job("Employee app invites") unless actor),
-      organization_id: queued.organization_id, company_id: company_id,
-      action: RESULT, record_type: "Employee", record_id: employee_id,
-      subject_name: employee&.display_name || "Employee", event_category: "security",
-      metadata: { batch_id: id.to_s, operation: operation, outcome: outcome, message: message,
-        staff_only: (true if message && actor&.staff_member?) }.compact,
-      ip_address: queued.ip_address, user_agent: queued.user_agent, request_id: queued.request_id
-    )
+    name = employee&.display_name.presence || "Employee"
+    staff_only = message.present? && actor&.staff_member? || false
+    # Saved together, so AuditImport never takes our own result for an older release's.
+    ApplicationRecord.transaction do
+      audit = AuditLog.record!(
+        **audit_identity, action: RESULT, record_type: "Employee", record_id: employee_id, subject_name: name,
+        event_category: "security",
+        metadata: { batch_id: id.to_s, operation: operation, outcome: outcome, message: message,
+          staff_only: staff_only || nil }.compact,
+        ip_address: group.ip_address, user_agent: group.user_agent, request_id: group.request_id
+      )
+      EmployeeAppInviteGroupResult.create!(
+        company_id: company_id, employee_app_invite_group_id: group.id, employee_id: employee_id, employee_name: name,
+        outcome: outcome, message: message, staff_only: staff_only, created_at: audit.created_at
+      )
+    end
   end
+
+  def audit_identity
+    { user: actor, actor: (AuditActor.system_job("Employee app invites") unless actor),
+      organization_id: group.company.organization_id, company_id: company_id }
+  end
+
+  def company_name = group.company.name
 
   # [outcome, message]: an email status (sent, captured, skipped, failed), or
   # "error" with the reason, or "already_sent".
@@ -291,6 +332,6 @@ class EmployeeAppInviteBatch
   end
 
   def request
-    Request.new(remote_ip: queued.ip_address, user_agent: queued.user_agent, request_id: queued.request_id)
+    Request.new(remote_ip: group.ip_address, user_agent: group.user_agent, request_id: group.request_id)
   end
 end
