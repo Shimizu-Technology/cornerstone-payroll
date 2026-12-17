@@ -44,7 +44,7 @@ it('displays a purpose badge for non-regular pay runs and omits it for regular r
       start_date: '2026-12-01',
       end_date: '2026-12-15',
       pay_date: '2026-12-20',
-      client_payroll_status: 'preparing',
+      client_payroll_status: 'not_started',
     },
     pay_periods: [
       {

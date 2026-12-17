@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import { clientDashboardApi, clientPayPeriodsApi, clientReportsApi } from '@/services/api';
@@ -74,20 +74,19 @@ it.each([
 });
 
 it.each([
-  ['2026-12-24', true, 'Expected pay date', true],
-  ['2026-12-24', false, 'Pay date', false],
-  ['2026-12-31', true, 'Pay date', false],
-])('labels the open period\'s pay date expected only when the summary marks that date expected (%s, %s)', async (date, expected, label, note) => {
+  ['not_started', /^Expected pay date .*Dec.* 24, 2026$/, true],
+  ['preparing', /^Pay date .*Dec.* 24, 2026 · Being prepared$/, false],
+])('shows one state for the next payroll: %s', async (status, line, notStarted) => {
   vi.mocked(clientPayPeriodsApi.list).mockResolvedValue({
     ...emptyPayroll,
-    open_period: { ref: '2026-12-07_2026-12-20', start_date: '2026-12-07', end_date: '2026-12-20', pay_date: '2026-12-24', client_payroll_status: 'preparing' },
+    open_period: { ref: '2026-12-07_2026-12-20', start_date: '2026-12-07', end_date: '2026-12-20', pay_date: '2026-12-24', client_payroll_status: status },
   } as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
-  vi.mocked(clientDashboardApi.summary).mockResolvedValueOnce({ data: { enabled: false, next_payday: { date, expected } } });
+  vi.mocked(clientDashboardApi.summary).mockResolvedValueOnce({ data: { enabled: false, next_payday: { date: '2026-12-24', expected: notStarted } } });
   render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
-  const line = await screen.findByText(new RegExp(`^${label} .*Dec.* 24, 2026`));
-  expect(line).toBeTruthy();
-  if (label === 'Pay date') await waitFor(() => expect(screen.queryByText(/^Expected pay date/)).toBeNull());
-  expect(Boolean(screen.queryByText('Expected, from your pay schedule. The date is set when payroll for this period starts.'))).toBe(note);
+  expect(await screen.findByText(line)).toBeTruthy();
+  expect(screen.queryAllByText(/Expected/)).toHaveLength(notStarted ? 1 : 0);
+  expect(screen.queryAllByText(/Being prepared/)).toHaveLength(notStarted ? 0 : 1);
+  expect(Boolean(screen.queryByText('Cornerstone hasn’t started this payroll yet. The pay date is set when they do.'))).toBe(notStarted);
 });
 
 it('keeps stats visible when payroll lookup fails and retries only payroll', async () => {

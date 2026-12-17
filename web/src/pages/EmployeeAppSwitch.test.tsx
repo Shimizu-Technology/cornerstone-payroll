@@ -149,8 +149,10 @@ describe('EmployeeAppSwitch', () => {
     renderPage();
 
     expect(await screen.findByRole('heading', { name: 'Ready to turn on' })).toBeTruthy();
-    const w4 = screen.getByText('Digital W-4 is on').closest('li') as HTMLElement;
+    const w4 = screen.getByText('Digital W-4').closest('li') as HTMLElement;
     expect(within(w4).getByText('Not needed')).toBeTruthy();
+    expect(within(w4).getByText('To use it later: Turn on Digital W-4 for this company in Modules.')).toBeTruthy();
+    expect(screen.queryByText('Digital W-4 is on')).toBeNull();
     expect(within(w4).getByText('Not needed while Self-service Form W-4 is off.')).toBeTruthy();
     expect(within(w4).queryByText('Not ready')).toBeNull();
     expect(within(w4).queryByText(/fixes this/)).toBeNull();
@@ -171,7 +173,7 @@ describe('EmployeeAppSwitch', () => {
     renderPage();
 
     const row = (await screen.findByText('Self-service Form W-4', { selector: 'p' })).closest('li') as HTMLElement;
-    expect(within(row).getByText('Not needed for this client. To use it later, finish 1 check (Digital W-4 is on) in the readiness checklist above.')).toBeTruthy();
+    expect(within(row).getByText('Not needed for this client. To use it later, turn on Digital W-4 in Modules first. It\'s off now.')).toBeTruthy();
     expect(within(row).queryByText(/Can't turn on yet/)).toBeNull();
     expect((within(row).getByRole('button', { name: 'Turn on' }) as HTMLButtonElement).disabled).toBe(true);
   });

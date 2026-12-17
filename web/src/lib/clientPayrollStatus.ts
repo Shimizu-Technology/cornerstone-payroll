@@ -1,4 +1,6 @@
 const labels: Record<string, string> = {
+  // No pay period exists yet, so nothing is being prepared.
+  not_started: 'Not started yet',
   pending: 'Ready for your review',
   approved: 'Client approved',
   changes_requested: 'Changes requested',

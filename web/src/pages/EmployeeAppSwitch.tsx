@@ -233,7 +233,7 @@ type Owner = 'Cornerstone' | 'Shimizu Technology';
 
 // Plain names for the server's checks. The server's own wording, with its
 // setting names, stays under Technical details for whoever fixes it.
-const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boolean }> = {
+const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boolean; offLabel?: string; turnOnFirst?: string }> = {
   company: { label: 'This is an active client or a demo company', owner: 'Cornerstone' },
   mfa: { label: 'Two-step sign-in is turned on', owner: 'Shimizu Technology' },
   rls_guard: { label: "The employee app reads only this company's records", owner: 'Shimizu Technology' },
@@ -243,7 +243,8 @@ const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boo
   employee_service: { label: "The employee app's server is running", owner: 'Shimizu Technology' },
   terms: { label: 'The employee app terms and privacy notice are ready', owner: 'Cornerstone' },
   consent: { label: 'The electronic delivery consent wording is ready', owner: 'Cornerstone' },
-  w4_digital: { label: 'Digital W-4 is on', owner: 'Cornerstone' },
+  // offLabel and turnOnFirst: "Digital W-4 is on" reads as already done while it's off.
+  w4_digital: { label: 'Digital W-4 is on', owner: 'Cornerstone', offLabel: 'Digital W-4', turnOnFirst: "turn on Digital W-4 in Modules first. It's off now." },
   counsel_text: { label: 'Self-service signing text is ready', owner: 'Cornerstone' },
   drt_answer: { label: 'Guam DRT answer is recorded', owner: 'Cornerstone' },
   w4_mfa: { label: 'Self-service W-4 requires two-step sign-in', owner: 'Shimizu Technology', showDetail: true },
@@ -339,13 +340,13 @@ function CheckRow({ check, scope, offFeature, showDiagnostics }: {
       <span className="mt-0.5 shrink-0">{icon}</span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
-          <p className="font-medium text-neutral-900 [overflow-wrap:anywhere]">{plainName(check)}</p>
+          <p className="font-medium text-neutral-900 [overflow-wrap:anywhere]">{(notNeeded && CHECK_COPY[check.key]?.offLabel) || plainName(check)}</p>
           <Badge variant={check.status === 'passed' ? 'success' : notNeeded ? 'default' : check.status === 'waived' ? 'warning' : 'danger'}>{label}</Badge>
         </div>
         {scope && <p className="text-xs font-medium text-neutral-500">{scope}</p>}
         {notNeeded && <p className="mt-1 text-sm text-neutral-700">Not needed while {offFeature} is off.</p>}
         {check.status === 'failed' && !notNeeded && <p className="mt-1 text-xs font-semibold text-neutral-600">{owner} fixes this</p>}
-        {check.detail && plainDetail && <p className="mt-1 text-sm text-neutral-700 [overflow-wrap:anywhere]">{check.detail}</p>}
+        {check.detail && plainDetail && <p className="mt-1 text-sm text-neutral-700 [overflow-wrap:anywhere]">{notNeeded && 'To use it later: '}{check.detail}</p>}
         {showDiagnostics && check.status !== 'passed' && check.detail && !plainDetail && (
           <details className="mt-1 text-sm">
             <summary className="cursor-pointer text-neutral-600 hover:text-neutral-900">Technical details</summary>
@@ -429,6 +430,7 @@ function SwitchItem({ row, names, company, onlyOwnChecks, masterOn, taxFormsOn, 
   const notWanted = !row.on && blocked && onlyOwnChecks;
   const checkCount = `${row.blocked_by.length} ${row.blocked_by.length === 1 ? 'check' : 'checks'}`;
   const onlyCheck = row.blocked_by.length === 1 ? ` (${names[row.blocked_by[0]] ?? row.blocked_by[0]})` : '';
+  const turnOnFirst = row.blocked_by.length === 1 ? CHECK_COPY[row.blocked_by[0]]?.turnOnFirst : undefined;
   return (
     <li className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
       <div className={`min-w-0 ${row.feature ? 'pl-4 sm:pl-6' : ''}`}>
@@ -457,7 +459,7 @@ function SwitchItem({ row, names, company, onlyOwnChecks, masterOn, taxFormsOn, 
         {!row.on && needsMaster && <p className="mt-1 text-sm text-neutral-600">Turn on the employee app first.</p>}
         {!needsMaster && notWanted && (
           <p className="mt-1 text-sm text-neutral-700">
-            Not needed for this client. To use it later, finish {checkCount}{onlyCheck} in the readiness checklist above.
+            Not needed for this client. To use it later, {turnOnFirst ?? `finish ${checkCount}${onlyCheck} in the readiness checklist above.`}
           </p>
         )}
         {!row.on && !needsMaster && blocked && !notWanted && (

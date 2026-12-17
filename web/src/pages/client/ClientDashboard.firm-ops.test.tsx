@@ -170,6 +170,15 @@ it('says Being prepared when Cornerstone prepares payroll without client files',
   expect(screen.queryByText(/Send payroll files/)).toBeNull();
 });
 
+it('says Not started yet, never Being prepared, before a pay period exists', async () => {
+  renderDashboard(enabled({ kind: 'waiting_on_cornerstone', status: 'not_started', status_label: 'Not started yet', can_act: false, period_ref: '2026-11-29_2026-12-12', ...period }, { accepts_files: false }));
+  const region = await nextActionRegion('Waiting on Cornerstone');
+  expect(within(region).getByText('Not started yet')).toBeTruthy();
+  expect(within(region).getByText(/Cornerstone hasn’t started this payroll yet/)).toBeTruthy();
+  expect(within(region).queryByText(/preparing|Being prepared/)).toBeNull();
+  expect(within(region).queryAllByRole('link')).toHaveLength(0);
+});
+
 it('shows an unopened period as read-only schedule info with no upload link', async () => {
   renderDashboard(enabled({ kind: 'schedule_only', status: 'not_open', status_label: 'Not open yet', can_act: false, period_ref: null, ...period }));
   const region = await nextActionRegion('Next payroll');

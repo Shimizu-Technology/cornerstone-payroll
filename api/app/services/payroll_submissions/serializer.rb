@@ -4,6 +4,10 @@ module PayrollSubmissions
   # One projection for both audiences. Client output never includes staff-only
   # drafts or their files. Published review links expose no calculated amounts.
   class Serializer
+    # With no pay period yet, Cornerstone hasn't started this payroll. A draft
+    # they uploaded here, or a finished period, means they did.
+    NOT_STARTED_STATUSES = %w[waiting_for_files submitted received in_review].freeze
+
     def initialize(current_user:, catalog:)
       @user = current_user
       @catalog = catalog
@@ -68,6 +72,7 @@ module PayrollSubmissions
       end
       unless @staff
         payload[:client_payroll_status] = case payload[:status]
+        when *(NOT_STARTED_STATUSES unless pay_period) then "not_started"
         when "paid" then pay_period&.client_finished? ? "committed" : "preparing"
         when "draft_ready" then payload[:review_pay_period_id] ? "pending" : "preparing"
         when "approved", "changes_requested" then payload[:review_pay_period_id] ? payload[:status] : "preparing"

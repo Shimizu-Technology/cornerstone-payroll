@@ -89,7 +89,7 @@ for (const width of [390, 1280]) {
     await page.goto('/companies/1/employee-app/status');
 
     await expect(page.getByText('Employees aren’t asked about paperless pay stubs or W-2GU yet. Paper copies continue for everyone.')).toBeVisible();
-    await expect(page.getByRole('group', { name: 'Show only' }).getByRole('button', { name: /No paperless answer/ })).toHaveCount(0);
+    await expect(page.getByRole('group', { name: 'Show only' }).getByRole('button', { name: /No paperless answer|Kept paper/ })).toHaveCount(0);
     const cy = width < 640
       ? page.getByRole('list', { name: 'Employees' }).getByRole('listitem').filter({ hasText: 'Cy Placeholder' })
       : page.getByRole('table').getByRole('row', { name: /Cy Placeholder/ });

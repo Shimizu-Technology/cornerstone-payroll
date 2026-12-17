@@ -69,9 +69,11 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
           ? 'This payroll is approved. Cornerstone is finishing it.'
           : action.status === 'changes_requested'
             ? 'Cornerstone is updating payroll with the changes you asked for.'
-            : 'Cornerstone is preparing this payroll. You don’t need to do anything right now.';
+            : action.status === 'not_started'
+              ? 'Cornerstone hasn’t started this payroll yet. You don’t need to do anything right now.'
+              : 'Cornerstone is preparing this payroll. You don’t need to do anything right now.';
       // Without portal files there is nothing to open on the files page while Cornerstone prepares payroll.
-      const filesLink = action.period_ref && (acceptsFiles || action.status !== 'being_prepared')
+      const filesLink = action.period_ref && (acceptsFiles || !['being_prepared', 'not_started'].includes(action.status ?? ''))
         ? { to: filesPath(action.period_ref), label: action.status === 'files_sent' ? 'View what you sent' : 'Open pay period files', primary: false }
         : undefined;
       const link = action.pay_period_id

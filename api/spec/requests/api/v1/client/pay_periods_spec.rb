@@ -128,7 +128,7 @@ RSpec.describe "Api::V1::Client::PayPeriods", type: :request do
 
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("open_period")).to include(
-        "end_date" => "2026-11-15", "pay_date" => nil, "client_payroll_status" => "preparing")
+        "end_date" => "2026-11-15", "pay_date" => nil, "client_payroll_status" => "not_started")
     end
   end
 

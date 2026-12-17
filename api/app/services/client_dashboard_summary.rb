@@ -12,7 +12,8 @@
 #   send_files             Cornerstone requested files for a period, or portal
 #                          payroll files are on and an open period waits for files
 #   waiting_on_cornerstone the client's files are with Cornerstone ("Files sent"),
-#                          or Cornerstone is preparing payroll without them ("Being prepared")
+#                          or Cornerstone is preparing payroll without them ("Being prepared"),
+#                          or hasn't created the pay period yet ("Not started yet")
 #   schedule_only          the next period has not opened yet: dates only, no upload link
 #   none                   nothing active or scheduled
 #
@@ -213,7 +214,10 @@ class ClientDashboardSummary
     when "approved" then [ "approved", "Payroll approved" ]
     when "changes_requested" then [ "changes_requested", "Changes requested" ]
     else
-      row[:current_revision] ? [ "files_sent", "Files sent" ] : [ "being_prepared", "Being prepared" ]
+      if row[:current_revision] then [ "files_sent", "Files sent" ]
+      elsif row[:client_payroll_status] == "not_started" then [ "not_started", "Not started yet" ]
+      else [ "being_prepared", "Being prepared" ]
+      end
     end
     {
       kind: "waiting_on_cornerstone", status: status, status_label: label, can_act: false,
