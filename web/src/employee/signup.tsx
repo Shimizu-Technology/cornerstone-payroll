@@ -354,6 +354,8 @@ export function ActivateScreen(): ReactElement {
       const account = phoneNumber ? { phone: phoneNumber, password, termsVersion: terms.version } : { email, useForNotices, termsVersion: terms.version };
       const outcome = await api.activate(check, account, window.location.origin);
       if (outcome.next === 'sign_in') {
+        setPassword('');
+        setPasswordAgain('');
         setStep('sign_in');
         setWorking(false);
         return;
@@ -388,7 +390,11 @@ export function ActivateScreen(): ReactElement {
       setRetryAfterSeconds(retryAfterOf(error));
       setFailure(result);
       // Wrong details: back to the step that has them.
-      if (result === 'no_match') setStep('details');
+      if (result === 'no_match') {
+        setPassword('');
+        setPasswordAgain('');
+        setStep('details');
+      }
       setWorking(false);
     }
   };

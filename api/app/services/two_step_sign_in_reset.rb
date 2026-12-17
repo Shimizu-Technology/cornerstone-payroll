@@ -274,6 +274,9 @@ class TwoStepSignInReset
   def call
     # Sign in as files events under the client's company; this never runs there.
     raise Refused, :impersonated if Current.view_as_grant
+    # A phone login's text code is its second step; it's replaced in person
+    # instead (EmployeeLinks::ReplacePhoneLogin). Signing out stays allowed.
+    raise Refused, :phone_login_use_replace if reset? && @user.phone_sign_in?
 
     @subject = self.class.clerk_subject!(@user)
     with_operation_lock do

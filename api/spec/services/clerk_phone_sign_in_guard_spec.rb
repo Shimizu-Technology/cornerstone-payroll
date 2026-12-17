@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
+require "webmock/rspec"
 
 # Password then a text code is two factors only while Clerk never takes a
 # text code as a phone's first factor (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md §4).
@@ -61,6 +62,12 @@ RSpec.describe ClerkPhoneSignInGuard do
   it "reads only an HTTPS Frontend API" do
     expect { described_class.fetch_user_settings("http://clerk.example.test") }.to raise_error(ArgumentError, /HTTPS/)
     expect(described_class.safe?(issuer: "http://clerk.example.test", cache: cache)).to be(false)
+  end
+
+  it "stops reading an answer larger than the cap" do
+    stub_request(:get, "https://clerk.example.test/v1/environment").to_return(status: 200, body: "x" * (described_class::MAX_BYTES + 1))
+    expect { described_class.fetch_user_settings("https://clerk.example.test") }.to raise_error(IOError, /too large/)
+    expect(described_class.safe?(issuer: issuer, cache: cache)).to be(false)
   end
 
   it "answers once per request" do

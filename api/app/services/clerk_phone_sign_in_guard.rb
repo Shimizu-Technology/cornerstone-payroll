@@ -69,7 +69,7 @@ module ClerkPhoneSignInGuard
   # The Frontend API origin, resolved exactly as token verification resolves it
   # (CLERK_ISSUER, else the publishable key or instance id).
   def default_issuer
-    ClerkTokenVerifier.new.send(:clerk_issuer)
+    ClerkTokenVerifier.new.clerk_issuer
   end
 
   # A development instance's Frontend API needs a dev browser token first.

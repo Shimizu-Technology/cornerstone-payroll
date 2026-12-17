@@ -1170,5 +1170,13 @@ RSpec.describe "Resetting someone's two-step sign-in", type: :request do
       inventory = TwoStepSignInReset.inventory(account, keep_phone: "+16715550123")
       expect(inventory["phone_numbers"]).to eq([ "idn_second" ])
     end
+
+    it "is refused by the service itself, not only the endpoint" do
+      expect {
+        TwoStepSignInReset.new(actor: org_admin, user: phone_login, operation_id: SecureRandom.uuid, actor_session_id: "sess_x",
+          identity_check_method: "in_person", clerk: clerk).call
+      }.to raise_error(TwoStepSignInReset::Refused) { |e| expect(e.code).to eq(:phone_login_use_replace) }
+      expect(clerk).not_to have_received(:disable_mfa)
+    end
   end
 end
