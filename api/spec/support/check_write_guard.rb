@@ -4,8 +4,8 @@
 # application code (app/ or lib/) makes, with whether CheckWriteLock was held
 # for that row's company at that moment. Check-row writes: a check event, any
 # write to a standalone check, a paycheck write that sets its check number,
-# date, memo, print or prepared marks, or void, and a new paycheck that
-# already carries a check number. Writes made by spec setup
+# date, memo, print or prepared marks, or void, a new paycheck that
+# already carries a check number, and a check's non-clearing proof. Writes made by spec setup
 # (factories, update_columns in the example) have no app frame and are not
 # recorded.
 #
@@ -30,6 +30,7 @@ module CheckWriteGuard
   PAYCHECK_COLUMNS = %w[check_number check_date check_memo check_printed_at check_prepared_at check_print_count voided].freeze
   WRITES = [
     /\AINSERT INTO "check_events"/,
+    /\AINSERT INTO "check_non_clearing_proofs"/,
     /\A(?:INSERT INTO|UPDATE|DELETE FROM) "non_employee_checks"/,
     /\AUPDATE "payroll_items" SET [^;]*?"(?:#{PAYCHECK_COLUMNS.join('|')})" =/,
     /\AINSERT INTO "payroll_items" .*"check_number".* ON CONFLICT/m

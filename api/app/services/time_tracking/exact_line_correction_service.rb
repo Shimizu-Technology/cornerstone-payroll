@@ -152,6 +152,11 @@ module TimeTracking
     def fetch_remote_proof
       @source.reload
       @import.reload
+      # p5.04: a retired AIRE source is never asked while the detached gate is on.
+      gate = Timekeeping::Retirement::DetachedCheckCorrectionGate
+      if !@source.active? && gate.flag_on? && gate.enabled_for?(@source.company)
+        raise ArgumentError, "Source ownership or availability changed"
+      end
       validate_actor!
       validate_batch!(@import)
       binding = remote_binding
