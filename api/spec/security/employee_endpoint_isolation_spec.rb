@@ -170,6 +170,10 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
     [ "GET",    "/api/v1/employee/time_only/summary/pdf" ] =>
       { kind: :account, access: :read, feature: :phone_clock, demo_only: true },
     [ "POST",   "/api/v1/employee/activation" ] =>
+      { kind: :public, access: :write, feature: :portal },
+    [ "GET",    "/api/v1/employee/phone_sign_in" ] =>
+      { kind: :public, access: :read, feature: :portal },
+    [ "POST",   "/api/v1/employee/phone_sign_in" ] =>
       { kind: :public, access: :write, feature: :portal }
   }.freeze
 
@@ -202,9 +206,33 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       "Non-link employee route(s) not actually exercised in #{dimension} dimension: #{missing.inspect}"
   end
 
+  # Phone sign-in's first step takes no session: whatever session, link or
+  # support grant rides along, a right password gives no ticket where no
+  # company has the setting on, and the answer names no one.
+  def exercise_phone_sign_in!(dimension, headers)
+    allow(ClerkPhoneSignInGuard).to receive(:safe?).and_return(true)
+    allow_any_instance_of(EmployeeLinks::PhoneSignInAttempts).to receive(:take).and_return(:ok)
+    # The suite's Clerk double: asking it for a ticket would raise.
+    allow(ClerkInvitationService.new).to receive(:verify_password).and_return(:verified)
+
+    get "/api/v1/employee/phone_sign_in", headers: headers
+    expect(response.parsed_body).to eq("available" => false), "#{dimension}: phone sign-in offered: #{response.body}"
+
+    origin = { "Origin" => alpha_origin }
+    post "/api/v1/employee/phone_sign_in", params: { phone: "+16715550123", password: "Fictional-Pass-2026" }, headers: headers.merge(origin), as: :json
+    if headers.key?(ViewAsGrant::HEADER)
+      expect(response).to have_http_status(:forbidden), "#{dimension}: phone sign-in returned #{response.status}"
+    else
+      expect(response).to have_http_status(:unprocessable_content), "#{dimension}: phone sign-in returned #{response.status}"
+      expect(response.parsed_body.keys).to contain_exactly("error", "code")
+    end
+  end
+
   # p2.01 destinations. The dimension's login holds no time-only grant, so the
   # workspace list names none, and another login's real grant opens nothing.
   def exercise_time_only_destinations!(dimension, headers)
+    exercise_phone_sign_in!(dimension, headers)
+
     get "/api/v1/employee/workspaces", headers: headers
     if response.status == 200
       expect(response.parsed_body).to include("staff_console_url" => nil, "time_only_grants" => []),

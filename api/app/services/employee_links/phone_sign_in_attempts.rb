@@ -89,9 +89,12 @@ module EmployeeLinks
       add = -> { @cache.increment(key, 1, expires_in: WINDOW + 1.minute) }
       return add.call unless @cache.is_a?(SolidCache::Store)
 
-      SolidCache::Entry.transaction do
-        SolidCache::Entry.connection.execute("SELECT pg_advisory_xact_lock(#{Digest::SHA256.digest(key).unpack1("q>")})")
-        add.call
+      # with_connection gives the connection back before Clerk is called.
+      SolidCache::Entry.with_connection do |connection|
+        connection.transaction do
+          connection.execute("SELECT pg_advisory_xact_lock(#{Digest::SHA256.digest(key).unpack1("q>")})")
+          add.call
+        end
       end
     end
 

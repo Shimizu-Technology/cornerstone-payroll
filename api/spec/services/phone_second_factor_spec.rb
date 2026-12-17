@@ -38,7 +38,11 @@ RSpec.describe PhoneSecondFactor do
 
     it "accepts a password with a text code to the sign-in phone, or with an authenticator app" do
       expect(described_class.acceptable?(phone_login, summary)).to be(true)
-      expect(described_class.acceptable?(phone_login, summary(totp: true, phones: [ [ "+16715550123", false ] ]))).to be(true)
+      expect(described_class.acceptable?(phone_login, summary(totp: true))).to be(true)
+    end
+
+    it "refuses a phone no longer kept for the second step, even with an authenticator app" do
+      expect(described_class.acceptable?(phone_login, summary(totp: true, phones: [ [ "+16715550123", false ] ]))).to be(false)
     end
 
     it "refuses an account that gained an email, a social login or another sign-in phone after it was linked" do

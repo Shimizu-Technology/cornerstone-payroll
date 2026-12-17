@@ -51,7 +51,8 @@ module EmployeeLinks
     # auth bootstrap and the supervisor workspace.
     def employee_companies_for_login(user)
       user.employee_account_links.portal_eligible.active.includes(company: :organization).filter_map do |link|
-        link.company if link.portal_enabled? && EmployeeLinks.demo_boundary_allows?(user, link.company) &&
+        link.company if link.portal_enabled? && EmployeeLinks.phone_login_allowed_at?(user, link.company) &&
+          EmployeeLinks.demo_boundary_allows?(user, link.company) &&
           EmployeeLinks.demo_address_listed?(user, link.company)
       end.uniq
     end

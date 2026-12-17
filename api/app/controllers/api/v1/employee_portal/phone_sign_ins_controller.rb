@@ -22,7 +22,9 @@ module Api
         FAILED = "That phone number and password don't match. Check them and try again, or ask your manager for help."
         UNAVAILABLE = "Phone sign-in isn't available right now. Try again later."
         # Clerk's password check takes longer for a real account, so refusals
-        # wait for the next full step (EmployeeLinks::ResponseFloor).
+        # wait for the next full step (EmployeeLinks::ResponseFloor). A request
+        # stopped before that check (nothing to check, or over a limit) doesn't
+        # wait: it looked up no login, so its timing says nothing.
         REFUSAL_STEP = 1.5
 
         def show
@@ -39,7 +41,7 @@ module Api
           result = EmployeeLinks::PhoneSignIn.call(phone: link_body_param(:phone), password: link_body_param(:password),
             ip: Rack::Attack.throttle_ip(Rack::Attack::Request.new(request.env)), device_token: link_body_param(:device_token),
             site_company: site_company)
-          wait_for_response_floor(step: REFUSAL_STEP) unless result.outcome.in?(%i[ticket invalid])
+          wait_for_response_floor(step: REFUSAL_STEP) unless result.outcome.in?(%i[ticket invalid limited])
           case result.outcome
           when :ticket then render json: { ticket: result.ticket }
           when :limited

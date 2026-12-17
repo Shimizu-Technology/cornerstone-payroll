@@ -960,8 +960,11 @@ RSpec.describe "Employee app phone sign-in", type: :request do
 
       azp = EmployeeLinkHelpers::APP_URL
       expect(EmployeeLinks.openable?(user, link, azp: azp)).to be(true)
-      allow(EmployeeLinks).to receive(:phone_login_allowed_at?).with(user, link.company).and_return(false)
+      expect(EmployeeLinks::AppUrl.employee_companies_for_login(user)).to eq([ link.company ])
+      allow(EmployeeLinks).to receive(:phone_login_allowed_at?).and_return(false)
       expect(EmployeeLinks.openable?(user, link, azp: azp)).to be(false)
+      expect(EmployeeLinks::AppUrl.employee_companies_for_login(user)).to be_empty
+      expect(Timekeeping::TimeOnly.grantable?(user, link.company)).to be(false)
     end
 
     it "refuses staff, client and email logins, even with the right password for their Clerk account" do

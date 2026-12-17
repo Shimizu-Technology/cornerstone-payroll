@@ -46,8 +46,9 @@ RSpec.describe EmployeeLinks::PhoneSignInAttempts do
     solid = instance_double(SolidCache::Store, increment: 1)
     allow(solid).to receive(:is_a?) { |type| type == SolidCache::Store }
     connection = instance_double(ActiveRecord::ConnectionAdapters::PostgreSQLAdapter)
-    entry = class_double(ActiveRecord::Base, connection: connection)
-    allow(entry).to receive(:transaction).and_yield
+    allow(connection).to receive(:transaction).and_yield
+    entry = class_double(ActiveRecord::Base)
+    allow(entry).to receive(:with_connection).and_yield(connection)
     stub_const("SolidCache::Entry", entry)
     expect(connection).to receive(:execute).with(/\ASELECT pg_advisory_xact_lock\(-?\d+\)\z/).exactly(4).times
     expect(described_class.new("+16715550123", ip: "203.0.113.5", cache: solid, now: now).take).to eq(:ok)
