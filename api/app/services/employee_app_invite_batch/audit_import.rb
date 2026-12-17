@@ -25,11 +25,19 @@ class EmployeeAppInviteBatch
       missing(company, known).exists?
     end
 
+    # A newer group an older process started, which marks nothing in the tables.
+    def superseded?(group)
+      AuditLog.where(company_id: group.company_id, action: QUEUED, created_at: group.started_at..)
+        .where("id > ?", group.queued_audit_log_id).exists?
+    end
+
     # Results and the finish an older process recorded for a group still open.
+    # Reads only what isn't stored yet: the page polls this.
     def progress!(group)
       return if group.finished_at
 
-      rows = audit_rows(group, RESULT).pluck(:record_id, :subject_name, :metadata, :created_at)
+      stored = EmployeeAppInviteGroupResult.where(employee_app_invite_group_id: group.id, company_id: group.company_id)
+      rows = audit_rows(group, RESULT).where.not(record_id: stored.select(:employee_id)).pluck(:record_id, :subject_name, :metadata, :created_at)
       if rows.any?
         EmployeeAppInviteGroupResult.insert_all(rows.map do |employee_id, name, metadata, created_at|
           { company_id: group.company_id, employee_app_invite_group_id: group.id, employee_id: employee_id,

@@ -63,11 +63,12 @@ class EmployeeAppInviteBatch
         replayed = true
         next
       end
-      raise EmployeeLinks::Error, ALREADY_RUNNING if latest(company)&.running?
+      newest = EmployeeAppInviteGroup.where(company_id: company.id).order(queued_audit_log_id: :desc).first
+      raise EmployeeLinks::Error, ALREADY_RUNNING if newest && new(newest).running?
 
       # Anything still open has stopped; this group takes over.
       EmployeeAppInviteGroup.open.where(company_id: company.id).update_all(superseded_at: Time.current, updated_at: Time.current)
-      batch = new(create_group!(company, actor, operation, employee_ids, request_key, request))
+      batch = new(create_group!(company, actor, operation, employee_ids, request_key, request), import: false)
     end
     # A replay of a group that never started (its job was lost) queues it again.
     batch.enqueue! if !replayed || (batch.running? && batch.results.empty?)
@@ -127,9 +128,10 @@ class EmployeeAppInviteBatch
     group && new(group)
   end
 
-  def initialize(group)
+  # import: false for a group just created, which has nothing to copy.
+  def initialize(group, import: true)
     @group = group
-    AuditImport.progress!(group) unless Current.view_as_grant
+    AuditImport.progress!(group) if import && !Current.view_as_grant
   end
 
   def id = group.queued_audit_log_id
@@ -142,8 +144,11 @@ class EmployeeAppInviteBatch
     @actor ||= group.started_by_user
   end
 
+  Row = Data.define(:employee_id, :employee_name, :outcome, :message, :staff_only, :created_at)
+
   def results
-    EmployeeAppInviteGroupResult.where(employee_app_invite_group_id: group.id, company_id: company_id).order(:id).to_a
+    EmployeeAppInviteGroupResult.where(employee_app_invite_group_id: group.id, company_id: company_id).order(:id)
+      .pluck(*Row.members).map { |values| Row.new(*values) }
   end
 
   def enqueue!
@@ -160,8 +165,10 @@ class EmployeeAppInviteBatch
     enqueue!
   end
 
+  # Asked before each person, so it never reloads the group's employee list.
   def superseded?
-    group.reload.superseded_at.present?
+    EmployeeAppInviteGroup.where(id: group.id, company_id: company_id).where.not(superseded_at: nil).exists? ||
+      AuditImport.superseded?(group)
   end
 
   def remaining_ids(rows = results)

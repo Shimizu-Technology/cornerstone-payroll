@@ -96,6 +96,43 @@ RSpec.describe EmployeeAppInviteBatch::AuditImport do
     end
   end
 
+  it "stops an already imported group when a previous release's web process starts a newer one" do
+    queued = old_queued!
+    batch = EmployeeAppInviteBatch.find(company, queued.id)
+    old_queued!(request_key: SecureRandom.uuid)
+
+    expect(EmployeeAppInviteGroup.sole.superseded_at).to be_nil
+    batch.process_slice!
+    expect(EmployeeLinks::InviteEmail).not_to have_received(:deliver)
+    expect(batch.results.map(&:message).uniq).to eq([ EmployeeAppInviteBatch::SUPERSEDED ])
+  end
+
+  it "counts what an old worker did just before it let go of the group" do
+    queued = old_queued!
+    EmployeeAppInviteBatch.find(company, queued.id)
+    job = EmployeeAppInviteBatchJob.new(company.id, queued.id)
+    allow(job).to receive(:with_batch_lock).and_wrap_original do |lock, *args, &block|
+      people.each { |person| old_result!(queued.id, person) }
+      old_finished!(queued.id)
+      lock.call(*args, &block)
+    end
+
+    job.perform_now
+    expect(EmployeeLinks::InviteEmail).not_to have_received(:deliver)
+    expect(EmployeeAppInviteBatch.find(company, queued.id).payload).to include(state: "finished", done: 3, sent: 3)
+    expect(AuditLog.where(company: company, action: EmployeeAppInviteBatch::RESULT).count).to eq(3)
+    expect(AuditLog.where(company: company, action: EmployeeAppInviteBatch::FINISHED).count).to eq(1)
+  end
+
+  it "copies each result once, so later looks write nothing" do
+    queued = old_queued!
+    old_result!(queued.id, people.first)
+    EmployeeAppInviteBatch.find(company, queued.id)
+
+    expect(EmployeeAppInviteGroupResult).not_to receive(:insert_all)
+    expect(EmployeeAppInviteBatch.find(company, queued.id).payload).to include(done: 1)
+  end
+
   it "imports two old groups in order, with only the newer one open, and is safe to repeat" do
     old_queued!
     newer = old_queued!(request_key: SecureRandom.uuid)
@@ -119,5 +156,18 @@ RSpec.describe EmployeeAppInviteBatch::AuditImport do
     allow(Current).to receive(:view_as_grant).and_return(instance_double(ViewAsGrant))
     expect(EmployeeAppInviteBatch.latest(company)).to be_nil
     expect(EmployeeAppInviteGroup.count).to eq(0)
+  end
+
+  it "shows what's stored for an open group during a view-only support session, without copying more" do
+    queued = old_queued!
+    old_result!(queued.id, people.first)
+    EmployeeAppInviteBatch.find(company, queued.id)
+    old_result!(queued.id, people.second)
+
+    allow(Current).to receive(:view_as_grant).and_return(instance_double(ViewAsGrant))
+    ActiveRecord::Base.while_preventing_writes do
+      expect(EmployeeAppInviteBatch.latest(company).payload).to include(state: "running", done: 1)
+      expect(EmployeeAppInviteBatch.find(company, queued.id).payload).to include(done: 1)
+    end
   end
 end
