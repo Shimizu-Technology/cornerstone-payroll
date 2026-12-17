@@ -1,6 +1,6 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useRunWithFeedback } from '@/components/ui/run-with-feedback';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { checksApi, type CheckDeliveryMethod } from '@/services/api';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -46,6 +46,7 @@ export function RecordChecksIssuedDialog({ payPeriodId, checks, payDate, readOnl
   const [note, setNote] = useState('');
   const [attested, setAttested] = useState(false);
   const [detailsChanged, setDetailsChanged] = useState(false);
+  const confirmAgainId = useId();
   const [yearConfirmed, setYearConfirmed] = useState(false);
   const [serverYearMessage, setServerYearMessage] = useState<string | null>(null);
   const [changedNotice, setChangedNotice] = useState<ReviewChangedNotice | null>(null);
@@ -134,24 +135,24 @@ export function RecordChecksIssuedDialog({ payPeriodId, checks, payDate, readOnl
         <ReviewedChecks rows={rows} loading={review.loading} error={review.error} onRetry={() => void review.reload()} changedNotice={changedNotice} />
         {footnote && <p className="text-xs leading-5 text-neutral-600">{footnote}</p>}
         <div className="grid gap-4 sm:grid-cols-2">
-          <Input label="Issue date" type="date" value={deliveredOn} onChange={(event) => { setDeliveredOn(event.target.value); setServerYearMessage(null); setYearConfirmed(false); askAgain(); }} />
-          <Select label="How they were issued" value={deliveryMethod} onChange={(event) => { setDeliveryMethod(event.target.value as CheckDeliveryMethod); askAgain(); }}>
+          <Input label="Issue date" type="date" disabled={saving} value={deliveredOn} onChange={(event) => { setDeliveredOn(event.target.value); setServerYearMessage(null); setYearConfirmed(false); askAgain(); }} />
+          <Select label="How they were issued" disabled={saving} value={deliveryMethod} onChange={(event) => { setDeliveryMethod(event.target.value as CheckDeliveryMethod); askAgain(); }}>
             <option value="hand_delivery">Hand delivery</option>
             <option value="mail">Mailed</option>
             <option value="courier">Courier / delivery service</option>
             <option value="other">Other documented method</option>
           </Select>
-          <Input className="sm:col-span-2" label="Reference (optional)" helperText="Mail receipt, courier reference, or internal handoff reference." value={evidenceReference} onChange={(event) => setEvidenceReference(event.target.value)} />
-          <Input className="sm:col-span-2" label="Note (optional)" value={note} onChange={(event) => setNote(event.target.value)} />
+          <Input className="sm:col-span-2" label="Reference (optional)" helperText="Mail receipt, courier reference, or internal handoff reference." disabled={saving} value={evidenceReference} onChange={(event) => setEvidenceReference(event.target.value)} />
+          <Input className="sm:col-span-2" label="Note (optional)" disabled={saving} value={note} onChange={(event) => setNote(event.target.value)} />
         </div>
         <label className="flex min-h-11 items-start gap-3 rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm leading-5 text-primary-900">
-          <input className="mt-0.5 h-5 w-5 shrink-0" type="checkbox" checked={attested} disabled={!rows} aria-describedby={detailsChanged ? 'confirm-again' : undefined} onChange={(event) => { setAttested(event.target.checked); setDetailsChanged(false); }} />
+          <input className="mt-0.5 h-5 w-5 shrink-0" type="checkbox" checked={attested} disabled={saving || !rows} aria-describedby={detailsChanged ? confirmAgainId : undefined} onChange={(event) => { setAttested(event.target.checked); setDetailsChanged(false); }} />
           <span>I confirm {count === 1 ? 'this check was' : `these ${count} checks were`} released using the method and date above. Any linked time tracking hours will be marked as paid.</span>
         </label>
-        {detailsChanged && <p id="confirm-again" role="status" className="text-sm font-medium text-amber-800">You changed the date or method. Confirm again.</p>}
+        <p id={confirmAgainId} role="status" className="text-sm font-medium text-amber-800">{detailsChanged && 'You changed the date or method. Confirm again.'}</p>
         {yearMessage && (
           <label className="flex min-h-11 items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm leading-5 text-amber-950">
-            <input className="mt-0.5 h-5 w-5 shrink-0" type="checkbox" checked={yearConfirmed} onChange={(event) => setYearConfirmed(event.target.checked)} aria-label="Confirm the issue year" />
+            <input className="mt-0.5 h-5 w-5 shrink-0" type="checkbox" checked={yearConfirmed} disabled={saving} onChange={(event) => setYearConfirmed(event.target.checked)} aria-label="Confirm the issue year" />
             <span>{yearMessage}</span>
           </label>
         )}
