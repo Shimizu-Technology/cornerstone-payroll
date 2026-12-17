@@ -35,13 +35,12 @@ function writeSignedIn(signedIn: boolean): void {
 }
 
 // Signing in re-renders the routes, which then open `redirectTo` (see AppRoutes).
-function DevPreviewSignInForm({ phoneNumber }: { redirectTo: string; phoneNumber?: string }): ReactElement {
+function DevPreviewSignInForm(): ReactElement {
   const { previewSignIn } = useEmployeeAuth();
   return (
     <div className="space-y-4 rounded-[18px] border border-dashed border-neutral-300 bg-neutral-50 p-4" data-testid="dev-preview-sign-in">
       <h1 className="emp-h1">Sign in</h1>
       <p className="text-neutral-600">Clerk's sign-in shows here. This local preview has no Clerk key.</p>
-      {phoneNumber && <p className="text-neutral-600" data-testid="dev-preview-sign-in-phone">Clerk texts a code to {phoneNumber}.</p>}
       <EmpButton block onClick={() => previewSignIn?.()}>
         Continue as preview employee
       </EmpButton>
@@ -142,6 +141,16 @@ export function DevPreviewAuthProvider({ children }: { children: ReactNode }): R
       setSignedIn(false);
     },
     SignInForm: DevPreviewSignInForm,
+    // Stands in for Clerk's texted code: 424242 is right, anything else is wrong.
+    beginPhoneSignIn: async () => ({
+      verify: async (code) => {
+        if (code !== '424242') return 'wrong';
+        writeSignedIn(true);
+        setSignedIn(true);
+        return null;
+      },
+      resend: async () => null,
+    }),
     SignUpForm: DevPreviewSignUpForm,
     stepUp,
     openAccountSettings: () => setSettingsOpen(true),

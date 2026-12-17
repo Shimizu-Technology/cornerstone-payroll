@@ -39,6 +39,9 @@ module EmployeeLinks
       @invitations = invitations
     end
 
+    # Never shows the password, whatever prints this.
+    def inspect = "#<#{self.class}>"
+
     def call
       # About the number and password alone, before the invite check, so they reveal nothing.
       return Result.new(outcome: :phone_unsupported) unless @phone && PhoneSignInRegions.allowed?(@phone)

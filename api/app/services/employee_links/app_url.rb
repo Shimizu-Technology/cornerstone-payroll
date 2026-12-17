@@ -51,7 +51,8 @@ module EmployeeLinks
     # auth bootstrap and the supervisor workspace.
     def employee_companies_for_login(user)
       user.employee_account_links.portal_eligible.active.includes(company: :organization).filter_map do |link|
-        link.company if link.portal_enabled? && EmployeeLinks.demo_boundary_allows?(user, link.company) &&
+        link.company if link.portal_enabled? && EmployeeLinks.phone_login_allowed_at?(user, link.company) &&
+          EmployeeLinks.demo_boundary_allows?(user, link.company) &&
           EmployeeLinks.demo_address_listed?(user, link.company)
       end.uniq
     end
@@ -73,6 +74,19 @@ module EmployeeLinks
         url = origin_for(company)
         { company_id: company.id, company_name: company.name, url: url } if url
       end
+    end
+
+    # Whether a browser Origin is the employee app's: an enabled client
+    # subdomain or the shared EMPLOYEE_APP_URL. Outside production, also the
+    # local development servers.
+    def app_origin?(origin)
+      return false unless origin.is_a?(String) && origin.present?
+      return true if TenantSubdomainRegistry.enabled_origin_company_id(origin)
+
+      shared = TenantSubdomainRegistry.https_url(ENV["EMPLOYEE_APP_URL"].to_s.strip)
+      return true if shared && origin == URI(shared).origin.downcase
+
+      !Rails.env.production? && PayrollCors.static_origin?(origin)
     end
 
     # The company's address is turned on, so its origin may sign in and call

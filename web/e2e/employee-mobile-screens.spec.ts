@@ -563,14 +563,22 @@ test.describe('signing up on a phone', () => {
     await snap(page, '24-sign-up-phone', true);
     await page.getByRole('button', { name: 'Create account' }).click();
 
-    // Clerk's sign-in, with the number filled in, texts the code.
+    // The phone sign-in, with the number filled in: password, then the texted code.
     await expect(page).toHaveURL(/\/sign-up\/phone/);
-    await expect(page.getByTestId('dev-preview-sign-in-phone')).toContainText('+16715550123');
+    await expect(page.getByLabel('Mobile number')).toHaveValue('+16715550123');
+    await expectPhoneBasics(page);
+    await snap(page, '25-phone-sign-in', true);
     const activations = log.requests.filter((r) => r.path === '/employee/activation');
     expect(activations).toHaveLength(1);
     expect(activations[0].body).toEqual({ code: 'ABCDEFGHJK', date_of_birth: '1990-04-07', ssn_last4: '1234', phone: '+16715550123',
       password: 'Fictional-Pass-2026', terms_version: 'test-v1' });
-    await page.getByRole('button', { name: 'Continue as preview employee' }).click();
+    await page.getByLabel('Password').fill('Fictional-Pass-2026');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Enter the code' })).toBeVisible();
+    await expectPhoneBasics(page);
+    await snap(page, '26-phone-code', true);
+    await page.getByLabel('Code').fill('424242');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Hi, Tala' })).toBeVisible();
   });
 

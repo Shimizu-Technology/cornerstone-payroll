@@ -36,6 +36,7 @@ module ClientOperatingProfiles
     # Profile flags that turn on a plan-gated module (Portals & HR).
     ENTITLEMENT_GATED_IDS = ([ EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL ] | EmployeeAppSwitch::KEYS).freeze
     LIFECYCLE_MODE = "client_portal.employee_lifecycle_mode"
+    PHONE_SIGN_IN = "employee_portal.phone_sign_in"
 
     def initialize(company:, actor:, effective_on:, changes:, reason:, lock_version:, reset_override_keys: nil,
       adopt_firm_defaults: false)
@@ -51,6 +52,7 @@ module ClientOperatingProfiles
 
     def call
       validate_request!
+      check_phone_sign_in!
       Company.transaction(requires_new: true) do
         # Organization FOR SHARE before the company, matching the entitlement
         # writers, so the re-read in save_profile! sees a committed plan.
@@ -62,6 +64,7 @@ module ClientOperatingProfiles
         unless @lock_version == (previous&.lock_version || 0)
           raise Conflict, "The operating profile changed. Reload the latest version before saving."
         end
+        confirm_phone_sign_in_check!
 
         blocked = blocked_lifecycle_revert_profile
         next save_profile!(blocked, amend: true) if blocked
@@ -80,6 +83,39 @@ module ClientOperatingProfiles
     end
 
     private
+
+    # Phone sign-in turns on only once a phone sign-up works at Clerk and its
+    # password can't be reset by text. It calls Clerk, so it runs before any
+    # lock, for someone allowed to make the change (checked again under them).
+    # A save that starts today can turn on today's version and any scheduled
+    # one, so it's skipped only when all of them already have it on.
+    def check_phone_sign_in!
+      return unless @changes[PHONE_SIGN_IN] == true
+
+      authorize!
+      return if phone_sign_in_on_from_today?
+
+      result = PhoneSignInReadiness.check
+      raise Invalid, "Phone sign-in can't be turned on yet. #{result.problem}" unless result.ready?
+
+      @phone_sign_in_checked = true
+    end
+
+    # Under the company's lock: if the check was skipped because the setting
+    # was already on, and another save has turned it off since, stop.
+    def confirm_phone_sign_in_check!
+      return if @changes[PHONE_SIGN_IN] != true || @phone_sign_in_checked || phone_sign_in_on_from_today?
+
+      raise Conflict, "The operating profile changed. Reload the latest version before saving."
+    end
+
+    def phone_sign_in_on_from_today?
+      # Uncached: the second read, under the lock, must not replay the first.
+      versions = ClientOperatingProfile.uncached do
+        @company.client_operating_profiles.where("ends_on IS NULL OR ends_on >= ?", PayrollBusinessClock.today).to_a
+      end
+      versions.any? && versions.all? { |version| version.option_value(PHONE_SIGN_IN) == true }
+    end
 
     def provenance_only?
       @changes.empty?

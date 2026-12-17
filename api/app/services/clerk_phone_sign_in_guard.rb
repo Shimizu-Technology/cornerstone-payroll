@@ -2,14 +2,18 @@
 
 require "net/http"
 
-# Phone sign-in is a password, then a text code to the same phone
-# (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md §4). That is two factors only while
-# Clerk never takes a text code to a phone as a *first* factor: no phone
-# code sign-in and no password reset by phone, or a SIM swap alone would pass
-# both steps. This reads the instance's own public sign-in settings (the
+# Phone sign-in is a password Payroll's server checks with Clerk, then a text
+# code Clerk asks for (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md §4). That is two
+# factors only while nobody can start a Clerk sign-in from the phone itself.
+# With phone sign-in on, Clerk resets a phone-only account's password by text
+# and won't reserve its phone for the second step, and its settings show
+# neither. So this reads the instance's own public sign-in settings (the
 # Frontend API environment every browser loads) and answers true only when
-# the phone is a sign-in identifier, a text code is its second factor, its
-# list of first factors is empty, and passwords are on.
+# the phone is NOT a sign-in identifier, a text code is a second factor and
+# never a first one, and passwords are on.
+#
+# Settings can't prove a sign-up works, so turning the company setting on also
+# tries it all on a throwaway account (PhoneSignInReadiness).
 #
 # A pass is cached for CACHE_TTL; a refusal or an unreadable answer isn't,
 # and refuses (fails closed). Either answer holds for the rest of the request
@@ -55,7 +59,7 @@ module ClerkPhoneSignInGuard
     phone = user_settings.dig("attributes", "phone_number")
     password = user_settings.dig("attributes", "password")
     phone.is_a?(Hash) && password.is_a?(Hash) && password["enabled"] == true &&
-      phone["enabled"] == true && phone["used_for_first_factor"] == true &&
+      phone["enabled"] == true && phone["used_for_first_factor"] == false &&
       phone["first_factors"].is_a?(Array) && phone["first_factors"].empty? &&
       phone["used_for_second_factor"] == true && Array(phone["second_factors"]).include?("phone_code")
   end

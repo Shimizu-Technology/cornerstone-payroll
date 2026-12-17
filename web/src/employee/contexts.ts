@@ -12,6 +12,15 @@ export function useBrand(): EmployeeBrand {
 /** Where signing out lands; /sign-up/done signs in again and finishes a sign-up. */
 export type SignOutDestination = '/' | '/claim' | '/sign-up/done';
 
+/** Why a texted code didn't finish a phone sign-in. */
+export type PhoneCodeProblem = 'wrong' | 'expired' | 'too_many' | 'failed';
+
+/** A phone sign-in waiting for its texted code. Each answers null when it worked. */
+export interface PhoneCodeStep {
+  verify: (code: string) => Promise<PhoneCodeProblem | null>;
+  resend: () => Promise<PhoneCodeProblem | null>;
+}
+
 export interface EmployeeAuthValue {
   isSignedIn: boolean;
   /** The signed-in account's email, or its phone number for a phone sign-in login. For display only. */
@@ -21,11 +30,13 @@ export interface EmployeeAuthValue {
   /** The account has a second sign-in step set up (Clerk's twoFactorEnabled). Unknown in the preview. */
   secondStepSetUp?: boolean;
   signOut: (redirectTo?: SignOutDestination) => Promise<void>;
+  /** The sign-in form. `redirectTo` is the app path to open after signing in. */
+  SignInForm: ComponentType<{ redirectTo: string }>;
   /**
-   * The sign-in form. `redirectTo` is the app path to open after signing in.
-   * `phoneNumber` fills in the phone for a phone sign-up's first sign-in.
+   * Starts a phone sign-in from the API's ticket and texts the code (phoneSignIn.tsx).
+   * Throws when Clerk won't start it, or doesn't ask for the code.
    */
-  SignInForm: ComponentType<{ redirectTo: string; phoneNumber?: string }>;
+  beginPhoneSignIn: (ticket: string) => Promise<PhoneCodeStep>;
   /** Clerk's sign-up, opened from the invitation link the API returns. `redirectTo` opens after. */
   SignUpForm: ComponentType<{ redirectTo: string }>;
   /**

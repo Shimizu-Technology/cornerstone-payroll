@@ -6,7 +6,7 @@
 # locks out a login that already uses it.
 module PhoneSignInRegions
   CONFIG_PATH = Rails.root.join("config/phone_sign_in_regions.yml")
-  DEFAULT = "US,GU,MP"
+  DEFAULT = "US,GU"
   E164 = /\A\+[1-9]\d{6,14}\z/
 
   module_function

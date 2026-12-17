@@ -273,17 +273,18 @@ RSpec.describe "Employee app phone sign-in", type: :request do
     it "refuses a number from a region that isn't on before any check, naming the allowed places" do
       invite = printed_code!(employee)
 
-      [ "+44 20 7946 0958", "555-0123", "671-055-0123", "416 555 0123" ].each do |phone|
+      [ "+44 20 7946 0958", "555-0123", "671-055-0123", "416 555 0123", "670 555 0123" ].each do |phone|
         phone_activation(employee, code: invite.code, phone: phone)
         expect(response).to have_http_status(:unprocessable_content)
         expect(response.parsed_body).to include("code" => "phone_number_unsupported",
-          "regions" => [ "Guam", "Northern Mariana Islands", "United States" ])
+          "regions" => [ "Guam", "United States" ])
       end
       expect(clerk).not_to have_received(:create_phone_user)
       expect(invite.link.reload.failed_activation_attempts).to eq(0)
     end
 
-    it "accepts a Northern Mariana Islands number" do
+    it "accepts a Northern Mariana Islands number once that region is on" do
+      allow(PhoneSignInRegions).to receive(:enabled).and_return(%w[GU MP US])
       invite = printed_code!(employee)
       phone_activation(employee, code: invite.code, phone: "670 555 0123")
 
@@ -683,8 +684,24 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       phone_clerk_user!("user_phone_1")
       get "/api/v1/auth/me", headers: phone_session
 
-      expect(response).to have_http_status(:unauthorized)
+      expect(response.parsed_body).to include("mfa_required" => true, "mfa_verified" => false)
+      expect(response.parsed_body).not_to have_key("user")
       expect(invite.link.reload).to be_invited
+    end
+
+    it "stops a bound phone login while the company has phone sign-in off, and lets it back in after" do
+      phone_clerk_user!("user_phone_1")
+      get "/api/v1/auth/me", headers: phone_session
+      expect(invite.link.reload).to be_active
+
+      allow_phone_sign_in!(company, allowed: false)
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "mfa_required")
+
+      allow_phone_sign_in!(company)
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:ok)
     end
 
     context "with two-step sign-in required" do
@@ -783,6 +800,376 @@ RSpec.describe "Employee app phone sign-in", type: :request do
       expect_sign_in_phone
       expect(clerk).to have_received(:revoke_invitation).with("inv_1")
       expect(invite.link.reload.user).to have_attributes(email: nil, sign_in_phone_e164: PHONE, clerk_invitation_id: nil)
+    end
+  end
+
+  describe "signing in: the number and password, before any session" do
+    let(:cache) { ActiveSupport::Cache::MemoryStore.new }
+    let(:no_such_user) { EmployeeLinks::PhoneSignIn::NO_SUCH_USER }
+
+    before do
+      allow_phone_sign_in!(company)
+      allow(Rails).to receive(:cache).and_return(cache)
+      allow(clerk).to receive(:verify_password) { |subject, password| subject == "user_phone_1" && password == PASSWORD ? :verified : :wrong }
+      allow(clerk).to receive(:create_sign_in_ticket).with("user_phone_1").and_return("one-use-ticket")
+    end
+
+    # A phone sign-up whose Clerk account is as Payroll made it. bound: the
+    # person has signed in once and the link is active.
+    def phone_login!(bound: true)
+      invite = printed_code!(employee)
+      phone_activation(employee, code: invite.code)
+      account = phone_clerk_user!("user_phone_1")
+      allow(clerk).to receive(:lookup_user).with("user_phone_1").and_return(user: account)
+      get "/api/v1/auth/me", headers: phone_session if bound
+      invite.link.reload
+    end
+
+    def phone_sign_in(phone: "671-555-0123", password: PASSWORD, device: nil, ip: "203.0.113.5", headers: {}, query: "")
+      post "/api/v1/employee/phone_sign_in#{query}", params: { phone: phone, password: password, device_token: device }.compact.to_json,
+        headers: { "CONTENT_TYPE" => "application/json", "Origin" => EmployeeLinkHelpers::APP_URL, "REMOTE_ADDR" => ip }.merge(headers).compact
+    end
+
+    def expect_failed
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to eq("error" => Api::V1::EmployeePortal::PhoneSignInsController::FAILED, "code" => "phone_sign_in_failed")
+    end
+
+    it "answers a ticket for the right number and password, at sign-up's last step and afterwards" do
+      [ false, true ].each do |bound|
+        bound ? get("/api/v1/auth/me", headers: phone_session) : phone_login!(bound: false)
+        phone_sign_in
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body).to eq("ticket" => "one-use-ticket")
+        expect(response.headers["Cache-Control"]).to include("no-store")
+      end
+    end
+
+    it "gives one answer, after the same Clerk check, for a wrong password, an unknown number, and a login that may not sign in" do
+      link = phone_login!
+      phone_sign_in(password: "Wrong-Pass-2026")
+      expect_failed
+      expect(clerk).to have_received(:verify_password).with("user_phone_1", "Wrong-Pass-2026")
+
+      phone_sign_in(phone: "671 555 0177")
+      expect_failed
+      expect(clerk).to have_received(:verify_password).with(no_such_user, PASSWORD).once
+
+      allow_phone_sign_in!(company, allowed: false)
+      phone_sign_in
+      expect_failed
+      allow_phone_sign_in!(company)
+
+      company.update_columns(active: false)
+      phone_sign_in
+      expect_failed
+      company.update_columns(active: true)
+
+      link.user.update_columns(active: false)
+      phone_sign_in
+      expect_failed
+      expect(clerk).to have_received(:verify_password).with(no_such_user, PASSWORD).exactly(4).times
+      expect(clerk).not_to have_received(:create_sign_in_ticket)
+    end
+
+    it "never gives a ticket for an account Clerk wouldn't ask a text code of, or has locked or banned" do
+      phone_login!
+      open_phone = [ { "phone_number" => PHONE, "reserved_for_second_factor" => false, "verification" => { "status" => "verified" } } ]
+      [ { "phone_numbers" => open_phone }, { "phone_numbers" => open_phone, "totp_enabled" => true }, { "email_addresses" => [ { "email_address" => "added.later@example.net" } ] },
+        { "username" => "someone" }, { "locked" => true }, { "banned" => true } ].each do |change|
+        allow(clerk).to receive(:lookup_user).with("user_phone_1").and_return(user: phone_clerk_user!("user_phone_1", **change))
+        phone_sign_in
+        expect_failed
+      end
+      expect(clerk).not_to have_received(:create_sign_in_ticket)
+    end
+
+    it "stops a number after ten tries from one network, known or not, without asking Clerk again, and a right password doesn't start the count over" do
+      phone_login!
+      10.times { phone_sign_in(ip: "198.51.100.7") }
+      expect(response).to have_http_status(:ok)
+      phone_sign_in(ip: "198.51.100.7")
+      expect(response).to have_http_status(:too_many_requests)
+
+      [ PHONE, "+16715550177" ].each do |phone|
+        10.times { phone_sign_in(phone: phone, password: "Wrong-Pass-2026") }
+        expect_failed
+        phone_sign_in(phone: phone)
+        expect(response).to have_http_status(:too_many_requests)
+        expect(response.parsed_body).to include("code" => "phone_sign_in_limited")
+        expect(response.headers["Retry-After"].to_i).to be_between(1, 3600)
+      end
+      expect(clerk).to have_received(:verify_password).exactly(30).times
+    end
+
+    it "refuses when tries can't be counted, Clerk can't answer, or Clerk's settings aren't right" do
+      phone_login!
+      allow(clerk).to receive(:verify_password).and_return(nil)
+      phone_sign_in
+      expect(response).to have_http_status(:service_unavailable)
+
+      allow(clerk).to receive(:verify_password).and_return(:verified)
+      allow(cache).to receive(:increment).and_return(nil)
+      phone_sign_in
+      expect(response).to have_http_status(:service_unavailable)
+
+      allow(cache).to receive(:increment).and_call_original
+      allow(ClerkPhoneSignInGuard).to receive(:safe?).and_return(false)
+      phone_sign_in
+      expect(response).to have_http_status(:service_unavailable)
+      expect(clerk).not_to have_received(:create_sign_in_ticket)
+    end
+
+    it "never lets someone else's guesses stop the phone the employee normally signs in on" do
+      phone_login!
+      # The password alone gives no mark; a signed-in session, past the text code, does.
+      phone_sign_in
+      expect(response.parsed_body).not_to have_key("device_token")
+      get "/api/v1/employee/links", headers: phone_session
+      device = response.parsed_body.fetch("phone_device_token")
+
+      # Six networks use up every guess this number has.
+      6.times { |network| 10.times { phone_sign_in(password: "Wrong-Pass-2026", ip: "198.51.100.#{network}") } }
+      phone_sign_in(ip: "198.51.100.200")
+      expect(response).to have_http_status(:too_many_requests)
+
+      phone_sign_in(device: device, ip: "198.51.100.0")
+      expect(response).to have_http_status(:ok)
+
+      # The mark is no password, has its own ten tries, and is only this number's.
+      9.times { phone_sign_in(device: device, password: "Wrong-Pass-2026") }
+      expect_failed
+      phone_sign_in(device: device)
+      expect(response).to have_http_status(:too_many_requests)
+      marks = EmployeeLinks::PhoneSignInDevice
+      expect(marks.id_for(PHONE, device)).to be_present
+      expect(marks.id_for("+16715550177", device)).to be_nil
+      expect(marks.id_for(PHONE, "forged")).to be_nil
+    end
+
+    it "gives no device mark to a session that hasn't finished the text code" do
+      phone_login!
+      get "/api/v1/employee/links", headers: bearer("user_phone_1", fva: [ 0, -1 ], two_factor_enabled: true)
+      expect(response).not_to have_http_status(:ok)
+      expect(response.body).not_to include("phone_device_token")
+    end
+
+    it "stops a signed-in phone login and new ones as soon as staff save the setting off from today, and lets them back in" do
+      link = phone_login!
+      today = PayrollBusinessClock.today
+      first = company.client_operating_profiles.order(:effective_on).last
+      first.update_columns(effective_on: today - 60, ends_on: today + 13)
+      scheduled = ClientOperatingProfile.create!(first.attributes.except("id", "created_at", "updated_at")
+        .merge("effective_on" => today + 14, "ends_on" => nil, "version" => first.version + 1, "reason" => "Scheduled change"))
+      staff.update!(role: :org_admin, clerk_id: "user_staff")
+      allow(PhoneSignInReadiness).to receive(:check).and_return(PhoneSignInReadiness::Result.new(problem: nil))
+      save = lambda do |on|
+        patch "/api/v1/admin/companies/#{company.id}/operating_profile",
+          params: { effective_on: today.iso8601, reason: "Phone sign-in", changes: { "employee_portal.phone_sign_in" => on },
+                    lock_version: company.client_operating_profiles.history_order.first.lock_version }.to_json,
+          headers: bearer("user_staff", fva: [ 0, 0 ], two_factor_enabled: true).merge("CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:ok), response.body
+      end
+      # The session's second step is remembered before the change.
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:ok)
+
+      save.call(false)
+      expect(scheduled.reload.option_value("employee_portal.phone_sign_in")).to be(false)
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:forbidden)
+      phone_sign_in
+      expect_failed
+      expect(EmployeeLinks.openable?(link.user.reload, link.reload, azp: EmployeeLinkHelpers::APP_URL)).to be(false)
+      travel(15.days) { expect(EmployeeLinks.phone_sign_in_on_for?(link.user)).to be(false) }
+
+      save.call(true)
+      expect(PhoneSignInReadiness).to have_received(:check).once
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:ok)
+      phone_sign_in
+      expect(response.parsed_body).to eq("ticket" => "one-use-ticket")
+    end
+
+    it "lets a rehired person sign in to their closed login only while an invite to it is open, and reactivates it" do
+      link = phone_login!
+      user = link.user
+      as_staff_in(company) { EmployeeLinks::Close.revoke!(link, reason: "Left the job", actor: staff) }
+      expect(user.reload).to have_attributes(active: false, deactivation_reason: "last_employee_link_closed")
+      phone_sign_in
+      expect_failed
+
+      invite = printed_code!(employee.reload)
+      expect(invite).to have_attributes(path: "reactivate")
+      expect(invite.link.claim_user_id).to eq(user.id)
+      invite.link.update_columns(invite_expires_at: 1.minute.ago)
+      phone_sign_in
+      expect_failed
+      invite.link.update_columns(invite_expires_at: 1.day.from_now)
+      invite.link.update_columns(invite_code_issued_by_staff: false)
+      phone_sign_in
+      expect_failed
+      invite.link.update_columns(invite_code_issued_by_staff: true)
+      user.update_columns(deactivation_reason: "deactivated")
+      phone_sign_in
+      expect_failed
+      user.update_columns(deactivation_reason: "last_employee_link_closed")
+
+      phone_sign_in
+      expect(response.parsed_body).to eq("ticket" => "one-use-ticket")
+      # The session alone opens nothing until the invite check passes.
+      clerk_session!("sess_rehired", user_id: "user_phone_1",
+        created_at: user.deactivated_at + EmployeeLinks::SessionFence::SESSION_SKEW_ALLOWANCE + 1.second)
+      get "/api/v1/employee/links", headers: phone_session(sid: "sess_rehired")
+      expect(response).to have_http_status(:not_found)
+
+      post "/api/v1/employee/links/reactivate", params: activation_params(employee, code: invite.code).to_json,
+        headers: phone_session(sid: "sess_rehired").merge("CONTENT_TYPE" => "application/json")
+      expect(response).to have_http_status(:created), response.body
+      expect(user.reload).to be_active
+      expect(invite.link.reload).to have_attributes(status: "active", user_id: user.id)
+    end
+
+    it "stops phone logins and gives no ticket once the company's employee app is off, whatever the phone setting still says" do
+      phone_login!
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:ok)
+      company.client_operating_profiles.sole.update_columns(employee_portal_enabled: false)
+      get "/api/v1/employee/links", headers: phone_session
+      expect(response).to have_http_status(:forbidden)
+      phone_sign_in
+      expect_failed
+      expect(EmployeeLinks.phone_sign_in_allowed?(company)).to be(false)
+      expect(clerk).not_to have_received(:create_sign_in_ticket)
+    end
+
+    it "closes one employer's link when that employer turns the setting off, even while another still has it on" do
+      link = phone_login!
+      user = link.user
+      other = create(:company, organization: company.organization)
+      email_login = build(:user, role: :portal_employee, company: other)
+      expect(EmployeeLinks.phone_login_allowed_at?(user, company)).to be(true)
+      expect(EmployeeLinks.phone_login_allowed_at?(user, other)).to be(false)
+      expect(EmployeeLinks.phone_login_allowed_at?(email_login, other)).to be(true)
+
+      azp = EmployeeLinkHelpers::APP_URL
+      expect(EmployeeLinks.openable?(user, link, azp: azp)).to be(true)
+      expect(EmployeeLinks::AppUrl.employee_companies_for_login(user)).to eq([ link.company ])
+      allow_phone_sign_in!(company, allowed: false)
+      expect(EmployeeLinks.openable?(user, link, azp: azp)).to be(false)
+      expect(EmployeeLinks::AppUrl.employee_companies_for_login(user)).to be_empty
+      expect(Timekeeping::TimeOnly.grantable?(user, link.company)).to be(false)
+    end
+
+    it "refuses staff, client and email logins, even with the right password for their Clerk account" do
+      allow(clerk).to receive(:verify_password) { |subject, _password| subject == no_such_user ? :wrong : :verified }
+      create(:user, role: :admin, company: company, clerk_id: "user_staff")
+      create(:user, role: :client, company: company, clerk_id: "user_client")
+      create(:user, role: :portal_employee, company: company, clerk_id: "user_email")
+      # The employee record's own contact number isn't a sign-in number either.
+      employee.update_columns(phone: PHONE)
+
+      phone_sign_in
+      expect_failed
+      expect(clerk).to have_received(:verify_password).with(no_such_user, PASSWORD).once
+      %i[admin client].each do |role|
+        login = build(:user, role: role, company: company, email: nil, sign_in_phone_e164: PHONE)
+        expect(login).not_to be_valid
+      end
+    end
+
+    it "refuses other sites and requests that name no site, before any check" do
+      phone_login!
+      [ "https://evil.example", "https://employees.example.test.evil.example", "http://employees.example.test", "null", "", nil ].each do |origin|
+        phone_sign_in(headers: { "Origin" => origin })
+        expect(response).to have_http_status(:forbidden)
+        expect(response.body).to be_blank
+      end
+      expect(clerk).not_to have_received(:verify_password)
+    end
+
+    it "keeps the password, the number and the ticket out of logs, audit rows, jobs and error reports" do
+      phone_login!
+      output = StringIO.new
+      logger = ActiveSupport::Logger.new(output, level: Logger::DEBUG)
+      original = Rails.logger
+      audits = AuditLog.maximum(:id).to_i
+      [ Rails, ActionController::Base, ActiveRecord::Base ].each { |owner| owner.logger = logger }
+      ActiveJob::Base.queue_adapter.enqueued_jobs.clear if ActiveJob::Base.queue_adapter.respond_to?(:enqueued_jobs)
+
+      phone_sign_in
+      expect(response).to have_http_status(:ok)
+      phone_sign_in(password: "Wrong-Secret-2026")
+      allow(clerk).to receive(:verify_password).and_return(nil)
+      phone_sign_in
+      allow(cache).to receive(:increment).and_raise(Errno::ECONNREFUSED)
+      phone_sign_in
+
+      secrets = [ PASSWORD, "Wrong-Secret-2026", "one-use-ticket", "5550123", "555-0123" ]
+      expect(output.string).to include("phone_sign_in")
+      secrets.each { |secret| expect(output.string.lines.grep(/#{Regexp.escape(secret)}/)).to eq([]) }
+      rows = AuditLog.where("id > ?", audits).map { |row| row.attributes.to_json }.join
+      jobs = ActiveJob::Base.queue_adapter.try(:enqueued_jobs).to_a.to_json
+      secrets.each { |secret| expect(rows + jobs).not_to include(secret) }
+
+      service = EmployeeLinks::PhoneSignIn.new(phone: PHONE, password: PASSWORD, ip: "203.0.113.5")
+      result = EmployeeLinks::PhoneSignIn::Result.new(outcome: :ticket, ticket: "one-use-ticket")
+      expect("#{service.inspect} #{result.inspect} #{result}").not_to match(/#{PASSWORD}|one-use-ticket/)
+
+      reported = CornerstoneSentry.scrub_value({ "phone" => PHONE, "password" => PASSWORD, "device_token" => "mark", "ticket" => "one-use-ticket" })
+      expect(reported.values.uniq).to eq([ "[FILTERED]" ])
+    ensure
+      [ Rails, ActionController::Base, ActiveRecord::Base ].each { |owner| owner.logger = original } if original
+    end
+
+    it "offers a phone number on the shared address only while a live company has it on" do
+      allow(RequestPathCache).to receive(:store).and_return(ActiveSupport::Cache::NullStore.new)
+      ask = ->(origin) { get("/api/v1/employee/phone_sign_in", headers: { "Origin" => origin }.compact); response.parsed_body }
+      available = -> { ask.call(EmployeeLinkHelpers::APP_URL) }
+      expect(available.call).to eq("available" => true)
+      expect([ "https://evil.example", nil ].map(&ask)).to all(eq("available" => false))
+
+      company.update_columns(active: false)
+      expect(available.call).to eq("available" => false)
+      company.update_columns(active: true)
+      allow_phone_sign_in!(company, allowed: false)
+      expect(available.call).to eq("available" => false)
+      allow_phone_sign_in!(company)
+      allow(MfaPolicy).to receive(:enabled?).and_return(false)
+      expect(available.call).to eq("available" => false)
+    end
+
+    it "takes the number and password only from the body, never with a Sign in as grant, and only as text" do
+      phone_login!
+      phone_sign_in(query: "?phone=%2B16715550123")
+      expect(response).to have_http_status(:bad_request)
+      phone_sign_in(headers: { ViewAsGrant::HEADER => "1" })
+      expect(response).to have_http_status(:forbidden)
+      [ { phone: [ PHONE ] }, { password: { "a" => "b" } }, { password: "x" * 257 }, { phone: "" } ].each do |bad|
+        phone_sign_in(**bad)
+        expect_failed
+      end
+      expect(clerk).not_to have_received(:verify_password)
+    end
+
+    it "holds every refusal to full steps of time, so how long Clerk took says little" do
+      pauses = []
+      allow(EmployeeLinks::ResponseFloor).to receive(:enabled?).and_return(true)
+      allow(EmployeeLinks::ResponseFloor).to receive(:pause) { |seconds| pauses << seconds }
+      step = Api::V1::EmployeePortal::PhoneSignInsController::REFUSAL_STEP
+      { 0.4 => 1.1, 1.4 => 0.1, 1.6 => 1.4 }.each do |elapsed, wait|
+        allow(EmployeeLinks::ResponseFloor).to receive(:now).and_return(100.0 + elapsed)
+        EmployeeLinks::ResponseFloor.wait_since(100.0, step: step)
+        expect(pauses.pop).to be_within(0.001).of(wait)
+      end
+
+      allow(EmployeeLinks::ResponseFloor).to receive(:now).and_call_original
+      phone_sign_in(phone: "671 555 0177")
+      expect(pauses.pop).to be_between(0, step)
+      # A request with nothing to check says nothing about a number, so it holds no thread.
+      phone_sign_in(phone: "")
+      expect_failed
+      expect(pauses).to be_empty
     end
   end
 

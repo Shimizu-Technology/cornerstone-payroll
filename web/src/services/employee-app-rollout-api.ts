@@ -61,6 +61,8 @@ export interface PrintedInvite {
   code: string;
   url: string;
   expires_at: string;
+  /** The company lets employees sign up with a phone number instead of an email. */
+  phone_sign_in?: boolean;
 }
 
 export interface InviteOutcome {

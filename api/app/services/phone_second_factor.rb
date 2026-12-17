@@ -29,6 +29,9 @@ module PhoneSecondFactor
     return false unless subject.is_a?(String) && ClerkInvitationService::SUBJECT_PATTERN.match?(subject)
     return false if user.clerk_id.present? && user.clerk_id != subject
 
+    # Turning the company's setting off turns its phone logins off at once.
+    return false unless EmployeeLinks.phone_sign_in_on_for?(user)
+
     # Checked before the per-session pass, so a dashboard change that makes a
     # text code a first factor shuts phone logins out within the guard's
     # own short cache.
@@ -71,6 +74,9 @@ module PhoneSecondFactor
   def acceptable?(user, summary)
     return false unless summary.is_a?(Hash) && summary[:password_enabled] == true
     return false unless summary[:totp_enabled] == true || Array(summary[:second_factor_phones]).any?
+    # A phone no longer kept for the second step: Clerk may then let a text
+    # replace the password, even with an authenticator app set up.
+    return false if Array(summary[:sign_in_phones]).any?
     return false unless user.respond_to?(:sign_in_phone_e164) && summary[:verified_phones] == [ user.sign_in_phone_e164 ]
     return false unless summary[:email_count].to_i.zero? && !summary[:other_logins]
 

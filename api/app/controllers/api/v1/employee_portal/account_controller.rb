@@ -22,7 +22,7 @@ module Api
         def links
           links = EmployeeLinks.openable_links(@current_user, azp: azp, origin: request_origin)
           response.headers["Cache-Control"] = "no-store"
-          render json: { links: links.map { |link| link_payload(link) } }
+          render json: { links: links.map { |link| link_payload(link) }, phone_device_token: phone_device_token }.compact
         end
 
         # POST /api/v1/employee/links/claim
@@ -58,6 +58,14 @@ module Api
 
         def azp
           @clerk_token_payload&.fetch("azp", nil)
+        end
+
+        # This device's mark for its next phone sign-in. The session has passed
+        # the text code by now (EmployeeLinks::PhoneSignInDevice).
+        def phone_device_token
+          return if impersonated_session? || !@current_user.phone_sign_in?
+
+          EmployeeLinks::PhoneSignInDevice.issue(@current_user.sign_in_phone_e164)
         end
 
         def link_payload(link)

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // Phone sign-up (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md): step 2 offers a phone
-// instead of an email, the API answers sign_in_phone, and the person signs
-// in with a text code on /sign-up/phone before /sign-up/done binds the login.
+// instead of an email, the API answers sign_in_phone, and the person signs in
+// with the password and a text code on /sign-up/phone before /sign-up/done
+// binds the login. Signing in later uses the same form (phoneSignIn.tsx).
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,7 +12,9 @@ vi.hoisted(() => {
 });
 
 import EmployeeApp from '../EmployeeApp';
+import { createEmployeeApi } from './api';
 import { brandFrom } from './brand';
+import { beginClerkPhoneSignIn } from './clerkPhoneSignIn';
 import { parseActivation } from './contracts';
 import { signInPhone } from './signupState';
 
@@ -24,6 +27,7 @@ function stubApi(activation: (body: Record<string, unknown>) => Answer): Array<R
     if (path === '/public/employee_terms') {
       return Response.json({ version: '2026-12-12-test', title: 'Employee App Terms', terms_url: '/terms', privacy_url: '/privacy' });
     }
+    if (path === '/employee/phone_sign_in') return Response.json({ available: true });
     if (path === '/employee/activation') {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       bodies.push(body);
@@ -71,16 +75,16 @@ afterEach(() => {
 });
 
 describe('phone sign-up', () => {
-  it('sends the phone instead of an email, then opens a text-code sign-in for that number', async () => {
+  it('sends the phone instead of an email, then opens the phone sign-in for that number', async () => {
     const bodies = stubApi(() => ({ body: { next: 'sign_in_phone', sign_up_url: null, message: null } }));
     render(<EmployeeApp />);
 
     await passStepOne();
     await choosePhone('(671) 555-0123');
 
-    expect(await screen.findByTestId('dev-preview-sign-in')).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Sign in with your phone' })).toBeTruthy();
     expect(window.location.pathname).toBe('/sign-up/phone');
-    expect(screen.getByTestId('dev-preview-sign-in-phone').textContent).toContain('+16715550123');
+    expect(screen.getByLabelText<HTMLInputElement>('Mobile number').value).toBe('+16715550123');
     expect(bodies.at(-1)).toMatchObject({ code: 'ACDEFGHJKM', phone: '+16715550123', password: 'Fictional-Pass-2026', terms_version: '2026-12-12-test' });
     expect(bodies.at(-1)).not.toHaveProperty('email');
     expect(bodies.at(-1)).not.toHaveProperty('use_for_notices');
@@ -137,6 +141,16 @@ describe('phone sign-up', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Your email' })).toBeTruthy();
   });
 
+  it('points to the manager when phone sign-up itself is failing', async () => {
+    stubApi(() => ({ status: 503, body: { error: 'nope', code: 'activation_unavailable' } }));
+    render(<EmployeeApp />);
+
+    await passStepOne();
+    await choosePhone('671 555 0123');
+
+    expect(await screen.findByText("Phone sign-up isn't working right now. If trying again doesn't help, use your email or ask your manager.")).toBeTruthy();
+  });
+
   it('says a number that can\'t start an account here, and offers a different number', async () => {
     stubApi(() => ({ body: { next: 'sign_in', sign_up_url: null, message: 'Sign in instead.' } }));
     render(<EmployeeApp />);
@@ -151,13 +165,13 @@ describe('phone sign-up', () => {
 
 describe('phone numbers outside the allowed places', () => {
   it('shows the places the API allows, at the number, without leaving step 2', async () => {
-    stubApi(() => ({ status: 422, body: { error: 'nope', code: 'phone_number_unsupported', regions: ['Guam', 'Northern Mariana Islands', 'United States'] } }));
+    stubApi(() => ({ status: 422, body: { error: 'nope', code: 'phone_number_unsupported', regions: ['Guam', 'United States'] } }));
     render(<EmployeeApp />);
 
     await passStepOne();
     await choosePhone('+44 20 7946 0958');
 
-    expect(await screen.findByText("We can't text that number. Use a mobile number from: Guam, Northern Mariana Islands, United States.")).toBeTruthy();
+    expect(await screen.findByText("We can't text that number. Use a mobile number from: Guam, United States.")).toBeTruthy();
     expect(screen.getByRole('heading', { level: 1, name: 'Your phone number' })).toBeTruthy();
   });
 });
@@ -212,5 +226,116 @@ describe('phone sign-up helpers', () => {
     const base = { name: 'Example Diner', logo_url: null, primary_color: null, accent_color: null };
     expect(brandFrom({ ...base, phone_sign_in: true }).phoneSignIn).toBe(true);
     expect(brandFrom({ ...base }).phoneSignIn).toBe(false);
+  });
+});
+
+describe('signing in with a phone', () => {
+  function stubSignIn(answer: () => Response): Array<{ body: unknown; authorization: string | null }> {
+    const calls: Array<{ body: unknown; authorization: string | null }> = [];
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+      const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, '');
+      if (path !== '/employee/phone_sign_in') return new Response(null, { status: 404 });
+      if (init?.method !== 'POST') return Response.json({ available: true });
+      calls.push({ body: JSON.parse(String(init?.body)), authorization: new Headers(init?.headers).get('Authorization') });
+      return answer();
+    }));
+    return calls;
+  }
+
+  async function enterPhone(): Promise<void> {
+    window.history.pushState({}, '', '/sign-in');
+    render(<EmployeeApp />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Sign in with my phone number' }));
+    await userEvent.type(screen.getByLabelText('Mobile number'), '671 555 0123');
+    await userEvent.type(screen.getByLabelText('Password'), 'Fictional-Pass-2026');
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  }
+
+  it('sends the number and password to Payroll without a session, then asks for the texted code', async () => {
+    const calls = stubSignIn(() => Response.json({ ticket: 'one-use' }));
+    await enterPhone();
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Enter the code' })).toBeTruthy();
+    expect(screen.getByText('We sent a 6-digit code to the phone ending in 0123.')).toBeTruthy();
+    expect(calls).toEqual([{ body: { phone: '+16715550123', password: 'Fictional-Pass-2026' }, authorization: null }]);
+
+    // The password alone marks nothing; the mark comes with a signed-in session's links.
+    expect(localStorage.getItem('employee-phone-sign-in-device')).toBeNull();
+
+    await userEvent.type(screen.getByLabelText('Code'), '111111');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByText("That code isn't right. Check the newest text and try again.")).toBeTruthy();
+    await userEvent.clear(screen.getByLabelText('Code'));
+    await userEvent.type(screen.getByLabelText('Code'), '424 242');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    await vi.waitFor(() => expect(sessionStorage.getItem('employee-dev-preview-signed-in')).toBe('true'));
+  });
+
+  it('keeps the mark a signed-in phone login is given, and ignores an answer without one', async () => {
+    const answers = [{ links: [], phone_device_token: 'device-mark' }, { links: [] }];
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(answers.shift())));
+    const api = createEmployeeApi({ baseUrl: '/api/v1', getToken: async () => 'session' });
+    await api.links();
+    expect(localStorage.getItem('employee-phone-sign-in-device')).toBe('device-mark');
+    await api.links();
+    expect(localStorage.getItem('employee-phone-sign-in-device')).toBe('device-mark');
+  });
+
+  it('sends back the mark this device was given', async () => {
+    localStorage.setItem('employee-phone-sign-in-device', 'device-mark');
+    const calls = stubSignIn(() => Response.json({ error: 'no', code: 'phone_sign_in_failed' }, { status: 422 }));
+    await enterPhone();
+    await screen.findByText(/don't match/);
+    expect(calls[0].body).toMatchObject({ device_token: 'device-mark' });
+  });
+
+  it.each([[{ available: false }, 200], [{}, 500]])('shows no phone button on the shared address while no employer offers it (%j %s)', async (body, status) => {
+    const fetched = vi.fn<typeof fetch>(async () => Response.json(body, { status }));
+    vi.stubGlobal('fetch', fetched);
+    window.history.pushState({}, '', '/sign-in');
+    render(<EmployeeApp />);
+    await screen.findByTestId('dev-preview-sign-in');
+    await vi.waitFor(() => expect(fetched).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.queryByRole('button', { name: 'Sign in with my phone number' })).toBeNull();
+  });
+
+  it.each([
+    [422, 'phone_sign_in_failed', "That phone number and password don't match. Check them and try again, or ask your manager for help."],
+    [503, 'phone_sign_in_unavailable', "We couldn't sign you in right now. Try again in a minute."],
+  ])('explains a %s %s', async (status, code, message) => {
+    stubSignIn(() => Response.json({ error: 'no', code }, { status }));
+    await enterPhone();
+    expect(await screen.findByText(message)).toBeTruthy();
+  });
+});
+
+describe('the Clerk half of a phone sign-in', () => {
+  type SignIn = { status: string; supportedSecondFactors: Array<{ strategy: string }>; prepareSecondFactor: ReturnType<typeof vi.fn>; attemptSecondFactor: ReturnType<typeof vi.fn> };
+
+  function clerkWith(signIn: Partial<SignIn>) {
+    const full = { status: 'needs_second_factor', supportedSecondFactors: [{ strategy: 'phone_code' }], prepareSecondFactor: vi.fn(async () => undefined),
+      attemptSecondFactor: vi.fn(async () => ({ status: 'complete', createdSessionId: 'sess_1' })), ...signIn };
+    const create = vi.fn(async () => full);
+    const setActive = vi.fn(async () => undefined);
+    return { clerk: { client: { signIn: { create } }, setActive } as unknown as Parameters<typeof beginClerkPhoneSignIn>[0], create, setActive, signIn: full };
+  }
+
+  it('uses the ticket, texts the code, and opens the session only once the code is right', async () => {
+    const { clerk, create, setActive, signIn } = clerkWith({});
+    const step = await beginClerkPhoneSignIn(clerk, 'one-use');
+    expect(create).toHaveBeenCalledExactlyOnceWith({ strategy: 'ticket', ticket: 'one-use' });
+    expect(signIn.prepareSecondFactor).toHaveBeenCalledExactlyOnceWith({ strategy: 'phone_code' });
+    expect(setActive).not.toHaveBeenCalled();
+
+    await expect(step.verify('424242')).resolves.toBeNull();
+    expect(setActive).toHaveBeenCalledExactlyOnceWith({ session: 'sess_1' });
+  });
+
+  it('never opens a sign-in that Clerk finished without the text code', async () => {
+    const { clerk, setActive, signIn } = clerkWith({ status: 'complete' });
+    await expect(beginClerkPhoneSignIn(clerk, 'one-use')).rejects.toThrow('text code');
+    expect(signIn.prepareSecondFactor).not.toHaveBeenCalled();
+    expect(setActive).not.toHaveBeenCalled();
   });
 });

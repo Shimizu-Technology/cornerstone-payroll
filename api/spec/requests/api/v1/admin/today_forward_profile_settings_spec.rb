@@ -28,6 +28,8 @@ RSpec.describe "Operating profile settings that start today", type: :request do
   end
 
   before do
+    # Turning phone sign-in on tries a throwaway sign-up at Clerk first.
+    allow(PhoneSignInReadiness).to receive(:check).and_return(PhoneSignInReadiness::Result.new(problem: nil))
     create(:company_assignment, user: actor, company: company)
     allow_any_instance_of(ApplicationController).to receive(:auth_disabled?).and_return(true)
     allow_any_instance_of(ApplicationController).to receive(:current_user).and_return(actor)
@@ -190,6 +192,82 @@ RSpec.describe "Operating profile settings that start today", type: :request do
     expect(split).to have_attributes(user: actor)
     expect(split.metadata).to include("source" => "today_forward_settings", "parent_version" => 1, "amended" => false,
       "before_values" => { "employee_portal.phone_sign_in" => false }, "after_values" => { "employee_portal.phone_sign_in" => true })
+  end
+
+  describe "phone sign-in from today" do
+    let(:key) { "employee_portal.phone_sign_in" }
+
+    def phone(on) = { "employee_portal" => { "phone_sign_in" => on } }
+
+    def not_ready!
+      allow(PhoneSignInReadiness).to receive(:check).and_return(PhoneSignInReadiness::Result.new(problem: "Clerk refused the test sign-up."))
+    end
+
+    def stored = [ ClientOperatingProfile.order(:id).map(&:attributes), AuditLog.count ]
+
+    def phone_by_date = [ today - 1, today, today + 30 ].map { |date| CompanyFeatures.for(company.reload, on: date).phone_sign_in? }
+
+    # What today's version and a scheduled one have before the save; nil means
+    # nothing is scheduled.
+    { "nothing scheduled" => [ false, nil ], "a scheduled version that is off too" => [ false, false ],
+      "a scheduled version that already has it on" => [ false, true ], "only the scheduled version off" => [ true, false ] }.each do |name, (now, scheduled)|
+      it "turns on only after the throwaway sign-up check passes, with #{name}" do
+        profile!(options: phone(now), ends_on: (today + 3 unless scheduled.nil?))
+        profile!(version: 2, effective_on: today + 4, options: phone(scheduled)) unless scheduled.nil?
+
+        not_ready!
+        expect { save(changes: { key => true }) }.not_to change { stored }
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.fetch("error")).to eq("Phone sign-in can't be turned on yet. Clerk refused the test sign-up.")
+
+        allow(PhoneSignInReadiness).to receive(:check).and_return(PhoneSignInReadiness::Result.new(problem: nil))
+        saved!(changes: { key => true })
+        expect(phone_by_date).to eq([ now, true, true ])
+        expect(PhoneSignInReadiness).to have_received(:check).twice
+      end
+    end
+
+    it "checks before a company's first saved version too" do
+      not_ready!
+      expect { save(changes: { key => true }) }.not_to change { stored }
+      expect(response).to have_http_status(:unprocessable_entity)
+    end
+
+    it "saves nothing when another save turns it off after the check was skipped" do
+      version = profile!(options: phone(true))
+      not_ready!
+      allow(OrganizationLock).to receive(:acquire!).and_wrap_original do |original, *args, **options|
+        original.call(*args, **options).tap do
+          # Like another connection's write, this leaves the request's query cache as it is.
+          ApplicationRecord.connection.raw_connection
+            .exec_params("UPDATE client_operating_profiles SET options = $1 WHERE id = $2", [ phone(false).to_json, version.id ])
+        end
+      end
+
+      save(changes: { key => true })
+      expect(response).to have_http_status(:conflict)
+      expect(company.client_operating_profiles.count).to eq(1)
+    end
+
+    it "turns off today and in every scheduled version, without needing Clerk" do
+      not_ready!
+      profile!(options: phone(true), ends_on: today + 3)
+      profile!(version: 2, effective_on: today + 4, ends_on: today + 20, options: phone(true))
+      profile!(version: 3, effective_on: today + 21, options: phone(true))
+
+      saved!(changes: { key => false })
+      expect(phone_by_date).to eq([ true, false, false ])
+      expect(CompanyFeatures.for(company, on: today + 5).phone_sign_in?).to be(false)
+      expect(PhoneSignInReadiness).not_to have_received(:check)
+    end
+
+    it "doesn't call Clerk for someone who may not change it" do
+      actor.update!(role: "accountant")
+      profile!
+      save(changes: { key => true })
+      expect(response).to have_http_status(:forbidden)
+      expect(PhoneSignInReadiness).not_to have_received(:check)
+    end
   end
 
   # The real operating_profiles:parity check, over audits the real saves wrote.
