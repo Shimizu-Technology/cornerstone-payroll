@@ -112,7 +112,17 @@ RSpec.describe "Client pay period state", type: :request do
     run = run!(status: "committed", committed_at: Time.current, pay_date: Date.new(2026, 12, 17))
     record!("submitted", pay_period: run)
     run.update_column(:correction_status, "voided")
-    expect(answers.fetch(:list)).to include("pay_date" => "2026-12-17", "pay_date_expected" => false)
+    said = answers
+    %i[list detail].each do |place|
+      expect(said.fetch(place)).to include("pay_date" => "2026-12-17", "pay_date_expected" => false), place.to_s
+      expect(said.fetch(place).dig("firm_schedule", "pay_date")).to eq("2026-12-17"), place.to_s
+    end
+
+    # Staff keep the date they had: the one the replacement run would use.
+    catalog = PayrollSubmissions::Catalog.new(company: company)
+    row = PayrollSubmissions::Serializer.new(current_user: staff, catalog: catalog).summaries(catalog.entries).find { |candidate| candidate[:end_date] == dates[:end_date] }
+    expect(row[:pay_date]).to eq(pay_date)
+    expect(row.as_json.dig("firm_schedule", "pay_date")).to eq(pay_date.iso8601)
   end
 
   it "keeps the state out of staff answers" do

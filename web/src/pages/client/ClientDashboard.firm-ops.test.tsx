@@ -121,12 +121,12 @@ it('describes an approved payroll without assuming who approved it', async () =>
 it('refreshes the next action when portal work changes', async () => {
   vi.mocked(clientDashboardApi.summary)
     .mockResolvedValueOnce(enabled({ kind: 'send_files', status: 'waiting_for_files', status_label: 'Nothing sent yet', can_act: true, period_ref: '2026-11-29_2026-12-12', ...period }))
-    .mockResolvedValue(enabled({ kind: 'waiting_on_cornerstone', status: 'files_sent', status_label: 'Files sent', can_act: false, period_ref: '41', ...period }));
+    .mockResolvedValue(enabled({ kind: 'waiting_on_cornerstone', status: 'files_sent', status_label: 'Files sent', client_state: 'files_sent', can_act: false, period_ref: '41', ...period }));
   render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
   await nextActionRegion('Send payroll files');
   await act(async () => { window.dispatchEvent(new Event('portal-work-changed')); });
   const region = await nextActionRegion('Waiting on Cornerstone');
-  expect(within(region).getByText('Files sent')).toBeTruthy();
+  expect(within(region).getByText('Sent to Cornerstone')).toBeTruthy();
   expect(screen.queryByRole('heading', { name: 'Send payroll files' })).toBeNull();
 });
 

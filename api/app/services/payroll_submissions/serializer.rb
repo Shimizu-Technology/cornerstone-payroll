@@ -30,7 +30,7 @@ module PayrollSubmissions
       current = record&.current_submission
       payload = {
         ref: entry.ref, id: record&.id, start_date: entry.start_date, end_date: entry.end_date,
-        label: PeriodLabel.call(entry.start_date, entry.end_date), pay_date: @catalog.pay_date_for(entry),
+        label: PeriodLabel.call(entry.start_date, entry.end_date), pay_date: pay_date_for(entry),
         status: record&.status || "waiting_for_files",
         status_label: !@catalog.company.portal_payroll_files_enabled? && (!record || record.status == "waiting_for_files") ? "Messages and drafts" : PayrollSubmissionPeriod::STATUS_LABELS.fetch(record&.status || "waiting_for_files"),
         accepts_files: @catalog.company.portal_payroll_files_enabled?,
@@ -101,7 +101,7 @@ module PayrollSubmissions
     def firm_schedule(entry)
       record = entry.record
       schedule = CompanyPaySchedule.for_date(@catalog.company.id, entry.end_date) || entry.schedule
-      PayrollOperationalDeadlines.call(end_date: entry.end_date, pay_date: @catalog.pay_date_for(entry), schedule: schedule,
+      PayrollOperationalDeadlines.call(end_date: entry.end_date, pay_date: pay_date_for(entry), schedule: schedule,
         files_due_on: record&.files_due_on, approval_due_on: record&.approval_due_on).as_json
     end
 
@@ -176,14 +176,22 @@ module PayrollSubmissions
 
     private
 
+    # Clients see a voided run's own pay date, here and in its firm dates,
+    # never one the schedule would give a new run.
+    def pay_date_for(entry)
+      return @catalog.pay_date_for(entry) if @staff || !@catalog.voided_pay_period?(entry)
+
+      @catalog.existing_pay_periods(entry).first.pay_date
+    end
+
     # The one status every client screen shows. The web app keeps the wording
     # (clientPeriodState.ts). pay_date_expected: no pay period that exists has
     # this date, so it only comes from the schedule.
     def client_state_fields(entry, payload)
       existing = @catalog.existing_pay_periods(entry)
-      pay_date = @catalog.voided_pay_period?(entry) ? existing.first.pay_date : payload[:pay_date]
+      pay_date = payload[:pay_date]
       {
-        client_state: client_state(entry, payload, started: existing.any?), pay_date: pay_date,
+        client_state: client_state(entry, payload, started: existing.any?),
         pay_date_expected: pay_date.present? && existing.none? { |period| period.pay_date == pay_date }
       }
     end

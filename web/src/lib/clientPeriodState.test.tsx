@@ -69,8 +69,8 @@ const facts = (row: Row) => ({
   current_revision: row.sent ? 1 : null, last_submitted_at: row.sent ? '2026-12-21T01:00:00Z' : null, status_changed_at: null,
 });
 
-function show(place: Screen, row: Row): void {
-  const period = facts(row);
+function show(place: Screen, row: Row, changes: object = {}): void {
+  const period = { ...facts(row), ...changes };
   const meta = { derives_from_schedule: true };
   const firm = place === 'dashboard with firm dates';
   mocks.list.mockResolvedValue({ data: [place.startsWith('files') ? { ...period, firm_schedule: firmDates } : period], meta });
@@ -139,4 +139,41 @@ describe.each(rows)('$name', row => {
 it('says what it said before when the server sends no state yet', () => {
   expect(clientPeriodState({ client_payroll_status: 'preparing' })).toEqual({ badge: 'Being prepared', sentence: 'Cornerstone is preparing this payroll.', payDateLabel: 'Pay date' });
   expect(clientPeriodState({ status_label: 'Files sent' })).toEqual({ badge: 'Files sent', sentence: '', payDateLabel: 'Pay date' });
+  expect(clientPeriodState({ client_payroll_status: 'preparing', status_label: 'Waiting for files' }).badge).toBe('Waiting for files');
+  expect(clientPeriodState({ client_payroll_status: 'approved', status_label: 'Client approved payroll preview' }).badge).toBe('Client approved');
+});
+
+const named = (name: string): Row => rows.find(row => row.name === name) as Row;
+const olderServer = { client_state: undefined, pay_date_expected: undefined };
+
+it.each([['open and waiting', 'Waiting for files'], ['files sent', 'Sent to Cornerstone'], ['in review', 'In review']])('keeps the files card right on an older server: %s', async (name, badge) => {
+  show('files card', named(name), olderServer);
+  const area = await region('files card');
+  expect(within(area).getByText(badge)).toBeTruthy();
+  expect(area.textContent).not.toContain('Being prepared');
+});
+
+it.each([
+  ['files_sent', 'Cornerstone has your files. You don’t need to do anything right now.'],
+  ['being_prepared', 'Cornerstone is preparing this payroll. You don’t need to do anything right now.'],
+  ['approved', 'This payroll is approved. Cornerstone is finishing it.'],
+  ['changes_requested', 'Cornerstone is updating payroll with the changes you asked for.'],
+])('keeps the next step explained on an older server: %s', async (status, body) => {
+  show('dashboard with firm dates', { ...named('files sent'), action: { kind: 'waiting_on_cornerstone', status, status_label: 'Older label' } }, olderServer);
+  expect(within(await region('dashboard with firm dates')).getByText(body)).toBeTruthy();
+});
+
+// Payroll run before the period ends: the card can't say nothing happens until then.
+it.each([true, false].flatMap(accepts => [
+  ['approved', 'Client approved', 'This payroll is approved. Cornerstone is finishing it.'],
+  ['changes_requested', 'Changes requested', 'Cornerstone is updating payroll with the changes you asked for.'],
+  ['draft_shared', 'Draft ready', 'Cornerstone shared a draft of this payroll.'],
+  ['files_sent', 'Sent to Cornerstone', 'Cornerstone has your files.'],
+  ['preparing', 'Being prepared', 'Cornerstone is preparing this payroll.'],
+].map(([state, badge, body]) => ({ accepts, state, badge, body }))))('explains an early payroll by its own status: $state (portal files $accepts)', async ({ accepts, state, badge, body }) => {
+  show('dashboard with firm dates', { ...named('not open yet'), state, accepts });
+  const area = await region('dashboard with firm dates');
+  expect(within(area).getByText(badge)).toBeTruthy();
+  expect(within(area).getByText(body)).toBeTruthy();
+  expect(area.textContent).not.toMatch(/opens for files|after the pay period ends/);
 });

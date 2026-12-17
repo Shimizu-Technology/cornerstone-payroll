@@ -43,7 +43,9 @@ export function clientPeriodState(period: ClientPeriodFacts): ClientPeriodState 
   const label = payDateLabel(period.pay_date_expected);
   // A server without client_state yet: say only what it said before.
   if (!known) {
-    const badge = period.client_payroll_status ? clientPayrollStatus(period.client_payroll_status) : period.status_label ?? 'Being prepared';
+    // "preparing" is all that server says about a payroll with no preview, so its label for the files says more.
+    const review = period.client_payroll_status;
+    const badge = review && review !== 'preparing' ? clientPayrollStatus(review) : period.status_label ?? STATES.preparing.badge;
     return { badge, sentence: badge === STATES.preparing.badge ? STATES.preparing.sentence : '', payDateLabel: label };
   }
   const sentence = key === 'not_open' && period.opens_on ? `This period opens for files on ${formatDate(period.opens_on)}.` : known.sentence;

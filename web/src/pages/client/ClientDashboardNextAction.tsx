@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
-import { clientPeriodState } from '@/lib/clientPeriodState';
+import { clientPeriodState, type ClientPeriodState } from '@/lib/clientPeriodState';
 import { employeesPath, payRunPath, payRunsPath } from '@/lib/routes';
 import type { ClientAttentionItem, ClientNextAction } from '@/services/api';
 
@@ -14,6 +14,17 @@ const SECONDARY_LINK = 'inline-flex min-h-11 items-center justify-center whitesp
 const TEXT_LINK = 'inline-flex min-h-11 items-center font-semibold text-primary-800 underline';
 
 const NOTHING_TO_DO = new Set(['files_sent', 'files_received', 'files_in_review', 'not_started', 'preparing']);
+
+// Before the period ends and before anyone starts on it, the card says when it opens or gets prepared.
+const NOTHING_YET = new Set(['not_open', 'not_started']);
+
+// A server without client_state yet: the state its own action status means.
+const OLDER_STATES: Record<string, string> = { files_sent: 'files_sent', approved: 'approved', changes_requested: 'changes_requested', being_prepared: 'preparing', not_open: 'not_open' };
+
+function actionState(action: ClientNextAction): ClientPeriodState {
+  const older = action.kind === 'waiting_on_cornerstone' || action.kind === 'schedule_only' ? OLDER_STATES[action.status ?? ''] : undefined;
+  return clientPeriodState({ ...action, client_state: action.client_state ?? older });
+}
 
 type ActionCopy = { eyebrow: string; title: string; body: string; link?: { to: string; label: string; primary: boolean } };
 
@@ -24,7 +35,7 @@ function filesPath(ref: string): string {
 // readOnly: a client viewer or a View As session, who can never act here.
 function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: boolean, readOnly: boolean): ActionCopy {
   const canAct = action.can_act === true;
-  const state = clientPeriodState(action);
+  const state = actionState(action);
   switch (action.kind) {
     case 'approve_payroll':
       return {
@@ -67,7 +78,7 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
           : undefined,
       };
     case 'waiting_on_cornerstone': {
-      const body = [state.sentence, NOTHING_TO_DO.has(state.key ?? 'preparing') && 'You don’t need to do anything right now.'].filter(Boolean).join(' ');
+      const body = [state.sentence, NOTHING_TO_DO.has(state.key ?? '') && 'You don’t need to do anything right now.'].filter(Boolean).join(' ');
       // Without portal files there is nothing to open on the files page while Cornerstone prepares payroll.
       const filesLink = action.period_ref && (acceptsFiles || action.status !== 'being_prepared')
         ? { to: filesPath(action.period_ref), label: action.status === 'files_sent' ? 'View what you sent' : 'Open pay period files', primary: false }
@@ -81,9 +92,11 @@ function actionCopy(action: ClientNextAction, companyId: number, acceptsFiles: b
       return {
         eyebrow: 'Coming up',
         title: 'Next payroll',
-        body: acceptsFiles
-          ? `This pay period opens for files on ${formatDate(action.opens_on)}. Nothing to send before then.`
-          : state.key === 'preparing' ? state.sentence : 'Cornerstone prepares this payroll after the pay period ends.',
+        body: state.sentence && !NOTHING_YET.has(state.key ?? '')
+          ? state.sentence
+          : acceptsFiles
+            ? `This pay period opens for files on ${formatDate(action.opens_on)}. Nothing to send before then.`
+            : 'Cornerstone prepares this payroll after the pay period ends.',
       };
     default:
       return { eyebrow: 'Payroll', title: 'No payroll in progress', body: 'Cornerstone will set up the next pay period.' };
@@ -104,7 +117,7 @@ export function ClientNextActionCard({ action, companyId, acceptsFiles, readOnly
   const copy = actionCopy(action, companyId, acceptsFiles, readOnly);
   const purposeLabel = action.kind === 'approve_payroll' ? clientRunPurposeLabel({ run_purpose: action.run_purpose }) : null;
   const range = action.start_date && action.end_date ? formatDateRange(action.start_date, action.end_date) : '';
-  const state = clientPeriodState(action);
+  const state = actionState(action);
   // The approval badge says who can approve; every other badge is the shared status.
   const badge = action.kind === 'approve_payroll' ? action.status_label : state.badge;
   const highlighted = action.can_act === true;
