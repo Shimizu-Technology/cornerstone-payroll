@@ -735,3 +735,44 @@ describe('Employee lifecycle controls', () => {
     expect(screen.getByText('No pending employee change requests')).toBeTruthy();
   });
 });
+
+describe('turning phone sign-in off', () => {
+  const phoneField: CatalogEntry = { ...baseEntry, requires: ['employee_portal_enabled'], id: 'employee_portal.phone_sign_in',
+    label: 'Employees can sign in with a phone number', section: 'employee_portal', storage: 'option', type: 'boolean', default: false, allowed: [true, false] };
+  const withPhone = (on: boolean, rest: Partial<OperatingProfileResponse> = {}): OperatingProfileResponse => {
+    const current = { ...version, options: { ...version.options, employee_portal: { phone_sign_in: on } } };
+    return { ...fixture, effective: current, history: [current], catalog: [...catalog, phoneField],
+      editable_keys: [...fixture.editable_keys, phoneField.id], available_effective_dates: [], ...rest };
+  };
+  const dates = () => within(screen.getByLabelText('Effective date')).queryAllByRole('option').map((option) => option.textContent);
+
+  it('can start today, with no draft pay period, when it is the only change', async () => {
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(withPhone(true));
+    open();
+    const user = userEvent.setup();
+    const control = await screen.findByRole('combobox', { name: 'Employees can sign in with a phone number' });
+    expect(dates()).not.toContain('2026-11-23 (today)');
+    await user.selectOptions(control, 'off');
+    expect(dates()).toContain('2026-11-23 (today)');
+    expect(screen.getByText('Turning phone sign-in off can start today.')).toBeTruthy();
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Tips default' }), 'already_paid_out');
+    expect(dates()).not.toContain('2026-11-23 (today)');
+  });
+
+  it('does not offer today for turning it on, or while a later version is scheduled', async () => {
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(withPhone(false));
+    open();
+    const user = userEvent.setup();
+    const control = await screen.findByRole('combobox', { name: 'Employees can sign in with a phone number' });
+    await user.selectOptions(control, 'on');
+    expect(dates()).not.toContain('2026-11-23 (today)');
+    cleanup();
+
+    const on = withPhone(true);
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...on, history: [{ ...on.effective, id: 10, version: 2, effective_on: '2026-12-14' }, on.effective] });
+    open();
+    const again = await screen.findByRole('combobox', { name: 'Employees can sign in with a phone number' });
+    await user.selectOptions(again, 'off');
+    expect(dates()).not.toContain('2026-11-23 (today)');
+  });
+});

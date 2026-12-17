@@ -50,9 +50,10 @@ function startProblem(error: unknown): string {
 
 /**
  * Number and password, then the texted code. Once the code is right the
- * session is active and the signed-in routes take over.
+ * session is active and the signed-in routes take over. lastStep: the same
+ * form finishing a sign-up.
  */
-export function PhoneSignInForm({ phoneNumber, onUseEmail }: { phoneNumber?: string; onUseEmail?: () => void }): ReactElement {
+export function PhoneSignInForm({ phoneNumber, lastStep = false, onUseEmail }: { phoneNumber?: string; lastStep?: boolean; onUseEmail?: () => void }): ReactElement {
   const { beginPhoneSignIn } = useEmployeeAuth();
   const api = useMemo(() => createEmployeeApi({ baseUrl: API_BASE_URL, getToken: async () => null }), []);
   const [phone, setPhone] = useState(phoneNumber ?? '');
@@ -136,6 +137,7 @@ export function PhoneSignInForm({ phoneNumber, onUseEmail }: { phoneNumber?: str
     return (
       <form className="emp-form emp-auth-form" onSubmit={(event) => { void verify(event); }} noValidate>
         <div className="space-y-2">
+          {lastStep && <p className="emp-step">Last step</p>}
           <h1 className="emp-h1">Enter the code</h1>
           <p className="emp-lead">We sent a 6-digit code to the phone ending in {phone.replace(/\D/g, '').slice(-4)}.</p>
         </div>
@@ -161,7 +163,11 @@ export function PhoneSignInForm({ phoneNumber, onUseEmail }: { phoneNumber?: str
 
   return (
     <form className="emp-form emp-auth-form" onSubmit={(event) => { void start(event); }} noValidate>
-      <h1 className="emp-h1">Sign in with your phone</h1>
+      <div className="space-y-2">
+        {lastStep && <p className="emp-step">Last step</p>}
+        <h1 className="emp-h1">Sign in with your phone</h1>
+        {lastStep && <p className="emp-lead">Use the password you just chose. Then enter the code we text you to finish setting up.</p>}
+      </div>
       <Field
         label="Mobile number"
         type="tel"

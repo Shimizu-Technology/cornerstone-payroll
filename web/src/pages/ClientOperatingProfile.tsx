@@ -79,6 +79,8 @@ const FILE_FORMAT_FIELDS = ['hours_source', 'intake_rules_format'];
 // Inline links on this page: a full 44px tap target on phones, normal text height from sm up.
 const INLINE_LINK = 'inline-flex min-h-11 items-center font-medium text-primary-800 underline underline-offset-4 sm:min-h-0';
 
+const PHONE_SIGN_IN_KEY = 'employee_portal.phone_sign_in';
+
 function settingLabel(value: string, fieldId?: string) {
   if (fieldId === 'primary_hours_source') return settingLabel(value, 'hours_source');
   const fieldLabel = fieldId ? settingValueLabels[fieldId]?.[value] ?? (FILE_FORMAT_FIELDS.includes(fieldId) ? settingValueLabels.intake_adapter[value] : undefined) : undefined;
@@ -486,8 +488,12 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
     fields: visibleCatalog.filter((field) => field.section === section && (!(adapters.length && field.id === 'intake_adapter'))),
   })).filter((section) => section.fields.length > 0);
   const hasEdits = visibleCatalog.some((field) => editable(field.id));
+  // Turning phone sign-in off, on its own, can start today: it's how phone logins are stopped in a hurry.
+  const offToday = Object.keys(changes).length === 1 && changes[PHONE_SIGN_IN_KEY] === false
+    && (!profile.history[0] || profile.history[0].effective_on <= profile.as_of) ? profile.as_of : null;
+  const effectiveDates = [...new Set([...(offToday ? [offToday] : []), ...profile.available_effective_dates])];
   // Changes start with a draft pay period. With none open, say so only once there's a change to save.
-  const dateHelp = earliestDate ? `Earliest available draft period starts ${formatDate(earliestDate)}.`
+  const dateHelp = offToday ? 'Turning phone sign-in off can start today.' : earliestDate ? `Earliest available draft period starts ${formatDate(earliestDate)}.`
     : Object.keys(changes).length ? 'These changes need a draft pay period to start in, and none is available yet. Create the next pay period, then save.' : '';
   const modeBlocked = changes[LIFECYCLE_MODE_KEY] === 'client_managed' && preflight?.ready !== true;
   const overtimeBlocked = formValues['workweek.alignment'] === 'warn_if_offset' && formValues['overtime.mode'] !== 'source_reports';
@@ -569,7 +575,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving || saveBlocked || error?.stale || !profile.available_effective_dates.includes(effectiveOn) || !Object.keys(changes).length) return;
+    if (saving || saveBlocked || error?.stale || !effectiveDates.includes(effectiveOn) || !Object.keys(changes).length) return;
     setSaving(true);
     setError(null);
     try {
@@ -687,10 +693,10 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                 <CardHeader><CardTitle>Save operating profile</CardTitle></CardHeader>
                 <CardContent className="space-y-4">
                   <Select label="Effective date" required value={effectiveOn} className="min-h-11 text-base sm:max-w-xs sm:text-sm"
-                    disabled={!earliestDate} aria-describedby={dateHelp ? dateHelpId : undefined}
+                    disabled={!effectiveDates.length} aria-describedby={dateHelp ? dateHelpId : undefined}
                     placeholder="Select a draft pay period" onChange={(event) => setEffectiveOn(event.target.value)}>
-                    {profile.available_effective_dates.map((date) => (
-                      <option key={date} value={date}>{date}{date === correctionDate ? ' (correct scheduled version)' : ''}</option>
+                    {effectiveDates.map((date) => (
+                      <option key={date} value={date}>{date}{date === correctionDate ? ' (correct scheduled version)' : date === offToday ? ' (today)' : ''}</option>
                     ))}
                   </Select>
                   {dateHelp && <p id={dateHelpId} className="text-sm text-neutral-600">{dateHelp}</p>}
@@ -703,7 +709,7 @@ function ProfileForm({ data, companyId, reload }: { data: OperatingProfileRespon
                   {error && <Alert tone="error" role="alert">{error.message}</Alert>}
                   {error?.stale
                     ? <Button type="button" variant="outline" onClick={reload}>Reload and discard draft</Button>
-                    : <Button type="submit" className="min-h-11! w-full sm:w-auto" disabled={saving || saveBlocked || !reason.trim() || !effectiveOn || !Object.keys(changes).length}>
+                    : <Button type="submit" className="min-h-11! w-full sm:w-auto" disabled={saving || saveBlocked || !reason.trim() || !effectiveDates.includes(effectiveOn) || !Object.keys(changes).length}>
                       {saving ? 'Saving…' : 'Save operating profile'}
                     </Button>}
                 </CardContent>

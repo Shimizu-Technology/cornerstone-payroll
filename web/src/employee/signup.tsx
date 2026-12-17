@@ -575,11 +575,7 @@ export function PhoneSignInScreen(): ReactElement {
   useDocumentTitle('Sign in with your phone');
   return (
     <AuthFrame back="/">
-      <div className="space-y-2">
-        <p className="emp-step">Last step</p>
-        <p className="emp-lead">Use the password you just chose. Then enter the code we text you to finish setting up.</p>
-      </div>
-      <PhoneSignInForm phoneNumber={phone ?? undefined} />
+      <PhoneSignInForm phoneNumber={phone ?? undefined} lastStep />
     </AuthFrame>
   );
 }

@@ -434,4 +434,42 @@ RSpec.describe "PATCH /api/v1/admin/companies/:company_id/operating_profile", ty
     expect(response).to have_http_status(:service_unavailable)
     expect(response.parsed_body.fetch("code")).to eq("write_maintenance")
   end
+
+  describe "turning phone sign-in off" do
+    let(:key) { "employee_portal.phone_sign_in" }
+    let(:today) { PayrollBusinessClock.today }
+
+    def baseline_with_phone(on)
+      profile = create_baseline
+      profile.update_columns(options: profile.options.deep_merge("employee_portal" => { "phone_sign_in" => on }))
+      profile
+    end
+
+    it "may start today, in the middle of an approved pay period" do
+      pay_period.update_columns(start_date: today - 3, end_date: today + 10, status: "approved")
+      previous = baseline_with_phone(true)
+
+      update_profile(changes: { key => false }, effective_on: today.iso8601)
+
+      expect(response).to have_http_status(:ok)
+      expect(previous.reload.ends_on).to eq(today - 1)
+      expect(CompanyFeatures.for(company, on: today).phone_sign_in?).to be(false)
+    end
+
+    it "keeps the usual date rule for another change with it, another day, or turning it on" do
+      pay_period.update_columns(start_date: today - 3, end_date: today + 10, status: "approved")
+      profile = baseline_with_phone(true)
+      allow(PhoneSignInReadiness).to receive(:check).and_return(PhoneSignInReadiness::Result.new(problem: nil))
+
+      update_profile(changes: { key => false, "tips.default" => "already_paid_out" }, effective_on: today.iso8601)
+      expect(response).to have_http_status(:unprocessable_entity)
+      update_profile(changes: { key => false }, effective_on: (today + 1).iso8601)
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      profile.update_columns(options: profile.options.deep_merge("employee_portal" => { "phone_sign_in" => false }))
+      update_profile(changes: { key => true }, effective_on: today.iso8601)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(company.client_operating_profiles.count).to eq(1)
+    end
+  end
 end
