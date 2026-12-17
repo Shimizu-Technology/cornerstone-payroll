@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import {
   ArrowLeft,
   ChartColumn,
@@ -1444,6 +1444,11 @@ function HoursAlertLine({ alerts }: { alerts: ClockHoursAlerts }): ReactElement 
   );
 }
 
+// Mirrors Timekeeping::CategorySwitches::MIN_SEGMENT_SECONDS (60), which the
+// clock payload doesn't send, plus a second because its times drop the
+// fraction. The server's check still decides.
+const SWITCH_WAIT_MS = 61_000;
+
 /**
  * Switch what you're working on without clocking out (p3.02). The shift stays
  * one shift; the switch is saved under its own action key, so tapping again
@@ -1472,6 +1477,34 @@ function WorkCategorySwitcher({
   useEffect(() => {
     if (targetId && !options.some((category) => category.id === targetId)) setTargetId('');
   }, [options, targetId]);
+
+  // The server refuses a switch less than a minute into the current segment
+  // (segment_too_short), so the switcher waits that minute out instead of
+  // offering a tap that can only fail. Browser time, offset to serverNow.
+  const readyAt = useMemo(() => {
+    const active = data?.activeShift;
+    if (!active) return null;
+    const starts = [active.clockedInAt, ...(data.workCategory?.switches ?? []).map((entry) => entry.switchedAt)]
+      .map((iso) => Date.parse(iso))
+      .filter((ms) => !Number.isNaN(ms));
+    const serverOffsetMs = Date.parse(data.serverNow) - data.observedAtMs;
+    if (starts.length === 0 || Number.isNaN(serverOffsetMs)) return null;
+    return Math.max(...starts) + SWITCH_WAIT_MS - serverOffsetMs;
+  }, [data]);
+  const [waitingFor, setWaitingFor] = useState<number | null>(null);
+  // Layout effect, so a fresh segment never paints an enabled switcher first.
+  useLayoutEffect(() => {
+    // Capped at the wait itself, so a skewed clock never holds it longer.
+    const wait = readyAt === null ? 0 : Math.min(readyAt - Date.now(), SWITCH_WAIT_MS);
+    if (wait <= 0) {
+      setWaitingFor(null);
+      return;
+    }
+    setWaitingFor(readyAt);
+    const id = window.setTimeout(() => setWaitingFor(null), wait);
+    return () => window.clearTimeout(id);
+  }, [readyAt]);
+  const waiting = readyAt !== null && waitingFor === readyAt;
 
   // With nothing left to switch to, the picker goes but a switch's
   // confirmation and any refresh warning stay.
@@ -1518,19 +1551,20 @@ function WorkCategorySwitcher({
             <select
               aria-label="Switch to work category"
               className="emp-input w-full"
-              disabled={disabled || saving}
+              disabled={disabled || saving || waiting}
               value={targetId}
               onChange={(event) => setTargetId(event.target.value)}
             >
-              <option value="">Choose what you're working on now</option>
+              <option value="">Choose a category</option>
               {options.map((category) => (
                 <option key={category.id} value={category.id}>{category.name}</option>
               ))}
             </select>
           </label>
-          <EmpButton variant="secondary" block disabled={disabled || saving || !targetId} onClick={() => { void submit(); }}>
-            <Repeat aria-hidden="true" className="size-4" />
-            {saving ? 'Switching…' : 'Switch work'}
+          {/* The wait shows on the button itself, so nothing moves when it ends (UI-07). */}
+          <EmpButton variant="secondary" block disabled={disabled || saving || waiting || !targetId} onClick={() => { void submit(); }}>
+            {waiting ? <Clock aria-hidden="true" className="size-4" /> : <Repeat aria-hidden="true" className="size-4" />}
+            {saving ? 'Switching…' : waiting ? 'You can switch in a moment' : 'Switch work'}
           </EmpButton>
         </>
       )}

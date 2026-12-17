@@ -173,6 +173,31 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       expect(response.parsed_body.dig("data", "company", "subdomain_ready")).to be(true)
     end
 
+    it "alerts operations once each time the web address is turned on, never for other switches or a turn-off" do
+      previous_adapter = ActiveJob::Base.queue_adapter
+      ActiveJob::Base.queue_adapter = :test
+      expect { switch!({ "employee_portal_enabled" => true }) }.not_to have_enqueued_job(NewWebAddressAlertJob)
+      expect { switch!({ "subdomain_enabled" => true }) }.to have_enqueued_job(NewWebAddressAlertJob).exactly(:once)
+      expect(response).to have_http_status(:ok), response.body
+      expect { switch!({ "employee_portal.features.stubs" => true }) }.not_to have_enqueued_job(NewWebAddressAlertJob)
+      expect { switch!({ "subdomain_enabled" => false }, recent: false) }.not_to have_enqueued_job(NewWebAddressAlertJob)
+      expect { switch!({ "subdomain_enabled" => true }) }.to have_enqueued_job(NewWebAddressAlertJob).exactly(:once)
+
+      turn_on_directly!(demo, %w[employee_portal_enabled])
+      expect { switch!({ "subdomain_enabled" => true }, target: demo) }.not_to have_enqueued_job(NewWebAddressAlertJob)
+      expect(response).to have_http_status(:ok), response.body
+    ensure
+      ActiveJob::Base.queue_adapter = previous_adapter
+    end
+
+    it "still turns the web address on when the alert can't be queued" do
+      expect(NewWebAddressAlertJob).to receive(:perform_later).once.and_raise(ActiveJob::EnqueueError)
+      switch!({ "employee_portal_enabled" => true })
+      switch!({ "subdomain_enabled" => true })
+      expect(response).to have_http_status(:ok), response.body
+      expect(stored).to include("subdomain_enabled" => true)
+    end
+
     it "keeps operating_profiles:parity explaining every version it writes" do
       switch!({ "employee_portal_enabled" => true })
       switch!({ "employee_portal.features.stubs" => true })
@@ -479,6 +504,37 @@ RSpec.describe "Employee app switch (M4-9d)", type: :request do
       switch!({ "employee_portal.features.stubs" => false }, recent: false)
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to start_with("Nothing to change")
+    end
+
+    # #1372: the override alert to the owner is refused (the owner's address
+    # isn't on the demo organization's list) inside the demo's tenant scope.
+    context "in a demo organization with row-level security enforced", :rls do
+      include EnforcedRlsHelpers
+
+      let(:organization) { create(:organization, demo: true) }
+      let(:connection) { ActiveRecord::Base.connection }
+
+      it "saves the change and audits the refused alert under the organization" do
+        TenantScope.as_system(reason: "Spec fixture") do
+          owner
+          turn_on_directly!(demo, %w[employee_portal_enabled])
+        end
+        allow(RlsContextGuard).to receive(:mode).and_return("raise")
+        enforce_as_runtime_role!
+
+        switch!({ "employee_portal_enabled" => false }, reason: "Pause the demo", target: demo, recent: false)
+        expect(response).to have_http_status(:ok), response.body
+
+        TenantScope.as_system(reason: "Read spec audit") do
+          expect(stored(demo)["employee_portal_enabled"]).to be(false)
+          refusal = AuditLog.where(action: "outbound#recipient_refused", record_type: "Organization").sole
+          expect(refusal).to have_attributes(organization_id: organization.id, company_id: demo.id,
+            record_id: organization.id, event_category: "security")
+          expect(refusal.metadata).to include("scope" => "organization", "channel" => "portal_notification", "user_id" => owner.id,
+            "recipient_digest" => Digest::SHA256.hexdigest(owner.email))
+          expect(PortalNotificationDelivery.where(user: owner).pluck(:status, :skip_reason).uniq).to eq([ [ "skipped", "recipient_not_allowed" ] ])
+        end
+      end
     end
   end
 

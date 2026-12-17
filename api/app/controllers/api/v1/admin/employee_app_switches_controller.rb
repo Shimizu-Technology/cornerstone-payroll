@@ -165,7 +165,7 @@ module Api
           slug = company.subdomain_slug
           {
             subdomain_host: (TenantSubdomainRegistry.tenant_host(slug) if slug.present?),
-            subdomain_ready: (EmployeeLinks::AppUrl.subdomain_ready?(company) if EmployeeLinks::AppUrl.subdomain_live?(company))
+            subdomain_ready: EmployeeLinks::AppUrl.address_ready(company)
           }
         end
 

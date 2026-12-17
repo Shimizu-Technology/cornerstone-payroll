@@ -21,7 +21,7 @@ class TimeTrackingCategoryMapping < ApplicationRecord
   end
 
   def matching_rate(rates)
-    [ earning_label, fallback_earning_label ].compact_blank.each do |label|
+    required_rate_labels.each do |label|
       matches = rates.select { |rate| rate.active? && rate.rate&.positive? && self.class.normalized(rate.label) == self.class.normalized(label) }
       return nil if matches.many?
       return matches.sole if matches.one?
@@ -29,8 +29,13 @@ class TimeTrackingCategoryMapping < ApplicationRecord
     nil
   end
 
+  # In the order matching_rate tries them.
+  def required_rate_labels
+    [ earning_label, fallback_earning_label ].compact_blank
+  end
+
   def required_rate_description
-    [ earning_label, fallback_earning_label ].compact_blank.join(" or ")
+    required_rate_labels.join(" or ")
   end
 
   def historical_for?(employee_id, date, run_id: nil)

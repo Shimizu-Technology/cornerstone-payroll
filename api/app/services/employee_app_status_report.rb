@@ -31,6 +31,8 @@ class EmployeeAppStatusReport
     DeliveryConsents::Answers::KEEP_PAPER => "Keep paper",
     DeliveryConsents::Answers::NOT_ANSWERED => "Not answered"
   }.freeze
+  # While paperless delivery is off nobody has been asked, so there's no answer to miss.
+  NOT_ASKED_LABEL = "Not applicable"
   HEADERS = [
     "Employee", "Department", "Role", "App account", "Invite sent", "Invite expires", "Signed up",
     "Last recorded app open (since #{APP_OPENS_RECORDED_SINCE.strftime('%b %-d, %Y')})",
@@ -246,9 +248,16 @@ class EmployeeAppStatusReport
       day(account[:invite_sent_at]), day(account[:invite_expires_at]), day(account[:signed_up_at]),
       day(account[:last_opened_at]) || "No recorded opens",
       row.dig(:terms, :version) || (account[:status] == :not_invited ? "Not asked yet" : "Not accepted"), day(row.dig(:terms, :accepted_at)),
-      ANSWER_LABELS.fetch(row.dig(:pay_statements, :answer)), day(row.dig(:pay_statements, :answered_at)),
-      ANSWER_LABELS.fetch(row.dig(:w2gu, :answer)), day(row.dig(:w2gu, :answered_at))
+      answer_label(row.dig(:pay_statements, :answer)), day(row.dig(:pay_statements, :answered_at)),
+      answer_label(row.dig(:w2gu, :answer)), day(row.dig(:w2gu, :answered_at))
     ]
+  end
+
+  # An answer given while the feature was on still shows after it's turned off.
+  def answer_label(answer)
+    return NOT_ASKED_LABEL if answer == DeliveryConsents::Answers::NOT_ANSWERED && !delivery_consent_enabled?
+
+    ANSWER_LABELS.fetch(answer)
   end
 
   # Guam calendar day, the way the app shows dates.
@@ -263,6 +272,8 @@ class EmployeeAppStatusReport
   end
 
   def delivery_consent_enabled?
-    CompanyFeatures.for(@company).employee_portal_feature?(:delivery_consent)
+    return @delivery_consent_enabled if defined?(@delivery_consent_enabled)
+
+    @delivery_consent_enabled = CompanyFeatures.for(@company).employee_portal_feature?(:delivery_consent)
   end
 end

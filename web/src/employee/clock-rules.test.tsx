@@ -202,6 +202,75 @@ describe('scheduled clocking rules and hours alerts on the phone clock', () => {
     expect(await within(clockCard).findByText(/pay period is locked/)).toBeTruthy();
   });
 
+  it('holds the switcher for the first minute of a shift, then opens it on its own', async () => {
+    signedIn();
+    const fetchMock = respond({
+      ...baseRoutes,
+      // Clocked in 59.5 seconds ago, so the switcher waits about 1.5 seconds more.
+      'GET /employee/clock': () => Response.json({
+        status: 'working', can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-07T08:00:59.500+10:00', local_date: '2026-12-07',
+        active_shift: workingShift, recent_shifts: [workingShift], work_choices: workChoices,
+        clock_rules: { early_clock_in_minutes: null, schedule_required: false }, hours_alerts: null,
+        work_category: workCategory('1', 'Kitchen'),
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<EmployeeApp />);
+    const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    const switcher = await within(clockCard).findByTestId('work-category-switch');
+    const picker = within(switcher).getByRole<HTMLSelectElement>('combobox', { name: 'Switch to work category' });
+    expect(picker.disabled).toBe(true);
+    expect(within(picker).getByRole('option', { name: 'Choose a category' })).toBeTruthy();
+    const waitButton = within(switcher).getByRole<HTMLButtonElement>('button', { name: 'You can switch in a moment' });
+    expect(waitButton.disabled).toBe(true);
+    expect(within(switcher).queryByRole('button', { name: 'Switch work' })).toBeNull();
+
+    await waitFor(() => expect(picker.disabled).toBe(false), { timeout: 4000 });
+    expect(within(switcher).queryByRole('button', { name: 'You can switch in a moment' })).toBeNull();
+    await userEvent.selectOptions(picker, '2');
+    expect(within(switcher).getByRole<HTMLButtonElement>('button', { name: 'Switch work' }).disabled).toBe(false);
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/employee/clock/category_switches'))).toBe(false);
+  });
+
+  it('waits out the new segment right after a switch instead of offering a switch the server would refuse', async () => {
+    signedIn();
+    const switchEntry = {
+      id: '1', sequence_number: 1, from_work_category_id: '1', from_work_category_name: 'Kitchen', to_work_category_id: '2',
+      to_work_category_name: 'Prep', switched_at: '2026-12-07T10:00:00+10:00', capture_channel: 'phone', actor_name: null, reason: null,
+    };
+    let switched = false;
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json({
+        status: 'working', can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-07T10:00:00+10:00', local_date: '2026-12-07',
+        active_shift: workingShift, recent_shifts: [workingShift], work_choices: workChoices,
+        clock_rules: { early_clock_in_minutes: null, schedule_required: false }, hours_alerts: null,
+        work_category: switched ? { ...workCategory('2', 'Prep'), switches: [switchEntry] } : workCategory('1', 'Kitchen'),
+      }),
+      'POST /employee/clock/category_switches': () => {
+        switched = true;
+        return Response.json({
+          action: 'switch_work_category',
+          switch: switchEntry,
+          work_category: { ...workCategory('2', 'Prep'), switches: [switchEntry] },
+        }, { status: 201 });
+      },
+    }));
+
+    render(<EmployeeApp />);
+    const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
+    // Two hours into the shift, so the switcher is open.
+    await userEvent.selectOptions(await within(clockCard).findByRole('combobox', { name: 'Switch to work category' }), '2');
+    await userEvent.click(within(clockCard).getByRole('button', { name: 'Switch work' }));
+
+    expect(await within(clockCard).findByText('Harbor Yard · Prep')).toBeTruthy();
+    const switcher = within(clockCard).getByTestId('work-category-switch');
+    expect(within(switcher).getByText('Switched to Prep.')).toBeTruthy();
+    expect(within(switcher).getByRole<HTMLSelectElement>('combobox', { name: 'Switch to work category' }).disabled).toBe(true);
+    expect(within(switcher).getByRole<HTMLButtonElement>('button', { name: 'You can switch in a moment' }).disabled).toBe(true);
+  });
+
   it('shows the confirmed category at once and warns plainly when the follow-up refresh fails', async () => {
     signedIn();
     let switched = false;
