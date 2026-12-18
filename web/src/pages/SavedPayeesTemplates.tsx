@@ -10,7 +10,7 @@ import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useFeedback } from '@/components/ui/action-feedback';
-import { PayeePicker, type PayeeListRequestEvent, type PickedPayee } from '@/components/checks/PayeePicker';
+import { PayeePicker, type PickedPayee } from '@/components/checks/PayeePicker';
 import {
   MONTH_NAMES,
   PAYMENT_TYPES,
@@ -31,13 +31,16 @@ import {
   savedPayeeError,
   type CheckPayee,
   type CheckPaymentTemplate,
+  type CheckPaymentTemplateInput,
+  type CheckPayeeInput,
   type SavedPayeeError,
   type TemplatePeriodKind,
 } from '@/services/check-payees';
 import type { NonEmployeeCheckType } from '@/types';
+import { useWriteGate, type WriteGate } from './savedPayeesWriteGate';
 
 type View = 'payees' | 'templates';
-type Lists = { payees: CheckPayee[]; templates: CheckPaymentTemplate[]; canManage: boolean };
+type Lists = { payees: CheckPayee[]; templates: CheckPaymentTemplate[] };
 
 const REFRESH_MS = 30_000;
 const nameKey = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
@@ -83,7 +86,18 @@ function Refusal({ problem, onRefresh, refreshing = false, fieldsShown = [] }: {
   );
 }
 
+/** Another client is another page: nothing (a form, a pending check, lost access) carries over. */
 export function SavedPayeesTemplates() {
+  const { activeCompanyId } = useCompany();
+  return <SavedPayeesPage key={activeCompanyId ?? 'none'} />;
+}
+
+/** Puts a saved record into the list it belongs to, so the page shows it before the reload returns. */
+function upsert<T extends { id: number }>(items: T[], record: T): T[] {
+  return items.some((item) => item.id === record.id) ? items.map((item) => (item.id === record.id ? record : item)) : [...items, record];
+}
+
+function SavedPayeesPage() {
   const { activeCompanyId } = useCompany();
   const [searchParams, setSearchParams] = useSearchParams();
   const view: View = searchParams.get('view') === 'templates' ? 'templates' : 'payees';
@@ -104,32 +118,29 @@ export function SavedPayeesTemplates() {
   const loadSeq = useRef(0);
   // The control that opened a form dialog; focus goes back to it when the dialog closes.
   const returnFocus = useRef<HTMLElement | null>(null);
+  const [gate, gateState] = useWriteGate();
+  const dialogOpen = Boolean(payeeDialog || templateDialog || confirming);
+  const dialogOpenRef = useRef(dialogOpen);
+  dialogOpenRef.current = dialogOpen;
 
   /**
-   * Loads both lists. `onPermission` hears each response's `can_manage` as it
-   * arrives, so a form learns access ended even if the other request is slow
-   * or fails.
+   * Loads both lists. Each request reports its access to the gate on its own,
+   * and this waits for both to settle before it resolves or rejects.
    */
-  const fetchLists = useCallback(async ({ signal, onPermission }: { signal?: AbortSignal; onPermission?: (canManage: boolean) => void } = {}) => {
+  const fetchLists = useCallback(async ({ signal }: { signal?: AbortSignal } = {}) => {
     const seq = ++loadSeq.current;
-    const report = <T extends { can_manage: boolean }>(result: T): T => {
-      onPermission?.(result.can_manage);
-      // The page hides its write controls too, even if the other list then fails.
-      if (!result.can_manage && seq === loadSeq.current) setLists((current) => (current ? { ...current, canManage: false } : current));
-      return result;
-    };
-    const [payees, templates] = await Promise.all([
-      checkPayeesApi.list({ includeInactive: true, signal }).then(report),
-      checkPaymentTemplatesApi.list({ includeInactive: true, signal }).then(report),
+    const mark = gate.mark();
+    const [payees, templates] = await Promise.allSettled([
+      gate.track(checkPayeesApi.list({ includeInactive: true, signal })),
+      gate.track(checkPaymentTemplatesApi.list({ includeInactive: true, signal })),
     ]);
+    if (payees.status === 'rejected') throw payees.reason;
+    if (templates.status === 'rejected') throw templates.reason;
+    if (payees.value.can_manage && templates.value.can_manage) gate.restore(mark, dialogOpenRef.current);
     if (seq !== loadSeq.current) return;
-    setLists({
-      payees: payees.check_payees,
-      templates: templates.check_payment_templates,
-      canManage: payees.can_manage && templates.can_manage,
-    });
+    setLists({ payees: payees.value.check_payees, templates: templates.value.check_payment_templates });
     setLoadError(null);
-  }, []);
+  }, [gate]);
 
   const reload = useCallback(async () => {
     try {
@@ -140,23 +151,10 @@ export function SavedPayeesTemplates() {
   }, [fetchLists]);
 
   /** For a dialog's Refresh: the dialog shows a failure itself, so this throws instead of setting the page error. */
-  const refreshFromDialog = useCallback(async (onPermission: (canManage: boolean) => void) => {
-    await fetchLists({ onPermission });
-  }, [fetchLists]);
+  const refreshFromDialog = useCallback(() => fetchLists(), [fetchLists]);
 
-  useEffect(() => {
-    setLists(null);
-    setLoadError(null);
-    setRowProblems({});
-    setPayeeFilter(null);
-    // A form opened for the previous client must not save to the new one.
-    setPayeeDialog(null);
-    setTemplateDialog(null);
-    setConfirming(null);
-    void reload();
-  }, [activeCompanyId, reload]);
+  useEffect(() => { void reload(); }, [reload]);
 
-  const dialogOpen = Boolean(payeeDialog || templateDialog || confirming);
   // Keeps the lists current when someone else adds or changes a payee; never while a form is open.
   useLiveRefresh({ intervalMs: REFRESH_MS, onRefresh: (signal) => fetchLists({ signal }), enabled: lists !== null, paused: dialogOpen, resetKey: activeCompanyId });
 
@@ -190,12 +188,14 @@ export function SavedPayeesTemplates() {
   }, [templates]);
   const activePayeeCount = (lists?.payees ?? []).filter((payee) => payee.active).length;
   const activeTemplateCount = (lists?.templates ?? []).filter((template) => template.active).length;
-  const canManage = Boolean(lists?.canManage);
+  const canManage = lists !== null && !gateState.revoked;
+  // A list request is out, and its answer could still end access.
+  const checking = gateState.pending > 0;
 
   // Access can end under an open confirmation (a refresh after a 409); a write it no longer allows must not stay one tap away.
   useEffect(() => {
-    if (lists && !lists.canManage) setConfirming(null);
-  }, [lists]);
+    if (gateState.revoked) setConfirming(null);
+  }, [gateState.revoked]);
 
   const clearRowProblem = (rowKey: string) => setRowProblems((current) => {
     const next = { ...current };
@@ -215,7 +215,7 @@ export function SavedPayeesTemplates() {
 
   const toggleActive = async (target: { kind: 'payee'; record: CheckPayee } | { kind: 'template'; record: CheckPaymentTemplate }) => {
     const rowKey = `${target.kind}-${target.record.id}`;
-    if (pendingRef.current.has(rowKey)) return;
+    if (pendingRef.current.has(rowKey) || !gate.canWrite()) return;
     const deactivating = target.record.active;
     pendingRef.current.add(rowKey);
     setPendingRows(new Set(pendingRef.current));
@@ -243,6 +243,13 @@ export function SavedPayeesTemplates() {
 
   const savedPayee = async (payee: CheckPayee, existing: boolean) => {
     setPayeeDialog(null);
+    // A form opened again before the reload returns starts from what was saved.
+    // (A save response has no template count, so the row keeps the one it showed.)
+    setLists((current) => {
+      if (!current) return current;
+      const shown = current.payees.find((item) => item.id === payee.id);
+      return { ...current, payees: upsert(current.payees, { ...payee, active_template_count: shown?.active_template_count ?? payee.active_template_count }) };
+    });
     notify({
       tone: 'success',
       message: existing ? `“${payee.name}” is already a saved payee, so nothing new was added. It's highlighted below.` : `Saved ${payee.name}.`,
@@ -254,6 +261,8 @@ export function SavedPayeesTemplates() {
 
   const savedTemplate = async (template: CheckPaymentTemplate) => {
     setTemplateDialog(null);
+    // A form opened again before the reload returns starts from what was saved.
+    setLists((current) => (current ? { ...current, templates: upsert(current.templates, template) } : current));
     // An edit can move a template to another payee.
     clearPayeeProblems();
     notify({ tone: 'success', message: `Saved template ${template.name}.` });
@@ -288,7 +297,7 @@ export function SavedPayeesTemplates() {
             Deactivate
           </Button>
         ) : (
-          <Button type="button" variant="outline" aria-label={`Reactivate ${target.record.name}`} loading={busy} onClick={() => void toggleActive(target)}>
+          <Button type="button" variant="outline" aria-label={`Reactivate ${target.record.name}`} loading={busy} disabled={checking} onClick={() => void toggleActive(target)}>
             Reactivate
           </Button>
         )}
@@ -489,7 +498,9 @@ export function SavedPayeesTemplates() {
       {payeeDialog && (
         <PayeeFormDialog
           payee={payeeDialog === 'new' ? null : payeeDialog}
-          canManage={canManage}
+          allowed={!gateState.revoked}
+          checking={checking}
+          gate={gate}
           returnFocusRef={returnFocus}
           onClose={() => setPayeeDialog(null)}
           onSaved={(payee, existing) => void savedPayee(payee, existing)}
@@ -499,7 +510,9 @@ export function SavedPayeesTemplates() {
       {templateDialog && (
         <TemplateFormDialog
           template={templateDialog === 'new' ? null : templateDialog}
-          canManage={canManage}
+          allowed={!gateState.revoked}
+          checking={checking}
+          gate={gate}
           returnFocusRef={returnFocus}
           onClose={() => setTemplateDialog(null)}
           onSaved={(template) => void savedTemplate(template)}
@@ -524,7 +537,7 @@ export function SavedPayeesTemplates() {
             )}
             <DialogFooter className="gap-2">
               <Button type="button" variant="outline" disabled={confirmingBusy} onClick={() => setConfirming(null)}>Keep it</Button>
-              <Button type="button" variant="danger" loading={confirmingBusy} onClick={() => void toggleActive(confirming)}>Deactivate</Button>
+              <Button type="button" variant="danger" loading={confirmingBusy} disabled={checking} onClick={() => void toggleActive(confirming)}>Deactivate</Button>
             </DialogFooter>
           </DialogContent>
         )}
@@ -534,71 +547,28 @@ export function SavedPayeesTemplates() {
 }
 
 type FormDialogProps = {
-  /** From the latest list response; access can end while the dialog is open. */
-  canManage: boolean;
+  /** False once any response has said the user can't make changes: the form stays locked until it closes. */
+  allowed: boolean;
+  /** A request that could end access is out; the save waits for it. */
+  checking: boolean;
+  /** The page's gate. A save reads it at the moment it's asked for. */
+  gate: WriteGate;
   returnFocusRef: RefObject<HTMLElement | null>;
   onClose: () => void;
-  /**
-   * Reloads the lists, passing each response's `can_manage` to `onPermission`
-   * as it arrives; rejects when that fails, so the dialog can say so.
-   */
-  onRefresh: (onPermission: (canManage: boolean) => void) => Promise<void>;
+  /** Reloads the lists; rejects when that fails, so the dialog can say so. */
+  onRefresh: () => Promise<void>;
 };
 
-/**
- * The one gate a form's save goes through. A save waits while any request
- * that can report access is out (the form's own Refresh, or a payee list the
- * payee picker loads), and an explicit `can_manage: false` from any response
- * locks the form until it closes, whatever the other requests do. Async work
- * reads the gate through refs, so it always sees the latest state.
- */
-function useSubmitGate(canManage: boolean) {
-  const canManageRef = useRef(canManage);
-  canManageRef.current = canManage;
-  const pendingRef = useRef(0);
-  const [pending, setPending] = useState(0);
-  const revokedRef = useRef(false);
-  const [revoked, setRevoked] = useState(false);
-
-  const begin = useCallback(() => {
-    pendingRef.current += 1;
-    setPending(pendingRef.current);
-  }, []);
-  const end = useCallback(() => {
-    pendingRef.current = Math.max(0, pendingRef.current - 1);
-    setPending(pendingRef.current);
-  }, []);
-  const report = useCallback((allowed: boolean) => {
-    if (allowed || revokedRef.current) return;
-    revokedRef.current = true;
-    setRevoked(true);
-  }, []);
-  const onListRequest = useCallback((event: PayeeListRequestEvent) => {
-    if (event.phase === 'start') { begin(); return; }
-    if (event.canManage !== null) report(event.canManage);
-    end();
-  }, [begin, end, report]);
-  /** Whether a save may go out right now. */
-  const canSubmit = useCallback(() => canManageRef.current && !revokedRef.current && pendingRef.current === 0, []);
-
-  return { allowed: canManage && !revoked, checking: pending > 0, begin, end, report, onListRequest, canSubmit };
-}
-
 /** Refresh from inside a form: the result (or why it failed) shows in the form, not behind it. */
-function useDialogRefresh(
-  onRefresh: FormDialogProps['onRefresh'],
-  setProblem: (problem: SavedPayeeError | null) => void,
-  gate: ReturnType<typeof useSubmitGate>,
-) {
+function useDialogRefresh(onRefresh: FormDialogProps['onRefresh'], setProblem: (problem: SavedPayeeError | null) => void) {
   const [refreshing, setRefreshing] = useState(false);
   const refreshingRef = useRef(false);
   const refresh = async () => {
     if (refreshingRef.current) return;
     refreshingRef.current = true;
     setRefreshing(true);
-    gate.begin();
     try {
-      await onRefresh(gate.report);
+      await onRefresh();
       setProblem(null);
     } catch (err) {
       const failed = savedPayeeError(err, 'The list could not be refreshed. Check your connection and try again.');
@@ -606,10 +576,14 @@ function useDialogRefresh(
     } finally {
       refreshingRef.current = false;
       setRefreshing(false);
-      gate.end();
     }
   };
   return { refreshing, refresh };
+}
+
+/** The fields of `input` that differ from what the form opened with. */
+function changedFields<T extends object>(input: T, original: { [K in keyof T]?: T[K] }): Partial<T> {
+  return Object.fromEntries(Object.entries(input).filter(([field, value]) => original[field as keyof T] !== value)) as Partial<T>;
 }
 
 function NoLongerAllowed() {
@@ -620,7 +594,7 @@ function NoLongerAllowed() {
   );
 }
 
-function PayeeFormDialog({ payee, canManage, returnFocusRef, onClose, onSaved, onRefresh }: FormDialogProps & {
+function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClose, onSaved, onRefresh }: FormDialogProps & {
   payee: CheckPayee | null;
   onSaved: (payee: CheckPayee, existing: boolean) => void;
 }) {
@@ -629,23 +603,24 @@ function PayeeFormDialog({ payee, canManage, returnFocusRef, onClose, onSaved, o
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
   const savingRef = useRef(false);
-  const gate = useSubmitGate(canManage);
-  const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem, gate);
+  const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
   const errors = fieldErrors(problem);
-  const allowed = gate.allowed;
   const locked = saving || !allowed;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (savingRef.current || !gate.canSubmit()) return;
+    if (savingRef.current || !gate.canWrite()) return;
     if (!name.trim()) { setProblem({ message: 'Name can’t be blank', needsRefresh: false, validation: ['Name can’t be blank'] }); return; }
+    const input: CheckPayeeInput = { name, default_check_type: type || null };
+    // An edit sends only what changed here, so a form opened on an older copy can't undo someone else's change.
+    const changes = payee ? changedFields(input, { name: payee.name, default_check_type: payee.default_check_type }) : input;
+    if (Object.keys(changes).length === 0) { onClose(); return; }
     savingRef.current = true;
     setSaving(true);
     setProblem(null);
     try {
-      const input = { name, default_check_type: type || null };
       if (payee) {
-        const result = await checkPayeesApi.update(payee.id, input);
+        const result = await checkPayeesApi.update(payee.id, changes);
         onSaved(result.check_payee, false);
       } else {
         const result = await checkPayeesApi.create(input);
@@ -680,7 +655,7 @@ function PayeeFormDialog({ payee, canManage, returnFocusRef, onClose, onSaved, o
           <Refusal problem={problem} onRefresh={() => void refresh()} refreshing={refreshing} fieldsShown={['name', 'default_check_type']} />
           <DialogFooter className="gap-2">
             <Button type="button" variant="outline" disabled={saving} onClick={onClose}>{allowed ? 'Cancel' : 'Close'}</Button>
-            {allowed && <Button type="submit" loading={saving} disabled={gate.checking}>{payee ? 'Save changes' : 'Add payee'}</Button>}
+            {allowed && <Button type="submit" loading={saving} disabled={checking}>{payee ? 'Save changes' : 'Add payee'}</Button>}
           </DialogFooter>
         </form>
       </DialogContent>
@@ -688,7 +663,7 @@ function PayeeFormDialog({ payee, canManage, returnFocusRef, onClose, onSaved, o
   );
 }
 
-function TemplateFormDialog({ template, canManage, returnFocusRef, onClose, onSaved, onRefresh }: FormDialogProps & {
+function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef, onClose, onSaved, onRefresh }: FormDialogProps & {
   template: CheckPaymentTemplate | null;
   onSaved: (template: CheckPaymentTemplate) => void;
 }) {
@@ -708,10 +683,8 @@ function TemplateFormDialog({ template, canManage, returnFocusRef, onClose, onSa
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
   const savingRef = useRef(false);
-  const gate = useSubmitGate(canManage);
-  const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem, gate);
+  const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
   const errors = fieldErrors(problem);
-  const allowed = gate.allowed;
   const locked = saving || !allowed;
   const memoHint = memo.trim() ? memoPatternProblem(memo, kind) : null;
   const example = memo.trim() && !memoHint ? renderMemoPattern(memo, defaultTemplatePeriod(kind, today)) : null;
@@ -719,23 +692,35 @@ function TemplateFormDialog({ template, canManage, returnFocusRef, onClose, onSa
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (savingRef.current || !gate.canSubmit()) return;
+    if (savingRef.current || !gate.canWrite()) return;
     const missing = [!name.trim() && 'Name can’t be blank', !payee && 'Check payee must be one of this client’s saved payees'].filter(Boolean) as string[];
     if (missing.length) { setProblem({ message: missing.join(' '), needsRefresh: false, validation: missing }); return; }
+    const input: CheckPaymentTemplateInput = {
+      name,
+      check_payee_id: payee!.id,
+      check_type: type,
+      payment_period_type: kind,
+      memo_pattern: memo,
+      default_description: description,
+    };
+    // An edit sends only what changed here, so a form opened on an older copy can't undo someone else's change.
+    const changes = template
+      ? changedFields(input, {
+        name: template.name,
+        check_payee_id: template.check_payee_id,
+        check_type: template.check_type,
+        payment_period_type: template.payment_period_type,
+        memo_pattern: template.memo_pattern ?? '',
+        default_description: template.default_description ?? '',
+      })
+      : input;
+    if (Object.keys(changes).length === 0) { onClose(); return; }
     savingRef.current = true;
     setSaving(true);
     setProblem(null);
     try {
-      const input = {
-        name,
-        check_payee_id: payee!.id,
-        check_type: type,
-        payment_period_type: kind,
-        memo_pattern: memo,
-        default_description: description,
-      };
       const result = template
-        ? await checkPaymentTemplatesApi.update(template.id, input)
+        ? await checkPaymentTemplatesApi.update(template.id, changes)
         : await checkPaymentTemplatesApi.create(input);
       onSaved(result.check_payment_template);
     } catch (err) {
@@ -773,7 +758,9 @@ function TemplateFormDialog({ template, canManage, returnFocusRef, onClose, onSa
             // A refused add asks for a refresh: reload the page's lists too, so lost access locks this form.
             onRefresh={() => void refresh()}
             // Its own payee list requests hold the save too, and can lock the form.
-            onListRequest={gate.onListRequest}
+            trackList={gate.track}
+            // "Add new" is a write: it waits on the same gate as the save.
+            canAddNew={gate.canWrite}
             error={errors.check_payee}
             disabled={locked}
           />
@@ -825,7 +812,7 @@ function TemplateFormDialog({ template, canManage, returnFocusRef, onClose, onSa
           />
           <DialogFooter className="gap-2">
             <Button type="button" variant="outline" disabled={saving} onClick={onClose}>{allowed ? 'Cancel' : 'Close'}</Button>
-            {allowed && <Button type="submit" loading={saving} disabled={gate.checking}>{template ? 'Save changes' : 'Add template'}</Button>}
+            {allowed && <Button type="submit" loading={saving} disabled={checking}>{template ? 'Save changes' : 'Add template'}</Button>}
           </DialogFooter>
         </form>
       </DialogContent>

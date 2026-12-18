@@ -31,20 +31,19 @@ export interface PayeePickerProps {
    */
   onRefresh?: () => void;
   /**
-   * Called when a saved-payee list request starts, and again when it ends
-   * (superseded, failed or not) with the response's `can_manage`, or null when
-   * there was no response. A form that saves with this picker holds its save
-   * while a request is out and stays locked once one says `can_manage: false`.
+   * Wraps each saved-payee list request, so a form that saves with this picker
+   * can hold its save while one is out and lock once one says
+   * `can_manage: false`. It hears every request, even one that outlives the picker.
    */
-  onListRequest?: (event: PayeeListRequestEvent) => void;
+  trackList?: <T extends { can_manage: boolean }>(request: Promise<T>) => Promise<T>;
+  /** Read when "Add new" is chosen, and to show it held: false waits (e.g. while the form re-checks access). */
+  canAddNew?: () => boolean;
   /** Shown under the field, e.g. why a payee is required. */
   helperText?: string;
   /** An error from the surrounding form, shown under the field. */
   error?: string;
   id?: string;
 }
-
-export type PayeeListRequestEvent = { phase: 'start' } | { phase: 'end'; canManage: boolean | null };
 
 const squish = (text: string) => text.replace(/\s+/g, ' ').trim();
 const nameKey = (text: string) => squish(text).toLowerCase();
@@ -65,7 +64,8 @@ export function PayeePicker({
   newPayeeCheckType = null,
   onAdded,
   onRefresh,
-  onListRequest,
+  trackList,
+  canAddNew,
   helperText,
   error,
   id,
@@ -92,8 +92,10 @@ export function PayeePicker({
   onChangeRef.current = onChange;
   const onAddedRef = useRef(onAdded);
   onAddedRef.current = onAdded;
-  const onListRequestRef = useRef(onListRequest);
-  onListRequestRef.current = onListRequest;
+  const trackListRef = useRef(trackList);
+  trackListRef.current = trackList;
+  const canAddNewRef = useRef(canAddNew);
+  canAddNewRef.current = canAddNew;
   const addingRef = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -138,18 +140,14 @@ export function PayeePicker({
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     setLoadError(null);
-    onListRequestRef.current?.({ phase: 'start' });
-    // Every response's permission goes up, even one a newer load supersedes.
-    let canManage: boolean | null = null;
+    const request = checkPayeesApi.list();
     try {
-      const result = await checkPayeesApi.list();
-      canManage = result.can_manage;
+      // Every response goes to the form's tracker, even one a newer load supersedes.
+      const result = await (trackListRef.current ? trackListRef.current(request) : request);
       // Only active payees can be picked for a new payment.
       if (seq === loadSeq.current) setPayees(result.check_payees.filter((payee) => payee.active));
     } catch (err) {
       if (seq === loadSeq.current) setLoadError(savedPayeeError(err, 'Saved payees could not be loaded.').message);
-    } finally {
-      if (mounted.current) onListRequestRef.current?.({ phase: 'end', canManage });
     }
   }, []);
 
@@ -179,13 +177,15 @@ export function PayeePicker({
   };
 
   const addNew = async (name: string) => {
-    if (addingRef.current) return;
+    if (addingRef.current || canAddNewRef.current?.() === false) return;
     addingRef.current = true;
     setAdding(true);
     setAddError(null);
     try {
       // The payee is saved with the type chosen when the add started.
       const result = await checkPayeesApi.create({ name, default_check_type: newPayeeCheckType ?? undefined });
+      // The form this was for has closed: nothing left to tell.
+      if (!mounted.current) return;
       const payee = result.check_payee;
       onAddedRef.current?.(payee, result.existing);
       setPayees((current) => {
@@ -196,6 +196,7 @@ export function PayeePicker({
         ? `“${payee.name}” is already a saved payee, so it was selected.`
         : `Added “${payee.name}” to saved payees.`);
     } catch (err) {
+      if (!mounted.current) return;
       const problem = savedPayeeError(err, 'The payee could not be added.');
       setAddError({ message: problem.message, needsRefresh: problem.needsRefresh });
       setOpen(false);
@@ -235,6 +236,7 @@ export function PayeePicker({
     helperText ? `${inputId}-helper` : null,
   ].filter(Boolean).join(' ') || undefined;
   const activeOption = open ? options[active] : undefined;
+  const addHeld = canAddNew?.() === false;
 
   return (
     <div className="relative space-y-1.5">
@@ -301,6 +303,7 @@ export function PayeePicker({
               id={`${listId}-${index}`}
               role="option"
               aria-selected={index === active}
+              aria-disabled={option.kind === 'add' && addHeld ? 'true' : undefined}
               // Keep focus in the field so the list doesn't close before the pick.
               onMouseDown={(event) => event.preventDefault()}
               onMouseEnter={() => setActive(index)}
@@ -308,6 +311,7 @@ export function PayeePicker({
               className={cn(
                 'flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-sm',
                 index === active ? 'bg-primary-50 text-primary-900' : 'text-neutral-800',
+                option.kind === 'add' && addHeld && 'cursor-wait opacity-60',
               )}
             >
               {option.kind === 'payee' ? (

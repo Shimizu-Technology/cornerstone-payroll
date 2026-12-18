@@ -201,21 +201,59 @@ describe('PayeePicker', () => {
     expect(screen.getByTestId('picked').textContent).toBe('1:Treasurer of Guam');
   });
 
-  it('reports each list request’s start, end and permission, even when the list fails', async () => {
-    const onListRequest = vi.fn();
+  it('passes every list request to the tracker, even when the list fails', async () => {
+    const tracked: Array<Promise<unknown>> = [];
+    let calls = 0;
+    const trackList = <T,>(request: Promise<T>) => { calls += 1; tracked.push(request); return request; };
     mocks.list.mockResolvedValueOnce({ check_payees: [payee(1, 'Treasurer of Guam')], can_manage: false });
-    render(<PayeePicker value={null} onChange={vi.fn()} onListRequest={onListRequest} />);
+    render(<PayeePicker value={null} onChange={vi.fn()} trackList={trackList} />);
     fireEvent.focus(field());
     await screen.findByRole('option', { name: /Treasurer of Guam/ });
-    expect(onListRequest.mock.calls.map(([event]) => event)).toEqual([{ phase: 'start' }, { phase: 'end', canManage: false }]);
+    expect(calls).toBe(1);
+    await expect(tracked[0]).resolves.toEqual(expect.objectContaining({ can_manage: false }));
 
     mocks.create.mockRejectedValueOnce(new ApiError('conflict', 409, undefined, { code: 'organization_changed' }));
     fireEvent.change(field(), { target: { value: 'Harbor Water Works' } });
     fireEvent.click(screen.getByRole('option', { name: 'Add “Harbor Water Works” as a new payee' }));
     mocks.list.mockRejectedValueOnce(new Error('Connection interrupted'));
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh payees' }));
-    await waitFor(() => expect(onListRequest).toHaveBeenCalledTimes(4));
-    expect(onListRequest.mock.calls.slice(2).map(([event]) => event)).toEqual([{ phase: 'start' }, { phase: 'end', canManage: null }]);
+    await waitFor(() => expect(calls).toBe(2));
+    await expect(tracked[1]).rejects.toThrow('Connection interrupted');
+  });
+
+  it('holds "Add new" while the form says writes must wait, by click and by Enter', async () => {
+    let allowed = false;
+    render(<PayeePicker value={null} onChange={vi.fn()} canAddNew={() => allowed} />);
+    fireEvent.focus(field());
+    await screen.findByRole('option', { name: /Treasurer of Guam/ });
+    fireEvent.change(field(), { target: { value: 'Harbor Water Works' } });
+    const add = screen.getByRole('option', { name: 'Add “Harbor Water Works” as a new payee' });
+    expect(add.getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(add);
+    fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(mocks.create).not.toHaveBeenCalled();
+
+    allowed = true;
+    mocks.create.mockResolvedValueOnce({ check_payee: payee(40, 'Harbor Water Works'), existing: false });
+    fireEvent.click(screen.getByRole('option', { name: 'Add “Harbor Water Works” as a new payee' }));
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+  });
+
+  it('tells nobody about an add that finishes after the picker is gone', async () => {
+    let finish!: (value: unknown) => void;
+    mocks.create.mockReturnValueOnce(new Promise((done) => { finish = done; }));
+    const onChange = vi.fn();
+    const onAdded = vi.fn();
+    const view = render(<PayeePicker value={null} onChange={onChange} onAdded={onAdded} />);
+    fireEvent.focus(field());
+    await screen.findByRole('option', { name: /Treasurer of Guam/ });
+    fireEvent.change(field(), { target: { value: 'Harbor Water Works' } });
+    fireEvent.click(screen.getByRole('option', { name: 'Add “Harbor Water Works” as a new payee' }));
+    view.unmount();
+    await act(async () => { finish({ check_payee: payee(40, 'Harbor Water Works'), existing: false }); });
+    expect(onAdded).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('hands a pick that finishes after an add to the parent’s current handler', async () => {
