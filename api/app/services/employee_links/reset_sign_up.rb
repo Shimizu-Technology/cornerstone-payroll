@@ -50,6 +50,9 @@ module EmployeeLinks
       return result unless @delivery == "email"
 
       result.with(email_status: InviteEmail.deliver(link: result.link, token: result.token, path: result.path))
+    rescue Invite::EarlierLoginRefused => error
+      error.record_audit!
+      raise
     end
 
     private
