@@ -20,6 +20,11 @@ module CheckWriteLock
   # exclusively first, already serializes every check writer in the company.
   class OutOfOrder < Error; end
 
+  # A transfer moved the company to another organization between the read
+  # and the lock. Nothing was written; the caller should refresh and retry.
+  # ApplicationController answers it with the organization-changed conflict.
+  class OrganizationChanged < Error; end
+
   # Locks the protocol prefix for one company and the given pay periods.
   # Locks already held in this transaction are not taken again.
   def self.lock!(company_id:, pay_period_ids: [])
@@ -39,7 +44,7 @@ module CheckWriteLock
       # the organization locked must be the company's own. Never lock the new
       # one while holding the company row: the caller retries from the top.
       unless locked.organization_id == organization_id
-        raise Error, "This client moved to another organization while its checks were being changed. Try again."
+        raise OrganizationChanged, "This client moved to another organization while its checks were being changed. Try again."
       end
     end
     company_locks = record!(connection, company_id)

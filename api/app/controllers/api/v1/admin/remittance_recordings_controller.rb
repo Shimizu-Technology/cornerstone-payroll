@@ -31,37 +31,38 @@ module Api
 
           company_id = current_company_id
           recent = PayrollBusinessClock.today - 90
-          open_periods = PayrollLiabilityPosting.source_postings.where(company_id:)
-            .where.not(id: PayrollLiabilityPosting.reversals.select(:source_posting_id))
-            .joins(:entries)
-            .where(<<~SQL.squish)
-              payroll_liability_entries.amount > (
-                SELECT COALESCE(SUM(allocation.amount), 0)
-                FROM payroll_liability_check_allocations allocation
-                JOIN non_employee_checks payment ON payment.id = allocation.non_employee_check_id
-                WHERE allocation.payroll_liability_entry_id = payroll_liability_entries.id
-                  AND allocation.company_id = payroll_liability_entries.company_id
-                  AND payment.paid_at IS NOT NULL AND NOT payment.voided
-              )
-            SQL
-            .select(:pay_period_id)
+          # Settled payrolls remain selectable for attaching receipts.
+          posted_periods = PayrollLiabilityPosting.source_postings.where(company_id:)
+            .where.not(id: PayrollLiabilityPosting.reversals.select(:source_posting_id)).select(:pay_period_id)
           period_scope = PayPeriod.reportable_committed.where(company_id:)
-          periods = page_of(period_scope.where(pay_date: recent..).or(period_scope.where(id: open_periods))
+          periods = page_of(period_scope.where(pay_date: recent..).or(period_scope.where(id: posted_periods))
             .order(pay_date: :desc, id: :desc), page)
           attestations = WageDeliveryAttestation.current.where(company_id:, pay_period_id: periods.map(&:id)).index_by(&:pay_period_id)
           open_payments = NonEmployeeCheck.active.where(company_id:, paid_at: nil)
           payments = page_of(open_payments.where(id: PayrollLiabilityCheckAllocation.where(company_id:).select(:non_employee_check_id))
             .or(open_payments.where(auto_generated_type: "fit_deposit"))
             .includes(payroll_liability_check_allocations: { payroll_liability_entry: :payroll_liability_posting }).order(:id), page)
+          instruments = page_of(NonEmployeeCheck.active.where(company_id:, id: CheckCatchUp.current.where(company_id:)
+            .where.not(pay_period_id: nil).select(:non_employee_check_id))
+            .where.not(id: RemittanceSettlementApplication.where(company_id:).select(:non_employee_check_id))
+            .includes(:current_catch_up).order(:id), page)
           settlements = page_of(proof_scope.where(settled_on: recent..).or(proof_scope.unapplied)
             .includes(:applications).order(id: :desc), page)
-          more = [ periods, payments, settlements ].any? { |rows| rows.length > PAGE_SIZE }
+          more = [ periods, payments, instruments, settlements ].any? { |rows| rows.length > PAGE_SIZE }
           render json: {
             withdraw_only: false,
             next_page: (page + 1 if more),
             periods: periods.first(PAGE_SIZE).map do |period|
               { id: period.id, start_date: period.start_date, end_date: period.end_date,
                 delivered_on: attestations[period.id]&.delivered_on }
+            end,
+            # A catch-up reversed between the two preload queries leaves no
+            # current catch-up; leave that check out.
+            catch_up_instruments: instruments.first(PAGE_SIZE).filter_map do |check|
+              next unless check.current_catch_up
+
+              { id: check.id, pay_period_id: check.current_catch_up.pay_period_id, amount: check.amount,
+                check_number: check.check_number, requires_verification: check.check_number.blank? }
             end,
             reservations: payments.first(PAGE_SIZE).map do |payment|
               payment.as_json(only: %i[id payable_to amount check_number payment_method prepared_at printed_at auto_generated_type pay_period_id]).merge(
@@ -121,6 +122,7 @@ module Api
             next_page: (page + 1 if settlements.length > PAGE_SIZE),
             periods: [],
             reservations: [],
+            catch_up_instruments: [],
             settlements: settlements.first(PAGE_SIZE).map { |settlement| settlement_payload(settlement) }
           }
         end

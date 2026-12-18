@@ -661,7 +661,7 @@ RSpec.describe "Remittance recording", :check_write_guard, type: :request do
 
     get endpoint
     expect(response).to have_http_status(:ok)
-    expect(response.parsed_body).to include("withdraw_only" => true, "periods" => [], "reservations" => [],
+    expect(response.parsed_body).to include("withdraw_only" => true, "periods" => [], "reservations" => [], "catch_up_instruments" => [],
       "settlements" => [ a_hash_including("id" => proof.id, "can_withdraw" => true) ])
     withdraw(proof, reason: "not_for_this_period")
     expect(response).to have_http_status(:no_content)

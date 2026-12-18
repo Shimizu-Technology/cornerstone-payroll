@@ -17,12 +17,8 @@ module Api
         # the client's names under the actor's organization, so skip it.
         before_action :skip_default_audit_log!, only: %i[create update deactivate reactivate]
 
-        # The client moved to another organization between reading it and
-        # locking it. Nothing was saved; the next try locks the new one.
-        rescue_from CheckWriteLock::Error do
-          render json: { errors: [ "This client moved to another organization while you were saving. Nothing was saved. Try again." ] },
-            status: :conflict
-        end
+        # A client that moves organization mid-save (CheckWriteLock::OrganizationChanged)
+        # gets ApplicationController's refresh-and-retry conflict; nothing is saved.
 
         # GET /api/v1/admin/check_payees
         def index
