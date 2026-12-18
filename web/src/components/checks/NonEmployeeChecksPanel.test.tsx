@@ -164,6 +164,15 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     expect(screen.queryByRole('button', { name: 'Generate FIT Check' })).toBeNull();
   });
 
+  it('lets paper check numbers save when an older electronic payment has a stored non-numeric number', async () => {
+    const legacyAch = { ...check, id: 78, payable_to: 'Synthetic ACH vendor', payment_method: 'ach', check_number: 'EFT-1001' } as NonEmployeeCheck;
+    api.list.mockResolvedValue({ non_employee_checks: [check, legacyAch] });
+    await renderChecks([check, legacyAch]);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Check number for Synthetic vendor' }), { target: { value: '8105' } });
+    expect(screen.getByText('1 unsaved check-number change')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Save check numbers' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it('requires a payment release reason and clears the error and fields on Cancel', async () => {
     api.list.mockResolvedValue({ non_employee_checks: [
       { ...check, payment_method: 'ach', remittance_settlement_id: 13, check_number: null },
@@ -727,6 +736,18 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
     const field = await screen.findByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement;
     await waitFor(() => expect(field.value).toBe('3147'));
     expect(screen.getByText('1 unsaved check-number change')).toBeTruthy();
+    expect(api.updateCheckNumbers).not.toHaveBeenCalled();
+  });
+
+  it('fills in nothing when the stale list asks to generate FIT and the server answers with an existing electronic payment', async () => {
+    api.generateFitCheck.mockResolvedValue({ message: 'FIT tax deposit is already recorded as an electronic payment (ACH)', outcome: 'existing', check_id: 43, check_number: null, created: false, number_assigned: false });
+    await renderChecks();
+    api.list.mockResolvedValue({ non_employee_checks: [check, { ...fitDraft, payment_method: 'ach' }] });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate FIT Check' }));
+
+    expect(await screen.findByText('ACH · no check number')).toBeTruthy();
+    expect(api.nextCheckNumber).not.toHaveBeenCalled();
+    expect(screen.queryByText(/unsaved check-number change/)).toBeNull();
     expect(api.updateCheckNumbers).not.toHaveBeenCalled();
   });
 

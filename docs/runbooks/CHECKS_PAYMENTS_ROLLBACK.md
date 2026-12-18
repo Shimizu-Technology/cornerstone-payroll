@@ -22,15 +22,17 @@ Rolling forward again doesn't fix those records. Once a check is printed, the cu
 
 Use a read-only session on the **owner (migration) connection**, the same way the deploy kit reads production: `psql` with `PGOPTIONS="-c default_transaction_read_only=on"`. Don't use `rails runner` on production: errors from ad-hoc runners send alert email.
 
-`non_employee_checks` has row-level security. The runtime `payroll_app` role sees no rows unless a company or system scope is set, so the draft query would come back empty and look like an all-clear. First prove the session can see every company's checks:
+`non_employee_checks` has row-level security. The runtime `payroll_app` role either errors (`RLS context missing`) or, with one company's scope set, sees only that company, so the draft list could look like an all-clear. First prove the session bypasses RLS and sees every company's checks:
 
 ```sql
--- Must not be 0, and must match the count you expect across all companies.
+-- bypasses_rls must be true.
+SELECT rolname, rolbypassrls OR rolsuper AS bypasses_rls FROM pg_roles WHERE rolname = current_user;
+-- visible_companies must match the number of companies with checks.
 SELECT count(*) AS visible_checks, count(DISTINCT company_id) AS visible_companies
 FROM non_employee_checks;
 ```
 
-If this returns 0, stop: you're on a role that RLS filters. Reconnect with the owner connection and run it again.
+If `bypasses_rls` is false, or the counts are 0 or cover only one company, stop: RLS is filtering this session. Reconnect with the owner connection and run both again.
 
 ```sql
 -- Unpaid, active paper checks with no number: drafts.
@@ -51,7 +53,7 @@ For each row, staff either:
 
 Run the query again. Roll back only when it returns no rows.
 
-Paid paper checks with no number that were never printed (history recorded without a number, or a catch-up record) don't need this. The current API refuses to print a check with no number. The older API refuses only catch-up records, so an ordinary paid check with no number can still be printed there: tell staff not to print or Mark Printed any check without a number while the older API is live.
+Paid paper checks with no number that were never printed (history recorded without a number, or a catch-up record) don't need this. The current API refuses to print a check with no number. The older API's Mark Printed refuses only catch-up records, and its single-check PDF renders any check with no number, catch-up or not: tell staff not to print or Mark Printed any check without a number while the older API is live.
 
 ## If a rollback already happened
 

@@ -407,6 +407,24 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
       )
     end
 
+    it "reports an existing electronic FIT payment as existing, never as a draft to number" do
+      create(:payroll_item, company: company, pay_period: pay_period, employee: employee, employment_type: "hourly",
+        withholding_tax: 43.13, additional_withholding: 0, voided: false)
+      PayrollLiabilityPostingService.post!(pay_period: pay_period, actor: admin_user)
+      eftps = create(:non_employee_check, company: company, pay_period: pay_period, amount: 43.13,
+        payable_to: "Treasurer of Guam", payment_period_type: "pay_period", tax_year: nil, tax_month: nil,
+        auto_generated_type: "fit_deposit", check_type: "tax_deposit", payment_method: "ach", check_number: nil)
+
+      expect { post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check" }
+        .not_to change { [ NonEmployeeCheck.where(pay_period: pay_period).pluck(:id), company.reload.next_check_number ] }
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("outcome" => "existing", "check_id" => eftps.id, "check_number" => nil,
+        "created" => false, "number_assigned" => false)
+      expect(response.parsed_body.fetch("message")).to include("electronic payment")
+      expect(eftps.reload.check_number).to be_nil
+    end
+
     it "says an already-paid FIT check with no number is paid, not a draft to number" do
       create(:payroll_item, company: company, pay_period: pay_period, employee: employee, employment_type: "hourly",
         withholding_tax: 43.13, additional_withholding: 0, voided: false)
@@ -1506,7 +1524,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
 
     it "records whose hours a calculation changed, and nothing when they are unchanged" do
       post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll", params: { hours: { employee.id.to_s => { regular: 8 } } }
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       first = AuditLog.where(action: "pay_periods#run_payroll", record_id: pay_period.id).last
       expect(first.metadata.fetch("input_changes")).to eq([ {
         "employee_id" => employee.id, "employee_name" => "John Doe",
@@ -1528,7 +1546,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
 
     it "records hours cleared to zero even though the empty row is removed" do
       post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll", params: { hours: { employee.id.to_s => { regular: 8 } } }
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll", params: { hours: { employee.id.to_s => { regular: 0 } } }
 
@@ -1549,7 +1567,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll", params: { hours: { employee.id.to_s => { regular: 80 } } }
 
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(pay_period.payroll_items.sole.loan_payment).to eq(50)
       audit = AuditLog.where(action: "pay_periods#run_payroll", record_id: pay_period.id).last
       expect(audit.metadata).not_to have_key("input_changes")
@@ -1563,17 +1581,17 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll", params: {
         hours: { employee.id.to_s => { regular: 80, overtime: 0 } }
       }
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(pay_period.reload).to be_calculated
       item = pay_period.payroll_items.sole
       expect(item.payroll_item_earnings.pluck(:company_id)).to eq([ company.id ])
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/approve"
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(pay_period.reload).to be_approved
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/commit"
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(pay_period.reload).to be_committed
       expect(item.check_events.assignments.sole.company_id).to eq(company.id)
       expect(EmployeeYtdTotal.find_by!(employee: employee, year: pay_period.pay_date.year).company_id).to eq(company.id)
@@ -1801,7 +1819,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
         salary_overrides: { employee.id.to_s => 9_500 }
       }
 
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(item.reload.salary_override).to eq(9_500.to_d)
       expect(item.custom_columns_data).not_to have_key("period_pay_evidence")
     end
@@ -1827,7 +1845,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
         salary_overrides: { employee.id.to_s => 9_000 }
       }
 
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(item.reload.custom_columns_data.fetch("period_pay_evidence")).to eq(evidence)
     end
 
@@ -1852,7 +1870,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
         salary_overrides: { employee.id.to_s => 0 }
       }
 
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(item.reload.salary_override).to be_nil
       expect(item.custom_columns_data).not_to have_key("period_pay_evidence")
     end
@@ -2400,7 +2418,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
       review_package = PayrollReview::RevisionService.new(pay_period: pay_period, actor: admin_user).issue!
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/approve"
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       post "/api/v1/admin/pay_periods/#{pay_period.id}/commit"
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body.fetch("error")).to include("Client approval is still required")
@@ -2415,7 +2433,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
         acknowledgement: PayrollReviewPackage::APPROVAL_ACKNOWLEDGEMENT
       )
       post "/api/v1/admin/pay_periods/#{pay_period.id}/commit"
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(review_package.reload).to be_approved
       expect(pay_period.reload).to be_committed
     end
@@ -2442,7 +2460,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
         notes: "Client approved by email."
       }
 
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("payroll_review")).to include(
         "status" => "approved",
         "approval_method" => "email_attestation",

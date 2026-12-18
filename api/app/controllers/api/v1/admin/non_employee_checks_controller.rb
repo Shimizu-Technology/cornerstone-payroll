@@ -798,7 +798,12 @@ module Api
 
             incoming = attrs[field] || attrs[field.to_sym]
             cast = NonEmployeeCheck.type_for_attribute(field).cast(incoming)
-            cast != @check.public_send(field)
+            current = @check.public_send(field)
+            # check_params strips the incoming number; compare the stored one
+            # the same way so stray spaces aren't read as a change.
+            next cast.to_s.strip != current.to_s.strip if field.to_s == "check_number"
+
+            cast != current
           end
         end
 

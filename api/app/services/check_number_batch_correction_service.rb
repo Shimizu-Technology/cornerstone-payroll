@@ -45,57 +45,10 @@ class CheckNumberBatchCorrectionService
     # Nothing to write; but a confirmation that came with it is checked under the lock first.
     return { updated_count: 0 } if changes.empty? && !NextCheckNumberAdvance.confirmation_submitted?(**advance_confirmation)
 
-    updated_count = 0
-    ApplicationRecord.transaction do
-      CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ pay_period.id ])
-      company.reload
-      pay_period.reload
-      validate_pay_period!
-
-      targets = load_and_lock_targets!
-      effective_changes = changes.select do |change|
-        targets.fetch(target_key(change)).check_number.to_s != change.fetch(:check_number).to_s
-      end
-
-      if effective_changes.any?
-        effective_changes.each do |change|
-          next unless change.fetch(:source_type) == "payroll_item"
-
-          Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.refuse_renumbering!(targets.fetch(target_key(change)), error_class: Error)
-        end
-        refuse_clearing_prepared_checks!(effective_changes, targets)
-        validate_final_numbers!(effective_changes)
-        # Only once the numbers are valid: moving the next check number
-        # forward needs this exact change confirmed, or nothing is written.
-        advance = NextCheckNumberAdvance.new(company: company, numbers: effective_changes.map { |change| change[:check_number] }, **advance_confirmation)
-        advance.confirm!
-        snapshots = snapshot_targets(effective_changes, targets)
-
-        # Clear every changed source before assigning final values. This allows a
-        # reviewed worksheet to swap or resequence numbers without tripping the
-        # per-table unique indexes halfway through an otherwise valid batch.
-        snapshots.each_value do |snapshot|
-          snapshot.fetch(:record).update_columns(check_number: nil, updated_at: Time.current)
-        end
-
-        effective_changes.each do |change|
-          snapshot = snapshots.fetch(target_key(change))
-          record = snapshot.fetch(:record)
-          record.update!(check_number: change.fetch(:check_number))
-          record_change!(record, snapshot.fetch(:old_number), change.fetch(:check_number), change.fetch(:source_type))
-        end
-
-        sync_documents!(snapshots)
-        advance.apply!(actor: actor, pay_period_id: pay_period.id, reason: reason,
-          ip_address: ip_address, user_agent: user_agent, request_id: request_id)
-      else
-        # Every check already has its number. A confirmation sent anyway must
-        # still be current, or the person decided against numbers that are gone.
-        NextCheckNumberAdvance.new(company: company, numbers: [], **advance_confirmation).verify_current!
-      end
-
-      updated_count = effective_changes.length
-    end
+    # Uncached for the whole locked transaction: every read after the lock
+    # (targets, reconciliation state, number conflicts) must see what other
+    # connections committed while this one waited, not this request's cache.
+    updated_count = ActiveRecord::Base.uncached { apply_under_lock! }
 
     { updated_count: updated_count }
   rescue ActiveRecord::RecordNotUnique
@@ -169,18 +122,68 @@ class CheckNumberBatchCorrectionService
     raise Error, "Check numbers cannot exceed #{MAX_CHECK_NUMBER.to_fs(:delimited)}" if number.to_i > MAX_CHECK_NUMBER
   end
 
+  def apply_under_lock!
+    updated_count = 0
+    ApplicationRecord.transaction do
+      CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ pay_period.id ])
+      company.reload
+      pay_period.reload
+      validate_pay_period!
+
+      targets = load_and_lock_targets!
+      effective_changes = changes.select do |change|
+        targets.fetch(target_key(change)).check_number.to_s != change.fetch(:check_number).to_s
+      end
+
+      if effective_changes.any?
+        effective_changes.each do |change|
+          next unless change.fetch(:source_type) == "payroll_item"
+
+          Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.refuse_renumbering!(targets.fetch(target_key(change)), error_class: Error)
+        end
+        refuse_clearing_prepared_checks!(effective_changes, targets)
+        validate_final_numbers!(effective_changes)
+        # Only once the numbers are valid: moving the next check number
+        # forward needs this exact change confirmed, or nothing is written.
+        advance = NextCheckNumberAdvance.new(company: company, numbers: effective_changes.map { |change| change[:check_number] }, **advance_confirmation)
+        advance.confirm!
+        snapshots = snapshot_targets(effective_changes, targets)
+
+        # Clear every changed source before assigning final values. This allows a
+        # reviewed worksheet to swap or resequence numbers without tripping the
+        # per-table unique indexes halfway through an otherwise valid batch.
+        snapshots.each_value do |snapshot|
+          snapshot.fetch(:record).update_columns(check_number: nil, updated_at: Time.current)
+        end
+
+        effective_changes.each do |change|
+          snapshot = snapshots.fetch(target_key(change))
+          record = snapshot.fetch(:record)
+          record.update!(check_number: change.fetch(:check_number))
+          record_change!(record, snapshot.fetch(:old_number), change.fetch(:check_number), change.fetch(:source_type))
+        end
+
+        sync_documents!(snapshots)
+        advance.apply!(actor: actor, pay_period_id: pay_period.id, reason: reason,
+          ip_address: ip_address, user_agent: user_agent, request_id: request_id)
+      else
+        # Every check already has its number. A confirmation sent anyway must
+        # still be current, or the person decided against numbers that are gone.
+        NextCheckNumberAdvance.new(company: company, numbers: [], **advance_confirmation).verify_current!
+      end
+
+      updated_count = effective_changes.length
+    end
+    updated_count
+  end
+
   def load_and_lock_targets!
     payroll_ids = changes.filter_map { |change| change[:source_id] if change[:source_type] == "payroll_item" }
     non_employee_ids = changes.filter_map { |change| change[:source_id] if change[:source_type] == "non_employee_check" }
 
-    # Uncached, like verify_reviewed_checks!: the rows locked here are the
-    # rows the corrections write, so they must be read fresh under the lock.
-    payroll_items, non_employee_checks = ActiveRecord::Base.uncached do
-      [
-        pay_period.payroll_items.where(id: payroll_ids).includes(:employee).order(:id).lock.index_by(&:id),
-        pay_period.non_employee_checks.where(id: non_employee_ids).order(:id).lock.index_by(&:id)
-      ]
-    end
+    # Read fresh: call runs this whole transaction uncached.
+    payroll_items = pay_period.payroll_items.where(id: payroll_ids).includes(:employee).order(:id).lock.index_by(&:id)
+    non_employee_checks = pay_period.non_employee_checks.where(id: non_employee_ids).order(:id).lock.index_by(&:id)
     # Before any other refusal: a check changed since the worksheet showed
     # it (voided, paid, renumbered, saved) is named as changed, and the
     # worksheet reloads.

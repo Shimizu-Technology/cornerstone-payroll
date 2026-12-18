@@ -482,8 +482,10 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     }
   };
 
+  // Electronic payments never take a check number here, so they are never a
+  // pending change or a validation error, even if an older row stored one.
   const checkNumberChanges = useMemo(() => checks.filter((check) =>
-    !check.voided && (checkNumberDrafts[check.id] ?? check.check_number ?? '').trim() !== (check.check_number || '').trim()
+    !check.voided && check.payment_method === 'check' && (checkNumberDrafts[check.id] ?? check.check_number ?? '').trim() !== (check.check_number || '').trim()
   ), [checkNumberDrafts, checks]);
   // While check numbers are typed but unsaved, the saved number is not the
   // one on screen: Print is off for every check, and Preview for those rows.
@@ -491,7 +493,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const checkNumberErrors = useMemo(() => {
     const errors: Record<number, string> = {};
     const owners = new Map<string, number[]>();
-    checks.filter((check) => !check.voided).forEach((check) => {
+    checks.filter((check) => !check.voided && check.payment_method === 'check').forEach((check) => {
       const value = (checkNumberDrafts[check.id] ?? check.check_number ?? '').trim();
       const validationError = checkNumberValidationError(value, true);
       if (validationError) errors[check.id] = validationError;
@@ -651,7 +653,9 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       onChecksChanged?.();
       await loadChecks();
       const draftId = result?.check_id;
-      if (draftId != null && !result.check_number) await fillSuggestedNumber(draftId, generation);
+      // An existing FIT payment (numbered, or electronic and never numbered)
+      // has nothing to fill in; only a draft gets the suggested number.
+      if (draftId != null && !result.check_number && result.outcome !== 'existing') await fillSuggestedNumber(draftId, generation);
     } catch (err) {
       if (generation !== runGenerationRef.current) return;
       const paid = paidWithoutNumberFromError(err);

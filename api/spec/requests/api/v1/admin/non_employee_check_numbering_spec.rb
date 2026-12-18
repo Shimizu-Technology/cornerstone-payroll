@@ -403,6 +403,19 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(check.reload.memo).to eq("Synthetic memo fix")
     end
 
+    it "saves an unrelated edit on a paid check whose stored number has stray spaces" do
+      check.mark_printed!
+      check.mark_paid!(actor: admin_user, payment_date: PayrollBusinessClock.today.iso8601)
+      check.update_columns(check_number: " 3001 ")
+      check.reload
+
+      patch "/api/v1/admin/non_employee_checks/#{check.id}",
+        params: { **reviewed_check_params(check), non_employee_check: { check_number: "3001", memo: "Synthetic paid memo" } }, as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(check.reload.memo).to eq("Synthetic paid memo")
+    end
+
     it "refuses to clear or change a reconciled check's number" do
       check.mark_printed!
       check.mark_paid!(actor: admin_user, payment_date: PayrollBusinessClock.today.iso8601)

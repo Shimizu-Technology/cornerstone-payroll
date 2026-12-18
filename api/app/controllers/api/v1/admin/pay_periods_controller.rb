@@ -1254,6 +1254,19 @@ module Api
               }
             end
 
+            # An electronic FIT payment (EFTPS) is never numbered: report it
+            # as existing, never as a draft to fill in.
+            if existing.payment_method != "check"
+              return render json: {
+                message: "FIT tax deposit is already recorded as an electronic payment (#{existing.payment_method.upcase})",
+                outcome: "existing",
+                check_id: existing.id,
+                check_number: nil,
+                created: false,
+                number_assigned: false
+              }
+            end
+
             return render json: {
               message: existing.check_number.present? ? "FIT tax deposit check already exists" : FIT_DRAFT_MESSAGE,
               outcome: existing.check_number.present? ? "existing" : "draft",
