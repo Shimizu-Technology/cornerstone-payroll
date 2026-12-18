@@ -4018,6 +4018,7 @@ module Timekeeping
         "crosses_midnight" => shift.crosses_midnight?,
         "worked_seconds" => shift.worked_seconds,
         "work_choice" => choice_row ? Timekeeping::Assignments.serialize_shift_work_choice(choice_row) : nil,
+        "work_category_switches" => serialize_history_switches(shift),
         "practice_choice" => Timekeeping::PracticeChoices.serialize_attribution(shift.work_attribution),
         "paid_break_seconds" => totals.fetch("paid_break_seconds"),
         "unpaid_break_seconds" => totals.fetch("unpaid_break_seconds"),
@@ -4037,6 +4038,23 @@ module Timekeeping
         "attendance" => Timekeeping::Attendance.shift_payload(shift.attendance),
         "policy_summary" => policy_summary
       }
+    end
+
+    # The shift's mid-shift category changes in order, so the worker's own
+    # history shows every category they worked, not only the clock-in one.
+    # Names only: who recorded a recovery switch stays on the staff screens.
+    def serialize_history_switches(shift)
+      shift.work_category_switches.sort_by { |row| [ row.sequence_number, row.id ] }.map do |row|
+        {
+          "id" => row.id.to_s,
+          "sequence_number" => row.sequence_number,
+          "from_work_category_name" => row.from_work_category_name || Timekeeping::CategorySwitches::NO_CATEGORY_NAME,
+          "to_work_category_id" => row.to_work_category_id.to_s,
+          "to_work_category_name" => row.to_work_category_name,
+          "switched_at" => format_instant(row.switched_at, shift.timezone),
+          "capture_channel" => row.capture_channel
+        }
+      end
     end
 
     def serialize_break(brk)

@@ -187,6 +187,10 @@ describe('phone clock UX pack (AP-3)', () => {
     expect(await screen.findByRole('button', { name: 'End break' })).toBeTruthy();
     await user.click(screen.getByRole('checkbox', { name: /completely off duty/ }));
     await user.click(screen.getByRole('button', { name: 'End break & clock out' }));
+    const confirm = screen.getByRole('alertdialog');
+    expect(confirm.textContent).toContain('End your break and clock out now?');
+    expect(posts).toHaveLength(0);
+    await user.click(within(confirm).getByRole('button', { name: 'End break & clock out now' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ shift_id: '801', end_active_break: true, break_id: '61', fully_relieved: true });
     expect(await screen.findByText(/Lunch break ended and clocked out — saved at/)).toBeTruthy();
