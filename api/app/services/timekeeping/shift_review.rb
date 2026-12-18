@@ -656,12 +656,14 @@ module Timekeeping
       exp_corr = parse_non_negative_int!(expected_correction_revision, code: "invalid_expected_revision", message: "Supply expected_correction_revision as a non-negative integer.")
       exp_dec = parse_non_negative_int!(expected_decision_number, code: "invalid_expected_revision", message: "Supply expected_decision_number as a non-negative integer.")
       exp_token = normalize_revision_token!(expected_revision_token)
-      # A single manual approval or send-back where review batches are
-      # available is saved as a 1-shift reversible batch, so it can be undone
-      # like a bulk approval (UNDO_WINDOW). Clock rules are held softly: if
-      # they were switched off meanwhile, the decision is saved without a batch.
-      single_batch = review_batch_id.nil? && decision_source == "manual" &&
-        BULK_STATUSES.include?(normalized_status) && review_batches_available?(company)
+      # A single manual approval where review batches are available is saved as
+      # a 1-shift reversible batch, so it can be undone like a bulk approval
+      # (UNDO_WINDOW). Only approvals are reversible, so a send-back or denial
+      # gets no batch, and neither does a row of a legacy bulk retry. Clock
+      # rules are held softly: if they were switched off meanwhile, the
+      # approval is saved without a batch.
+      single_batch = normalized_status == "approved" && bulk_action_key.nil? && review_batch_id.nil? &&
+        decision_source == "manual" && review_batches_available?(company)
 
       with_locked_review_context(
         company: company,
@@ -720,7 +722,7 @@ module Timekeeping
             assigned_group_ids: assigned_group_ids,
             now: now
           )
-          if review_batch_id.nil? && existing.bulk_batch? && (existing_batch = single_shift_batch_for(existing))
+          if ctx[:clock_rules_held] && review_batch_id.nil? && existing.bulk_batch? && (existing_batch = single_shift_batch_for(existing))
             payload = payload.merge("review_batch" => serialize_batch(existing_batch))
           end
           next Result.new(status_code: 200, payload: payload, replayed: true)
@@ -2761,13 +2763,13 @@ module Timekeeping
                 next [ :resume, nil ]
               end
 
-              prelock_atomic_batch_rows!(locked_company, actor, rows.map { |row| row[:shift_id] })
+              locked_actor = prelock_atomic_batch_rows!(locked_company, actor, rows.map { |row| row[:shift_id] })
 
               batch = TimekeepingReviewBatch.create!(
                 company: locked_company,
                 module_switch: activation,
-                actor_user: actor,
-                actor_role: actor.role,
+                actor_user: locked_actor,
+                actor_role: locked_actor.role,
                 review_status: status,
                 reason: reason,
                 action_key: key,
@@ -2780,7 +2782,7 @@ module Timekeeping
                 results_snapshot: []
               )
 
-              results = rows.map { |row| decide_atomic_batch_row(company: locked_company, actor: actor, key: key, status: status, reason: reason, row: row, batch: batch) }
+              results = rows.map { |row| decide_atomic_batch_row(company: locked_company, actor: locked_actor, key: key, status: status, reason: reason, row: row, batch: batch) }
               raise AtomicBatchRefused, results if results.any? { |row| row["outcome"] == "refused" }
 
               group_ids = TimekeepingShiftReviewDecision
@@ -2795,7 +2797,7 @@ module Timekeeping
                 results_snapshot: results,
                 finalized_at: Time.current.floor(6)
               )
-              record_batch_created_audit!(company: locked_company, actor: actor, batch: batch, action_key: key,
+              record_batch_created_audit!(company: locked_company, actor: locked_actor, batch: batch, action_key: key,
                 review_status: status, reason: reason, requested_count: rows.size, saved_rows: results, refused_count: 0,
                 group_ids: group_ids)
               [ :saved, batch.reload, results ]
@@ -2840,7 +2842,8 @@ module Timekeeping
     # id, after the actor and reviewer rows, as with_locked_review_context
     # takes them for one shift. The per-row decisions then only re-enter locks
     # this transaction already holds, so two batches (or a batch and a single
-    # decision) can't wait on each other in opposite orders.
+    # decision) can't wait on each other in opposite orders. Returns the locked
+    # actor, so the batch and its audit entry record the role held right now.
     def prelock_atomic_batch_rows!(locked_company, actor, shift_ids)
       probes = TimekeepingShift.not_undone.where(company_id: locked_company.id, id: shift_ids)
         .joins(:clock_subject)
@@ -2849,14 +2852,15 @@ module Timekeeping
       Employee.where(company_id: locked_company.id, id: employee_ids).order(:id).lock("FOR SHARE").load if employee_ids.any?
 
       fresh_actor = User.lock("FOR SHARE").find_by(id: actor.id)
+      raise ForbiddenError unless fresh_actor
+
       locked_company.company_assignments.where(user_id: actor.id).lock("FOR SHARE").load
-      if fresh_actor
-        self.class.assigned_review_group_ids_for(audience: @audience, company: locked_company, actor: fresh_actor, lock: "FOR SHARE")
-      end
+      self.class.assigned_review_group_ids_for(audience: @audience, company: locked_company, actor: fresh_actor, lock: "FOR SHARE")
 
       subject_ids = probes.map { |probe| probe[1] }.uniq.sort
       TimekeepingClockSubject.where(company_id: locked_company.id, id: subject_ids).order(:id).lock("FOR UPDATE").load if subject_ids.any?
       TimekeepingShift.where(company_id: locked_company.id, id: probes.map(&:first).sort).order(:id).lock("FOR UPDATE").load if probes.any?
+      fresh_actor
     end
 
     # One row of an atomic batch, in its own savepoint, so a refused row

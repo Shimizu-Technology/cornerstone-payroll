@@ -229,7 +229,9 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     vi.spyOn(clientTimekeepingScheduleApi, 'getWhosWorking').mockResolvedValue(withCategories);
     vi.spyOn(clientTimekeepingScheduleApi, 'getActivity').mockResolvedValue(activity);
     const staffSwitch = vi.spyOn(timekeepingScheduleApi, 'staffSwitchCategory');
-    const clientSwitch = vi.spyOn(clientTimekeepingScheduleApi, 'staffSwitchCategory').mockResolvedValue({
+    const clientSwitch = vi.spyOn(clientTimekeepingScheduleApi, 'staffSwitchCategory').mockRejectedValueOnce(
+      new ApiError('This shift is in a locked period.', 409, undefined, { code: 'period_locked' }),
+    ).mockResolvedValue({
       action: 'staff_assisted_switch_work_category', saved: true, employee_id: 55, actor_name: 'Mina Manager',
       switch: { id: '9', to_work_category_name: 'Prep', switched_at: '2026-12-07T09:30:00+10:00', reason: 'Moved to prep' },
     });
@@ -244,7 +246,11 @@ describe("TimekeepingTeam Who's Working and Team Activity", () => {
     await user.type(within(dialog).getByLabelText('Reason'), 'Moved to prep');
     await user.click(within(dialog).getByRole('button', { name: 'Record switch' }));
 
-    await waitFor(() => expect(clientSwitch).toHaveBeenCalledTimes(1));
+    // A locked period points a client manager to Review shifts, like the other Team actions.
+    expect(await within(dialog).findByText(/Open Review shifts to unlock the period/)).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: 'Record switch' }));
+
+    await waitFor(() => expect(clientSwitch).toHaveBeenCalledTimes(2));
     expect(clientSwitch.mock.calls[0][0]).toMatchObject({ employee_id: 55, shift_id: '501', work_category_id: '2' });
     expect(staffSwitch).not.toHaveBeenCalled();
     expect(await screen.findByText(/Recorded Ana Cruz's switch to Prep at 9:30 AM/)).toBeTruthy();

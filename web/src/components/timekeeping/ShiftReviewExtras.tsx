@@ -309,8 +309,10 @@ export function SingleUndoNotice({ batch, label, undoBatch, onDismiss, onUndone 
     >
       {result ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="min-w-0 break-words">
-            {reverted
+          <p role="status" className="min-w-0 break-words">
+            {result.already_undone
+              ? 'Already undone.'
+              : reverted
               ? `${label} is back in pending review.`
               : (result.results[0]?.message ?? `${label} kept its newer review, so nothing was undone.`)}
           </p>
@@ -320,7 +322,7 @@ export function SingleUndoNotice({ batch, label, undoBatch, onDismiss, onUndone 
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="min-w-0 break-words">
-              Approved {label}.{' '}
+              <span role="status">Approved {label}.</span>{' '}
               {remainingMs > 0
                 ? <>You can undo it for {minutesLeft} more {minutesLeft === 1 ? 'minute' : 'minutes'} (until {formatGuamInstant(batch.undo_expires_at as string)}).</>
                 : 'The 15-minute undo window has closed.'}

@@ -627,6 +627,29 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(shift_detail(net_under)["auto_approved"]).to be(false)
     end
 
+    it "rounds the elapsed shift like every other interval, so a fraction of a second over the maximum stays in review" do
+      setup_team!(flexible: [ cara ])
+      cara_user, cara_link = make_worker(cara, "user_p309_cara_subsecond")
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 240)
+
+      shift_lasting = lambda do |day, seconds, key|
+        start = guam.local(2026, 12, day, 8, 0)
+        id = travel_to(start) { clock_in!(cara_user, cara_link, "#{key}-in") }
+        travel_to(start + seconds, with_usec: true) { clock_out!(cara_user, cara_link, "#{key}-out") }
+        TenantScope.with_company(company.id) do
+          shift = TimekeepingShift.find(id)
+          expect(shift.clocked_out_at.to_r - shift.clocked_in_at.to_r).to eq(seconds)
+        end
+        id
+      end
+
+      # 14,400.25 s rounds to exactly 240 minutes; 14,400.75 s rounds to one second over.
+      expect(shift_detail(shift_lasting.call(7, 14_400.25r, "sub-ok"))["auto_approved"]).to be(true)
+      over = shift_detail(shift_lasting.call(8, 14_400.75r, "sub-over"))
+      expect(over["auto_approved"]).to be(false)
+      expect(over["current_review_status"]).to eq("pending")
+    end
+
     it "keeps auto-approval and review batches off for a legacy demo running as a migration rehearsal" do
       legacy = Company.create!(organization: organization, name: "Legacy Demo", payroll_environment: "migration_rehearsal",
         demo: false, test_workspace_purpose: "demo", migration_rehearsal_status: "ready",
@@ -776,6 +799,60 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       end
     end
 
+    it "gives no batch to a shift a legacy bulk retry approves for the first time" do
+      setup_team!
+      items = [ bulk_item(create_shift!(ana, 3, 9, 13)), bulk_item(create_shift!(cara, 3, 9, 13)) ]
+      bulk = lambda do |rows|
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+          params: { action_key: "pre-upgrade-partial", review_status: "approved", reason: "Verified", items: rows }.to_json,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body).not_to have_key("batch")
+        response.parsed_body["summary"]
+      end
+
+      # Only the first shift was saved before batches existed; the retry saves the second one.
+      allow(Timekeeping::ClockRules).to receive(:demo_gate?).and_return(false)
+      expect(bulk.call(items.first(1))).to include("saved" => 1)
+      allow(Timekeeping::ClockRules).to receive(:demo_gate?).and_call_original
+      expect(bulk.call(items)).to include("saved" => 1, "replayed" => 1, "refused" => 0)
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingReviewBatch.where(company_id: company.id)).to be_empty
+        expect(TimekeepingShiftReviewDecision.where(company_id: company.id).pluck(:decision_source, :review_batch_id))
+          .to eq([ [ "manual", nil ], [ "manual", nil ] ])
+      end
+    end
+
+    it "saves a single send-back as a plain decision, with no batch" do
+      setup_team!
+      s1 = create_shift!(ana, 3, 9, 13)
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{s1}/decisions",
+        params: bulk_item(s1).except(:shift_id).merge(action_key: "send-back-1", review_status: "needs_correction", reason: "Check the break").to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body).not_to have_key("review_batch")
+      expect(response.parsed_body["decision"]).to include("decision_source" => "manual", "review_status" => "needs_correction")
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingReviewBatch.where(company_id: company.id)).to be_empty
+      end
+    end
+
+    it "records the actor's current role on a bulk batch and its audit entry, not the role the request loaded" do
+      setup_team!
+      item = bulk_item(create_shift!(ana, 3, 9, 13))
+      stale_actor = User.find(staff_reviewer.id)
+      User.where(id: staff_reviewer.id).update_all(role: User.roles.fetch("org_admin"))
+      expect(stale_actor.role).to eq("manager")
+
+      TenantScope.with_company(company.id) do
+        Timekeeping::ShiftReview.new.bulk_decide!(company: company, actor: stale_actor, action_key: "fresh-role",
+          review_status: "approved", reason: "Verified", items: [ item ])
+        batch = TimekeepingReviewBatch.where(company_id: company.id).sole
+        expect(batch).to have_attributes(actor_user_id: staff_reviewer.id, actor_role: "org_admin")
+        expect(AuditLog.where(action: "timekeeping_review_batch#create", record_id: batch.id).sole.metadata["actor_role"]).to eq("org_admin")
+      end
+    end
+
     it "saves nothing when one shift in a batch is stale, lists it without revision details, and saves the rest once it is unselected" do
       setup_team!
       TenantScope.with_company(company.id) do
@@ -845,6 +922,14 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       TenantScope.with_company(company.id) do
         expect(TimekeepingReviewBatch.where(company_id: company.id).count).to eq(1)
       end
+
+      # While clock rules are off the replay still returns the decision, but not its batch.
+      allow(Timekeeping::ClockRules).to receive(:demo_gate?).and_return(false)
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{s1}/decisions", params: first_params, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("decision", "id")).to eq(single.dig("decision", "id"))
+      expect(response.parsed_body).not_to have_key("review_batch")
+      allow(Timekeeping::ClockRules).to receive(:demo_gate?).and_call_original
 
       travel 14.minutes
       post "/api/v1/admin/timekeeping_reviews/batches/#{batch['id']}/undo",

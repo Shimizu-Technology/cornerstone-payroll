@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
 import type { TimekeepingWorkforceExportsApi, WorkforceHoursPreview } from '@/services/timekeeping-workforce-exports';
 import {
@@ -3332,6 +3333,48 @@ describe('TimekeepingShiftReview', () => {
       fireEvent.click(within(notice).getByRole('button', { name: 'Confirm undo' }));
       await waitFor(() => expect(api.undoBatch).toHaveBeenCalledWith('77', expect.objectContaining({ reason: 'Wrong worker' })));
       expect(await within(notice).findByText(/is back in pending review/)).toBeTruthy();
+    });
+
+    it('shows the undo notice or the saved toast, never both', async () => {
+      const shift = buildCleanWaitingShift();
+      const other = { ...buildCleanWaitingShift(), id: '102', employee: { id: 11, full_name: 'Ben Diaz', status: 'active' } };
+      const third = { ...buildCleanWaitingShift(), id: '103', employee: { id: 12, full_name: 'Cara Lee', status: 'active' } };
+      const all = [shift, other, third];
+      const api = {
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace(all), review_batches_available: true }),
+        getShiftDetail: vi.fn(),
+        // Shift 102 is approved without a batch, as where clock rules are off.
+        createDecision: vi.fn().mockImplementation(async (id: string) => ({
+          action: 'decide_shift', decision: { review_status: 'approved' },
+          shift: { ...all.find((item) => item.id === id), current_review_status: 'approved' },
+          ...(id === '102' ? {} : {
+            review_batch: {
+              id: `batch-${id}`, review_status: 'approved', status: 'active', reversible: true, requested_count: 1, saved_count: 1,
+              undo_expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+            },
+          }),
+        })),
+        createCorrection: vi.fn(),
+        attestException: vi.fn(),
+        bulkDecide: vi.fn(),
+        listBatches: vi.fn().mockResolvedValue({ batches: [] }),
+        undoBatch: vi.fn(),
+      };
+      render(<FeedbackProvider><TimekeepingShiftReview audience="supervisor" reviewsApi={api} /></FeedbackProvider>);
+      const toasts = () => screen.getByRole('region', { name: 'Notifications' }).textContent;
+
+      fireEvent.click(await screen.findByRole('button', { name: "Approve Ana Cruz's shift" }));
+      expect((await screen.findByTestId('single-undo-notice')).textContent).toContain("Approved Ana Cruz's shift");
+      expect(toasts()).toBe('');
+
+      fireEvent.click(await screen.findByRole('button', { name: "Approve Ben Diaz's shift" }));
+      await waitFor(() => expect(toasts()).toContain("Approved Ben Diaz's shift"));
+      expect(screen.queryByTestId('single-undo-notice')).toBeNull();
+
+      // The next undoable approval also takes down the toast that is still up.
+      fireEvent.click(await screen.findByRole('button', { name: "Approve Cara Lee's shift" }));
+      expect((await screen.findByTestId('single-undo-notice')).textContent).toContain("Approved Cara Lee's shift");
+      expect(toasts()).toBe('');
     });
 
     it('closes the single-shift Undo once its 15 minutes are up', async () => {

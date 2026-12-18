@@ -51,7 +51,8 @@ module Timekeeping
       return nil unless worked_seconds.positive?
       return nil unless shift.clocked_in_at && shift.clocked_out_at
 
-      elapsed_seconds = (shift.clocked_out_at - shift.clocked_in_at).to_i
+      # Rounded like every other shift interval, so a fraction over the maximum isn't cut off.
+      elapsed_seconds = TimekeepingShift.rounded_interval_seconds(shift.clocked_in_at, shift.clocked_out_at)
       return nil unless elapsed_seconds.positive? && elapsed_seconds <= rules.auto_approve_max_minutes * 60
 
       return nil if TimekeepingShiftAutoClosure.exists?(company_id: company.id, shift_id: shift.id)

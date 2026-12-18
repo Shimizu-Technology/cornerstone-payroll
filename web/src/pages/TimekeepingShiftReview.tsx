@@ -279,10 +279,19 @@ function TimekeepingShiftReviewContent({
   const [batchesRefreshToken, setBatchesRefreshToken] = useState(0);
   // The last single approval saved as an undoable 1-shift batch (AP-5), with who and which day.
   const [singleUndo, setSingleUndo] = useState<{ batch: TimekeepingReviewBatchItem; label: string } | null>(null);
-  const offerSingleUndo = (batch: TimekeepingReviewBatchItem | undefined, shift: TimekeepingShiftReviewItem): void => {
-    if (batch && batch.reversible && batch.review_status === 'approved' && batch.undo_expires_at) {
-      setSingleUndo({ batch, label: `${workerDisplayName(shift)}'s shift (${formatGuamWorkDate(shift.effective.clock_in_work_date)})` });
-    }
+  // Returns whether the notice is shown; it confirms the save itself.
+  const offerSingleUndo = (batch: TimekeepingReviewBatchItem | undefined, shift: TimekeepingShiftReviewItem): boolean => {
+    const offered = Boolean(batch?.reversible && batch.review_status === 'approved' && typeof reviewsApi.undoBatch === 'function'
+      && batch.undo_expires_at && Date.parse(batch.undo_expires_at) > Date.now());
+    if (!batch || !offered) return false;
+    setSingleUndo({ batch, label: `${workerDisplayName(shift)}'s shift (${formatGuamWorkDate(shift.effective.clock_in_work_date)})` });
+    return true;
+  };
+  // The toast floats over the undo notice, so only one of them is ever on screen.
+  // An approval whose notice gives way to a toast can still be undone under Recent approvals.
+  const showSavedFeedback = (message: string): void => {
+    setSingleUndo(null);
+    setFeedback(message);
   };
   const [canCorrectLocked, setCanCorrectLocked] = useState(false);
   const [lockAcknowledged, setLockAcknowledged] = useState(false);
@@ -736,8 +745,8 @@ function TimekeepingShiftReviewContent({
       });
       updateShiftInWorkspace(res.shift);
       const name = workerDisplayName(res.shift);
-      setFeedback(`Approved ${name}'s shift (${formatSecondsAsHours(res.shift.compensable_time.known_compensable_worked_seconds)}).`);
-      offerSingleUndo(res.review_batch, res.shift);
+      if (offerSingleUndo(res.review_batch, res.shift)) setFeedback('');
+      else showSavedFeedback(`Approved ${name}'s shift (${formatSecondsAsHours(res.shift.compensable_time.known_compensable_worked_seconds)}).`);
       await loadWorkspaceRef.current({ preserveSelection: true });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && reviewErrorCode(err) === 'period_locked') {
@@ -1021,8 +1030,8 @@ function TimekeepingShiftReviewContent({
           : res.decision.review_status === 'needs_correction'
             ? `Marked ${name}'s shift as Needs a fix.`
             : `Denied ${name}'s shift.`;
-      setFeedback(msg);
-      offerSingleUndo(res.review_batch, res.shift);
+      if (offerSingleUndo(res.review_batch, res.shift)) setFeedback('');
+      else showSavedFeedback(msg);
       drawerReturnFocusRef.current = headingRef.current;
       closeDrawer(true);
       await loadWorkspaceRef.current({ preserveSelection: false });
@@ -1096,7 +1105,7 @@ function TimekeepingShiftReviewContent({
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       setSelectedShift(fresh.shift);
       hydrateFormsFromShift(fresh.shift);
-      setFeedback('Saved employer confirmation.');
+      showSavedFeedback('Saved employer confirmation.');
       await loadWorkspaceRef.current({ preserveSelection: true });
     } catch (err) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
@@ -1312,7 +1321,7 @@ function TimekeepingShiftReviewContent({
 
   return (
     <div className={canAttest ? 'space-y-5 p-4 sm:p-6 lg:p-8' : 'space-y-5'}>
-      <ActionFeedback tone="success" message={feedback} retryKey={feedbackAttempt} />
+      <ActionFeedback tone="success" message={feedback} retryKey={feedbackAttempt} withdrawOnClear />
       {singleUndo && (
         <SingleUndoNotice
           key={singleUndo.batch.id}

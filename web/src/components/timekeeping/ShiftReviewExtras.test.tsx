@@ -2,8 +2,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
-import { BulkReviewDialog } from '@/components/timekeeping/ShiftReviewExtras';
-import type { BulkDecisionResponse, timekeepingReviewsApi } from '@/services/timekeeping-reviews';
+import { BulkReviewDialog, SingleUndoNotice } from '@/components/timekeeping/ShiftReviewExtras';
+import type { BulkDecisionResponse, TimekeepingReviewBatchItem, timekeepingReviewsApi } from '@/services/timekeeping-reviews';
 
 type BulkDecide = typeof timekeepingReviewsApi.bulkDecide;
 
@@ -63,5 +63,26 @@ describe('BulkReviewDialog', () => {
     submit();
     await waitFor(() => expect(bulkDecide).toHaveBeenCalledTimes(2));
     expect(bulkDecide.mock.calls[1][0].action_key).not.toBe(bulkDecide.mock.calls[0][0].action_key);
+  });
+});
+
+describe('SingleUndoNotice', () => {
+  it('says the approval was already undone instead of naming a newer review', async () => {
+    const batch = {
+      id: '77', review_status: 'approved', status: 'active', reversible: true, saved_count: 1,
+      undo_expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+    } as TimekeepingReviewBatchItem;
+    const undoBatch = vi.fn<typeof timekeepingReviewsApi.undoBatch>().mockResolvedValue({
+      action: 'undo_batch', already_undone: true, batch: { ...batch, status: 'undone', reversible: false },
+      summary: { total: 1, reverted: 0, preserved: 1 },
+      results: [{ shift_id: '11', outcome: 'preserved', message: 'Preserved newer decision (#2).' }],
+    } as Awaited<ReturnType<typeof timekeepingReviewsApi.undoBatch>>);
+    render(<SingleUndoNotice batch={batch} label="Ana's shift" undoBatch={undoBatch} onDismiss={() => {}} onUndone={() => {}} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    fireEvent.change(screen.getByLabelText('Undo approval reason'), { target: { value: 'Wrong worker' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm undo' }));
+    expect(await screen.findByText('Already undone.')).toBeTruthy();
+    expect(screen.queryByText(/newer/)).toBeNull();
   });
 });

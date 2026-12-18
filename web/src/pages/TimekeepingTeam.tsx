@@ -628,7 +628,9 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
       await load(weekStart, true);
     } catch (err) {
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = newActionKey();
-      setSwitchError(punchErrorMessage(err));
+      setSwitchError(audience === 'client' && errorCode(err) === 'period_locked'
+        ? CLIENT_LOCKED_MESSAGE
+        : punchErrorMessage(err));
     } finally {
       setSwitchSaving(false);
     }

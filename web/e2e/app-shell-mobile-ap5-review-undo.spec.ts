@@ -116,6 +116,8 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: "Approve Ben Santos's shift" }).click();
       const notice = page.getByTestId('single-undo-notice');
       await expect(notice.getByText(/You can undo it for 15 more minutes/)).toBeVisible();
+      // No toast floats over the notice.
+      await expect(page.locator('[data-feedback-portal] [data-feedback-tone]')).toHaveCount(0);
       await notice.getByRole('button', { name: 'Undo' }).click();
       await expect(notice.getByLabel('Undo approval reason')).toBeVisible();
       await notice.getByLabel('Undo approval reason').fill('Approved the wrong day');
