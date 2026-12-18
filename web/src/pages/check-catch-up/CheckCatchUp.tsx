@@ -126,7 +126,7 @@ function Workflow({ companyId }: { companyId: number }) {
             <Card>
               <div className="space-y-2 p-4 sm:p-5">
                 <h2 ref={headingRef} tabIndex={-1} className={heading}>2 of 3 · Review through {formatDate(draft.cutoff)}</h2>
-                <p className={hint}>Assumed paid dates start on the day each check was created in Guam. Select only checks you can confirm.</p>
+                <p className={hint}>Assumed paid dates default to the day each check was created in Guam. Select only checks you can confirm.</p>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm font-semibold" aria-live="polite">{selected.length} of {eligible.length} selected · {total(selected)}</p>
                   {eligible.length > 0 && <div className="flex gap-2">

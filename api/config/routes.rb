@@ -1675,7 +1675,7 @@ Rails.application.routes.draw do
           end
         end
 
-        resources :check_catch_ups, only: [] do
+        resources :check_catch_ups, only: [ :index ] do
           collection do
             post :preview
             post :save_preview

@@ -3334,6 +3334,9 @@ export interface NonEmployeeCheck {
   paid_at?: string | null;
   // Recorded through the paper-check catch-up: previews as a HISTORICAL RECORD.
   caught_up?: boolean;
+  // The active catch-up. Its confirmed_by says who confirmed the payment;
+  // paid_by is then the staff member who recorded it.
+  catch_up?: { id: number; confirmed_by: 'client' | 'staff' } | null;
   paid_by_id?: number | null;
   paid_by_name?: string | null;
   liability_payment?: boolean;

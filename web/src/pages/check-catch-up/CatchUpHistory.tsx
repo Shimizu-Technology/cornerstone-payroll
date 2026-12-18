@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { formatCurrency, formatDate, formatGuamDate } from '@/lib/utils';
-import { catchUps, failure, type Receipt } from './catchUps';
+import { catchUps, confirmedByLabel, failure, paymentLink, type Receipt } from './catchUps';
 
 export function CatchUpHistory({ companyId, results, resultsHeading }: { companyId: number; results: Receipt[]; resultsHeading: ReactNode }) {
   const [history, setHistory] = useState<Receipt[]>();
@@ -14,7 +15,7 @@ export function CatchUpHistory({ companyId, results, resultsHeading }: { company
 
   useEffect(() => {
     const request = new AbortController();
-    catchUps.current(companyId, request.signal).then(records => {
+    catchUps.history(companyId, request.signal).then(records => {
       if (!request.signal.aborted) setHistory(records);
     }).catch(error => {
       if (!request.signal.aborted) setProblem(failure(error));
@@ -22,8 +23,8 @@ export function CatchUpHistory({ companyId, results, resultsHeading }: { company
     return () => request.abort();
   }, [companyId, reload]);
 
-  // Keep the execute and reverse receipts visible even though the index only
-  // returns current records. Never persist payment data in browser storage.
+  // The history lists reversed catch-ups too; a reversal made here shows
+  // at once, without reloading. Never persist payment data in browser storage.
   const created = new Set(results.map(record => record.id));
   const earlier = history?.filter(record => !created.has(record.id));
   const list = (records: Receipt[]) => (
@@ -41,7 +42,7 @@ export function CatchUpHistory({ companyId, results, resultsHeading }: { company
     </Card>}
     <Card className="p-4 sm:p-5">
       <h2 className="text-lg font-bold">{results.length ? 'Earlier catch-ups' : 'Catch-up history'}</h2>
-      <p className="mt-1 text-sm text-neutral-600">Current catch-ups for this company. Reversals appear here until you change steps or reload.</p>
+      <p className="mt-1 text-sm text-neutral-600">Every catch-up for this company, newest first. Reversed catch-ups stay listed, marked Reversed.</p>
       {problem ? <div role="alert" className="mt-3 text-sm text-danger-700">
         <p>{problem.message}</p>
         <Button variant="outline" onClick={() => {
@@ -49,7 +50,7 @@ export function CatchUpHistory({ companyId, results, resultsHeading }: { company
           else { setProblem(undefined); setReload(reload + 1); }
         }}>{problem.action === 'refresh' ? 'Refresh and retry' : 'Retry history'}</Button>
       </div> : !earlier ? <p role="status">Loading history…</p> : earlier.length ? list(earlier)
-        : <p className="mt-4 text-sm">No {results.length ? 'earlier' : 'current'} catch-ups.</p>}
+        : <p className="mt-4 text-sm">No {results.length ? 'earlier ' : ''}catch-ups yet.</p>}
     </Card>
   </>;
 }
@@ -88,12 +89,15 @@ function HistoryItem({ companyId, record, onReversed }: {
     <li className="space-y-2 py-3 text-sm [overflow-wrap:anywhere]">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2"
-            to={'/checks-payments?tab=payments&payment=' + paymentId}>
-            {payment.check_number ? '#' + payment.check_number : 'Payment ' + paymentId} · {payment.payable_to} · {formatCurrency(payment.amount)}
-          </Link>
+          <div className="flex flex-wrap items-center gap-x-2">
+            <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2"
+              to={paymentLink(paymentId)}>
+              {payment.check_number ? '#' + payment.check_number : 'Payment ' + paymentId} · {payment.payable_to} · {formatCurrency(payment.amount)}
+            </Link>
+            {record.reversed_at && <Badge variant="warning">Reversed</Badge>}
+          </div>
           <p>Assumed paid {formatDate(record.assumed_date)} · Recorded {formatGuamDate(record.created_at)}</p>
-          <p className="text-neutral-600">Confirmed by {record.confirmed_by === 'client' ? 'Client' : 'Staff'} · {record.note}</p>
+          <p className="text-neutral-600">Confirmed by {confirmedByLabel(record.confirmed_by)} · {record.note}</p>
         </div>
         {!record.reversed_at && reason === null && <Button ref={reverseButton} variant="outline" onClick={() => setReason('')}>Reverse catch-up</Button>}
       </div>

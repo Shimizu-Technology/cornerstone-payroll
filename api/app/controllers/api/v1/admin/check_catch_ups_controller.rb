@@ -15,6 +15,14 @@ module Api
         # CheckWriteLock::OrganizationChanged after rollback; ApplicationController
         # answers with the refresh-and-retry conflict. Other lock errors are bugs.
 
+        # GET /api/v1/admin/check_catch_ups
+        # Every catch-up for the company, newest first, reversed ones included,
+        # so the history keeps a reversal after a reload.
+        def index
+          records = CheckCatchUp.where(company: current_company).includes(:non_employee_check).order(id: :desc)
+          render json: { check_catch_ups: records.map { |record| history_payload(record) } }
+        end
+
         def preview
           render json: workflow.preview!(cutoff: params.require(:cutoff)), status: :created
         end
@@ -35,6 +43,12 @@ module Api
         end
 
         private
+
+        def history_payload(record)
+          check = record.non_employee_check
+          record.as_json(only: %i[id non_employee_check_id confirmed_by note assumed_date original_date created_at reversed_at reversal_reason])
+            .merge("payment" => { "check_number" => check.check_number, "payable_to" => check.payable_to, "amount" => check.amount })
+        end
 
         SCALAR_FIELDS = %w[id assumed_date approve_1099 separate_instrument separate_reason pay_period_id].freeze
 

@@ -2,7 +2,7 @@
 
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router';
+import { Link, MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import type { NonEmployeeCheck } from '@/types';
@@ -366,4 +366,99 @@ it('asks for the voucher of the payment as listed, and reloads and names it when
   expect(sent.get('expected_version')).toBe('2026-12-10T01:02:03.456789Z~b2');
   expect(await screen.findByText(/Check #2900 \(now #2901\) changed after you reviewed it/)).toBeTruthy();
   await waitFor(() => expect(listCalls).toBe(2));
+});
+
+it('shows who confirmed a caught-up payment from the catch-up, and who recorded it, as on the catch-up history', async () => {
+  const caughtUp = { ...printed, id: 35, paid_at: '2026-12-02T00:00:00Z', check_status: 'paid', caught_up: true,
+    paid_by_name: 'Demo Admin', catch_up: { id: 9, confirmed_by: 'client' } } as NonEmployeeCheck;
+  const markedPaid = { ...printed, id: 36, payable_to: 'Harbor Tools', paid_at: '2026-12-02T00:00:00Z', check_status: 'paid', paid_by_name: 'Demo Admin' } as NonEmployeeCheck;
+  routeFetch([caughtUp, markedPaid]);
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  expect(await screen.findByText('Confirmed by Client')).toBeTruthy();
+  expect(screen.getByText('Recorded by Demo Admin')).toBeTruthy();
+  // An ordinary Mark Paid is still confirmed by the person who marked it.
+  expect(screen.getAllByText('Confirmed by Demo Admin')).toHaveLength(1);
+});
+
+it('scrolls to and highlights a linked payment once, and still accepts the older tab=payments link', async () => {
+  const scrolled: Element[] = [];
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(this); };
+  try {
+    routeFetch([printed, draft]);
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={['/checks-payments?tab=payments&payment=32']}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+    const banner = await screen.findByText(/Showing one payment from a link: Treasurer of Guam/);
+    await waitFor(() => expect(scrolled.length).toBeGreaterThan(0));
+    expect(scrolled.every(element => element.contains(banner))).toBe(true);
+    const row = document.querySelector('[data-linked-payment]');
+    expect(row?.textContent).toContain('Treasurer of Guam');
+    expect(row?.className).toContain('ring-primary-400');
+
+    // Reloading the list after an action doesn't pull the page back.
+    const count = scrolled.length;
+    const lists = () => fetchMock.mock.calls.filter(([url]) => /\/admin\/non_employee_checks(\?|$)/.test(url)).length;
+    const listed = lists();
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Filter payments by status' }), 'all');
+    await waitFor(() => expect(lists()).toBeGreaterThan(listed));
+    await waitFor(() => expect(screen.queryByText('Loading checks...')).toBeNull());
+    expect(document.querySelector('[data-linked-payment]')).toBeTruthy();
+    expect(scrolled.length).toBe(count);
+
+    await user.click(screen.getByRole('button', { name: 'Show all payments' }));
+    expect(await screen.findByText('Reef Supply Co')).toBeTruthy();
+    expect(document.querySelector('[data-linked-payment]')).toBeNull();
+    expect(scrolled.length).toBe(count);
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
+});
+
+it('does not scroll when the page opens without a payment link', async () => {
+  const scrolled = vi.fn();
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrolled;
+  try {
+    routeFetch([printed]);
+    render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+    await screen.findByText('Reef Supply Co');
+    expect(scrolled).not.toHaveBeenCalled();
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
+});
+
+it('waits for the list of a new payment link before landing on it', async () => {
+  const landedWithRow: (string | null | undefined)[] = [];
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function () { landedWithRow.push(document.querySelector('[data-linked-payment]')?.textContent); };
+  let answer!: (response: Response) => void;
+  let lists = 0;
+  routeFetch([printed, draft]);
+  // The first list loads at once; the next one waits until the test answers it.
+  const routed = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation((url, options) => (/\/admin\/non_employee_checks(\?|$)/.test(url) && lists++ >= 1
+    ? new Promise<Response>((resolve) => { answer = resolve; })
+    : routed(url, options)));
+  try {
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={['/checks-payments?payment=31']}><FeedbackProvider>
+      <Link to="/checks-payments?payment=32">Open the GRT draft</Link><ChecksPayments />
+    </FeedbackProvider></MemoryRouter>);
+    await screen.findByText(/Showing one payment from a link: Reef Supply Co/);
+    await waitFor(() => expect(landedWithRow).toHaveLength(1));
+    expect(landedWithRow[0]).toContain('Reef Supply Co');
+
+    await user.click(screen.getByRole('link', { name: 'Open the GRT draft' }));
+    await screen.findByText('Loading checks...');
+    expect(landedWithRow).toHaveLength(1);
+    answer(json({ non_employee_checks: [printed, draft] }));
+    await screen.findByText(/Showing one payment from a link: Treasurer of Guam/);
+    await waitFor(() => expect(landedWithRow).toHaveLength(2));
+    expect(landedWithRow[1]).toContain('Treasurer of Guam');
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
 });
