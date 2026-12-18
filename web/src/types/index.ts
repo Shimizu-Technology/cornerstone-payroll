@@ -2888,6 +2888,22 @@ export interface CheckSettings {
   active_printer_profile_id: number | null;
   active_printer_profile_name: string | null;
   active_printer_profile_lock_version: number | null;
+  /** Where the next check number came from: the highest number in use and the last recorded change. */
+  next_check_number_source?: NextCheckNumberSource;
+}
+
+export interface NextCheckNumberSource {
+  highest_used_check_number: string | null;
+  highest_used_description: string | null;
+  highest_used_link: { path: string; label: string } | null;
+  last_change: {
+    at: string;
+    by: string | null;
+    before: number | null;
+    after: number | null;
+    how: 'set_in_check_printing_setup' | 'confirmed_while_saving_a_check';
+    reason: string | null;
+  } | null;
 }
 
 /** Confirms that saving check numbers may move the next check number from expected to confirmed. */
@@ -2922,6 +2938,9 @@ export interface CheckRegisterRow {
   register_date: string;
   status: CheckPaymentStatus;
   reconciliation_status: 'reconciled' | 'outstanding' | 'action_required';
+  /** Planned until the check is issued; printed once printed but not yet issued. */
+  issue_state: 'planned' | 'printed' | 'issued';
+  issue_state_on: string | null;
   issued_on: string | null;
   issued_by: string | null;
   issuance_method: string | null;

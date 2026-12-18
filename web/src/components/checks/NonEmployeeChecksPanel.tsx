@@ -9,7 +9,7 @@ import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { NumericInput } from '@/components/ui/numeric-input';
-import { checksApi, nonEmployeeChecksApi, payPeriodsApi, companiesApi } from '@/services/api';
+import { checksApi, nonEmployeeChecksApi, payPeriodsApi, companiesApi, type PaymentSaveOptions } from '@/services/api';
 import type { CompanyDetail } from '@/services/api';
 import type { NonEmployeeCheck, NonEmployeeCheckType } from '@/types';
 import { DRT } from '@/lib/constants';
@@ -21,6 +21,10 @@ import { InlineCheckNumberField } from './InlineCheckNumberField';
 import { checkNumberValidationError } from './checkNumberDrafts';
 import { NextCheckNumberAdvancePrompt } from './NextCheckNumberAdvancePrompt';
 import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
+import { CheckNumberSuggestionField } from './CheckNumberSuggestionField';
+import { PaymentSaveQuestionPanel } from './PaymentSaveQuestionPanel';
+import { answerOptions, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from './paymentSaveQuestions';
+import { useCheckNumberSuggestion } from './useCheckNumberSuggestion';
 
 interface NonEmployeeChecksPanelProps {
   payPeriodId: number;
@@ -130,6 +134,21 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     check_number: '',
   });
   const [formError, setFormError, formErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const [createQuestion, setCreateQuestion] = useState<{ question: PaymentSaveQuestion; options: PaymentSaveOptions } | null>(null);
+  const [confirmingDeleteId, setConfirmingDeleteId] = useState<number | null>(null);
+  const { suggested: suggestedNumber, setSuggested: setSuggestedNumber, refresh: refreshSuggestion, reset: resetSuggestion } = useCheckNumberSuggestion();
+  type PanelForm = typeof formData;
+  const editFormData = (update: (previous: PanelForm) => PanelForm) => {
+    setCreateQuestion(null);
+    setFormData(update);
+  };
+  const openCreateForm = async () => {
+    setShowForm(true);
+    setCreateQuestion(null);
+    setFormError(null);
+    const offered = await refreshSuggestion();
+    if (offered) setFormData((current) => (current.check_number === '' ? { ...current, check_number: offered } : current));
+  };
   const [voidingId, setVoidingId] = useState<number | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [releasedReason, setReleasedReason] = useState<PaymentReleaseReason | ''>('');
@@ -170,10 +189,12 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const [checkNumberSaveError, setCheckNumberSaveError, checkNumberSaveErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   useEffect(() => {
     // Switching pay runs or companies drops any pending save state from the previous run.
+    resetSuggestion();
+    setCreateQuestion(null);
     setSavingCheckNumbers(false);
     setPendingAdvance(null);
     setCheckNumberSaveError(null);
-  }, [listScope, setCheckNumberSaveError]);
+  }, [listScope, resetSuggestion, setCheckNumberSaveError]);
 
   const toggleHistory = (id: number) => {
     setExpandedHistoryIds(prev => {
@@ -245,7 +266,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const isFirstHawaiian4Up = company?.check_stock_type === 'first_hawaiian_4up';
   const printableChecks = checks.filter(check => !check.voided && Boolean(check.check_number));
 
-  const handleCreate = async () => {
+  const handleCreate = async (options: PaymentSaveOptions = {}) => {
     if (payPeriodVoided || listUnavailable || creating) return;
     setFormError(null);
     if (!formData.payable_to || !formData.amount) {
@@ -262,15 +283,24 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
         memo: formData.memo || undefined,
         description: formData.description || undefined,
         reference_number: formData.reference_number || undefined,
-        check_number: formData.check_number || undefined,
-      });
+        check_number: formData.check_number.trim() || undefined,
+      }, { ...options, ...suggestionOption(formData.check_number, suggestedNumber) });
       onChecksChanged?.();
-      notify({ tone: 'success', message: `Check to ${formData.payable_to} added.` });
+      notify({ tone: 'success', message: formData.check_number.trim()
+        ? `Check to ${formData.payable_to} added.`
+        : `Draft check to ${formData.payable_to} saved without a number. Add a number before printing it.` });
       setShowForm(false);
+      setCreateQuestion(null);
       setFormData({ payable_to: '', amount: '', check_type: 'other', memo: '', description: '', reference_number: '', check_number: '' });
       loadChecks();
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Failed to create check');
+      const asked = paymentSaveQuestionFromError(err);
+      if (asked?.kind === 'suggestion_changed') {
+        setSuggestedNumber(asked.suggested);
+        setFormData((current) => ({ ...current, check_number: asked.suggested }));
+      }
+      if (asked) setCreateQuestion({ question: asked, options });
+      else setFormError(err instanceof Error ? err.message : 'Failed to create check');
     } finally {
       setCreating(false);
     }
@@ -302,11 +332,11 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   };
 
   const handleDelete = async (id: number) => {
-    if (!confirm('Delete this non-employee check?')) return;
     setDeletingId(id);
     try {
       await nonEmployeeChecksApi.delete(id);
       onChecksChanged?.();
+      setConfirmingDeleteId(null);
       notify({ tone: 'success', message: 'Check deleted.' });
       loadChecks();
     } catch (err) {
@@ -519,7 +549,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                   : fitCheckNeedsNumber ? 'Assign FIT number' : 'Generate FIT Check'}
               </Button>
             )}
-            <Button size="sm" onClick={() => setShowForm(!showForm)} disabled={!showForm && (payPeriodVoided || listUnavailable)}>
+            <Button size="sm" onClick={() => { if (showForm) { setShowForm(false); setCreateQuestion(null); } else void openCreateForm(); }} disabled={!showForm && (payPeriodVoided || listUnavailable)}>
               {showForm ? 'Cancel' : '+ Add Check'}
             </Button>
           </div>
@@ -565,7 +595,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
         <div className="p-4 border-b bg-blue-50/30">
           {formError && <ActionFeedback retryKey={formErrorFeedbackAttempt} tone="error" message={formError} />}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <Input id={`${formId}-payable-to`} label="Payable To *" className="px-3 py-2 text-sm" placeholder="Payable To *" value={formData.payable_to} onChange={e => setFormData(p => ({ ...p, payable_to: e.target.value }))} />
+            <Input id={`${formId}-payable-to`} label="Payable To *" className="px-3 py-2 text-sm" placeholder="Payable To *" value={formData.payable_to} onChange={e => editFormData(p => ({ ...p, payable_to: e.target.value }))} />
             <div className="space-y-1.5">
               <label htmlFor={`${formId}-amount`} className="block text-sm font-medium text-neutral-700">Amount *</label>
               <NumericInput
@@ -576,24 +606,24 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                 fixedDecimalsOnBlur={2}
                 inputMode="decimal"
                 value={formData.amount === '' ? null : Number(formData.amount)}
-                onValueChange={(value) => setFormData(p => ({ ...p, amount: value == null ? '' : String(value) }))}
+                onValueChange={(value) => editFormData(p => ({ ...p, amount: value == null ? '' : String(value) }))}
               />
             </div>
             <div className="space-y-1.5">
               <label htmlFor={`${formId}-check-type`} className="block text-sm font-medium text-neutral-700">Check Type</label>
-              <select id={`${formId}-check-type`} className={controlClassName()} value={formData.check_type} onChange={e => setFormData(p => ({ ...p, check_type: e.target.value as NonEmployeeCheckType }))}>
+              <select id={`${formId}-check-type`} className={controlClassName()} value={formData.check_type} onChange={e => editFormData(p => ({ ...p, check_type: e.target.value as NonEmployeeCheckType }))}>
                 {Object.entries(CHECK_TYPE_LABELS).map(([val, label]) => (
                   <option key={val} value={val}>{label}</option>
                 ))}
               </select>
             </div>
-            <Input id={`${formId}-check-number`} label="Check #" className="px-3 py-2 text-sm" placeholder="Check #" value={formData.check_number} onChange={e => setFormData(p => ({ ...p, check_number: e.target.value }))} />
-            <Input id={`${formId}-memo`} label="Memo" className="px-3 py-2 text-sm" placeholder="Memo" value={formData.memo} onChange={e => setFormData(p => ({ ...p, memo: e.target.value }))} />
-            <Input id={`${formId}-reference-number`} label="Reference #" className="px-3 py-2 text-sm" placeholder="Reference #" value={formData.reference_number} onChange={e => setFormData(p => ({ ...p, reference_number: e.target.value }))} />
+            <CheckNumberSuggestionField label="Check #" value={formData.check_number} suggested={suggestedNumber} onChange={(value) => editFormData(p => ({ ...p, check_number: value }))} />
+            <Input id={`${formId}-memo`} label="Memo" className="px-3 py-2 text-sm" placeholder="Memo" value={formData.memo} onChange={e => editFormData(p => ({ ...p, memo: e.target.value }))} />
+            <Input id={`${formId}-reference-number`} label="Reference #" className="px-3 py-2 text-sm" placeholder="Reference #" value={formData.reference_number} onChange={e => editFormData(p => ({ ...p, reference_number: e.target.value }))} />
           </div>
           <div className="mt-2 space-y-1.5">
             <label htmlFor={`${formId}-description`} className="block text-sm font-medium text-neutral-700">Description</label>
-            <textarea id={`${formId}-description`} className="w-full border rounded px-3 py-2 text-sm" placeholder="Description" rows={2} value={formData.description} onChange={e => setFormData(p => ({ ...p, description: e.target.value }))} />
+            <textarea id={`${formId}-description`} className="w-full border rounded px-3 py-2 text-sm" placeholder="Description" rows={2} value={formData.description} onChange={e => editFormData(p => ({ ...p, description: e.target.value }))} />
           </div>
           {formData.check_type === 'grt' && (
             <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
@@ -608,11 +638,21 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
               <p className="mt-0.5">Total the client’s gross receipts/payments received for the month, file the monthly return through GuamTax.com, then create this check for the GuamTax balance due. If paying in person, bring two printed copies of the e-filed return: one for DRT/Treasurer and one stamped copy for the firm/client file. Record the GuamTax confirmation number and keep this separate from payroll FIT/Form 500 deposits.</p>
             </div>
           )}
+          {createQuestion && (
+            <div className="mt-3">
+              <PaymentSaveQuestionPanel
+                question={createQuestion.question}
+                saving={creating}
+                onAnswer={(reason) => void handleCreate(answerOptions(createQuestion.question, createQuestion.options, reason))}
+                onCancel={() => setCreateQuestion(null)}
+              />
+            </div>
+          )}
           <div className="mt-3 flex gap-2">
-            <Button size="sm" onClick={handleCreate} disabled={payPeriodVoided || creating || listUnavailable}>
+            <Button size="sm" onClick={() => void handleCreate()} disabled={payPeriodVoided || creating || listUnavailable}>
               {creating ? 'Creating...' : 'Create Check'}
             </Button>
-            <Button size="sm" variant="outline" onClick={() => setShowForm(false)} disabled={creating}>Cancel</Button>
+            <Button size="sm" variant="outline" onClick={() => { setShowForm(false); setCreateQuestion(null); }} disabled={creating}>Cancel</Button>
           </div>
         </div>
       )}
@@ -806,7 +846,8 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                         size="sm"
                         variant="outline"
                         onClick={() => handlePreviewPdf(check)}
-                        disabled={pdfLoading === check.id}
+                        disabled={pdfLoading === check.id || (!check.voided && !check.check_number)}
+                        title={!check.voided && !check.check_number ? 'Add a check number before previewing or printing' : undefined}
                         className="text-xs px-2 py-1"
                       >
                         {pdfLoading === check.id ? '...' : 'Preview'}
@@ -815,7 +856,8 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                         size="sm"
                         variant="outline"
                         onClick={() => handlePrintSingle(check)}
-                        disabled={pdfLoading === check.id}
+                        disabled={pdfLoading === check.id || !check.check_number}
+                        title={!check.check_number ? 'Add a check number before printing' : undefined}
                         className="text-xs px-2 py-1"
                       >
                         Print
@@ -852,10 +894,21 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                           <Button size="sm" variant="outline" onClick={() => { setVoidingId(null); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setVoidError(''); }} disabled={voidConfirming}>Cancel</Button>
                         </div>
                       )}
-                      {!check.printed_at && !check.prepared_at && !check.voided && (
-                        <Button size="sm" variant="ghost" className="text-red-400" onClick={() => handleDelete(check.id)} disabled={deletingId === check.id}>
-                          {deletingId === check.id ? 'Deleting...' : 'Delete'}
+                      {!check.printed_at && !check.prepared_at && !check.voided && confirmingDeleteId !== check.id && (
+                        <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => setConfirmingDeleteId(check.id)} disabled={deletingId === check.id}>
+                          Delete
                         </Button>
+                      )}
+                      {confirmingDeleteId === check.id && (
+                        <div role="group" aria-label={`Delete the check to ${check.payable_to}?`} className="col-span-2 flex flex-col gap-2 rounded-lg border border-red-200 bg-red-50 p-2 text-sm text-red-900 sm:flex-row sm:items-center">
+                          <span>Delete this unprinted check?</span>
+                          <div className="grid grid-cols-2 gap-2 sm:flex sm:gap-1">
+                            <Button size="sm" variant="outline" onClick={() => setConfirmingDeleteId(null)} disabled={deletingId === check.id}>Keep it</Button>
+                            <Button size="sm" variant="destructive" onClick={() => void handleDelete(check.id)} disabled={deletingId === check.id}>
+                              {deletingId === check.id ? 'Deleting…' : 'Delete check'}
+                            </Button>
+                          </div>
+                        </div>
                       )}
                     </div>
                   </div>

@@ -65,3 +65,72 @@ it('clears an earlier list load error when the list reloads after linking a payr
   await waitFor(() => expect(screen.getByText(/Check linked to the payroll check it duplicated/)).toBeTruthy());
   expect(screen.queryByText('Checks did not load.')).toBeNull();
 });
+
+// A fictional unprinted GRT draft (no check number yet).
+const draft: NonEmployeeCheck = {
+  ...printed, id: 32, check_number: null, payable_to: 'Treasurer of Guam', check_type: 'grt', print_count: 0,
+  printed_at: undefined, check_status: 'pending',
+} as unknown as NonEmployeeCheck;
+
+function routeFetch(checks: NonEmployeeCheck[], extra?: (url: string, options?: RequestInit) => Response | null) {
+  fetchMock.mockImplementation(async (url, options) => {
+    const handled = extra?.(url, options);
+    if (handled) return handled;
+    if (url.includes('/admin/non_employee_checks/next_check_number')) return json({ suggested_check_number: '3147', next_check_number: 3146 });
+    if (url.includes('/admin/non_employee_checks')) return json({ non_employee_checks: checks });
+    if (url.endsWith('/admin/payroll_liability_center')) return json({ payroll_liability_center: { company_id: 7, obligations: [], payments: [], totals: { calculated_amount: 0, prepared_amount: 0, paid_amount: 0, outstanding_amount: 0, overdue_count: 0 } } });
+    return new Response(null, { status: 404 });
+  });
+}
+
+it('labels Delete and asks in place before deleting', async () => {
+  let deleted = false;
+  routeFetch([draft], (_url, options) => {
+    if (options?.method === 'DELETE') { deleted = true; return json({ message: 'deleted' }); }
+    return null;
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await user.click(await screen.findByRole('button', { name: 'Delete' }));
+  const question = screen.getByRole('group', { name: 'Delete the payment to Treasurer of Guam?' });
+  await user.click(within(question).getByRole('button', { name: 'Keep it' }));
+  expect(deleted).toBe(false);
+
+  await user.click(screen.getByRole('button', { name: 'Delete' }));
+  await user.click(screen.getByRole('button', { name: 'Delete payment' }));
+  await waitFor(() => expect(deleted).toBe(true));
+});
+
+it('shows a numberless draft as a draft and keeps it from being previewed or printed', async () => {
+  routeFetch([draft]);
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  expect(await screen.findByText('Draft · no check number yet')).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Mark Printed' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('fills a new paper payment with the suggested next number', async () => {
+  routeFetch([printed]);
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await screen.findByText('Reef Supply Co');
+  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  await waitFor(() => expect((screen.getByRole('textbox', { name: 'Check number' }) as HTMLInputElement).value).toBe('3147'));
+  expect(screen.getByText(/Suggested next check number/)).toBeTruthy();
+  await user.clear(screen.getByRole('textbox', { name: 'Check number' }));
+  expect(screen.getByRole('button', { name: 'Use #3147' })).toBeTruthy();
+});
+
+it('opens one payment from a link and can show all again', async () => {
+  routeFetch([printed, draft]);
+  const user = userEvent.setup();
+  render(<MemoryRouter initialEntries={['/checks-payments?payment=32']}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  expect(await screen.findByText(/Showing one payment from a link: Treasurer of Guam/)).toBeTruthy();
+  expect(screen.queryByText('Reef Supply Co')).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Show all payments' }));
+  expect(await screen.findByText('Reef Supply Co')).toBeTruthy();
+});

@@ -161,7 +161,7 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
                   </p>
                 </div>
                 <div className="text-sm leading-6 text-neutral-600">
-                  <p>{row.issued_on ? `Issued ${formatDate(row.issued_on)}${row.issued_by ? ` by ${row.issued_by}` : ''}` : 'Not issued yet'}</p>
+                  <p>{issueLine(row)}</p>
                   {row.issuance_reference && <p>Issue reference: {row.issuance_reference}</p>}
                   {row.latest_reconciliation_event && (
                     <p>
@@ -192,6 +192,18 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
       {target && <ReconciliationDialog row={target} action={action} onClose={() => setTarget(null)} onSaved={async () => { setTarget(null); await load(); }} />}
     </Card>
   );
+}
+
+// "Planned <date>" until the check is issued, "Printed <date>" once printed
+// but not issued, "Issued <date>" only after, as the server decides.
+// eslint-disable-next-line react-refresh/only-export-components
+export function issueLine(row: CheckRegisterRow): string {
+  const state = row.issue_state ?? (row.issued_on ? 'issued' : 'planned');
+  const on = row.issue_state_on ?? row.issued_on;
+  const date = on ? ` ${formatDate(on)}` : '';
+  if (state === 'issued') return `Issued${date}${row.issued_by ? ` by ${row.issued_by}` : ''}`;
+  if (state === 'printed') return `Printed${date} · not issued yet`;
+  return on ? `Planned${date} · not issued yet` : 'Not issued yet';
 }
 
 function Summary({ label, value, tone = 'default' }: { label: string; value: number; tone?: 'default' | 'danger' }) {

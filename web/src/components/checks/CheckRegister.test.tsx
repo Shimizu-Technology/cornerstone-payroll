@@ -6,7 +6,8 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CheckRegister as CheckRegisterData } from '@/types';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
-import { CheckRegister } from './CheckRegister';
+import { CheckRegister, issueLine } from './CheckRegister';
+import { formatDate } from '@/lib/display-date';
 
 const apiMocks = vi.hoisted(() => ({ get: vi.fn(), recordEvent: vi.fn(), exportCsv: vi.fn() }));
 
@@ -27,6 +28,8 @@ const register: CheckRegisterData = {
       register_date: '2026-08-20',
       status: 'issued',
       reconciliation_status: 'outstanding',
+      issue_state: 'issued',
+      issue_state_on: '2026-08-20',
       issued_on: '2026-08-20',
       issued_by: 'Payroll Admin',
       issuance_method: 'hand_delivery',
@@ -105,5 +108,17 @@ describe('CheckRegister', () => {
     await user.click(screen.getByRole('button', { name: 'Save Evidence' }));
     await waitFor(() => expect(apiMocks.recordEvent).toHaveBeenCalledTimes(2));
     expect(apiMocks.recordEvent.mock.calls.map(([payload]) => payload.idempotency_key)).toEqual(['event-key-1', 'event-key-1']);
+  });
+});
+
+describe('issueLine', () => {
+  const base = register.rows[0];
+
+  it('says Planned until the check is issued, Printed once printed, Issued only after', () => {
+    expect(issueLine({ ...base, issue_state: 'planned', issue_state_on: '2026-12-18', issued_on: null, issued_by: null }))
+      .toBe(`Planned ${formatDate('2026-12-18')} · not issued yet`);
+    expect(issueLine({ ...base, issue_state: 'printed', issue_state_on: '2026-12-18', issued_on: null, issued_by: null }))
+      .toBe(`Printed ${formatDate('2026-12-18')} · not issued yet`);
+    expect(issueLine(base)).toBe(`Issued ${formatDate('2026-08-20')} by Payroll Admin`);
   });
 });

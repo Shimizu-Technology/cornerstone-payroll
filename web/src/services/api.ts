@@ -7108,6 +7108,19 @@ export const invoiceChatSessionsApi = {
 // ============================================================
 // Non-Employee Checks API
 // ============================================================
+/**
+ * Answers a payment save carries to the server's questions: the suggested
+ * check number the person kept, a reason to create a possible duplicate
+ * anyway, and a confirmed move of the next check number.
+ */
+export interface PaymentSaveOptions {
+  suggested_check_number?: string;
+  duplicate_override_reason?: string;
+  confirm_next_check_number_advance?: true;
+  expected_next_check_number?: number;
+  confirmed_next_check_number?: number;
+}
+
 export const nonEmployeeChecksApi = {
   list: (params?: {
     pay_period_id?: number;
@@ -7136,8 +7149,11 @@ export const nonEmployeeChecksApi = {
       description: string; reference_number?: string | null; service_period?: string | null;
       amount: number; position: number;
     }>;
-  }) =>
-    api.post<{ non_employee_check: NonEmployeeCheck }>('/admin/non_employee_checks', { non_employee_check: data }),
+  }, options?: PaymentSaveOptions) =>
+    api.post<{ non_employee_check: NonEmployeeCheck }>('/admin/non_employee_checks', { non_employee_check: data, ...options }),
+  /** The number a new paper payment is offered before saving; nothing is reserved. */
+  nextCheckNumber: () =>
+    api.get<{ suggested_check_number: string | null; next_check_number: number }>('/admin/non_employee_checks/next_check_number'),
   update: (id: number, data: Partial<{
     pay_period_id: number | null; payable_to: string; amount: number; check_type: string;
     memo: string; description: string; reference_number: string;
@@ -7153,10 +7169,10 @@ export const nonEmployeeChecksApi = {
     // on (company_id, check_number) WHERE check_number IS NOT NULL from
     // tripping when multiple checks in the same company have no number.
     check_number: string | null;
-  }>, reason?: string) =>
+  }>, reason?: string, options?: PaymentSaveOptions) =>
     api.patch<{ non_employee_check: NonEmployeeCheck }>(
       `/admin/non_employee_checks/${id}`,
-      { non_employee_check: data, ...(reason ? { reason } : {}) }
+      { non_employee_check: data, ...(reason ? { reason } : {}), ...options }
     ),
   updateCheckNumber: (id: number, checkNumber: string | null, reason?: string) =>
     api.patch<{ non_employee_check: NonEmployeeCheck }>(
