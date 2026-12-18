@@ -58,10 +58,14 @@ module Api
           CheckPaymentTemplate.transaction do
             lock_company_and_revalidate_write_access!
             @template.lock!
-            @template.assign_attributes(template_attributes.merge(updated_by_user: current_user))
+            @template.assign_attributes(template_attributes)
             changes = @template.changes_to_save.except("updated_by_user_id", "updated_at")
-            @template.save!
-            audit!(@template, "check_payment_templates.updated", changes: changes) if changes.any?
+            # An unchanged save writes nothing: no new editor, no timestamp.
+            if changes.any?
+              @template.updated_by_user = current_user
+              @template.save!
+              audit!(@template, "check_payment_templates.updated", changes: changes)
+            end
           end
 
           render json: { check_payment_template: template_payload(@template) }

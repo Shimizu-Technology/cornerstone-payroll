@@ -70,10 +70,14 @@ module Api
           CheckPayee.transaction do
             lock_company_and_revalidate_write_access!
             @payee.lock!
-            @payee.assign_attributes(payee_params.merge(updated_by_user: current_user))
-            changes = @payee.changes_to_save.slice("name", "default_check_type")
-            @payee.save!
-            audit!(@payee, "check_payees.updated", changes: changes) if changes.any?
+            @payee.assign_attributes(payee_params)
+            changes = @payee.changes_to_save.except("updated_by_user_id", "updated_at")
+            # An unchanged save writes nothing: no new editor, no timestamp.
+            if changes.any?
+              @payee.updated_by_user = current_user
+              @payee.save!
+              audit!(@payee, "check_payees.updated", changes: changes)
+            end
           end
 
           render json: { check_payee: payee_payload(@payee) }

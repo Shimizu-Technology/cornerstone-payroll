@@ -59,9 +59,15 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
       expect(response).to have_http_status(:ok)
       post "/api/v1/admin/check_payment_templates/#{template.id}/reactivate", as: :json
       expect(response).to have_http_status(:ok)
-      patch "/api/v1/admin/check_payees/#{payee.id}", params: { check_payee: { name: "Treasurer of Guam" } }, as: :json
-      expect(response).to have_http_status(:ok)
+      before = [ payee.reload.slice(:updated_by_user_id, :updated_at), template.reload.slice(:updated_by_user_id, :updated_at) ]
+      travel 1.minute do
+        patch "/api/v1/admin/check_payees/#{payee.id}", params: { check_payee: { name: "Treasurer of Guam" } }, as: :json
+        expect(response).to have_http_status(:ok)
+        patch "/api/v1/admin/check_payment_templates/#{template.id}", params: { check_payment_template: { name: "GRT monthly" } }, as: :json
+        expect(response).to have_http_status(:ok)
+      end
 
+      expect([ payee.reload.slice(:updated_by_user_id, :updated_at), template.reload.slice(:updated_by_user_id, :updated_at) ]).to eq(before)
       expect(AuditLog.where(organization_id: outside_org.id)).to be_empty
       expect(AuditLog.where(company_id: company.id)).to be_empty
     end
