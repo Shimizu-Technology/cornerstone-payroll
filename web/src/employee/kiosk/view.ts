@@ -294,3 +294,13 @@ export function actionTone(kind: string): ActionTone {
   if (kind === 'break_start') return 'brk';
   return 'out';
 }
+
+/** Seconds until the server takes a switch, or 0 when it takes one now (AP-2, first-minute wait). */
+export function switchWaitSeconds(worker: KioskWorker, serverNowMs: number | null): number {
+  const ws = worker.work_switch;
+  if (!ws || serverNowMs === null) return 0;
+  const started = Date.parse(ws.segment_started_at);
+  if (!Number.isFinite(started)) return 0;
+  const left = started + ws.min_segment_seconds * 1000 - serverNowMs;
+  return left > 0 ? Math.ceil(left / 1000) : 0;
+}

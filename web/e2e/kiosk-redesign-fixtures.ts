@@ -142,6 +142,18 @@ export const WORKERS = {
   rest: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: breakAt('paid_rest', '2026-12-07T08:50:00+10:00') },
   longBreak: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: longBreak },
   staleLongBreak: { status: 'on_break', active_shift: shift('2026-12-06T07:02:00+10:00', stale), active_break: longBreak },
+  // Clocked in on Line cook with seven other jobs: Switch work is offered (AP-2).
+  workingSwitch: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T05:00:00+10:00', min_segment_seconds: 60 },
+  },
+  // The same, 20 s after the last switch: the first-minute wait (AP-2).
+  workingSwitchWait: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    work_switch: { current_work_category: { id: '41', name: 'Prep' }, segment_started_at: '2026-12-07T08:59:40+10:00', min_segment_seconds: 60 },
+  },
   // A meal of 28:50 at sign-in: no question, so the server's 422 opens it (W3's over-30 retry).
   meal28: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: breakAt('unpaid_meal', '2026-12-07T08:31:10+10:00') },
 } satisfies Record<string, Record<string, unknown>>;
@@ -294,6 +306,19 @@ async function handle(route: Route, holder: Holder): Promise<void> {
       original_action_key: actionKey,
       server_now: NOW,
       worker: sessionFor(state).worker,
+    });
+  }
+  if (/^\/shifts\/[^/]+\/category_switches$/.test(path)) {
+    const to = CATEGORIES.find((c) => c.id === body?.work_category_id) ?? CATEGORIES[1];
+    return json(201, {
+      action: 'switch_work_category',
+      action_key: typeof body?.action_key === 'string' ? body.action_key : 'k',
+      saved: true,
+      switch: {
+        id: '900', sequence_number: 1, from_work_category_id: '40', from_work_category_name: 'Line cook',
+        to_work_category_id: to.id, to_work_category_name: to.name, switched_at: NOW, capture_channel: 'kiosk',
+      },
+      work_switch: { current_work_category: { id: to.id, name: to.name }, segment_started_at: NOW, min_segment_seconds: 60 },
     });
   }
   if (path === '/sessions/end' || path.startsWith('/actions/')) return json(202, {});

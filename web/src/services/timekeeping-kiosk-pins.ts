@@ -15,6 +15,8 @@ export interface KioskPauses {
   paused_device_count: number;
   /** A pause that stays until a Payroll administrator unlocks it. */
   requires_manager: boolean;
+  /** A manager locked every time clock (Lock all, AP-2): not a wrong-PIN pause. */
+  manager_locked?: boolean;
 }
 
 export interface KioskPinHelp {

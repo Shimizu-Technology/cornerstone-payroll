@@ -35,6 +35,8 @@ export type KioskLock =
     paused_until: string | null;
     retry_after_seconds: number | null;
     requires_manager: boolean;
+    /** manager_lock: a manager's Lock all (AP-2); otherwise a wrong-PIN pause. */
+    trigger?: string | null;
   };
 
 export interface KioskBreakLengths {
@@ -141,6 +143,36 @@ export interface KioskWorker extends KioskBreakLengths {
   hours_summary?: KioskWorkerHoursSummary | null;
   /** "Send me my pay stub" is on for this company (#880). */
   pay_stub_requests?: boolean;
+  /** Switch work mid-shift (AP-2): only while working with two or more categories and clock rules on. */
+  work_switch?: KioskWorkSwitch | null;
+}
+
+/** What the tablet needs to offer "Switch work" (AP-2). */
+export interface KioskWorkSwitch {
+  current_work_category: { id: string; name: string } | null;
+  /** When the current work started: clock-in or the last switch. */
+  segment_started_at: string;
+  /** The server refuses a switch less than this long after segment_started_at. */
+  min_segment_seconds: number;
+}
+
+export interface KioskWorkSwitchRow {
+  id: string;
+  sequence_number: number;
+  from_work_category_id: string | null;
+  from_work_category_name: string;
+  to_work_category_id: string;
+  to_work_category_name: string;
+  switched_at: string;
+  capture_channel: 'kiosk';
+}
+
+export interface KioskSwitchWorkResponse {
+  action: 'switch_work_category';
+  action_key: string;
+  saved: true;
+  switch: KioskWorkSwitchRow;
+  work_switch: KioskWorkSwitch | null;
 }
 
 export interface KioskUndoActionResponse {
@@ -440,7 +472,8 @@ export type KioskActionKeyPrefix =
   | 'kiosk-break-start'
   | 'kiosk-break-end'
   | 'kiosk-break-end-out'
-  | 'kiosk-leaving';
+  | 'kiosk-leaving'
+  | 'kiosk-switch';
 
 export function generateKioskActionKey(prefix: KioskActionKeyPrefix): string {
   const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -470,6 +503,22 @@ export const kioskApi = {
       method: 'POST',
       deviceToken,
       body: workerCode === null ? { pin } : { worker_code: workerCode, pin },
+      baseUrl,
+    }),
+
+  /** Switch work mid-shift (AP-2). The same key replays the saved switch rather than adding another. */
+  switchWorkCategory: (
+    deviceToken: string,
+    sessionToken: string,
+    input: { actionKey: string; shiftId: string; workCategoryId: string },
+    baseUrl?: string,
+  ) =>
+    kioskRequest<KioskSwitchWorkResponse>(`/shifts/${encodeURIComponent(input.shiftId)}/category_switches`, {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
+      idempotencyKey: input.actionKey,
+      body: { action_key: input.actionKey, work_category_id: input.workCategoryId },
       baseUrl,
     }),
 

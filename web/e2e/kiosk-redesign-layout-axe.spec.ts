@@ -158,6 +158,41 @@ const STATES: State[] = [
       await settle(page);
     },
   },
+  // Switch work mid-shift (AP-2): the working screen with Switch work, the job list, the
+  // first-minute wait, and the confirmation.
+  {
+    name: 'worker: working with Switch work', worker: 'workingSwitch', primary: '[data-kiosk-action="switchWork"]',
+    reach: async (page) => { await signIn(page); await settle(page); },
+  },
+  {
+    name: 'switch work', worker: 'workingSwitch', primary: '[data-kiosk-switch-tile]',
+    reach: async (page) => { await signIn(page); await step(page, '[data-kiosk-action="switchWork"]', 'switchWork'); await settle(page); },
+  },
+  {
+    name: 'switch work: first-minute wait', worker: 'workingSwitchWait', primary: '[data-kiosk-back]',
+    reach: async (page) => {
+      await signIn(page);
+      await step(page, '[data-kiosk-action="switchWork"]', 'switchWork');
+      await page.locator('[data-kiosk-switch-wait]').waitFor();
+      await settle(page);
+    },
+  },
+  {
+    name: 'switch work: saved', worker: 'workingSwitch', primary: '[data-kiosk-switch-done]',
+    reach: async (page) => {
+      await signIn(page);
+      await step(page, '[data-kiosk-action="switchWork"]', 'switchWork');
+      await step(page, '[data-kiosk-switch-tile="41"]');
+      await page.locator('[data-kiosk-switched]').waitFor();
+      await settle(page);
+    },
+  },
+  // Every time clock locked by a manager (Lock all, AP-2): its own words, never wrong PINs.
+  {
+    name: 'manager-locked stop', worker: 'out', primary: 'main h1',
+    options: { lock: { state: 'paused', scope: 'company', paused_until: null, retry_after_seconds: 3600, requires_manager: true, trigger: 'manager_lock' } },
+    reach: async (page) => { await screenIs(page, 'stop'); await settle(page); await page.locator('main[data-manager-lock]').waitFor(); },
+  },
   // Paused by a manager until 11:00, with the server's clock showing (4.16).
   {
     name: 'paused stop', worker: 'out', primary: 'main h1',

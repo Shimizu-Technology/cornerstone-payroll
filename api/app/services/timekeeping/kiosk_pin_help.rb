@@ -512,15 +512,19 @@ module Timekeeping
     # both modes, so PIN-only companies still see lockout alerts.
     def kiosk_pauses_for(company, settings, now)
       company_state = KioskLockout.new(company: company, device: nil, identification_mode: settings.identification_mode, now: now).company_state
+      # A manager's Lock all is not a wrong-PIN pause: it is reported on its own, so the PIN
+      # help and Today's locked-PIN count never call it "too many wrong PINs".
+      manager_locked = company_state["state"] == "paused" && company_state["trigger"] == TimekeepingKioskLockEvent::MANAGER_LOCK
       devices = TimekeepingKioskDevice.where(company_id: company.id).paired.to_a
       paused = devices.map do |device|
         KioskLockout.new(company: company, device: device, identification_mode: settings.identification_mode, now: now).public_state
-      end.select { |state| state["state"] == "paused" }
+      end.select { |state| state["state"] == "paused" && state["trigger"] != TimekeepingKioskLockEvent::MANAGER_LOCK }
 
       {
-        company_paused: company_state["state"] == "paused",
+        company_paused: company_state["state"] == "paused" && !manager_locked,
         paused_device_count: paused.size,
-        requires_manager: company_state["requires_manager"] == true || paused.any? { |state| state["requires_manager"] == true }
+        requires_manager: (company_state["requires_manager"] == true && !manager_locked) || paused.any? { |state| state["requires_manager"] == true },
+        manager_locked: manager_locked
       }
     end
 
