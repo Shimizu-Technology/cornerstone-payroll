@@ -151,6 +151,40 @@ interface SwitchTarget {
   categories: { id: string; name: string }[];
 }
 
+// A live break start or end recorded by a reviewer on an active shift.
+interface BreakTarget {
+  kind: 'start' | 'end';
+  employeeId: number;
+  name: string;
+  shiftId: string;
+  clockedInAt: string;
+  onBreakSince?: string | null;
+  activeBreakType?: StaffAssistedBreakType | null;
+}
+
+function breakTypeLabel(breakType: StaffAssistedBreakType | string | null | undefined): string {
+  switch (breakType) {
+    case 'unpaid_meal':
+      return 'Lunch break';
+    case 'on_duty_meal':
+      return 'On-duty meal';
+    case 'paid_rest':
+      return 'Rest break';
+    default:
+      return 'Break';
+  }
+}
+
+function breakErrorMessage(err: unknown): string {
+  const code = errorCode(err);
+  if (code === 'action_key_conflict') return 'This break update was already submitted with different details. Check the time and reason, then try again.';
+  if (code === 'period_locked') return 'That time is in a locked period. Ask an organization admin to unlock it or correct it in shift review.';
+  if (code === 'already_on_break') return 'This worker is already on a break. Refresh Who’s working to see their current status.';
+  if (code === 'not_on_break') return 'This worker is not currently on a break. Refresh Who’s working to see their current status.';
+  if (code === 'shift_not_active') return err instanceof Error ? err.message : 'This shift is no longer active.';
+  return err instanceof Error ? err.message : 'Could not save the break update.';
+}
+
 function guamNowLocal(): string {
   return isoToGuamLocal(new Date().toISOString());
 }
@@ -202,6 +236,14 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
   const [switchReason, setSwitchReason] = useState('');
   const [switchError, setSwitchError] = useState('');
   const [switchSaving, setSwitchSaving] = useState(false);
+  const [breakTarget, setBreakTarget] = useState<BreakTarget | null>(null);
+  const [breakType, setBreakType] = useState<StaffAssistedBreakType>('paid_rest');
+  const [breakTime, setBreakTime] = useState('');
+  const [breakTimeEdited, setBreakTimeEdited] = useState(false);
+  const [breakFullyRelieved, setBreakFullyRelieved] = useState(false);
+  const [breakReason, setBreakReason] = useState('');
+  const [breakError, setBreakError] = useState('');
+  const [breakSaving, setBreakSaving] = useState(false);
   const actionKeyRef = useRef('');
   const seqRef = useRef(0);
   const liveSourceIdRef = useRef(
@@ -376,9 +418,9 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
 
   function addRecordBreak(): void {
     if (recordBreaks.length >= MAX_RECORD_BREAKS) return;
-    const offered: readonly StaffAssistedBreakType[] = activity?.break_types && activity.break_types.length > 0
-      ? activity.break_types
-      : ['paid_rest', 'unpaid_meal'];
+    const offered: readonly StaffAssistedBreakType[] =
+      working?.break_types ?? activity?.break_types ?? ['paid_rest', 'unpaid_meal'];
+    if (offered.length === 0) return;
     const defaultType: StaffAssistedBreakType = offered.includes('unpaid_meal') ? 'unpaid_meal' : offered[0];
     const window = defaultBreakWindow(recordStart, recordEnd);
     setRecordError('');
@@ -591,6 +633,68 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     }
   }
 
+  function openBreak(target: BreakTarget) {
+    const available: readonly StaffAssistedBreakType[] =
+      working?.break_types ?? activity?.break_types ?? ['paid_rest', 'unpaid_meal'];
+    if (target.kind === 'start' && available.length === 0) return;
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    actionKeyRef.current = newActionKey();
+    if (available.length > 0) {
+      setBreakType(available.includes('paid_rest') ? 'paid_rest' : available[0]);
+    }
+    setBreakTime(guamNowLocal());
+    setBreakTimeEdited(false);
+    setBreakFullyRelieved(false);
+    setBreakReason('');
+    setBreakError('');
+    setBreakTarget(target);
+  }
+
+  async function submitBreak() {
+    if (!breakTarget) return;
+    const explicitAt = breakTimeEdited ? guamLocalToIso(breakTime) : null;
+    if (breakTimeEdited && !explicitAt) {
+      setBreakError(breakTarget.kind === 'start' ? 'Enter when the break started.' : 'Enter when the break ended.');
+      return;
+    }
+    setBreakSaving(true);
+    setBreakError('');
+    try {
+      const result = breakTarget.kind === 'start'
+        ? await workspaceApi.staffStartBreak({
+          employee_id: breakTarget.employeeId,
+          shift_id: breakTarget.shiftId,
+          action_key: actionKeyRef.current,
+          break_type: breakType,
+          ...(explicitAt ? { started_at: explicitAt } : {}),
+          reason: breakReason.trim(),
+        })
+        : await workspaceApi.staffEndBreak({
+          employee_id: breakTarget.employeeId,
+          shift_id: breakTarget.shiftId,
+          action_key: actionKeyRef.current,
+          ...(explicitAt ? { ended_at: explicitAt } : {}),
+          reason: breakReason.trim(),
+          ...(breakTarget.activeBreakType === 'unpaid_meal' ? { fully_relieved: breakFullyRelieved } : {}),
+        });
+      const label = breakTypeLabel(result.break.break_type).toLowerCase();
+      setFeedback(breakTarget.kind === 'start'
+        ? `Started ${label} for ${breakTarget.name} at ${formatGuamTime(result.break.started_at)}.`
+        : `Ended ${label} for ${breakTarget.name} at ${formatGuamTime(result.break.ended_at ?? explicitAt ?? result.break.started_at)} (${result.break.paid ? 'paid' : 'unpaid meal'}).`);
+      returnFocusRef.current = statusRef.current;
+      setBreakTarget(null);
+      notifyTimekeepingLiveChange(breakTarget.kind === 'start' ? 'break_start' : 'break_end', liveSourceIdRef.current);
+      await load(weekStart, true);
+    } catch (err) {
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = newActionKey();
+      setBreakError(audience === 'client' && errorCode(err) === 'period_locked'
+        ? CLIENT_LOCKED_MESSAGE
+        : breakErrorMessage(err));
+    } finally {
+      setBreakSaving(false);
+    }
+  }
+
   if (loading && !working) {
     return <div className="p-6 text-sm text-neutral-600">Loading team activity…</div>;
   }
@@ -624,10 +728,9 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     return [{ employee_id: recordTarget.employeeId, full_name: recordTarget.name }, ...recordableWorkers];
   })();
   const recordReady = recordTarget?.employeeId !== null && recordReason.trim() !== '' && Boolean(recordStart) && Boolean(recordEnd);
-  const offeredBreakTypes: readonly StaffAssistedBreakType[] = activity.break_types && activity.break_types.length > 0
-    ? activity.break_types
-    : ['paid_rest', 'unpaid_meal'];
-  const minUnpaidMealMinutes = activity.minimum_unpaid_meal_minutes ?? 30;
+  const offeredBreakTypes: readonly StaffAssistedBreakType[] =
+    working.break_types ?? activity.break_types ?? ['paid_rest', 'unpaid_meal'];
+  const minUnpaidMealMinutes = working.minimum_unpaid_meal_minutes ?? activity.minimum_unpaid_meal_minutes ?? 30;
   const workerAllowedSites = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedSites : [];
   const workerAllowedCategories = resolvedRecordChoices.status === 'matched' ? resolvedRecordChoices.allowedWorkCategories : [];
   const recordSiteAutoOnly = !recordUnconfirmedRefresh && workerAllowedSites.length === 1 && recordSiteId === workerAllowedSites[0].id && recordWorkCategoryId === '';
@@ -667,7 +770,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             <ul className="divide-y">
               {working.working.map((row) => (
                 <li key={row.shift_id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                  <span>
+                  <span className="min-w-0">
                     <span className="font-medium">{row.full_name}</span>{' '}
                     <span className="text-neutral-600">
                       since {formatGuamTime(row.clocked_in_at)} · {formatHours(row.worked_seconds_so_far)}
@@ -678,6 +781,40 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                   <span className="flex flex-wrap items-center gap-2">
                     <Badge variant={row.status === 'on_break' ? 'info' : 'success'}>{row.status === 'on_break' ? 'On break' : 'Working'}</Badge>
                     <AttendanceBadge attendance={row.attendance} />
+                    {row.status === 'working' && offeredBreakTypes.length > 0 && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 sm:min-h-11"
+                        onClick={() => openBreak({
+                          kind: 'start',
+                          employeeId: row.employee_id,
+                          name: row.full_name,
+                          shiftId: row.shift_id,
+                          clockedInAt: row.clocked_in_at,
+                        })}
+                      >
+                        Start break
+                      </Button>
+                    )}
+                    {row.status === 'on_break' && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="min-h-11 sm:min-h-11"
+                        onClick={() => openBreak({
+                          kind: 'end',
+                          employeeId: row.employee_id,
+                          name: row.full_name,
+                          shiftId: row.shift_id,
+                          clockedInAt: row.clocked_in_at,
+                          onBreakSince: row.on_break_since,
+                          activeBreakType: (row.break_type as StaffAssistedBreakType | null) ?? null,
+                        })}
+                      >
+                        End break
+                      </Button>
+                    )}
                     {row.status === 'working' && (row.allowed_work_categories ?? []).some((category) => category.id !== row.work_category_id) && (
                       <Button
                         variant="outline"
@@ -1053,7 +1190,7 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
                   variant="outline"
                   size="sm"
                   className="min-h-[44px] sm:min-h-9"
-                  disabled={recordSaving || recordBreaks.length >= MAX_RECORD_BREAKS}
+                  disabled={recordSaving || offeredBreakTypes.length === 0 || recordBreaks.length >= MAX_RECORD_BREAKS}
                   onClick={addRecordBreak}
                 >
                   <Plus aria-hidden="true" className="mr-1 size-4" />
@@ -1279,6 +1416,116 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
             <DialogFooter>
               <Button type="button" variant="outline" disabled={switchSaving} onClick={() => setSwitchTarget(null)}>Cancel</Button>
               <Button type="submit" disabled={switchSaving || switchReason.trim() === '' || !switchTime || !switchCategoryId}>Record switch</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={breakTarget !== null}
+        onOpenChange={(open) => { if (!open && !breakSaving) setBreakTarget(null); }}
+        returnFocusRef={returnFocusRef}
+      >
+        <DialogContent className="w-full max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {breakTarget?.kind === 'start' ? `Start break for ${breakTarget.name}` : `End break for ${breakTarget?.name ?? ''}`}
+            </DialogTitle>
+            <DialogDescription>
+              {breakTarget?.kind === 'start'
+                ? `Clocked in at ${formatGuamTime(breakTarget.clockedInAt)}. Start a break now, or at the time they stepped away. Saved under your name with your reason.`
+                : `On ${breakTypeLabel(breakTarget?.activeBreakType).toLowerCase()}${breakTarget?.onBreakSince ? ` since ${formatGuamTime(breakTarget.onBreakSince)}` : ''}. End the break now, or at the time they returned. Saved under your name with your reason.`}
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitBreak();
+            }}
+          >
+            {breakError && <Alert tone="error">{breakError}</Alert>}
+            {breakTarget?.kind === 'start' && (
+              <label className="block text-sm">
+                <span className="mb-1 block font-medium">Break type</span>
+                <select
+                  aria-label="Break type"
+                  className="min-h-11 w-full rounded border bg-white px-3 py-2 text-base sm:text-sm"
+                  value={breakType}
+                  disabled={breakSaving}
+                  onChange={(e) => {
+                    setBreakError('');
+                    setBreakType(e.target.value as StaffAssistedBreakType);
+                  }}
+                >
+                  {offeredBreakTypes.map((type) => (
+                    <option key={type} value={type}>
+                      {type === 'paid_rest' ? 'Rest break (paid)' : type === 'unpaid_meal' ? 'Lunch break' : 'On-duty meal (paid)'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">
+                {breakTarget?.kind === 'start' ? 'Break started (Guam time)' : 'Break ended (Guam time)'}
+              </span>
+              <Input
+                type="datetime-local"
+                className="min-h-11"
+                value={breakTime}
+                disabled={breakSaving}
+                onChange={(e) => {
+                  setBreakError('');
+                  setBreakTime(e.target.value);
+                  setBreakTimeEdited(true);
+                }}
+                required
+              />
+            </label>
+            {breakTarget?.kind === 'end' && breakTarget.activeBreakType === 'unpaid_meal' && (
+              <div className="space-y-1.5 rounded-lg border border-neutral-200 bg-neutral-50 p-3" data-testid="lunch-relief-prompt">
+                <p className="text-sm font-medium text-neutral-900">Lunch relief check</p>
+                <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-neutral-800">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 shrink-0"
+                    checked={breakFullyRelieved}
+                    disabled={breakSaving}
+                    onChange={(e) => {
+                      setBreakError('');
+                      setBreakFullyRelieved(e.target.checked);
+                    }}
+                  />
+                  <span>Fully relieved of all duty for the entire lunch (uninterrupted)</span>
+                </label>
+                <p className="text-xs text-neutral-600">
+                  Unpaid only if relieved of all duty for the full unpaid lunch minimum; shorter, interrupted, or unconfirmed lunches stay paid.
+                </p>
+              </div>
+            )}
+            <label className="block text-sm">
+              <span className="mb-1 block font-medium">Reason</span>
+              <Input
+                className="min-h-11"
+                value={breakReason}
+                disabled={breakSaving}
+                onChange={(e) => {
+                  setBreakError('');
+                  setBreakReason(e.target.value);
+                }}
+                maxLength={1000}
+                required
+              />
+            </label>
+            {!breakSaving && (breakReason.trim() === '' || !breakTime) && (
+              <p className="text-xs text-neutral-600">Enter the time and your reason to save the break update.</p>
+            )}
+            <DialogFooter>
+              <Button type="button" variant="outline" className="min-h-11 sm:min-h-11" disabled={breakSaving} onClick={() => setBreakTarget(null)}>Cancel</Button>
+              <Button type="submit" className="min-h-11 sm:min-h-11" disabled={breakSaving || breakReason.trim() === '' || !breakTime}>
+                {breakTarget?.kind === 'start' ? 'Start break' : 'End break'}
+              </Button>
             </DialogFooter>
           </form>
         </DialogContent>

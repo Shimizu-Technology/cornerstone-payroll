@@ -389,8 +389,11 @@ module Timekeeping
       pending_entry = build_pending_time_category(
         company: company,
         scope: scope,
+        shift_review: shift_review,
+        assigned_group_ids: assigned_group_ids,
         scoped_shifts: scoped_shifts,
-        review_states: review_states
+        review_states: review_states,
+        now: now
       )
 
       # Evaluate missing categories over the exact same candidate pending/needs_correction
@@ -449,7 +452,7 @@ module Timekeeping
         .where(CANDIDATE_ACTIONABLE_SQL)
     end
 
-    def build_pending_time_category(company:, scope:, scoped_shifts:, review_states:)
+    def build_pending_time_category(company:, scope:, shift_review:, assigned_group_ids:, scoped_shifts:, review_states:, now:)
       pending_only_ids = Set.new
       needs_correction_ids = Set.new
       approved_ot_pending_ids = Set.new
@@ -482,6 +485,17 @@ module Timekeeping
       end
 
       actionable_ids = pending_approval_ids | overtime_pending_ids
+      projected_overtime_hours = compute_projected_overtime_hours(
+        company: company,
+        shift_review: shift_review,
+        assigned_group_ids: assigned_group_ids,
+        scoped_shifts: scoped_shifts,
+        actionable_ids: actionable_ids,
+        overtime_pending_ids: overtime_pending_ids,
+        review_states: review_states,
+        now: now
+      )
+
       total_count = actionable_ids.size
 
       severity = if auto_closed_ids.any? || overtime_pending_ids.any? || exception_ids.any?
@@ -508,7 +522,11 @@ module Timekeeping
 
       parts = []
       parts << "#{pluralize(pending_approval_ids.size, 'shift')} awaiting approval" if pending_approval_ids.any?
-      parts << "#{pluralize(overtime_pending_ids.size, 'overtime item')} pending" if overtime_pending_ids.any?
+      if overtime_pending_ids.any?
+        ot_summary = "#{pluralize(overtime_pending_ids.size, 'overtime item')} pending"
+        ot_summary = "#{ot_summary} (#{format_hours_compact(projected_overtime_hours)} projected)" if projected_overtime_hours&.positive?
+        parts << ot_summary
+      end
       parts << "#{auto_closed_ids.size} auto-closed" if auto_closed_ids.any?
       parts << "#{pluralize(exception_ids.size, 'exception')}" if exception_ids.any?
       summary = parts.empty? ? "No pending shifts or overtime items." : parts.join(" · ")
@@ -525,10 +543,201 @@ module Timekeeping
           "pending_approval_count" => pending_approval_ids.size,
           "needs_correction_count" => needs_correction_ids.size,
           "overtime_pending_count" => overtime_pending_ids.size,
+          "projected_overtime_hours" => projected_overtime_hours,
           "auto_closed_count" => auto_closed_ids.size,
           "exception_count" => exception_ids.size
         }
       }
+    end
+
+    # Projects pending overtime hours strictly from shifts visible within the
+    # viewer's authorized review groups (Timekeeping::ReviewVisibility), never
+    # disclosing out-of-group hours, pay rates, or wages. Returns nil when the
+    # calculation is incomplete (truncated shift scan, midweek workweek change
+    # on any pending/visible workweek, mixed exemption within a workweek, or an
+    # ambiguous cross-date unpaid meal discovered while loading additional
+    # week-context shifts for the projection; pre-existing
+    # ShiftReview#current_review_states_for validation on scoped_shifts is
+    # unchanged).
+    def compute_projected_overtime_hours(company:, shift_review:, assigned_group_ids:, scoped_shifts:, actionable_ids:, overtime_pending_ids:, review_states:, now:)
+      return nil if scoped_shifts.size >= SHIFT_SCAN_LIMIT
+
+      actionable_shifts = scoped_shifts.select { |shift| actionable_ids.include?(shift.id) }
+      return 0.0 if actionable_shifts.empty?
+
+      workweeks = CompanyWorkweek.where(company_id: company.id).order(effective_on: :desc).to_a
+      earliest_ww_effective_on = workweeks.map(&:effective_on).min
+      workweek_cache = {}
+      workweek_for = lambda do |work_date|
+        workweek_cache[work_date] ||= begin
+          row = workweeks.find { |ww| ww.effective_on <= work_date && (ww.ends_on.nil? || ww.ends_on >= work_date) }
+          start_weekday = row&.starts_on_weekday || 0
+          {
+            row: row,
+            started_on: work_date - ((work_date.wday - start_weekday) % 7).days
+          }
+        end
+      end
+
+      midweek_change_cache = {}
+      midweek_change_for = lambda do |ww_start|
+        midweek_change_cache[ww_start] ||= begin
+          ww_rows = (ww_start..(ww_start + 6.days)).each_with_object([]) do |d, acc|
+            row = workweek_for.call(d)[:row]
+            next if row.nil? && earliest_ww_effective_on && d < earliest_ww_effective_on
+
+            acc << row
+          end
+          first_ww_row = ww_rows.first
+          first_thresholds = CompanyWorkweek.overtime_thresholds_for(first_ww_row)
+          ww_rows.map { |r| r&.starts_on_weekday || 0 }.uniq.size > 1 ||
+            ww_rows.any? { |r| CompanyWorkweek.overtime_thresholds_for(r) != first_thresholds }
+        end
+      end
+
+      # Check every visible pending/actionable workweek for midweek rule changes
+      # before filtering by overtime_pending_ids, since ShiftReview suppresses
+      # overtime_flagged on midweek-changed workweeks and cannot prove 0h OT.
+      target_workweeks_by_subject = Hash.new { |h, k| h[k] = Set.new }
+      min_date = nil
+      max_date = nil
+
+      actionable_shifts.each do |shift|
+        latest_corr = review_states[shift.id]&.dig(:latest_correction)
+        shift_breaks = shift.breaks.reject(&:undone?).sort_by { |b| [ b.started_at, b.id ] }
+        proxy = Timekeeping::ShiftReview.effective_shift_proxy_for(shift, latest_corr, breaks: shift_breaks)
+        dates = Timekeeping::PolicyEvaluator.affected_work_dates(proxy, now: now, breaks: shift_breaks)
+        is_ot_pending = overtime_pending_ids.include?(shift.id)
+
+        dates.each do |date|
+          ww_start = workweek_for.call(date)[:started_on]
+          return nil if midweek_change_for.call(ww_start)
+          next unless is_ot_pending
+
+          target_workweeks_by_subject[shift.clock_subject_id] << ww_start
+          min_date = ww_start if min_date.nil? || ww_start < min_date
+          ww_end = ww_start + 6.days
+          max_date = ww_end if max_date.nil? || ww_end > max_date
+        end
+      end
+
+      return 0.0 if overtime_pending_ids.empty? || target_workweeks_by_subject.empty?
+
+      ot_shifts = actionable_shifts.select { |shift| overtime_pending_ids.include?(shift.id) }
+
+      # Load all visible workweek shifts for the affected workers strictly within
+      # the viewer's authorized review groups (zero out-of-group visibility leak).
+      context_shifts = shift_review.authorized_shifts_scope(
+        company_id: company.id,
+        target_group_ids: assigned_group_ids,
+        from_date: min_date - 1.day,
+        to_date: max_date + 1.day
+      ).where(clock_subject_id: target_workweeks_by_subject.keys)
+        .includes(:breaks, :corrections, :shift_exceptions, :work_choice_record, clock_subject: :employee)
+        .to_a
+
+      shifts_by_subject = context_shifts.group_by(&:clock_subject_id)
+      ot_shifts.each do |shift|
+        list = shifts_by_subject[shift.clock_subject_id] ||= []
+        list << shift unless list.any? { |existing| existing.id == shift.id }
+      end
+
+      employee_ids = ot_shifts.filter_map { |shift| shift.clock_subject&.employee_id }.uniq
+      profiles_by_employee = if employee_ids.any?
+        EmployeeWorkProfile.where(company_id: company.id, employee_id: employee_ids)
+          .order(effective_on: :desc)
+          .to_a
+          .group_by(&:employee_id)
+      else
+        {}
+      end
+
+      total_projected_ot_seconds = 0r
+
+      target_workweeks_by_subject.each do |subject_id, ww_starts|
+        subject_shifts = shifts_by_subject[subject_id] || []
+        employee_id = subject_shifts.first&.clock_subject&.employee_id
+
+        ww_starts.each do |ww_start|
+          return nil if midweek_change_for.call(ww_start)
+
+          first_ww_row = (ww_start..(ww_start + 6.days)).lazy
+            .map { |d| [ d, workweek_for.call(d)[:row] ] }
+            .reject { |d, row| row.nil? && earliest_ww_effective_on && d < earliest_ww_effective_on }
+            .map(&:last)
+            .first
+          first_thresholds = CompanyWorkweek.overtime_thresholds_for(first_ww_row)
+
+          weekly_threshold_r = first_thresholds[:weekly_overtime_threshold_hours].to_r * 3600
+          daily_threshold_r = first_thresholds[:daily_overtime_threshold_hours] ? (first_thresholds[:daily_overtime_threshold_hours].to_r * 3600) : nil
+
+          all_day_exact = Hash.new(0r)
+          all_day_reported = Hash.new(0r)
+          decided_day_exact = Hash.new(0r)
+          decided_day_reported = Hash.new(0r)
+
+          subject_shifts.each do |other|
+            other_latest = other.corrections.max_by { |c| [ c.revision_number, c.id ] }
+            other_breaks = other.breaks.reject(&:undone?).sort_by { |b| [ b.started_at, b.id ] }
+            other_proxy = Timekeeping::ShiftReview.effective_shift_proxy_for(other, other_latest, breaks: other_breaks)
+            other_dates = Timekeeping::PolicyEvaluator.affected_work_dates(other_proxy, now: now, breaks: other_breaks)
+            is_pending_ot = overtime_pending_ids.include?(other.id)
+
+            other_dates.each do |date|
+              next unless workweek_for.call(date)[:started_on] == ww_start
+
+              slice = Timekeeping::PolicyEvaluator.shift_compensable_time_on_day(
+                other_proxy,
+                work_date: date,
+                now: now,
+                breaks: other_breaks
+              )
+              all_day_exact[date] += slice.exact_seconds
+              all_day_reported[date] += slice.reported_seconds
+              unless is_pending_ot
+                decided_day_exact[date] += slice.exact_seconds
+                decided_day_reported[date] += slice.reported_seconds
+              end
+            end
+          end
+
+          next if all_day_exact.empty?
+
+          exempt_flags = all_day_exact.keys.map do |date|
+            profile = employee_id ? (profiles_by_employee[employee_id] || []).find { |p| p.effective_on <= date && (p.ends_on.nil? || p.ends_on >= date) } : nil
+            profile&.confirmed? == true && profile.exempt? == true
+          end.uniq
+          return nil if exempt_flags.size > 1
+
+          exempt = exempt_flags.first == true
+          all_entries = all_day_exact.keys.sort.map do |work_date|
+            { work_date: work_date, exact_seconds: all_day_exact[work_date], reported_seconds: all_day_reported[work_date] }
+          end
+          decided_entries = decided_day_exact.keys.sort.map do |work_date|
+            { work_date: work_date, exact_seconds: decided_day_exact[work_date], reported_seconds: decided_day_reported[work_date] }
+          end
+
+          all_alloc = Timekeeping::PolicyEvaluator.allocate_workweek_overtime(
+            day_entries: all_entries,
+            weekly_threshold_seconds: weekly_threshold_r,
+            daily_threshold_seconds: daily_threshold_r,
+            exempt: exempt
+          )
+          decided_alloc = Timekeeping::PolicyEvaluator.allocate_workweek_overtime(
+            day_entries: decided_entries,
+            weekly_threshold_seconds: weekly_threshold_r,
+            daily_threshold_seconds: daily_threshold_r,
+            exempt: exempt
+          )
+
+          pending_ww_ot = [ all_alloc[:exact_overtime_seconds] - decided_alloc[:exact_overtime_seconds], 0r ].max
+          total_projected_ot_seconds += pending_ww_ot
+        end
+      end
+
+      (total_projected_ot_seconds / 3600r).round(2).to_f
+    rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+      nil
     end
 
     def build_missing_work_categories_category(company:, actor:, scope:, scoped_completed_shifts:, review_states:)
@@ -803,6 +1012,11 @@ module Timekeeping
           "open_request_count" => open_count
         }
       }
+    end
+
+    def format_hours_compact(hours)
+      formatted = format("%.2f", hours).sub(/\.?0+\z/, "")
+      "#{formatted}h"
     end
 
     def pluralize(count, singular, plural = nil)

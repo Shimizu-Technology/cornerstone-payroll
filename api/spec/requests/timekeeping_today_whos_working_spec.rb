@@ -1245,4 +1245,172 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       expect(response.parsed_body["code"]).to eq("module_switched_off")
     end
   end
+
+  describe "projected overtime hours in Today attention (AP-4)" do
+    it "computes group-scoped projected_overtime_hours, excludes self-review and out-of-group shifts, and never leaks pay rates" do
+      travel_to(now_guam)
+      TenantScope.with_company(company.id) do
+        CompanyWorkweek.where(company_id: company.id).update_all(daily_overtime_threshold_hours: 8.0)
+
+        # North Kitchen (authorized for both org_admin and supervisor):
+        # Ana works 10.5h on Dec 14 -> 2.5h pending OT.
+        @ana_ot = create_completed_shift(
+          employee: ana,
+          clocked_in_at: guam.local(2026, 12, 14, 7, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 17, 30, 0)
+        )
+        # Sam (supervisor's own linked employee in North) works 10h on Dec 14 -> 2.0h OT,
+        # visible to org_admin but EXCLUDED for supervisor by self-review policy!
+        @sam_ot = create_completed_shift(
+          employee: sam_emp,
+          clocked_in_at: guam.local(2026, 12, 14, 7, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 17, 0, 0)
+        )
+        # South Kitchen (authorized ONLY for org_admin, NOT supervisor):
+        # Ben works 12h on Dec 14 -> 4.0h pending OT.
+        @ben_ot = create_completed_shift(
+          employee: ben,
+          clocked_in_at: guam.local(2026, 12, 14, 7, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 19, 0, 0)
+        )
+      end
+
+      # Org admin sees both North and South (Ana 2.5h + Sam 2.0h + Ben 4.0h = 8.5h)
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      admin_ot = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(admin_ot["details"]["overtime_pending_count"]).to eq(3)
+      expect(admin_ot["details"]["projected_overtime_hours"]).to eq(8.5)
+      expect(admin_ot["summary"]).to include("8.5h projected")
+      expect(response.body).not_to include("24.50", "31.75", "29.00")
+
+      # Supervisor (North only, self-review excluded) sees ONLY Ana's 2.5h — ZERO of Ben's 4.0h or Sam's 2.0h!
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      sup_ot = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(sup_ot["details"]["overtime_pending_count"]).to eq(1)
+      expect(sup_ot["details"]["projected_overtime_hours"]).to eq(2.5)
+      expect(sup_ot["summary"]).to include("2.5h projected")
+      expect(response.body).not_to include("24.50", "31.75", "29.00", ben.full_name)
+
+      # Approving Ana's shift while leaving OT authorization pending still projects Ana's 2.5h.
+      decide_shift!(@ana_ot, actor: supervisor, review_status: "approved", overtime_authorization_status: "pending")
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      sup_ot_after = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(sup_ot_after["details"]["overtime_pending_count"]).to eq(1)
+      expect(sup_ot_after["details"]["projected_overtime_hours"]).to eq(2.5)
+    end
+
+    it "never leaks out-of-group hours when the same worker has shifts across authorized and unauthorized review groups" do
+      travel_to(now_guam)
+      TenantScope.with_company(company.id) do
+        # Standard 40h weekly OT threshold only (no daily threshold).
+        CompanyWorkweek.where(company_id: company.id).update_all(daily_overtime_threshold_hours: nil)
+
+        # Ana works 36h in South Kitchen (unauthorized for supervisor) Mon-Thu (4 x 9h),
+        # then transfers to North Kitchen (authorized for supervisor) and works 10h on Fri (Dec 11).
+        # Full workweek = 46h (6.0h OT), but North-visible hours = 10h (0.0h visible OT).
+        auth = ->(_locked) { org_admin }
+        assignments = Timekeeping::Assignments.new
+        travel_to(guam.local(2026, 12, 6, 8, 0, 0)) do
+          assignments.assign_worker!(
+            company: company, employee_id: ana.id,
+            params: { site_ids: [ @site ], work_category_ids: [ @category ], review_group_id: @south },
+            authorize: auth
+          )
+        end
+        [ 7, 8, 9, 10 ].each do |day|
+          create_completed_shift(
+            employee: ana,
+            clocked_in_at: guam.local(2026, 12, day, 8, 0, 0),
+            clocked_out_at: guam.local(2026, 12, day, 17, 0, 0)
+          )
+        end
+        travel_to(guam.local(2026, 12, 11, 7, 0, 0)) do
+          assignments.assign_worker!(
+            company: company, employee_id: ana.id,
+            params: { site_ids: [ @site ], work_category_ids: [ @category ], review_group_id: @north },
+            authorize: auth
+          )
+        end
+        create_completed_shift(
+          employee: ana,
+          clocked_in_at: guam.local(2026, 12, 11, 8, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 11, 18, 0, 0)
+        )
+      end
+
+      # Org admin sees both groups -> 6.0h projected OT across the week (never double-counted across shifts!).
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      admin_ot = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(admin_ot["details"]["projected_overtime_hours"]).to eq(6.0)
+
+      # Supervisor (North only) NEVER sees South's 36h or the 6.0h derived from South!
+      get "/api/v1/supervisor/today", headers: staff_headers(supervisor)
+      expect(response).to have_http_status(:ok), response.body
+      sup_ot = response.parsed_body["attention_items"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(sup_ot["details"]["overtime_pending_count"]).to eq(1)
+      expect(sup_ot["details"]["projected_overtime_hours"]).to eq(0.0)
+      expect(sup_ot["summary"]).not_to include("6h")
+    end
+
+    it "returns nil projected_overtime_hours when a pending shift falls in a midweek workweek-rule change (without stubs), and also on scan truncation" do
+      travel_to(now_guam)
+      TenantScope.with_company(company.id) do
+        CompanyWorkweek.where(company_id: company.id).update_all(
+          daily_overtime_threshold_hours: 8.0,
+          ends_on: Date.new(2026, 12, 15)
+        )
+        CompanyWorkweek.create!(
+          company: company, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam",
+          effective_on: Date.new(2026, 12, 16), daily_overtime_threshold_hours: 10.0,
+          source: "operator_confirmed", confirmation_status: "confirmed",
+          confirmed_by: org_admin, confirmed_at: Time.current, notes: "Midweek threshold change"
+        )
+        # Pending shift on Dec 14 (Sun..Sat week Dec 13..19 has a midweek threshold change on Dec 16).
+        # ShiftReview suppresses overtime_flagged on midweek-changed weeks, so overtime_pending_count == 0,
+        # yet Today must still report projected_overtime_hours as nil (incomplete), NOT 0.0.
+        create_completed_shift(
+          employee: ana,
+          clocked_in_at: guam.local(2026, 12, 14, 7, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 14, 17, 0, 0)
+        )
+      end
+
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      admin_ot = response.parsed_body["categories"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(admin_ot["details"]["pending_approval_count"]).to eq(1)
+      expect(admin_ot["details"]["overtime_pending_count"]).to eq(0)
+      expect(admin_ot["details"]["projected_overtime_hours"]).to be_nil
+
+      # Even when a clean earlier week (Dec 6..12) also has a pending OT shift, the midweek-changed
+      # pending week prevents returning a partial projected_overtime_hours total.
+      TenantScope.with_company(company.id) do
+        create_completed_shift(
+          employee: ben,
+          clocked_in_at: guam.local(2026, 12, 10, 7, 0, 0),
+          clocked_out_at: guam.local(2026, 12, 10, 17, 0, 0)
+        )
+      end
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      admin_ot_mixed = response.parsed_body["categories"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(admin_ot_mixed["details"]["overtime_pending_count"]).to eq(1)
+      expect(admin_ot_mixed["details"]["projected_overtime_hours"]).to be_nil
+
+      # Scan truncation also returns nil even when all workweeks are clean.
+      TenantScope.with_company(company.id) do
+        CompanyWorkweek.where(company_id: company.id, effective_on: Date.new(2026, 12, 16)).delete_all
+        CompanyWorkweek.where(company_id: company.id).update_all(ends_on: nil)
+      end
+      stub_const("Timekeeping::TodayAttention::SHIFT_SCAN_LIMIT", 1)
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      admin_ot_trunc = response.parsed_body["categories"].find { |row| row["category"] == "pending_time_and_overtime" }
+      expect(admin_ot_trunc["details"]["projected_overtime_hours"]).to be_nil
+    end
+  end
 end

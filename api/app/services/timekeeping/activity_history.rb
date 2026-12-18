@@ -236,10 +236,22 @@ module Timekeeping
           FROM timekeeping_breaks b JOIN ws ON ws.id = b.shift_id WHERE b.company_id = :company_id
         SQL
         <<~SQL,
-          SELECT b.ended_at, 'break_end'::text, b.id, 'break'::text, 'break_ended'::text, b.actor_user_id, ws.employee_id, b.shift_id,
-            ws.review_group_id, NULL::bigint, b.kiosk_device_id, COALESCE(b.end_capture_channel, b.capture_channel)::text,
+          SELECT b.ended_at, 'break_end'::text, b.id, 'break'::text, 'break_ended'::text,
+            CASE WHEN end_ca.id IS NOT NULL THEN end_ca.actor_user_id ELSE b.actor_user_id END, ws.employee_id, b.shift_id,
+            ws.review_group_id, NULL::bigint,
+            CASE WHEN end_ca.id IS NOT NULL THEN end_ca.kiosk_device_id ELSE b.kiosk_device_id END,
+            COALESCE(b.end_capture_channel, b.capture_channel)::text,
             concat_ws(' ', replace(b.break_type, '_', ' '), CASE WHEN b.paid THEN '(paid)' ELSE '(unpaid)' END)
-          FROM timekeeping_breaks b JOIN ws ON ws.id = b.shift_id WHERE b.company_id = :company_id AND b.ended_at IS NOT NULL AND b.status <> 'undone'
+          FROM timekeeping_breaks b
+          JOIN ws ON ws.id = b.shift_id
+          LEFT JOIN timekeeping_clock_actions end_ca
+            ON end_ca.company_id = b.company_id
+            AND end_ca.clock_subject_id = b.clock_subject_id
+            AND end_ca.action_key = b.end_action_key
+            AND end_ca.action_type = 'break_end'
+            AND end_ca.outcome_kind = 'succeeded'
+            AND end_ca.shift_id = b.shift_id
+          WHERE b.company_id = :company_id AND b.ended_at IS NOT NULL AND b.status <> 'undone'
         SQL
         <<~SQL,
           SELECT a.created_at, 'kiosk_undo'::text, a.id,
