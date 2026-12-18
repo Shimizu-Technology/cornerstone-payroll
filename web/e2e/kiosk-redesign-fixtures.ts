@@ -582,6 +582,62 @@ export async function advance(page: Page, ms: number): Promise<void> {
   await page.clock.runFor(ms);
 }
 
+/**
+ * Half of `KIOSK_REQUEST_TIMEOUT_MS` (10 s): no single `clock.runFor` step can
+ * cross a request's own abort timeout before Playwright's real-time route handler
+ * delivers its response.
+ */
+const SAFE_ADVANCE_STEP_MS = 5_000;
+
+/** Waits until every non-held kiosk fetch started by the page has settled and its response handlers have run. */
+async function waitForKioskRequests(page: Page, state: MockState, sawCalls: boolean): Promise<void> {
+  const pending = () => page.evaluate(() => (window as KioskE2EWindow).__e2eKioskInFlight ?? 0);
+  let flushed = false;
+  for (;;) {
+    const hadInFlight = (await pending()) > state.held.length;
+    if (hadInFlight) {
+      await expect.poll(async () => (await pending()) - state.held.length, {
+        message: 'in-flight kiosk requests settled',
+        timeout: 5_000,
+      }).toBeLessThanOrEqual(0);
+    }
+    if (!hadInFlight && (!sawCalls || flushed)) return;
+    // Flush one real-time task (not fake-clock setTimeout) so `response.json()`,
+    // `clearTimeout(timer)` and delivery listeners finish before the clock moves again.
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = () => resolve();
+      channel.port2.postMessage(0);
+    }));
+    flushed = true;
+  }
+}
+
+/**
+ * Moves the fake clock up to `ms` in steps smaller than `KIOSK_REQUEST_TIMEOUT_MS` (10 s),
+ * pausing between steps for any in-flight kiosk fetch to settle in real time. That prevents
+ * a long `clock.runFor` from firing `kioskRequest`'s 10 s `AbortController` timeout before
+ * Playwright's mock route handler delivers a 200/202 response under CPU load.
+ * Stops early once `until()` returns true (after that step's requests have settled).
+ */
+export async function advanceSettled(
+  page: Page,
+  state: MockState,
+  ms: number,
+  options: { until?: () => boolean } = {},
+): Promise<void> {
+  let remaining = ms;
+  while (remaining > 0) {
+    if (options.until?.()) return;
+    const stepMs = Math.min(remaining, SAFE_ADVANCE_STEP_MS);
+    const callsBefore = state.calls.length;
+    await advance(page, stepMs);
+    remaining -= stepMs;
+    await waitForKioskRequests(page, state, state.calls.length > callsBefore);
+    if (options.until?.()) return;
+  }
+}
+
 /** Past the 1 s forward lock and the 2 s landing guard, like a person moving on to a new spot. */
 export const settle = (page: Page) => advance(page, 2_100);
 
