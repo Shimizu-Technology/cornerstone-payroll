@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_18_190000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_18_200000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -10586,6 +10586,54 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_190000) do
     t.check_constraint "worked_seconds >= 0", name: "tk_shift_auto_closures_worked_check"
   end
 
+  create_table "timekeeping_shift_change_requests", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "clock_subject_id", null: false
+    t.bigint "employee_id", null: false
+    t.bigint "shift_id", null: false
+    t.bigint "module_switch_id", null: false
+    t.bigint "requested_by_user_id", null: false
+    t.bigint "employee_account_link_id", null: false
+    t.string "kind", null: false
+    t.string "status", null: false
+    t.text "reason", null: false
+    t.jsonb "original_snapshot", null: false
+    t.datetime "requested_clocked_in_at"
+    t.datetime "requested_clocked_out_at"
+    t.integer "requested_unpaid_break_seconds"
+    t.string "action_key", null: false
+    t.string "request_fingerprint", null: false
+    t.datetime "requested_at", null: false
+    t.bigint "decided_by_user_id"
+    t.datetime "decided_at"
+    t.text "decision_reason"
+    t.string "decision_action_key"
+    t.string "decision_fingerprint"
+    t.bigint "shift_correction_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["company_id", "clock_subject_id", "action_key"], name: "idx_tk_shift_change_requests_action_key", unique: true
+    t.index ["company_id", "decided_by_user_id", "decision_action_key"], name: "idx_tk_shift_change_requests_decision_key", unique: true, where: "(decision_action_key IS NOT NULL)"
+    t.index ["company_id", "employee_id", "requested_at"], name: "idx_tk_shift_change_requests_employee"
+    t.index ["company_id", "shift_id"], name: "idx_tk_shift_change_requests_one_pending", unique: true, where: "((status)::text = 'pending'::text)"
+    t.index ["company_id", "shift_id"], name: "idx_tk_shift_change_requests_one_withdrawal", unique: true, where: "((kind)::text = 'withdrawal'::text)"
+    t.index ["company_id", "status", "requested_at"], name: "idx_tk_shift_change_requests_queue"
+    t.index ["decided_by_user_id"], name: "idx_tk_shift_change_requests_decider"
+    t.index ["id", "company_id"], name: "idx_tk_shift_change_requests_tenant_key", unique: true
+    t.index ["requested_by_user_id"], name: "idx_tk_shift_change_requests_requester"
+    t.check_constraint "(status::text = ANY (ARRAY['withdrawn'::character varying, 'pending'::character varying]::text[])) AND decided_by_user_id IS NULL AND decided_at IS NULL AND decision_reason IS NULL AND decision_action_key IS NULL AND decision_fingerprint IS NULL AND shift_correction_id IS NULL OR status::text = 'approved'::text AND decided_by_user_id IS NOT NULL AND decided_at IS NOT NULL AND decision_action_key IS NOT NULL AND decision_fingerprint IS NOT NULL AND shift_correction_id IS NOT NULL OR status::text = 'rejected'::text AND decided_by_user_id IS NOT NULL AND decided_at IS NOT NULL AND decision_reason IS NOT NULL AND char_length(btrim(decision_reason)) >= 1 AND char_length(btrim(decision_reason)) <= 1000 AND decision_action_key IS NOT NULL AND decision_fingerprint IS NOT NULL AND shift_correction_id IS NULL OR status::text = 'cancelled'::text AND decided_by_user_id = requested_by_user_id AND decided_at IS NOT NULL AND decision_reason IS NOT NULL AND char_length(btrim(decision_reason)) >= 1 AND char_length(btrim(decision_reason)) <= 1000 AND decision_action_key IS NOT NULL AND decision_fingerprint IS NOT NULL AND shift_correction_id IS NULL", name: "tk_shift_change_requests_decision_check"
+    t.check_constraint "action_key::text ~ '^[A-Za-z0-9._:-]{1,128}$'::text", name: "tk_shift_change_requests_action_key_check"
+    t.check_constraint "char_length(btrim(reason)) >= 1 AND char_length(btrim(reason)) <= 1000", name: "tk_shift_change_requests_reason_check"
+    t.check_constraint "decided_at IS NULL OR decided_at >= requested_at", name: "tk_shift_change_requests_decided_at_check"
+    t.check_constraint "decision_action_key IS NULL OR decision_action_key::text ~ '^[A-Za-z0-9._:-]{1,128}$'::text", name: "tk_shift_change_requests_decision_key_check"
+    t.check_constraint "decision_fingerprint IS NULL OR decision_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_shift_change_requests_decision_fingerprint_check"
+    t.check_constraint "jsonb_typeof(original_snapshot) = 'object'::text", name: "tk_shift_change_requests_snapshot_check"
+    t.check_constraint "kind::text = 'withdrawal'::text AND status::text = 'withdrawn'::text AND requested_clocked_in_at IS NULL AND requested_clocked_out_at IS NULL AND requested_unpaid_break_seconds IS NULL OR kind::text = 'change'::text AND (status::text = ANY (ARRAY['pending'::character varying, 'approved'::character varying, 'rejected'::character varying, 'cancelled'::character varying]::text[])) AND requested_clocked_in_at IS NOT NULL AND requested_clocked_out_at IS NOT NULL AND requested_clocked_out_at > requested_clocked_in_at AND (requested_clocked_out_at - requested_clocked_in_at) <= 'PT24H'::interval AND (requested_unpaid_break_seconds IS NULL OR requested_unpaid_break_seconds >= 0)", name: "tk_shift_change_requests_kind_shape_check"
+    t.check_constraint "kind::text = ANY (ARRAY['withdrawal'::character varying, 'change'::character varying]::text[])", name: "tk_shift_change_requests_kind_check"
+    t.check_constraint "request_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tk_shift_change_requests_fingerprint_check"
+    t.check_constraint "status::text = ANY (ARRAY['withdrawn'::character varying, 'pending'::character varying, 'approved'::character varying, 'rejected'::character varying, 'cancelled'::character varying]::text[])", name: "tk_shift_change_requests_status_check"
+  end
+
   create_table "timekeeping_shift_corrections", force: :cascade do |t|
     t.bigint "company_id", null: false
     t.bigint "clock_subject_id", null: false
@@ -10764,6 +10812,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_190000) do
     t.string "undone_action_key", limit: 128
     t.datetime "undo_reopened_at"
     t.string "undo_reopened_action_key", limit: 128
+    t.datetime "withdrawn_at"
     t.index ["company_id", "clock_in_work_date"], name: "idx_timekeeping_shifts_company_work_date"
     t.index ["company_id", "clock_subject_id", "clocked_in_at", "id"], name: "idx_timekeeping_shifts_subject_history", order: { clocked_in_at: :desc, id: :desc }
     t.index ["company_id", "clock_subject_id", "undone_action_key"], name: "idx_timekeeping_shifts_scoped_undone_key", unique: true, where: "(undone_action_key IS NOT NULL)"
@@ -10771,16 +10820,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_190000) do
     t.index ["id", "company_id", "clock_subject_id"], name: "idx_timekeeping_shifts_subject_key", unique: true
     t.index ["id", "company_id"], name: "idx_timekeeping_shifts_tenant_key", unique: true
     t.index ["module_switch_id", "company_id"], name: "idx_timekeeping_shifts_module_switch"
-    t.check_constraint "(status::text = ANY (ARRAY['working'::character varying::text, 'on_break'::character varying::text])) AND clocked_out_at IS NULL AND clock_out_work_date IS NULL AND worked_seconds IS NULL AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'completed'::text AND clocked_out_at IS NOT NULL AND clock_out_work_date IS NOT NULL AND clocked_out_at >= clocked_in_at AND clock_out_work_date >= clock_in_work_date AND worked_seconds IS NOT NULL AND worked_seconds >= 0 AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'undone'::text AND clocked_out_at IS NOT NULL AND clocked_out_at = clocked_in_at AND clock_out_work_date IS NOT NULL AND clock_out_work_date = clock_in_work_date AND worked_seconds IS NOT NULL AND worked_seconds = 0 AND paid_break_seconds = 0 AND unpaid_break_seconds = 0 AND undone_at IS NOT NULL AND undone_at >= clocked_in_at AND undone_action_key IS NOT NULL AND char_length(btrim(undone_action_key::text)) >= 1 AND char_length(btrim(undone_action_key::text)) <= 128", name: "timekeeping_shifts_lifecycle_check"
+    t.check_constraint "(status::text = 'withdrawn'::text) = (withdrawn_at IS NOT NULL) AND (status::text <> 'withdrawn'::text OR entry_source::text = 'manual_recovery'::text AND withdrawn_at >= clocked_out_at)", name: "timekeeping_shifts_withdrawal_check"
+    t.check_constraint "(status::text = ANY (ARRAY['working'::character varying, 'on_break'::character varying]::text[])) AND clocked_out_at IS NULL AND clock_out_work_date IS NULL AND worked_seconds IS NULL AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'completed'::text AND clocked_out_at IS NOT NULL AND clock_out_work_date IS NOT NULL AND clocked_out_at >= clocked_in_at AND clock_out_work_date >= clock_in_work_date AND worked_seconds IS NOT NULL AND worked_seconds >= 0 AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'withdrawn'::text AND clocked_out_at IS NOT NULL AND clock_out_work_date IS NOT NULL AND clocked_out_at >= clocked_in_at AND clock_out_work_date >= clock_in_work_date AND worked_seconds IS NOT NULL AND worked_seconds >= 0 AND undone_at IS NULL AND undone_action_key IS NULL OR status::text = 'undone'::text AND clocked_out_at IS NOT NULL AND clocked_out_at = clocked_in_at AND clock_out_work_date IS NOT NULL AND clock_out_work_date = clock_in_work_date AND worked_seconds IS NOT NULL AND worked_seconds = 0 AND paid_break_seconds = 0 AND unpaid_break_seconds = 0 AND undone_at IS NOT NULL AND undone_at >= clocked_in_at AND undone_action_key IS NOT NULL AND char_length(btrim(undone_action_key::text)) >= 1 AND char_length(btrim(undone_action_key::text)) <= 128", name: "timekeeping_shifts_lifecycle_check"
     t.check_constraint "char_length(btrim(timezone::text)) >= 1 AND char_length(btrim(timezone::text)) <= 64", name: "timekeeping_shifts_timezone_check"
     t.check_constraint "entry_source::text = ANY (ARRAY['phone'::character varying::text, 'manual_recovery'::character varying::text])", name: "timekeeping_shifts_entry_source_check"
     t.check_constraint "paid_break_seconds >= 0", name: "timekeeping_shifts_paid_break_seconds_check"
-    t.check_constraint "status::text = ANY (ARRAY['working'::character varying::text, 'on_break'::character varying::text, 'completed'::character varying::text, 'undone'::character varying::text])", name: "timekeeping_shifts_status_check"
+    t.check_constraint "status::text = ANY (ARRAY['working'::character varying, 'on_break'::character varying, 'completed'::character varying, 'undone'::character varying, 'withdrawn'::character varying]::text[])", name: "timekeeping_shifts_status_check"
     t.check_constraint "undo_reopened_at IS NULL AND undo_reopened_action_key IS NULL OR undo_reopened_at IS NOT NULL AND undo_reopened_at >= clocked_in_at AND undo_reopened_action_key IS NOT NULL AND char_length(btrim(undo_reopened_action_key::text)) >= 1 AND char_length(btrim(undo_reopened_action_key::text)) <= 128", name: "timekeeping_shifts_undo_reopened_check"
     t.check_constraint "unpaid_break_seconds >= 0", name: "timekeeping_shifts_unpaid_break_seconds_check"
     t.check_constraint "worked_seconds::numeric <= round(EXTRACT(epoch FROM clocked_out_at - clocked_in_at))", name: "timekeeping_shifts_worked_seconds_within_interval"
     t.check_constraint "workweek_started_on <= clock_in_work_date", name: "timekeeping_shifts_workweek_check"
-    t.exclusion_constraint "company_id WITH =, clock_subject_id WITH =, tsrange(clocked_in_at, clocked_out_at, '[)'::text) WITH &&", using: :gist, name: "timekeeping_shifts_no_overlapping_intervals"
+    t.exclusion_constraint "company_id WITH =, clock_subject_id WITH =, tsrange(clocked_in_at, clocked_out_at, '[)'::text) WITH &&", where: "(status)::text <> 'withdrawn'::text", using: :gist, name: "timekeeping_shifts_no_overlapping_intervals"
   end
 
   create_table "timekeeping_sites", force: :cascade do |t|
@@ -13167,6 +13217,14 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_190000) do
   add_foreign_key "timekeeping_shift_auto_closures", "timekeeping_breaks", column: ["closed_break_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_auto_closures_break", on_delete: :restrict
   add_foreign_key "timekeeping_shift_auto_closures", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_auto_closures_subject", on_delete: :restrict
   add_foreign_key "timekeeping_shift_auto_closures", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_shift_auto_closures_shift", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_change_requests", "companies", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_change_requests", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_change_requests_module_switch", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_change_requests", "employee_account_links", column: ["employee_account_link_id", "employee_id", "company_id", "requested_by_user_id"], primary_key: ["id", "employee_id", "company_id", "user_id"], name: "fk_tk_shift_change_requests_link", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_change_requests", "timekeeping_clock_subjects", column: ["clock_subject_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_tk_shift_change_requests_subject", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_change_requests", "timekeeping_shift_corrections", column: ["shift_correction_id", "company_id", "shift_id"], primary_key: ["id", "company_id", "shift_id"], name: "fk_tk_shift_change_requests_correction", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_change_requests", "timekeeping_shifts", column: ["shift_id", "company_id", "clock_subject_id"], primary_key: ["id", "company_id", "clock_subject_id"], name: "fk_tk_shift_change_requests_shift", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_change_requests", "users", column: "decided_by_user_id", on_delete: :restrict
+  add_foreign_key "timekeeping_shift_change_requests", "users", column: "requested_by_user_id", on_delete: :restrict
   add_foreign_key "timekeeping_shift_corrections", "companies", on_delete: :restrict
   add_foreign_key "timekeeping_shift_corrections", "company_module_switches", column: ["module_switch_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tk_shift_corrections_module_switch", on_delete: :restrict
   add_foreign_key "timekeeping_shift_corrections", "employees", on_delete: :restrict

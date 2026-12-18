@@ -322,7 +322,7 @@ module Timekeeping
 
     # The subject's sessions recorded in the period, or corrected into it.
     def subject_shifts(subject, range)
-      scope = TimekeepingShift.where(company_id: @company.id, clock_subject_id: subject.id)
+      scope = TimekeepingShift.not_withdrawn.where(company_id: @company.id, clock_subject_id: subject.id)
       corrected_ids = TimekeepingShiftCorrection.where(company_id: @company.id, clock_subject_id: subject.id,
         corrected_clock_in_work_date: range).distinct.pluck(:shift_id)
       scope.where(clock_in_work_date: range).or(scope.where(id: corrected_ids))

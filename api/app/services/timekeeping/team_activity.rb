@@ -261,7 +261,7 @@ module Timekeeping
     def covered_scheduled_shift_ids(company, scheduled)
       return Set.new if scheduled.empty?
 
-      covered = TimekeepingShiftAttendance.where(company_id: company.id, scheduled_shift_id: scheduled.map(&:id))
+      covered = TimekeepingShiftAttendance.counted.where(company_id: company.id, scheduled_shift_id: scheduled.map(&:id))
         .distinct.pluck(:scheduled_shift_id).to_set
       remaining = scheduled.reject { |row| covered.include?(row.id) }
       return covered if remaining.empty?

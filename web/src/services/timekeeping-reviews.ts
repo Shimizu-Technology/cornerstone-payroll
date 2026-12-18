@@ -545,6 +545,38 @@ export function generateReviewActionKey(prefix: string): string {
   return `${prefix}-${random}`.slice(0, 128);
 }
 
+/** A worker's request to change a pending shift (AP-6). */
+export interface ShiftChangeRequestItem {
+  id: string;
+  shift_id: string;
+  employee_id: string;
+  worker_name: string;
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'withdrawn';
+  reason: string;
+  original: {
+    clocked_in_at?: string;
+    clocked_out_at?: string;
+    unpaid_break_seconds?: number;
+    worked_seconds?: number;
+  } | null;
+  requested_clocked_in_at: string | null;
+  requested_clocked_out_at: string | null;
+  requested_unpaid_break_seconds: number | null;
+  requested_at: string;
+  decided_at: string | null;
+  decided_by_name: string | null;
+  decision_reason: string | null;
+  /** The shift's revision when the list loaded (pending requests only); approving sends it back. */
+  source_revision?: Pick<TimekeepingSourceRevision, 'correction_revision' | 'decision_number' | 'revision_token'> | null;
+}
+
+export interface ShiftChangeRequestList {
+  status: string;
+  /** False for client viewers and anyone who cannot correct time here. */
+  can_decide: boolean;
+  requests: ShiftChangeRequestItem[];
+}
+
 /** Staff review lives under /admin; a company-scoped time supervisor's under /supervisor (#874). */
 export type TimekeepingReviewsBase = '/admin' | '/supervisor' | '/client';
 
@@ -657,6 +689,29 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
         `${base}/timekeeping_reviews/shifts/${shiftId}/exceptions/attest`,
         payload,
       ),
+
+    /** Workers' change requests on pending shifts (AP-6). */
+    listChangeRequests: (status: 'pending' | 'approved' | 'rejected' | 'cancelled' = 'pending') =>
+      api.get<ShiftChangeRequestList>(`${base}/timekeeping_shift_change_requests?status=${status}`),
+
+    /** Applies the requested times as an audited correction. */
+    approveChangeRequest: (
+      requestId: string,
+      payload: {
+        action_key: string;
+        note?: string;
+        expected_correction_revision: number;
+        expected_decision_number: number;
+        expected_revision_token: string;
+        export_acknowledged?: boolean;
+      },
+    ) => api.post<{ change_request: ShiftChangeRequestItem; shift: TimekeepingShiftReviewItem }>(
+      `${base}/timekeeping_shift_change_requests/${requestId}/approve`, payload,
+    ),
+
+    /** Leaves the shift as recorded. */
+    rejectChangeRequest: (requestId: string, payload: { action_key: string; reason: string }) =>
+      api.post<{ change_request: ShiftChangeRequestItem }>(`${base}/timekeeping_shift_change_requests/${requestId}/reject`, payload),
   };
 }
 

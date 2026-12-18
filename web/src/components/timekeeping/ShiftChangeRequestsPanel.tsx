@@ -1,0 +1,237 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { Alert } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { formatGuamInstant } from '@/lib/guam-instant';
+import { ApiError } from '@/services/api';
+import {
+  generateReviewActionKey,
+  type ShiftChangeRequestItem,
+  type TimekeepingReviewsApi,
+} from '@/services/timekeeping-reviews';
+
+// Workers' requests to change a pending shift (AP-6). Approving applies the
+// requested times as an audited correction; rejecting keeps the shift as
+// recorded. Client viewers see the list without decision buttons, and the
+// server never lists or decides a reviewer's own time.
+
+type ChangeRequestApi = Partial<Pick<TimekeepingReviewsApi, 'listChangeRequests' | 'approveChangeRequest' | 'rejectChangeRequest'>>;
+
+interface ShiftChangeRequestsPanelProps {
+  reviewsApi: ChangeRequestApi;
+  refreshToken?: number;
+  /** Called after an approval changes a shift, so the queue reloads. */
+  onDecided: () => void;
+}
+
+function timeRange(inAt: string | null | undefined, outAt: string | null | undefined): string {
+  if (!inAt || !outAt) return 'Unknown times';
+  return `${formatGuamInstant(inAt)} – ${formatGuamInstant(outAt)}`;
+}
+
+function breakText(seconds: number | null | undefined): string {
+  if (seconds == null) return 'No break change';
+  return `${Math.round(seconds / 60)} min unpaid break`;
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError && err.data && typeof err.data === 'object') {
+    const message = (err.data as Record<string, unknown>).error;
+    if (typeof message === 'string' && message.trim()) return message;
+  }
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
+function ChangeRequestRow({
+  request,
+  canDecide,
+  reviewsApi,
+  onDone,
+  onConflict,
+}: {
+  request: ShiftChangeRequestItem;
+  canDecide: boolean;
+  reviewsApi: ChangeRequestApi;
+  onDone: (approved: boolean) => void;
+  onConflict: () => void;
+}): ReactElement {
+  const [mode, setMode] = useState<'approve' | 'reject' | null>(null);
+  const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const keyRef = useRef('');
+
+  const open = (next: 'approve' | 'reject'): void => {
+    keyRef.current = generateReviewActionKey(`change-${next}-${request.id}`);
+    setText('');
+    setError('');
+    setMode(next);
+  };
+
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (!mode || saving) return;
+    if (mode === 'reject' && !text.trim()) {
+      setError('Say why the change is not approved.');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      if (mode === 'approve') {
+        // The revision loaded with the list, never a fresh read: if another
+        // reviewer decided or corrected the shift since, the server refuses.
+        const revision = request.source_revision;
+        if (!reviewsApi.approveChangeRequest || !revision) return;
+        await reviewsApi.approveChangeRequest(request.id, {
+          action_key: keyRef.current,
+          note: text.trim() || undefined,
+          expected_correction_revision: revision.correction_revision,
+          expected_decision_number: revision.decision_number,
+          expected_revision_token: revision.revision_token,
+        });
+      } else {
+        if (!reviewsApi.rejectChangeRequest) return;
+        await reviewsApi.rejectChangeRequest(request.id, { action_key: keyRef.current, reason: text.trim() });
+      }
+      setMode(null);
+      onDone(mode === 'approve');
+    } catch (err) {
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        keyRef.current = generateReviewActionKey(`change-${mode}-${request.id}`);
+      }
+      setError(errorMessage(err, 'Could not save this decision. Nothing changed.'));
+      if (err instanceof ApiError && err.status === 409) onConflict();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const original = request.original;
+  return (
+    <li className="space-y-2 py-3" data-testid={`change-request-${request.id}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium">{request.worker_name}</span>
+        <Badge variant="warning">Change requested</Badge>
+        <span className="text-xs text-muted-foreground">Asked {formatGuamInstant(request.requested_at)}</span>
+      </div>
+      <dl className="grid gap-1 text-sm sm:grid-cols-[8rem_1fr]">
+        <dt className="text-muted-foreground">Recorded</dt>
+        <dd>{timeRange(original?.clocked_in_at, original?.clocked_out_at)} · {breakText(original?.unpaid_break_seconds)}</dd>
+        <dt className="text-muted-foreground">Asked for</dt>
+        <dd className="font-medium">
+          {timeRange(request.requested_clocked_in_at, request.requested_clocked_out_at)} · {breakText(request.requested_unpaid_break_seconds)}
+        </dd>
+        <dt className="text-muted-foreground">Reason</dt>
+        <dd>{request.reason}</dd>
+      </dl>
+
+      {canDecide && mode === null && (
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" className="min-h-11 sm:min-h-9" disabled={!request.source_revision} onClick={() => open('approve')}>
+            Approve change
+          </Button>
+          <Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => open('reject')}>Reject</Button>
+        </div>
+      )}
+
+      {canDecide && mode !== null && (
+        <form onSubmit={submit} className="space-y-2 rounded-md border p-3" aria-label={mode === 'approve' ? 'Approve change' : 'Reject change'}>
+          <label className="block text-sm font-medium">
+            {mode === 'approve' ? 'Note for the record (optional)' : 'Why is the change not approved?'}
+            <Input
+              className="mt-1 min-h-11"
+              value={text}
+              maxLength={1000}
+              required={mode === 'reject'}
+              onChange={(event) => setText(event.target.value)}
+            />
+          </label>
+          <p className="text-xs text-muted-foreground">
+            {mode === 'approve'
+              ? 'The requested times are saved as a correction. The shift still needs your approval in the queue.'
+              : 'The shift stays as recorded and the worker sees your reason.'}
+          </p>
+          {error && <Alert tone="error">{error}</Alert>}
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" size="sm" className="min-h-11 sm:min-h-9" disabled={saving}>
+              {saving ? 'Saving…' : mode === 'approve' ? 'Apply change' : 'Reject change'}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => setMode(null)}>
+              Cancel
+            </Button>
+          </div>
+        </form>
+      )}
+    </li>
+  );
+}
+
+export function ShiftChangeRequestsPanel({ reviewsApi, refreshToken, onDecided }: ShiftChangeRequestsPanelProps): ReactElement | null {
+  const [requests, setRequests] = useState<ShiftChangeRequestItem[] | null>(null);
+  const [canDecide, setCanDecide] = useState(false);
+  const [notice, setNotice] = useState('');
+  const seqRef = useRef(0);
+
+  const load = useCallback(async (): Promise<void> => {
+    if (typeof reviewsApi.listChangeRequests !== 'function') {
+      setRequests(null);
+      return;
+    }
+    const seq = ++seqRef.current;
+    try {
+      const data = await reviewsApi.listChangeRequests('pending');
+      if (seq !== seqRef.current) return;
+      setRequests(Array.isArray(data?.requests) ? data.requests : []);
+      setCanDecide(data?.can_decide === true);
+    } catch {
+      // This panel never blocks the queue; a refusal or outage hides it.
+      if (seq === seqRef.current) setRequests(null);
+    }
+  }, [reviewsApi]);
+
+  useEffect(() => {
+    void load();
+    return () => { seqRef.current += 1; };
+  }, [load, refreshToken]);
+
+  if (requests === null || (requests.length === 0 && !notice)) return null;
+
+  const done = (approved: boolean): void => {
+    setNotice(approved ? 'Change applied as a correction.' : 'Change not approved. The shift stays as recorded.');
+    void load();
+    if (approved) onDecided();
+  };
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Change requests from workers</CardTitle>
+        <p className="text-sm text-muted-foreground">
+          Workers asked to change these pending shifts. Nothing changes until you decide.
+        </p>
+      </CardHeader>
+      <CardContent>
+        {notice && <Alert tone="success" className="mb-2">{notice}</Alert>}
+        {requests.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No change requests are waiting.</p>
+        ) : (
+          <ul className="divide-y text-sm" aria-label="Change requests from workers">
+            {requests.map((request) => (
+              <ChangeRequestRow
+                key={request.id}
+                request={request}
+                canDecide={canDecide}
+                reviewsApi={reviewsApi}
+                onDone={done}
+                onConflict={() => { void load(); onDecided(); }}
+              />
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

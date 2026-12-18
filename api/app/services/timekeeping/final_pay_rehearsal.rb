@@ -513,7 +513,7 @@ module Timekeeping
         .where("actual_worked_hours > 0")
       earned = records.where("work_date <= ?", date)
       subject_ids = TimekeepingClockSubject.where(company_id: @company.id, employee_id: employee.id).select(:id)
-      shifts = TimekeepingShift.where(company_id: @company.id, clock_subject_id: subject_ids)
+      shifts = TimekeepingShift.not_withdrawn.where(company_id: @company.id, clock_subject_id: subject_ids)
       pending = pending_review_shifts(shifts, date)
       after_dates = post_separation_dates(records, shifts, date)
       credential = TimekeepingKioskWorkerCredential.where(company_id: @company.id, employee_id: employee.id).order(:id).last

@@ -297,6 +297,9 @@ Rails.application.routes.draw do
         post "clock/breaks/end", to: "clock#end_break", format: false
         post "clock/exceptions", to: "clock#record_exception", format: false
         post "clock/recoveries", to: "clock#recover", format: false
+        get "clock/entry_changes", to: "entry_changes#show", format: false
+        post "clock/entry_changes/withdrawals", to: "entry_changes#withdraw", format: false
+        post "clock/entry_changes/change_requests", to: "entry_changes#request_change", format: false
         get :workspaces, to: "workspaces#show", format: false
         get :time_only, to: "time_only#show", format: false
         post "time_only/entries", to: "time_only#create_entry", format: false
@@ -384,6 +387,9 @@ Rails.application.routes.draw do
         post "timekeeping_reviews/batches/:batch_id/undo", to: "timekeeping_reviews#undo_batch"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+        get "timekeeping_shift_change_requests", to: "timekeeping_shift_change_requests#index"
+        post "timekeeping_shift_change_requests/:id/approve", to: "timekeeping_shift_change_requests#approve"
+        post "timekeeping_shift_change_requests/:id/reject", to: "timekeeping_shift_change_requests#reject"
         get "timekeeping_leave_requests", to: "timekeeping_leave_requests#index"
         post "timekeeping_leave_requests/:id/approve", to: "timekeeping_leave_requests#approve"
         post "timekeeping_leave_requests/:id/decline", to: "timekeeping_leave_requests#decline"
@@ -472,6 +478,9 @@ Rails.application.routes.draw do
         post "timekeeping_reviews/batches/:batch_id/undo", to: "timekeeping_reviews#undo_batch"
         post "timekeeping_reviews/shifts/:shift_id/decisions", to: "timekeeping_reviews#create_decision"
         post "timekeeping_reviews/shifts/:shift_id/corrections", to: "timekeeping_reviews#create_correction"
+        get "timekeeping_shift_change_requests", to: "timekeeping_shift_change_requests#index"
+        post "timekeeping_shift_change_requests/:id/approve", to: "timekeeping_shift_change_requests#approve"
+        post "timekeeping_shift_change_requests/:id/reject", to: "timekeeping_shift_change_requests#reject"
         post "timekeeping_reviews/shifts/:shift_id/exceptions/attest", to: "timekeeping_reviews#attest_exception", format: false
         get  "timekeeping_activity_history", to: "timekeeping_activity_history#index", format: false
         get  "timekeeping_activity_history/export", to: "timekeeping_activity_history#export", format: false

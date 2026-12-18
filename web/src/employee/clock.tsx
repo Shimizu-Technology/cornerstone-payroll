@@ -48,6 +48,9 @@ import { ScheduleWindowNote } from './schedule-shifts';
 import { hoursLabel, type ClockHoursAlerts, type ClockWorkCategory, type HoursAlertThreshold } from './clock-rules-contracts';
 import { Card, Chip, EmpButton, FormMessage, LoadProblem, Page, Placeholder, SkeletonRows } from './ui';
 import { WORK_LINES_PATH } from './work-lines';
+import { ShiftEntryChangeControls, WithdrawnEntriesList } from './entry-changes';
+import { useEntryChanges } from './entry-changes-hooks';
+import type { ShiftEntryChanges } from './entry-changes-contracts';
 import { WORK_SUMMARY_PATH } from './work-summary';
 import { isSessionError, useEmployeeData } from './useEmployeeData';
 import { resolveWorkChoicesAt, singleChoiceDefaults } from '@/lib/timekeeping-work-choices';
@@ -2199,11 +2202,15 @@ function ShiftHistoryRow({
   canEdit,
   onRecordException,
   recordPending,
+  entryChanges,
+  onEntryChanged,
 }: {
   shift: ClockShift;
   canEdit: boolean;
   recordPending: boolean;
   onRecordException: ReturnType<typeof usePhoneClock>['recordException'];
+  entryChanges?: ShiftEntryChanges;
+  onEntryChanged: () => void;
 }): ReactElement {
   const [showExceptionForm, setShowExceptionForm] = useState(false);
   const duration = formatDuration(shift.workedSeconds);
@@ -2251,6 +2258,8 @@ function ShiftHistoryRow({
       <BreakEvidenceList breaks={shift.breaks} />
       <ExceptionEvidenceList exceptions={shift.exceptions} />
       <RecoveryEvidenceList recoveries={shift.recoveries} />
+
+      <ShiftEntryChangeControls info={entryChanges} canEdit={canEdit} onChanged={onEntryChanged} />
 
       {canEdit && !showExceptionForm && (
         <div className="mt-2.5">
@@ -3201,6 +3210,21 @@ function ManualRecoveryCard({
 /** Dedicated /clock screen with current shift status, break controls, manual recovery, and saved shift/punch history. */
 export function ClockScreen(): ReactElement {
   const clock = usePhoneClock(true);
+  const entryChanges = useEntryChanges(clock.enabled);
+  const { reload: reloadEntryChanges } = entryChanges;
+  const reloadClock = clock.reload;
+  // A newly saved record can change what each shift allows.
+  const firstSavedKey = useRef(clock.savedRecordKey);
+  useEffect(() => {
+    if (clock.savedRecordKey === firstSavedKey.current) return;
+    firstSavedKey.current = clock.savedRecordKey;
+    reloadEntryChanges();
+  }, [clock.savedRecordKey, reloadEntryChanges]);
+  const onEntryChanged = useCallback(() => {
+    reloadEntryChanges();
+    reloadClock();
+  }, [reloadEntryChanges, reloadClock]);
+  const entryChangesByShift = entryChanges.state.status === 'ready' ? entryChanges.state.data.shifts : {};
   const [searchParams] = useSearchParams();
   // The location preset belongs to the saved-record count it was asked at, so
   // once a record saves it is spent and the card does not pop back open.
@@ -3321,10 +3345,13 @@ export function ClockScreen(): ReactElement {
                 canEdit={canEdit}
                 recordPending={!!clock.pendingRecord || clock.recordSubmitting}
                 onRecordException={clock.recordException}
+                entryChanges={entryChangesByShift[shift.id]}
+                onEntryChanged={onEntryChanged}
               />
             ))}
           </ul>
         )}
+        {entryChanges.state.status === 'ready' && <WithdrawnEntriesList entries={entryChanges.state.data.withdrawnEntries} />}
       </Card>
     </Page>
   );

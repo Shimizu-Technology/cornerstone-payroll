@@ -5,6 +5,7 @@ import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedbac
 import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
 import { BulkReviewDialog, PeriodLocksPanel, ReviewBatchesPanel, SingleUndoNotice } from '@/components/timekeeping/ShiftReviewExtras';
+import { ShiftChangeRequestsPanel } from '@/components/timekeeping/ShiftChangeRequestsPanel';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -75,7 +76,7 @@ import {
 } from './timekeeping-review/review-formatters';
 
 /** Bulk review and reversible batches are optional on a custom reviews API; the page hides what it lacks. */
-type ReviewBatchApiKey = 'bulkDecide' | 'listBatches' | 'undoBatch';
+type ReviewBatchApiKey = 'bulkDecide' | 'listBatches' | 'undoBatch' | 'listChangeRequests' | 'approveChangeRequest' | 'rejectChangeRequest';
 
 interface TimekeepingShiftReviewProps {
   /** A company-scoped time supervisor (#874) reviews through /supervisor and never records employer attestations. */
@@ -1757,6 +1758,12 @@ function TimekeepingShiftReviewContent({
               refreshCutoff();
               void loadWorkspace({ preserveSelection: true });
             }}
+          />
+
+          <ShiftChangeRequestsPanel
+            reviewsApi={reviewsApi}
+            refreshToken={batchesRefreshToken}
+            onDecided={() => void loadWorkspace({ preserveSelection: true })}
           />
 
           {/* Shift Queue List */}

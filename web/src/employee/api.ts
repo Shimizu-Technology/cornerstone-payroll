@@ -7,6 +7,7 @@
 // 404 to close the session. The client still never distinguishes inaccessible
 // from missing records. Recognized 403s handle two-step sign-in and step-up.
 // Response shapes live in contracts.ts.
+import { parseEntryChangeRequest, parseEntryChanges, type EntryChangeRequest, type EntryChangesState } from './entry-changes-contracts';
 import { W4ApiProblem, type W4Confirmation, type W4Draft, type W4DraftState, type W4Entries, type W4History,
   type W4PaperCopy, type W4Receipt, type W4Step } from './w4-contracts';
 import { SUPPORT_HEADER } from '@/support/grant';
@@ -72,7 +73,13 @@ export type EmployeeApiErrorKind =
   | 'work_details_required' | 'invalid_service_period' | 'invalid_lines' | 'split_total_mismatch' | 'session_too_old'
   | 'session_too_short' | 'work_lines_unavailable' | 'shift_already_split' | 'shift_not_completed' | 'work_log_key_reused'
   | 'location_outside_site' | 'location_refused' | 'location_unavailable' | 'invalid_location' | 'location_rules_off'
-  | 'schedule_required' | 'on_break' | 'segment_too_short' | 'same_work_category' | 'too_many_switches' | 'period_locked';
+  | 'schedule_required' | 'on_break' | 'segment_too_short' | 'same_work_category' | 'too_many_switches' | 'period_locked'
+  | 'entry_not_withdrawable' | 'change_not_allowed' | 'change_request_open' | 'entry_change_key_reused' | 'invalid_change_times'
+  | 'nothing_changed' | 'entry_in_saved_export' | 'overlapping_shift' | 'invalid_reason';
+
+/** Refusals of a worker's withdraw or change request (AP-6), shown with the server's own sentence. */
+export const ENTRY_CHANGE_CODES = new Set(['entry_not_withdrawable', 'change_not_allowed', 'change_request_open', 'entry_change_key_reused',
+  'invalid_change_times', 'nothing_changed', 'entry_in_saved_export', 'overlapping_shift', 'invalid_reason', 'period_locked']);
 
 /** Work line refusals whose body says which line and what it needs (p2.03). */
 const WORK_LINE_DETAIL_CODES = new Set(['work_details_required', 'invalid_service_period', 'invalid_minutes', 'invalid_description',
@@ -209,6 +216,9 @@ export function errorForStatus(
   }
   // The one answer for a phone sign-in's wrong number, wrong password, or no such login.
   if (status === 422 && code === 'phone_sign_in_failed') return new EmployeeApiError('phone_sign_in_failed', status);
+  if ((status === 409 || status === 422) && typeof code === 'string' && ENTRY_CHANGE_CODES.has(code)) {
+    return new EmployeeApiError(code as EmployeeApiErrorKind, status, null, null, record(body));
+  }
   // Any other 403 is treated like 404 so nothing leaks.
   if (status === 403 || status === 404) return new EmployeeApiError('not_found', status);
   if (status === 429 && code === 'email_code_daily_limit') return new EmployeeApiError(code, status);
@@ -671,6 +681,35 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
     },
     async deliveryConsents(linkId: string, signal?: AbortSignal): Promise<DeliveryConsentsState> {
       return parseDeliveryConsents(await request<unknown>('/employee/delivery_consents', { linkId, signal }));
+    },
+    /** AP-6: what each recent shift allows (withdraw, request a change) and the entries you withdrew. */
+    async entryChanges(linkId: string, signal?: AbortSignal): Promise<EntryChangesState> {
+      const parsed = parseEntryChanges(await request<unknown>('/employee/clock/entry_changes', { linkId, signal }));
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async withdrawEntry(linkId: string, actionKey: string, input: { shiftId: string; reason: string }): Promise<EntryChangeRequest> {
+      const body = await request<unknown>('/employee/clock/entry_changes/withdrawals', {
+        linkId, method: 'POST', body: { action_key: actionKey, shift_id: input.shiftId, reason: input.reason },
+      });
+      const parsed = parseEntryChangeRequest(record(body)?.withdrawal);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
+    },
+    async requestShiftChange(linkId: string, actionKey: string, input: {
+      shiftId: string; clockedInAt: string; clockedOutAt: string; unpaidBreakMinutes: number | null; reason: string;
+    }): Promise<EntryChangeRequest> {
+      const body = await request<unknown>('/employee/clock/entry_changes/change_requests', {
+        linkId,
+        method: 'POST',
+        body: {
+          action_key: actionKey, shift_id: input.shiftId, clocked_in_at: input.clockedInAt, clocked_out_at: input.clockedOutAt,
+          unpaid_break_minutes: input.unpaidBreakMinutes, reason: input.reason,
+        },
+      });
+      const parsed = parseEntryChangeRequest(record(body)?.change_request);
+      if (!parsed) throw new EmployeeApiError('server');
+      return parsed;
     },
     /** Practice work lines (p2.03): what Log my day and splitting a session need. */
     async workLines(linkId: string, signal?: AbortSignal): Promise<WorkLinesState> {
