@@ -161,6 +161,36 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect(StaffRolePolicy::CAPABILITY_ROLES[:catch_up_checks]).to match_array(%w[admin org_admin super_admin])
   end
 
+  it "returns a refreshable conflict when a client transfer interrupts the lock" do
+    allow(CheckWriteLock).to receive(:lock!).and_raise(CheckWriteLock::Error, "This client moved to another organization while its checks were being changed. Try again.")
+    post "#{endpoint}/preview", params: { cutoff: today }, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body).to include("code" => "organization_changed")
+    expect(CheckCatchUpPreview.count).to eq(0)
+  end
+
+  it "rejects malformed selections instead of saving the default date" do
+    check
+    draft = workflow.preview!(cutoff: today)
+    [
+      [ { id: check.id, assumed_date: { value: "2026-12-31" } } ],
+      [ { id: check.id, approve_1099: [ true ] } ],
+      [ { id: check.id }, "stray" ]
+    ].each do |selections|
+      post "#{endpoint}/save_preview", params: { preview_id: draft.id, selections: }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity), selections.inspect
+    end
+    expect(CheckCatchUpPreview.where.not(saved_at: nil)).to be_empty
+    post "#{endpoint}/save_preview", params: { preview_id: draft.id, selections: [ { id: check.id, assumed_date: nil } ] }, as: :json
+    expect(response).to have_http_status(:created), response.body
+  end
+
+  it "rejects payment dates before 2000 before freezing the preview" do
+    expect { save(check, assumed_date: "1999-12-31") }.to raise_error(CheckCatchUps::Workflow::Error, /2000 or later/)
+    expect { save(check, assumed_date: "-9999-01-01") }.to raise_error(CheckCatchUps::Workflow::Error)
+    expect(CheckCatchUpPreview.where.not(saved_at: nil)).to be_empty
+  end
+
   it "rejects future dates, unknown or repeated checks, draft execution and missing provenance" do
     expect { workflow.preview!(cutoff: today + 1) }.to raise_error(CheckCatchUps::Workflow::Error)
     expect { save(check, assumed_date: today + 1) }.to raise_error(CheckCatchUps::Workflow::Error)
@@ -471,6 +501,19 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect(response).to have_http_status(:created), response.body
     expect(RemittanceSettlement.sole.applications.sole.non_employee_check).to eq(fit)
     expect { reverse(record) }.to raise_error(CheckCatchUps::Workflow::Error)
+  end
+
+  it "leaves out an instrument whose catch-up was reversed between the preload queries" do
+    activate
+    execute(save(fit))
+    get "/api/v1/admin/remittance_recording"
+    expect(response.parsed_body.fetch("catch_up_instruments").pluck("id")).to eq([ fit.id ])
+    # Simulate the reversal committing after the check query but before the
+    # catch-up preload: the check is loaded with no current catch-up.
+    allow_any_instance_of(NonEmployeeCheck).to receive(:current_catch_up).and_return(nil)
+    get "/api/v1/admin/remittance_recording"
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("catch_up_instruments")).to be_empty
   end
 
   it "accepts a real receipt for the exact numbered catch-up instrument only" do

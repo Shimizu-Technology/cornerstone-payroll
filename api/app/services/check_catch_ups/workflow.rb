@@ -5,6 +5,10 @@ module CheckCatchUps
     class Error < StandardError; end
     class Stale < Error; end
 
+    # Payment dates before this are typos (the app holds no earlier checks),
+    # and far-out dates would freeze a preview the database can't store.
+    EARLIEST_DATE = Date.new(2000, 1, 1)
+
     def initialize(company:, actor:)
       @company = company
       @actor = actor
@@ -122,6 +126,7 @@ module CheckCatchUps
     def parse_date(raw)
       date = Date.iso8601(raw.to_s)
       raise Error, "Choose a date no later than today in Guam" if date > PayrollBusinessClock.today
+      raise Error, "Choose a date in #{EARLIEST_DATE.year} or later" if date < EARLIEST_DATE
 
       date
     rescue Date::Error

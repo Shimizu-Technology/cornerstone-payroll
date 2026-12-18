@@ -56,7 +56,11 @@ module Api
               { id: period.id, start_date: period.start_date, end_date: period.end_date,
                 delivered_on: attestations[period.id]&.delivered_on }
             end,
-            catch_up_instruments: instruments.first(PAGE_SIZE).map do |check|
+            # A catch-up reversed between the two preload queries leaves no
+            # current catch-up; leave that check out.
+            catch_up_instruments: instruments.first(PAGE_SIZE).filter_map do |check|
+              next unless check.current_catch_up
+
               { id: check.id, pay_period_id: check.current_catch_up.pay_period_id, amount: check.amount,
                 check_number: check.check_number, requires_verification: check.check_number.blank? }
             end,
