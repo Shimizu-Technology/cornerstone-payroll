@@ -99,7 +99,8 @@ class CheckRegisterService
     reconciliation_event = source.check_reconciliation_events
       .select { |event| event.check_number == source.check_number }
       .max_by { |event| [ event.created_at, event.id ] }
-    payment_status = source.check_number.blank? ? "not_reconcilable" : CheckReconciliationStatus.for(source)
+    payment_status = CheckReconciliationStatus.for(source)
+    payment_status = "not_reconcilable" if source.check_number.blank? && payment_status != "voided"
 
     {
       source_type: source_type,

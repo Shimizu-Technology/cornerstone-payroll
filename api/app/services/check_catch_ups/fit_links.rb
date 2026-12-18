@@ -22,7 +22,9 @@ module CheckCatchUps
       end
       return { exclusion: "wrong_recipient" } unless check.payable_to.squish.casecmp?("Treasurer of Guam")
 
+      latest_end = [ PayrollBusinessClock.date_for(check.created_at), check.payment_date ].compact.min
       candidates = balances.select do |period, balance|
+        next false if period.end_date > latest_end
         next false if check.pay_period_id && check.pay_period_id != period.id
 
         if allocations.any?

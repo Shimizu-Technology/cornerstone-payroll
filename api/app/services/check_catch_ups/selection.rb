@@ -9,16 +9,16 @@ module CheckCatchUps
     end
 
     def rows(ids: nil)
+      cutoff_end = PayrollBusinessClock.zone.local(cutoff.year, cutoff.month, cutoff.day) + 1.day
       scope = NonEmployeeCheck.where(company_id: company.id)
-        .where("created_at < ?", PayrollBusinessClock.zone.local(cutoff.year, cutoff.month, cutoff.day) + 1.day)
+      selected = scope.where(created_at: ...cutoff_end)
+      selected = selected.where(id: ids) if ids
+      # Later FIT checks can compete for the same balance, but must never
+      # become selectable through an earlier preview.
+      competitors = scope.where(check_type: "tax_deposit", paid_at: nil, payment_method: "check")
+      checks = selected.or(competitors)
         .includes(:pay_period, :line_items, :non_employee_check_supersession, :payroll_liability_check_allocations,
-          :check_reconciliation_events, :remittance_settlement_applications).order(:id)
-      # Recheck possible competing checks even when the admin selected
-      # only one. A second exact match makes that link ambiguous.
-      if ids
-        scope = scope.where(id: ids).or(scope.where(check_type: "tax_deposit", paid_at: nil, payment_method: "check"))
-      end
-      checks = scope.to_a
+          :check_reconciliation_events, :remittance_settlement_applications).order(:id).to_a
       @last_edits = NonEmployeeCheckEdit.where(company_id: company.id, non_employee_check_id: checks.map(&:id))
         .group(:non_employee_check_id).maximum(:id)
       @pending_ids = RemittanceSettlement.current.unapplied.where(company_id: company.id)
@@ -26,17 +26,20 @@ module CheckCatchUps
       payroll = PayrollItem.not_voided.where(company_id: company.id).where.not(pay_period_id: PayPeriod.voided.select(:id))
       matches = CheckNumberIdentity.matching(payroll, :check_number, checks.map(&:check_number))
         .includes(:pay_period, :employee).order(:id).group_by { |item| CheckNumberIdentity.normalize(item.check_number) }
-      results = checks.map do |check|
+      proposed = []
+      selected_ids = ids&.to_set
+      results = checks.filter_map do |check|
         collisions = matches.fetch(CheckNumberIdentity.normalize(check.check_number), [])
-        row(check, collisions).as_json
+        result = row(check, collisions).as_json
+        proposed << result if result["link"] == "new" && result["collision"] != "supersede_only"
+        result if check.created_at < cutoff_end && (!selected_ids || selected_ids.include?(check.id))
       end
-      proposed = results.select { |row| row["link"] == "new" && row["collision"] != "supersede_only" }
       proposed.group_by { |row| row["pay_period_id"] }.each_value do |claims|
         next if claims.one?
 
         claims.each { |row| row["exclusion"] = "ambiguous_fit_checks" }
       end
-      ids ? results.select { |row| ids.include?(row["id"]) } : results
+      results
     end
 
     # Include edits to voucher lines, readonly reservations and microsecond
@@ -65,7 +68,7 @@ module CheckCatchUps
         id: check.id, before: check.attributes, version: self.class.digest(check, last_edit: @last_edits[check.id]),
         original_date: check.payment_date, assumed_date: assumed,
         date_conflict: check.payment_date.present? && check.payment_date != assumed,
-        year_change: original.present? && original.year != assumed.year,
+        original_year: original&.year, year_change: original.present? && original.year != assumed.year,
         tax_year_1099: (assumed.year if contractor?(check)),
         allocation_ids: check.payroll_liability_check_allocations.map(&:id).sort,
         collisions: collisions.map { |item| payroll_snapshot(item) }

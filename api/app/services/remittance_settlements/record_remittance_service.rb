@@ -208,7 +208,7 @@ module RemittanceSettlements
       legacy = if @instrument_check_id
         scope.where(id: @instrument_check_id).where.not(paid_at: nil)
       elsif attributes.values_at(:payer, :method) == [ "cornerstone", "check" ] && attributes[:reference].present?
-        scope.where(check_number: attributes[:reference], id: CheckCatchUp.current.select(:non_employee_check_id))
+        CheckNumberIdentity.matching(scope.where(id: CheckCatchUp.current.select(:non_employee_check_id)), :check_number, attributes[:reference])
       end
       scope = scope.where(paid_at: nil)
       reservations = scope.where(id: allocated_ids)
@@ -219,7 +219,7 @@ module RemittanceSettlements
       replaceable_ids = reservations.pluck(:id).to_set
       referenced = scope.where(id: @instrument_check_id)
       if attributes[:payer] == "cornerstone" && attributes[:method] == "check"
-        referenced = referenced.or(scope.where(payment_method: "check", check_number: attributes[:reference]))
+        referenced = referenced.or(CheckNumberIdentity.matching(scope.where(payment_method: "check"), :check_number, attributes[:reference]))
       end
       candidates = reservations.or(referenced)
       candidates = candidates.or(legacy) if legacy
@@ -231,7 +231,7 @@ module RemittanceSettlements
       return paper_checks.find { |check| check.id == @instrument_check_id } if @instrument_check_id
       return unless attributes.values_at(:payer, :method) == [ "cornerstone", "check" ]
 
-      paper_checks.find { |check| check.check_number.present? && check.check_number == attributes[:reference] }
+      paper_checks.find { |check| CheckNumberIdentity.same?(check.check_number, attributes[:reference]) }
     end
 
     def identify_instrument(payments, attributes)
@@ -248,7 +248,7 @@ module RemittanceSettlements
             check.caught_up? && check.id == @instrument_check_id && attributes[:evidence_kind] == "independently_verified" &&
               attributes[:verification_source].present?
           else
-            check.check_number == attributes[:reference] &&
+            CheckNumberIdentity.same?(check.check_number, attributes[:reference]) &&
               (check.caught_up? || check.printed? || (check.prepared? && CheckPackagePreparation.current_for?(check)))
           end
         elsif check.payment_method.in?(RemittanceSettlement::ELECTRONIC_METHODS)
@@ -261,8 +261,8 @@ module RemittanceSettlements
         end
       end
       if matches.empty? && attributes.values_at(:payer, :method) == [ "cornerstone", "check" ] &&
-          payments.none? { |check| check.check_number == attributes[:reference] } &&
-          NonEmployeeCheck.exists?(company_id: company.id, payment_method: "check", check_number: attributes[:reference])
+          payments.none? { |check| CheckNumberIdentity.same?(check.check_number, attributes[:reference]) } &&
+          CheckNumberIdentity.matching(NonEmployeeCheck.where(company_id: company.id, payment_method: "check"), :check_number, attributes[:reference]).exists?
         raise Error, "This reference names a Payroll check. Review the check record before recording its evidence."
       end
 
@@ -342,7 +342,8 @@ module RemittanceSettlements
       unless previous.attributes.slice(*immutable) == attributes.stringify_keys.slice(*immutable) && old_lines == @line_amounts
         raise Error, "Void the payment record for bookkeeping reallocation before changing its payer, method, date, confirmation number or breakdown"
       end
-      if previous.instrument_check&.payment_method == "check" && previous.reference != attributes[:reference]
+      if previous.instrument_check&.payment_method == "check" && previous.reference != attributes[:reference] &&
+          !(previous.instrument_check.check_number.present? && CheckNumberIdentity.same?(previous.reference, attributes[:reference]))
         raise Error, "The reference must identify the original Payroll check"
       end
 
@@ -413,13 +414,15 @@ module RemittanceSettlements
     def matching_receipt(attributes, except:)
       receipt = normalized_recipient_and_reference(attributes)
       settlements.current.where(**attributes.slice(:amount, :settled_on, :method)).where.not(id: except&.id)
-        .order(:id).select(:id, :created_at, :authority, :reference).detect do |candidate|
+        .order(:id).select(:id, :created_at, :authority, :reference, :method).detect do |candidate|
           normalized_recipient_and_reference(candidate) == receipt
         end
     end
 
     def normalized_recipient_and_reference(attributes)
-      %i[authority reference].map { |field| attributes[field].to_s.unicode_normalize(:nfkc).squish.downcase }
+      authority, reference = %i[authority reference].map { |field| attributes[field].to_s.unicode_normalize(:nfkc).squish.downcase }
+      reference = CheckNumberIdentity.normalize(reference) if attributes[:method] == "check"
+      [ authority, reference ]
     end
 
     def hold_duplicate?(duplicate, previous, attributes, applied_revision:)

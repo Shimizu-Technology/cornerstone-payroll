@@ -80,10 +80,9 @@ class PayPeriodPayDateCorrectionService
         check_date: new_pay_date,
         updated_at: Time.current
       )
-      non_employee_checks_updated = locked.non_employee_checks.where(payment_date: old_pay_date).update_all(
-        payment_date: new_pay_date,
-        updated_at: Time.current
-      )
+      non_employee_checks_updated = locked.non_employee_checks.active.without_catch_ups
+        .where(paid_at: nil, payment_date: old_pay_date)
+        .update_all(payment_date: new_pay_date, updated_at: Time.current)
 
       refresh_affected_ytd_snapshots!(locked, old_pay_date)
 

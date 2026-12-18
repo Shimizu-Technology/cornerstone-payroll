@@ -14,7 +14,9 @@ module CheckCatchUps
       locked do
         date = parse_date(cutoff)
         rows = Selection.new(company:, cutoff: date).rows
-        previews.create!(cutoff: date, rows:)
+        preview = previews.create!(cutoff: date, rows:)
+        audit!("preview", preview, cutoff: date, row_count: rows.size)
+        preview
       end
     end
 
@@ -33,6 +35,7 @@ module CheckCatchUps
         verify!(draft, rows)
         rows.each do |row|
           row["decision"] = decision(row, options.fetch(row["id"]))
+          row["year_change"] = row["decision"].fetch("year_change")
         end
 
         preview = previews.create!(cutoff: draft.cutoff, rows:, saved_at: Time.current)
@@ -64,7 +67,7 @@ module CheckCatchUps
       locked do
         raise Error, "Provide a reversal reason" unless reason.is_a?(String) && reason.present?
 
-        record = CheckCatchUp.where(company:).lock.find(id)
+        record = CheckCatchUp.where(company:).lock.find(parse_id(id))
         raise Error, "Already reversed" if record.reversed_at
 
         check = record.non_employee_check
@@ -76,10 +79,11 @@ module CheckCatchUps
           raise Error, "Cannot reverse a voided, corrected or reconciled check or one with payment evidence"
         end
 
+        metadata = payment_metadata(record, check)
         check.update!(paid_at: nil, paid_by: nil, payment_date: record.original_date, issued_outside_app: false)
         check.payroll_liability_check_allocations.where(id: record.created_allocation_ids).delete_all
         record.update!(reversed_at: Time.current, reversed_by: actor, reversal_reason: reason.strip)
-        audit!("reversed", record, payment_id: check.id, reason:, removed_allocation_ids: record.created_allocation_ids)
+        audit!("reversed", record, **metadata, reason: record.reversal_reason, removed_allocation_ids: record.created_allocation_ids)
         record
       end
     end
@@ -135,12 +139,16 @@ module CheckCatchUps
       if row["collision"] && !(reason.is_a?(String) && reason.present? && choice[:separate_instrument] == true)
         raise Error, "Confirm a separate instrument with a reason for each collision"
       end
-      date = parse_date(choice.fetch(:assumed_date, row["assumed_date"]))
+      date = parse_date(choice[:assumed_date].nil? ? row["assumed_date"] : choice[:assumed_date])
+      if row["link"] && date < Date.iso8601(row.fetch("end_date"))
+        raise Error, "The payment date cannot precede the linked payroll's end date"
+      end
       if row["tax_year_1099"] && choice[:approve_1099] != true
         raise Error, "Approve the 1099 effect for this check"
       end
 
       { "assumed_date" => date.iso8601, "tax_year_1099" => (date.year if row["tax_year_1099"]),
+        "year_change" => row["original_year"].present? && row["original_year"] != date.year,
         "approve_1099" => choice[:approve_1099] == true,
         "separate_instrument" => row["collision"].present?, "separate_reason" => (reason.strip if row["collision"]) }
     end
@@ -153,7 +161,9 @@ module CheckCatchUps
       CheckWriteLock.lock!(company_id: company.id, pay_period_ids: periods)
       checks = NonEmployeeCheck.where(company:, id: ids).order(:id).lock.index_by(&:id)
       current = Selection.new(company:, cutoff: parse_date(preview.cutoff)).rows(ids:)
-      unless current == rows.map { |row| row.except("decision") }
+      # The saved flag reflects the edited date. Compare the underlying years
+      # (original_year and assumed_date) and all other frozen inputs.
+      unless current.map { |row| row.except("year_change") } == rows.map { |row| row.except("decision", "year_change") }
         raise Stale, "The checks or payroll changed. Review a new preview."
       end
       checks
@@ -173,7 +183,7 @@ module CheckCatchUps
       record = CheckCatchUp.create!(company:, preview:, non_employee_check: check, pay_period_id: row["pay_period_id"],
         recorded_by: actor, confirmed_by:, note:, original_date: row["original_date"], assumed_date: date,
         created_allocation_ids: created_ids, recorded_digest: Selection.digest(check.reload))
-      audit!("recorded", record, payment_id: check.id, preview_id: preview.id, decision: row["decision"], created_allocation_ids: created_ids)
+      audit!("recorded", record, **payment_metadata(record, check), decision: row["decision"], created_allocation_ids: created_ids)
       record
     end
 
@@ -187,9 +197,15 @@ module CheckCatchUps
         RemittanceSettlement.unresolved_for_period(period, category: FitLinks::CATEGORY, authority: FitLinks::AUTHORITY).exists?
     end
 
+    def payment_metadata(record, check)
+      { payment_id: check.id, pay_period_id: record.pay_period_id || check.pay_period_id, preview_id: record.preview_id,
+        subject_name: check.payable_to, confirmed_by: record.confirmed_by, note: record.note,
+        original_date: record.original_date, issued_outside_app: check.issued_outside_app? }
+    end
+
     def audit!(action, record, metadata)
       AuditLog.record!(user: actor, organization_id: company.organization_id, company_id: company.id,
-        action: "check_catch_ups##{action}", record_type: record.class.name, record_id: record.id, metadata:)
+        action: "check_catch_ups##{action}", record_type: record.class.name, record_id: record.id, subject_name: metadata[:subject_name], metadata:)
     end
   end
 end

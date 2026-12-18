@@ -43,6 +43,7 @@ class NonEmployeeCheck < ApplicationRecord
   has_many :payroll_liability_check_allocations,
            inverse_of: :non_employee_check,
            dependent: :restrict_with_error
+  has_many :check_catch_ups, dependent: :restrict_with_error
   has_one :current_catch_up, -> { current }, class_name: "CheckCatchUp"
   has_one :non_employee_check_supersession, dependent: :restrict_with_error
   has_many :check_reconciliation_events, dependent: :restrict_with_error

@@ -684,6 +684,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_150000) do
     t.index ["company_id"], name: "index_check_catch_up_previews_on_company_id"
     t.index ["created_by_id"], name: "index_check_catch_up_previews_on_created_by_id"
     t.index ["id", "company_id"], name: "index_check_catch_up_previews_on_id_and_company_id", unique: true
+    t.check_constraint "executed_at IS NULL OR saved_at IS NOT NULL", name: "check_catch_up_preview_execution"
   end
 
   create_table "check_catch_ups", force: :cascade do |t|

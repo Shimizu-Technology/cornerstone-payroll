@@ -75,11 +75,66 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect(AuditLog.where(action: "check_catch_ups#reversed", record_id: record.id)).to exist
   end
 
+  it "audits each step once and shows the original confirmation and trimmed reason in pay run Activity" do
+    payment = fit_check(nil, payment_date: period.pay_date)
+    post "#{endpoint}/preview", params: { cutoff: today }, as: :json
+    draft_id = response.parsed_body.fetch("id")
+    post "#{endpoint}/save_preview", params: { preview_id: draft_id, selections: [ { id: payment.id } ] }, as: :json
+    post "#{endpoint}/execute", params: { preview_id: response.parsed_body.fetch("id"), confirmed_by: "staff", note: " Paper log " }, as: :json
+    id = response.parsed_body.fetch("records").sole.fetch("id")
+    post "#{endpoint}/#{id}/reverse", params: { reason: " Wrong check " }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+
+    logs = AuditLog.where(company_id: company.id).where("action LIKE 'check_catch_ups#%'").order(:id)
+    expect(logs.pluck(:action)).to eq(%w[check_catch_ups#preview check_catch_ups#saved check_catch_ups#recorded check_catch_ups#reversed])
+    expect(logs.first.record_id).to eq(draft_id)
+    feed = RecordActivityQuery.new(record_type: "pay_periods", company_id: company.id, record_id: period.id).call
+    expect(feed.where(record_type: "CheckCatchUp", record_id: id)).to match_array(logs.last(2))
+    logs.last(2).each do |log|
+      expect(log.subject_name).to eq(payment.payable_to)
+      expect(log.metadata).to include("pay_period_id" => period.id, "subject_name" => payment.payable_to,
+        "confirmed_by" => "staff", "note" => "Paper log", "original_date" => period.pay_date.iso8601, "issued_outside_app" => true)
+    end
+    expect(logs.last.metadata["reason"]).to eq("Wrong check")
+  end
+
+  it "protects provenance and rejects malformed reversal ids" do
+    record = execute(save(check)).sole
+    expect { workflow.reverse!(id: "#{record.id}oops", reason: "Wrong check") }.to raise_error(CheckCatchUps::Workflow::Error, /valid record/)
+    expect { record.update!(note: "Amended") }.to raise_error(ActiveRecord::ReadonlyAttributeError)
+    expect(record.reload).to have_attributes(note: "Confirmed against paper log", reversed_at: nil)
+  end
+
+  it "rejects execution timestamps on unsaved previews even through SQL" do
+    draft = workflow.preview!(cutoff: today)
+    expect do
+      ApplicationRecord.transaction(requires_new: true) { draft.update_columns(executed_at: Time.current) }
+    end.to raise_error(ActiveRecord::StatementInvalid, /check_catch_up_preview_execution/)
+  end
+
+  it "retains even reversed history when deleting a check or its draft run" do
+    run = create(:pay_period, company:)
+    check.update!(pay_period: run)
+    record = execute(save(check)).sole
+    expect(record.pay_period_id).to be_nil
+    expect(AuditLog.find_by!(action: "check_catch_ups#recorded", record_id: record.id).metadata["pay_period_id"]).to eq(run.id)
+    reverse(record)
+    expect(check.reload.destroy).to be(false)
+    expect(check.errors[:base]).to be_present
+    expect(run.reload.deletion_blocker).to match(/retained payroll or payment evidence/)
+    expect(run.destroy).to be(false)
+  end
+
+  it "uses the Guam creation date when the client sends a null assumed date" do
+    expect(save(check, assumed_date: nil).rows.sole.dig("decision", "assumed_date")).to eq(today.iso8601)
+  end
+
   it "links and pays a tracked FIT check in one transaction and removes only its own link" do
     record = execute(save(fit)).sole
     expect(fit.reload.paid_at).to be_present
     expect(record.created_allocation_ids).to eq(fit.payroll_liability_check_allocations.ids).and be_present
     reverse(record)
+    expect(period.check_catch_ups).to contain_exactly(record)
     expect(fit.reload.payroll_liability_check_allocations).to be_empty
   end
 
@@ -155,7 +210,8 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
       workflow.save!(preview_id: draft.id, selections: [ { id: printed.id, approve_1099: true }, { id: named.id } ])
     end.to raise_error(CheckCatchUps::Workflow::Error, /1099/)
     preview = save(printed, assumed_date: "2026-12-31", approve_1099: true)
-    expect(preview.rows.sole.dig("decision", "tax_year_1099")).to eq(2026)
+    expect(preview.rows.sole["year_change"]).to be(false)
+    expect(preview.rows.sole["decision"]).to include("tax_year_1099" => 2026, "year_change" => false)
     execute(preview)
     expect(printed.reload).to have_attributes(printed_at: 1.month.ago, print_count: 2, issued_outside_app: false,
       payment_date: Date.new(2026, 12, 31))
@@ -274,6 +330,34 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect { save(split) }.to raise_error(CheckCatchUps::Workflow::Error, /invalid_allocation/)
   end
 
+  it "never offers a November 30 payroll for a $100 check created June 30 UTC and dated July 1 in Guam" do
+    payroll(Date.new(2026, 11, 30))
+    payment = fit_check(nil, created_at: Time.utc(2026, 6, 30, 16), payment_date: Date.new(2026, 7, 1))
+    row = workflow.preview!(cutoff: today).rows.sole
+    expect(row).to include("assumed_date" => "2026-07-01", "exclusion" => "no_unique_fit_balance")
+    expect(row).not_to have_key("pay_period_id")
+    expect { save(payment) }.to raise_error(CheckCatchUps::Workflow::Error, /no_unique/)
+  end
+
+  it "bounds FIT links by both dates and includes the Guam creation day itself" do
+    payment = fit_check(nil, created_at: Time.utc(2026, 8, 14, 16), payment_date: period.end_date - 1)
+    expect { save(payment) }.to raise_error(CheckCatchUps::Workflow::Error, /no_unique/)
+    payment.update!(payment_date: period.end_date, created_at: Time.utc(2026, 8, 14, 12))
+    expect { save(payment) }.to raise_error(CheckCatchUps::Workflow::Error, /no_unique/)
+    payment.update!(created_at: Time.utc(2026, 8, 14, 16))
+    expect(save(payment).rows.sole["pay_period_id"]).to eq(period.id)
+    expect { save(payment, assumed_date: period.end_date - 1) }.to raise_error(CheckCatchUps::Workflow::Error, /precede/)
+  end
+
+  it "checks competitors after the cutoff without offering them, including at execution" do
+    fit.update!(created_at: 2.days.ago)
+    draft = workflow.preview!(cutoff: today - 1)
+    saved = workflow.save!(preview_id: draft.id, selections: [ { id: fit.id } ])
+    fit_check(nil)
+    expect { execute(saved) }.to raise_error(CheckCatchUps::Workflow::Stale)
+    expect(workflow.preview!(cutoff: today - 1).rows.sole).to include("id" => fit.id, "exclusion" => "ambiguous_fit_checks")
+  end
+
   it "requires the exact unreserved balance, one active payroll and a fresh preview" do
     standalone = fit_check(nil)
     expect { save(standalone) }.to raise_error(CheckCatchUps::Workflow::Error, /no_unique/)
@@ -375,13 +459,16 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
 
   it "accepts a real receipt for the exact numbered catch-up instrument only" do
     activate
-    fit.update!(check_number: "314")
+    fit.update!(check_number: "00314")
     execute(save(fit))
     attach(fit, reference: "315")
     expect(response).to have_http_status(:unprocessable_entity)
-    expect { attach(fit, instrument_check_id: nil) }.not_to change(NonEmployeeCheck, :count)
+    expect { attach(fit, instrument_check_id: nil, reference: "314") }.not_to change(NonEmployeeCheck, :count)
     expect(response).to have_http_status(:created), response.body
     expect(RemittanceSettlement.sole.instrument_check).to eq(fit)
+    expect { attach(fit) }.not_to change(RemittanceSettlement, :count)
+    expect(response).to have_http_status(:conflict)
+    expect(response.parsed_body["code"]).to eq("duplicate_remittance_receipt")
   end
 
   it "refuses named or competing pending proof, including proof arriving before reversal" do
@@ -410,6 +497,14 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     records.each { |record| expect { reverse(record) }.to raise_error(CheckCatchUps::Workflow::Error) }
     reconciled.update_columns(paid_at: nil, paid_by_id: nil, issued_outside_app: false)
     expect { save(reconciled) }.to raise_error(CheckCatchUps::Workflow::Error, /reconciliation/)
+  end
+
+  it "reports voided unnumbered catch-ups as voided in the register and totals" do
+    execute(save(check))
+    check.reload.void!(reason: "Bank void")
+    register = CheckRegisterService.new(company:, from: today, to: today, status: "voided").call
+    expect(register[:rows].sole).to include(source_id: check.id, status: "voided", reconciliation_status: "reconciled")
+    expect(register.dig(:summary, :by_status, "voided", :count)).to eq(1)
   end
 
   it "keeps unnumbered issues out of outstanding, clearing, replacement and numbering even on a demo", :demo do

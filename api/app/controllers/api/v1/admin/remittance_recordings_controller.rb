@@ -118,6 +118,7 @@ module Api
             next_page: (page + 1 if settlements.length > PAGE_SIZE),
             periods: [],
             reservations: [],
+            catch_up_instruments: [],
             settlements: settlements.first(PAGE_SIZE).map { |settlement| settlement_payload(settlement) }
           }
         end

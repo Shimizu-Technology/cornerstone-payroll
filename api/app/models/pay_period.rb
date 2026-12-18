@@ -90,6 +90,7 @@ class PayPeriod < ApplicationRecord
   has_many :time_tracking_imports, dependent: :destroy
   has_many :payroll_review_packages, dependent: :destroy
   has_one :payroll_run_receipt, dependent: :restrict_with_error
+  has_many :check_catch_ups, dependent: :restrict_with_error
   has_many :non_employee_checks, dependent: :destroy
   has_many :check_print_runs, dependent: :restrict_with_error
   has_many :check_print_generations, dependent: :restrict_with_error
@@ -350,7 +351,8 @@ class PayPeriod < ApplicationRecord
     # Check all declared retained associations before dependent destroy callbacks
     # can touch source documents, paychecks or their entered hours.
     retained = self.class.reflect_on_all_associations.select { |association| association.options[:dependent].in?([ :restrict_with_error, :restrict_with_exception ]) }
-    if retained.any? { |reflection| association(reflection.name).scope.exists? }
+    # Non-FIT catch-ups name the run only through the check, even after reversal.
+    if non_employee_checks.joins(:check_catch_ups).exists? || retained.any? { |reflection| association(reflection.name).scope.exists? }
       return "This run is linked to retained payroll or payment evidence. Keep it for its payroll history, or ask an admin."
     end
     if PayrollItem.reflect_on_all_associations.any? { |reflection| reflection.options[:dependent].in?([ :restrict_with_error, :restrict_with_exception ]) && payroll_items.joins(reflection.name).exists? }

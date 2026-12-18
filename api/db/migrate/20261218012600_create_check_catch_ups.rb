@@ -14,6 +14,7 @@ class CreateCheckCatchUps < ActiveRecord::Migration[8.1]
       t.jsonb :rows, null: false
       t.datetime :saved_at
       t.datetime :executed_at
+      t.check_constraint "executed_at IS NULL OR saved_at IS NOT NULL", name: :check_catch_up_preview_execution
       t.timestamps
       t.index %i[id company_id], unique: true
     end
@@ -65,6 +66,7 @@ class CreateCheckCatchUps < ActiveRecord::Migration[8.1]
   end
 
   def down
+    execute "SET LOCAL lock_timeout = '5s'"
     execute "SET LOCAL app.rls_mode = 'system'"
     execute "LOCK TABLE check_catch_ups IN ACCESS EXCLUSIVE MODE"
     if connection.select_value("SELECT EXISTS (SELECT 1 FROM check_catch_ups)")
@@ -73,6 +75,7 @@ class CreateCheckCatchUps < ActiveRecord::Migration[8.1]
 
     remove_check_constraint :non_employee_checks, name: PAPER
     add_check_constraint :non_employee_checks, ORDINARY, name: PAPER
+    remove_check_constraint :non_employee_checks, name: :non_employee_checks_outside_issue_check
     remove_column :non_employee_checks, :issued_outside_app
     TABLES.reverse_each { |table| drop_table table }
   end
