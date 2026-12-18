@@ -44,8 +44,16 @@ module Timekeeping
       return nil unless %w[phone kiosk].include?(capture_channel)
       return nil unless shift.completed? && %w[phone kiosk].include?(shift.entry_source)
 
+      # AIRE's ceiling is the elapsed shift, clock-in to clock-out including
+      # every break, not the net worked time: a 7h45m shift with a 30-minute
+      # unpaid lunch is 8h15m long and stays in review under an 8h maximum.
       worked_seconds = shift.worked_seconds.to_i
-      return nil unless worked_seconds.positive? && worked_seconds <= rules.auto_approve_max_minutes * 60
+      return nil unless worked_seconds.positive?
+      return nil unless shift.clocked_in_at && shift.clocked_out_at
+
+      # Rounded like every other shift interval, so a fraction over the maximum isn't cut off.
+      elapsed_seconds = TimekeepingShift.rounded_interval_seconds(shift.clocked_in_at, shift.clocked_out_at)
+      return nil unless elapsed_seconds.positive? && elapsed_seconds <= rules.auto_approve_max_minutes * 60
 
       return nil if TimekeepingShiftAutoClosure.exists?(company_id: company.id, shift_id: shift.id)
       return nil if TimekeepingRecoveryEvent.exists?(company_id: company.id, shift_id: shift.id)

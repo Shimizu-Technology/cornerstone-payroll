@@ -180,19 +180,29 @@ function FeedbackToast({ entry, dismiss }: { entry: FeedbackEntry; dismiss: (id:
   </div>;
 }
 
-/** Explicit replacement for transient action banners; rich details are preserved. */
-export function ActionFeedback({ tone, message, children, retryKey }: FeedbackInput & { retryKey?: number }) {
+/**
+ * Explicit replacement for transient action banners; rich details are preserved.
+ * A success toast normally outlives its source; with withdrawOnClear, clearing
+ * the message also removes the toast (for a page that shows an inline notice instead).
+ */
+export function ActionFeedback({ tone, message, children, retryKey, withdrawOnClear = false }: FeedbackInput & { retryKey?: number; withdrawOnClear?: boolean }) {
   const feedback = useContext(FeedbackContext);
   const owner = useId();
   const content = useRef(children);
   content.current = children;
   const publish = feedback?.publish;
   const release = feedback?.release;
+  const dismissNotice = feedback?.dismissNotice;
+  const cleared = useRef(false);
+  cleared.current = withdrawOnClear && !message.trim();
   useEffect(() => {
-    if (!message.trim() || !publish || !release) return;
+    if (!message.trim() || !publish || !release || !dismissNotice) return;
     publish({ tone, message }, owner, () => content.current);
-    return () => release(owner);
-  }, [message, owner, publish, release, tone, retryKey]);
+    return () => {
+      if (cleared.current) dismissNotice({ tone, message }, owner);
+      else release(owner);
+    };
+  }, [dismissNotice, message, owner, publish, release, tone, retryKey]);
   if (feedback || !message.trim()) return null;
   // Standalone tests and server-rendered components retain readable feedback.
   return <div role={tone === 'error' ? 'alert' : 'status'}>{children || message}</div>;

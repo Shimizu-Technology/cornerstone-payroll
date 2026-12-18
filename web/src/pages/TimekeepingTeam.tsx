@@ -616,7 +616,8 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     setSwitchSaving(true);
     setSwitchError('');
     try {
-      const result = await timekeepingScheduleApi.staffSwitchCategory({
+      // Staff record under /admin, client portal managers under /client (AP-5).
+      const result = await workspaceApi.staffSwitchCategory({
         employee_id: switchTarget.employeeId, shift_id: switchTarget.shiftId, action_key: actionKeyRef.current,
         work_category_id: switchCategoryId, switched_at: at, reason: switchReason.trim(),
       });
@@ -627,7 +628,9 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
       await load(weekStart, true);
     } catch (err) {
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = newActionKey();
-      setSwitchError(punchErrorMessage(err));
+      setSwitchError(audience === 'client' && errorCode(err) === 'period_locked'
+        ? CLIENT_LOCKED_MESSAGE
+        : punchErrorMessage(err));
     } finally {
       setSwitchSaving(false);
     }

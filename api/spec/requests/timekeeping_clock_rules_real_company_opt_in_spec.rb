@@ -373,8 +373,8 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
         expect(response).to have_http_status(:ok), response.body
         client_row = response.parsed_body.fetch("working").sole
         expect(client_row).to include("work_category_name" => "Phones")
-        # The client manager sees the live category, but gets no switcher until AP-5.
-        expect(client_row).not_to have_key("allowed_work_categories")
+        # The client manager sees the live category and, since AP-5, the categories to switch to.
+        expect(client_row.fetch("allowed_work_categories").pluck("name")).to contain_exactly("Desk", "Phones")
       end
       at(15, 12) { clock_out!("on-out") }
 
@@ -515,10 +515,10 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
       expect(ModuleSwitch).to held.call.at_least(:once)
       at(16, 11) { clock_out!("lock-out") }
 
-      # The batch holds it on creation, on every row's decision, and at finalization.
+      # The batch holds it once for its whole transaction, and again on every row's decision.
       spy_on_switch.call
       batch_id = at(16, 11, 5) { bulk_approve("client", "lock-batch", [ shift_id ]).dig("batch", "id") }
-      expect(ModuleSwitch).to held.call.at_least(3).times
+      expect(ModuleSwitch).to held.call.at_least(2).times
 
       spy_on_switch.call
       at(16, 11, 6) do
@@ -593,6 +593,11 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
     end
 
     it "refuses the rest of a batch once clock rules is switched off part-way, and keeps the saved part undoable" do
+      # A new batch is all or nothing in one transaction that holds clock rules throughout; only a
+      # batch an earlier release left unfinished still runs row by row, as here.
+      allow_any_instance_of(Timekeeping::ShiftReview).to receive(:process_atomic_review_batch) do |service, **kwargs|
+        service.send(:process_review_batch, **kwargs)
+      end
       schedule!("2026-12-16", 540, 660)
       schedule!("2026-12-17", 540, 660)
       first_id = at(16, 9) { clock_in!("mid-1-in") }
@@ -657,6 +662,11 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
     end
 
     it "keeps refusing the rest of a batch after a switch-off even if clock rules reopens before the next row" do
+      # A new batch is all or nothing in one transaction that holds clock rules throughout; only a
+      # batch an earlier release left unfinished still runs row by row, as here.
+      allow_any_instance_of(Timekeeping::ShiftReview).to receive(:process_atomic_review_batch) do |service, **kwargs|
+        service.send(:process_review_batch, **kwargs)
+      end
       %w[2026-12-16 2026-12-17 2026-12-18].each { |day| schedule!(day, 540, 660) }
       ids = [ 16, 17, 18 ].map do |day|
         id = at(day, 9) { clock_in!("reopen-#{day}-in") }
@@ -708,6 +718,11 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
         payload = { action_key: "int-batch", review_status: "approved", reason: "Verified",
                     items: [ bulk_item("admin", first_id), bulk_item("admin", second_id) ] }.to_json
         interrupted = Class.new(StandardError)
+        # The interrupted request ran row by row, as the release before all-or-nothing batches did;
+        # the retry takes today's path, which finds the unfinished batch and resumes it.
+        allow_any_instance_of(Timekeeping::ShiftReview).to receive(:process_atomic_review_batch) do |service, **kwargs|
+          service.send(:process_review_batch, **kwargs)
+        end
 
         # The first request saves Shift A's decision in the batch, then dies before Shift B and finalization.
         # The retry passes the batch check, then clock rules closes before its first row.
@@ -738,6 +753,7 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
         end
 
         phase = :retry
+        allow_any_instance_of(Timekeeping::ShiftReview).to receive(:process_atomic_review_batch).and_call_original
         post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(manager)
         expect(response).to have_http_status(:ok), response.body
         expect(response.parsed_body["summary"]).to include("requested" => 2, "saved" => 0, "replayed" => 1, "refused" => 1)
@@ -780,6 +796,11 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
         payload = { action_key: "lost-batch", review_status: "approved", reason: "Verified",
                     items: [ bulk_item("admin", first_id), bulk_item("admin", second_id) ] }.to_json
         interrupted = Class.new(StandardError)
+        # The interrupted request ran row by row, as the release before all-or-nothing batches did;
+        # the retry takes today's path, which finds the unfinished batch and resumes it.
+        allow_any_instance_of(Timekeeping::ShiftReview).to receive(:process_atomic_review_batch) do |service, **kwargs|
+          service.send(:process_review_batch, **kwargs)
+        end
         rows_decided = 0
         allow_any_instance_of(Timekeeping::ShiftReview).to receive(:decide_shift!).and_wrap_original do |original, **kwargs|
           raise interrupted, "connection lost" if kwargs[:review_batch_id] && (rows_decided += 1) == 2
@@ -796,6 +817,8 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
         end
 
         # The reviewer loses the Front Office group (keeping Back Office), then retries.
+        allow_any_instance_of(Timekeeping::ShiftReview).to receive(:process_atomic_review_batch).and_call_original
+
         TenantScope.with_company(company.id) do
           TimekeepingReviewGroupReviewer.find_by!(company_id: company.id, review_group_id: team[:group].id, user_id: manager.id)
             .update!(status: "revoked", revoked_at: Time.current, revoked_by_user: org_admin)
@@ -824,6 +847,11 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
     end
 
     it "withholds a row saved earlier in the same batch once the reviewer loses its group mid-batch" do
+      # A new batch is all or nothing in one transaction that holds clock rules throughout; only a
+      # batch an earlier release left unfinished still runs row by row, as here.
+      allow_any_instance_of(Timekeeping::ShiftReview).to receive(:process_atomic_review_batch) do |service, **kwargs|
+        service.send(:process_review_batch, **kwargs)
+      end
       TenantScope.with_company(company.id) do
         back = TimekeepingReviewGroup.create!(company: company, name: "Back Office", status: "active", created_by_user: org_admin)
         TimekeepingReviewGroupReviewer.create!(company: company, review_group: back, user: manager, status: "active",
@@ -940,6 +968,75 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
     ensure
       3.times { release&.push(true) }
       holders&.each { |thread| thread.join(2) }
+    end
+
+    it "lets a client manager switch a worker's work category in their own company only, never as a viewer or once clock rules is off (AP-5)" do
+      path = "/api/v1/client/timekeeping_team/staff_assisted_category_switches"
+      turn_clock_rules_on!(neighbor)
+      schedule!("2026-12-15", 540, 660)
+      schedule!("2026-12-15", 540, 660, target: neighbor)
+      own_shift = at(15, 9) { clock_in!("cs-in") }
+      neighbor_shift = at(15, 9) { clock_in!("cs-nb-in", neighbor) }
+      switch_body = lambda do |target, shift_id, action_key, minute|
+        { employee_id: team(target)[:employee].id, shift_id: shift_id, action_key: action_key,
+          work_category_id: team(target)[:phones].id.to_s, switched_at: guam.local(2026, 12, 15, 10, minute).iso8601,
+          reason: "Moved to the phones" }.to_json
+      end
+      switch_count = ->(target) { TenantScope.with_company(target.id) { TimekeepingWorkCategorySwitch.where(company_id: target.id).count } }
+      viewer = create(:user, role: :client, client_access_level: "viewer", organization: organization, company: company,
+        email: "viewer@acceptance-co.example", clerk_id: "user_ap5_client_viewer").tap do |user|
+        CompanyAssignment.create!(user: user, company: company)
+      end
+
+      at(15, 10, 30) do
+        # (b) Company B (same organization, clock rules on too): not listed and not switchable, by either company header.
+        post path, params: switch_body.call(neighbor, neighbor_shift, "x-nb-header", 0), headers: client_headers(target: neighbor)
+        expect(response).to have_http_status(:forbidden), response.body
+        post path, params: switch_body.call(neighbor, neighbor_shift, "x-own-header", 0), headers: client_headers
+        expect(response).to have_http_status(:not_found), response.body
+        expect(response.parsed_body["code"]).to eq("employee_not_found")
+        get "/api/v1/client/timekeeping_team/whos_working", headers: client_headers
+        expect(response.parsed_body.fetch("working").pluck("shift_id")).to eq([ own_shift.to_s ])
+        expect(switch_count.call(neighbor)).to eq(0)
+
+        # (c) A client viewer is refused with no write, and so is a Sign in as session.
+        post path, params: switch_body.call(company, own_shift, "viewer-switch", 0),
+          headers: bearer(viewer.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
+            .merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:forbidden), response.body
+        post path, params: switch_body.call(company, own_shift, "act-switch", 0),
+          headers: bearer(client_manager.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true, act: { "sub" => "user_support" })
+            .merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+        expect(response).to have_http_status(:forbidden), response.body
+        expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
+        expect(switch_count.call(company)).to eq(0)
+
+        # (a) The client manager switches their own worker at Company A.
+        post path, params: switch_body.call(company, own_shift, "client-switch", 0), headers: client_headers
+        expect(response).to have_http_status(:created), response.body
+        expect(response.parsed_body).to include("action" => "staff_assisted_switch_work_category", "saved" => true)
+        expect(response.parsed_body.dig("switch", "to_work_category_name")).to eq("Phones")
+        expect(switch_count.call(company)).to eq(1)
+        TenantScope.with_company(company.id) do
+          row = TimekeepingWorkCategorySwitch.find_by!(company_id: company.id, client_action_key: "client-switch")
+          expect(row).to have_attributes(actor_user_id: client_manager.id, capture_channel: "manual_recovery", shift_id: own_shift.to_i)
+        end
+        post path, params: switch_body.call(company, own_shift, "client-switch", 0), headers: client_headers
+        expect(response).to have_http_status(:created)
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        expect(switch_count.call(company)).to eq(1)
+      end
+
+      # (d) Clock rules off for Company A: refused, nothing written.
+      turn_clock_rules_off!
+      at(15, 10, 50) do
+        post path, params: switch_body.call(company, own_shift, "client-switch-off", 40), headers: client_headers
+        expect(response).to have_http_status(:not_found), response.body
+        expect(response.parsed_body["code"]).to eq("module_switched_off")
+        get "/api/v1/client/timekeeping_team/whos_working", headers: client_headers
+        expect(response.parsed_body.fetch("working").sole).not_to have_key("allowed_work_categories")
+      end
+      expect(switch_count.call(company)).to eq(1)
     end
 
     it "keeps a client manager of one company out of another company that also has clock rules on" do

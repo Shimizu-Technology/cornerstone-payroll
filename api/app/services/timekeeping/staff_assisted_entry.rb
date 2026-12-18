@@ -256,7 +256,10 @@ module Timekeeping
     # Records the work category switch a worker missed on their open shift
     # (p3.02, #875), at `switched_at` (now, or when they actually changed
     # work), authored by the reviewer with a reason. The shift is read and
-    # authorized like a staff clock-out.
+    # authorized like a staff clock-out. Staff and, since AP-5, client portal
+    # managers of their own company (a client viewer never reaches here), only
+    # where clock rules are available; timekeeping.clock_rules is held FOR
+    # SHARE right after Phone clock until the switch commits.
     def switch_work_category!(company:, actor:, employee_id:, shift_id:, action_key:, work_category_id:, switched_at:, reason:,
       impersonated: false)
       refuse_impersonation!(impersonated)
@@ -267,20 +270,15 @@ module Timekeeping
       normalized_reason = normalize_reason!(reason)
       requested_category = work_category_id.to_s.strip
 
-      if client_manager_company_scope? || !Timekeeping::ClockRules.available?(company)
-        raise ModuleSwitch::Off, "Work category switches are off for this company"
-      end
+      raise ModuleSwitch::Off, "Work category switches are off for this company" unless Timekeeping::ClockRules.available?(company)
 
-      with_locked_context(company: company, actor: actor, employee_id: parsed_employee_id, clocked_in_at: nil) do |ctx|
-        # Demo-only (p3.02), checked again on the locked company row.
-        raise ModuleSwitch::Off, "Work category switches are off for this company" unless Timekeeping::ClockRules.available?(ctx[:company])
-
+      with_locked_context(company: company, actor: actor, employee_id: parsed_employee_id, clocked_in_at: nil, hold_clock_rules: true) do |ctx|
         shift = ctx[:subject].shifts.where(company_id: ctx[:company].id).lock("FOR UPDATE").find_by(id: parsed_shift_id)
         unless shift
           authorize_worker_group!(ctx[:company], ctx[:subject], ctx[:assigned_group_ids], Time.current)
           raise NotFoundError.new("shift_not_found", "That shift wasn't found for this worker.")
         end
-        unless Timekeeping::ShiftReview.shift_accessible_to_reviewer?(shift: shift, assigned_group_ids: ctx[:assigned_group_ids], lock: "FOR SHARE")
+        unless Timekeeping::ShiftReview.shift_accessible_to_reviewer?(shift: shift, assigned_group_ids: ctx[:assigned_group_ids], allow_unassigned: client_manager_company_scope?, lock: "FOR SHARE")
           raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group for that time.")
         end
 
@@ -849,7 +847,10 @@ module Timekeeping
       Result.new(status_code: status, payload: payload, replayed: false)
     end
 
-    def with_locked_context(company:, actor:, employee_id:, clocked_in_at:)
+    # hold_clock_rules: also holds the open timekeeping.clock_rules switch
+    # (FOR SHARE) right after Phone clock, before any worker lock; raises
+    # ModuleSwitch::Off when the company isn't opted in.
+    def with_locked_context(company:, actor:, employee_id:, clocked_in_at:, hold_clock_rules: false)
       raise ForbiddenError if Current.view_as_grant.present?
       raise ForbiddenError unless company.is_a?(Company) && actor.is_a?(User)
 
@@ -865,6 +866,9 @@ module Timekeeping
             locked_company.association(:organization).target = locked_organization
 
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+              if hold_clock_rules && !(Timekeeping::ClockRules.available?(locked_company) && Timekeeping::ClockRules.hold_opt_in?(locked_company))
+                raise ModuleSwitch::Off, "Work category switches are off for this company"
+              end
               locked_employee = Employee.lock("FOR SHARE").find_by(id: employee_id, company_id: locked_company.id)
               fresh_actor = User.lock("FOR SHARE").find_by(id: actor.id)
               locked_company.company_assignments.where(user_id: fresh_actor&.id).lock("FOR SHARE").load

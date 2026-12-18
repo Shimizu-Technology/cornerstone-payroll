@@ -309,20 +309,27 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("invalid_reason")
 
-      bulk(items, "Matches the posted schedule", key: "bulk-week-49")
+      # All or nothing: one stale, one out-of-group and one self-review row save none of the five.
+      bulk(items, "Matches the posted schedule", key: "bulk-week-49-all")
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to include("code" => "bulk_review_refused", "requested" => 5, "saved" => 0)
+      refused = response.parsed_body["refused"].to_h { |row| [ row["shift_id"], row["code"] ] }
+      expect(refused).to eq(second => "stale_review_revision", bens => "review_group_unauthorized", raes => "self_review_forbidden")
+      TenantScope.with_company(demo_company.id) do
+        expect(TimekeepingShiftReviewDecision.where(company_id: demo_company.id, shift_id: [ first, third ])).to be_empty
+      end
+
+      eligible = [ items[0], items[2] ]
+      bulk(eligible, "Matches the posted schedule", key: "bulk-week-49")
       expect(response).to have_http_status(:ok), response.body
       body = response.parsed_body
-      expect(body["summary"]).to eq({ "requested" => 5, "saved" => 2, "replayed" => 0, "refused" => 3 }), body["results"].to_json
+      expect(body["summary"]).to eq({ "requested" => 2, "saved" => 2, "replayed" => 0, "refused" => 0 }), body["results"].to_json
       outcomes = body["results"].to_h { |row| [ row["shift_id"], row ] }
       expect(outcomes[first]).to include("outcome" => "saved", "review_status" => "approved", "decision_number" => 1)
       expect(outcomes[third]).to include("outcome" => "saved")
-      expect(outcomes[second]).to include("outcome" => "refused", "code" => "stale_review_revision")
-      expect(outcomes[second]["details"]).to include("current_correction_revision" => 1, "expected_correction_revision" => 0)
-      expect(outcomes[bens]).to include("outcome" => "refused", "code" => "review_group_unauthorized")
-      expect(outcomes[raes]).to include("outcome" => "refused", "code" => "self_review_forbidden")
 
-      bulk(items, "Matches the posted schedule", key: "bulk-week-49")
-      expect(response.parsed_body["summary"]).to include("saved" => 0, "replayed" => 2, "refused" => 3)
+      bulk(eligible, "Matches the posted schedule", key: "bulk-week-49")
+      expect(response.parsed_body["summary"]).to include("saved" => 0, "replayed" => 2, "refused" => 0)
 
       # A single stale save is refused with what changed, never applied over the newer edit.
       decide(second, "approved", "Looks right", items[1].except(:shift_id))
@@ -348,7 +355,7 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
         [ "Decision 2: needs correction (bulk)", "Wrong day, send back", "Rita Reviewer", "bulk_review" ]
       ])
 
-      bulk(Array.new(51) { |index| { shift_id: index + 1 } }, "Too many")
+      bulk(Array.new(101) { |index| { shift_id: index + 1 } }, "Too many")
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["code"]).to eq("invalid_bulk_items")
     end
@@ -406,7 +413,8 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
       expect(response.parsed_body["code"]).to eq("period_lock_override_unauthorized")
 
       bulk([ bulk_item(locked_shift) ], "Bulk in a locked week")
-      expect(response.parsed_body["results"].sole).to include("outcome" => "refused", "code" => "period_locked")
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body["refused"].sole).to include("shift_id" => locked_shift.to_s, "code" => "period_locked")
 
       correct(locked_shift, iso(3, 9), iso(3, 15), "Timesheet showed 3pm", revision, user: org_admin)
       expect(response).to have_http_status(:conflict)

@@ -132,6 +132,29 @@ RSpec.describe "Review batches stay demo-only for a real Phone clock company", t
     expect(batch_count).to eq(0)
   end
 
+  it "saves a single approval as a plain manual decision with no undoable batch while clock rules is off" do
+    shift_id = completed_shift!
+    get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(manager)
+    revision = response.parsed_body.fetch("shifts").find { |row| row["id"] == shift_id }.fetch("source_revision")
+    post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/decisions",
+      params: { action_key: "rb-single", review_status: "approved", expected_correction_revision: revision["correction_revision"],
+                expected_decision_number: revision["decision_number"], expected_revision_token: revision["revision_token"] }.to_json,
+      headers: staff_headers(manager)
+    expect(response).to have_http_status(:created), response.body
+    expect(response.parsed_body).not_to have_key("review_batch")
+    expect(response.parsed_body.dig("decision", "decision_source")).to eq("manual")
+    expect(batch_count).to eq(0)
+  end
+
+  it "allows up to 100 shifts per bulk review on the one-decision-per-shift path too" do
+    post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+      params: { action_key: "rb-too-many", review_status: "approved", reason: "Too many",
+                items: Array.new(101) { |index| { shift_id: index + 1 } } }.to_json,
+      headers: staff_headers(manager)
+    expect(response).to have_http_status(:unprocessable_content), response.body
+    expect(response.parsed_body["error"]).to eq("Select between 1 and 100 shifts.")
+  end
+
   it "keeps the per-row refusals of the p2.09 bulk review when the reviewer has lost their last review group" do
     shift_id = completed_shift!
     get "/api/v1/admin/timekeeping_reviews", headers: staff_headers(manager)

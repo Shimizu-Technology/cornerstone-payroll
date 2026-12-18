@@ -440,6 +440,8 @@ export interface TimekeepingReviewBatchItem {
   review_group_ids: number[];
   created_at: string;
   finalized_at: string | null;
+  /** When Undo closes: 15 minutes after the batch was saved (AP-5). */
+  undo_expires_at?: string | null;
   undone_at: string | null;
   undone_by_user_id: number | null;
   undone_by_name: string | null;
@@ -493,6 +495,25 @@ export interface BulkDecisionResponse {
   batch?: TimekeepingReviewBatchItem;
   summary: { requested: number; saved: number; replayed: number; refused: number };
   results: BulkDecisionResult[];
+}
+
+/** The most shifts one bulk review can save (AP-5). */
+export const BULK_REVIEW_LIMIT = 100;
+
+/** A refused row of an all-or-nothing bulk review (409 bulk_review_refused): nothing was saved. */
+export interface BulkReviewRefusedRow {
+  shift_id: string;
+  code: string;
+  message: string;
+}
+
+/** The refused rows in a bulk_review_refused error body, or null for any other error. */
+export function bulkReviewRefusedRows(err: unknown): BulkReviewRefusedRow[] | null {
+  if (reviewErrorCode(err) !== 'bulk_review_refused') return null;
+  const rows = ((err as ApiError).data as Record<string, unknown>).refused;
+  if (!Array.isArray(rows)) return [];
+  return rows.filter((row): row is BulkReviewRefusedRow =>
+    !!row && typeof row === 'object' && typeof (row as BulkReviewRefusedRow).shift_id === 'string');
 }
 
 export interface BulkDecisionItem {
@@ -589,6 +610,8 @@ export function createTimekeepingReviewsApi(base: TimekeepingReviewsBase) {
         action: 'decide_shift';
         decision: TimekeepingShiftReviewDecisionItem;
         shift: TimekeepingShiftReviewItem;
+        /** Where review batches exist, a single approval is saved as a 1-shift batch that can be undone for 15 minutes. */
+        review_batch?: TimekeepingReviewBatchItem;
       }>(`${base}/timekeeping_reviews/shifts/${shiftId}/decisions`, payload),
 
     createCorrection: (

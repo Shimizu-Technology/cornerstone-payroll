@@ -4,7 +4,7 @@ import { AlertCircle, BarChart3, Check, ClipboardCheck, Clock, RefreshCw, Slider
 import { ActionFeedback, useFeedbackState } from '@/components/ui/action-feedback';
 import { Alert } from '@/components/ui/alert';
 import { AttendanceBadge } from '@/components/timekeeping/AttendanceBadge';
-import { BulkReviewDialog, PeriodLocksPanel, ReviewBatchesPanel } from '@/components/timekeeping/ShiftReviewExtras';
+import { BulkReviewDialog, PeriodLocksPanel, ReviewBatchesPanel, SingleUndoNotice } from '@/components/timekeeping/ShiftReviewExtras';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,10 +20,12 @@ import {
 } from '@/lib/long-break-correction';
 import {
   formatSecondsAsHours,
+  BULK_REVIEW_LIMIT,
   generateReviewActionKey,
   reviewErrorCode,
   timekeepingReviewsApi,
   clientTimekeepingReviewsApi,
+  type TimekeepingReviewBatchItem,
   type OvertimeAuthorizationStatus,
   type ReviewQueueFlag,
   type ReviewQueueSort,
@@ -275,6 +277,22 @@ function TimekeepingShiftReviewContent({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkStatus, setBulkStatus] = useState<'approved' | 'needs_correction' | null>(null);
   const [batchesRefreshToken, setBatchesRefreshToken] = useState(0);
+  // The last single approval saved as an undoable 1-shift batch (AP-5), with who and which day.
+  const [singleUndo, setSingleUndo] = useState<{ batch: TimekeepingReviewBatchItem; label: string } | null>(null);
+  // Returns whether the notice is shown; it confirms the save itself.
+  const offerSingleUndo = (batch: TimekeepingReviewBatchItem | undefined, shift: TimekeepingShiftReviewItem): boolean => {
+    const offered = Boolean(batch?.reversible && batch.review_status === 'approved' && typeof reviewsApi.undoBatch === 'function'
+      && batch.undo_expires_at && Date.parse(batch.undo_expires_at) > Date.now());
+    if (!batch || !offered) return false;
+    setSingleUndo({ batch, label: `${workerDisplayName(shift)}'s shift (${formatGuamWorkDate(shift.effective.clock_in_work_date)})` });
+    return true;
+  };
+  // The toast floats over the undo notice, so only one of them is ever on screen.
+  // An approval whose notice gives way to a toast can still be undone under Recent approvals.
+  const showSavedFeedback = (message: string): void => {
+    setSingleUndo(null);
+    setFeedback(message);
+  };
   const [canCorrectLocked, setCanCorrectLocked] = useState(false);
   const [lockAcknowledged, setLockAcknowledged] = useState(false);
   const [periodLockDialogOpen, setPeriodLockDialogOpen] = useState(false);
@@ -727,7 +745,8 @@ function TimekeepingShiftReviewContent({
       });
       updateShiftInWorkspace(res.shift);
       const name = workerDisplayName(res.shift);
-      setFeedback(`Approved ${name}'s shift (${formatSecondsAsHours(res.shift.compensable_time.known_compensable_worked_seconds)}).`);
+      if (offerSingleUndo(res.review_batch, res.shift)) setFeedback('');
+      else showSavedFeedback(`Approved ${name}'s shift (${formatSecondsAsHours(res.shift.compensable_time.known_compensable_worked_seconds)}).`);
       await loadWorkspaceRef.current({ preserveSelection: true });
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && reviewErrorCode(err) === 'period_locked') {
@@ -1011,7 +1030,8 @@ function TimekeepingShiftReviewContent({
           : res.decision.review_status === 'needs_correction'
             ? `Marked ${name}'s shift as Needs a fix.`
             : `Denied ${name}'s shift.`;
-      setFeedback(msg);
+      if (offerSingleUndo(res.review_batch, res.shift)) setFeedback('');
+      else showSavedFeedback(msg);
       drawerReturnFocusRef.current = headingRef.current;
       closeDrawer(true);
       await loadWorkspaceRef.current({ preserveSelection: false });
@@ -1085,7 +1105,7 @@ function TimekeepingShiftReviewContent({
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       setSelectedShift(fresh.shift);
       hydrateFormsFromShift(fresh.shift);
-      setFeedback('Saved employer confirmation.');
+      showSavedFeedback('Saved employer confirmation.');
       await loadWorkspaceRef.current({ preserveSelection: true });
     } catch (err) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
@@ -1301,7 +1321,20 @@ function TimekeepingShiftReviewContent({
 
   return (
     <div className={canAttest ? 'space-y-5 p-4 sm:p-6 lg:p-8' : 'space-y-5'}>
-      <ActionFeedback tone="success" message={feedback} retryKey={feedbackAttempt} />
+      <ActionFeedback tone="success" message={feedback} retryKey={feedbackAttempt} withdrawOnClear />
+      {singleUndo && (
+        <SingleUndoNotice
+          key={singleUndo.batch.id}
+          batch={singleUndo.batch}
+          label={singleUndo.label}
+          undoBatch={reviewsApi.undoBatch}
+          onDismiss={() => setSingleUndo(null)}
+          onUndone={() => {
+            setBatchesRefreshToken((token) => token + 1);
+            void loadWorkspace({ preserveSelection: true });
+          }}
+        />
+      )}
 
       {/* Page Header */}
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -1671,11 +1704,14 @@ function TimekeepingShiftReviewContent({
                   />
                   <span className="font-medium tabular-nums">{selectedBulkItems.length} selected</span>
                 </label>
+                <span className={selectedBulkItems.length > BULK_REVIEW_LIMIT ? 'text-xs font-medium text-danger-700' : 'text-xs text-neutral-500'}>
+                  Up to {BULK_REVIEW_LIMIT} at a time{workspace.review_batches_available === true ? ' · all or nothing' : ''}
+                </span>
                 <Button
                   type="button"
                   size="sm"
                   className="min-h-11 bg-success-600 text-white hover:bg-success-700 sm:min-h-9"
-                  disabled={selectedBulkItems.length === 0}
+                  disabled={selectedBulkItems.length === 0 || selectedBulkItems.length > BULK_REVIEW_LIMIT}
                   onClick={() => setBulkStatus('approved')}
                 >
                   Approve selected
@@ -1685,7 +1721,7 @@ function TimekeepingShiftReviewContent({
                   size="sm"
                   variant="outline"
                   className="min-h-11 sm:min-h-9"
-                  disabled={selectedBulkItems.length === 0}
+                  disabled={selectedBulkItems.length === 0 || selectedBulkItems.length > BULK_REVIEW_LIMIT}
                   onClick={() => setBulkStatus('needs_correction')}
                 >
                   Send back for a fix
@@ -2075,6 +2111,7 @@ function TimekeepingShiftReviewContent({
           status={bulkStatus ?? 'approved'}
           items={selectedBulkItems}
           bulkDecide={reviewsApi.bulkDecide}
+          allOrNothing={workspace?.review_batches_available === true}
           onClose={(changed) => {
             setBulkStatus(null);
             if (changed) {

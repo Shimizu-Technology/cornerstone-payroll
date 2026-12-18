@@ -589,7 +589,7 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(shift_detail(@cleo_shift)["auto_approved"]).to be(false)
     end
 
-    it "counts worked time, not elapsed time, against the maximum" do
+    it "counts the elapsed shift, clock-in to clock-out including breaks, against the maximum (AIRE)" do
       setup_team!(flexible: [ cara ])
       cara_user, cara_link = make_worker(cara, "user_p309_cara_net")
       save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480)
@@ -610,15 +610,44 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
         @net
       end
 
-      # 08:00-16:30 elapsed with a 30 minute unpaid meal is 8h worked: ordinary under 480 minutes.
-      exactly = lunch.call(7, "net-ok", 16, 30)
-      expect(shift_detail(exactly)["compensable_time"]["known_compensable_worked_seconds"]).to eq(28_800)
+      # 08:00-16:00 is exactly 8h elapsed (7h30m worked after the 30 minute unpaid meal): within 480 minutes.
+      exactly = lunch.call(7, "net-ok", 16, 0)
+      expect(shift_detail(exactly)["compensable_time"]["known_compensable_worked_seconds"]).to eq(27_000)
       expect(shift_detail(exactly)["auto_approved"]).to be(true)
 
-      # One more minute worked is over the limit.
-      over = lunch.call(8, "net-over", 16, 31)
+      # 08:00-16:30 is 8h worked, under the maximum, but 8h30m elapsed with the lunch: it stays in review.
+      over = lunch.call(8, "net-over", 16, 30)
+      expect(shift_detail(over)["compensable_time"]["known_compensable_worked_seconds"]).to eq(28_800)
       expect(shift_detail(over)["auto_approved"]).to be(false)
       expect(shift_detail(over)["current_review_status"]).to eq("pending")
+
+      # Net 7h46m worked, 8h16m elapsed: under the maximum by worked time, over it by the elapsed shift.
+      net_under = lunch.call(9, "net-under", 16, 16)
+      expect(shift_detail(net_under)["compensable_time"]["known_compensable_worked_seconds"]).to be < 28_800
+      expect(shift_detail(net_under)["auto_approved"]).to be(false)
+    end
+
+    it "rounds the elapsed shift like every other interval, so a fraction of a second over the maximum stays in review" do
+      setup_team!(flexible: [ cara ])
+      cara_user, cara_link = make_worker(cara, "user_p309_cara_subsecond")
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 240)
+
+      shift_lasting = lambda do |day, seconds, key|
+        start = guam.local(2026, 12, day, 8, 0)
+        id = travel_to(start) { clock_in!(cara_user, cara_link, "#{key}-in") }
+        travel_to(start + seconds, with_usec: true) { clock_out!(cara_user, cara_link, "#{key}-out") }
+        TenantScope.with_company(company.id) do
+          shift = TimekeepingShift.find(id)
+          expect(shift.clocked_out_at.to_r - shift.clocked_in_at.to_r).to eq(seconds)
+        end
+        id
+      end
+
+      # 14,400.25 s rounds to exactly 240 minutes; 14,400.75 s rounds to one second over.
+      expect(shift_detail(shift_lasting.call(7, 14_400.25r, "sub-ok"))["auto_approved"]).to be(true)
+      over = shift_detail(shift_lasting.call(8, 14_400.75r, "sub-over"))
+      expect(over["auto_approved"]).to be(false)
+      expect(over["current_review_status"]).to eq("pending")
     end
 
     it "keeps auto-approval and review batches off for a legacy demo running as a migration rehearsal" do
@@ -717,8 +746,9 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
         params: { action_key: "legacy-fp-bulk", review_status: "approved", reason: "Again", items: [ bulk_item(s1) ] }.to_json,
         headers: staff_headers(org_admin)
-      expect(response).to have_http_status(:ok), response.body
-      expect(response.parsed_body["results"].sole).to include("outcome" => "refused", "code" => "shift_not_pending")
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to include("code" => "bulk_review_refused", "saved" => 0)
+      expect(response.parsed_body["refused"].sole).to include("shift_id" => s1.to_s, "code" => "shift_not_pending")
       TenantScope.with_company(company.id) do
         expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: s1).count).to eq(1)
       end
@@ -769,8 +799,215 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       end
     end
 
+    it "gives no batch to a shift a legacy bulk retry approves for the first time" do
+      setup_team!
+      items = [ bulk_item(create_shift!(ana, 3, 9, 13)), bulk_item(create_shift!(cara, 3, 9, 13)) ]
+      bulk = lambda do |rows|
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+          params: { action_key: "pre-upgrade-partial", review_status: "approved", reason: "Verified", items: rows }.to_json,
+          headers: staff_headers(org_admin)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body).not_to have_key("batch")
+        response.parsed_body["summary"]
+      end
+
+      # Only the first shift was saved before batches existed; the retry saves the second one.
+      allow(Timekeeping::ClockRules).to receive(:demo_gate?).and_return(false)
+      expect(bulk.call(items.first(1))).to include("saved" => 1)
+      allow(Timekeeping::ClockRules).to receive(:demo_gate?).and_call_original
+      expect(bulk.call(items)).to include("saved" => 1, "replayed" => 1, "refused" => 0)
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingReviewBatch.where(company_id: company.id)).to be_empty
+        expect(TimekeepingShiftReviewDecision.where(company_id: company.id).pluck(:decision_source, :review_batch_id))
+          .to eq([ [ "manual", nil ], [ "manual", nil ] ])
+      end
+    end
+
+    it "saves a single send-back as a plain decision, with no batch" do
+      setup_team!
+      s1 = create_shift!(ana, 3, 9, 13)
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{s1}/decisions",
+        params: bulk_item(s1).except(:shift_id).merge(action_key: "send-back-1", review_status: "needs_correction", reason: "Check the break").to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created), response.body
+      expect(response.parsed_body).not_to have_key("review_batch")
+      expect(response.parsed_body["decision"]).to include("decision_source" => "manual", "review_status" => "needs_correction")
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingReviewBatch.where(company_id: company.id)).to be_empty
+      end
+    end
+
+    it "records the actor's current role on a bulk batch and its audit entry, not the role the request loaded" do
+      setup_team!
+      item = bulk_item(create_shift!(ana, 3, 9, 13))
+      stale_actor = User.find(staff_reviewer.id)
+      User.where(id: staff_reviewer.id).update_all(role: User.roles.fetch("org_admin"))
+      expect(stale_actor.role).to eq("manager")
+
+      TenantScope.with_company(company.id) do
+        Timekeeping::ShiftReview.new.bulk_decide!(company: company, actor: stale_actor, action_key: "fresh-role",
+          review_status: "approved", reason: "Verified", items: [ item ])
+        batch = TimekeepingReviewBatch.where(company_id: company.id).sole
+        expect(batch).to have_attributes(actor_user_id: staff_reviewer.id, actor_role: "org_admin")
+        expect(AuditLog.where(action: "timekeeping_review_batch#create", record_id: batch.id).sole.metadata["actor_role"]).to eq("org_admin")
+      end
+    end
+
+    it "saves nothing when one shift in a batch is stale, lists it without revision details, and saves the rest once it is unselected" do
+      setup_team!
+      TenantScope.with_company(company.id) do
+        TimekeepingReviewGroupReviewer.create!(company: company, review_group: @back, user: supervisor_front, status: "active",
+          assigned_by_user: org_admin, assigned_at: 10.days.ago)
+      end
+      s_first = create_shift!(ana, 3, 9, 13)
+      s_stale = create_shift!(ben, 3, 9, 13)
+      first_item = bulk_item(s_first, user: supervisor_front, base: "supervisor")
+      stale_item = bulk_item(s_stale, user: supervisor_front, base: "supervisor").merge(expected_revision_token: "0" * 64)
+      payload = { action_key: "atomic-stale", review_status: "approved", reason: "Verified", items: [ first_item, stale_item ] }.to_json
+
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:conflict), response.body
+      refusal_body = response.body
+      expect(response.parsed_body).to include("code" => "bulk_review_refused", "requested" => 2, "saved" => 0)
+      expect(response.parsed_body["refused"]).to match([
+        { "shift_id" => s_stale.to_s, "code" => "stale_review_revision", "message" => a_string_including("Refresh") }
+      ])
+      current_token = shift_detail(s_stale, user: org_admin)["source_revision"]["revision_token"]
+      expect(refusal_body).not_to include(current_token)
+      expect(refusal_body).not_to include("review_group_id")
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingShiftReviewDecision.where(company_id: company.id).count).to eq(0)
+        expect(TimekeepingReviewBatch.where(company_id: company.id).count).to eq(0)
+        expect(AuditLog.where(company_id: company.id, action: [ "timekeeping_shift_review#decide", "timekeeping_review_batch#create" ])).to be_empty
+      end
+      expect(shift_detail(s_first)["current_review_status"]).to eq("pending")
+
+      # Nothing was stored, so the same key re-checks and refuses again rather than replaying a half batch.
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.headers["X-Idempotent-Replay"]).to be_nil
+
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions",
+        params: { action_key: "atomic-stale-fixed", review_status: "approved", reason: "Verified", items: [ first_item ] }.to_json,
+        headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["summary"]).to eq("requested" => 1, "saved" => 1, "replayed" => 0, "refused" => 0)
+      expect(shift_detail(s_first)["current_review_status"]).to eq("approved")
+      expect(shift_detail(s_stale)["current_review_status"]).to eq("pending")
+    end
+
+    it "saves a single approval as a 1-shift batch that can be undone for 15 minutes, never after" do
+      setup_team!
+      s1 = create_shift!(ana, 3, 9, 13)
+      s2 = create_shift!(cara, 3, 9, 13)
+
+      first_params = bulk_item(s1).except(:shift_id).merge(action_key: "single-1", review_status: "approved").to_json
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{s1}/decisions", params: first_params, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created), response.body
+      single = response.parsed_body
+      expect(single.dig("decision", "decision_source")).to eq("bulk_batch")
+      batch = single.fetch("review_batch")
+      expect(batch).to include("requested_count" => 1, "saved_count" => 1, "refused_count" => 0, "reversible" => true,
+        "status" => "active", "reason" => "Approved one shift in review.")
+      expect(Time.iso8601(batch.fetch("undo_expires_at"))).to eq(Time.iso8601(batch.fetch("finalized_at")) + 15.minutes)
+      # A single decision reads as a single review in the shift history, not a bulk one.
+      expect(shift_detail(s1)["history"].select { |event| event["kind"] == "decision" }.sole)
+        .to include("channel" => "review", "summary" => "Decision 1: approved")
+
+      # A retry of the same request replays the decision and its batch.
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{s1}/decisions", params: first_params, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+      expect(response.parsed_body.dig("review_batch", "id")).to eq(batch["id"])
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingReviewBatch.where(company_id: company.id).count).to eq(1)
+      end
+
+      # While clock rules are off the replay still returns the decision, but not its batch.
+      allow(Timekeeping::ClockRules).to receive(:demo_gate?).and_return(false)
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{s1}/decisions", params: first_params, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("decision", "id")).to eq(single.dig("decision", "id"))
+      expect(response.parsed_body).not_to have_key("review_batch")
+      allow(Timekeeping::ClockRules).to receive(:demo_gate?).and_call_original
+
+      travel 14.minutes
+      post "/api/v1/admin/timekeeping_reviews/batches/#{batch['id']}/undo",
+        params: { action_key: "undo-single-1", reason: "Approved the wrong shift" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["results"].sole).to include("shift_id" => s1.to_s, "outcome" => "reverted")
+      expect(shift_detail(s1)["current_review_status"]).to eq("pending")
+
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{s2}/decisions",
+        params: bulk_item(s2).except(:shift_id).merge(action_key: "single-2", review_status: "approved").to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:created), response.body
+      late_batch_id = response.parsed_body.dig("review_batch", "id")
+
+      travel 15.minutes + 1.second
+      get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(org_admin)
+      expect(response.parsed_body["batches"].find { |row| row["id"] == late_batch_id }).to include("reversible" => false)
+      post "/api/v1/admin/timekeeping_reviews/batches/#{late_batch_id}/undo",
+        params: { action_key: "undo-single-2", reason: "Too late" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body).to include("code" => "undo_window_expired")
+      expect(response.parsed_body["error"]).to include("15 minutes")
+      expect(shift_detail(s2)["current_review_status"]).to eq("approved")
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingReviewBatch.find(late_batch_id)).to have_attributes(status: "active", undone_at: nil)
+        expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: s2, decision_source: "batch_undo")).to be_empty
+      end
+    end
+
+    it "refuses to undo a bulk approval batch more than 15 minutes after it was saved" do
+      setup_team!
+      s1 = create_shift!(ana, 3, 9, 13)
+      post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+        params: { action_key: "late-bulk", review_status: "approved", reason: "Verified", items: [ bulk_item(s1) ] }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      batch_id = response.parsed_body.dig("batch", "id")
+
+      travel 16.minutes
+      post "/api/v1/admin/timekeeping_reviews/batches/#{batch_id}/undo",
+        params: { action_key: "late-bulk-undo", reason: "Too late" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body["code"]).to eq("undo_window_expired")
+      expect(shift_detail(s1)["current_review_status"]).to eq("approved")
+    end
+
+    it "approves a full batch of 100 shifts in one transaction and refuses 101" do
+      setup_team!
+      shift_ids = (0...100).map do |index|
+        day = 1 + (index / 2) / 10
+        hour = 1 + ((index / 2) % 10) * 2
+        create_shift!(index.even? ? ana : cara, day, hour, hour + 1)
+      end
+      items = shift_ids.map { |id| bulk_item(id) }
+      post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+        params: { action_key: "atomic-100", review_status: "approved", reason: "Verified all", items: items }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body["summary"]).to eq("requested" => 100, "saved" => 100, "replayed" => 0, "refused" => 0)
+      expect(response.parsed_body["batch"]).to include("saved_count" => 100, "refused_count" => 0, "reversible" => true)
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingShiftReviewDecision.where(company_id: company.id, decision_source: "bulk_batch").count).to eq(100)
+      end
+
+      post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+        params: { action_key: "atomic-101", review_status: "approved", reason: "Too many", items: items + [ bulk_item(shift_ids.first).merge(shift_id: "999999") ] }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:unprocessable_content), response.body
+      expect(response.parsed_body).to include("code" => "invalid_bulk_items", "error" => "Select between 1 and 100 shifts.")
+    end
+
     it "redacts a refused row's revision details on replay once the reviewer has lost that row's review group" do
       setup_team!
+      # Refused rows are stored only by a batch an earlier request left unfinished, which resumes row
+      # by row; run this one on that path.
+      allow_any_instance_of(Timekeeping::ShiftReview).to receive(:process_atomic_review_batch) do |service, **kwargs|
+        service.send(:process_review_batch, **kwargs)
+      end
       TenantScope.with_company(company.id) do
         TimekeepingReviewGroupReviewer.create!(company: company, review_group: @back, user: supervisor_front, status: "active",
           assigned_by_user: org_admin, assigned_at: 10.days.ago)
@@ -874,7 +1111,7 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
           WHERE company_id = #{company.id} AND review_group_id = #{@front.id} AND user_id = #{supervisor_front.id}
         SQL
       end
-      allow_any_instance_of(Timekeeping::ShiftReview).to receive(:find_or_initialize_review_batch!).and_wrap_original do |original, *args, **kwargs|
+      allow_any_instance_of(Timekeeping::ShiftReview).to receive(:replay_bulk_result).and_wrap_original do |original, *args, **kwargs|
         # The same read, cached for the rest of this request, as the one the replay would reuse.
         ActiveRecord::Base.cache do
           Timekeeping::ShiftReview.assigned_review_group_ids_for(company: company, actor: supervisor_front)
@@ -901,6 +1138,11 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
         items: [ bulk_item(s1, user: supervisor_front, base: "supervisor") ]
       }.to_json
 
+      # Only a batch an earlier request left unfinished still runs row by row (an atomic batch commits
+      # in one transaction, so no other request can finalize it first): run this one on that path.
+      allow_any_instance_of(Timekeeping::ShiftReview).to receive(:process_atomic_review_batch) do |service, **kwargs|
+        service.send(:process_review_batch, **kwargs)
+      end
       # Group A (Front) is taken away after this request approved the shift but before it
       # finalizes, and a concurrent request has finalized the same batch.
       allow_any_instance_of(Timekeeping::ShiftReview).to receive(:finalize_review_batch!).and_wrap_original do |original, *args, **kwargs|
@@ -962,20 +1204,38 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
 
-      # Supervisor bulk approves 3 eligible shifts + 3 ineligible (self, out-of-group, already approved).
-      items = [
+      # Supervisor bulk approves 3 eligible shifts + 3 ineligible (self, out-of-group, already approved):
+      # the batch is all or nothing, so nothing is saved and the 3 refusals are listed.
+      eligible_items = [
         bulk_item(s1, user: supervisor_front, base: "supervisor"),
         bulk_item(s2, user: supervisor_front, base: "supervisor"),
-        bulk_item(s3, user: supervisor_front, base: "supervisor"),
+        bulk_item(s3, user: supervisor_front, base: "supervisor")
+      ]
+      mixed_items = eligible_items + [
         bulk_item(s_self, user: supervisor_front, base: "supervisor"),
         bulk_item(s_other_group, user: org_admin, base: "admin"),
         bulk_item(s_already_approved, user: supervisor_front, base: "supervisor")
       ]
+      post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions",
+        params: { action_key: "sup-batch-mixed", review_status: "approved", reason: "Front team shifts verified", items: mixed_items }.to_json,
+        headers: staff_headers(supervisor_front)
+      expect(response).to have_http_status(:conflict), response.body
+      refusal = response.parsed_body
+      expect(refusal).to include("code" => "bulk_review_refused", "requested" => 6, "saved" => 0)
+      refused_codes = refusal["refused"].to_h { |r| [ r["shift_id"], r["code"] ] }
+      expect(refused_codes).to eq(
+        s_self => "self_review_forbidden", s_other_group => "review_group_unauthorized", s_already_approved => "shift_not_pending"
+      )
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingReviewBatch.where(company_id: company.id, action_key: "sup-batch-mixed")).to be_empty
+        expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: [ s1, s2, s3 ])).to be_empty
+      end
+
       bulk_payload = {
         action_key: "sup-batch-1",
         review_status: "approved",
         reason: "Front team shifts verified",
-        items: items
+        items: eligible_items
       }
       post "/api/v1/supervisor/timekeeping_reviews/bulk_decisions",
         params: bulk_payload.to_json,
@@ -983,14 +1243,11 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(response).to have_http_status(:ok), response.body
 
       body = response.parsed_body
-      expect(body["summary"]).to eq("requested" => 6, "saved" => 3, "replayed" => 0, "refused" => 3)
+      expect(body["summary"]).to eq("requested" => 3, "saved" => 3, "replayed" => 0, "refused" => 0)
       outcomes = body["results"].index_by { |r| r["shift_id"] }
       expect(outcomes[s1]).to include("outcome" => "saved", "review_status" => "approved")
       expect(outcomes[s2]).to include("outcome" => "saved", "review_status" => "approved")
       expect(outcomes[s3]).to include("outcome" => "saved", "review_status" => "approved")
-      expect(outcomes[s_self]).to include("outcome" => "refused", "code" => "self_review_forbidden")
-      expect(outcomes[s_other_group]).to include("outcome" => "refused", "code" => "review_group_unauthorized")
-      expect(outcomes[s_already_approved]).to include("outcome" => "refused", "code" => "shift_not_pending")
 
       # Zero pay/wage fields leaked in supervisor batch payload.
       expect(response.body).not_to include("pay_basis", "overtime_status", "standard_weekly_hours")
@@ -1002,7 +1259,7 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
         "reversible" => true,
         "actor_name" => "Sam Supervisor",
         "saved_count" => 3,
-        "refused_count" => 3
+        "refused_count" => 0
       )
 
       # Newer evidence arrives on s2 (newer decision by Rita) and s3 (newer correction by Rosa).
@@ -1028,7 +1285,7 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
         headers: staff_headers(supervisor_front)
       expect(response).to have_http_status(:ok)
       expect(response.headers["X-Idempotent-Replay"]).to eq("true")
-      expect(response.parsed_body["summary"]).to eq("requested" => 6, "saved" => 0, "replayed" => 3, "refused" => 3)
+      expect(response.parsed_body["summary"]).to eq("requested" => 3, "saved" => 0, "replayed" => 3, "refused" => 0)
       expect(shift_detail(s2)["current_review_status"]).to eq("denied")
       expect(shift_detail(s3)["source_revision"]["correction_revision"]).to eq(1)
 
@@ -1043,10 +1300,12 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body["code"]).to eq("review_group_unauthorized")
 
-      # Front supervisor sees the batch in list.
+      # Front supervisor sees the batch in list, after the 1-shift batch the admin's single pre-approval saved.
       get "/api/v1/supervisor/timekeeping_reviews/batches", headers: staff_headers(supervisor_front)
       expect(response).to have_http_status(:ok)
-      expect(response.parsed_body["batches"].map { |b| b["id"] }).to eq([ batch_id ])
+      listed = response.parsed_body["batches"]
+      expect(listed.first["id"]).to eq(batch_id)
+      expect(listed.drop(1).map { |b| [ b["requested_count"], b["actor_name"] ] }).to eq([ [ 1, "Rosa Admin" ] ])
 
       # Sign in as is refused on undo too.
       post "/api/v1/supervisor/timekeeping_reviews/batches/#{batch_id}/undo",
@@ -1123,8 +1382,8 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
 
       # Audit logs captured batch creation and batch undo.
       TenantScope.with_company(company.id) do
-        create_audit = AuditLog.where(company_id: company.id, action: "timekeeping_review_batch#create").sole
-        expect(create_audit.metadata).to include("batch_id" => batch_id.to_i, "saved_count" => 3, "refused_count" => 3)
+        create_audit = AuditLog.where(company_id: company.id, action: "timekeeping_review_batch#create", record_id: batch_id.to_i).sole
+        expect(create_audit.metadata).to include("batch_id" => batch_id.to_i, "saved_count" => 3, "refused_count" => 0)
         undo_audit = AuditLog.where(company_id: company.id, action: "timekeeping_review_batch#undo").sole
         expect(undo_audit.metadata).to include("batch_id" => batch_id.to_i, "reverted_count" => 1, "preserved_count" => 2)
       end
