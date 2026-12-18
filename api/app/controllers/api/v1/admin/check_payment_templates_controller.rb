@@ -26,7 +26,7 @@ module Api
         # POST /api/v1/admin/check_payment_templates
         def create
           template = CheckPaymentTemplate.transaction do
-            revalidate_current_company_write_access!
+            lock_company_and_revalidate_write_access!
             template = CheckPaymentTemplate.new(template_attributes.merge(company_id: current_company_id,
               created_by_user: current_user, updated_by_user: current_user))
             template.save!
@@ -44,7 +44,7 @@ module Api
         # PATCH /api/v1/admin/check_payment_templates/:id
         def update
           CheckPaymentTemplate.transaction do
-            revalidate_current_company_write_access!
+            lock_company_and_revalidate_write_access!
             @template.lock!
             @template.assign_attributes(template_attributes.merge(updated_by_user: current_user))
             changes = @template.changes_to_save.except("updated_by_user_id", "updated_at")
@@ -62,7 +62,7 @@ module Api
         # POST /api/v1/admin/check_payment_templates/:id/deactivate
         def deactivate
           CheckPaymentTemplate.transaction do
-            revalidate_current_company_write_access!
+            lock_company_and_revalidate_write_access!
             @template.lock!
             if @template.active?
               @template.update!(active: false, deactivated_at: Time.current, updated_by_user: current_user)
@@ -76,7 +76,7 @@ module Api
         # POST /api/v1/admin/check_payment_templates/:id/reactivate
         def reactivate
           CheckPaymentTemplate.transaction do
-            revalidate_current_company_write_access!
+            lock_company_and_revalidate_write_access!
             @template.lock!
             unless @template.active?
               # Lock the payee too, so it can't be deactivated meanwhile.
@@ -129,8 +129,22 @@ module Api
           CheckPaymentTemplate.new.tap { |record| record.errors.add(:check_payee, "must be one of this client's saved payees") }
         end
 
+        # Lock and reload the company first, so a workspace sealed, archived
+        # or otherwise changed after the request's first authorization is
+        # seen here. Company before payee or template, the same order the
+        # seeder uses.
+        def lock_company_and_revalidate_write_access!
+          current_company&.lock!
+          revalidate_current_company_write_access!
+        end
+
+        # True only when a write would be allowed: the capability and, on a
+        # practice copy, the workspace's write rules (a read-only copy says no).
         def can_manage?
-          !Current.view_as_grant && StaffRolePolicy.allowed?(current_user, :manage_client_check_settings, company: current_company)
+          !Current.view_as_grant &&
+            StaffRolePolicy.allowed?(current_user, :manage_client_check_settings, company: current_company) &&
+            TestWorkspaceAccessPolicy.allowed?(user: current_user, company: current_company, request_method: "PATCH",
+              capability: :manage_client_check_settings)
         end
 
         def template_fields(template)

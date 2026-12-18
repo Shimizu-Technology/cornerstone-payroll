@@ -34,7 +34,7 @@ module Api
         def create
           created = nil
           payee = CheckPayee.transaction do
-            revalidate_current_company_write_access!
+            lock_company_and_revalidate_write_access!
             existing = CheckPayee.where(company_id: current_company_id).named(payee_params[:name]).lock.first
             if existing&.active?
               existing
@@ -56,7 +56,7 @@ module Api
         # PATCH /api/v1/admin/check_payees/:id
         def update
           CheckPayee.transaction do
-            revalidate_current_company_write_access!
+            lock_company_and_revalidate_write_access!
             @payee.lock!
             @payee.assign_attributes(payee_params.merge(updated_by_user: current_user))
             changes = @payee.changes_to_save.slice("name", "default_check_type")
@@ -74,7 +74,7 @@ module Api
         # POST /api/v1/admin/check_payees/:id/deactivate
         def deactivate
           CheckPayee.transaction do
-            revalidate_current_company_write_access!
+            lock_company_and_revalidate_write_access!
             @payee.lock!
             names = @payee.templates.active.ordered.pluck(:name)
             if names.any?
@@ -95,7 +95,7 @@ module Api
         # POST /api/v1/admin/check_payees/:id/reactivate
         def reactivate
           CheckPayee.transaction do
-            revalidate_current_company_write_access!
+            lock_company_and_revalidate_write_access!
             @payee.lock!
             unless @payee.active?
               @payee.update!(active: true, deactivated_at: nil, updated_by_user: current_user)
@@ -117,8 +117,22 @@ module Api
           params.require(:check_payee).permit(:name, :default_check_type)
         end
 
+        # Lock and reload the company first, so a workspace sealed, archived
+        # or otherwise changed after the request's first authorization is
+        # seen here. Company before payee or template, the same order the
+        # seeder uses.
+        def lock_company_and_revalidate_write_access!
+          current_company&.lock!
+          revalidate_current_company_write_access!
+        end
+
+        # True only when a write would be allowed: the capability and, on a
+        # practice copy, the workspace's write rules (a read-only copy says no).
         def can_manage?
-          !Current.view_as_grant && StaffRolePolicy.allowed?(current_user, :manage_client_check_settings, company: current_company)
+          !Current.view_as_grant &&
+            StaffRolePolicy.allowed?(current_user, :manage_client_check_settings, company: current_company) &&
+            TestWorkspaceAccessPolicy.allowed?(user: current_user, company: current_company, request_method: "PATCH",
+              capability: :manage_client_check_settings)
         end
 
         def payee_payload(payee, active_templates: nil)

@@ -7,7 +7,10 @@ module CheckPayees
   # Guam"), and only from active payments (not voided, not superseded by a
   # payroll check) that aren't contractor payments. A name needs 2 or more
   # such payments. Rerunning adds nothing new: a name that already has a saved
-  # payee, active or deactivated, is left as it is.
+  # payee, active or deactivated, is left as it is. A name a saved payee can't
+  # hold (longer than 255 characters, say) is reported under :invalid with
+  # the reason, in the preview and on apply. It is never shortened, and it
+  # doesn't stop the valid names from being saved.
   #
   # Reads and writes only the given company; run it inside
   # TenantScope.with_company for that company.
@@ -28,9 +31,10 @@ module CheckPayees
       end.sort_by { |candidate| [ -candidate.payments, candidate.name.downcase ] }
     end
 
-    # Returns { created: [names], existing: [names] }.
+    # Returns { created: [names], existing: [names], invalid: [{ name:, payments:, errors: }] }.
+    # Without apply, :created lists the names that would be saved.
     def call(apply: false)
-      result = { created: [], existing: [] }
+      result = { created: [], existing: [], invalid: [] }
       CheckPayee.transaction do
         # Serialize seeding with saved-payee writes for this company.
         Company.where(id: @company.id).lock.pick(:id)
@@ -41,10 +45,14 @@ module CheckPayees
             next
           end
 
-          result[:created] << candidate.name
-          next unless apply
+          payee = CheckPayee.new(company_id: @company.id, name: candidate.name, default_check_type: candidate.default_check_type)
+          unless payee.valid?
+            result[:invalid] << { name: candidate.name, payments: candidate.payments, errors: payee.errors.full_messages }
+            next
+          end
 
-          CheckPayee.create!(company_id: @company.id, name: candidate.name, default_check_type: candidate.default_check_type)
+          result[:created] << candidate.name
+          payee.save! if apply
         end
         record_audit!(result) if apply && result[:created].any?
       end
@@ -80,7 +88,7 @@ module CheckPayees
         record_type: "Company",
         record_id: @company.id,
         subject_name: @company.name,
-        metadata: { created: result[:created], existing: result[:existing] }
+        metadata: { created: result[:created], existing: result[:existing], invalid: result[:invalid] }
       )
     end
   end

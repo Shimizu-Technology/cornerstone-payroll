@@ -64,6 +64,13 @@ RSpec.describe "Saved payees and payment templates RLS isolation", :rls, type: :
       # Moving its own row into company A is refused too.
       own = CheckPayee.create!(company: company_b, name: "Own payee")
       refused_by_rls { CheckPayee.where(id: own.id).update_all(company_id: company_a.id) }
+      # So is moving its own template there with a matching company A payee:
+      # the composite foreign key would accept the pair, so RLS must refuse.
+      own_template = CheckPaymentTemplate.create!(company: company_b, check_payee: own, name: "Own template", check_type: "vendor")
+      refused_by_rls do
+        CheckPaymentTemplate.where(id: own_template.id).update_all(company_id: company_a.id, check_payee_id: payee_a.id)
+      end
+      expect(CheckPaymentTemplate.find(own_template.id)).to have_attributes(company_id: company_b.id, check_payee_id: own.id)
     end
 
     TenantScope.with_company(company_a.id) do
@@ -83,7 +90,7 @@ RSpec.describe "Saved payees and payment templates RLS isolation", :rls, type: :
     end
     TenantScope.with_company(company_a.id) do
       2.times { NonEmployeeCheck.create!(company: company_a, payable_to: "Island Supply", amount: 10, check_type: "vendor") }
-      expect(CheckPayees::Seeder.new(company: company_a).call(apply: true)).to eq(created: [ "Island Supply" ], existing: [])
+      expect(CheckPayees::Seeder.new(company: company_a).call(apply: true)).to eq(created: [ "Island Supply" ], existing: [], invalid: [])
       expect(CheckPayee.pluck(:name)).to contain_exactly("Treasurer of Guam", "Island Supply")
     end
     TenantScope.with_company(company_b.id) do

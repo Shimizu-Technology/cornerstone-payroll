@@ -250,4 +250,82 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
       end
     end
   end
+
+  describe "practice copies" do
+    def make_practice_copy!(**attrs)
+      company.update_columns({ payroll_environment: "migration_rehearsal", test_workspace_purpose: "sandbox",
+        migration_source_company_id: other_company.id, migration_rehearsal_status: "ready",
+        test_workspace_expires_at: 10.days.from_now }.merge(attrs))
+    end
+
+    def mutations
+      {
+        "add a payee" => -> { post "/api/v1/admin/check_payees", params: { check_payee: { name: "Guam Power Authority" } }, as: :json },
+        "rename a payee" => -> { patch "/api/v1/admin/check_payees/#{payee.id}", params: { check_payee: { name: "Renamed" } }, as: :json },
+        "deactivate a payee" => -> { post "/api/v1/admin/check_payees/#{payee.id}/deactivate" },
+        "reactivate a payee" => -> { post "/api/v1/admin/check_payees/#{payee.id}/reactivate" },
+        "create a template" => lambda {
+          post "/api/v1/admin/check_payment_templates", params: { check_payment_template: { name: "New", check_payee_id: payee.id, check_type: "grt" } }, as: :json
+        },
+        "edit a template" => -> { patch "/api/v1/admin/check_payment_templates/#{template.id}", params: { check_payment_template: { name: "Renamed" } }, as: :json },
+        "deactivate a template" => -> { post "/api/v1/admin/check_payment_templates/#{template.id}/deactivate" },
+        "reactivate a template" => -> { post "/api/v1/admin/check_payment_templates/#{template.id}/reactivate" }
+      }
+    end
+
+    def saved_state
+      [ CheckPayee.where(company_id: company.id).order(:id).pluck(:id, :name, :active),
+        CheckPaymentTemplate.where(company_id: company.id).order(:id).pluck(:id, :name, :active) ]
+    end
+
+    it "says an admin can manage an editable practice copy" do
+      make_practice_copy!
+      get "/api/v1/admin/check_payees"
+      expect(response.parsed_body["can_manage"]).to be(true)
+      get "/api/v1/admin/check_payment_templates"
+      expect(response.parsed_body["can_manage"]).to be(true)
+    end
+
+    it "says an admin can't manage a read-only practice copy, and its writes are refused" do
+      make_practice_copy!(test_workspace_sealed_at: Time.current)
+
+      get "/api/v1/admin/check_payees"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["can_manage"]).to be(false)
+      get "/api/v1/admin/check_payment_templates"
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["can_manage"]).to be(false)
+
+      before_state = saved_state
+      mutations.each do |label, request|
+        request.call
+        expect(response).to have_http_status(:forbidden), "#{label}: expected 403, got #{response.status}"
+      end
+      expect(saved_state).to eq(before_state)
+    end
+
+    # The workspace is editable when the request is first authorized, then
+    # sealed or archived before the write: the locked, reloaded company must
+    # refuse it.
+    %i[test_workspace_sealed_at test_workspace_archived_at].each do |column|
+      it "refuses every write when the practice copy turns read-only (#{column}) after the first authorization" do
+        make_practice_copy!
+        template.update!(active: false, deactivated_at: Time.current) # so "deactivate a payee" would otherwise succeed
+        allow_any_instance_of(Company).to receive(:lock!).and_wrap_original do |original, *args|
+          Company.where(id: company.id).update_all(column => Time.current) if original.receiver.id == company.id
+          original.call(*args)
+        end
+
+        before_state = saved_state
+        mutations.each do |label, request|
+          Company.where(id: company.id).update_all(column => nil)
+          request.call
+          expect(response).to have_http_status(:forbidden), "#{label}: expected 403, got #{response.status} #{response.body}"
+          expect(response.parsed_body["code"]).to eq("company_context_unavailable")
+        end
+        expect(saved_state).to eq(before_state)
+        expect(AuditLog.where("action LIKE 'check_payees.%' OR action LIKE 'check_payment_templates.%'")).to be_empty
+      end
+    end
+  end
 end
