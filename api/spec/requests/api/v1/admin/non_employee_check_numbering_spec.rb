@@ -681,6 +681,22 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(log.metadata).to include("existing_non_employee_check_ids" => [ existing.id, newer.id ].sort)
     end
 
+    it "asks again, never saving against a payment it wasn't shown, when the shown match was voided and another appeared" do
+      token = duplicate_token
+      existing.update!(voided: true, voided_at: Time.current, void_reason: "Entered twice")
+      other = standalone_check(check_number: "2402", check_type: "grt", payment_period_type: "month", tax_year: 2026, tax_month: 11,
+        amount: 3156.77, payable_to: "Treasurer of Guam")
+
+      expect {
+        create_payment({ check_number: "" }, duplicate_override_reason: "DRT asked for a second copy", duplicate_override_token: token)
+      }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "possible_duplicate_payment", "asked_again" => true)
+      expect(response.parsed_body.fetch("matches").pluck("id")).to eq([ other.id ])
+      expect(AuditLog.where(action: "non_employee_checks#duplicate_created")).to be_empty
+    end
+
     it "asks again when the payment details changed since the warning, or the answer has no token" do
       token = duplicate_token
 
