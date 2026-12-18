@@ -556,14 +556,87 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
           expect(TimekeepingShiftReviewDecision.where(company_id: company.id, review_batch_id: batch_id).pluck(:shift_id)).to eq([ first_id.to_i ])
         end
 
-        # Off: no batch list or undo. Back on: the saved part is listed and undoable, nothing stranded.
+        # Off: no batch list or undo, and an identical retry is refused rather than re-run outside the batch.
         get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(manager)
         expect_switched_off
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+          params: { action_key: "mid-batch", review_status: "approved", reason: "Verified", items: items }.to_json,
+          headers: staff_headers(manager)
+        expect_switched_off
+        TenantScope.with_company(company.id) do
+          expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: second_id)).to be_empty
+        end
+        # Back on: the saved part is listed and undoable, nothing stranded.
         turn_clock_rules_on!
         get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(manager)
         expect(response.parsed_body.fetch("batches").pluck("id")).to include(batch_id)
         post "/api/v1/admin/timekeeping_reviews/batches/#{batch_id}/undo",
           params: { action_key: "mid-undo", reason: "Recheck" }.to_json, headers: staff_headers(manager)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["results"].sole).to include("shift_id" => first_id.to_s, "outcome" => "reverted")
+      end
+    end
+
+    it "counts an interrupted batch's committed decisions when a retry resumes it after clock rules closes" do
+      schedule!("2026-12-16", 540, 660)
+      schedule!("2026-12-17", 540, 660)
+      first_id = at(16, 9) { clock_in!("int-1-in") }
+      at(16, 11) { clock_out!("int-1-out") }
+      second_id = at(17, 9) { clock_in!("int-2-in") }
+      at(17, 11) { clock_out!("int-2-out") }
+
+      at(17, 11, 5) do
+        payload = { action_key: "int-batch", review_status: "approved", reason: "Verified",
+                    items: [ bulk_item("admin", first_id), bulk_item("admin", second_id) ] }.to_json
+        interrupted = Class.new(StandardError)
+
+        # The first request saves Shift A's decision in the batch, then dies before Shift B and finalization.
+        # The retry passes the batch check, then clock rules closes before its first row.
+        phase = :interrupt
+        rows_decided = 0
+        allow_any_instance_of(Timekeeping::ShiftReview).to receive(:decide_shift!).and_wrap_original do |original, **kwargs|
+          if kwargs[:review_batch_id]
+            rows_decided += 1
+            raise interrupted, "connection lost" if phase == :interrupt && rows_decided == 2
+
+            if phase == :retry
+              phase = :done
+              turn_clock_rules_off!
+            end
+          end
+          original.call(**kwargs)
+        end
+        begin
+          post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(manager)
+          expect(response).to have_http_status(:internal_server_error)
+        rescue interrupted
+          nil
+        end
+        batch = TenantScope.with_company(company.id) { TimekeepingReviewBatch.find_by!(company_id: company.id, action_key: "int-batch") }
+        expect(batch.finalized_at).to be_nil
+        TenantScope.with_company(company.id) do
+          expect(TimekeepingShiftReviewDecision.where(company_id: company.id, review_batch_id: batch.id).pluck(:shift_id)).to eq([ first_id.to_i ])
+        end
+
+        phase = :retry
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(manager)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["summary"]).to include("requested" => 2, "saved" => 0, "replayed" => 1, "refused" => 1)
+        rows = response.parsed_body["results"].index_by { |row| row["shift_id"] }
+        expect(rows[first_id.to_s]).to include("outcome" => "replayed", "review_status" => "approved")
+        expect(rows[second_id.to_s]).to include("outcome" => "refused", "code" => "module_switched_off")
+
+        TenantScope.with_company(company.id) do
+          sealed = batch.reload
+          expect(sealed.finalized_at).to be_present
+          expect(sealed.saved_count).to eq(1)
+          expect(sealed.refused_count).to eq(1)
+          expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: second_id)).to be_empty
+        end
+
+        turn_clock_rules_on!
+        post "/api/v1/admin/timekeeping_reviews/batches/#{batch.id}/undo",
+          params: { action_key: "int-undo", reason: "Recheck" }.to_json, headers: staff_headers(manager)
         expect(response).to have_http_status(:ok), response.body
         expect(response.parsed_body["results"].sole).to include("shift_id" => first_id.to_s, "outcome" => "reverted")
       end

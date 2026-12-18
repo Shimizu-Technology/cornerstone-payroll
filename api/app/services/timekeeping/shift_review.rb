@@ -897,7 +897,14 @@ module Timekeeping
 
       # Outside eligible demo companies, and for a retry of a bulk action recorded before batches
       # existed, keep the p2.09 one-decision-per-shift path (and its per-row refusals) untouched.
-      if !review_batches_available?(company) || legacy_bulk_action_recorded?(company, key)
+      # A retry of an action key that already has a batch stays with that batch: while review
+      # batches are off it is refused, never re-run outside the batch on the legacy path.
+      unless review_batches_available?(company)
+        raise ModuleSwitch::Off, "Review batches are off for this company" if review_batch_recorded?(company, key)
+
+        return legacy_bulk_decide!(company: company, actor: actor, key: key, status: status, reason: normalized_reason, rows: rows)
+      end
+      if legacy_bulk_action_recorded?(company, key)
         return legacy_bulk_decide!(company: company, actor: actor, key: key, status: status, reason: normalized_reason, rows: rows)
       end
 
@@ -2686,7 +2693,7 @@ module Timekeeping
           "details" => error.details, "review_group_id" => refused_row_group_id(company, row[:shift_id]) }
       rescue ModuleSwitch::Off
         message = if ModuleSwitch.on?(company, SWITCH_KEY)
-          "Review batches were switched off for this company, so this shift was not approved."
+          "Review batches were switched off for this company, so this shift was not saved."
         else
           "Phone clock is switched off for this company."
         end
@@ -2694,7 +2701,7 @@ module Timekeeping
           "message" => message, "details" => {} }
       end
 
-      finalized_batch, already_finalized = finalize_review_batch!(
+      finalized_batch, already_finalized, results = finalize_review_batch!(
         company: company,
         actor: actor,
         batch_id: batch.id,
@@ -2744,6 +2751,10 @@ module Timekeeping
 
       stripped = raw.strip
       stripped.match?(/\A\d+\z/) ? stripped.to_i : stripped
+    end
+
+    def review_batch_recorded?(company, key)
+      ActiveRecord::Base.uncached { TimekeepingReviewBatch.where(company_id: company.id, action_key: key).exists? }
     end
 
     # Bulk decisions recorded before batches existed carry the action key in their metadata only.
@@ -2802,55 +2813,87 @@ module Timekeeping
     # that ran after a switch-off was refused (module_switched_off) and saved
     # nothing, and decisions saved before it stay in a batch that can be
     # undone once the switch is back on.
+    #
+    # Decisions already committed in this batch (by an earlier, interrupted
+    # request) always count: a row this request couldn't run, refused after a
+    # switch-off, is recorded as replayed when the batch holds its decision.
+    # Returns [batch, already_finalized, results].
     def finalize_review_batch!(company:, actor:, batch_id:, action_key:, review_status:, reason:, requested_count:, results:)
       TimekeepingReviewBatch.transaction do
-        OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
-        locked_company = Company.lock("FOR SHARE").find(company.id)
-        ModuleSwitch.with_open_or_skip(locked_company, SWITCH_KEY) { Timekeeping::ClockRules.hold_opt_in?(locked_company) }
-        batch = TimekeepingReviewBatch.where(company_id: company.id)
-          .includes(:actor_user, :undone_by_user)
-          .lock("FOR UPDATE")
-          .find(batch_id)
-        next [ batch, true ] if batch.finalized_at.present?
+        ActiveRecord::Base.uncached do
+          OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
+          locked_company = Company.lock("FOR SHARE").find(company.id)
+          ModuleSwitch.with_open_or_skip(locked_company, SWITCH_KEY) { Timekeeping::ClockRules.hold_opt_in?(locked_company) }
+          batch = TimekeepingReviewBatch.where(company_id: company.id)
+            .includes(:actor_user, :undone_by_user)
+            .lock("FOR UPDATE")
+            .find(batch_id)
+          next [ batch, true, results ] if batch.finalized_at.present?
 
-        saved_rows = results.select { |row| %w[saved replayed].include?(row["outcome"]) }
-        refused_rows = results.select { |row| row["outcome"] == "refused" }
-        snapshot_rows = results.map { |row| row["outcome"] == "replayed" ? row.merge("outcome" => "saved") : row }
-        group_ids = TimekeepingShiftReviewDecision
-          .where(company_id: company.id, review_batch_id: batch.id, decision_source: "bulk_batch")
-          .distinct
-          .pluck(:review_group_id)
-          .sort
+          results = reconcile_committed_batch_rows(company, batch, results)
 
-        batch.update!(
-          saved_count: saved_rows.size,
-          refused_count: refused_rows.size,
-          review_group_ids: group_ids,
-          results_snapshot: snapshot_rows,
-          finalized_at: Time.current.floor(6)
-        )
+          saved_rows = results.select { |row| %w[saved replayed].include?(row["outcome"]) }
+          refused_rows = results.select { |row| row["outcome"] == "refused" }
+          snapshot_rows = results.map { |row| row["outcome"] == "replayed" ? row.merge("outcome" => "saved") : row }
+          group_ids = TimekeepingShiftReviewDecision
+            .where(company_id: company.id, review_batch_id: batch.id, decision_source: "bulk_batch")
+            .distinct
+            .pluck(:review_group_id)
+            .sort
 
-        AuditLog.record!(
-          user: actor,
-          organization_id: company.organization_id,
-          company_id: company.id,
-          action: "timekeeping_review_batch#create",
-          record_type: "TimekeepingReviewBatch",
-          record_id: batch.id,
-          metadata: {
-            batch_id: batch.id,
-            action_key: action_key,
-            review_status: review_status,
-            actor_role: actor.role,
-            reason: reason,
-            requested_count: requested_count,
+          batch.update!(
             saved_count: saved_rows.size,
             refused_count: refused_rows.size,
             review_group_ids: group_ids,
-            shift_ids: saved_rows.map { |row| row["shift_id"].to_i }
-          }
-        )
-        [ batch.reload, false ]
+            results_snapshot: snapshot_rows,
+            finalized_at: Time.current.floor(6)
+          )
+
+          AuditLog.record!(
+            user: actor,
+            organization_id: company.organization_id,
+            company_id: company.id,
+            action: "timekeeping_review_batch#create",
+            record_type: "TimekeepingReviewBatch",
+            record_id: batch.id,
+            metadata: {
+              batch_id: batch.id,
+              action_key: action_key,
+              review_status: review_status,
+              actor_role: actor.role,
+              reason: reason,
+              requested_count: requested_count,
+              saved_count: saved_rows.size,
+              refused_count: refused_rows.size,
+              review_group_ids: group_ids,
+              shift_ids: saved_rows.map { |row| row["shift_id"].to_i }
+            }
+          )
+          [ batch.reload, false, results ]
+        end
+      end
+    end
+
+    # A refused row whose shift already has a decision in this batch, committed
+    # by an earlier request, becomes a replayed row with that decision.
+    def reconcile_committed_batch_rows(company, batch, results)
+      linked = TimekeepingShiftReviewDecision
+        .where(company_id: company.id, review_batch_id: batch.id, decision_source: "bulk_batch")
+        .order(:decision_number, :id)
+        .to_a
+        .index_by(&:shift_id)
+      results.map do |row|
+        decision = linked[row["shift_id"].to_i]
+        next row unless row["outcome"] == "refused" && decision
+
+        {
+          "shift_id" => row["shift_id"],
+          "outcome" => "replayed",
+          "decision_id" => decision.id.to_s,
+          "decision_number" => decision.decision_number,
+          "review_status" => decision.review_status,
+          "revision_token" => nil
+        }
       end
     end
 
