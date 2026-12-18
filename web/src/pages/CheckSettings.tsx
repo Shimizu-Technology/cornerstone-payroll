@@ -190,6 +190,7 @@ export function CheckSettingsPage() {
   // The change waiting on the in-app confirmation: the number typed and the one it replaces, as they were when asked.
   const [nextCheckNumberConfirm, setNextCheckNumberConfirm] = useState<{ num: number; current: number | undefined; question: string } | null>(null);
   const updateNextCheckNumberRef = useRef<HTMLButtonElement>(null);
+  const nextCheckNumberSavingRef = useRef(false);
   // Shown in the Check numbers card, next to the number it is about.
   // invalid: the message is about what is typed in the field.
   const [nextCheckNumberFeedback, setNextCheckNumberFeedback] = useState<{ tone: 'success' | 'error'; message: string; invalid?: boolean } | null>(null);
@@ -510,6 +511,9 @@ export function CheckSettingsPage() {
   };
 
   const saveNextCheckNumber = async ({ num, current }: { num: number; current: number | undefined }) => {
+    // A second press before the dialog closes would send the same change twice, and the second would read as someone else's.
+    if (nextCheckNumberSavingRef.current || !canManageClientCheckSettings) return;
+    nextCheckNumberSavingRef.current = true;
     setNextCheckNumberConfirm(null);
     setNextCheckNumberSaving(true);
     setNextCheckNumberFeedback(null);
@@ -535,6 +539,7 @@ export function CheckSettingsPage() {
         message: changed?.message ?? (err instanceof Error && err.message.trim() ? err.message : 'Could not change the next check number. Nothing was changed.'),
       });
     } finally {
+      nextCheckNumberSavingRef.current = false;
       setNextCheckNumberSaving(false);
     }
   };

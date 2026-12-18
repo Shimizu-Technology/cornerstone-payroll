@@ -125,6 +125,8 @@ function SavedPayeesPage() {
   const loadSeq = useRef(0);
   // The control that opened a form dialog; focus goes back to it when the dialog closes.
   const returnFocus = useRef<HTMLElement | null>(null);
+  // Where focus goes when the deactivate confirmation closes: its opener, unless "Show the template" chose the Templates tab.
+  const confirmReturnFocus = useRef<HTMLElement | null>(null);
   const [gate, gateState] = useWriteGate();
   const dialogOpen = Boolean(payeeDialog || templateDialog || confirming);
   const dialogOpenRef = useRef(dialogOpen);
@@ -346,7 +348,7 @@ function SavedPayeesPage() {
           </Button>
         )}
         {target.record.active ? (
-          <Button type="button" variant="ghost" aria-label={`Deactivate ${target.record.name}`} loading={busy} onClick={() => setConfirming(target)}>
+          <Button type="button" variant="ghost" aria-label={`Deactivate ${target.record.name}`} loading={busy} onClick={(event) => { confirmReturnFocus.current = event.currentTarget; setConfirming(target); }}>
             Deactivate
           </Button>
         ) : (
@@ -599,9 +601,10 @@ function SavedPayeesPage() {
           onRefresh={refreshFromDialog}
         />
       )}
-      <Dialog open={Boolean(confirming)} onOpenChange={(open) => { if (!open && !confirmingBusy) setConfirming(null); }}>
+      <Dialog open={Boolean(confirming)} onOpenChange={(open) => { if (!open && !confirmingBusy) setConfirming(null); }} returnFocusRef={confirmReturnFocus}>
         {confirming && (
-          <DialogContent className="w-full sm:max-w-md">
+          // A blocked payee's reason is read with the dialog, since focus starts on the link below it.
+          <DialogContent className="w-full sm:max-w-md" aria-describedby={confirmingInUse > 0 ? inUseReasonId : undefined}>
             <DialogHeader>
               <DialogTitle>Deactivate {confirming.record.name}?</DialogTitle>
               <DialogDescription>
@@ -611,15 +614,21 @@ function SavedPayeesPage() {
               </DialogDescription>
             </DialogHeader>
             {confirming.kind === 'payee' && confirmingInUse > 0 && (
-              <div id={inUseReasonId} className="mt-3 space-y-2 rounded-xl bg-warning-50 px-3 py-2 text-sm text-warning-900">
-                <p>
+              <div className="mt-3 space-y-2 rounded-xl bg-warning-50 px-3 py-2 text-sm text-warning-900">
+                <p id={inUseReasonId}>
                   You can’t deactivate this payee yet. {confirmingInUse === 1 ? '1 active template uses' : `${confirmingInUse} active templates use`} it.
                   Deactivate {confirmingInUse === 1 ? 'that template' : 'those templates'} first, then come back to deactivate the payee.
                 </p>
                 <button
                   type="button"
                   className="inline-flex min-h-11 items-center font-semibold text-warning-950 underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning-400 sm:min-h-0"
-                  onClick={() => { const payee = confirming.record; setConfirming(null); showTemplatesFor(payee); }}
+                  onClick={() => {
+                    const payee = confirming.record;
+                    // The dialog hands focus back once the page is no longer inert; the Payees row it came from is gone by then.
+                    confirmReturnFocus.current = tabRefs.current.templates ?? null;
+                    setConfirming(null);
+                    showTemplatesFor(payee);
+                  }}
                 >
                   Show {confirmingInUse === 1 ? 'the template' : `the ${confirmingInUse} templates`}
                 </button>
@@ -845,23 +854,35 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
   const [payeeUnchecked, setPayeeUnchecked] = useState(false);
   const savingRef = useRef(false);
   const memoRef = useRef<HTMLInputElement>(null);
+  // Where the cursor was when the memo field last lost focus; null until someone has been in it.
+  const memoCaret = useRef<{ start: number; end: number } | null>(null);
   const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
   const close = () => onClose(unconfirmed);
   // The placeholders this period fills, in the order people write them.
   const memoTokens = Object.keys(MEMO_TOKENS).filter((token) => MEMO_TOKENS[token].includes(kind));
-  /** Puts a placeholder where the cursor is (or at the end), then puts the cursor after it. */
+  /**
+   * Puts a placeholder where the cursor is, or was when the field lost focus,
+   * then puts the cursor after it. Before anyone has been in the field, or when
+   * all of it is selected (tabbing in selects it), it goes at the end.
+   */
   const insertToken = (token: string) => {
     const field = memoRef.current;
-    const start = field?.selectionStart ?? memo.length;
-    const end = field?.selectionEnd ?? memo.length;
+    const live = field && document.activeElement === field && field.selectionStart !== null && field.selectionEnd !== null
+      ? { start: field.selectionStart, end: field.selectionEnd }
+      : memoCaret.current;
+    const usable = live && live.end <= memo.length && !(live.start === 0 && live.end === memo.length && memo.length > 0);
+    const start = usable ? live.start : memo.length;
+    const end = usable ? live.end : memo.length;
     const before = memo.slice(0, start);
     const after = memo.slice(end);
-    // A space on each side unless one is already there, so "GRT" + {Month} reads "GRT {Month}".
-    const text = `${before && !/\s$/.test(before) ? ' ' : ''}${token}${after && !/^\s/.test(after) ? ' ' : ''}`;
+    // A space on each side unless one is already there, so "GRT" + {Month} reads "GRT {Month}"; without them when only that fits.
+    const padded = `${before && !/\s$/.test(before) ? ' ' : ''}${token}${after && !/^\s/.test(after) ? ' ' : ''}`;
+    const text = (before + padded + after).length <= MEMO_MAX ? padded : token;
     const next = before + text + after;
     if (next.length > MEMO_MAX) return;
     setMemo(next);
     const caret = before.length + text.length;
+    memoCaret.current = { start: caret, end: caret };
     window.requestAnimationFrame(() => {
       memoRef.current?.focus();
       memoRef.current?.setSelectionRange(caret, caret);
@@ -977,6 +998,10 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
             maxLength={MEMO_MAX}
             placeholder={kind === 'month' ? '{Month} {Year} GRT' : kind === 'quarter' ? '{Quarter} {Year} estimated tax' : kind === 'year' ? '{Year} annual filing' : 'Monthly service'}
             onChange={(event) => setMemo(event.target.value)}
+            onBlur={(event) => {
+              const { selectionStart, selectionEnd } = event.currentTarget;
+              if (selectionStart !== null && selectionEnd !== null) memoCaret.current = { start: selectionStart, end: selectionEnd };
+            }}
             error={errors.memo_pattern ?? memoHint ?? undefined}
             helperText={example
               ? `Example for ${kind === 'month' ? `${MONTH_NAMES[(defaultTemplatePeriod(kind, today).tax_month ?? 1) - 1]}` : 'the last full period'}: ${example}`

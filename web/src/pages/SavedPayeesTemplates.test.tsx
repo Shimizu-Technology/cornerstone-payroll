@@ -169,8 +169,11 @@ describe('Saved payees & templates', () => {
     expect(reason.textContent).toContain('Deactivate that template first, then come back to deactivate the payee.');
     const deactivate = within(dialog).getByRole('button', { name: 'Deactivate' }) as HTMLButtonElement;
     expect(deactivate.disabled).toBe(true);
-    // Screen readers hear why it's unavailable.
-    expect(document.getElementById(deactivate.getAttribute('aria-describedby')!)?.textContent).toContain('1 active template uses it');
+    // Screen readers hear why it's unavailable, on the button and when the dialog opens; not the link's name too.
+    const reasonText = document.getElementById(deactivate.getAttribute('aria-describedby')!)?.textContent;
+    expect(reasonText).toContain('1 active template uses it');
+    expect(reasonText).not.toContain('Show the template');
+    expect(dialog.getAttribute('aria-describedby')).toBe(deactivate.getAttribute('aria-describedby'));
     fireEvent.click(deactivate);
     expect(mocks.payees.deactivate).not.toHaveBeenCalled();
     expect(within(dialog).getByRole('button', { name: 'Close' })).toBeTruthy();
@@ -178,6 +181,8 @@ describe('Saved payees & templates', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Show the template' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(screen.getByRole('tab', { name: /Templates/ }).getAttribute('aria-selected')).toBe('true');
+    // Focus lands on the Templates tab once the page is usable again, not on the Payees row that's gone.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: /Templates/ })));
     expect((screen.getByLabelText('Payee') as HTMLSelectElement).value).toBe('1');
     expect(screen.getByText('GRT monthly')).toBeTruthy();
     expect(screen.queryByText('Power bill')).toBeNull();
@@ -317,11 +322,24 @@ describe('Saved payees & templates', () => {
 
     // At the cursor: between "Water" and "bill", with a space on each side.
     fireEvent.change(memo, { target: { value: 'Water bill' } });
+    memo.focus();
     memo.setSelectionRange(5, 5);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Month}' }));
     expect(memo.value).toBe('Water {Month} bill');
     await waitFor(() => expect(document.activeElement).toBe(memo));
     expect(memo.selectionStart).toBe('Water {Month}'.length);
+
+    // Where the cursor was when the field lost focus (a keyboard user tabbing to the chip).
+    memo.setSelectionRange(0, 0);
+    act(() => { memo.blur(); });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Year}' }));
+    expect(memo.value).toBe('{Year} Water {Month} bill');
+
+    // Tabbing in selects the whole memo; a chip then adds to it instead of replacing it.
+    memo.focus();
+    memo.setSelectionRange(0, memo.value.length);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Month}' }));
+    expect(memo.value).toBe('{Year} Water {Month} bill {Month}');
 
     fireEvent.change(within(dialog).getByLabelText('Period'), { target: { value: 'quarter' } });
     expect(tokens()).toEqual(['{Quarter}', '{Year}']);
@@ -340,6 +358,25 @@ describe('Saved payees & templates', () => {
     fireEvent.change(memo, { target: { value: 'x'.repeat(195) } });
     expect((within(dialog).getByRole('button', { name: 'Insert {Month}' }) as HTMLButtonElement).disabled).toBe(true);
     expect((within(dialog).getByRole('button', { name: 'Insert {Year}' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Exactly fits without the space: it goes in without one rather than doing nothing.
+    fireEvent.change(memo, { target: { value: 'x'.repeat(194) } });
+    expect((within(dialog).getByRole('button', { name: 'Insert {Month}' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Year}' }));
+    expect(memo.value).toBe(`${'x'.repeat(194)}{Year}`);
+    expect(memo.value).toHaveLength(200);
+  });
+
+  it('adds a placeholder to the end of an existing memo when no one has been in the field', async () => {
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit GRT monthly' }));
+    const dialog = await screen.findByRole('dialog');
+    const memo = within(dialog).getByLabelText('Memo pattern') as HTMLInputElement;
+    fireEvent.change(memo, { target: { value: 'GRT' } });
+    memo.setSelectionRange(0, 0);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Month}' }));
+    expect(memo.value).toBe('GRT {Month}');
   });
 
   it('shows server validation for a template on the matching fields', async () => {

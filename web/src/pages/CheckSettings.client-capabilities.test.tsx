@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { MemoryRouter, useNavigate } from 'react-router';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompanyListItem } from '@/services/api';
@@ -394,6 +394,21 @@ describe('setting the next check number', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(mocks.next).toHaveBeenCalledOnce();
     await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Update Next Number' })));
+  });
+
+  it('sends one change when Set to is pressed twice before the dialog closes', async () => {
+    const user = userEvent.setup();
+    mocks.next.mockResolvedValue({ check_settings: { ...settings, next_check_number: 1070 }, next_check_number_before: 1001, next_check_number_after: 1070 });
+    render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    await vi.waitFor(() => expect(number.value).toBe('1001'));
+    await user.clear(number);
+    await user.type(number, '1070');
+    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    const set = within(await screen.findByRole('dialog', { name: 'Change the next check number?' })).getByRole('button', { name: 'Set to 1070' });
+    act(() => { set.click(); set.click(); });
+    expect(await screen.findByText('Next check number changed from 1001 to 1070.')).toBeTruthy();
+    expect(mocks.next).toHaveBeenCalledOnce();
   });
 
   it('closes the confirmation, saving nothing, when access to the client ends while it is open', async () => {

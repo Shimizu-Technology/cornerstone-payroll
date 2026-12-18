@@ -141,6 +141,14 @@ test('staff manage saved payees and templates', async ({ page }) => {
   await inUse.getByRole('button', { name: 'Close' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(calls.filter((call) => call.path.endsWith('/deactivate'))).toHaveLength(0);
+  // Its link goes to that payee's templates, and focus lands on the Templates tab.
+  await page.getByRole('button', { name: 'Deactivate Treasurer of Guam' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Show the template' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: /Templates/ })).toBeFocused();
+  await expect(page.getByRole('combobox', { name: /^Payee/ })).toHaveValue('1');
+  await page.getByRole('combobox', { name: /^Payee/ }).selectOption('');
+  await page.getByRole('tab', { name: /Payees/ }).click();
   // The template count goes to that payee's templates.
   await list.getByRole('button', { name: 'Show 1 template for Treasurer of Guam' }).click();
   await expect(page).toHaveURL(/view=templates/);

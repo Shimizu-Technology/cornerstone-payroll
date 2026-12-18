@@ -32,6 +32,7 @@ const tones = {
  * its side), where toasts keep their usual place rather than sit at the bottom.
  */
 export function pageHeaderClearance(): number {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return 0;
   let bottom = 0;
   for (const header of document.querySelectorAll<HTMLElement>('[data-page-header]')) {
     const rect = header.getBoundingClientRect();
@@ -119,26 +120,33 @@ export function FeedbackProvider({ children, scopeKey = 'default' }: { children:
     const element = region.current;
     if (!showing || !element) return;
     let last = -1;
+    let frame: number | null = null;
     const place = () => {
       const clearance = pageHeaderClearance();
       if (clearance === last) return;
       last = clearance;
       element.style.setProperty('--feedback-header-clearance', `${clearance}px`);
     };
+    // Scrolling fires many events a frame (any scrolling list counts); one measurement a frame is enough.
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => { frame = null; place(); });
+    };
     place();
-    window.addEventListener('scroll', place, { capture: true, passive: true });
-    window.addEventListener('resize', place);
+    window.addEventListener('scroll', schedule, { capture: true, passive: true });
+    window.addEventListener('resize', schedule);
     const timer = window.setInterval(place, CLEARANCE_CHECK_MS);
     return () => {
-      window.removeEventListener('scroll', place, { capture: true });
-      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', schedule, { capture: true });
+      window.removeEventListener('resize', schedule);
       window.clearInterval(timer);
+      if (frame !== null) window.cancelAnimationFrame(frame);
     };
   }, [showing]);
   return <FeedbackContext.Provider value={value}>
     {children}
     {typeof document !== 'undefined' && createPortal(
-      <div ref={region} data-feedback-portal role="region" aria-label="Notifications" className={`pointer-events-none fixed inset-x-0 [--feedback-top:max(calc(4.5rem+env(safe-area-inset-top)),calc(var(--feedback-header-clearance,0px)+0.75rem))] top-(--feedback-top) mx-auto ${ACTION_OVERLAY_LAYERS.feedback} flex max-h-[min(60dvh,36rem,calc(100dvh-var(--feedback-top)-1rem))] w-[min(32rem,calc(100vw-2rem))] flex-col gap-3 overflow-y-auto overscroll-contain p-1 lg:inset-x-auto lg:right-6 lg:[--feedback-top:max(calc(6.5rem+env(safe-area-inset-top)),calc(var(--feedback-header-clearance,0px)+0.75rem))] lg:mx-0 lg:w-[min(28rem,calc(100vw-3rem))]`}>
+      <div ref={region} data-feedback-portal role="region" aria-label="Notifications" className={`pointer-events-none fixed inset-x-0 [--feedback-top:max(calc(4.5rem+env(safe-area-inset-top)),calc(var(--feedback-header-clearance,0px)+0.75rem))] top-(--feedback-top) mx-auto ${ACTION_OVERLAY_LAYERS.feedback} flex max-h-[min(60dvh,36rem,calc(100dvh-var(--feedback-top)-max(1rem,env(safe-area-inset-bottom))))] w-[min(32rem,calc(100vw-2rem))] flex-col gap-3 overflow-y-auto overscroll-contain p-1 lg:inset-x-auto lg:right-6 lg:[--feedback-top:max(calc(6.5rem+env(safe-area-inset-top)),calc(var(--feedback-header-clearance,0px)+0.75rem))] lg:mx-0 lg:w-[min(28rem,calc(100vw-3rem))]`}>
         {visible.map((entry) => <FeedbackToast key={entry.id} entry={entry} dismiss={dismiss} />)}
       </div>, document.body)}
   </FeedbackContext.Provider>;

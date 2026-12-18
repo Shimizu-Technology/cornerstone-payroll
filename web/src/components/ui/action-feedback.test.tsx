@@ -305,6 +305,8 @@ describe('shared action feedback', () => {
       // Scrolled partly off screen.
       headerAt(header, 40);
       fireEvent.scroll(window);
+      // Measured once per frame.
+      act(() => { vi.advanceTimersToNextFrame(); });
       expect(clearance()).toBe('40px');
       // A new page's header, which no event announces.
       headerAt(header, 210);
