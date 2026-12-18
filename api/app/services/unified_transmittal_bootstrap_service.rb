@@ -71,8 +71,9 @@ class UnifiedTransmittalBootstrapService
 
   def source_specs(period)
     payroll_items = period.payroll_items.financially_reportable.reportable.includes(:employee).order(:id).to_a
-    # Unnumbered drafts join on a later refresh, once they have a number.
-    non_employee_checks = period.non_employee_checks.active.without_unnumbered_drafts.order(:id).to_a
+    # Unnumbered drafts join on a later refresh, once they have a number;
+    # checks recorded through the paper-check catch-up never join.
+    non_employee_checks = period.non_employee_checks.active.without_unnumbered_drafts.without_catch_ups.order(:id).to_a
 
     payroll_check_specs(payroll_items.reject(&:voided?)) +
       non_employee_check_specs(non_employee_checks) +

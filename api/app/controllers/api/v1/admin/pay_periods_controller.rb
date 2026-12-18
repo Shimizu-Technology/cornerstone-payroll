@@ -1199,6 +1199,11 @@ module Api
             return render json: proof, status: proof.key?(:error) ? :unprocessable_entity : :ok
           end
 
+          caught_up = CheckCatchUp.current.where(company_id: @pay_period.company_id, pay_period_id: @pay_period.id)
+          if existing&.paid_at || caught_up.exists?(non_employee_check_id: NonEmployeeCheck.active.select(:id))
+            return render json: { error: "FIT was already paid. Review the existing payment." }, status: :unprocessable_entity
+          end
+
           if existing
             connected = !existing.payroll_liability_check_allocations.exists?
             PayrollLiabilityFitPaymentConnector.connect!(

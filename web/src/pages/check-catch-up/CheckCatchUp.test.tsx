@@ -1,0 +1,272 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { CheckCatchUpLink } from '@/components/checks/CheckCatchUpLink';
+import { guamBusinessDate } from '@/lib/payrollBusinessDate';
+import CheckCatchUp from './CheckCatchUp';
+
+const company = { id: 7, organization_id: 4, name: 'Demo data', demo: true, final_pay_rehearsal_enabled: true, test_workspace: false };
+let allowed = true;
+vi.mock('@/contexts/CompanyContext', () => ({
+  useCompany: () => ({ activeCompany: company, activeCompanyId: company.id }),
+}));
+vi.mock('@/contexts/AuthContext', () => ({
+  useOptionalAuth: () => ({ user: { organization_id: 4 }, hasCapability: (key: string) => allowed && key === 'catch_up_checks' }),
+}));
+
+const before = { amount: '120.35', check_type: 'vendor', payable_to: 'Demo vendor', check_number: '005', created_at: '2024-12-31T16:00:00Z' };
+const row = { id: 1, before, assumed_date: '2025-01-01', original_date: '2024-12-28', original_year: 2024, date_conflict: true, year_change: true, collisions: [] };
+const match = { id: 18, check_number: '5', payee: 'Payroll recipient', end_date: '2024-12-15', net_pay: '400' };
+const draft = { id: 20, cutoff: '2025-01-02', rows: [row] };
+const saved = { ...draft, id: 21, rows: [{ ...row, decision: { assumed_date: '2025-01-02' } }] };
+const record = { id: 42, non_employee_check_id: 1, confirmed_by: 'staff', note: 'Paper log', assumed_date: '2025-01-02', created_at: '2025-01-03T00:00:00Z' };
+const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
+const request = vi.fn<(url: string, options: RequestInit) => Promise<Response>>();
+const posts = () => request.mock.calls.filter(([, options]) => options.method === 'POST')
+  .map(([url, options]) => [new URL(url).pathname.split('/check_catch_ups/')[1], JSON.parse(String(options.body))]);
+
+beforeEach(() => {
+  request.mockReset().mockImplementation(async () => json({ non_employee_checks: [] }));
+  vi.stubGlobal('fetch', request);
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  allowed = true;
+  Object.assign(company, { id: 7, organization_id: 4, demo: true, final_pay_rehearsal_enabled: true, test_workspace: false });
+});
+
+function page() {
+  return <MemoryRouter>
+    <CheckCatchUpLink />
+    <Routes>
+      <Route path="/" element={<CheckCatchUp />} />
+      <Route path="/checks-payments" element={<p>Payments only</p>} />
+    </Routes>
+  </MemoryRouter>;
+}
+const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
+const click = (name: string) => fireEvent.click(button(name));
+const change = (label: string | RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+async function openPreview(preview: unknown = draft) {
+  const view = render(page());
+  await screen.findByText('No current catch-ups.');
+  request.mockResolvedValueOnce(json(preview, 201));
+  change(/Cutoff date/, draft.cutoff);
+  click('Build preview');
+  await screen.findByText(/2 of 3/);
+  return view;
+}
+
+async function confirm() {
+  await openPreview();
+  click('Select all');
+  change(/Assumed paid date for/, '2025-01-02');
+  request.mockResolvedValueOnce(json(saved, 201));
+  click('Save selection');
+  await screen.findByText(/3 of 3/);
+}
+
+it.each(['missing capability', 'legacy demo', 'practice copy', 'other organization'])('hides the link and blocks direct access for %s', async mode => {
+  allowed = mode !== 'missing capability';
+  company.test_workspace = mode === 'practice copy';
+  company.demo = !company.test_workspace;
+  company.final_pay_rehearsal_enabled = mode !== 'legacy demo';
+  if (mode === 'other organization') company.organization_id = 6;
+  render(page());
+  await screen.findByText('Payments only');
+  expect(screen.queryByRole('link')).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('defaults to Guam today, refuses invalid cutoffs and shows an empty preview', async () => {
+  company.demo = false;
+  company.final_pay_rehearsal_enabled = false;
+  render(page());
+  await screen.findByText('No current catch-ups.');
+  expect(screen.getByLabelText<HTMLInputElement>(/Cutoff date/).value).toBe(guamBusinessDate());
+  for (const date of ['', '1999-12-31', '2999-01-01']) {
+    change(/Cutoff date/, date);
+    expect(button('Build preview').disabled).toBe(true);
+  }
+  change(/Cutoff date/, '2000-01-01');
+  request.mockResolvedValueOnce(json({ ...draft, rows: [] }));
+  click('Build preview');
+  await screen.findByText(/No payments found/);
+  expect(screen.queryByText('Save selection')).toBeNull();
+});
+
+it('keeps excluded and same-amount matches out, validates FIT, separate checks and each edited 1099 year', async () => {
+  await openPreview({ ...draft, rows: [
+    { ...row, tax_year_1099: 2025 },
+    { ...row, id: 2, before: { ...before, check_number: '007', check_type: 'tax_deposit' },
+      collision: 'separate_instrument_required', collisions: [{ ...match, check_number: '7' }], link: 'new', pay_period_id: 3, end_date: '2024-12-15' },
+    { ...row, id: 3, collision: 'supersede_only', collisions: [{ ...match, net_pay: before.amount }] },
+    { ...row, id: 4, exclusion: 'paid' },
+  ] });
+  expect(screen.getByText(/Review for supersession/)).toBeTruthy();
+  expect(screen.getByText('Already paid.')).toBeTruthy();
+  expect(screen.getByText('Link FIT to payroll ending Dec 15, 2024.')).toBeTruthy();
+  expect(screen.getByText(/Same check number as payroll check #7/)).toBeTruthy();
+  expect(screen.getAllByText('Created Jan 1, 2025')).toHaveLength(4);
+  expect(screen.getAllByRole('checkbox', { name: /Select/ })).toHaveLength(2);
+  click('Select all');
+  expect(screen.getByText(/2 of 2 selected · \$240.70/)).toBeTruthy();
+  click('Select none');
+  expect(button('Save selection').disabled).toBe(true);
+  click('Select all');
+  fireEvent.click(screen.getByLabelText(/Approve 2025/));
+  change(/date for #005/, '2024-12-28');
+  expect(screen.getByLabelText<HTMLInputElement>(/Approve 2024/).checked).toBe(false);
+  expect(screen.getAllByText(/Year changes/)).toHaveLength(1);
+  fireEvent.click(screen.getByLabelText(/Approve 2024/));
+  fireEvent.click(screen.getByLabelText(/This is a separate/));
+  change(/Reason for separate/, '  ');
+  expect(button('Save selection').disabled).toBe(true);
+  change(/Reason for separate/, 'Different stock');
+  for (const date of ['', '1999-12-31', '2999-01-01', '2024-12-14']) {
+    change(/date for #007/, date);
+    expect(button('Save selection').disabled).toBe(true);
+  }
+  change(/date for #007/, '2024-12-15');
+  request.mockResolvedValueOnce(json({ error: 'Only the proposed FIT payroll can be linked' }, 422));
+  click('Save selection');
+  await screen.findByText('Only the proposed FIT payroll can be linked');
+  expect(posts()[1]).toEqual(['save_preview', { preview_id: 20, selections: [
+    { id: 1, assumed_date: '2024-12-28', approve_1099: true, separate_instrument: false, separate_reason: '' },
+    { id: 2, assumed_date: '2024-12-15', approve_1099: false, separate_instrument: true, separate_reason: 'Different stock', pay_period_id: 3 },
+  ] }]);
+});
+
+it('names each decision by check and describes it with only its own unresolved issue', async () => {
+  await openPreview({ ...draft, rows: ['005', '006'].map((check_number, index) => ({
+    ...row, id: index + 1, before: { ...before, check_number }, tax_year_1099: 2025,
+    collision: 'separate_instrument_required', collisions: [{ ...match, check_number }],
+  })) });
+  click('Select all');
+  const approve = screen.getByRole('checkbox', { name: 'Approve 2025 1099-NEC amount of $120.35 for #005', description: 'Approve the 1099 effect.' });
+  fireEvent.click(approve);
+  const description = 'Confirm a separate check and explain why.';
+  const separate = screen.getByRole('checkbox', { name: 'This is a separate check for #005', description });
+  const reason = screen.getByRole('textbox', { name: 'Reason for separate check #005', description });
+  const date = screen.getByLabelText('Assumed paid date for #005');
+  expect(date.getAttribute('aria-describedby')).toBe(reason.getAttribute('aria-describedby'));
+  fireEvent.click(separate);
+  fireEvent.change(reason, { target: { value: 'Different stock' } });
+  expect(reason.hasAttribute('aria-describedby')).toBe(false);
+  expect(screen.getByRole('checkbox', { name: /Approve .*#006/, description: 'Approve the 1099 effect.' })).toBeTruthy();
+});
+
+it('moves focus to each new step heading, including when going back and changing cutoff', async () => {
+  await openPreview();
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: /2 of 3/ }));
+  click('Select all');
+  request.mockResolvedValueOnce(json(saved));
+  click('Save selection');
+  expect(await screen.findByRole('heading', { name: /3 of 3/ })).toBe(document.activeElement);
+  click('Back to review');
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: /2 of 3/ }));
+  click('Change cutoff');
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: /1 of 3/ }));
+  await screen.findByText('No current catch-ups.');
+});
+
+it('uses the saved id and date, requires confirmation and a note and links each executed payment', async () => {
+  await confirm();
+  expect(screen.getByText(/Assumed paid Jan 2, 2025/)).toBeTruthy();
+  expect(button('Mark as paid').disabled).toBe(true);
+  change('Who confirmed?', 'staff');
+  change(/Confirmation note/, '    ');
+  expect(button('Mark as paid').disabled).toBe(true);
+  change(/Confirmation note/, ' Paper log ');
+  request.mockResolvedValueOnce(json({ records: [record] }, 201));
+  click('Mark as paid');
+  expect((await screen.findByRole('link', { name: /#005/ })).getAttribute('href')).toBe('/checks-payments?tab=payments&payment=1');
+  const result = screen.getByRole('heading', { level: 2, name: 'Recorded 1 payment as paid' });
+  expect(document.activeElement).toBe(result);
+  expect(screen.getByRole('status', { name: 'Catch-up result' }).textContent).toContain('Recorded 1 payment as paid');
+  click('Start another catch-up');
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: /1 of 3/ }));
+  await screen.findByText('No current catch-ups.');
+  expect(posts()[0]).toEqual(['preview', { cutoff: draft.cutoff }]);
+  expect(posts()[2]).toEqual(['execute', { preview_id: 21, confirmed_by: 'staff', note: 'Paper log' }]);
+  for (const [, options] of request.mock.calls) expect(new Headers(options.headers).get('X-Company-Id')).toBe('7');
+});
+
+it('keeps edits on back but resets the workflow when the company changes', async () => {
+  const view = await openPreview();
+  click('Select all');
+  change(/date for #005/, '2025-01-02');
+  request.mockResolvedValueOnce(json(saved));
+  click('Save selection');
+  await screen.findByText(/3 of 3/);
+  click('Back to review');
+  expect(screen.getByLabelText<HTMLInputElement>(/date for #005/).value).toBe('2025-01-02');
+  company.id = 9;
+  view.rerender(page());
+  await screen.findByText('No current catch-ups.');
+  expect(screen.queryByText('Demo vendor')).toBeNull();
+});
+
+it.each(['save', 'execute'])('blocks stale %s and rebuilds with no previous selection', async step => {
+  if (step === 'save') {
+    await openPreview();
+    click('Select all');
+  } else {
+    await confirm();
+    change('Who confirmed?', 'client');
+    change(/Confirmation note/, 'Verified');
+  }
+  request.mockResolvedValueOnce(json({ error: 'The checks or payroll changed. Review a new preview.' }, 409));
+  const action = step === 'save' ? 'Save selection' : 'Mark as paid';
+  click(action);
+  await screen.findByText(/checks or payroll changed/);
+  expect(button(action).disabled).toBe(true);
+  request.mockResolvedValueOnce(json({ error: 'Preview unavailable' }, 422));
+  click('Build a new preview');
+  await screen.findByText('Preview unavailable');
+  expect(button(action).disabled).toBe(true);
+  if (step === 'execute') expect(button('Back to review').disabled).toBe(true);
+  request.mockResolvedValueOnce(json({ ...draft, id: 33 }));
+  click('Build a new preview');
+  await screen.findByText(/0 of 1 selected/);
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: /2 of 3/ }));
+  click('Select all');
+  expect(button('Save selection').disabled).toBe(false);
+  expect(posts().at(-1)).toEqual(['preview', { cutoff: draft.cutoff }]);
+});
+
+it('offers refresh instead of rebuilding after an organization transfer', async () => {
+  render(page());
+  await screen.findByText('No current catch-ups.');
+  request.mockResolvedValueOnce(json({ code: 'organization_changed', error: 'Refresh and retry' }, 409));
+  click('Build preview');
+  await screen.findByRole('button', { name: 'Refresh and retry' });
+  expect(button('Build preview').disabled).toBe(true);
+  expect(screen.queryByText('Build a new preview')).toBeNull();
+});
+
+it('loads current history and keeps a refused reversal open until a valid reversal succeeds', async () => {
+  request.mockResolvedValueOnce(json({ non_employee_checks: [{ ...before, id: 1, catch_up: record }, { id: 2, catch_up: null }] }));
+  render(page());
+  await screen.findByText('Reverse catch-up');
+  click('Reverse catch-up');
+  expect(document.activeElement).toBe(screen.getByLabelText(/Reversal reason/));
+  expect(screen.getByText(/Confirmed by Staff/)).toBeTruthy();
+  change(/Reversal reason/, ' ');
+  expect(button('Confirm reversal').disabled).toBe(true);
+  click('Cancel');
+  expect(document.activeElement).toBe(button('Reverse catch-up'));
+  click('Reverse catch-up');
+  change(/Reversal reason/, ' Wrong check ');
+  request.mockResolvedValueOnce(json({ error: 'Cannot reverse a reconciled check' }, 422));
+  click('Confirm reversal');
+  await screen.findByText('Cannot reverse a reconciled check');
+  request.mockResolvedValueOnce(json({ ...record, reversed_at: record.created_at, reversal_reason: 'Wrong check' }));
+  click('Confirm reversal');
+  await waitFor(() => expect(screen.getAllByRole('status').some(node => node.textContent?.includes('Reversed Jan 3, 2025 · Wrong check'))).toBe(true));
+  expect(posts().at(-1)).toEqual(['42/reverse', { reason: 'Wrong check' }]);
+  expect(screen.queryByText('Reverse catch-up')).toBeNull();
+});

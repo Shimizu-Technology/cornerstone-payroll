@@ -27,6 +27,7 @@ import { normalizeVoucherLineItems, type VoucherLineItemForm } from '@/component
 import { DRT } from '@/lib/constants';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { PayrollLiabilityCenter } from '@/components/payroll/PayrollLiabilityCenter';
+import { CheckCatchUpLink } from '@/components/checks/CheckCatchUpLink';
 import { CheckRegister } from '@/components/checks/CheckRegister';
 import { formatDateRange, formatGuamDate } from '@/lib/utils';
 import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
@@ -694,6 +695,7 @@ export function ChecksPayments() {
         description="Prepare checks and electronic payments, then reconcile payroll taxes and other obligations in one place."
         actions={
           <>
+            <CheckCatchUpLink />
             {canUsePrinterProfiles && (
               <Link
                 to="/check-settings"

@@ -288,7 +288,7 @@ module Api
         end
 
         def standalone_check!(source_id)
-          check = NonEmployeeCheck.find_by(id: source_id, company_id: current_company_id)
+          check = NonEmployeeCheck.without_catch_ups.find_by(id: source_id, company_id: current_company_id)
           raise ArgumentError, "Standalone check not found" unless check
           if check.pay_period_id.present?
             raise ArgumentError, "Only standalone checks can be added to general transmittals"

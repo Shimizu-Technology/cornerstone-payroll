@@ -42,6 +42,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "app/models/payroll_item.rb#self.record_batch_download!" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/models/payroll_item.rb#record_reviewed_delivery!" => [ 1, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/models/payroll_item.rb#void!" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
+    "app/services/check_catch_ups/workflow.rb#record!" => [ 1, "spec/requests/api/v1/admin/check_catch_ups_spec.rb" ],
     "app/services/check_number_batch_correction_service.rb#call" => [ 2, "spec/requests/check_numbers_spec.rb" ],
     "app/services/check_number_batch_correction_service.rb#record_change!" => [ 1, "spec/requests/check_numbers_spec.rb" ],
     "app/services/check_number_correction_service.rb#call" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
@@ -72,6 +73,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
   # check field other than its instrument fields), with the guarded spec that
   # runs each one.
   dynamic_writers = {
+    "app/services/check_catch_ups/workflow.rb#reverse!" => "spec/requests/api/v1/admin/check_catch_ups_spec.rb",
     "app/controllers/api/v1/admin/payroll_items_controller.rb#update" => "spec/services/check_write_lock_writers_spec.rb",
     "app/controllers/api/v1/admin/non_employee_checks_controller.rb#update" => "spec/services/check_write_lock_writers_spec.rb",
     "app/services/year_end/one_off_payee_resolver.rb#set_link!" => "spec/requests/api/v1/admin/form_1099_year_end_spec.rb"

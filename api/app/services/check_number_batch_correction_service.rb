@@ -168,7 +168,7 @@ class CheckNumberBatchCorrectionService
     non_employee_checks.each_value do |check|
       raise Error, "Cannot change the number on a voided non-employee check" if check.voided?
       raise Error, "Only paper-check payments can have check numbers corrected" unless check.payment_method == "check"
-      if check.printed? || check.check_reconciliation_events.exists? || %w[issued cleared replacement_required].include?(CheckReconciliationStatus.for(check))
+      if check.paid_at.present? || check.printed? || check.check_reconciliation_events.exists? || %w[issued cleared replacement_required].include?(CheckReconciliationStatus.for(check))
         raise Error, "Other-payment check numbers cannot be changed after printing, payment, or reconciliation"
       end
       targets[[ "non_employee_check", check.id ]] = check
@@ -265,7 +265,7 @@ class CheckNumberBatchCorrectionService
     transmittal = pay_period.transmittal
     if transmittal
       payroll_numbers = sorted_numbers(pay_period.payroll_items.not_voided.where.not(check_number: nil).pluck(:check_number))
-      non_employee_checks = pay_period.non_employee_checks.active.where.not(check_number: nil).pluck(:id, :check_number)
+      non_employee_checks = pay_period.non_employee_checks.active.without_catch_ups.where.not(check_number: nil).pluck(:id, :check_number)
       all_numbers = sorted_numbers(payroll_numbers + non_employee_checks.map(&:last))
       transmittal.update!(
         check_number_first: all_numbers.first,
