@@ -658,6 +658,29 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     end
   end
 
+  it "previews a caught-up check without a number as a historical record, and refuses an ordinary paid one" do
+    caught_up = create(:non_employee_check, company:, check_number: nil)
+    execute(save(caught_up))
+    expect(caught_up.reload).to be_caught_up
+    get "/api/v1/admin/non_employee_checks/#{caught_up.id}"
+    expect(response.parsed_body["non_employee_check"]).to include("caught_up" => true, "check_number" => nil)
+    get "/api/v1/admin/non_employee_checks/#{caught_up.id}/check_pdf"
+    expect(response).to have_http_status(:ok), response.body
+    four_up = FirstHawaiianFourUpCheckGenerator.new(company:, non_employee_checks: [ caught_up ], starting_slot: 1).generate
+    [ response.body, four_up ].each do |bytes|
+      expect(pdf_text(bytes)).to include("HISTORICAL RECORD", "NOT NEGOTIABLE")
+    end
+
+    ordinary = create(:non_employee_check, company:, check_number: nil)
+    ordinary.update_columns(printed_at: Time.current, paid_at: Time.current, paid_by_id: actor.id, payment_date: today)
+    expect(ordinary.reload).not_to be_caught_up
+    get "/api/v1/admin/non_employee_checks/#{ordinary.id}"
+    expect(response.parsed_body["non_employee_check"]).to include("caught_up" => false)
+    get "/api/v1/admin/non_employee_checks/#{ordinary.id}/check_pdf"
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("no check number, so there is no check to preview")
+  end
+
   it "prevents another admin from reusing an attestation and rejects stale decisions before saving" do
     check.update!(check_number: "123")
     item = collision

@@ -15,10 +15,10 @@ const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions) =>
 
 const api = vi.hoisted(() => ({
   list: vi.fn(), create: vi.fn(), voidCheck: vi.fn(), delete: vi.fn(), nextCheckNumber: vi.fn(),
-  updateCheckNumbers: vi.fn(), generateFitCheck: vi.fn(), company: vi.fn(),
+  updateCheckNumbers: vi.fn(), generateFitCheck: vi.fn(), company: vi.fn(), checkPdf: vi.fn(),
 }));
 vi.mock('@/services/api', () => ({
-  nonEmployeeChecksApi: { list: api.list, create: api.create, voidCheck: api.voidCheck, delete: api.delete, nextCheckNumber: api.nextCheckNumber },
+  nonEmployeeChecksApi: { list: api.list, create: api.create, voidCheck: api.voidCheck, delete: api.delete, nextCheckNumber: api.nextCheckNumber, checkPdf: api.checkPdf },
   checksApi: { updateCheckNumbers: api.updateCheckNumbers },
   payPeriodsApi: { generateFitCheck: api.generateFitCheck },
   companiesApi: { get: api.company },
@@ -816,6 +816,21 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
     const previews = screen.getAllByRole('button', { name: 'Preview' }) as HTMLButtonElement[];
     expect(previews[1].disabled).toBe(true);
     expect(previews[1].title).toBe('Paid without a check number, so there is no check to preview');
+  });
+
+  it('previews a FIT check recorded through the paper-check catch-up even without a number', async () => {
+    const caughtUp = { ...fitDraft, paid_at: '2026-11-02T00:00:00Z', check_status: 'paid', caught_up: true } as NonEmployeeCheck;
+    api.list.mockResolvedValue({ non_employee_checks: [check, caughtUp] });
+    api.checkPdf.mockResolvedValue(new Blob(['%PDF-1.4'], { type: 'application/pdf' }));
+    render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" />);
+
+    await screen.findByRole('textbox', { name: 'Check number for Treasurer of Guam' });
+    const previews = screen.getAllByRole('button', { name: 'Preview' }) as HTMLButtonElement[];
+    expect(previews[1].disabled).toBe(false);
+    expect(previews[1].title).toBe('');
+    fireEvent.click(previews[1]);
+    // The server renders it with the HISTORICAL RECORD / NOT NEGOTIABLE watermark.
+    await waitFor(() => expect(api.checkPdf).toHaveBeenCalledWith(43, undefined));
   });
 
   it('says a paid FIT check without a number is paid when Generate finds one, and fills nothing in', async () => {

@@ -26,6 +26,7 @@ import { PaymentSaveQuestionPanel } from './PaymentSaveQuestionPanel';
 import { answerOptions, checkNumberConflictFromError, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion, type RecordLink } from './paymentSaveQuestions';
 import { useCheckNumberSuggestion } from './useCheckNumberSuggestion';
 import { CheckNumberConflictLink } from './CheckNumberConflictLink';
+import { hasNoCheckToPreview, previewBlockedReason } from './checkPreview';
 
 interface NonEmployeeChecksPanelProps {
   payPeriodId: number;
@@ -957,10 +958,8 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                         size="sm"
                         variant="outline"
                         onClick={() => handlePreviewPdf(check)}
-                        disabled={pdfLoading === check.id || (!check.voided && !check.check_number)}
-                        title={!check.voided && !check.check_number
-                          ? check.paid_at ? 'Paid without a check number, so there is no check to preview' : 'Add a check number before previewing or printing'
-                          : undefined}
+                        disabled={pdfLoading === check.id || hasNoCheckToPreview(check)}
+                        title={previewBlockedReason(check)}
                         className="text-xs px-2 py-1"
                       >
                         {pdfLoading === check.id ? '...' : 'Preview'}

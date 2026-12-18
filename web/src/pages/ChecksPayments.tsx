@@ -36,6 +36,7 @@ import { CheckNumberSuggestionField } from '@/components/checks/CheckNumberSugge
 import { PaymentSaveQuestionPanel } from '@/components/checks/PaymentSaveQuestionPanel';
 import { answerOptions, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from '@/components/checks/paymentSaveQuestions';
 import { useCheckNumberSuggestion } from '@/components/checks/useCheckNumberSuggestion';
+import { hasNoCheckToPreview, previewBlockedReason } from '@/components/checks/checkPreview';
 
 const CHECK_TYPE_LABELS: Record<NonEmployeeCheckType, string> = {
   contractor: 'Contractor',
@@ -1165,19 +1166,6 @@ function formatVoucherDate(value: string) {
 // never called a draft.
 function isUnnumberedDraft(check: NonEmployeeCheck) {
   return check.payment_method === 'check' && !check.check_number && !check.voided && !check.paid_at;
-}
-
-// No paper check without a number has a printable face, paid or not: the
-// server refuses its PDF. Checks & payments Phase A (the catch-up flow)
-// reopens the preview only for caught-up checks, with a HISTORICAL RECORD /
-// NOT NEGOTIABLE watermark, when the branches are combined.
-function hasNoCheckToPreview(check: NonEmployeeCheck) {
-  return check.payment_method === 'check' && !check.check_number && !check.voided;
-}
-
-function previewBlockedReason(check: NonEmployeeCheck) {
-  if (!hasNoCheckToPreview(check)) return undefined;
-  return check.paid_at ? 'Paid without a check number, so there is no check to preview' : 'Add a check number before previewing or printing';
 }
 
 // The check's own state. A payment that reserves taxes owed is not thereby

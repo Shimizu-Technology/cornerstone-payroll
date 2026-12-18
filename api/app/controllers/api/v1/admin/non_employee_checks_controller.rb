@@ -470,12 +470,10 @@ module Api
           # generators would render an ordinary, negotiable check. So the
           # PDF stays closed for every non-voided numberless check, paid or
           # not (a paid one isn't a draft, and gets its own message).
-          #
-          # Checks & payments Phase A (PR #1410, the catch-up flow): when the
-          # branches are combined, reopen this ONLY for caught-up checks, and
-          # only with its HISTORICAL RECORD / NOT NEGOTIABLE watermark on
-          # both generators. Every other numberless check stays refused.
-          if @check.check_number.blank? && !@check.voided?
+          # The one exception is a check recorded through the paper-check
+          # catch-up: both generators stamp it HISTORICAL RECORD / NOT
+          # NEGOTIABLE (HistoricalCheckWatermark), so it can't be cashed.
+          if @check.check_number.blank? && !@check.voided? && !@check.caught_up?
             message = @check.paid_at.present? ? PAID_WITHOUT_NUMBER_MESSAGE : UNNUMBERED_DRAFT_MESSAGE
             return render json: { error: message }, status: :unprocessable_entity
           end
@@ -703,6 +701,9 @@ module Api
             confirmation_number: check.confirmation_number,
             payment_method: check.payment_method,
             issued_outside_app: check.issued_outside_app?,
+            # Recorded through the paper-check catch-up: its preview carries
+            # the HISTORICAL RECORD watermark, even without a check number.
+            caught_up: check.caught_up?,
             catch_up: check.current_catch_up&.as_json(only: %i[id confirmed_by note assumed_date original_date recorded_by_id created_at]),
             paid_at: check.paid_at,
             paid_by_id: check.paid_by_id,

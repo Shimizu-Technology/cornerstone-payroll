@@ -190,6 +190,26 @@ it('never labels a paid check without a number as a draft', async () => {
   expect(preview.title).toBe('Paid without a check number, so there is no check to preview');
 });
 
+it('previews a paid check without a number when it was recorded through the paper-check catch-up', async () => {
+  const caughtUp = { ...draft, id: 34, paid_at: '2026-12-02T00:00:00Z', check_status: 'paid', caught_up: true } as NonEmployeeCheck;
+  const pdfUrls: string[] = [];
+  routeFetch([caughtUp], (url) => {
+    if (!url.includes('/check_pdf')) return null;
+    pdfUrls.push(url);
+    return new Response(new Blob(['%PDF-1.4']), { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  expect(await screen.findByText('No check number')).toBeTruthy();
+  const preview = screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+  expect(preview.disabled).toBe(false);
+  expect(preview.title).toBe('');
+  await user.click(preview);
+  // The server renders it with the HISTORICAL RECORD / NOT NEGOTIABLE watermark.
+  await waitFor(() => expect(pdfUrls.some((url) => url.includes('/admin/non_employee_checks/34/check_pdf'))).toBe(true));
+});
+
 it('shows a payment that reserves taxes owed as reserving them, not as prepared for printing', async () => {
   const reserved = { ...draft, id: 35, check_type: 'tax_deposit', liability_payment: true } as NonEmployeeCheck;
   routeFetch([reserved]);

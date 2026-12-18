@@ -3330,6 +3330,8 @@ export interface NonEmployeeCheck {
   confirmation_number?: string | null;
   payment_method: OutgoingPaymentMethod;
   paid_at?: string | null;
+  // Recorded through the paper-check catch-up: previews as a HISTORICAL RECORD.
+  caught_up?: boolean;
   paid_by_id?: number | null;
   paid_by_name?: string | null;
   liability_payment?: boolean;
