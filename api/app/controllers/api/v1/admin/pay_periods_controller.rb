@@ -1155,10 +1155,12 @@ module Api
           }
         end
 
+        FIT_DRAFT_MESSAGE = "FIT tax deposit check saved as a draft without a number. Enter and confirm its check number before printing."
+
         # POST /api/v1/admin/pay_periods/:id/generate_fit_check
         def generate_fit_check
           Company.transaction do
-            # The check write lock first: this creates or renumbers the FIT check.
+            # The check write lock first: this creates the FIT check.
             CheckWriteLock.lock!(company_id: @pay_period.company_id, pay_period_ids: [ @pay_period.id ])
             @pay_period.reload
             generate_locked_fit_check
@@ -1197,13 +1199,15 @@ module Api
               pay_period: @pay_period,
               actor: current_user
             )
-            number_assigned = assign_check_number_if_missing!(existing)
+            # An unnumbered FIT check stays a draft: its number is entered
+            # and confirmed in the check-number field, never assigned here.
+            existing.reload
             return render json: {
-              message: number_assigned ? "FIT tax deposit check numbered and ready to print" : "FIT tax deposit check already exists",
+              message: existing.check_number.present? ? "FIT tax deposit check already exists" : FIT_DRAFT_MESSAGE,
               check_id: existing.id,
-              check_number: existing.reload.check_number,
+              check_number: existing.check_number,
               created: false,
-              number_assigned: number_assigned
+              number_assigned: false
             }
           end
 
@@ -1213,11 +1217,11 @@ module Api
           fit_check = NonEmployeeCheck.find_by(fit_query)
           if fit_check
             render json: {
-              message: "FIT tax deposit check created",
+              message: FIT_DRAFT_MESSAGE,
               check_id: fit_check.id,
               check_number: fit_check.check_number,
               created: true,
-              number_assigned: true
+              number_assigned: false
             }
           else
             render json: { error: "No FIT withholding to create a check for (total is $0)" }, status: :unprocessable_entity
@@ -1398,7 +1402,8 @@ module Api
               company_id: @pay_period.company_id,
               payable_to: "Treasurer of Guam",
               amount: total_fit,
-              check_number: @pay_period.company.next_check_number!,
+              # A draft: the check number is confirmed before printing.
+              check_number: nil,
               check_type: "tax_deposit",
               auto_generated_type: NonEmployeeCheck::AUTO_GENERATED_TYPES[:fit_deposit],
               payment_period_type: "pay_period",
@@ -1415,22 +1420,6 @@ module Api
           end
         rescue ActiveRecord::RecordNotUnique
           # Concurrent request already created the check — safe to ignore
-        end
-
-        # Older generated FIT checks may predate automatic numbering. Repair
-        # those records only when the operator explicitly asks to generate the
-        # FIT check again. The check write lock first, then the check.
-        def assign_check_number_if_missing!(check)
-          assigned = false
-          NonEmployeeCheck.transaction do
-            check.lock_check_write!
-            check.lock!
-            next if check.check_number.present?
-
-            check.update!(check_number: check.company.next_check_number!)
-            assigned = true
-          end
-          assigned
         end
 
         def pay_period_aggregates(pay_period)

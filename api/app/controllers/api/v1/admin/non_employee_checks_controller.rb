@@ -119,8 +119,12 @@ module Api
               check.reload
             end
             if created
-              counter&.apply!
-              record_duplicate_override!(check, duplicate) if duplicate
+              # These audits sit beside the payment's own creation record,
+              # not in place of it.
+              keeping_default_audit do
+                counter&.apply!(check)
+                record_duplicate_override!(check, duplicate) if duplicate
+              end
             end
             raise ActiveRecord::Rollback unless created
           end
@@ -225,7 +229,7 @@ module Api
               end
 
               if changed.include?("check_number")
-                counter&.apply!
+                counter&.apply!(@check)
                 sync_transmittal_check_number!(@check)
               end
 
@@ -320,6 +324,12 @@ module Api
           NonEmployeeCheck.transaction do
             @check.lock_check_write!
             @check.lock!
+            # Read under the lock, so a void that lands first is seen: the
+            # voided row is what keeps its number (and 0-padded copies of
+            # it) from being used again.
+            if @check.voided?
+              return render json: { error: VOIDED_DELETE_MESSAGE }, status: :unprocessable_entity
+            end
             if RemittanceSettlement.where(company_id: @check.company_id).naming_payments(@check.id).exists?
               return render json: { error: "This check is linked to recorded remittance proof and must remain in payment history" },
                 status: :unprocessable_entity
@@ -452,7 +462,11 @@ module Api
           unless @check.payment_method == "check"
             return render json: { error: "Only check payments have a printable check" }, status: :unprocessable_entity
           end
-          if @check.check_number.blank? && !@check.voided?
+          # Only an unpaid, unvoided check without a number is a draft; a
+          # paid check is never one. When combined with Checks & payments
+          # Phase A, its caught-up (paid, numberless) checks must keep their
+          # watermarked "historical record" preview here.
+          if @check.check_number.blank? && !@check.voided? && @check.paid_at.nil?
             return render json: { error: UNNUMBERED_DRAFT_MESSAGE }, status: :unprocessable_entity
           end
           render_company = render_company_for(@check.company)
@@ -619,6 +633,7 @@ module Api
         # should be stored as NULL. Centralised so `check_params` and
         # `audit_snapshot` agree on the normalisation.
         UNNUMBERED_DRAFT_MESSAGE = "This check has no number yet. Confirm a check number before previewing or printing it."
+        VOIDED_DELETE_MESSAGE = "A voided check stays in payment history so its check number can't be used again. It can't be deleted."
 
         BLANKABLE_TEXT_FIELDS = %i[
           check_number memo description reference_number confirmation_number
@@ -723,19 +738,33 @@ module Api
           return if number.blank?
 
           number = number.to_s.strip
-          seen = params[:suggested_check_number].to_s.strip.presence
-          current = CheckNumberSuggestion.peek(company)
-          accepted = current.present? && CheckNumberIdentity.same?(number, current)
-          if seen && CheckNumberIdentity.same?(number, seen) && !accepted
-            validate_check_number_format!(number)
-            raise CheckNumberSuggestion::Changed.new(seen: seen, suggested: current)
+          # Only a suggestion the request says it showed and kept counts as
+          # accepted; a typed number that happens to equal the current
+          # suggestion asks like any other number above the counter.
+          seen = submitted_suggestion
+          kept = seen.present? && CheckNumberIdentity.same?(number, seen)
+          if kept
+            current = CheckNumberSuggestion.peek(company)
+            unless current.present? && CheckNumberIdentity.same?(number, current)
+              validate_check_number_format!(number)
+              raise CheckNumberSuggestion::Changed.new(seen: seen, suggested: current)
+            end
           end
           validate_check_number_assignment!(number, excluding_non_employee_check_id:)
-          return AcceptedSuggestion.new(-> { CheckNumberSuggestion.accept!(company:, number: CheckNumberIdentity.numeric(number), actor: current_user, request:) }) if accepted
+          if kept
+            # A counter confirmation sent along must still match the counter
+            # as it is now, under the lock.
+            NextCheckNumberAdvance.new(company:, numbers: [], **NextCheckNumberAdvance.confirmation_from(params)).verify_current!
+            return AcceptedSuggestion.new(->(payment) {
+              CheckNumberSuggestion.accept!(company:, number: CheckNumberIdentity.numeric(number), actor: current_user, request:,
+                non_employee_check_id: payment.id)
+            })
+          end
 
           advance = NextCheckNumberAdvance.new(company:, numbers: [ number ], **NextCheckNumberAdvance.confirmation_from(params))
-          ConfirmedAdvance.new(advance, -> {
-            advance.apply!(actor: current_user, pay_period_id: @check&.pay_period_id, reason: "Saved a check number on Checks & payments",
+          ConfirmedAdvance.new(advance, ->(payment) {
+            advance.apply!(actor: current_user, pay_period_id: payment.pay_period_id, reason: "Saved a check number on Checks & payments",
+              non_employee_check_id: payment.id,
               ip_address: request.remote_ip, user_agent: request.user_agent, request_id: request.request_id)
           })
         end
@@ -743,8 +772,8 @@ module Api
         AcceptedSuggestion = Struct.new(:applier) do
           def confirm!; end
 
-          def apply!
-            applier.call
+          def apply!(payment)
+            applier.call(payment)
           end
         end
 
@@ -753,9 +782,26 @@ module Api
             advance.confirm!
           end
 
-          def apply!
-            applier.call
+          def apply!(payment)
+            applier.call(payment)
           end
+        end
+
+        # Runs block without letting the audits it records stand in for the
+        # request's default audit record.
+        def keeping_default_audit
+          previous = Current.domain_audit_recorded
+          yield
+        ensure
+          Current.domain_audit_recorded = previous
+        end
+
+        # The suggested number the form showed, as digits; nil for anything
+        # else (blank, booleans, arrays, objects).
+        def submitted_suggestion
+          value = params[:suggested_check_number]
+          value = value.to_s if value.is_a?(Integer)
+          value.strip.presence if value.is_a?(String)
         end
 
         def validate_check_number_format!(number)
@@ -773,7 +819,9 @@ module Api
             if check.prepared_at.present? || check.printed? || check.paid_at.present? || reconciled
               raise ArgumentError, "This check's number can't be cleared because the check is already prepared, printed, paid or reconciled. Void it instead if it won't be used."
             end
-          elsif check.check_number.present? && (check.printed? || check.paid_at.present? || reconciled)
+          elsif check.printed? || check.paid_at.present? || reconciled
+            # Also when the check has no number yet: a printed, paid or
+            # reconciled check never gets one afterwards.
             raise ArgumentError, "This check's number can't be changed because the check is already printed, paid or reconciled. Void it and create a new check instead."
           end
         end
@@ -791,8 +839,11 @@ module Api
           existing
         end
 
+        # Only a nonblank String counts as a reason; booleans, numbers,
+        # arrays and objects do not.
         def duplicate_override_reason
-          params[:duplicate_override_reason].to_s.strip.presence
+          value = params[:duplicate_override_reason]
+          value.strip.presence if value.is_a?(String)
         end
 
         def record_duplicate_override!(check, existing)

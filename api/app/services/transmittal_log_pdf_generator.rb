@@ -157,7 +157,8 @@ class TransmittalLogPdfGenerator
     end
 
     # 2+) Non-employee checks
-    ne_checks = pay_period.non_employee_checks.active.order(:id)
+    # Unnumbered drafts aren't handed over until a number is confirmed.
+    ne_checks = pay_period.non_employee_checks.active.without_unnumbered_drafts.order(:id)
     ne_checks.each do |check|
       item_num += 1
       overridden_num = ne_check_overrides[check.id]

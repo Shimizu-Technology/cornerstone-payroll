@@ -70,7 +70,7 @@ class CheckRegisterService
       amount: item.net_pay,
       register_date: item.pay_period.pay_date,
       planned_on: item.pay_period.pay_date,
-      printed_on: nil,
+      printed_on: item.check_printed_at && PayrollBusinessClock.date_for(item.check_printed_at),
       issued_on: issued_event&.effective_on,
       issued_by: issued_event&.user&.name,
       issuance_method: issued_event&.evidence_type,

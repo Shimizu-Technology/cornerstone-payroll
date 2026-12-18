@@ -87,6 +87,12 @@ class NonEmployeeCheck < ApplicationRecord
     where.not(id: RemittanceSettlementApplication.active.joins(:settlement)
       .where(remittance_settlements: { payer: %w[client other] }).select(:non_employee_check_id))
   }
+  # A paper check with no number is a draft: it can't be printed or handed
+  # over, so it stays out of transmittals. Electronic payments never carry a
+  # check number and stay in.
+  scope :without_unnumbered_drafts, -> {
+    where("non_employee_checks.payment_method <> 'check' OR NULLIF(BTRIM(non_employee_checks.check_number), '') IS NOT NULL")
+  }
   scope :printed, -> { where.not(printed_at: nil) }
   scope :unprinted, -> { where(printed_at: nil, voided: false) }
   scope :standalone, -> { where(pay_period_id: nil) }
@@ -94,6 +100,10 @@ class NonEmployeeCheck < ApplicationRecord
 
   def printed?
     printed_at.present?
+  end
+
+  def unnumbered_draft?
+    payment_method == "check" && check_number.blank?
   end
 
   def prepared?

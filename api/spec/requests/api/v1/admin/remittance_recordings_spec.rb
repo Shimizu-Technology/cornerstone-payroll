@@ -61,10 +61,19 @@ RSpec.describe "Remittance recording", :check_write_guard, type: :request do
     post "/api/v1/admin/pay_periods/#{period.id}/generate_fit_check"
   end
 
+  # Generate FIT saves a draft without a number; the operator then keeps
+  # the suggested number, which moves the counter one past it.
   def automatic_check(period = p1)
     fit(period)
     expect(response).to have_http_status(:ok), response.body
-    NonEmployeeCheck.find(response.parsed_body.fetch("check_id"))
+    check = NonEmployeeCheck.find(response.parsed_body.fetch("check_id"))
+    return check if check.check_number.present?
+
+    suggested = CheckNumberSuggestion.peek(company.reload)
+    patch "/api/v1/admin/non_employee_checks/#{check.id}",
+      params: { non_employee_check: { check_number: suggested }, suggested_check_number: suggested }, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    check.reload
   end
 
   def recorded_payment(settlement)

@@ -5,6 +5,10 @@ require "digest"
 class GeneralTransmittalArtifactService
   MAX_DOWNLOAD_BYTES = 20.megabytes
   Result = Data.define(:artifact, :pdf_bytes)
+  UNNUMBERED_DRAFT_MESSAGE = "This check has no number yet, so it can't go on a transmittal. Confirm its check number first."
+
+  # A check the saved packet lists is no longer one that can be handed over.
+  class StaleSource < StandardError; end
 
   def initialize(transmittal:, actor:, storage: R2StorageService.new)
     @transmittal = transmittal
@@ -19,6 +23,7 @@ class GeneralTransmittalArtifactService
     GeneralTransmittal.transaction do
       locked = GeneralTransmittal.lock.includes(:company, :pay_period, :items, :artifacts).find(transmittal.id)
       raise ArgumentError, "Include at least one item before generating" if locked.included_items.empty?
+      revalidate_linked_checks!(locked)
 
       generator = GeneralTransmittalPdfGenerator.new(locked)
       pdf_bytes = generator.generate
@@ -65,6 +70,27 @@ class GeneralTransmittalArtifactService
   private
 
   attr_reader :transmittal, :actor, :storage
+
+  # A saved packet can outlive the checks it lists: before a version is
+  # generated, every linked check must still exist, be active and have a
+  # number. Otherwise nothing is generated and the message says which.
+  def revalidate_linked_checks!(locked)
+    items = locked.included_items.select(&:linked_non_employee_check?)
+    return if items.empty?
+
+    checks = NonEmployeeCheck.where(company_id: locked.company_id, id: items.map(&:source_id))
+      .includes(:non_employee_check_supersession).index_by(&:id)
+    items.each do |item|
+      check = checks[item.source_id.to_i]
+      label = item.title.presence || "A linked check"
+      raise StaleSource, "#{label}: the check was deleted. Remove it from this transmittal or refresh it." unless check
+      raise StaleSource, "#{label}: the check was voided. Remove it from this transmittal." if check.voided?
+      if check.non_employee_check_supersession
+        raise StaleSource, "#{label}: the check is linked as a duplicate of a payroll check. Remove it from this transmittal."
+      end
+      raise StaleSource, "#{label}: #{UNNUMBERED_DRAFT_MESSAGE}" if check.unnumbered_draft?
+    end
+  end
 
   def versioned_filename(filename, version)
     extension = File.extname(filename)

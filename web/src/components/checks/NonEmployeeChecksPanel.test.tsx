@@ -616,3 +616,68 @@ describe('NonEmployeeChecksPanel next check number confirmation', () => {
     });
   });
 });
+
+describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
+  const fitDraft: NonEmployeeCheck = { ...check, id: 43, payable_to: 'Treasurer of Guam', check_type: 'tax_deposit',
+    auto_generated_type: 'fit_deposit', check_number: null, check_status: 'unprinted' } as NonEmployeeCheck;
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    api.list.mockResolvedValue({ non_employee_checks: [check] });
+    api.company.mockResolvedValue({ company: { id: 1, name: 'Synthetic company' } });
+    api.nextCheckNumber.mockResolvedValue({ suggested_check_number: '3147', next_check_number: 3146 });
+  });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it('fills the suggested number into a new FIT draft without saving it', async () => {
+    api.generateFitCheck.mockResolvedValue({ message: 'FIT tax deposit check saved as a draft without a number.', check_id: 43, check_number: null, created: true, number_assigned: false });
+    await renderChecks();
+    api.list.mockResolvedValue({ non_employee_checks: [check, fitDraft] });
+    fireEvent.click(screen.getByRole('button', { name: 'Generate FIT Check' }));
+
+    const field = await screen.findByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement;
+    await waitFor(() => expect(field.value).toBe('3147'));
+    expect(screen.getByText('1 unsaved check-number change')).toBeTruthy();
+    expect(api.updateCheckNumbers).not.toHaveBeenCalled();
+  });
+
+  it('offers to fill in the number of an existing FIT draft instead of assigning one', async () => {
+    api.list.mockResolvedValue({ non_employee_checks: [check, fitDraft] });
+    api.generateFitCheck.mockResolvedValue({ message: 'draft', check_id: 43, check_number: null, created: false, number_assigned: false });
+    render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Fill in FIT number' }));
+
+    const field = screen.getByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement;
+    await waitFor(() => expect(field.value).toBe('3147'));
+    expect(api.updateCheckNumbers).not.toHaveBeenCalled();
+  });
+
+  it('names and links the record when a saved check number is already used', async () => {
+    api.updateCheckNumbers.mockRejectedValueOnce(Object.assign(new Error('used'), { status: 422, data: {
+      code: 'check_number_conflict', error: 'Check number 3600 is already used by the GRT check for November 2026 (#03600). Use a different number.',
+      conflict: { number: '3600', kind: 'payment', live: true, description: 'the GRT check for November 2026 (#03600)',
+        message: 'Check number 3600 is already used by the GRT check for November 2026 (#03600). Use a different number.',
+        link: { path: '/checks-payments?payment=78', label: 'Open that check' } } } }));
+    await renderChecks();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Check number for Synthetic vendor' }), { target: { value: '3600' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+
+    expect(await screen.findByText(/already used by the GRT check for November 2026/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open that check' }).getAttribute('href')).toBe('/checks-payments?payment=78');
+  });
+
+  it('keeps a number the person cleared while the suggestion was still loading', async () => {
+    const pending = deferred<{ suggested_check_number: string; next_check_number: number }>();
+    api.nextCheckNumber.mockReturnValueOnce(pending.promise);
+    await renderChecks();
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Check' }));
+    const field = screen.getByRole('textbox', { name: 'Check #' }) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: '9' } });
+    fireEvent.change(field, { target: { value: '' } });
+    await act(async () => pending.resolve({ suggested_check_number: '3147', next_check_number: 3146 }));
+
+    expect(screen.getByRole('button', { name: 'Use #3147' })).toBeTruthy();
+    expect(field.value).toBe('');
+  });
+});

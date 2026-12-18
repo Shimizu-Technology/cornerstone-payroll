@@ -346,7 +346,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
       company.update!(next_check_number: 8100)
     end
 
-    it "creates a numbered FIT check that is immediately available to print" do
+    it "creates the FIT check as a draft without a number, never using a number nobody saw" do
       create(:payroll_item,
         company: company,
         pay_period: pay_period,
@@ -360,17 +360,18 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
 
       expect(response).to have_http_status(:ok)
       fit_check = pay_period.non_employee_checks.find_by!(auto_generated_type: "fit_deposit")
-      expect(fit_check).to have_attributes(check_number: "8100", check_status: "unprinted")
+      expect(fit_check).to have_attributes(check_number: nil, check_status: "pending")
       expect(fit_check.payroll_liability_check_allocations.sum(:amount)).to eq(43.13)
-      expect(company.reload.next_check_number).to eq(8101)
+      expect(company.reload.next_check_number).to eq(8100)
       expect(response.parsed_body).to include(
-        "check_number" => "8100",
+        "check_number" => nil,
         "created" => true,
-        "number_assigned" => true
+        "number_assigned" => false
       )
+      expect(response.parsed_body.fetch("message")).to include("draft")
     end
 
-    it "repairs an existing unnumbered FIT check when generation is requested again" do
+    it "leaves an existing unnumbered FIT check a draft when generation is requested again" do
       create(:payroll_item,
         company: company,
         pay_period: pay_period,
@@ -395,12 +396,14 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check"
 
       expect(response).to have_http_status(:ok)
-      expect(fit_check.reload.check_number).to eq("8100")
+      expect(fit_check.reload.check_number).to be_nil
+      expect(company.reload.next_check_number).to eq(8100)
       expect(fit_check.payroll_liability_check_allocations.sum(:amount)).to eq(fit_check.amount)
       expect(response.parsed_body).to include(
-        "check_number" => "8100",
+        "check_id" => fit_check.id,
+        "check_number" => nil,
         "created" => false,
-        "number_assigned" => true
+        "number_assigned" => false
       )
     end
 
@@ -2639,6 +2642,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
     it "includes W-4 Step 4(c) extra withholding in the automatic Guam FIT deposit check" do
       company.update!(auto_create_fit_check: true)
       pay_period.payroll_items.first.update!(additional_withholding: 25)
+      counter_before_commit = company.reload.next_check_number
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/commit"
 
@@ -2646,6 +2650,11 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
       fit_check = pay_period.non_employee_checks.find_by!(auto_generated_type: "fit_deposit")
       expect(fit_check.amount).to eq(125.00)
       expect(fit_check.payroll_liability_check_allocations.sum(:amount)).to eq(125.00)
+      # Commit saves the FIT check as a draft: its number is confirmed
+      # later, so the counter moves only for the paychecks commit numbered.
+      expect(fit_check.check_number).to be_nil
+      paycheck_numbers = pay_period.payroll_items.where.not(check_number: nil).pluck(:check_number).map(&:to_i)
+      expect(company.reload.next_check_number).to eq(paycheck_numbers.any? ? paycheck_numbers.max + 1 : counter_before_commit)
 
       retained_check = fit_check.attributes
       retained_allocations = fit_check.payroll_liability_check_allocations.map(&:attributes)

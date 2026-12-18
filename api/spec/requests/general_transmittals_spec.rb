@@ -70,8 +70,27 @@ RSpec.describe "General Transmittals Admin API", type: :request do
       expect(item["details"]).to include("For: GRT payment")
     end
 
+    it "refuses an unnumbered paper draft but takes an electronic payment without a number" do
+      draft = create(:non_employee_check, :standalone, company: company, payment_method: "check", check_number: nil)
+      electronic = create(:non_employee_check, :standalone, company: company, payment_method: "eftps", check_number: nil)
+
+      post "/api/v1/admin/general_transmittals",
+        params: { general_transmittal: { title: "Draft packet", transmittal_date: "2026-05-02",
+          items: [ { source_type: "NonEmployeeCheck", source_id: draft.id, position: 0 } ] } }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("no number yet")
+      expect(GeneralTransmittal.count).to eq(0)
+
+      post "/api/v1/admin/general_transmittals",
+        params: { general_transmittal: { title: "EFTPS packet", transmittal_date: "2026-05-02",
+          items: [ { source_type: "NonEmployeeCheck", source_id: electronic.id, position: 0 } ] } }
+
+      expect(response).to have_http_status(:created)
+    end
+
     it "rejects duplicate linked checks in the same transmittal" do
-      check = create(:non_employee_check, :standalone, company: company)
+      check = create(:non_employee_check, :standalone, :with_check_number, company: company)
 
       post "/api/v1/admin/general_transmittals",
         params: {
@@ -225,7 +244,7 @@ RSpec.describe "General Transmittals Admin API", type: :request do
     it "keeps item ownership when replacing a line with a standalone check snapshot" do
       transmittal = create(:general_transmittal, :with_item, company: company)
       item = transmittal.items.sole
-      check = create(:non_employee_check, :standalone, company: company)
+      check = create(:non_employee_check, :standalone, :with_check_number, company: company)
 
       patch "/api/v1/admin/general_transmittals/#{transmittal.id}", params: {
         general_transmittal: {
@@ -357,6 +376,38 @@ RSpec.describe "General Transmittals Admin API", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["errors"]).to include("Items must include at least one item")
       expect(transmittal.reload.status).to eq("draft")
+    end
+
+    it "rechecks linked checks and generates nothing when one became a draft or was voided" do
+      check = create(:non_employee_check, :standalone, :with_check_number, company: company, payable_to: "Guam DRT")
+      voided = create(:non_employee_check, :standalone, :with_check_number, company: company, payable_to: "Island Supply")
+      transmittal = create(:general_transmittal, company: company)
+      transmittal.items << GeneralTransmittalItem.from_non_employee_check(check, position: 0)
+      transmittal.items << GeneralTransmittalItem.from_non_employee_check(voided, position: 1)
+      check.update_columns(check_number: nil)
+
+      post "/api/v1/admin/general_transmittals/#{transmittal.id}/generate_pdf"
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("Check for Guam DRT").and include("no number yet")
+      expect(transmittal.reload.status).to eq("draft")
+      expect(transmittal.artifacts.count).to eq(0)
+
+      check.update_columns(check_number: "7001")
+      voided.update!(voided: true, voided_at: Time.current, void_reason: "Misprint")
+
+      post "/api/v1/admin/general_transmittals/#{transmittal.id}/generate_pdf"
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("Check for Island Supply").and include("voided")
+      expect(transmittal.artifacts.count).to eq(0)
+
+      transmittal.items.find_by!(source_id: voided.id).update!(included: false)
+
+      post "/api/v1/admin/general_transmittals/#{transmittal.id}/generate_pdf"
+
+      expect(response).to have_http_status(:ok)
+      expect(transmittal.reload.artifacts.count).to eq(1)
     end
 
     it "returns a conflict when a concurrent version allocation collides" do

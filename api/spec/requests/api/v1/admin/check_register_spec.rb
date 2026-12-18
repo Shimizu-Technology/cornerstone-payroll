@@ -150,6 +150,23 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
     expect(csv.fetch("8201")["Issue Status"]).to eq("Issued 2026-08-20")
   end
 
+  it "shows a printed, undelivered paycheck as printed in the register and its CSV" do
+    printed_item = create(:payroll_item, :with_check, company:, pay_period: period,
+      employee: create(:employee, company:, first_name: "Printed", last_name: "Example"), check_number: "8210", net_pay: 900)
+    printed_item.mark_printed!(user: actor)
+    printed_item.update_column(:check_printed_at, Time.utc(2026, 8, 18, 20, 0))
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    row = response.parsed_body.dig("check_register", "rows").find { |candidate| candidate.fetch("check_number") == "8210" }
+    expect(row).to include("issue_state" => "printed", "issue_state_on" => "2026-08-19", "issued_on" => nil)
+
+    get "/api/v1/admin/check_register/export", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    csv = CSV.parse(response.body, headers: true).index_by { |csv_row| csv_row["Check Number"] }
+    expect(csv.fetch("8210")["Issue Status"]).to eq("Printed 2026-08-19")
+  end
+
   it "rejects client users" do
     client = create(:user, company:, organization: company.organization, role: "client")
     get "/api/v1/admin/check_register", headers: headers.merge("X-E2E-User-Email" => client.email),

@@ -33,6 +33,7 @@ RSpec.describe TransmittalLogPdfGenerator do
       pay_period: pay_period,
       payable_to: "Treasurer of Guam",
       amount: 50.52,
+      check_number: "1008",
       memo: "FIT Withholding - PPE 04/14/2026 - Form 500")
   end
 
@@ -50,6 +51,19 @@ RSpec.describe TransmittalLogPdfGenerator do
 
     expect(text).to include("Date: 04/20/2026")
     expect(text).to include("Pay Day: 04/16/2026")
+  end
+
+  it "leaves unnumbered paper drafts off the log but keeps electronic payments" do
+    create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Draft Vendor",
+      payment_method: "check", check_number: nil, amount: 12)
+    create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Electronic Vendor",
+      payment_method: "eftps", check_number: nil, amount: 13)
+
+    text = PDF::Reader.new(StringIO.new(described_class.new(pay_period).generate)).pages.map(&:text).join(" ")
+
+    expect(text).not_to include("Draft Vendor")
+    expect(text).to include("Electronic Vendor")
+    expect(text).to include("Check for Treasurer of Guam")
   end
 
   it "prints non-employee GRT check type in all caps" do

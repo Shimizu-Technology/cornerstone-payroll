@@ -33,8 +33,6 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "app/controllers/api/v1/admin/non_employee_checks_controller.rb#destroy" => [ 1, "spec/services/check_write_lock_writers_spec.rb" ],
     "app/controllers/api/v1/admin/pay_periods_controller.rb#create_fit_tax_deposit_check!" =>
       [ 1, "spec/requests/api/v1/admin/remittance_recordings_spec.rb" ],
-    "app/controllers/api/v1/admin/pay_periods_controller.rb#assign_check_number_if_missing!" =>
-      [ 1, "spec/requests/api/v1/admin/remittance_recordings_spec.rb" ],
     "app/models/company.rb#assign_check_numbers!" => [ 1, "spec/services/check_write_lock_writers_spec.rb" ],
     "app/models/non_employee_check.rb#mark_package_prepared!" => [ 1, "spec/services/check_printing_workflow_spec.rb" ],
     "app/models/non_employee_check.rb#mark_printed!" => [ 1, "spec/services/check_write_lock_spec.rb" ],

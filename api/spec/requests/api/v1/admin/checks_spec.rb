@@ -507,7 +507,8 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
       patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers",
         params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3000" } ] }
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to eq(retired)
+      # The worksheet names the voided check (Checks & payments Phase B).
+      expect(response.parsed_body["error"]).to start_with("Check number 3000 belongs to voided check #3000")
       post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { reason: "Damaged in the printer tray", replacement_check_number: "3000" }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to eq(retired)
@@ -535,7 +536,8 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
       expect(response.parsed_body["error"]).to eq(retired)
       patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers",
         params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "03000" } ] }
-      expect(response.parsed_body["error"]).to eq(retired)
+      # The worksheet names the voided check (Checks & payments Phase B).
+      expect(response.parsed_body["error"]).to start_with("Check number 03000 belongs to voided check #3000")
       post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { reason: "Damaged in the printer tray", replacement_check_number: "003000" }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(item_a.reload.check_number).to eq("3789")

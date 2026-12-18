@@ -16,7 +16,10 @@ vi.mock('@/contexts/CompanyContext', () => ({
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuth: () => ({ hasCapability: () => false }),
 }));
-vi.mock('@/components/checks/CheckRegister', () => ({ CheckRegister: () => null }));
+const registerVersions = vi.hoisted(() => [] as number[]);
+vi.mock('@/components/checks/CheckRegister', () => ({
+  CheckRegister: ({ refreshVersion }: { refreshVersion: number }) => { registerVersions.push(refreshVersion); return null; },
+}));
 
 const json = (data: unknown, status = 200): Response => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 // A fictional printed vendor check.
@@ -28,6 +31,7 @@ const printed: NonEmployeeCheck = {
 const linked = { ...printed, supersession: { payroll_item_id: 8, payroll_check_number: '5012', reason: 'Same paper check', linked_at: '2026-12-02T00:00:00Z' } };
 
 beforeEach(() => {
+  registerVersions.length = 0;
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -133,4 +137,79 @@ it('opens one payment from a link and can show all again', async () => {
   expect(screen.queryByText('Reef Supply Co')).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Show all payments' }));
   expect(await screen.findByText('Reef Supply Co')).toBeTruthy();
+});
+
+it('keeps a number the person cleared while the suggestion was still loading', async () => {
+  let answer!: (response: Response) => void;
+  routeFetch([printed]);
+  const routed = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation((url, options) => (url.includes('/next_check_number')
+    ? new Promise<Response>((resolve) => { answer = resolve; })
+    : routed(url, options)));
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await screen.findByText('Reef Supply Co');
+  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  const field = screen.getByRole('textbox', { name: 'Check number' }) as HTMLInputElement;
+  await user.type(field, '9');
+  await user.clear(field);
+  answer(json({ suggested_check_number: '3147', next_check_number: 3146 }));
+
+  expect(await screen.findByRole('button', { name: 'Use #3147' })).toBeTruthy();
+  expect(field.value).toBe('');
+});
+
+it('shows a linked payment even when the list is filtered to another type', async () => {
+  routeFetch([printed, draft]);
+  const user = userEvent.setup();
+  render(<MemoryRouter initialEntries={['/checks-payments?payment=32']}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await screen.findByText(/Showing one payment from a link: Treasurer of Guam/);
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Filter payments by type' }), 'vendor');
+
+  await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url.includes('/admin/non_employee_checks?') || url.endsWith('/admin/non_employee_checks')).length).toBeGreaterThan(1));
+  const listUrls = fetchMock.mock.calls.map(([url]) => url).filter((url) => /\/admin\/non_employee_checks(\?|$)/.test(url));
+  expect(listUrls.some((url) => url.includes('check_type'))).toBe(false);
+  expect(screen.getByText(/Showing one payment from a link: Treasurer of Guam/)).toBeTruthy();
+});
+
+it('never labels a paid check without a number as a draft', async () => {
+  const paid = { ...draft, id: 33, paid_at: '2026-12-02T00:00:00Z', check_status: 'paid' } as NonEmployeeCheck;
+  routeFetch([paid]);
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  expect(await screen.findByText('No check number')).toBeTruthy();
+  expect(screen.queryByText('Draft · no check number yet')).toBeNull();
+  expect((screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('reloads the check register after a check is marked printed', async () => {
+  const unprinted = { ...printed, id: 34, printed_at: undefined, print_count: 0, check_status: 'unprinted' } as unknown as NonEmployeeCheck;
+  routeFetch([unprinted], (url, options) => (url.endsWith('/34/mark_printed') && options?.method === 'POST'
+    ? json({ non_employee_check: { ...printed, id: 34 } }) : null));
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await user.click(await screen.findByRole('button', { name: 'Mark Printed' }));
+  await waitFor(() => expect(Math.max(...registerVersions)).toBeGreaterThan(0));
+});
+
+it('shows the payment as it is now when deleting it is refused', async () => {
+  let listCalls = 0;
+  const voided = { ...draft, voided: true, check_number: '3109', check_status: 'voided' } as NonEmployeeCheck;
+  routeFetch([draft], (url, options) => {
+    if (options?.method === 'DELETE') return json({ error: 'A voided check stays in payment history so its check number can\u2019t be used again.' }, 422);
+    if (/\/admin\/non_employee_checks(\?|$)/.test(url)) { listCalls += 1; return json({ non_employee_checks: [listCalls === 1 ? draft : voided] }); }
+    return null;
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await user.click(await screen.findByRole('button', { name: 'Delete' }));
+  await user.click(screen.getByRole('button', { name: 'Delete payment' }));
+
+  expect(await screen.findByText(/stays in payment history/)).toBeTruthy();
+  await waitFor(() => expect(listCalls).toBe(2));
+  expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
 });

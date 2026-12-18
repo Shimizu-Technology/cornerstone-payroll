@@ -229,7 +229,7 @@ export function ChecksPayments() {
   // the next save carries. Editing the form drops the question.
   const [question, setQuestion] = useState<{ question: PaymentSaveQuestion; options: PaymentSaveOptions } | null>(null);
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<number | null>(null);
-  const { suggested: suggestedNumber, setSuggested: setSuggestedNumber, refresh: refreshSuggestion, reset: resetSuggestion } = useCheckNumberSuggestion();
+  const { suggested: suggestedNumber, setSuggested: setSuggestedNumber, refresh: refreshSuggestion, reset: resetSuggestion, markEdited: markNumberEdited } = useCheckNumberSuggestion();
   // A link to one payment ("Open that check") shows only that payment.
   const [searchParams, setSearchParams] = useSearchParams();
   const focusedPaymentId = Number(searchParams.get('payment')) || null;
@@ -238,7 +238,8 @@ export function ChecksPayments() {
     setForm(update);
   }, []);
   // Offer the suggested next number in an empty paper-check field, without
-  // overwriting a number the person typed or cleared since.
+  // overwriting a number the person typed or cleared while it loaded
+  // (refresh resolves to null then).
   const offerSuggestedNumber = useCallback(async () => {
     const offered = await refreshSuggestion();
     if (!offered) return;
@@ -252,8 +253,10 @@ export function ChecksPayments() {
     setError(null);
     try {
       const response = await nonEmployeeChecksApi.list({
+        // A link to one payment ignores the list's filters, so the linked
+        // payment shows even when it is voided or of another type.
         ...(statusFilter === 'active' && !focusedPaymentId ? { active: 'true' } : {}),
-        ...(typeFilter !== 'all' ? { check_type: typeFilter } : {}),
+        ...(typeFilter !== 'all' && !focusedPaymentId ? { check_type: typeFilter } : {}),
       });
       setChecks(response.non_employee_checks);
     } catch (err) {
@@ -370,6 +373,7 @@ export function ChecksPayments() {
       setShowForm(false);
       setQuestion(null);
       setForm(initialFormState());
+      refreshRegister();
       await Promise.all([loadChecks(), loadLiabilities()]);
     } catch (err) {
       const asked = paymentSaveQuestionFromError(err);
@@ -402,8 +406,13 @@ export function ChecksPayments() {
     window.requestAnimationFrame(() => appScroller().scrollTo({ top: 0, behavior: 'smooth' }));
   };
 
+  // The register shows the same checks (numbers, printed and paid dates),
+  // so every saved change reloads it too.
+  const refreshRegister = useCallback(() => setCheckRegisterRefreshVersion(value => value + 1), []);
+
   const handleSavedCheck = (updated: NonEmployeeCheck) => {
     setChecks(prev => prev.map(check => (check.id === updated.id ? updated : check)));
+    refreshRegister();
   };
 
   const handlePrepareLiabilities = (obligations: PayrollLiabilityCenterObligation[]) => {
@@ -495,7 +504,6 @@ export function ChecksPayments() {
       handleSavedCheck(response.non_employee_check);
       setLinkingCheck(null);
       const linked = 'Check linked to the payroll check it duplicated. It no longer counts as a separate payment.';
-      setCheckRegisterRefreshVersion(value => value + 1);
       // The link is saved; a list that fails to reload is a warning, not a failed link.
       await loadChecks({ afterSave: true }).then(() => notify({ tone: 'success', message: linked }), () => notify({ tone: 'warning', message: refreshWarning(linked) }));
     } catch (err) {
@@ -517,6 +525,7 @@ export function ChecksPayments() {
         await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim());
       }
       notify({ tone: 'success', message: 'Check voided.' });
+      refreshRegister();
       await Promise.all([loadChecks(), loadLiabilities()]);
       setVoidingId(null);
       setVoidReason('');
@@ -534,8 +543,13 @@ export function ChecksPayments() {
       notify({ tone: 'success', message: 'Check deleted.' });
       setConfirmingDeleteId(null);
       setChecks(prev => prev.filter(c => c.id !== check.id));
+      refreshRegister();
       await loadLiabilities();
     } catch (err) {
+      // Someone may have voided or printed it meanwhile; show it as it is
+      // now (the reload clears older errors, so this one is set after it).
+      setConfirmingDeleteId(null);
+      await loadChecks();
       setError(err instanceof Error ? err.message : 'Failed to delete check');
     } finally {
       setBusyId(null);
@@ -731,7 +745,7 @@ export function ChecksPayments() {
               {form.payment_method === 'check' && <CheckNumberSuggestionField
                   value={form.check_number}
                   suggested={suggestedNumber}
-                  onChange={value => editForm(p => ({ ...p, check_number: value }))}
+                  onChange={value => { markNumberEdited(); editForm(p => ({ ...p, check_number: value })); }}
                 />}
               <Select
                 label="Tax/reporting period"
@@ -953,7 +967,7 @@ export function ChecksPayments() {
                       </div>
                       <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-neutral-500">
                         <span className="font-semibold text-neutral-900">{formatCurrency(Number(check.amount))}</span>
-                        <span>{check.payment_method === 'check' ? check.check_number ? `Check #${check.check_number}` : 'Draft · no check number yet' : check.payment_method.toUpperCase()}</span>
+                        <span>{check.payment_method === 'check' ? check.check_number ? `Check #${check.check_number}` : isUnnumberedDraft(check) ? 'Draft · no check number yet' : 'No check number' : check.payment_method.toUpperCase()}</span>
                         <span>{periodLabel(check)}</span>
                         {check.payment_date && <span>{check.paid_at ? 'Paid' : 'Payment date'} {formatDate(check.payment_date)}</span>}
                         {check.paid_by_name && <span>Confirmed by {check.paid_by_name}</span>}
@@ -983,7 +997,7 @@ export function ChecksPayments() {
                       )}
                     </div>
                     <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
-                      {check.payment_method === 'check' && !check.supersession && <Button size="sm" variant="outline" onClick={() => handlePreview(check)} disabled={busyId === check.id || previewBusyId === check.id || (!check.voided && !check.check_number)} title={!check.voided && !check.check_number ? 'Add a check number before previewing or printing' : undefined}>
+                      {check.payment_method === 'check' && !check.supersession && <Button size="sm" variant="outline" onClick={() => handlePreview(check)} disabled={busyId === check.id || previewBusyId === check.id || isUnnumberedDraft(check)} title={isUnnumberedDraft(check) ? 'Add a check number before previewing or printing' : undefined}>
                         <FileText className="mr-1.5 h-3.5 w-3.5" /> Preview
                       </Button>}
                       <Button size="sm" variant="outline" onClick={() => handleVoucherPreview(check)} disabled={busyId === check.id || previewBusyId === check.id}>
@@ -1116,6 +1130,15 @@ function formatCurrency(value: number) {
 function formatVoucherDate(value: string) {
   const date = value.includes('T') ? new Date(value) : new Date(`${value}T00:00:00`);
   return date.toLocaleDateString();
+}
+
+// A paper check with no number that isn't voided or paid is a draft: it
+// can't be previewed or printed until a number is confirmed. A paid check is
+// never a draft. When this branch meets Checks & payments Phase A, its
+// caught-up (paid, numberless) checks must keep their watermarked
+// "historical record" preview.
+function isUnnumberedDraft(check: NonEmployeeCheck) {
+  return check.payment_method === 'check' && !check.check_number && !check.voided && !check.paid_at;
 }
 
 function displayCheckStatus(check: NonEmployeeCheck) {

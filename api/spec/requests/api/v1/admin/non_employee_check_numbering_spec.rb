@@ -163,6 +163,80 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(company.reload.next_check_number).to eq(3201)
     end
 
+    it "asks before a typed number that only happens to equal the suggestion moves the counter" do
+      expect { create_payment({ check_number: "3146" }) }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "next_check_number_advance_confirmation_required",
+        "current_next_check_number" => 3146, "proposed_next_check_number" => 3147)
+      expect(company.reload.next_check_number).to eq(3146)
+    end
+
+    it "asks before a typed number above the counter moves it, even when it is the next free number" do
+      standalone_check(check_number: "3146")
+
+      expect { create_payment({ check_number: "3147" }) }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("next_check_number_advance_confirmation_required")
+      expect(company.reload.next_check_number).to eq(3146)
+    end
+
+    it "refuses a stale counter confirmation after the counter moved to the typed number" do
+      create_payment({ check_number: "3150" })
+      expect(response.parsed_body).to include("current_next_check_number" => 3146, "proposed_next_check_number" => 3151)
+      company.update!(next_check_number: 3150)
+
+      expect {
+        create_payment({ check_number: "3150" }, confirm_next_check_number_advance: true,
+          expected_next_check_number: 3146, confirmed_next_check_number: 3151)
+      }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "next_check_number_advance_confirmation_required",
+        "current_next_check_number" => 3150, "proposed_next_check_number" => 3151)
+      expect(company.reload.next_check_number).to eq(3150)
+    end
+
+    it "refuses a kept suggestion sent with a counter confirmation made against an older counter" do
+      expect {
+        create_payment({ check_number: "3146" }, suggested_check_number: "3146",
+          confirm_next_check_number_advance: true, expected_next_check_number: 3100, confirmed_next_check_number: 3101)
+      }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("next_check_number_changed")
+      expect(company.reload.next_check_number).to eq(3146)
+    end
+
+    it "ignores a suggestion sent as something other than digits" do
+      create_payment({ check_number: "3146" }, suggested_check_number: [ "3146" ])
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("next_check_number_advance_confirmation_required")
+    end
+
+    it "keeps the payment's own creation audit beside the counter audit, which names the payment" do
+      create_payment({ check_number: "3146" }, suggested_check_number: "3146")
+
+      expect(response).to have_http_status(:created)
+      payment = NonEmployeeCheck.last
+      expect(AuditLog.where(action: "non_employee_checks#create", record_id: payment.id.to_s)).to exist
+      counter = AuditLog.where(action: "checks#next_check_number_advanced", company_id: company.id).last
+      expect(counter.metadata).to include("non_employee_check_id" => payment.id)
+    end
+
+    it "names the payment in the counter audit when a confirmed typed number moves the counter" do
+      create_payment({ check_number: "3200" }, confirm_next_check_number_advance: true,
+        expected_next_check_number: 3146, confirmed_next_check_number: 3201)
+
+      expect(response).to have_http_status(:created)
+      payment = NonEmployeeCheck.last
+      expect(AuditLog.where(action: "non_employee_checks#create", record_id: payment.id.to_s)).to exist
+      counter = AuditLog.where(action: "checks#next_check_number_advanced", company_id: company.id).last
+      expect(counter.metadata).to include("non_employee_check_id" => payment.id)
+    end
+
     it "saves a free number below the counter without moving it" do
       create_payment({ check_number: "3001" })
 
@@ -251,6 +325,28 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(check.reload.check_number).to eq("3001")
     end
 
+    it "refuses to give a number to a printed check that has none" do
+      draft = standalone_check(check_number: nil, check_type: "vendor", payment_period_type: "none", payable_to: "Harbor Supply")
+      draft.update_columns(printed_at: Time.current, print_count: 1)
+
+      patch "/api/v1/admin/non_employee_checks/#{draft.id}", params: { non_employee_check: { check_number: "3002" } }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("can't be changed")
+      expect(draft.reload.check_number).to be_nil
+    end
+
+    it "does not treat a paid check without a number as a draft when previewing it" do
+      paid = standalone_check(check_number: nil, check_type: "vendor", payment_period_type: "none", payable_to: "Harbor Supply")
+      paid.update_columns(printed_at: Time.current, print_count: 1, paid_at: Time.current, paid_by_id: admin_user.id,
+        payment_date: Date.new(2026, 12, 1))
+
+      get "/api/v1/admin/non_employee_checks/#{paid.id}/check_pdf"
+
+      expect(response).to have_http_status(:ok)
+      expect(response.media_type).to eq("application/pdf")
+    end
+
     it "refuses to change a paid check's number" do
       check.mark_printed!
       check.mark_paid!(actor: admin_user, payment_date: "2026-12-18")
@@ -259,6 +355,46 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
 
       expect(response).to have_http_status(:unprocessable_entity)
       expect(check.reload.check_number).to eq("3001")
+    end
+  end
+
+  describe "deleting" do
+    let!(:check) { standalone_check(check_number: "3109", check_type: "vendor", payment_period_type: "none", payable_to: "Island Supply") }
+
+    def expect_number_blocked(number)
+      expect { create_payment({ check_number: number, check_type: "vendor", payment_period_type: "none", payable_to: "Other Supply", amount: 7 }) }
+        .not_to change(NonEmployeeCheck, :count)
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("conflict", "kind")).to eq("voided_payment")
+    end
+
+    it "refuses to delete a voided check, so its number stays blocked padded and unpadded" do
+      check.update!(voided: true, voided_at: Time.current, void_reason: "Misprint")
+
+      expect { delete "/api/v1/admin/non_employee_checks/#{check.id}" }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("can't be deleted")
+      expect_number_blocked("3109")
+      expect_number_blocked("003109")
+    end
+
+    it "sees a void that landed after the request loaded the check" do
+      allow_any_instance_of(Api::V1::Admin::NonEmployeeChecksController).to receive(:set_check).and_wrap_original do |original|
+        original.call
+        CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ nil ])
+        NonEmployeeCheck.where(id: check.id).update_all(voided: true, voided_at: Time.current, void_reason: "Voided meanwhile")
+      end
+
+      expect { delete "/api/v1/admin/non_employee_checks/#{check.id}" }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect_number_blocked("03109")
+    end
+
+    it "still deletes an unprinted, unprepared, unpaid check" do
+      expect { delete "/api/v1/admin/non_employee_checks/#{check.id}" }.to change(NonEmployeeCheck, :count).by(-1)
+      expect(response).to have_http_status(:ok)
     end
   end
 
@@ -287,6 +423,14 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(response).to have_http_status(:created)
       log = AuditLog.find_by(action: "non_employee_checks#duplicate_created", record_id: NonEmployeeCheck.last.id)
       expect(log.metadata).to include("existing_non_employee_check_id" => existing.id, "reason" => "DRT asked for a second copy")
+    end
+
+    it "does not take a non-text answer as the reason" do
+      [ true, [ "DRT asked" ], { "reason" => "DRT asked" }, "   " ].each do |answer|
+        expect { create_payment({ check_number: "" }, duplicate_override_reason: answer) }.not_to change(NonEmployeeCheck, :count)
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body.fetch("code")).to eq("possible_duplicate_payment")
+      end
     end
 
     it "ignores voided and superseded payments, other months and other amounts" do

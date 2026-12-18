@@ -88,7 +88,8 @@ RSpec.describe "Payroll reporting QA repairs", type: :request do
     end
 
     it "preserves saved edited cover context when later exports omit parameters" do
-      check = create(:non_employee_check, company: company, pay_period: period, payable_to: "Synthetic Payee")
+      # Numbered: an unnumbered paper draft stays off the transmittal log.
+      check = create(:non_employee_check, company: company, pay_period: period, payable_to: "Synthetic Payee", check_number: "987")
       saved = Transmittal.create!(company: company, pay_period: period,
         preparer_name: "Saved Preparer", notes: [ "Client will arrange their own deposit; retain $197.09 reference." ],
         report_list: [ "Client-edited list" ], transmittal_date: Date.new(2026, 10, 22),

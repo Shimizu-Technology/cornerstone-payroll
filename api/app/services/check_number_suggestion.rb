@@ -75,7 +75,7 @@ class CheckNumberSuggestion
 
   # Moves the counter one past an accepted suggestion, under the caller's
   # check write lock, and audits the move.
-  def self.accept!(company:, number:, actor:, request: nil)
+  def self.accept!(company:, number:, actor:, request: nil, non_employee_check_id: nil)
     target = [ number.to_i + 1, NextCheckNumberAdvance::MAX_CHECK_NUMBER ].min
     before = company.next_check_number.to_i
     return if target <= before
@@ -89,8 +89,9 @@ class CheckNumberSuggestion
         changed_fields: [ "next_check_number" ],
         before_values: { "next_check_number" => before }, after_values: { "next_check_number" => target },
         next_check_number_before: before, next_check_number_after: target, direction: "raised", confirmed: true,
-        reason: "Used the suggested check number #{number} on a new payment"
-      },
+        reason: "Used the suggested check number #{number} on a payment",
+        non_employee_check_id: non_employee_check_id
+      }.compact,
       ip_address: request&.remote_ip, user_agent: request&.user_agent, request_id: request&.request_id,
       event_category: "activity"
     )

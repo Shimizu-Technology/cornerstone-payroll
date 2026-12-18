@@ -286,8 +286,34 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
       create(:check_event, payroll_item: item_b, user: admin_user, event_type: "voided", check_number: "5004")
       patch worksheet_path, params: { changes: changes_to_5000s }
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to eq(Company.retired_check_number_message("5004"))
+      expect(response.parsed_body["error"]).to start_with("Check number 5004 belongs to voided check #5004")
+      expect(response.parsed_body.dig("conflict", "kind")).to eq("voided_paycheck")
       expect(unchanged_checks).to eq([ "3000", "3001", 3002 ])
+    end
+
+    it "names and links the record that uses a number, leaving out the checks this save renumbers" do
+      other = create(:non_employee_check, :standalone, company: company, check_number: "03600", check_type: "grt",
+        payment_period_type: "month", tax_year: 2026, tax_month: 11)
+
+      patch worksheet_path, params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3600" } ] }
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      body = response.parsed_body
+      expect(body.fetch("code")).to eq("check_number_conflict")
+      expect(body.fetch("error")).to eq("Check number 3600 is already used by the GRT check for November 2026 (#03600). Use a different number.")
+      expect(body.fetch("conflict")).to include("source_id" => other.id,
+        "link" => { "path" => "/checks-payments?payment=#{other.id}", "label" => "Open that check" })
+
+      # Swapping two numbers within one save is not a conflict.
+      patch worksheet_path, params: { changes: [
+        { source_type: "payroll_item", source_id: item_a.id, check_number: "3001" },
+        { source_type: "payroll_item", source_id: item_b.id, check_number: "3000" }
+      ] }
+      expect(response).to have_http_status(:ok)
+
+      patch worksheet_path, params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3500" } ] }
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.dig("conflict", "source_id")).to eq(non_employee_check.id)
     end
   end
 

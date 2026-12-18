@@ -23,7 +23,8 @@ import { NextCheckNumberAdvancePrompt } from './NextCheckNumberAdvancePrompt';
 import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
 import { CheckNumberSuggestionField } from './CheckNumberSuggestionField';
 import { PaymentSaveQuestionPanel } from './PaymentSaveQuestionPanel';
-import { answerOptions, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from './paymentSaveQuestions';
+import { answerOptions, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion, type RecordLink } from './paymentSaveQuestions';
+import { Link } from 'react-router';
 import { useCheckNumberSuggestion } from './useCheckNumberSuggestion';
 
 interface NonEmployeeChecksPanelProps {
@@ -136,7 +137,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const [formError, setFormError, formErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [createQuestion, setCreateQuestion] = useState<{ question: PaymentSaveQuestion; options: PaymentSaveOptions } | null>(null);
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<number | null>(null);
-  const { suggested: suggestedNumber, setSuggested: setSuggestedNumber, refresh: refreshSuggestion, reset: resetSuggestion } = useCheckNumberSuggestion();
+  const { suggested: suggestedNumber, setSuggested: setSuggestedNumber, refresh: refreshSuggestion, reset: resetSuggestion, markEdited: markNumberEdited } = useCheckNumberSuggestion();
   type PanelForm = typeof formData;
   const editFormData = (update: (previous: PanelForm) => PanelForm) => {
     setCreateQuestion(null);
@@ -187,6 +188,8 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     saveCheckNumbersButtonRef.current?.focus();
   }, [activeAdvance]);
   const [checkNumberSaveError, setCheckNumberSaveError, checkNumberSaveErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  // The record a refused number belongs to, when the server named one.
+  const [checkNumberConflictLink, setCheckNumberConflictLink] = useState<RecordLink | null>(null);
   useEffect(() => {
     // Switching pay runs or companies drops any pending save state from the previous run.
     resetSuggestion();
@@ -426,12 +429,14 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     viewRevisionRef.current += 1;
     setCheckNumberDrafts(Object.fromEntries(checks.map((check) => [check.id, check.check_number || ''])));
     setCheckNumberSaveError(null);
+    setCheckNumberConflictLink(null);
   };
 
   const saveCheckNumberChanges = async (confirmed?: NextCheckNumberAdvance) => {
     if (checkNumberChanges.length === 0 || Object.keys(checkNumberErrors).length > 0) return;
     setSavingCheckNumbers(true);
     setCheckNumberSaveError(null);
+    setCheckNumberConflictLink(null);
     // A save answered after the panel left this visit to the pay run belongs
     // to that visit, and every step of it is ignored.
     const generation = runGenerationRef.current;
@@ -460,7 +465,13 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       } else if (changed) {
         setPendingAdvance(null);
         setCheckNumberSaveError(changed.message);
-      } else setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
+      } else {
+        const asked = paymentSaveQuestionFromError(err);
+        if (asked?.kind === 'conflict') {
+          setCheckNumberSaveError(asked.conflict.message);
+          setCheckNumberConflictLink(asked.conflict.link);
+        } else setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
+      }
       setSavingCheckNumbers(false);
       return;
     }
@@ -488,6 +499,10 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const noFitCheckNeeded = fitNotice?.scope === listScope;
   const showGenerateFit = !noFitCheckNeeded && payPeriodStatus === 'committed' && (!fitCheck || fitCheckNeedsNumber);
 
+  // The FIT check is created (or found) as a draft without a number. Its
+  // number is never assigned here: the suggested next number is filled into
+  // its check-number field, and it is saved only when the person saves the
+  // check numbers (and confirms any move of the next check number).
   const handleGenerateFitCheck = async () => {
     if (payPeriodVoided) return;
     setGeneratingFit(true);
@@ -500,6 +515,15 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       }
       onChecksChanged?.();
       await loadChecks();
+      const draftId = result?.check_id;
+      if (draftId != null && !result.check_number) {
+        const offered = await refreshSuggestion();
+        if (offered) {
+          viewRevisionRef.current += 1;
+          setCheckNumberDrafts((current) => (current[draftId] ? current : { ...current, [draftId]: offered }));
+          notify({ tone: 'info', message: `Check #${offered} is filled in for the FIT check. Review it, then save check numbers to use it.` });
+        }
+      }
     } catch (err) {
       setFitError(err instanceof Error ? err.message : 'Failed to generate FIT check');
     } finally {
@@ -545,8 +569,8 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                 className="border-amber-300 text-amber-700 hover:bg-amber-50"
               >
                 {generatingFit
-                  ? fitCheckNeedsNumber ? 'Assigning...' : 'Generating...'
-                  : fitCheckNeedsNumber ? 'Assign FIT number' : 'Generate FIT Check'}
+                  ? fitCheckNeedsNumber ? 'Loading…' : 'Generating...'
+                  : fitCheckNeedsNumber ? 'Fill in FIT number' : 'Generate FIT Check'}
               </Button>
             )}
             <Button size="sm" onClick={() => { if (showForm) { setShowForm(false); setCreateQuestion(null); } else void openCreateForm(); }} disabled={!showForm && (payPeriodVoided || listUnavailable)}>
@@ -590,6 +614,11 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
         </div>
       )}
       {checkNumberSaveError && <ActionFeedback retryKey={checkNumberSaveErrorFeedbackAttempt} tone="error" message={checkNumberSaveError} />}
+      {checkNumberSaveError && checkNumberConflictLink && (
+        <p className="mx-4 mt-1 text-sm">
+          <Link to={checkNumberConflictLink.path} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2 sm:min-h-0">{checkNumberConflictLink.label}</Link>
+        </p>
+      )}
 
       {showForm && (
         <div className="p-4 border-b bg-blue-50/30">
@@ -617,7 +646,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                 ))}
               </select>
             </div>
-            <CheckNumberSuggestionField label="Check #" value={formData.check_number} suggested={suggestedNumber} onChange={(value) => editFormData(p => ({ ...p, check_number: value }))} />
+            <CheckNumberSuggestionField label="Check #" value={formData.check_number} suggested={suggestedNumber} onChange={(value) => { markNumberEdited(); editFormData(p => ({ ...p, check_number: value })); }} />
             <Input id={`${formId}-memo`} label="Memo" className="px-3 py-2 text-sm" placeholder="Memo" value={formData.memo} onChange={e => editFormData(p => ({ ...p, memo: e.target.value }))} />
             <Input id={`${formId}-reference-number`} label="Reference #" className="px-3 py-2 text-sm" placeholder="Reference #" value={formData.reference_number} onChange={e => editFormData(p => ({ ...p, reference_number: e.target.value }))} />
           </div>
