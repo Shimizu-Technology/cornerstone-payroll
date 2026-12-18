@@ -456,6 +456,20 @@ RSpec.describe "General Transmittals Admin API", type: :request do
       expect(transmittal.reload.artifacts.count).to eq(1)
     end
 
+    it "refuses a packet whose linked check was later recorded as a past paper check" do
+      check = create(:non_employee_check, :standalone, :with_check_number, company: company, payable_to: "Guam DRT")
+      transmittal = create(:general_transmittal, company: company)
+      transmittal.items << GeneralTransmittalItem.from_non_employee_check(check, position: 0)
+      check.update_columns(paid_at: Time.current, paid_by_id: admin_user.id, payment_date: Date.current, issued_outside_app: true)
+
+      expect(GeneralTransmittalPdfGenerator).not_to receive(:new)
+      post "/api/v1/admin/general_transmittals/#{transmittal.id}/generate_pdf"
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("Check for Guam DRT").and include("past paper check")
+      expect(transmittal.reload.artifacts.count).to eq(0)
+    end
+
     it "refuses a packet whose check was cleared and renumbered since it was added, naming the item" do
       check = create(:non_employee_check, :standalone, company: company, payable_to: "Guam DRT", check_number: "7000")
       transmittal = create(:general_transmittal, company: company)

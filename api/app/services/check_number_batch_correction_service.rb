@@ -173,8 +173,14 @@ class CheckNumberBatchCorrectionService
     payroll_ids = changes.filter_map { |change| change[:source_id] if change[:source_type] == "payroll_item" }
     non_employee_ids = changes.filter_map { |change| change[:source_id] if change[:source_type] == "non_employee_check" }
 
-    payroll_items = pay_period.payroll_items.where(id: payroll_ids).includes(:employee).order(:id).lock.index_by(&:id)
-    non_employee_checks = pay_period.non_employee_checks.where(id: non_employee_ids).order(:id).lock.index_by(&:id)
+    # Uncached, like verify_reviewed_checks!: the rows locked here are the
+    # rows the corrections write, so they must be read fresh under the lock.
+    payroll_items, non_employee_checks = ActiveRecord::Base.uncached do
+      [
+        pay_period.payroll_items.where(id: payroll_ids).includes(:employee).order(:id).lock.index_by(&:id),
+        pay_period.non_employee_checks.where(id: non_employee_ids).order(:id).lock.index_by(&:id)
+      ]
+    end
     # Before any other refusal: a check changed since the worksheet showed
     # it (voided, paid, renumbered, saved) is named as changed, and the
     # worksheet reloads.

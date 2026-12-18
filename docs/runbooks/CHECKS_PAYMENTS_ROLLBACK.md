@@ -20,7 +20,17 @@ Rolling forward again doesn't fix those records. Once a check is printed, the cu
 
 ## Before rolling back: list the drafts
 
-Use a read-only connection (`psql` with a read-only role). Don't use `rails runner` on production: errors from ad-hoc runners send alert email.
+Use a read-only session on the **owner (migration) connection**, the same way the deploy kit reads production: `psql` with `PGOPTIONS="-c default_transaction_read_only=on"`. Don't use `rails runner` on production: errors from ad-hoc runners send alert email.
+
+`non_employee_checks` has row-level security. The runtime `payroll_app` role sees no rows unless a company or system scope is set, so the draft query would come back empty and look like an all-clear. First prove the session can see every company's checks:
+
+```sql
+-- Must not be 0, and must match the count you expect across all companies.
+SELECT count(*) AS visible_checks, count(DISTINCT company_id) AS visible_companies
+FROM non_employee_checks;
+```
+
+If this returns 0, stop: you're on a role that RLS filters. Reconnect with the owner connection and run it again.
 
 ```sql
 -- Unpaid, active paper checks with no number: drafts.
@@ -41,25 +51,25 @@ For each row, staff either:
 
 Run the query again. Roll back only when it returns no rows.
 
-Paid paper checks with no number (history recorded without a number) don't need this. They are paid, and both APIs refuse to print them.
+Paid paper checks with no number that were never printed (history recorded without a number, or a catch-up record) don't need this. The current API refuses to print a check with no number. The older API refuses only catch-up records, so an ordinary paid check with no number can still be printed there: tell staff not to print or Mark Printed any check without a number while the older API is live.
 
 ## If a rollback already happened
 
-1. Run the query above while the older API is live. Tell staff not to print or Mark Printed those checks.
-2. After rolling forward again, look for checks the older API printed without a number:
+1. Run the visibility check and the query above while the older API is live. Tell staff not to print, Mark Printed or Confirm Paid any check without a number.
+2. After rolling forward again, look for checks the older API printed without a number. This includes ones that were then confirmed paid: the older API lets a printed check be marked paid.
 
    ```sql
-   SELECT company_id, id, payable_to, amount, printed_at
+   SELECT company_id, id, payable_to, amount, printed_at, paid_at
    FROM non_employee_checks
    WHERE payment_method = 'check'
      AND NULLIF(BTRIM(check_number), '') IS NULL
      AND printed_at IS NOT NULL
-     AND paid_at IS NULL
      AND voided = false
    ORDER BY company_id, id;
    ```
 
-3. For each one: destroy the paper if it was printed, void the check (Checks & payments → Void), and create a new one with a confirmed number.
+3. For each unpaid one: destroy the paper if it was printed, void the check (Checks & payments → Void), and create a new one with a confirmed number.
+4. For each one with `paid_at` set: the payment already went out on a check with no number on file. Don't void it. Find the issued check's number from the bank or the payee, and have the firm record it as a correction through the app's audited edit path. If the app refuses (a printed check's number is locked), log it in the release's follow-up issue for a reviewed data fix. Don't edit it with SQL.
 
 ## Rolling back the web app only
 

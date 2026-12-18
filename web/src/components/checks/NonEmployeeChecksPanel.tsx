@@ -316,7 +316,9 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   }, [companyId]);
 
   const isFirstHawaiian4Up = company?.check_stock_type === 'first_hawaiian_4up';
-  const printableChecks = checks.filter(check => !check.voided && Boolean(check.check_number));
+  // Only paper checks get numbers or print; EFTPS, ACH and other electronic
+  // payments are listed but never numbered, previewed or printed.
+  const printableChecks = checks.filter(check => !check.voided && check.payment_method === 'check' && Boolean(check.check_number));
 
   const handleCreate = async (options: PaymentSaveOptions = {}) => {
     if (payPeriodVoided || listUnavailable || creating) return;
@@ -590,7 +592,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   // A paid or printed FIT check with no number is history: its number is
   // locked, so Fill in FIT number is never offered for it.
   const fitCheckNumberLocked = Boolean(fitCheck && (fitCheck.paid_at || fitCheck.printed_at));
-  const fitCheckNeedsNumber = Boolean(fitCheck && !fitCheck.check_number && !fitCheckNumberLocked);
+  const fitCheckNeedsNumber = Boolean(fitCheck && fitCheck.payment_method === 'check' && !fitCheck.check_number && !fitCheckNumberLocked);
   const noFitCheckNeeded = fitNotice?.scope === listScope;
   const showGenerateFit = !noFitCheckNeeded && payPeriodStatus === 'committed' && (!fitCheck || fitCheckNeedsNumber);
 
@@ -954,6 +956,9 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                       </div>
                       <div className="flex items-center gap-4 text-xs text-gray-500 mt-1 flex-wrap">
                         <span className="font-semibold text-gray-900">{fmt(check.amount)}</span>
+                        {check.payment_method !== 'check' ? (
+                          <span className="font-medium text-gray-700">{(check.payment_method || 'electronic').toUpperCase()} · no check number</span>
+                        ) : (
                         <div className="inline-flex items-center gap-1.5">
                           <span>Check #</span>
                           {check.voided ? (
@@ -977,6 +982,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                             />
                           )}
                         </div>
+                        )}
                         {check.memo && <span>{check.memo}</span>}
                         {check.reference_number && <span>Ref: {check.reference_number}</span>}
                         <span>Created {check.created_by_name ? `by ${check.created_by_name} ` : ''}{formatGuamDate(check.created_at)}</span>
@@ -1003,6 +1009,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                       </div>
                     </div>
                     <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:gap-1 [&>button]:w-full sm:[&>button]:w-auto">
+                      {check.payment_method === 'check' && (<>
                       <Button
                         size="sm"
                         variant="outline"
@@ -1023,6 +1030,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                       >
                         Print
                       </Button>
+                      </>)}
                       {!check.voided && (
                         <Button
                           size="sm"

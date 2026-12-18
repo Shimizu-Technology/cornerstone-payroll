@@ -217,7 +217,7 @@ module Api
               refuse_number_on_electronic_payment!(@check, attrs)
               before_snapshot = audit_snapshot(@check)
               counter = nil
-              if attrs.key?("check_number") && check_number_value(attrs).to_s != @check.check_number.to_s
+              if attrs.key?("check_number") && check_number_value(attrs).to_s.strip != @check.check_number.to_s.strip
                 refuse_locked_check_number_change!(@check, check_number_value(attrs))
                 counter = plan_check_number!(@check.company, check_number_value(attrs), excluding_non_employee_check_id: @check.id)
               elsif NextCheckNumberAdvance.confirmation_submitted?(**NextCheckNumberAdvance.confirmation_from(params))

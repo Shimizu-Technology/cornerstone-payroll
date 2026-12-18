@@ -143,6 +143,9 @@ class GeneralTransmittalArtifactService
         raise StaleSource, "#{label}: the check is linked as a duplicate of a payroll check. Remove it from this transmittal."
       end
       raise StaleSource, "#{label}: #{UNNUMBERED_DRAFT_MESSAGE}" if check.unnumbered_draft?
+      if check.caught_up?
+        raise StaleSource, "#{label}: the check was recorded as a past paper check. Remove it from this transmittal."
+      end
       next if CheckNumberIdentity.normalize(item.check_number) == CheckNumberIdentity.normalize(check.check_number)
 
       raise StaleSource, "#{label}: #{number_changed_message(item.check_number, check.check_number)}"

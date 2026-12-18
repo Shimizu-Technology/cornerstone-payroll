@@ -80,13 +80,13 @@ const mutations = [
   },
 ];
 
-async function renderChecks() {
+async function renderChecks(loaded: NonEmployeeCheck[] = [check]) {
   const onChecksLoaded = vi.fn();
   const onChecksChanged = vi.fn();
   const view = render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed"
     onChecksLoaded={onChecksLoaded} onChecksChanged={onChecksChanged} />);
   await screen.findByText('Synthetic vendor');
-  await waitFor(() => expect(onChecksLoaded).toHaveBeenLastCalledWith([check]));
+  await waitFor(() => expect(onChecksLoaded).toHaveBeenLastCalledWith(loaded));
   onChecksLoaded.mockClear();
   return { ...view, onChecksLoaded, onChecksChanged };
 }
@@ -146,6 +146,21 @@ describe('NonEmployeeChecksPanel saved mutation invalidation', () => {
     await renderChecks();
     fireEvent.click(screen.getByRole('button', { name: 'Generate FIT Check' }));
     expect(await screen.findByText('No check needed.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Generate FIT Check' })).toBeNull();
+  });
+
+  it('never offers numbering, Preview, Print or Fill in FIT number for an electronic payment', async () => {
+    const eftps = {
+      ...check, id: 77, check_type: 'tax_deposit',
+      auto_generated_type: 'fit_deposit', payment_method: 'eftps', check_number: null,
+    } as NonEmployeeCheck;
+    api.list.mockResolvedValue({ non_employee_checks: [eftps] });
+    await renderChecks([eftps]);
+    expect(await screen.findByText('EFTPS · no check number')).toBeTruthy();
+    expect(screen.queryByRole('textbox', { name: 'Check number for Synthetic vendor' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Print' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Fill in FIT number' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Generate FIT Check' })).toBeNull();
   });
 
