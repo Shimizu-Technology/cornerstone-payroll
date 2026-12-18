@@ -392,7 +392,8 @@ RSpec.describe "Timekeeping cutoff", type: :model do
       expect(sent.size).to eq(1)
       expect(sent.first[:to]).to eq([ supervisor.email ])
       expect(sent.first[:subject]).to include("Cutoff Demo Kitchen", "Thursday, Dec 17 at 5:00 PM", "1 shift")
-      expect(sent.first[:html]).to include("/supervisor")
+      expect(sent.first[:html]).to include("/supervisor", "before the time cutoff on")
+      expect(sent.first[:html]).not_to include("locks")
       expect(sent.first.to_s).not_to match(/\$|rate|wage|gross|hours/i)
       expect(Resend::Emails).to have_received(:send).with(anything, options: { idempotency_key: a_string_matching(/\Atk-cutoff-reminder-v1-#{delivery.id}-\h{16}\z/) })
 

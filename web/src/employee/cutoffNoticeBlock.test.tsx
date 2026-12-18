@@ -46,7 +46,7 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
     await settle();
     expect(acknowledgeCutoffNotice).toHaveBeenCalledWith('link-1', expect.objectContaining({ noticeId: '143.0.1797490800' }));
     expect(cutoffNotice).toHaveBeenCalledTimes(2);
-    expect(screen.getByText('Time for Dec 1–15 locks soon, Thu, Dec 17, 5:00 PM.')).toBeTruthy();
+    expect(screen.getByText('Time cutoff for Dec 1–15 is soon, Thu, Dec 17, 5:00 PM.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Got it' })).toBeTruthy();
   });
 
@@ -58,20 +58,20 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
     setSession(api);
     const { rerender } = render(<PhoneCutoffNoticeBlock available />);
     await settle();
-    expect(screen.getByText(/locks Thu, Dec 17/)).toBeTruthy();
+    expect(screen.getByText(/cutoff for Dec 1–15 is Thu, Dec 17/)).toBeTruthy();
 
     setSession(api, { linkId: 'link-2' });
     rerender(<PhoneCutoffNoticeBlock available />);
-    expect(screen.queryByText(/locks Thu, Dec 17/)).toBeNull();
+    expect(screen.queryByText(/cutoff for Dec 1–15 is Thu, Dec 17/)).toBeNull();
     expect(cutoffNotice).toHaveBeenLastCalledWith('link-2', expect.any(AbortSignal));
 
     setSession({ cutoffNotice: vi.fn().mockResolvedValue(notice()), acknowledgeCutoffNotice: vi.fn() });
     rerender(<PhoneCutoffNoticeBlock available />);
     await settle();
-    expect(screen.getByText(/locks Thu, Dec 17/)).toBeTruthy();
+    expect(screen.getByText(/cutoff for Dec 1–15 is Thu, Dec 17/)).toBeTruthy();
     setSession({ cutoffNotice: vi.fn(), acknowledgeCutoffNotice: vi.fn() }, { phoneClock: false });
     rerender(<PhoneCutoffNoticeBlock available />);
-    expect(screen.queryByText(/locks Thu, Dec 17/)).toBeNull();
+    expect(screen.queryByText(/cutoff for Dec 1–15 is Thu, Dec 17/)).toBeNull();
   });
 
   it('skips fetching and clears any notice when cutoff controls are off', async () => {
@@ -81,17 +81,17 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
     const { rerender } = render(<PhoneCutoffNoticeBlock available={false} />);
     await settle();
     expect(cutoffNotice).not.toHaveBeenCalled();
-    expect(screen.queryByText(/locks Thu, Dec 17/)).toBeNull();
+    expect(screen.queryByText(/cutoff for Dec 1–15 is Thu, Dec 17/)).toBeNull();
 
     rerender(<PhoneCutoffNoticeBlock available />);
     await settle();
     expect(cutoffNotice).toHaveBeenCalledTimes(1);
-    expect(screen.getByText(/locks Thu, Dec 17/)).toBeTruthy();
+    expect(screen.getByText(/cutoff for Dec 1–15 is Thu, Dec 17/)).toBeTruthy();
 
     rerender(<PhoneCutoffNoticeBlock available={false} />);
     await settle();
     expect(cutoffNotice).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText(/locks Thu, Dec 17/)).toBeNull();
+    expect(screen.queryByText(/cutoff for Dec 1–15 is Thu, Dec 17/)).toBeNull();
   });
 
   it('ignores a late answer for a link that is no longer showing', async () => {
@@ -106,6 +106,21 @@ describe('PhoneCutoffNoticeBlock (#879)', () => {
     rerender(<PhoneCutoffNoticeBlock available />);
     await settle();
     await act(async () => { resolveFirst(notice()); await Promise.resolve(); });
-    expect(screen.queryByText(/locks Thu, Dec 17/)).toBeNull();
+    expect(screen.queryByText(/cutoff for Dec 1–15 is Thu, Dec 17/)).toBeNull();
+  });
+
+  it('reassures workers they can still punch after the cutoff passes and marks acknowledgment clearly', async () => {
+    const passed = notice({ stage: 'locked' });
+    const cutoffNotice = vi.fn().mockResolvedValue(passed);
+    const acknowledgeCutoffNotice = vi.fn().mockResolvedValue({ ...passed, acknowledged: true });
+    setSession({ cutoffNotice, acknowledgeCutoffNotice });
+    render(<PhoneCutoffNoticeBlock available />);
+    await settle();
+
+    expect(screen.getByText('Time cutoff for Dec 1–15 has passed.')).toBeTruthy();
+    expect(screen.getByText('You can still clock in and out. Tell your manager about any missed punch.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
+    await settle();
+    expect(screen.getByText('Marked as read.')).toBeTruthy();
   });
 });

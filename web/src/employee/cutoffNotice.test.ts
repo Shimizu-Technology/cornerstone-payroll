@@ -20,9 +20,9 @@ describe('phone cutoff notice (#879)', () => {
 
   it('words each stage in the cutoff time zone', () => {
     const notice = parseCutoffNotice(RAW)!;
-    expect(cutoffNoticeTitle(notice)).toBe('Time for Dec 1–15 locks Thu, Dec 17, 5:00 PM.');
-    expect(cutoffNoticeTitle({ ...notice, stage: '4h' })).toBe('Time for Dec 1–15 locks soon, Thu, Dec 17, 5:00 PM.');
+    expect(cutoffNoticeTitle(notice)).toBe('Time cutoff for Dec 1–15 is Thu, Dec 17, 5:00 PM.');
+    expect(cutoffNoticeTitle({ ...notice, stage: '4h' })).toBe('Time cutoff for Dec 1–15 is soon, Thu, Dec 17, 5:00 PM.');
     expect(cutoffNoticeTitle({ ...notice, stage: 'locked', period: { startDate: '2026-12-16', endDate: '2027-01-01' } }))
-      .toBe('Time for Dec 16–Jan 1 is locked.');
+      .toBe('Time cutoff for Dec 16–Jan 1 has passed.');
   });
 });

@@ -19,7 +19,7 @@ export function cutoffPeriodLabel(startDate: string, endDate: string): string {
 
 export function cutoffNoticeTitle(notice: PhoneCutoffNotice): string {
   const period = cutoffPeriodLabel(notice.period.startDate, notice.period.endDate);
-  if (notice.stage === 'locked') return `Time for ${period} is locked.`;
+  if (notice.stage === 'locked') return `Time cutoff for ${period} has passed.`;
   const when = cutoffWhen(notice.cutoffAt, notice.timeZone);
-  return notice.stage === '4h' ? `Time for ${period} locks soon, ${when}.` : `Time for ${period} locks ${when}.`;
+  return notice.stage === '4h' ? `Time cutoff for ${period} is soon, ${when}.` : `Time cutoff for ${period} is ${when}.`;
 }

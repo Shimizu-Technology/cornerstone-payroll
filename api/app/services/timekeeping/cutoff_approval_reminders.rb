@@ -322,7 +322,7 @@ module Timekeeping
       count = delivery.pending_shift_count
       <<~HTML
         <p>#{h.call(count)} #{h.call('shift'.pluralize(count))} in your review groups at #{h.call(@company.name)} still need approval for the #{h.call(period_label(delivery))} pay period.</p>
-        <p>Please review them by <strong>#{h.call(deadline(delivery))}</strong>, when time for this period locks.</p>
+        <p>Please review them before the time cutoff on <strong>#{h.call(deadline(delivery))}</strong>.</p>
         <p><a href="#{h.call(review_link(user))}">Open shift review</a></p>
         <p>Replies to this email are not monitored.</p>
       HTML

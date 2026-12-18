@@ -2191,7 +2191,7 @@ describe('employee phone clock UI', () => {
 
     render(<EmployeeApp />);
     const clockCard = (await screen.findByRole('heading', { name: 'Time clock' })).closest('section')!;
-    expect(await within(clockCard).findByText(/Time for Dec 1–15 locks Thu, Dec 17/)).toBeTruthy();
+    expect(await within(clockCard).findByText(/Time cutoff for Dec 1–15 is Thu, Dec 17/)).toBeTruthy();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/employee/clock/cutoff_notice'))).toBe(true);
   });
 
