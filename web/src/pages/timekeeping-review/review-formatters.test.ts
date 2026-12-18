@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { TimekeepingShiftReviewItem } from '@/services/timekeeping-reviews';
-import { formatBreakLabel, formatShiftBreakSummary } from './review-formatters';
+import {
+  formatBreakLabel,
+  formatBreakMinutesInput,
+  formatShiftBreakSummary,
+  formatShiftLabel,
+  isBulkApproveEligible,
+  isBulkReviewEligible,
+} from './review-formatters';
 
 describe('recorded meal minimum', () => {
   const lunch = { break_type: 'unpaid_meal', paid: true, duration_seconds: 2699, qualifying_unpaid_meal: false, minimum_unpaid_meal_seconds: 2700 };
@@ -14,5 +21,54 @@ describe('recorded meal minimum', () => {
     expect(formatShiftBreakSummary(shift)).toBe('Meal break · Paid (under 45 min, 44m 59s)');
     expect(formatBreakLabel({ ...lunch, duration_seconds: 2700 })).toBe('Meal break · Paid');
     expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: undefined, duration_seconds: 1799 })).toBe('Meal break · Paid (under 30 min)');
+  });
+});
+
+describe('formatBreakMinutesInput', () => {
+  it('rounds fractional seconds to clean whole minutes instead of raw decimals', () => {
+    expect(formatBreakMinutesInput(2123)).toBe('35'); // 35.3833 min
+    expect(formatBreakMinutesInput(23)).toBe('0'); // 0.3833 min
+    expect(formatBreakMinutesInput(1800)).toBe('30');
+    expect(formatBreakMinutesInput(1830)).toBe('31');
+    expect(formatBreakMinutesInput(0)).toBe('0');
+    expect(formatBreakMinutesInput(-10)).toBe('0');
+    expect(formatBreakMinutesInput(Number.NaN)).toBe('0');
+  });
+});
+
+describe('bulk eligibility helpers', () => {
+  const baseShift = {
+    id: '101',
+    clock_subject_id: '55',
+    employee: { id: 10, full_name: 'Ana Cruz', status: 'active' },
+    status: 'completed',
+    self_review_blocked: false,
+    current_review_status: 'pending',
+    period_lock: null,
+    auto_closure: null,
+    effective: { corrected: false, clock_in_work_date: '2026-12-18' },
+  } as unknown as TimekeepingShiftReviewItem;
+
+  it('excludes already-approved and non-pending shifts from bulk Approve while keeping bulk send-back eligible', () => {
+    expect(isBulkReviewEligible(baseShift)).toBe(true);
+    expect(isBulkApproveEligible(baseShift)).toBe(true);
+
+    const approved = { ...baseShift, current_review_status: 'approved' as const };
+    expect(isBulkReviewEligible(approved)).toBe(true);
+    expect(isBulkApproveEligible(approved)).toBe(false);
+
+    const needsFix = { ...baseShift, current_review_status: 'needs_correction' as const };
+    expect(isBulkApproveEligible(needsFix)).toBe(false);
+
+    const denied = { ...baseShift, current_review_status: 'denied' as const };
+    expect(isBulkApproveEligible(denied)).toBe(false);
+
+    const working = { ...baseShift, status: 'working' as const };
+    expect(isBulkReviewEligible(working)).toBe(false);
+    expect(isBulkApproveEligible(working)).toBe(false);
+  });
+
+  it('formats shift labels with worker name and Guam date', () => {
+    expect(formatShiftLabel(baseShift)).toBe('Ana Cruz · Fri, Dec 18');
   });
 });

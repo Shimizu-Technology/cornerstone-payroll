@@ -93,9 +93,15 @@ export function apiErrorMessage(
   if (status === 403 && isMfaRequiredCode(payload.code)) return message;
   if (status === 403 && payload.code === 'contained_company_restricted') return message;
   if (status === 409 && payload.code === 'sign_up_accepted') return message;
-  // Changed employee time (p2.10) carries its own next step; a reload would
-  // only show the same refusal again.
-  if (status === 409 && typeof payload.code === 'string' && SOURCE_TIME_CODES.has(payload.code)) return message;
+  // Changed employee time (p2.10) and non-stale shift-review refusals carry their own
+  // explanation; a reload would only show the same refusal again.
+  if (
+    status === 409
+    && typeof payload.code === 'string'
+    && (SOURCE_TIME_CODES.has(payload.code) || NON_STALE_REVIEW_CONFLICT_CODES.has(payload.code))
+  ) {
+    return message;
+  }
   // These outcomes have a definite recovery step regardless of the endpoint.
   const recovery: Record<number, string> = {
     401: 'Sign in again, then retry.',
@@ -123,6 +129,10 @@ const SOURCE_TIME_CODES = new Set([
   // Apply Payroll time (p2.11) refusals carry their own next step.
   'stale_manifest', 'already_on_another_run', 'projection_pending', 'payroll_approved', 'payroll_committed',
   'payroll_time_stale', 'payroll_time_not_authorized',
+]);
+const NON_STALE_REVIEW_CONFLICT_CODES = new Set([
+  'overlapping_shift', 'period_locked', 'shift_not_completed', 'self_review_forbidden',
+  'uncorrected_auto_closure', 'shift_not_pending', 'bulk_review_refused',
 ]);
 export const MFA_REQUIRED_CODES = new Set(['mfa_required', 'mfa_enrollment_required']);
 

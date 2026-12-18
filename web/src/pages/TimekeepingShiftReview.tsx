@@ -22,6 +22,7 @@ import {
   formatSecondsAsHours,
   BULK_REVIEW_LIMIT,
   generateReviewActionKey,
+  isStaleReviewConflict,
   reviewErrorCode,
   timekeepingReviewsApi,
   clientTimekeepingReviewsApi,
@@ -58,8 +59,10 @@ import {
   formatGuamClockTime,
   formatGuamWorkDate,
   formatShiftBreakSummary,
+  formatShiftLabel,
   fromGuamLocalInput,
   humanizeStatus,
+  isBulkApproveEligible,
   isBulkReviewEligible,
   isShiftStillClockedIn,
   OT_STATUS_LABEL,
@@ -277,6 +280,7 @@ function TimekeepingShiftReviewContent({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkStatus, setBulkStatus] = useState<'approved' | 'needs_correction' | null>(null);
   const [batchesRefreshToken, setBatchesRefreshToken] = useState(0);
+  const [knownShiftLabels, setKnownShiftLabels] = useState<Map<string, string>>(() => new Map());
   // The last single approval saved as an undoable 1-shift batch (AP-5), with who and which day.
   const [singleUndo, setSingleUndo] = useState<{ batch: TimekeepingReviewBatchItem; label: string } | null>(null);
   // Returns whether the notice is shown; it confirms the save itself.
@@ -574,6 +578,7 @@ function TimekeepingShiftReviewContent({
     setDrawerOpen(false);
     setSelectedShift(null);
     setDetailLoading(false);
+    setError('');
     setConflictMessage('');
     setCorrectionStatus(null);
     setStaleDecisionDraft(null);
@@ -752,7 +757,7 @@ function TimekeepingShiftReviewContent({
       if (err instanceof ApiError && err.status === 409 && reviewErrorCode(err) === 'period_locked') {
         setError(err.message || 'This shift is in a locked period.');
         await loadWorkspaceRef.current({ preserveSelection: true });
-      } else if (err instanceof ApiError && err.status === 409) {
+      } else if (isStaleReviewConflict(err)) {
         setConflictMessage(
           `${workerDisplayName(shift)}'s shift was updated by another reviewer. Open Fix to review the latest times before approving.`,
         );
@@ -905,11 +910,15 @@ function TimekeepingShiftReviewContent({
       if (err instanceof ApiError && err.status === 409 && reviewErrorCode(err) === 'period_locked') {
         setError(err.message || 'This shift is in a locked period.');
         void refreshLockState(targetShift.id, targetSeq);
-      } else if (err instanceof ApiError && err.status === 409) {
+      } else if (isStaleReviewConflict(err)) {
         await refreshAfterConflict(targetShift.id, targetSeq, err.message, () => {
           setStaleCorrectionDraft(draftSnapshot);
           onConflict?.();
         });
+      } else if (err instanceof ApiError && err.status === 409) {
+        // Non-stale 409 validation/business refusal (e.g. overlapping_shift):
+        // show a plain inline error banner and keep the reviewer's draft editable.
+        setError(err.message || 'Failed to save shift time edits.');
       } else if (isExportAcknowledgementRequired(err)) {
         // Nothing was saved: keep the form as it is and ask for the confirmation.
         setCorrExportRequired(true);
@@ -1040,7 +1049,7 @@ function TimekeepingShiftReviewContent({
       if (err instanceof ApiError && err.status === 409 && reviewErrorCode(err) === 'period_locked') {
         setError(err.message || 'This shift is in a locked period.');
         void refreshLockState(shiftForDecision.id, targetSeq);
-      } else if (err instanceof ApiError && err.status === 409) {
+      } else if (isStaleReviewConflict(err)) {
         await refreshAfterConflict(shiftForDecision.id, targetSeq, err.message, () => {
           setStaleDecisionDraft({
             shiftId: shiftForDecision.id,
@@ -1246,8 +1255,44 @@ function TimekeepingShiftReviewContent({
     });
   }, [searchQuery, workspace]);
 
-  const eligibleVisibleShifts = useMemo(
-    () => visibleShifts.filter(isBulkReviewEligible),
+  useEffect(() => {
+    const shifts = Array.isArray(workspace?.shifts) ? workspace.shifts : [];
+    if (shifts.length === 0 && !selectedShift) return;
+    setKnownShiftLabels((current) => {
+      let changed = false;
+      const next = new Map(current);
+      for (const shift of shifts) {
+        const label = formatShiftLabel(shift);
+        if (next.get(shift.id) !== label) {
+          next.set(shift.id, label);
+          changed = true;
+        }
+      }
+      if (selectedShift) {
+        const label = formatShiftLabel(selectedShift);
+        if (next.get(selectedShift.id) !== label) {
+          next.set(selectedShift.id, label);
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [selectedShift, workspace]);
+
+  const shiftLabels = useMemo(() => {
+    const next = new Map(knownShiftLabels);
+    const shifts = Array.isArray(workspace?.shifts) ? workspace.shifts : [];
+    for (const shift of shifts) {
+      next.set(shift.id, formatShiftLabel(shift));
+    }
+    if (selectedShift) {
+      next.set(selectedShift.id, formatShiftLabel(selectedShift));
+    }
+    return next;
+  }, [knownShiftLabels, selectedShift, workspace]);
+
+  const approvableVisibleShifts = useMemo(
+    () => visibleShifts.filter(isBulkApproveEligible),
     [visibleShifts],
   );
 
@@ -1255,6 +1300,19 @@ function TimekeepingShiftReviewContent({
     const shifts = Array.isArray(workspace?.shifts) ? workspace.shifts : [];
     return shifts
       .filter((shift) => selectedIds.has(shift.id) && isBulkReviewEligible(shift))
+      .map((shift) => ({
+        shift_id: shift.id,
+        expected_correction_revision: shift.source_revision.correction_revision,
+        expected_decision_number: shift.source_revision.decision_number,
+        expected_revision_token: shift.source_revision.revision_token,
+        label: `${workerDisplayName(shift)} (${formatGuamWorkDate(shift.effective.clock_in_work_date)})`,
+      }));
+  }, [selectedIds, workspace]);
+
+  const selectedBulkApproveItems = useMemo(() => {
+    const shifts = Array.isArray(workspace?.shifts) ? workspace.shifts : [];
+    return shifts
+      .filter((shift) => selectedIds.has(shift.id) && isBulkApproveEligible(shift))
       .map((shift) => ({
         shift_id: shift.id,
         expected_correction_revision: shift.source_revision.correction_revision,
@@ -1691,14 +1749,15 @@ function TimekeepingShiftReviewContent({
                     type="checkbox"
                     className="h-4 w-4"
                     aria-label="Select every eligible shift on this page"
+                    title="Selects waiting shifts eligible for bulk approval"
                     checked={
-                      eligibleVisibleShifts.length > 0
-                      && eligibleVisibleShifts.every((shift) => selectedIds.has(shift.id))
+                      approvableVisibleShifts.length > 0
+                      && approvableVisibleShifts.every((shift) => selectedIds.has(shift.id))
                     }
-                    disabled={eligibleVisibleShifts.length === 0}
+                    disabled={approvableVisibleShifts.length === 0}
                     onChange={(e) =>
                       setSelectedIds(
-                        e.target.checked ? new Set(eligibleVisibleShifts.map((shift) => shift.id)) : new Set(),
+                        e.target.checked ? new Set(approvableVisibleShifts.map((shift) => shift.id)) : new Set(),
                       )
                     }
                   />
@@ -1711,7 +1770,12 @@ function TimekeepingShiftReviewContent({
                   type="button"
                   size="sm"
                   className="min-h-11 bg-success-600 text-white hover:bg-success-700 sm:min-h-9"
-                  disabled={selectedBulkItems.length === 0 || selectedBulkItems.length > BULK_REVIEW_LIMIT}
+                  disabled={selectedBulkApproveItems.length === 0 || selectedBulkApproveItems.length > BULK_REVIEW_LIMIT}
+                  title={
+                    selectedBulkItems.length > 0 && selectedBulkApproveItems.length === 0
+                      ? 'Only waiting shifts can be approved in bulk.'
+                      : undefined
+                  }
                   onClick={() => setBulkStatus('approved')}
                 >
                   Approve selected
@@ -1745,6 +1809,7 @@ function TimekeepingShiftReviewContent({
             enabled={workspace.review_batches_available === true}
             reviewsApi={reviewsApi}
             refreshToken={batchesRefreshToken}
+            shiftLabels={shiftLabels}
             onUndone={() => void loadWorkspace({ preserveSelection: true })}
           />
 
@@ -1831,7 +1896,9 @@ function TimekeepingShiftReviewContent({
                                     ? 'Fix the automatic clock-out before approving in bulk.'
                                     : shift.period_lock
                                       ? 'Locked period shifts must be reviewed one at a time.'
-                                      : undefined
+                                      : shift.current_review_status === 'approved'
+                                        ? 'Already approved — can only be sent back for a fix in bulk.'
+                                        : undefined
                                 }
                                 onChange={(e) => toggleShiftSelected(shift.id, e.target.checked)}
                               />
@@ -2109,7 +2176,7 @@ function TimekeepingShiftReviewContent({
         <BulkReviewDialog
           open={bulkStatus !== null}
           status={bulkStatus ?? 'approved'}
-          items={selectedBulkItems}
+          items={bulkStatus === 'approved' ? selectedBulkApproveItems : selectedBulkItems}
           bulkDecide={reviewsApi.bulkDecide}
           allOrNothing={workspace?.review_batches_available === true}
           onClose={(changed) => {

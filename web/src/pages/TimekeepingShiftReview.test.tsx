@@ -3707,4 +3707,249 @@ describe('TimekeepingShiftReview', () => {
       );
     });
   });
+
+  describe('PR-B shift-review fixes (#3 overlap 409, #11 whole break mins, #12 undo labels, #13 select-all)', () => {
+    it('routes 409 overlapping_shift to a plain inline error banner and keeps the draft editable without stale-conflict copy', async () => {
+      const shift = buildCleanWaitingShift();
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+      vi.mocked(timekeepingReviewsApi.createCorrection).mockRejectedValueOnce(
+        new ApiError('The corrected interval overlaps another shift for this worker.', 409, undefined, {
+          code: 'overlapping_shift',
+          error: 'The corrected interval overlaps another shift for this worker.',
+        }),
+      );
+
+      render(<TimekeepingShiftReview />);
+      const dialog = await openDrawerFor('Ana Cruz', 'Fix');
+
+      fireEvent.change(within(dialog).getByLabelText('Clock out'), { target: { value: '2026-12-05T19:00:00' } });
+      fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), {
+        target: { value: 'Extended shift end time' },
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save & approve' }));
+
+      // Shows plain inline error alert inside the drawer
+      expect(await within(dialog).findByText('The corrected interval overlaps another shift for this worker.')).toBeTruthy();
+
+      // Must NOT treat overlapping_shift as a stale-shift conflict or discard the reviewer's draft
+      expect(within(dialog).queryByText(/updated while you were reviewing it/i)).toBeNull();
+      expect(within(dialog).queryByText(/This shift changed before your time edit was saved/i)).toBeNull();
+      expect(within(dialog).queryByRole('button', { name: /Reapply/i })).toBeNull();
+      expect(within(dialog).queryByRole('button', { name: 'Dismiss' })).toBeNull();
+      expect(timekeepingReviewsApi.getShiftDetail).toHaveBeenCalledTimes(1);
+      expect(timekeepingReviewsApi.createDecision).not.toHaveBeenCalled();
+
+      // Reviewer's edited times and note stay editable so they can fix and resubmit
+      expect((within(dialog).getByLabelText('Clock out') as HTMLInputElement).value).toMatch(/^2026-12-05T19:00(?::00)?$/);
+      expect((within(dialog).getByLabelText('Note for employee (required)') as HTMLTextAreaElement).value).toBe(
+        'Extended shift end time',
+      );
+      expect((within(dialog).getByRole('button', { name: 'Save & approve' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it('still triggers stale-conflict recovery when 409 carries code stale_review_revision', async () => {
+      const stale = buildCleanWaitingShift();
+      const newer = buildCleanWaitingShift({
+        source_revision: { ...stale.source_revision, correction_revision: 1, revision_token: 's101:c1:d0' },
+      });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([stale]));
+      vi.mocked(timekeepingReviewsApi.getShiftDetail)
+        .mockResolvedValueOnce({ shift: stale })
+        .mockResolvedValueOnce({ shift: newer });
+      vi.mocked(timekeepingReviewsApi.createCorrection).mockRejectedValueOnce(
+        new ApiError('This shift or its review evidence was updated.', 409, undefined, {
+          code: 'stale_review_revision',
+        }),
+      );
+
+      render(<TimekeepingShiftReview />);
+      const dialog = await openDrawerFor('Ana Cruz', 'Fix');
+
+      fireEvent.change(within(dialog).getByLabelText('Clock out'), { target: { value: '2026-12-05T17:30:00' } });
+      fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), { target: { value: 'Adjusted out' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save time edits only' }));
+
+      expect(await within(dialog).findByText(/This shift changed before your time edit was saved/i)).toBeTruthy();
+      expect(within(dialog).getByRole('button', { name: 'Reapply my time edit' })).toBeTruthy();
+      expect(within(dialog).getByRole('button', { name: 'Dismiss' })).toBeTruthy();
+      expect(timekeepingReviewsApi.getShiftDetail).toHaveBeenCalledTimes(2);
+    });
+
+    it('shows whole break minutes (e.g. 2123s -> 35, 23s -> 0) and preserves exact seconds when untouched', async () => {
+      const shift = buildCleanWaitingShift({
+        effective: {
+          ...buildCleanWaitingShift().effective,
+          unpaid_break_seconds: 2123, // 35.3833 min
+          paid_break_seconds: 23, // 0.3833 min
+        },
+      });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+      vi.mocked(timekeepingReviewsApi.createCorrection).mockResolvedValueOnce({
+        action: 'correct_shift',
+        correction: {
+          id: '750',
+          shift_id: shift.id,
+          revision_number: 1,
+          supersedes_correction_id: null,
+          review_group_id: 3,
+          actor_user_id: 7,
+          actor_name: 'Marco Manager',
+          corrected_clocked_in_at: shift.effective.clocked_in_at,
+          corrected_clocked_out_at: '2026-12-05T18:00:00+10:00',
+          corrected_clock_in_work_date: '2026-12-05',
+          corrected_clock_out_work_date: '2026-12-05',
+          corrected_workweek_started_on: '2026-11-29',
+          timezone: 'Pacific/Guam',
+          corrected_paid_break_seconds: 23,
+          corrected_unpaid_break_seconds: 2123,
+          corrected_worked_seconds: 33877,
+          reason: 'Adjusted clock-out only',
+          recorded_at: '2026-12-05T19:00:00+10:00',
+          metadata: {},
+        },
+        shift,
+      });
+
+      render(<TimekeepingShiftReview />);
+      const dialog = await openDrawerFor('Ana Cruz', 'Fix');
+
+      expect((within(dialog).getByLabelText('Unpaid meal (minutes)') as HTMLInputElement).value).toBe('35');
+      expect((within(dialog).getByLabelText('Paid break (minutes)') as HTMLInputElement).value).toBe('0');
+
+      // Editing clock-out without touching break inputs must preserve exact 2123s and 23s without drift
+      fireEvent.change(within(dialog).getByLabelText('Clock out'), { target: { value: '2026-12-05T18:00:00' } });
+      fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), {
+        target: { value: 'Adjusted clock-out only' },
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save time edits only' }));
+
+      await waitFor(() => expect(timekeepingReviewsApi.createCorrection).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(timekeepingReviewsApi.createCorrection).mock.calls[0][1]).toMatchObject({
+        corrected_unpaid_break_seconds: 2123,
+        corrected_paid_break_seconds: 23,
+      });
+    });
+
+    it('passes worker name and date into Undo Batch results from loaded shifts', async () => {
+      const anaShift = buildCleanWaitingShift({
+        id: '101',
+        employee: { id: 10, full_name: 'Ana Cruz', status: 'active' },
+        effective: { ...buildCleanWaitingShift().effective, clock_in_work_date: '2026-12-18' },
+      });
+      const batch = {
+        id: '55',
+        action_key: 'bulk-55',
+        review_status: 'approved' as const,
+        status: 'active' as const,
+        reversible: true,
+        reason: 'Approved shifts',
+        actor_user_id: 7,
+        actor_name: 'Sam Supervisor',
+        actor_role: 'time_supervisor',
+        requested_count: 2,
+        saved_count: 2,
+        refused_count: 0,
+        review_group_ids: [3],
+        created_at: '2026-12-18T17:00:00+10:00',
+        finalized_at: '2026-12-18T17:00:01+10:00',
+        undone_at: null,
+        undone_by_user_id: null,
+        undone_by_name: null,
+        undo_reason: null,
+        reverted_count: 0,
+        preserved_count: 0,
+      };
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue({
+        ...buildWorkspace([anaShift]),
+        review_batches_available: true,
+      });
+      vi.mocked(timekeepingReviewsApi.listBatches).mockResolvedValue({ batches: [batch] });
+      vi.mocked(timekeepingReviewsApi.undoBatch).mockResolvedValue({
+        action: 'undo_batch',
+        already_undone: false,
+        batch: { ...batch, status: 'undone', reversible: false, reverted_count: 1, preserved_count: 1 },
+        summary: { total: 2, reverted: 1, preserved: 1 },
+        results: [
+          { shift_id: '101', outcome: 'reverted', review_status: 'pending' },
+          { shift_id: '999', outcome: 'preserved', message: 'Preserved newer decision.' },
+        ],
+      });
+
+      render(<TimekeepingShiftReview />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Undo batch' }));
+      const undoDialog = await screen.findByRole('dialog');
+      fireEvent.change(within(undoDialog).getByLabelText('Undo batch reason'), { target: { value: 'Recheck hours' } });
+      fireEvent.click(within(undoDialog).getByRole('button', { name: 'Confirm undo' }));
+
+      expect(await within(undoDialog).findByText('1 returned to pending, 1 preserved.')).toBeTruthy();
+      expect(within(undoDialog).getByText('Ana Cruz · Fri, Dec 18')).toBeTruthy();
+      expect(within(undoDialog).queryByText('Shift #101')).toBeNull();
+      expect(within(undoDialog).getByText('Shift #999')).toBeTruthy();
+    });
+
+    it('excludes already-approved shifts from Select all and bulk Approve while keeping Send back for a fix available', async () => {
+      const pendingA = buildCleanWaitingShift({
+        id: '201',
+        employee: { id: 10, full_name: 'Ana Cruz', status: 'active' },
+      });
+      const pendingB = buildCleanWaitingShift({
+        id: '202',
+        employee: { id: 11, full_name: 'Ben Diaz', status: 'active' },
+      });
+      const alreadyApproved = buildCleanWaitingShift({
+        id: '203',
+        employee: { id: 12, full_name: 'Cara Lim', status: 'active' },
+        current_review_status: 'approved',
+      });
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(
+        buildWorkspace([pendingA, pendingB, alreadyApproved]),
+      );
+      vi.mocked(timekeepingReviewsApi.bulkDecide).mockResolvedValue({
+        action: 'bulk_decide',
+        action_key: 'bulk-approve',
+        review_status: 'approved',
+        summary: { requested: 2, saved: 2, replayed: 0, refused: 0 },
+        results: [
+          { shift_id: '201', outcome: 'saved' },
+          { shift_id: '202', outcome: 'saved' },
+        ],
+      });
+
+      render(<TimekeepingShiftReview />);
+      const bulkBar = await screen.findByTestId('bulk-review-bar');
+
+      // Select all targets only waiting shifts, never already-approved shifts
+      const selectAll = within(bulkBar).getByLabelText('Select every eligible shift on this page') as HTMLInputElement;
+      fireEvent.click(selectAll);
+      expect(within(bulkBar).getByText('2 selected')).toBeTruthy();
+      expect((screen.getByLabelText('Select Ana Cruz on 2026-12-05') as HTMLInputElement).checked).toBe(true);
+      expect((screen.getByLabelText('Select Ben Diaz on 2026-12-05') as HTMLInputElement).checked).toBe(true);
+      expect((screen.getByLabelText('Select Cara Lim on 2026-12-05') as HTMLInputElement).checked).toBe(false);
+
+      // Approve selected submits only the 2 waiting shifts
+      fireEvent.click(within(bulkBar).getByRole('button', { name: 'Approve selected' }));
+      const approveDialog = await screen.findByRole('dialog');
+      expect(within(approveDialog).getByText('Approve 2 selected shifts')).toBeTruthy();
+      fireEvent.change(within(approveDialog).getByLabelText('Bulk review reason'), { target: { value: 'Verified roster' } });
+      fireEvent.click(within(approveDialog).getByRole('button', { name: 'Approve 2' }));
+
+      await waitFor(() => expect(timekeepingReviewsApi.bulkDecide).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(timekeepingReviewsApi.bulkDecide).mock.calls[0][0].items.map((i) => i.shift_id)).toEqual([
+        '201',
+        '202',
+      ]);
+      fireEvent.click(await within(approveDialog).findByRole('button', { name: 'Done' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      // Manually selecting only an already-approved shift disables Approve selected but allows Send back for a fix
+      const caraCheckbox = screen.getByLabelText('Select Cara Lim on 2026-12-05') as HTMLInputElement;
+      fireEvent.click(caraCheckbox);
+      expect(within(bulkBar).getByText('1 selected')).toBeTruthy();
+      expect((within(bulkBar).getByRole('button', { name: 'Approve selected' }) as HTMLButtonElement).disabled).toBe(true);
+      const sendBackBtn = within(bulkBar).getByRole('button', { name: 'Send back for a fix' }) as HTMLButtonElement;
+      expect(sendBackBtn.disabled).toBe(false);
+    });
+  });
 });
