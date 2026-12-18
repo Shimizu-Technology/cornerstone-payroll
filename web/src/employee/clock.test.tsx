@@ -540,7 +540,8 @@ describe('employee phone clock UI', () => {
     render(<EmployeeApp />);
     const user = userEvent.setup();
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Site' }), '41');
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Work category' }), '42');
+    // One or a few categories are quick-tap chips (AP-3) rather than a list.
+    await user.click(screen.getByRole('button', { name: 'Receiving' }));
     await user.click(screen.getByRole('button', { name: 'Clock in' }));
     expect(attempts[0]).toMatchObject({ site_id: '41', work_category_id: '42', assignment_version: 1 });
 

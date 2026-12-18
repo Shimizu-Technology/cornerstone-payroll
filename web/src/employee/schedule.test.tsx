@@ -581,13 +581,14 @@ describe('ClockScreen with work choices', () => {
     );
 
     const siteSelect = await screen.findByLabelText('Site') as HTMLSelectElement;
-    const categorySelect = screen.getByLabelText('Work category') as HTMLSelectElement;
-    // No auto-selection policy: starts blank.
+    // A few categories show as quick-tap chips (AP-3).
+    const categoryChip = screen.getByRole('button', { name: 'Installation' });
+    // No last-used job yet: starts blank.
     expect(siteSelect.value).toBe('');
-    expect(categorySelect.value).toBe('');
+    expect(categoryChip.getAttribute('aria-pressed')).toBe('false');
 
     await user.selectOptions(siteSelect, '30');
-    await user.selectOptions(categorySelect, '40');
+    await user.click(categoryChip);
     await user.click(screen.getByRole('button', { name: 'Clock in' }));
 
     await waitFor(() => {
@@ -616,7 +617,7 @@ describe('ClockScreen with work choices', () => {
     );
 
     await user.selectOptions(await screen.findByLabelText('Site'), '30');
-    await user.selectOptions(screen.getByLabelText('Work category'), '40');
+    await user.click(screen.getByRole('button', { name: 'Installation' }));
     await user.click(screen.getByRole('button', { name: 'Clock in' }));
 
     expect(

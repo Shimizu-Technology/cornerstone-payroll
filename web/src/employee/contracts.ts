@@ -1137,6 +1137,8 @@ export interface ClockRecoveryEvent {
   id: string;
   recoveryKind: ClockRecoveryKind;
   recoverySource: ClockRecoverySource;
+  /** completed_work marks work the worker logged after finishing, not an incident recovery. */
+  entryKind?: 'completed_work' | 'recovery';
   reason: string;
   occurredAt: string;
   workDate: string;
@@ -1514,6 +1516,7 @@ export function parseClockRecovery(value: unknown): ClockRecoveryEvent | null {
     id: recoveryId,
     recoveryKind,
     recoverySource,
+    entryKind: row.entry_kind === 'completed_work' ? 'completed_work' : 'recovery',
     reason,
     occurredAt,
     workDate,
