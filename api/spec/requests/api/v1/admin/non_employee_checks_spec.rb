@@ -794,7 +794,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", :check_write_guard, type: :r
     end
 
     it "returns a payment voucher PDF" do
-      get "/api/v1/admin/non_employee_checks/#{check.id}/voucher_pdf"
+      get "/api/v1/admin/non_employee_checks/#{check.id}/voucher_pdf", params: reviewed_check_params(check)
 
       expect(response).to have_http_status(:ok)
       expect(response.media_type).to eq("application/pdf")

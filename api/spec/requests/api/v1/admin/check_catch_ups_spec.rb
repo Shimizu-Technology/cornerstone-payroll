@@ -594,7 +594,7 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect(response).to have_http_status(:unprocessable_entity)
     expect do
       CheckNumberBatchCorrectionService.new(pay_period: period, actor:, changes: [
-        { "source_type" => "non_employee_check", "source_id" => fit.id, "check_number" => "98" }
+        { "source_type" => "non_employee_check", "source_id" => fit.id, "check_number" => "98", **reviewed_worksheet_row(fit).stringify_keys }
       ]).call
     end.to raise_error(CheckNumberBatchCorrectionService::Error, /payment/)
   end

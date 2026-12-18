@@ -185,7 +185,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       pay_period.update!(status: "committed", committed_at: Time.current)
       fit = create(:non_employee_check, company:, pay_period:, payment_method: "check", check_number: nil, check_type: "tax_deposit")
       patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers", params: {
-        changes: [ { source_type: "non_employee_check", source_id: fit.id, check_number: "990901" } ],
+        changes: [ { source_type: "non_employee_check", source_id: fit.id, **reviewed_worksheet_row(fit), check_number: "990901" } ],
         reason: "Saved from the non-employee Checks worksheet"
       }, as: :json
       expect(response).to have_http_status(:conflict)

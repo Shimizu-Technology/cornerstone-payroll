@@ -1,11 +1,4 @@
-import type { NonEmployeeCheck } from '@/types';
-
-/**
- * What a page shows for a standalone check it acts on: the number and the
- * saved version. Print, check PDFs, Mark Printed and edits send it back, and
- * the server refuses (409 check_changed) if either moved since.
- */
-export type ReviewedCheck = Pick<NonEmployeeCheck, 'id' | 'check_number' | 'version'>;
+export type { ReviewedCheck } from '@/types';
 
 /** One check the server found changed since it was reviewed. */
 export interface ChangedCheck {

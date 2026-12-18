@@ -493,7 +493,8 @@ export function ChecksPayments() {
     setBusyId(payingCheck.id);
     setError(null);
     try {
-      const response = await nonEmployeeChecksApi.markPaid(payingCheck.id, {
+      // Records only the payment as the dialog showed it: a renumber or edit since is refused (409).
+      const response = await nonEmployeeChecksApi.markPaid(payingCheck, {
         payment_date: paymentDate,
         confirmation_number: paymentConfirmation.trim() || undefined,
       });
@@ -503,7 +504,16 @@ export function ChecksPayments() {
       setPaymentConfirmation('');
       await loadLiabilities();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to mark payment paid');
+      const changed = changedChecksFromError(err);
+      if (changed) {
+        // Close the dialog and show the payment as saved, so the person
+        // confirms the number it has now.
+        setPayingCheck(null);
+        await loadChecks({ afterSave: true }).catch(() => undefined);
+        setError(checkChangedMessage(changed, 'marked paid'));
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to mark payment paid');
+      }
     } finally {
       setBusyId(null);
     }
@@ -601,7 +611,7 @@ export function ChecksPayments() {
     const scope = currentPreviewCompany.current;
     setPreviewBusyId(check.id);
     try {
-      const blob = voucher ? await nonEmployeeChecksApi.voucherPdf(check.id)
+      const blob = voucher ? await nonEmployeeChecksApi.voucherPdf(check)
         : await nonEmployeeChecksApi.checkPdf(check, company?.check_stock_type === 'first_hawaiian_4up' ? { startingSlot } : undefined);
       if (request !== previewRequest.current || scope !== currentPreviewCompany.current) return;
       setPreview({ blob,
@@ -615,7 +625,7 @@ export function ChecksPayments() {
         // The check was renumbered or saved since the list showed it: show
         // it as saved, so the person previews the number it has now.
         await loadChecks({ afterSave: true }).catch(() => undefined);
-        if (request === previewRequest.current && scope === currentPreviewCompany.current) setError(checkChangedMessage(changed, 'printed'));
+        if (request === previewRequest.current && scope === currentPreviewCompany.current) setError(checkChangedMessage(changed, voucher ? 'shown' : 'printed'));
       } else {
         setError(err instanceof Error ? err.message : 'Failed to generate PDF');
       }
@@ -1126,7 +1136,7 @@ export function ChecksPayments() {
         {payingCheck && <DialogContent>
           <DialogHeader>
             <DialogTitle>Confirm payment was issued</DialogTitle>
-            <DialogDescription>{formatCurrency(Number(payingCheck.amount))} to {payingCheck.payable_to}. This is the moment connected payroll liabilities will count as paid.</DialogDescription>
+            <DialogDescription>{formatCurrency(Number(payingCheck.amount))} to {payingCheck.payable_to}{payingCheck.payment_method === 'check' && payingCheck.check_number ? `, check #${payingCheck.check_number}` : ''}. This is the moment connected payroll liabilities will count as paid.</DialogDescription>
           </DialogHeader>
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <Input label="Payment date" type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} />

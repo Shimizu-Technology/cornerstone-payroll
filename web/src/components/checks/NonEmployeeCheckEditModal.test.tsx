@@ -60,6 +60,24 @@ describe('NonEmployeeCheckEditModal', () => {
     expect(screen.getByText(/printed, so its number can’t change/)).toBeTruthy();
   });
 
+  it('shows no check number for an electronic payment and leaves the number out of its edit', async () => {
+    const user = userEvent.setup();
+    // A fictional ACH payment that kept a number from before.
+    const ach = { ...printedFit, id: 11, check_number: '3125', payment_method: 'ach', payable_to: 'Island Power', check_type: 'vendor',
+      auto_generated_type: undefined, printed_at: undefined, print_count: 0, check_status: 'unprinted' } as unknown as NonEmployeeCheck;
+    renderModal(ach);
+
+    expect(screen.queryByRole('textbox', { name: 'Check Number' })).toBeNull();
+    expect(api.nextCheckNumber).not.toHaveBeenCalled();
+    const amount = screen.getByPlaceholderText('e.g., 256.78');
+    await user.clear(amount);
+    await user.type(amount, '210');
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    expect(api.update.mock.calls[0][1]).not.toHaveProperty('check_number');
+  });
+
   it('offers the next number to a draft without filling it in', async () => {
     const user = userEvent.setup();
     renderModal({ ...printedFit, check_number: null, printed_at: undefined, print_count: 0, check_status: 'pending', auto_generated_type: undefined } as unknown as NonEmployeeCheck);

@@ -622,7 +622,7 @@ describe('ApiClient company identity', (): void => {
       payment_method: 'eftps',
       liability_entry_ids: [11, 12],
     });
-    await nonEmployeeChecksApi.markPaid(9, {
+    await nonEmployeeChecksApi.markPaid({ id: 9, check_number: null, version: '2026-09-14T00:00:00.000000Z~abc' }, {
       payment_date: '2026-09-14',
       confirmation_number: 'EFTPS-123',
     });
@@ -637,6 +637,8 @@ describe('ApiClient company identity', (): void => {
     expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
       payment_date: '2026-09-14',
       confirmation_number: 'EFTPS-123',
+      expected_check_number: '',
+      expected_version: '2026-09-14T00:00:00.000000Z~abc',
     });
   });
 

@@ -827,7 +827,8 @@ describe('UnifiedCheckPrintDialog', () => {
     items: [
       { ...queue.items[0], status },
       { ...queue.items[0], key: 'payroll_item:10', source_id: 10, check_number: '4102', payee: 'Ben Cruz', status },
-      { ...queue.items[0], key: 'non_employee_check:11', source_type: 'non_employee_check', source_id: 11, check_number: '4103', payee: 'Treasurer of Guam', kind: 'non_employee', kind_label: 'Tax payment', status },
+      { ...queue.items[0], key: 'non_employee_check:11', source_type: 'non_employee_check', source_id: 11, check_number: '4103', payee: 'Treasurer of Guam', kind: 'non_employee', kind_label: 'Tax payment', status,
+        version: '2026-12-01T00:00:00.000000Z~c3' },
     ],
   });
 
@@ -865,7 +866,8 @@ describe('UnifiedCheckPrintDialog', () => {
     expect(apiMocks.updateCheckNumbers).toHaveBeenCalledWith(9, [
       { source_type: 'payroll_item', source_id: 7, check_number: '03127' },
       { source_type: 'payroll_item', source_id: 10, check_number: '03128' },
-      { source_type: 'non_employee_check', source_id: 11, check_number: '03129' },
+      // A standalone check's row says the number and saved version the list showed.
+      { source_type: 'non_employee_check', source_id: 11, check_number: '03129', expected_check_number: '4103', expected_version: '2026-12-01T00:00:00.000000Z~c3' },
     ], expect.any(String));
   });
 

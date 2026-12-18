@@ -251,6 +251,8 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
 
   const isPrinted = !!check.printed_at;
   const isFitDeposit = check.auto_generated_type === 'fit_deposit';
+  // Only a paper check has a check number; an electronic payment shows none.
+  const isPaperCheck = check.payment_method === 'check';
   const dirty = changedSummary.fields.length > 0;
   const numberLockedReason = check.paid_at
     ? 'This payment is paid, so its check number can’t change.'
@@ -302,7 +304,9 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
         payable_to: form.payable_to,
         amount: amountNum,
         check_type: form.check_type,
-        check_number: checkNumberValue,
+        // Only a paper check has a check number: an electronic payment's
+        // edit leaves the number out (the server refuses one).
+        ...(isPaperCheck ? { check_number: checkNumberValue } : {}),
         ...(check.pay_period_id ? {} : periodPayload(form)),
         due_date: check.pay_period_id ? undefined : form.due_date || null,
         payment_date: check.pay_period_id ? undefined : form.payment_date || null,
@@ -463,14 +467,16 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
               </select>
             </Field>
 
-            <CheckNumberSuggestionField
-              label="Check Number"
-              value={form.check_number}
-              suggested={check.check_number ? null : suggestedNumber}
-              disabled={Boolean(numberLockedReason)}
-              lockedReason={numberLockedReason ?? numberHint}
-              onChange={value => setForm(p => p && { ...p, check_number: value })}
-            />
+            {isPaperCheck && (
+              <CheckNumberSuggestionField
+                label="Check Number"
+                value={form.check_number}
+                suggested={check.check_number ? null : suggestedNumber}
+                disabled={Boolean(numberLockedReason)}
+                lockedReason={numberLockedReason ?? numberHint}
+                onChange={value => setForm(p => p && { ...p, check_number: value })}
+              />
+            )}
 
             {!check.pay_period_id && (
               <>

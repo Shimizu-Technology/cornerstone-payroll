@@ -1,11 +1,13 @@
 # frozen_string_literal: true
 
 # The reviewed-state contract for requests that act on standalone checks:
-# a check PDF (one or a batch), Mark Printed (one or a batch) and an edit.
+# a check PDF (one or a batch), a voucher, Mark Printed (one or a batch),
+# Confirm Paid, an edit, and a worksheet check-number save.
 #
 # Each request names, for every check it acts on, the check number the page
 # showed and the saved version it showed it at (NonEmployeeCheck#review_version:
-# updated_at to the microsecond, since the table has no lock_version column).
+# updated_at to the microsecond, since the table has no lock_version column,
+# plus a fingerprint of its package preparation and printed date).
 # Under the check write lock, and past Rails' query cache, every named check
 # is read again. If any one differs, the whole request is refused with 409
 # check_changed, listing each changed check's shown and current number, before
@@ -66,7 +68,7 @@ module ReviewedCheckState
     version = params[:expected_version]
     raise Missing unless params.key?(:expected_check_number) && whole?(number, version)
 
-    Entry.new(id: Integer(id), check_number: number.to_s.strip, version: version)
+    Entry.new(id: Integer(id), check_number: normalize_number(number), version: version.strip)
   end
 
   # The reviewed state of every check in a batch: reviewed is a list of
@@ -82,7 +84,7 @@ module ReviewedCheckState
       item = item.stringify_keys
       raise Missing unless item.key?("check_number") && whole?(item["check_number"], item["version"])
 
-      Entry.new(id: Integer(item["id"].to_s, 10), check_number: item["check_number"].to_s.strip, version: item["version"])
+      Entry.new(id: Integer(item["id"].to_s, 10), check_number: normalize_number(item["check_number"]), version: item["version"].strip)
     rescue TypeError, ArgumentError => e
       raise e if e.is_a?(Missing)
 
@@ -98,10 +100,17 @@ module ReviewedCheckState
   end
   private_class_method :whole?
 
-  # Whether a check row still is what the person reviewed: the same stored
-  # number and no save since.
+  # A check number in the one form both sides are compared in: as text,
+  # without surrounding spaces; blank for none.
+  def self.normalize_number(number)
+    number.to_s.strip
+  end
+
+  # Whether a check row still is what the person reviewed: the same number
+  # (both sides normalized) and the same saved version
+  # (NonEmployeeCheck#review_version?, which normalizes both sides too).
   def self.matches?(check, entry)
-    check.check_number.to_s == entry.check_number && check.review_version?(entry.version)
+    normalize_number(check.check_number) == normalize_number(entry.check_number) && check.review_version?(entry.version)
   end
 
   # Raises Changed unless this row, read under its lock, matches entry.
@@ -121,7 +130,8 @@ module ReviewedCheckState
     reviewed = entries.index_by(&:id)
     batch_ids = batch_ids.to_a.uniq
     ActiveRecord::Base.uncached do
-      live = NonEmployeeCheck.where(company_id: company_id, id: (reviewed.keys + batch_ids).uniq).order(:id).lock.index_by(&:id)
+      live = NonEmployeeCheck.where(company_id: company_id, id: (reviewed.keys + batch_ids).uniq)
+        .includes(:pay_period).order(:id).lock.index_by(&:id)
       changes = entries.filter_map do |entry|
         check = live[entry.id]
         next if check && batch_ids.include?(entry.id) && matches?(check, entry)

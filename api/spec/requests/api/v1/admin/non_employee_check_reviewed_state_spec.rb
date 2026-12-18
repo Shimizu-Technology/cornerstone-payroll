@@ -29,9 +29,10 @@ RSpec.describe "Non-employee check reviewed state", :check_write_guard, type: :r
       payment_period_type: "none", tax_year: nil, tax_month: nil, **attrs)
   end
 
-  # The saved version as the page shows it: updated_at to the microsecond.
+  # The saved version as the page shows it: updated_at to the microsecond,
+  # then the fingerprint of its preparation and printed date.
   def version_of(check)
-    check.reload.updated_at.utc.iso8601(6)
+    check.reload.review_version
   end
 
   def reviewed(check, number: check.reload.check_number, version: version_of(check))
@@ -64,7 +65,9 @@ RSpec.describe "Non-employee check reviewed state", :check_write_guard, type: :r
 
       get "/api/v1/admin/non_employee_checks/#{check.id}"
 
-      expect(response.parsed_body.dig("non_employee_check", "version")).to eq(version_of(check))
+      version = response.parsed_body.dig("non_employee_check", "version")
+      expect(version).to eq(version_of(check))
+      expect(version).to start_with(check.updated_at.utc.iso8601(6))
     end
   end
 
@@ -275,7 +278,9 @@ RSpec.describe "Non-employee check reviewed state", :check_write_guard, type: :r
 
       expect(response).to have_http_status(:ok)
       expect(check.reload.memo).to eq("New memo")
-      expect(response.parsed_body.dig("non_employee_check", "version")).to eq(version_of(check))
+      version = response.parsed_body.dig("non_employee_check", "version")
+      expect(version).to eq(version_of(check))
+      expect(version).to start_with(check.updated_at.utc.iso8601(6))
     end
   end
 

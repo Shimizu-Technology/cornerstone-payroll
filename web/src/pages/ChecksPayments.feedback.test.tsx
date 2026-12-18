@@ -310,3 +310,60 @@ it('shows the payment as it is now when deleting it is refused', async () => {
   await waitFor(() => expect(listCalls).toBe(2));
   expect(screen.queryByRole('button', { name: 'Delete payment' })).toBeNull();
 });
+
+it('confirms paid only the check as the dialog showed it, and closes and names it when it was renumbered since', async () => {
+  // A fictional printed check shown as #2900 in Confirm Paid; someone renumbered it #2901 since.
+  const shown = { ...printed, id: 37, check_number: '2900', version: '2026-12-10T01:02:03.456789Z~a1' } as NonEmployeeCheck;
+  const renumbered = { ...shown, check_number: '2901', version: '2026-12-10T01:05:00.000001Z~a1' } as NonEmployeeCheck;
+  let listCalls = 0;
+  const bodies: Array<Record<string, unknown>> = [];
+  routeFetch([shown], (url, options) => {
+    if (url.endsWith('/37/mark_paid') && options?.method === 'POST') {
+      bodies.push(JSON.parse(String(options.body)));
+      return json({ code: 'check_changed', error: 'Check #2900 (now #2901) changed.', changed: [{ id: 37, shown_number: '2900', current_number: '2901' }],
+        non_employee_check: renumbered }, 409);
+    }
+    if (/\/admin\/non_employee_checks(\?|$)/.test(url)) { listCalls += 1; return json({ non_employee_checks: [listCalls === 1 ? shown : renumbered] }); }
+    return null;
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await user.click(await screen.findByRole('button', { name: 'Mark Paid' }));
+  const dialog = await screen.findByRole('dialog');
+  // The dialog names the check number being confirmed.
+  expect(within(dialog).getByText(/check #2900/)).toBeTruthy();
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm Paid' }));
+
+  await waitFor(() => expect(bodies).toHaveLength(1));
+  expect(bodies[0]).toEqual(expect.objectContaining({ expected_check_number: '2900', expected_version: '2026-12-10T01:02:03.456789Z~a1' }));
+  expect(await screen.findByText(/Check #2900 \(now #2901\) changed after you reviewed it, so nothing was marked paid/)).toBeTruthy();
+  await waitFor(() => expect(listCalls).toBe(2));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('asks for the voucher of the payment as listed, and reloads and names it when it changed since', async () => {
+  const listed = { ...printed, id: 38, check_number: '2900', version: '2026-12-10T01:02:03.456789Z~b2' } as NonEmployeeCheck;
+  const renumbered = { ...listed, check_number: '2901', version: '2026-12-10T01:05:00.000001Z~b2' } as NonEmployeeCheck;
+  let listCalls = 0;
+  const voucherUrls: string[] = [];
+  routeFetch([listed], (url) => {
+    if (url.includes('/38/voucher_pdf')) {
+      voucherUrls.push(url);
+      return json({ code: 'check_changed', error: 'This check changed.', changed: [{ id: 38, shown_number: '2900', current_number: '2901' }] }, 409);
+    }
+    if (/\/admin\/non_employee_checks(\?|$)/.test(url)) { listCalls += 1; return json({ non_employee_checks: [listCalls === 1 ? listed : renumbered] }); }
+    return null;
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await user.click(await screen.findByRole('button', { name: 'Voucher' }));
+
+  await waitFor(() => expect(voucherUrls).toHaveLength(1));
+  const sent = new URL(voucherUrls[0], 'http://localhost').searchParams;
+  expect(sent.get('expected_check_number')).toBe('2900');
+  expect(sent.get('expected_version')).toBe('2026-12-10T01:02:03.456789Z~b2');
+  expect(await screen.findByText(/Check #2900 \(now #2901\) changed after you reviewed it/)).toBeTruthy();
+  await waitFor(() => expect(listCalls).toBe(2));
+});

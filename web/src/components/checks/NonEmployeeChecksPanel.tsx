@@ -521,10 +521,14 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     const viewRevision = viewRevisionRef.current;
     const active = () => generation === runGenerationRef.current && token === saveTokenRef.current;
     try {
+      // Each row also says the number and saved version this worksheet
+      // showed, so a check renumbered or saved since is never overwritten.
       const changes = checkNumberChanges.map((check) => ({
         source_type: 'non_employee_check' as const,
         source_id: check.id,
         check_number: (checkNumberDrafts[check.id] || '').trim() || null,
+        expected_check_number: check.check_number ?? '',
+        expected_version: check.version,
       }));
       const reason = 'Saved from the non-employee Checks worksheet';
       // Only a confirmed save carries the counter change it agreed to.
@@ -537,11 +541,18 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       // number after it was confirmed.
       const advance = nextCheckNumberAdvanceFromError(err);
       const changed = advance ? null : nextCheckNumberChangedFromError(err);
+      const changedChecks = advance || changed ? null : changedChecksFromError(err);
       if (advance) {
         if (viewRevision === viewRevisionRef.current) setPendingAdvance({ advance, drafts: checkNumberDrafts });
       } else if (changed) {
         setPendingAdvance(null);
         setCheckNumberSaveError(changed.message);
+      } else if (changedChecks) {
+        // A check changed after this worksheet showed it: nothing was saved.
+        // Reload the saved numbers (typed ones stay) and name the checks.
+        setPendingAdvance(null);
+        setCheckNumberSaveError(checkChangedMessage(changedChecks, 'saved'));
+        void loadChecks();
       } else {
         const conflict = checkNumberConflictFromError(err);
         if (conflict) {

@@ -18,6 +18,7 @@ import { PrinterProfileManagerDialog } from './PrinterProfileManagerDialog';
 import { checkNumberNamedInError, checkNumberValidationError, sequentialCheckNumbers } from './checkNumberDrafts';
 import { CheckPrintingSetupLink } from './CheckPrintingSetupLink';
 import { CheckNumberConflictLink } from './CheckNumberConflictLink';
+import { changedChecksFromError, checkChangedMessage } from './checkChanged';
 import { checkNumberConflictFromError, type RecordLink } from './paymentSaveQuestions';
 import { NextCheckNumberAdvancePrompt } from './NextCheckNumberAdvancePrompt';
 import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, proposedNextCheckNumber, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
@@ -712,10 +713,15 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     setCounterChanged(null);
     let saved: Awaited<ReturnType<typeof checksApi.updateCheckNumbers>>;
     try {
+      // A standalone check's row also says the number and saved version
+      // this list showed, so one renumbered or saved since isn't overwritten.
       const changes = numberChanges.map((item) => ({
         source_type: item.source_type,
         source_id: item.source_id,
         check_number: (draftNumbers[item.key] || '').trim() || null,
+        ...(item.source_type === 'non_employee_check'
+          ? { expected_check_number: item.check_number ?? '', expected_version: item.version ?? '' }
+          : {}),
       }));
       const reason = 'Saved from the unified check-print worksheet';
       saved = confirmed
@@ -731,10 +737,22 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       // taken at once, so a failed reload can't propose the old one again.
       const advance = nextCheckNumberAdvanceFromError(err);
       const changed = advance ? null : nextCheckNumberChangedFromError(err);
+      const changedChecks = advance || changed ? null : changedChecksFromError(err);
       const serverNext = advance?.current ?? changed?.current;
       if (serverNext !== undefined) takeNextCheckNumber(serverNext);
       if (advance) {
         if (viewRevision === viewRevisionRef.current) setPendingAdvance(advance);
+      } else if (changedChecks) {
+        // A check changed after this list showed it: nothing was saved.
+        // Reload the saved numbers, keeping the typed ones, and name it.
+        setPendingAdvance(null);
+        // Shown like a moved counter: one sentence, no "fix the numbers".
+        setCounterChanged(checkChangedMessage(changedChecks, 'saved'));
+        try {
+          await loadQueue({ preserveSelection: true, preserveDrafts: true, keepDrafts: renumbered });
+        } catch {
+          // The message stands; the server checks the numbers again on the next save.
+        }
       } else if (changed) {
         setPendingAdvance(null);
         setCounterChanged(changed.message);

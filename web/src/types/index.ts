@@ -2789,6 +2789,8 @@ export interface CheckPrintQueueItem {
   prepared_at: string | null;
   eligible: boolean;
   disabled_reason: string | null;
+  /** A standalone check's saved version, sent back with a check-number save. */
+  version?: string;
 }
 
 export interface CheckPrintQueueResponse {
@@ -3352,6 +3354,15 @@ export interface NonEmployeeCheck {
   /** The saved version (updated_at to the microsecond) sent back with what the page reviewed. */
   version: string;
 }
+
+/**
+ * What a page shows for a standalone check it acts on: the number and the
+ * saved version. Print, check PDFs, vouchers, Mark Printed, Confirm Paid and
+ * edits send it back, and the server refuses (409 check_changed) if either
+ * moved since. Kept here, not in components/checks/checkChanged.ts, so the
+ * API client doesn't pull a checks component into the employee app.
+ */
+export type ReviewedCheck = Pick<NonEmployeeCheck, 'id' | 'check_number' | 'version'>;
 
 export type PayrollLiabilityObligationStatus =
   | 'unpaid'

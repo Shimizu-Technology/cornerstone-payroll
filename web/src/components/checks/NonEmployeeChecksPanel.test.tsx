@@ -547,7 +547,8 @@ describe('NonEmployeeChecksPanel next check number confirmation', () => {
 
     expect(api.updateCheckNumbers).toHaveBeenCalledTimes(3);
     expect(api.updateCheckNumbers).toHaveBeenLastCalledWith(8, [
-      { source_type: 'non_employee_check', source_id: 42, check_number: '9000' },
+      // With the number and saved version the worksheet showed.
+      { source_type: 'non_employee_check', source_id: 42, check_number: '9000', expected_check_number: '8101', expected_version: '2026-10-15T00:00:00.000000Z' },
     ], 'Saved from the non-employee Checks worksheet', {
       confirm_next_check_number_advance: true, expected_next_check_number: 8102, confirmed_next_check_number: 9001,
     });
@@ -748,7 +749,8 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
     await waitFor(() => expect(api.updateCheckNumbers).toHaveBeenCalledTimes(1));
-    expect(api.updateCheckNumbers.mock.calls[0][1]).toEqual([{ source_type: 'non_employee_check', source_id: 44, check_number: '3147' }]);
+    expect(api.updateCheckNumbers.mock.calls[0][1]).toEqual([{ source_type: 'non_employee_check', source_id: 44, check_number: '3147',
+      expected_check_number: '', expected_version: manualDeposit.version }]);
   });
 
   it('keeps a filled-in FIT number and another edited row when a late reload arrives', async () => {
@@ -946,5 +948,33 @@ describe('NonEmployeeChecksPanel printing the checks as reviewed', () => {
     await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
     await waitFor(() => expect((screen.getByRole('textbox', { name: 'Check number for Synthetic vendor' }) as HTMLInputElement).value).toBe('8105'));
     expect(window.open).not.toHaveBeenCalled();
+  });
+});
+
+describe('NonEmployeeChecksPanel worksheet reviewed state', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    api.company.mockResolvedValue({ company: { id: 1, name: 'Synthetic company' } });
+  });
+  afterEach(cleanup);
+
+  it('saves nothing over a check renumbered since the worksheet showed it: names it and reloads the saved number', async () => {
+    const user = userEvent.setup();
+    // A fictional check shown as #8101; someone else saved #8102 since.
+    const renumbered = { ...check, check_number: '8102', version: '2026-10-15T00:05:00.000000Z' } as NonEmployeeCheck;
+    api.list.mockResolvedValueOnce({ non_employee_checks: [check] }).mockResolvedValue({ non_employee_checks: [renumbered] });
+    api.updateCheckNumbers.mockRejectedValueOnce(Object.assign(new Error('Check #8101 (now #8102) changed.'), {
+      status: 409, data: { code: 'check_changed', changed: [{ id: 42, shown_number: '8101', current_number: '8102' }] },
+    }));
+    await renderChecks();
+    const field = screen.getByRole('textbox', { name: 'Check number for Synthetic vendor' });
+    await user.clear(field);
+    await user.type(field, '8200');
+    await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+
+    expect(api.updateCheckNumbers.mock.calls[0][1]).toEqual([{ source_type: 'non_employee_check', source_id: 42, check_number: '8200',
+      expected_check_number: '8101', expected_version: '2026-10-15T00:00:00.000000Z' }]);
+    expect(await screen.findByText(/Check #8101 \(now #8102\) changed after you reviewed it, so nothing was saved/)).toBeTruthy();
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
   });
 });

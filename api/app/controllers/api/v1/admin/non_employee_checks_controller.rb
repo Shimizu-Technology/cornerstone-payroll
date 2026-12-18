@@ -214,6 +214,7 @@ module Api
               if target_period_id && PayPeriod.find(target_period_id).voided?
                 raise ArgumentError, "Cannot attach or update a payment for a voided payroll"
               end
+              refuse_number_on_electronic_payment!(@check, attrs)
               before_snapshot = audit_snapshot(@check)
               counter = nil
               if attrs.key?("check_number") && check_number_value(attrs).to_s != @check.check_number.to_s
@@ -394,11 +395,17 @@ module Api
         end
 
         # POST /api/v1/admin/non_employee_checks/:id/mark_paid
+        # Takes the check number and saved version the Confirm Paid dialog
+        # showed (expected_check_number, expected_version): a check
+        # renumbered or saved since is refused with 409 before anything is
+        # recorded, so the paid record is of the number the person confirmed.
         def mark_paid
+          reviewed = ReviewedCheckState.single(params, id: @check.id)
           changed = @check.mark_paid!(
             actor: current_user,
             payment_date: params.require(:payment_date),
-            confirmation_number: params[:confirmation_number]
+            confirmation_number: params[:confirmation_number],
+            reviewed: reviewed
           )
           AuditLog.record!(
             user: current_user,
@@ -422,6 +429,8 @@ module Api
           ) if changed
           skip_default_audit_log!
           render json: { non_employee_check: check_payload(@check.reload) }
+        rescue ReviewedCheckState::Changed => e
+          render json: e.payload.merge(non_employee_check: check_payload(@check.reload)), status: :conflict
         rescue ActionController::ParameterMissing, ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -555,12 +564,23 @@ module Api
         end
 
         # GET /api/v1/admin/non_employee_checks/:id/voucher_pdf
+        # Takes the number and saved version the page showed, like
+        # check_pdf: the voucher is of that payment, or nothing is
+        # rendered (409).
         def voucher_pdf
-          generator = NonEmployeeCheckVoucherGenerator.new(@check)
-          send_data generator.generate,
+          reviewed = ReviewedCheckState.single(params, id: @check.id)
+          @check = reviewed_check!(reviewed)
+          rendered = rendered_faces([ @check ])
+          pdf_data = (generator = NonEmployeeCheckVoucherGenerator.new(@check)).generate
+          verify_live_checks!(rendered, reviewed: [ reviewed ], catch_up_allowed: true)
+          send_data pdf_data,
             type: "application/pdf",
             disposition: "inline",
             filename: generator.filename
+        rescue ReviewedCheckState::Changed, ChangedWhilePreparing => e
+          render json: e.payload, status: :conflict
+        rescue ArgumentError => e
+          render json: { error: e.message }, status: :unprocessable_entity
         end
 
         private
@@ -587,6 +607,10 @@ module Api
           NonEmployeeCheck.transaction do
             ActiveRecord::Base.uncached do
               CheckWriteLock.lock!(company_id: current_company_id, pay_period_ids: rendered.values.map(&:pay_period_id))
+              # A catch-up recorded while rendering is named as such first.
+              if !catch_up_allowed && CheckCatchUp.current.exists?(company_id: current_company_id, non_employee_check_id: rendered.keys)
+                raise ArgumentError, "A check became historical. Refresh the preview."
+              end
               begin
                 ReviewedCheckState.verify_batch!(reviewed, batch_ids: rendered.keys, company_id: current_company_id)
               rescue ReviewedCheckState::Changed => e
@@ -594,10 +618,7 @@ module Api
                 raise ChangedWhilePreparing.new(e.changed)
               end
               live = NonEmployeeCheck.where(company_id: current_company_id, id: rendered.keys)
-                .includes(:non_employee_check_supersession, :line_items).order(:id).lock.to_a
-              if !catch_up_allowed && CheckCatchUp.current.exists?(company_id: current_company_id, non_employee_check_id: rendered.keys)
-                raise ArgumentError, "A check became historical. Refresh the preview."
-              end
+                .includes(:non_employee_check_supersession, :line_items, :pay_period).order(:id).lock.to_a
               changed = rendered.filter_map do |id, face|
                 check = live.find { |row| row.id == id }
                 next if check && RenderedFace.of(check) == face
@@ -640,14 +661,17 @@ module Api
         end
 
         # What a rendered check depends on, read before rendering: its number
-        # exactly as stored, its state, and the saved fields its face and
-        # stub show. Its pay period is only used to take the lock.
+        # exactly as stored, its state, the saved fields its face and stub
+        # show, and the date it prints (which a pay-date correction on its pay
+        # run can move without saving the check). Its pay period is only
+        # used to take the lock.
         RenderedFace = Struct.new(:pay_period_id, :check_number, :voided, :superseded, :payment_method,
-          :payable_to, :amount, :memo, :updated_at, :line_items) do
+          :payable_to, :amount, :memo, :updated_at, :line_items, :printed_date) do
           def self.of(check)
             new(check.pay_period_id, check.check_number.to_s, check.voided?, check.non_employee_check_supersession.present?,
               check.payment_method, check.payable_to, check.amount.to_d, check.memo.to_s, check.updated_at.to_f,
-              check.line_items.map { |item| [ item.id, item.amount.to_d, item.description.to_s ] })
+              check.line_items.map { |item| [ item.id, item.amount.to_d, item.description.to_s ] },
+              check.effective_payment_date)
           end
         end
 
@@ -885,6 +909,21 @@ module Api
 
         def check_number_value(attrs)
           attrs["check_number"] || attrs[:check_number]
+        end
+
+        # Only a paper check has a check number. An edit that would leave an
+        # electronic payment (ACH, EFTPS, wire, card, cash, other) with one is
+        # refused before anything is written. A stored number on an older
+        # electronic payment is left alone unless the edit names the number
+        # or the method.
+        def refuse_number_on_electronic_payment!(check, attrs)
+          return unless attrs.key?("check_number") || attrs.key?("payment_method")
+
+          method = attrs.key?("payment_method") ? attrs["payment_method"].to_s : check.payment_method
+          number = attrs.key?("check_number") ? check_number_value(attrs) : check.check_number
+          return if method == "check" || number.to_s.strip.blank?
+
+          raise ArgumentError, "Only paper checks have a check number. Clear the check number for this electronic payment."
         end
 
         def validate_check_number_assignment!(check_number, excluding_non_employee_check_id:)

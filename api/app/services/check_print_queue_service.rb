@@ -17,7 +17,9 @@ class CheckPrintQueueService
 
     external_ids = RemittanceSettlementApplication.joins(:settlement).where(company_id: pay_period.company_id)
       .where(remittance_settlements: { payer: %w[client other] }).select(:non_employee_check_id)
-    non_employee_items = pay_period.non_employee_checks.without_catch_ups.where.not(id: external_ids)
+    # Only paper checks print. An electronic payment (ACH, EFTPS, wire...)
+    # is never in a print package, even one that has a number from before.
+    non_employee_items = pay_period.non_employee_checks.without_catch_ups.where(payment_method: "check").where.not(id: external_ids)
       .to_a
       .map { |check| queue_item_for_non_employee_check(check) }
 
@@ -100,7 +102,10 @@ class CheckPrintQueueService
       printed_at: check.printed_at&.iso8601,
       prepared_at: check.prepared_at&.iso8601,
       eligible: eligible,
-      disabled_reason: non_employee_check_disabled_reason(check)
+      disabled_reason: non_employee_check_disabled_reason(check),
+      # The saved version the worksheet shows it at, sent back with a
+      # check-number save (ReviewedCheckState).
+      version: check.review_version
     }
   end
 

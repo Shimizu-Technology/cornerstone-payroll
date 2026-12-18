@@ -650,7 +650,7 @@ RSpec.describe "Remittance recording", :check_write_guard, type: :request do
     ModuleSwitch.turn_off!(company, RemittanceSettlement::SWITCH_KEY, actor:, expected_id: activation.id,
       reason: "Pause recording")
     mark_paid = -> do
-      post "/api/v1/admin/non_employee_checks/#{check.id}/mark_paid", params: { payment_date: "2026-09-23" }, as: :json
+      post "/api/v1/admin/non_employee_checks/#{check.id}/mark_paid", params: { payment_date: "2026-09-23", **reviewed_check_params(check) }, as: :json
     end
     prepare = -> do
       post "/api/v1/admin/non_employee_checks", params: { non_employee_check: {

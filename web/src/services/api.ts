@@ -4879,7 +4879,15 @@ export const checksApi = {
 
   updateCheckNumbers: (
     payPeriodId: number,
-    changes: Array<{ source_type: 'payroll_item' | 'non_employee_check'; source_id: number; check_number: string | null }>,
+    // A standalone check's row also says the number and saved version the
+    // worksheet showed (409 check_changed if either moved since).
+    changes: Array<{
+      source_type: 'payroll_item' | 'non_employee_check';
+      source_id: number;
+      check_number: string | null;
+      expected_check_number?: string;
+      expected_version?: string;
+    }>,
     reason?: string,
     // Sent only after the person confirmed moving the next check number forward.
     confirmation?: NextCheckNumberAdvanceConfirmation
@@ -6080,8 +6088,7 @@ export const payrollReportsApi = {
 // ============================================================
 // Employee Loans API
 // ============================================================
-import type { EmployeeLoan, LoanSchedule, NonEmployeeCheck } from '../types';
-import type { ReviewedCheck } from '@/components/checks/checkChanged';
+import type { EmployeeLoan, LoanSchedule, NonEmployeeCheck, ReviewedCheck } from '../types';
 
 export const employeeLoansApi = {
   list: (params?: { employee_id?: number; status?: string }) =>
@@ -7202,8 +7209,9 @@ export const nonEmployeeChecksApi = {
   /** Marks printed only the check as reviewed: its number and saved version must still match (409 otherwise). */
   markPrinted: (reviewed: ReviewedCheck) =>
     api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${reviewed.id}/mark_printed`, reviewedCheckParams(reviewed)),
-  markPaid: (id: number, data: { payment_date: string; confirmation_number?: string }) =>
-    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/mark_paid`, data),
+  /** Records the payment of the check as the Confirm Paid dialog showed it: a check renumbered or saved since is refused (409 check_changed). */
+  markPaid: (reviewed: ReviewedCheck, data: { payment_date: string; confirmation_number?: string }) =>
+    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${reviewed.id}/mark_paid`, { ...data, ...reviewedCheckParams(reviewed) }),
   payrollMatches: (id: number): Promise<{ payroll_matches: Array<{ payroll_item_id: number; employee_name: string; pay_period_id: number; pay_date: string; check_number: string; net_pay: number }> }> => api.get<{ payroll_matches: Array<{ payroll_item_id: number; employee_name: string; pay_period_id: number; pay_date: string; check_number: string; net_pay: number }> }>(`/admin/non_employee_checks/${id}/payroll_matches`),
   supersedeWithPayrollItem: (id: number, payrollItemId: number, reason: string, recipientVerified: boolean): Promise<{ non_employee_check: NonEmployeeCheck }> =>
     api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/supersede_with_payroll_item`, { payroll_item_id: payrollItemId, reason, recipient_verified: recipientVerified }),
@@ -7228,8 +7236,9 @@ export const nonEmployeeChecksApi = {
       ...(options.payPeriodId ? { pay_period_id: options.payPeriodId } : { ids: checks.map((check) => check.id) }),
       reviewed: reviewedCheckEntries(checks),
     }),
-  voucherPdf: (id: number) =>
-    api.getBlob(`/admin/non_employee_checks/${id}/voucher_pdf`),
+  /** The voucher of the payment as reviewed: one renumbered or saved since is refused (409 check_changed). */
+  voucherPdf: (reviewed: ReviewedCheck) =>
+    api.getBlob(`/admin/non_employee_checks/${reviewed.id}/voucher_pdf`, reviewedCheckParams(reviewed)),
 };
 
 export const payrollLiabilityCenterApi = {

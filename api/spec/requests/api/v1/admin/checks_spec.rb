@@ -562,7 +562,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
         params: { changes: [ { source_type: "payroll_item", source_id: item_b.id, check_number: "3128" } ] }
       expect(response).to have_http_status(:unprocessable_entity)
       patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers",
-        params: { changes: [ { source_type: "non_employee_check", source_id: standalone.id, check_number: "3001" } ] }
+        params: { changes: [ { source_type: "non_employee_check", source_id: standalone.id, **reviewed_worksheet_row(standalone), check_number: "3001" } ] }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(item_b.reload.check_number).to eq("3001")
       expect(standalone.reload.check_number).to eq("03128")

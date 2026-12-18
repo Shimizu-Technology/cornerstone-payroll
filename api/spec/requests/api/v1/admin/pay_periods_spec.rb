@@ -448,7 +448,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
       expect(response.parsed_body).to include("created" => false, "check_id" => fit_check.id)
 
       patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers", params: {
-        changes: [ { source_type: "non_employee_check", source_id: fit_check.id, check_number: "8000" } ],
+        changes: [ { source_type: "non_employee_check", source_id: fit_check.id, **reviewed_worksheet_row(fit_check), check_number: "8000" } ],
         reason: "Saved from the non-employee Checks worksheet"
       }, as: :json
       expect(response).to have_http_status(:ok)

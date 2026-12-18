@@ -106,16 +106,40 @@ class CheckNumberBatchCorrectionService
 
   attr_reader :pay_period, :company, :changes, :actor, :ip_address, :user_agent, :request_id, :reason, :advance_confirmation
 
+  # A standalone-check row also names the number the worksheet showed and
+  # the saved version it showed it at (expected_check_number,
+  # expected_version; ReviewedCheckState), so a save is of the checks as
+  # the person reviewed them. Paycheck rows don't carry them.
   def normalize_changes(raw_changes)
     Array(raw_changes).map do |raw|
-      change = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw.to_h
-      {
+      change = (raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw.to_h).stringify_keys
+      normalized = {
         source_type: change["source_type"].to_s,
         source_id: Integer(change["source_id"]),
         check_number: change["check_number"].to_s.strip.presence
       }
+      if normalized[:source_type] == "non_employee_check"
+        normalized[:reviewed] = ReviewedCheckState.single(change.symbolize_keys.slice(:expected_check_number, :expected_version),
+          id: normalized[:source_id])
+      end
+      normalized
+    rescue ReviewedCheckState::Missing
+      raise
     rescue ArgumentError, TypeError
       raise Error, "Each check-number change must identify a valid check"
+    end
+  end
+
+  # Every standalone check in the save, read again past the query cache
+  # with its row lock (taken under the check write lock), must still have
+  # the number and saved version the worksheet showed. One that doesn't
+  # refuses the whole save (409 check_changed) before anything is written.
+  def verify_reviewed_checks!
+    entries = changes.filter_map { |change| change[:reviewed] }
+    return if entries.empty?
+
+    ActiveRecord::Base.uncached do
+      ReviewedCheckState.verify_batch!(entries, batch_ids: entries.map(&:id), company_id: company.id)
     end
   end
 
@@ -151,6 +175,10 @@ class CheckNumberBatchCorrectionService
 
     payroll_items = pay_period.payroll_items.where(id: payroll_ids).includes(:employee).order(:id).lock.index_by(&:id)
     non_employee_checks = pay_period.non_employee_checks.where(id: non_employee_ids).order(:id).lock.index_by(&:id)
+    # Before any other refusal: a check changed since the worksheet showed
+    # it (voided, paid, renumbered, saved) is named as changed, and the
+    # worksheet reloads.
+    verify_reviewed_checks!
     if payroll_items.length != payroll_ids.uniq.length || non_employee_checks.length != non_employee_ids.uniq.length
       raise Error, "One or more checks no longer belong to this pay period"
     end

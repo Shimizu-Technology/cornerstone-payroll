@@ -53,12 +53,14 @@ RSpec.describe "Non-employee liability payments", type: :request do
     PayrollLiabilityCheckAllocationService.allocate!(non_employee_check: payment, entry_ids: entry_ids)
 
     post "/api/v1/admin/non_employee_checks/#{payment.id}/mark_paid", params: {
+      **reviewed_check_params(payment),
       payment_date: "2026-08-21"
     }, as: :json
     expect(response).to have_http_status(:unprocessable_entity)
 
     expect {
       post "/api/v1/admin/non_employee_checks/#{payment.id}/mark_paid", params: {
+        **reviewed_check_params(payment),
         payment_date: "2026-08-21",
         confirmation_number: "EFTPS-ABC"
       }, as: :json
@@ -70,6 +72,7 @@ RSpec.describe "Non-employee liability payments", type: :request do
 
     expect {
       post "/api/v1/admin/non_employee_checks/#{payment.id}/mark_paid", params: {
+        **reviewed_check_params(payment),
         payment_date: "2026-08-21",
         confirmation_number: "EFTPS-ABC"
       }, as: :json
@@ -135,6 +138,7 @@ RSpec.describe "Non-employee liability payments", type: :request do
     PayrollLiabilityCheckAllocationService.allocate!(non_employee_check: payment, entry_ids: entry_ids)
 
     post "/api/v1/admin/non_employee_checks/#{payment.id}/mark_paid", params: {
+      **reviewed_check_params(payment),
       payment_date: "2026-08-21"
     }, as: :json
     expect(response).to have_http_status(:unprocessable_entity)
@@ -142,6 +146,7 @@ RSpec.describe "Non-employee liability payments", type: :request do
 
     payment.mark_printed!
     post "/api/v1/admin/non_employee_checks/#{payment.id}/mark_paid", params: {
+      **reviewed_check_params(payment),
       payment_date: "2026-08-21"
     }, as: :json
     expect(response).to have_http_status(:ok)
