@@ -131,9 +131,78 @@ describe('TemplatePicker', () => {
     await waitFor(() => expect(onPrefill).toHaveBeenLastCalledWith(expect.objectContaining({ payable_to: 'Treasurer of Guam' })));
     view.rerender(<TemplatePicker onPrefill={onPrefill} payeeId={2} />);
     await waitFor(() => expect(onPrefill).toHaveBeenLastCalledWith(null));
-    // The same payee keeps it.
+    // The new payee's own template fills in for that payee.
+    mocks.prefill.mockResolvedValueOnce({ prefill: prefill({
+      check_payment_template_id: 2, check_payee_id: 2, payable_to: 'Island Power Co', check_type: 'vendor',
+      payment_period_type: 'none', tax_year: null, tax_month: null, memo: null, period_defaulted: false,
+    }) });
     fireEvent.change(picker(), { target: { value: '2' } });
-    await waitFor(() => expect(onPrefill).toHaveBeenLastCalledWith(expect.objectContaining({ payable_to: 'Treasurer of Guam' })));
+    await waitFor(() => expect(onPrefill).toHaveBeenLastCalledWith(expect.objectContaining({ check_payee_id: 2, payable_to: 'Island Power Co' })));
+  });
+
+  it('refuses a prefill for a different payee than the one chosen', async () => {
+    const onPrefill = vi.fn();
+    // The template moved to payee 1 after the list loaded; the response says so.
+    mocks.prefill.mockResolvedValueOnce({ prefill: prefill({ check_payment_template_id: 2, check_payee_id: 1, payable_to: 'Treasurer of Guam' }) });
+    render(<TemplatePicker onPrefill={onPrefill} payeeId={2} />);
+    await waitFor(() => expect(picker().disabled).toBe(false));
+    fireEvent.change(picker(), { target: { value: '2' } });
+    expect((await screen.findByRole('alert')).textContent).toContain('This template is now for a different payee');
+    expect(onPrefill).not.toHaveBeenCalledWith(expect.objectContaining({ payable_to: 'Treasurer of Guam' }));
+    expect(screen.getByRole('button', { name: 'Refresh templates' })).toBeTruthy();
+  });
+
+  it('clears a delivered prefill when a later response is for a different payee', async () => {
+    const onPrefill = vi.fn();
+    mocks.prefill.mockResolvedValueOnce({ prefill: prefill({ check_payment_template_id: 2, check_payee_id: 2, payable_to: 'Island Power Co', payment_period_type: 'none' }) });
+    render(<TemplatePicker onPrefill={onPrefill} payeeId={2} />);
+    await waitFor(() => expect(picker().disabled).toBe(false));
+    fireEvent.change(picker(), { target: { value: '2' } });
+    await waitFor(() => expect(onPrefill).toHaveBeenLastCalledWith(expect.objectContaining({ payable_to: 'Island Power Co' })));
+    mocks.prefill.mockResolvedValueOnce({ prefill: prefill({ check_payment_template_id: 2, check_payee_id: 1 }) });
+    fireEvent.change(picker(), { target: { value: '' } });
+    fireEvent.change(picker(), { target: { value: '2' } });
+    await screen.findByRole('alert');
+    expect(onPrefill).toHaveBeenLastCalledWith(null);
+  });
+
+  it('never delivers a response that resolves after the picker unmounts', async () => {
+    const onPrefill = vi.fn();
+    const pending = deferred<{ prefill: ReturnType<typeof prefill> }>();
+    mocks.prefill.mockReturnValueOnce(pending.promise);
+    const view = render(<TemplatePicker onPrefill={onPrefill} />);
+    await waitFor(() => expect(picker().disabled).toBe(false));
+    fireEvent.change(picker(), { target: { value: '1' } });
+    await waitFor(() => expect(mocks.prefill).toHaveBeenCalledTimes(1));
+    view.unmount();
+    await act(async () => { pending.resolve({ prefill: prefill() }); await pending.promise; });
+    expect(onPrefill).not.toHaveBeenCalled();
+  });
+
+  it('shows no month or quarter as chosen until one is', async () => {
+    const pending = deferred<{ prefill: ReturnType<typeof prefill> }>();
+    mocks.prefill.mockReturnValueOnce(pending.promise);
+    mocks.list.mockResolvedValueOnce({
+      check_payment_templates: [template(1, 'GRT monthly', 1, 'Treasurer of Guam'), template(4, 'Estimated tax', 1, 'Treasurer of Guam', 'quarter')],
+      memo_placeholders: [], can_manage: false,
+    });
+    const onPrefill = vi.fn();
+    render(<TemplatePicker onPrefill={onPrefill} />);
+    await waitFor(() => expect(picker().disabled).toBe(false));
+    fireEvent.change(picker(), { target: { value: '1' } });
+    // The slow first prefill hasn't set a month; typing the year first must not show January as chosen.
+    fireEvent.change(screen.getByLabelText('Year'), { target: { value: '2026' } });
+    const month = screen.getByLabelText('Month') as HTMLSelectElement;
+    expect(month.value).toBe('');
+    expect(month.selectedOptions[0].textContent).toBe('Choose a month');
+    expect(mocks.prefill).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Enter the month and a 4-digit year to fill in the memo.')).toBeTruthy();
+
+    mocks.prefill.mockReturnValueOnce(new Promise(() => {}));
+    fireEvent.change(picker(), { target: { value: '4' } });
+    const quarter = screen.getByLabelText('Quarter') as HTMLSelectElement;
+    expect(quarter.value).toBe('');
+    expect(quarter.selectedOptions[0].textContent).toBe('Choose a quarter');
   });
 
   it('clears the previous prefill while the year is incomplete', async () => {
@@ -148,6 +217,39 @@ describe('TemplatePicker', () => {
     expect(screen.getByText('Enter the month and a 4-digit year to fill in the memo.')).toBeTruthy();
     // The month stays offered so the year can be finished.
     expect(screen.getByLabelText('Month')).toBeTruthy();
+  });
+
+  it('treats a cleared year as incomplete instead of restoring the previous one', async () => {
+    const onPrefill = vi.fn();
+    render(<TemplatePicker onPrefill={onPrefill} />);
+    await waitFor(() => expect(picker().disabled).toBe(false));
+    fireEvent.change(picker(), { target: { value: '1' } });
+    await waitFor(() => expect(onPrefill).toHaveBeenLastCalledWith(expect.objectContaining({ memo: 'November 2026 GRT' })));
+    const year = screen.getByLabelText('Year') as HTMLInputElement;
+    fireEvent.focus(year);
+    fireEvent.change(year, { target: { value: '' } });
+    expect(onPrefill).toHaveBeenLastCalledWith(null);
+    fireEvent.blur(year);
+    await act(async () => { await Promise.resolve(); });
+    expect(year.value).toBe('');
+    expect(mocks.prefill).toHaveBeenCalledTimes(1);
+    expect(onPrefill).toHaveBeenLastCalledWith(null);
+    expect(screen.getByText('Enter the month and a 4-digit year to fill in the memo.')).toBeTruthy();
+    expect(screen.queryByText(/Memo “November 2026 GRT”/)).toBeNull();
+  });
+
+  it('clears the caller’s prefill as soon as the month changes, before the new memo arrives', async () => {
+    const onPrefill = vi.fn();
+    render(<TemplatePicker onPrefill={onPrefill} />);
+    await waitFor(() => expect(picker().disabled).toBe(false));
+    fireEvent.change(picker(), { target: { value: '1' } });
+    await waitFor(() => expect(onPrefill).toHaveBeenLastCalledWith(expect.objectContaining({ memo: 'November 2026 GRT' })));
+    const october = deferred<{ prefill: ReturnType<typeof prefill> }>();
+    mocks.prefill.mockReturnValueOnce(october.promise);
+    fireEvent.change(screen.getByLabelText('Month'), { target: { value: '10' } });
+    expect(onPrefill).toHaveBeenLastCalledWith(null);
+    await act(async () => { october.resolve({ prefill: prefill({ tax_month: 10, memo: 'October 2026 GRT', period_defaulted: false }) }); await october.promise; });
+    await waitFor(() => expect(onPrefill).toHaveBeenLastCalledWith(expect.objectContaining({ memo: 'October 2026 GRT' })));
   });
 
   it('never lets an older response overwrite a year typed after it', async () => {

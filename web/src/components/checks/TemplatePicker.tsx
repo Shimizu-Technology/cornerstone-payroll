@@ -65,6 +65,9 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
   const delivered = useRef(false);
   const onPrefillRef = useRef(onPrefill);
   onPrefillRef.current = onPrefill;
+  // The payee chosen now, so a response that arrives later is checked against it.
+  const payeeIdRef = useRef(payeeId);
+  payeeIdRef.current = payeeId;
 
   const deliver = useCallback((next: CheckPaymentPrefill | null) => {
     if (!next && !delivered.current) return;
@@ -79,7 +82,12 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
     setLoadingPrefill(false);
   }, []);
 
-  useEffect(() => () => inFlight.current?.abort(), []);
+  // Unmounting cancels too: a response that still resolves must not reach the old form.
+  useEffect(() => () => {
+    prefillSeq.current += 1;
+    inFlight.current?.abort();
+    inFlight.current = null;
+  }, []);
 
   const load = useCallback(async () => {
     setLoadProblem(null);
@@ -129,7 +137,18 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
     setPrefillProblem(null);
     try {
       const result = await checkPaymentTemplatesApi.prefill(id, nextPeriod, { signal: controller.signal });
-      if (seq !== prefillSeq.current) return;
+      if (seq !== prefillSeq.current || controller.signal.aborted) return;
+      const chosenPayee = payeeIdRef.current;
+      if (chosenPayee && result.prefill.check_payee_id !== chosenPayee) {
+        // The template now belongs to another payee: never fill this payment in for someone else.
+        setPrefill(null);
+        setPrefillProblem({
+          message: 'This template is now for a different payee, so nothing was filled in. Refresh the templates or choose another one.',
+          needsRefresh: true,
+        });
+        deliver(null);
+        return;
+      }
       setPrefill(result.prefill);
       setKind(result.prefill.payment_period_type);
       setPeriod({
@@ -169,15 +188,13 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
   const changePeriod = (next: PrefillPeriod) => {
     setPeriod(next);
     if (!templateId) return;
-    if (periodComplete(kind, next)) {
-      void requestPrefill(templateId, next);
-      return;
-    }
-    // Half-typed year: nothing in flight may land, and the old period's memo no longer applies.
+    // The old period's memo no longer applies, even while the new one is being asked for.
     cancelPending();
     setPrefill(null);
     setPrefillProblem(null);
     deliver(null);
+    // A blank or half-typed year waits for the user; nothing is asked for and nothing is restored.
+    if (periodComplete(kind, next)) void requestPrefill(templateId, next);
   };
 
   const shownKind = kind ?? 'none';
@@ -226,6 +243,8 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
               value={period.tax_month ? String(period.tax_month) : ''}
               onChange={(event) => changePeriod({ ...period, tax_month: Number(event.target.value) || undefined })}
             >
+              {/* Empty until the server or the user sets it, so the field never shows a month that isn't chosen. */}
+              <option value="">Choose a month</option>
               {MONTH_NAMES.map((name, index) => <option key={name} value={index + 1}>{name}</option>)}
             </Select>
           )}
@@ -235,6 +254,7 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
               value={period.tax_quarter ? String(period.tax_quarter) : ''}
               onChange={(event) => changePeriod({ ...period, tax_quarter: Number(event.target.value) || undefined })}
             >
+              <option value="">Choose a quarter</option>
               {[1, 2, 3, 4].map((quarter) => <option key={quarter} value={quarter}>Q{quarter}</option>)}
             </Select>
           )}
@@ -244,7 +264,9 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
               inputMode="numeric"
               maxLength={4}
               value={period.tax_year ?? null}
-              restoreOnEmpty
+              // A cleared year stays cleared and counts as incomplete.
+              emptyValue={null}
+              notifyEmptyOnChange
               onValueChange={(year) => changePeriod({ ...period, tax_year: year ?? undefined })}
             />
           </label>

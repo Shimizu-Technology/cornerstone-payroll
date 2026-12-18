@@ -634,8 +634,8 @@ function TemplateFormDialog({ template, canManage, returnFocusRef, onClose, onSa
   const [kind, setKind] = useState<TemplatePeriodKind>(template?.payment_period_type ?? 'month');
   const [memo, setMemo] = useState(template?.memo_pattern ?? '');
   const [description, setDescription] = useState(template?.default_description ?? '');
-  // A payee added from this form, with the type it was saved with, so saving the template can give it the template's type.
-  const [addedPayee, setAddedPayee] = useState<{ id: number; name: string; type: NonEmployeeCheckType | null } | null>(null);
+  // A payee added from this form and the type it was saved with. Saving the template never changes it.
+  const [addedPayee, setAddedPayee] = useState<{ id: number; type: NonEmployeeCheckType | null } | null>(null);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
   const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
@@ -643,6 +643,7 @@ function TemplateFormDialog({ template, canManage, returnFocusRef, onClose, onSa
   const locked = saving || !canManage;
   const memoHint = memo.trim() ? memoPatternProblem(memo, kind) : null;
   const example = memo.trim() && !memoHint ? renderMemoPattern(memo, defaultTemplatePeriod(kind, today)) : null;
+  const addedPayeeTypeDiffers = Boolean(addedPayee && payee && addedPayee.id === payee.id && addedPayee.type !== type);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -652,11 +653,6 @@ function TemplateFormDialog({ template, canManage, returnFocusRef, onClose, onSa
     setSaving(true);
     setProblem(null);
     try {
-      if (addedPayee && addedPayee.id === payee!.id && addedPayee.type !== type) {
-        // It was added here before the type was settled: it takes this template's type.
-        await checkPayeesApi.update(addedPayee.id, { name: addedPayee.name, default_check_type: type });
-        setAddedPayee({ ...addedPayee, type });
-      }
       const input = {
         name,
         check_payee_id: payee!.id,
@@ -694,14 +690,21 @@ function TemplateFormDialog({ template, canManage, returnFocusRef, onClose, onSa
               setPayee(next);
               if (next?.default_check_type && !typeTouched) setType(next.default_check_type);
             }}
-            // Until the type is chosen, a payee added here gets none; saving gives it the template's type.
-            newPayeeCheckType={typeTouched ? type : null}
+            // A payee added here is saved with the type chosen now; saving the template never changes it.
+            newPayeeCheckType={type}
             onAdded={(added, existing) => {
-              if (!existing) setAddedPayee({ id: added.id, name: added.name, type: added.default_check_type ?? null });
+              if (!existing) setAddedPayee({ id: added.id, type: added.default_check_type ?? null });
             }}
+            // A refused add asks for a refresh: reload the page's lists too, so lost access locks this form.
+            onRefresh={() => void refresh()}
             error={errors.check_payee}
             disabled={locked}
           />
+          {addedPayeeTypeDiffers && (
+            <p className="text-sm text-neutral-600">
+              {payee!.name} keeps the default type it was added with ({addedPayee!.type ? paymentTypeLabel(addedPayee!.type) : 'none'}). Change it on the Payees tab if needed.
+            </p>
+          )}
           <div className="grid gap-4 sm:grid-cols-2">
             <Select label="Payment type" value={type} error={errors.check_type} disabled={locked} onChange={(event) => { setType(event.target.value as NonEmployeeCheckType); setTypeTouched(true); }}>
               {PAYMENT_TYPES.map((item) => <option key={item} value={item}>{paymentTypeLabel(item)}</option>)}

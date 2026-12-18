@@ -17,11 +17,11 @@ const payee = (id: number, name: string, extra: Record<string, unknown> = {}) =>
   created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', ...extra,
 });
 
-function Harness({ onChange = vi.fn(), error }: { onChange?: (value: PickedPayee | null) => void; error?: string }) {
+function Harness({ onChange = vi.fn(), error, onRefresh }: { onChange?: (value: PickedPayee | null) => void; error?: string; onRefresh?: () => void }) {
   const [value, setValue] = useState<PickedPayee | null>(null);
   return (
     <>
-      <PayeePicker value={value} onChange={(next) => { setValue(next); onChange(next); }} newPayeeCheckType="vendor" error={error} />
+      <PayeePicker value={value} onChange={(next) => { setValue(next); onChange(next); }} newPayeeCheckType="vendor" error={error} onRefresh={onRefresh} />
       <output data-testid="picked">{value ? `${value.id}:${value.name}` : 'none'}</output>
       <button type="button" onClick={() => setValue(null)}>Reset form</button>
     </>
@@ -108,7 +108,8 @@ describe('PayeePicker', () => {
       error: 'This company\'s organization changed while your request was being processed. Refresh and retry.',
       code: 'organization_changed',
     }));
-    render(<Harness />);
+    const onRefresh = vi.fn();
+    render(<Harness onRefresh={onRefresh} />);
     fireEvent.focus(field());
     await screen.findByRole('option', { name: /Treasurer of Guam/ });
     fireEvent.change(field(), { target: { value: 'New Vendor' } });
@@ -117,6 +118,8 @@ describe('PayeePicker', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refresh payees' }));
     await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
     expect(screen.queryByRole('alert')).toBeNull();
+    // The surrounding form refreshes too, so it learns about lost access.
+    expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
   it('treats a typed name that exactly matches a saved payee as choosing it', async () => {

@@ -25,6 +25,11 @@ export interface PayeePickerProps {
   newPayeeCheckType?: NonEmployeeCheckType | null;
   /** Called after "Add new" saves (or finds) a payee, before onChange picks it. */
   onAdded?: (payee: CheckPayee, existing: boolean) => void;
+  /**
+   * Called when the user asks to refresh after a refused "Add new", so the
+   * surrounding form reloads too and learns whether the user can still save.
+   */
+  onRefresh?: () => void;
   /** Shown under the field, e.g. why a payee is required. */
   helperText?: string;
   /** An error from the surrounding form, shown under the field. */
@@ -50,6 +55,7 @@ export function PayeePicker({
   allowAddNew = true,
   newPayeeCheckType = null,
   onAdded,
+  onRefresh,
   helperText,
   error,
   id,
@@ -293,7 +299,7 @@ export function PayeePicker({
           {/* A refused "Add new" is newer than the form's own check and says what to do next. */}
           <span>{addError?.message ?? error}</span>
           {addError?.needsRefresh && (
-            <Button type="button" variant="ghost" size="sm" onClick={() => { setAddError(null); setPayees(null); void load(); }}>
+            <Button type="button" variant="ghost" size="sm" onClick={() => { setAddError(null); setPayees(null); void load(); onRefresh?.(); }}>
               Refresh payees
             </Button>
           )}

@@ -342,9 +342,8 @@ describe('Saved payees & templates', () => {
     await waitFor(() => expect(document.activeElement).toBe(edit));
   });
 
-  it('gives a payee added from the template form the template’s type, chosen after it was added', async () => {
-    mocks.payees.create.mockResolvedValue({ check_payee: payee(40, 'Harbor Water Works'), existing: false });
-    mocks.payees.update.mockResolvedValue({ check_payee: payee(40, 'Harbor Water Works', { default_check_type: 'vendor' }) });
+  it('adds a payee from the template form with the type chosen then, and never changes it when the template is saved', async () => {
+    mocks.payees.create.mockResolvedValue({ check_payee: payee(40, 'Harbor Water Works', { default_check_type: 'grt' }), existing: false });
     mocks.templates.create.mockResolvedValue({ check_payment_template: template(41, 'Water bill', 40, 'Harbor Water Works', { check_type: 'vendor' }) });
     renderPage('/checks-payments/saved-payees?view=templates');
     await screen.findByText('GRT monthly');
@@ -356,14 +355,59 @@ describe('Saved payees & templates', () => {
     await within(dialog).findByRole('option', { name: /Treasurer of Guam/ });
     fireEvent.change(payeeField, { target: { value: 'Harbor Water Works' } });
     fireEvent.click(within(dialog).getByRole('option', { name: 'Add “Harbor Water Works” as a new payee' }));
-    // The type isn't chosen yet, so the payee isn't saved as GRT.
-    await waitFor(() => expect(mocks.payees.create).toHaveBeenCalledWith({ name: 'Harbor Water Works', default_check_type: undefined }));
+    // Saved with the type the form shows now.
+    await waitFor(() => expect(mocks.payees.create).toHaveBeenCalledWith({ name: 'Harbor Water Works', default_check_type: 'grt' }));
     await within(dialog).findByText('Added “Harbor Water Works” to saved payees.');
 
     fireEvent.change(within(dialog).getByLabelText('Payment type'), { target: { value: 'vendor' } });
+    expect(within(dialog).getByText(/Harbor Water Works keeps the default type it was added with \(GRT\)/)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Add template' }));
     await waitFor(() => expect(mocks.templates.create).toHaveBeenCalledWith(expect.objectContaining({ check_payee_id: 40, check_type: 'vendor' })));
-    expect(mocks.payees.update).toHaveBeenCalledWith(40, { name: 'Harbor Water Works', default_check_type: 'vendor' });
+    expect(mocks.payees.update).not.toHaveBeenCalled();
+  });
+
+  it('leaves a payee added from the template form untouched when the template save is refused', async () => {
+    mocks.payees.create.mockResolvedValue({ check_payee: payee(40, 'Harbor Water Works', { default_check_type: 'grt' }), existing: false });
+    mocks.templates.create.mockRejectedValue(conflict());
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.click(screen.getByRole('button', { name: /Add template/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Water bill' } });
+    const payeeField = within(dialog).getByRole('combobox', { name: 'Payee' });
+    fireEvent.focus(payeeField);
+    await within(dialog).findByRole('option', { name: /Treasurer of Guam/ });
+    fireEvent.change(payeeField, { target: { value: 'Harbor Water Works' } });
+    fireEvent.click(within(dialog).getByRole('option', { name: 'Add “Harbor Water Works” as a new payee' }));
+    await within(dialog).findByText('Added “Harbor Water Works” to saved payees.');
+    fireEvent.change(within(dialog).getByLabelText('Payment type'), { target: { value: 'vendor' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add template' }));
+    await within(dialog).findByText(/Nothing was saved. Refresh, then try again./);
+    expect(mocks.templates.create).toHaveBeenCalledTimes(1);
+    expect(mocks.payees.update).not.toHaveBeenCalled();
+  });
+
+  it('locks the template form when "Refresh payees" after a refused add says the user can no longer make changes', async () => {
+    mocks.payees.create.mockRejectedValue(conflict());
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.click(screen.getByRole('button', { name: /Add template/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Water bill' } });
+    const payeeField = within(dialog).getByRole('combobox', { name: 'Payee' });
+    fireEvent.focus(payeeField);
+    await within(dialog).findByRole('option', { name: /Treasurer of Guam/ });
+    fireEvent.change(payeeField, { target: { value: 'Harbor Water Works' } });
+    fireEvent.click(within(dialog).getByRole('option', { name: 'Add “Harbor Water Works” as a new payee' }));
+    await within(dialog).findByRole('button', { name: 'Refresh payees' });
+
+    setLists({ canManage: false });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh payees' }));
+    expect(await within(dialog).findByText(/You no longer have access to change saved payees for this client/)).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Add template' })).toBeNull();
+    expect((within(dialog).getByLabelText('Template name') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.submit(within(dialog).getByLabelText('Template name').closest('form')!);
+    expect(mocks.templates.create).not.toHaveBeenCalled();
   });
 
   it('gives row actions a 44px touch target on phones', async () => {

@@ -155,6 +155,8 @@ test('staff manage saved payees and templates', async ({ page }) => {
   await dialog.getByRole('option', { name: 'Add “Harbor Water Works” as a new payee' }).click();
   await expect(dialog.getByText('Added “Harbor Water Works” to saved payees.')).toBeVisible();
   await dialog.getByLabel('Payment type').selectOption('vendor');
+  // The payee keeps the type it was added with; the form says so instead of changing it.
+  await expect(dialog.getByText('Harbor Water Works keeps the default type it was added with (GRT). Change it on the Payees tab if needed.')).toBeVisible();
   await dialog.getByLabel('Period').selectOption('month');
   await dialog.getByLabel('Memo pattern').fill('{Month} {Year} water');
   await expect(dialog.getByText('Example for November: November 2026 water')).toBeVisible();
@@ -164,11 +166,10 @@ test('staff manage saved payees and templates', async ({ page }) => {
 
   const created = calls.find((call) => call.method === 'POST' && call.path === '/admin/check_payment_templates');
   expect(created?.body).toMatchObject({ check_payment_template: { name: 'Water bill', check_type: 'vendor', payment_period_type: 'month', memo_pattern: '{Month} {Year} water' } });
-  // The payee added from the form had no type yet; saving the template gave it the template's type.
+  // The payee added from the form was saved with the type shown then, and saving the template never wrote to it.
   const addedPayee = calls.find((call) => call.method === 'POST' && call.path === '/admin/check_payees' && JSON.stringify(call.body).includes('Harbor Water Works'));
-  expect(addedPayee?.body).toEqual({ check_payee: { name: 'Harbor Water Works' } });
-  const typed = calls.find((call) => call.method === 'PATCH' && call.path.startsWith('/admin/check_payees/'));
-  expect(typed?.body).toEqual({ check_payee: { name: 'Harbor Water Works', default_check_type: 'vendor' } });
+  expect(addedPayee?.body).toEqual({ check_payee: { name: 'Harbor Water Works', default_check_type: 'grt' } });
+  expect(calls.filter((call) => call.method === 'PATCH' && call.path.startsWith('/admin/check_payees/'))).toHaveLength(0);
 });
 
 test('read-only staff see the lists without write controls', async ({ page }) => {
@@ -234,6 +235,14 @@ test('the payment pickers fill in from a template and add a payee inline', async
   await expect(page.getByRole('combobox', { name: 'Payable to' })).toHaveValue('Treasurer of Guam');
   await page.getByLabel('Month').selectOption({ label: 'October' });
   await expect(page.getByTestId('harness-memo')).toHaveText('Memo: October 2026 GRT');
+  // A cleared year stays cleared and the memo waits for a new one.
+  await page.getByLabel('Year').fill('');
+  await page.getByLabel('Year').blur();
+  await expect(page.getByLabel('Year')).toHaveValue('');
+  await expect(page.getByTestId('harness-memo')).toHaveText('Memo: —');
+  await expect(page.getByText('Enter the month and a 4-digit year to fill in the memo.')).toBeVisible();
+  await page.getByLabel('Year').fill('2025');
+  await expect(page.getByTestId('harness-memo')).toHaveText('Memo: October 2025 GRT');
 
   const payee = page.getByRole('combobox', { name: 'Payable to' });
   await payee.fill('Harbor Fuel');
