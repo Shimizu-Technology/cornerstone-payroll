@@ -987,3 +987,31 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-switch-tiles { flex: none; }
 .k-switch-tiles .k-tile { min-height: max(56px, var(--k-btn2-h)); }
 .k-tile-line:disabled { color: #475569; border-color: #94a3b8; background: var(--k-surface); cursor: default; }
+
+/* ===== I stopped earlier (AP-2b) ===== */
+/* The picked time is the headline value; six steppers sit in a 2-column grid in band Q
+   (earlier on the left, later on the right) with Next under them, so nothing moves as the time changes. */
+[data-kiosk-screen="stoppedEarlier"] .k-answers { flex-direction: column; }
+[data-kiosk-screen="stoppedEarlier"] .k-q-title svg { vertical-align: -0.12em; }
+.k-early-value { display: flex; flex-direction: column; margin-top: 12px; }
+.k-early-value .k-clock { font-size: calc(var(--k-fs-clock) * 0.9); }
+.k-early-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.k-btn.k-early-step { min-height: max(48px, var(--k-min-h)); padding: 6px 10px; font-variant-numeric: tabular-nums; }
+.k-btn.k-early-step:disabled { color: #475569; border-color: #94a3b8; cursor: default; }
+.k-early-summary { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: var(--k-fs-body); }
+.k-early-open { margin-top: 12px; align-self: flex-start; }
+/* Beside the status chip: the row is as tall as the chip with its margin, so it adds no height. */
+.k-status-row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; column-gap: 12px; row-gap: 8px; }
+.k-status-row > .k-early-open { margin-top: 0; flex: 0 0 auto; }
+@media (max-width: 599px) {
+  [data-kiosk-screen="stoppedEarlier"].k-wk-q > .k-info { min-height: 0; }
+  [data-kiosk-screen="stoppedEarlier"] .k-answers { flex-direction: column; }
+  .k-early-steps { gap: 8px; }
+  .k-early-value { margin-top: 6px; }
+  .k-early-value .k-clock { font-size: 40px; }
+}
+@media (min-width: 600px) and (orientation: landscape) and (max-height: 600px) {
+  .k-early-value .k-clock { font-size: 40px; }
+  .k-early-steps { gap: 8px; }
+  .k-btn.k-early-step { min-height: 44px; }
+}

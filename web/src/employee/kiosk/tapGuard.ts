@@ -242,9 +242,11 @@ export interface TapGuardHandle {
   phase: GuardPhase;
   /** For keys that mean a forward button (Enter): they wait for the lock like a tap. */
   isLocked: () => boolean;
+  /** A step inside one screen that replaces its controls (the "I stopped earlier" picker): lock and guard again. */
+  rearm: () => void;
 }
 
-export const TapGuardContext = createContext<TapGuardHandle>({ phase: 'open', isLocked: () => false });
+export const TapGuardContext = createContext<TapGuardHandle>({ phase: 'open', isLocked: () => false, rearm: () => {} });
 
 export function useTapGuardHandle(): TapGuardHandle {
   return useContext(TapGuardContext);
@@ -257,6 +259,7 @@ export function useTapGuardHandle(): TapGuardHandle {
 export function useTapGuard(screenKey: string): TapGuardHandle {
   const [guard] = useState(() => new TapGuard());
   const [phase, setPhase] = useState<GuardPhase>('locked');
+  const [rearmSeq, setRearmSeq] = useState(0);
 
   useEffect(() => attachTapGuard(document, guard), [guard]);
 
@@ -270,8 +273,9 @@ export function useTapGuard(screenKey: string): TapGuardHandle {
       window.clearTimeout(ready);
       window.clearTimeout(open);
     };
-  }, [guard, screenKey]);
+  }, [guard, screenKey, rearmSeq]);
 
   const isLocked = useCallback(() => guard.isLocked(monotonicNow()), [guard]);
-  return { phase, isLocked };
+  const rearm = useCallback(() => setRearmSeq((n) => n + 1), []);
+  return { phase, isLocked, rearm };
 }

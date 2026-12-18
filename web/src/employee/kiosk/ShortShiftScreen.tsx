@@ -14,6 +14,7 @@ export function ShortShiftScreen({
   serverNow,
   focusSeq,
   onAnyway,
+  onStoppedEarlier,
   onBack,
   onExit,
 }: {
@@ -21,6 +22,8 @@ export function ShortShiftScreen({
   serverNow: number | null;
   focusSeq: number;
   onAnyway: () => void;
+  /** "I stopped earlier" (AP-2b): record the real stop time instead. */
+  onStoppedEarlier?: () => void;
   onBack: () => void;
   onExit: () => void;
 }): ReactElement {
@@ -46,7 +49,17 @@ export function ShortShiftScreen({
           </button>
         </>
       )}
-      bottom={<BottomRow right={<ExitButton onClick={onExit} />} />}
+      bottom={(
+        <BottomRow
+          // Band B's empty left half, so the answers above never move for it (4.22).
+          left={onStoppedEarlier ? (
+            <button type="button" className="k-btn k-btn-exit" data-lock="fwd" data-kiosk-answer="stopped-earlier" onClick={onStoppedEarlier}>
+              <Icon name="clock" /> {t('short.stoppedEarlier')}
+            </button>
+          ) : undefined}
+          right={<ExitButton onClick={onExit} />}
+        />
+      )}
     />
   );
 }

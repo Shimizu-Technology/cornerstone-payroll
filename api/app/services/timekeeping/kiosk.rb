@@ -1504,6 +1504,7 @@ module Timekeeping
             "assignment_version" => assignment.version,
             "allowed_work_categories" => allowed_categories,
             "work_switch" => kiosk_work_switch_state(locked_company, active_shift, allowed_categories, calendar[:timezone]),
+            "stop_earlier" => stop_earlier_bounds(locked_company, active_shift, active_break),
             **policy.break_configuration(settings.break_types),
             "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar),
             # "Send me my pay stub" is offered only where it can be fulfilled (#880).
@@ -1985,6 +1986,164 @@ module Timekeeping
           raise NotFoundError.new("work_switch_unavailable", "Switching work isn't available on this time clock.")
         end
         Result.new(status_code: 201, payload: kiosk_switch_payload(locked_company, row, assignment), replayed: false)
+      end
+    end
+
+    # "I stopped earlier" on the shared tablet (AP-2b): the signed-in worker
+    # closes their open shift at the earlier time they actually stopped, and
+    # an open break at the time it actually ended, through the same
+    # EarlierClockOut rules the phone's missed clock-out recovery uses.
+    #
+    # Lock order: company and the kiosk switch, the tablet, the clock subject
+    # (FOR UPDATE) and the session, then the shift FOR UPDATE. Period locks,
+    # the ownership fence and the future are checked on the stated times.
+    # Idempotent on the action key: the same key and request answers the
+    # saved result again; the key with another request is refused (409).
+    #
+    # Never auto-approved: the clock-out is a kiosk punch at the stated time,
+    # with a stale_shift_review (worker answer stopped_earlier) that sends the
+    # shift to a supervisor. The punch, clock action, review and audit row all
+    # name the tablet and session, the stated times and when they were
+    # entered. No recovery event: that table requires a signed-in user, and a
+    # tablet has none. Undo is never offered for it.
+    def stopped_earlier!(company_id:, device_id:, device_token:, session_token:, action_key:, shift_id:, clocked_out_at:,
+                         break_id: nil, break_ended_at: nil, fully_relieved: nil)
+      key = normalize_action_key!(action_key)
+      requested_shift_id = parse_positive_id!(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
+      stated_out_at = parse_kiosk_instant!(clocked_out_at, code: "invalid_clock_out_time",
+        message: "Supply the time you stopped working.")
+      requested_break_id = normalize_optional_positive_id!(break_id, code: "invalid_break_id", message: "Supply a valid break ID.")
+      stated_break_end = break_ended_at.nil? ? nil : parse_kiosk_instant!(break_ended_at, code: "invalid_break_time",
+        message: "Supply the time your break ended.")
+      requested_relief = normalize_optional_boolean!(fully_relieved, code: "invalid_break_relief",
+        message: "Supply true or false for fully_relieved.")
+
+      with_fenced_kiosk_punch_locks(
+        company_id: company_id, device_id: device_id, device_token: device_token, session_token: session_token
+      ) do |locked_company, activation, device, session, site, employee, subject, _assignment, recheck, _verified_at|
+        stated = { clocked_out_at: stated_out_at.iso8601(6) }
+        stated[:break_id] = requested_break_id if requested_break_id
+        stated[:break_ended_at] = stated_break_end.iso8601(6) if stated_break_end
+        stated[:fully_relieved] = requested_relief unless requested_relief.nil?
+        fingerprint = build_fingerprint(
+          action_type: "clock_out", company_id: locked_company.id, clock_subject_id: subject.id,
+          kiosk_device_id: device.id, site_id: site.id, shift_id: requested_shift_id,
+          extra: { stopped_earlier: stated }
+        )
+        if (replayed = replay_or_conflict!(locked_company, subject, key, "clock_out", fingerprint))
+          next replayed
+        end
+
+        shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
+          .active.lock("FOR UPDATE").first
+        reported_at = recheck.call(capture_punch_at!(employee, kind: :close, shift: shift))
+        [ stated_out_at, stated_break_end ].compact.each do |instant|
+          refuse_fenced_punch!(employee, instant, kind: :close, shift: shift)
+        end
+        if shift
+          Timekeeping::PeriodLocks.assert_unlocked!(company_id: locked_company.id, from: shift.clock_in_work_date,
+            to: [ shift.clock_in_work_date, PayrollBusinessClock.date_for(stated_out_at) ].max, error_class: ConflictError)
+        end
+        if stated_out_at > reported_at
+          raise ValidationError.new("future_recovery_time", "The time you stopped can't be in the future.")
+        end
+        if stated_break_end && stated_break_end > reported_at
+          raise ValidationError.new("future_recovery_time", "The time your break ended can't be in the future.")
+        end
+
+        reject = lambda do |code, message, details = nil|
+          record_rejected_outcome!(
+            action_type: "clock_out", code: code, message: message,
+            details: details || worker_state_details(locked_company, shift, reported_at),
+            company: locked_company, subject: subject, employee: employee, device: device, session: session,
+            action_key: key, fingerprint: fingerprint
+          )
+        end
+        next reject.call("not_clocked_in", "You are not currently clocked in.") unless shift
+        next reject.call("shift_mismatch", "Your active shift changed. Refresh and try again.") if shift.id != requested_shift_id
+
+        policy = PolicySettings.for(locked_company)
+        plan = EarlierClockOut.plan(
+          shift: shift, clocked_out_at: stated_out_at, active_break_id: requested_break_id,
+          active_break_ended_at: stated_break_end, active_break_fully_relieved: requested_relief, policy: policy
+        )
+        if plan.is_a?(EarlierClockOut::Rejection)
+          raise ValidationError.new(plan.code, plan.message) if plan.invalid_request
+
+          details = worker_state_details(locked_company, shift, reported_at)
+          details["conflicting_shift"] = serialize_shift(plan.conflicting_shift) if plan.conflicting_shift
+          next reject.call(plan.code, plan.message, details)
+        end
+        # The tablet asks the meal question before saving, as a live break end does.
+        brk = plan.active_break
+        if brk&.unpaid_meal? && !plan.break_rule[:long] && requested_relief.nil? &&
+            (stated_break_end.to_r - brk.started_at.to_r) >= brk.minimum_unpaid_meal_seconds
+          raise ValidationError.new(
+            "meal_relief_required",
+            "Your break reached #{brk.minimum_unpaid_meal_seconds / 60} minutes. Answer whether you did any work on your break.",
+            details: { "active_break" => serialize_active_break(brk, at: reported_at, policy: policy) }
+          )
+        end
+
+        stale_check = StaleShiftCheck.call(shift: shift, at: stated_out_at, policy: policy)
+        review_channel = kiosk_review_channel(device, session)
+        reviews = EarlierClockOut.apply!(
+          plan,
+          break_end_key: key,
+          review_key: derived_child_action_key(key, "long_break_review"),
+          capture_channel: "kiosk",
+          review_channel: review_channel,
+          recorded_at: reported_at
+        )
+        reviews << record_stopped_earlier_review!(
+          shift: shift, employee: employee, brk: brk, check: stale_check, stated_out_at: stated_out_at,
+          reported_at: reported_at, action_key: key, channel: review_channel
+        )
+
+        stopped = {
+          "clocked_out_at" => format_instant(stated_out_at, shift.timezone),
+          "reported_at" => format_instant(reported_at, shift.timezone)
+        }
+        if brk
+          stopped["break"] = serialize_kiosk_break(brk)
+          stopped["break_ended_at"] = format_instant(stated_break_end, shift.timezone)
+        end
+        result = record_kiosk_clock_evidence!(
+          action_type: "clock_out",
+          response_status: 200,
+          company: locked_company,
+          activation: activation,
+          subject: subject,
+          employee: employee,
+          shift: shift,
+          device: device,
+          session: session,
+          site: site,
+          occurred_at: stated_out_at,
+          calendar: resolve_calendar(locked_company.id, stated_out_at),
+          action_key: key,
+          fingerprint: fingerprint,
+          existing_punches: nil,
+          auto_approve: false,
+          extra_punch_metadata: { "stopped_earlier" => true, "reported_at" => reported_at.iso8601(6) },
+          extra_payload: {
+            "action" => "stopped_earlier",
+            "stopped_earlier" => stopped,
+            "undo_available" => false,
+            "review_exceptions" => reviews.map { |exception| ReviewExceptions.serialize_reference(exception) }
+          },
+          extra_audit_metadata: {
+            stopped_earlier: true,
+            stated_clock_out_at: stated_out_at.iso8601(6),
+            reported_at: reported_at.iso8601(6),
+            active_break_id: brk&.id,
+            stated_break_ended_at: stated_break_end&.iso8601(6),
+            fully_relieved: brk ? brk.fully_relieved : nil,
+            auto_approved: false,
+            review_exception_ids: reviews.map(&:id)
+          }.compact
+        )
+        result
       end
     end
 
@@ -2677,6 +2836,10 @@ module Timekeeping
         end
 
         original_kind = original_action.outcome_payload["action"].presence || original_action.action_type
+        # "I stopped earlier" waits for a supervisor; the worker can't take it back.
+        if original_action.outcome_payload.key?("stopped_earlier")
+          raise ConflictError.new("undo_not_available", "This punch can no longer be undone.")
+        end
         shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
           .lock("FOR UPDATE")
           .find_by(id: original_action.shift_id)
@@ -4079,7 +4242,8 @@ module Timekeeping
     def record_kiosk_clock_evidence!(
       action_type:, response_status:, company:, activation:, subject:, employee:, shift:,
       device:, session:, site:, occurred_at:, calendar:, action_key:, fingerprint:,
-      existing_punches:, validated_choice: nil, extra_payload: {}, extra_audit_metadata: {}
+      existing_punches:, validated_choice: nil, extra_payload: {}, extra_audit_metadata: {},
+      auto_approve: true, extra_punch_metadata: {}
     )
       punch = TimekeepingPunch.create!(
         company: company,
@@ -4102,7 +4266,7 @@ module Timekeeping
           "site_id" => site.id,
           "site_name" => site.name,
           "kiosk_device_name" => device.name
-        }
+        }.merge(extra_punch_metadata)
       )
 
       work_choice_record = if validated_choice
@@ -4140,7 +4304,7 @@ module Timekeeping
       end
 
       auto_approval = nil
-      if action_type == "clock_out"
+      if action_type == "clock_out" && auto_approve
         shift.association(:punches).reset
         auto_approval = Timekeeping::AutoApproval.evaluate_and_approve!(
           company: company,
@@ -4438,6 +4602,77 @@ module Timekeeping
       )
     end
 
+    STOPPED_EARLIER_REASON = "The worker said they stopped earlier and entered the time they stopped on the time clock, " \
+      "so a manager should confirm the clock-out time."
+
+    # The supervisor review every "I stopped earlier" writes (AP-2b): a
+    # stale_shift_review with worker answer stopped_earlier, recorded when the
+    # worker entered it, naming the stated stop time and the open break.
+    def record_stopped_earlier_review!(shift:, employee:, brk:, check:, stated_out_at:, reported_at:, action_key:, channel:)
+      action_kind = brk ? "break_end_clock_out" : "clock_out"
+      metadata = {
+        "action_kind" => action_kind,
+        "worker_answer" => "stopped_earlier",
+        "check_reason" => check[:reason] || "worker_report",
+        "open_seconds" => check[:open_seconds],
+        "occurrence" => StaleShiftCheck.serialize_occurrence(check[:occurrence], shift.timezone),
+        "threshold_seconds" => StaleShiftCheck.threshold_seconds(check, check[:reason]),
+        "stated_clock_out_at" => format_instant(stated_out_at, shift.timezone),
+        "reported_at" => format_instant(reported_at, shift.timezone)
+      }.merge(check[:thresholds])
+      if brk
+        metadata["break_id"] = brk.id.to_s
+        metadata["stated_break_ended_at"] = format_instant(brk.ended_at, shift.timezone)
+        metadata["fully_relieved"] = brk.fully_relieved unless brk.fully_relieved.nil?
+      end
+      worked = shift.worked_seconds.to_i
+      stated_label = stated_out_at.in_time_zone(shift.timezone).strftime("%-l:%M %p")
+      reported_label = reported_at.in_time_zone(shift.timezone).strftime("%-l:%M %p")
+      # On a break, the card says when it ended and the off-duty answer, so it stands on its own.
+      break_note = ""
+      if brk
+        break_note = " Break ended at a stated #{brk.ended_at.in_time_zone(shift.timezone).strftime('%-l:%M %p')}"
+        break_note += "; fully off duty: #{brk.fully_relieved ? 'yes' : 'no'}" unless brk.fully_relieved.nil?
+        break_note += "."
+      end
+      ReviewExceptions.record!(
+        company_id: shift.company_id,
+        clock_subject_id: shift.clock_subject_id,
+        employee_id: employee.id,
+        shift_id: shift.id,
+        module_switch_id: shift.module_switch_id,
+        exception_type: "stale_shift_review",
+        authority_kind: "worker_report",
+        recorded_at: reported_at,
+        work_date: shift.clock_in_work_date,
+        workweek_started_on: shift.workweek_started_on,
+        timezone: shift.timezone,
+        reason: STOPPED_EARLIER_REASON,
+        evidence_summary: "#{STALE_REVIEW_ACTION_LABELS.fetch(action_kind)} at a stated #{stated_label}, entered at " \
+          "#{reported_label} (#{worked / 3600} h #{(worked % 3600) / 60} min worked).#{break_note} Worker answer: stopped earlier.",
+        client_action_key: derived_child_action_key(action_key, "stale_shift_review"),
+        metadata: metadata,
+        **channel
+      )
+    end
+
+    # The earliest times "I stopped earlier" takes (AP-2b), so the tablet's
+    # picker starts there: the stop can't be before clock-in, the last work
+    # switch, a recorded break's end or the open break's start. Exact to the
+    # microsecond; the server still checks every rule.
+    def stop_earlier_bounds(company, shift, brk)
+      return nil unless shift && !shift.completed?
+
+      floor = [ shift.clocked_in_at, ShiftClosure.latest_switch_at(shift),
+                shift.breaks.where(company_id: company.id).completed.maximum(:ended_at), brk&.started_at ].compact.max
+      bounds = { "earliest_stop_at" => floor.in_time_zone(shift.timezone).iso8601(6) }
+      if brk
+        break_floor = [ brk.started_at, shift.clocked_in_at ].max
+        bounds["earliest_break_end_at"] = break_floor.in_time_zone(shift.timezone).iso8601(6)
+      end
+      bounds
+    end
+
     # Whether the tablet offers Switch work (AP-2): only with clock rules
     # available, an open shift and two or more assigned categories. The
     # segment start lets the tablet wait out the 1-minute guard
@@ -4516,6 +4751,21 @@ module Timekeeping
       return true if raw == true
 
       raise ValidationError.new("invalid_clock_out", "Send clock_out: true to end the break and clock out, or leave it out.")
+    end
+
+    KIOSK_INSTANT_FORMAT = /\A(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})\z/
+
+    def parse_kiosk_instant!(raw, code:, message:)
+      value = raw.is_a?(String) ? raw.strip : ""
+      raise ValidationError.new(code, message) if value.empty?
+      # Time.iso8601 rolls an impossible date (Nov 31 becomes Dec 1) and takes a missing offset
+      # as server-local time, so both are refused before it parses.
+      date = value.match(KIOSK_INSTANT_FORMAT)
+      raise ValidationError.new(code, message) unless date && Date.valid_date?(date[1].to_i, date[2].to_i, date[3].to_i)
+
+      Time.iso8601(value).utc.floor(6)
+    rescue ArgumentError
+      raise ValidationError.new(code, message)
     end
 
     def normalize_optional_choice!(raw, choices, code:, message:)
@@ -4813,7 +5063,8 @@ module Timekeeping
           **policy.break_configuration(settings.break_types),
           "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar),
           # Self-contained like the session payload: an undone break end hands Switch work back.
-          "work_switch" => kiosk_work_switch_state(locked_company, active_shift, allowed_categories, calendar[:timezone])
+          "work_switch" => kiosk_work_switch_state(locked_company, active_shift, allowed_categories, calendar[:timezone]),
+          "stop_earlier" => stop_earlier_bounds(locked_company, active_shift, active_break)
         }
       }
     end

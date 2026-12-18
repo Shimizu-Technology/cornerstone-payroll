@@ -14,6 +14,7 @@ import { SavingScreen } from './kiosk/SavingScreen';
 import { SetupReadyScreen } from './kiosk/SetupReadyScreen';
 import { SetupScreen } from './kiosk/SetupScreen';
 import { SwitchWorkScreen } from './kiosk/SwitchWorkScreen';
+import { StoppedEarlierScreen } from './kiosk/StoppedEarlierScreen';
 import { ShortShiftScreen } from './kiosk/ShortShiftScreen';
 import type { KioskState, WorkerState } from './kiosk/state';
 import { StillHereDialog } from './kiosk/StillHereDialog';
@@ -406,6 +407,7 @@ function WorkerViews({
           timeZone={config.timezone}
           focusSeq={focusSeq}
           onAnswer={controller.answerCheck}
+          onStoppedEarlier={state.view === 'shiftCheck' ? controller.openStoppedEarlier : undefined}
           onExit={controller.exit}
         />
       );
@@ -417,6 +419,7 @@ function WorkerViews({
           serverNow={serverNow}
           focusSeq={focusSeq}
           onAnyway={controller.clockOutAnyway}
+          onStoppedEarlier={controller.openStoppedEarlier}
           onBack={controller.back}
           onExit={controller.exit}
         />
@@ -445,6 +448,23 @@ function WorkerViews({
           notice={state.notice}
           switched={state.switched ?? null}
           onSwitch={controller.switchWork}
+          onBack={controller.back}
+          onDone={controller.exit}
+          onExit={controller.exit}
+        />
+      );
+      break;
+    case 'stoppedEarlier':
+      view = (
+        <StoppedEarlierScreen
+          worker={state.session.data.worker}
+          serverNow={controller.serverNow}
+          timeZone={config.timezone}
+          focusSeq={focusSeq}
+          busy={controller.stoppedEarlierBusy}
+          notice={state.notice}
+          saved={state.stoppedEarly ?? null}
+          onSave={controller.saveStoppedEarlier}
           onBack={controller.back}
           onDone={controller.exit}
           onExit={controller.exit}
@@ -483,6 +503,7 @@ function WorkerViews({
           onPayStub={state.session.data.worker.pay_stub_requests ? controller.requestPayStub : undefined}
           payStubBusy={controller.payStubBusy}
           onSwitchWork={state.session.data.worker.work_switch ? controller.openSwitchWork : undefined}
+          onStoppedEarlier={controller.openStoppedEarlier}
           cutoffNotice={cutoffNotice}
         />
       );
@@ -495,7 +516,7 @@ function WorkerViews({
           until={state.stillHere.until}
           now={now}
           limit={state.stillHere.limit}
-          context={state.view === 'mealQuestion' ? 'meal' : state.switched ? 'saved' : 'default'}
+          context={state.view === 'mealQuestion' ? 'meal' : state.stoppedEarly ? 'stopped' : state.switched ? 'saved' : 'default'}
           onYes={controller.stillHereYes}
           onExit={controller.stillHereExit}
         />

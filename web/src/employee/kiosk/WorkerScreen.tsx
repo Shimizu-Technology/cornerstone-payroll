@@ -34,14 +34,19 @@ export function HoursSummaryBlock({ worker, serverNow }: { worker: KioskWorker; 
   );
 }
 
-export function StatusBlock({ worker, serverNow, timeZone }: { worker: KioskWorker; serverNow: number | null; timeZone: string }): ReactElement {
+/** The status chip, with an optional control beside it on the same row (AP-2b), so the row adds no height. */
+function ChipRow({ chip, aside }: { chip: ReactElement; aside?: ReactNode }): ReactElement {
+  return aside ? <div className="k-status-row">{chip}{aside}</div> : chip;
+}
+
+export function StatusBlock({ worker, serverNow, timeZone, aside }: { worker: KioskWorker; serverNow: number | null; timeZone: string; aside?: ReactNode }): ReactElement {
   if (worker.status === 'clocked_out') {
     return <div className="k-status k-st-out" data-status="out"><Icon name="circle" /> {t('status.out')}</div>;
   }
   if (worker.status === 'working') {
     return (
       <>
-        <div className="k-status k-st-in" data-status="in"><Icon name="play" /> {t('status.in')}</div>
+        <ChipRow chip={<div className="k-status k-st-in" data-status="in"><Icon name="play" /> {t('status.in')}</div>} aside={aside} />
         <p className="k-detail" data-kiosk-since="">{sinceLine(worker.active_shift?.clocked_in_at, serverNow, timeZone)}</p>
       </>
     );
@@ -50,7 +55,7 @@ export function StatusBlock({ worker, serverNow, timeZone }: { worker: KioskWork
   const label = type === 'paid_rest' ? t('status.rest') : type === 'on_duty_meal' ? t('status.onDutyMeal') : t('status.meal');
   return (
     <>
-      <div className="k-status k-st-brk" data-status="break"><Icon name="pause" /> {label}</div>
+      <ChipRow chip={<div className="k-status k-st-brk" data-status="break"><Icon name="pause" /> {label}</div>} aside={aside} />
       <p className="k-detail" data-kiosk-since="">{sinceLine(worker.active_break?.started_at, serverNow, timeZone)}</p>
     </>
   );
@@ -165,6 +170,7 @@ export function WorkerScreen({
   onPayStub,
   payStubBusy = false,
   onSwitchWork,
+  onStoppedEarlier,
   cutoffNotice = null,
 }: {
   state: WorkerState;
@@ -187,6 +193,8 @@ export function WorkerScreen({
   payStubBusy?: boolean;
   /** "Switch work" (AP-2), when the worker is working with two or more jobs and the server offers it. */
   onSwitchWork?: () => void;
+  /** "I stopped earlier" (AP-2b): while clocked in or on a break, record the real, earlier stop time. */
+  onStoppedEarlier?: () => void;
   /** The cutoff notice (#879): in the information column where notices sit above band A, below it on portrait tablets, so it never moves band A. */
   cutoffNotice?: ReactNode;
 }): ReactElement {
@@ -211,6 +219,30 @@ export function WorkerScreen({
   // Notices sit in the information column on landscape tablets and above band A on phones
   // (where margin-top: auto absorbs the notice height); under band A on portrait tablets (4.5).
   const noticeAbove = landscape || phone;
+
+  // "I stopped earlier" (AP-2b) sits beside the status chip in the information column, which
+  // nothing lands on (4.22), on the chip's own row so band A never moves for it. On a phone the
+  // column shares the height with band A, so with a busy band A (three breaks, Switch work) or a
+  // notice it moves to band B's empty left half instead, where nothing lands without a notice
+  // (Undo leaves one) and its forward lock covers Back from the picker. Only with that half
+  // taken too (pay stub) does it stay in the column.
+  const earlyOffered = busy && Boolean(onStoppedEarlier && worker.active_shift);
+  const roomy = !phone && !compact;
+  const bandBFree = !onPayStub && !switchInBandB;
+  const infoFits = roomy || (!shortLandscape && !notice && !cutoffNotice && !threeBreaks && !switchOffered);
+  const earlyInInfo = earlyOffered && (infoFits || (!bandBFree && !shortLandscape && !notice));
+  const earlyInBandB = earlyOffered && !earlyInInfo && bandBFree && !notice;
+  const earlyButton = earlyOffered && onStoppedEarlier ? (
+    <button
+      type="button"
+      className={earlyInBandB ? 'k-btn k-btn-exit' : 'k-btn k-btn-line k-btn-small k-early-open'}
+      data-lock="fwd"
+      data-kiosk-action="stoppedEarlier"
+      onClick={onStoppedEarlier}
+    >
+      <Icon name="clock" /> {t('actions.stoppedEarlier')}
+    </button>
+  ) : null;
 
   const currentJob = worker.work_switch?.current_work_category ?? null;
   const switchButton = switchOffered && onSwitchWork ? (
@@ -334,7 +366,7 @@ export function WorkerScreen({
     <main className={`k-body k-wk k-wk-actions${busy ? ' k-wk-busy' : ''}`} data-kiosk-screen="worker" data-view="actions">
       <section className="k-info" data-kiosk-zone="info">
         <h1 ref={headingRef} tabIndex={-1} className="k-hi">{t('worker.hi', { name: worker.display_name })}</h1>
-        <StatusBlock worker={worker} serverNow={serverNow} timeZone={timeZone} />
+        <StatusBlock worker={worker} serverNow={serverNow} timeZone={timeZone} aside={earlyInInfo ? earlyButton : undefined} />
         {!((!landscape || compact) && !busy && leaving) ? <HoursSummaryBlock worker={worker} serverNow={serverNow} /> : null}
         {notice && noticeAbove ? <div className="k-notice" data-kiosk-notice="">{notice}</div> : null}
         {noticeAbove ? cutoffNotice : null}
@@ -346,7 +378,7 @@ export function WorkerScreen({
         <div className="k-a-lift" aria-hidden="true" />
         {/* Band B's empty left half, so the actions above never move for it (4.22, UI-07). */}
         <BottomRow
-          left={onPayStub ? <PayStubButton busy={payStubBusy} onClick={onPayStub} /> : switchInBandB ? switchButton : undefined}
+          left={onPayStub ? <PayStubButton busy={payStubBusy} onClick={onPayStub} /> : switchInBandB ? switchButton : earlyInBandB ? earlyButton : undefined}
           right={<ExitButton onClick={onExit} />}
         />
       </section>

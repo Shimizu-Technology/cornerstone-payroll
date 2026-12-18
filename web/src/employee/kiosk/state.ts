@@ -152,13 +152,27 @@ export interface StillHere {
   limit: boolean;
 }
 
-export type WorkerView = 'actions' | 'breakType' | 'mealQuestion' | 'breakCheck' | 'shiftCheck' | 'shortCheck' | 'switchWork';
+export type WorkerView =
+  | 'actions'
+  | 'breakType'
+  | 'mealQuestion'
+  | 'breakCheck'
+  | 'shiftCheck'
+  | 'shortCheck'
+  | 'switchWork'
+  | 'stoppedEarlier';
 
 /** A saved mid-shift work switch, shown on the Switch work screen until the worker is done (AP-2). */
 export interface SwitchedWork {
   name: string;
   /** The server's switch time (ISO). */
   at: string;
+}
+
+/** A saved "I stopped earlier" (AP-2b), shown until the worker is done. Server times (ISO). */
+export interface StoppedEarly {
+  stoppedAt: string;
+  breakEndedAt: string | null;
 }
 
 export type KioskState =
@@ -247,6 +261,8 @@ export interface WorkerState {
   stillHere: StillHere | null;
   /** Switch work saved: the Switch work screen shows the confirmation (AP-2). */
   switched?: SwitchedWork | null;
+  /** "I stopped earlier" saved (AP-2b): the worker is clocked out; Done, Exit and time-outs never say nothing changed. */
+  stoppedEarly?: StoppedEarly | null;
 }
 
 export interface KioskConfig {
@@ -322,6 +338,7 @@ export type KioskEvent =
   /** A worker-screen result that changes nothing else, such as a pay stub request (#880). */
   | { type: 'NOTICE'; notice: WorkerNotice }
   | { type: 'SWITCH_WORK_OK'; token: string; switched: SwitchedWork; workSwitch: KioskWorker['work_switch'] }
+  | { type: 'STOPPED_EARLIER_OK'; token: string; saved: StoppedEarly }
   | { type: 'CHECK_ANSWER'; answer: 'still_working' | 'still_on_break' | 'forgot_break_end' }
   | { type: 'START_COUNTDOWN'; pending: PendingAction; now: number }
   | { type: 'BEGIN_SAVE'; pending: PendingAction; now: number; atServerMs?: number | null }
@@ -418,7 +435,7 @@ export function screenKey(state: KioskState): string {
     case 'checking':
       return `idle:${state.entry.step}`;
     case 'worker':
-      return `worker:${state.view}:${state.page}${state.switched ? ':switched' : ''}`;
+      return `worker:${state.view}:${state.page}${state.switched ? ':switched' : ''}${state.stoppedEarly ? ':stopped' : ''}`;
     case 'stop':
       return `stop:${state.reason}:${state.managerLock ? 'lock' : state.requiresManager ? 'hold' : ''}`;
     default:
@@ -761,16 +778,38 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
           over30: event.over30 ?? false,
           chained: false,
           switched: null,
+          stoppedEarly: null,
         },
       };
 
+    // A saved earlier stop has nothing to go back to: only Done, Exit or a time-out leave it.
     case 'BACK':
-      if (state.kind !== 'worker' || state.stillHere || state.view === 'actions') return model;
-      return { ...model, state: { ...state, view: 'actions', notice: null, over30: false, chained: false, mealKind: null, switched: null } };
+      if (state.kind !== 'worker' || state.stillHere || state.view === 'actions' || state.stoppedEarly) return model;
+      return {
+        ...model,
+        state: { ...state, view: 'actions', notice: null, over30: false, chained: false, mealKind: null, switched: null, stoppedEarly: null },
+      };
 
     case 'NOTICE':
-      if (state.kind !== 'worker' || (state.view !== 'actions' && state.view !== 'switchWork')) return model;
+      if (state.kind !== 'worker' || (state.view !== 'actions' && state.view !== 'switchWork' && state.view !== 'stoppedEarlier')) return model;
       return { ...model, state: { ...state, notice: event.notice } };
+
+    // "I stopped earlier" saved (AP-2b): the worker is clocked out at the stated time. The same
+    // screen confirms it, and the worker fields say clocked out, so nothing offers a punch.
+    case 'STOPPED_EARLIER_OK': {
+      if (state.kind !== 'worker' || state.session.token !== event.token || state.stoppedEarly) return model;
+      if (state.view !== 'stoppedEarlier') return model;
+      const worker: KioskWorker = {
+        ...state.session.data.worker,
+        status: 'clocked_out',
+        active_shift: null,
+        active_break: null,
+        work_switch: null,
+        stop_earlier: null,
+      };
+      const session = { ...state.session, data: { ...state.session.data, worker } };
+      return { ...model, state: { ...state, session, notice: null, stoppedEarly: event.saved } };
+    }
 
     // Switch work saved (AP-2): the session stays open and the same screen confirms it.
     // It also lands if the worker went Back while it was saving, as long as the same
