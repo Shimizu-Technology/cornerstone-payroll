@@ -555,7 +555,7 @@ function SavedPayeesPage() {
           checking={checking}
           gate={gate}
           returnFocusRef={returnFocus}
-          onClose={() => setPayeeDialog(null)}
+          onClose={(unconfirmed) => { setPayeeDialog(null); if (unconfirmed) void reload(); }}
           onSaved={(payee, existing) => void savedPayee(payee, existing)}
           onRefresh={refreshFromDialog}
         />
@@ -567,7 +567,7 @@ function SavedPayeesPage() {
           checking={checking}
           gate={gate}
           returnFocusRef={returnFocus}
-          onClose={() => setTemplateDialog(null)}
+          onClose={(unconfirmed) => { setTemplateDialog(null); if (unconfirmed) void reload(); }}
           onSaved={(template) => void savedTemplate(template)}
           createPayee={addPayeeFromTemplate}
           onRefresh={refreshFromDialog}
@@ -608,7 +608,8 @@ type FormDialogProps = {
   /** The page's gate. A save reads it at the moment it's asked for. */
   gate: WriteGate;
   returnFocusRef: RefObject<HTMLElement | null>;
-  onClose: () => void;
+  /** Closes the form. `unconfirmed`: a save from it got no answer, so the page reloads to show what was saved. */
+  onClose: (unconfirmed: boolean) => void;
   /** Reloads the lists and resolves with them; rejects when that fails, so the dialog can say so. */
   onRefresh: () => Promise<Lists>;
 };
@@ -642,26 +643,21 @@ function useDialogRefresh(onRefresh: FormDialogProps['onRefresh'], setProblem: (
 }
 
 /**
- * After an edit's save got no answer, the form's starting copy may no longer
- * be what's saved, and an edit sends only what differs from it. So the form
- * offers no other save: its Refresh reloads the list and closes the form, and
- * the record opened again starts from what was saved.
+ * An edit's save got no answer, so it may have saved. An edit always sends
+ * every field the form shows, so saving again stores exactly what the form
+ * shows whatever the first save did; Cancel reloads the list to show what was saved.
  */
 function unconfirmedEditProblem(kind: 'payee' | 'template', addedPayeeName: string | null = null): SavedPayeeError {
   const added = addedPayeeName ? `“${addedPayeeName}” was added to saved payees.` : null;
   return {
-    message: [added, `Payroll couldn’t confirm whether the ${kind} was saved. Refresh to see what was saved, then open the ${kind} again to make more changes.`].filter(Boolean).join(' '),
-    needsRefresh: true,
+    message: [added, `Payroll couldn’t confirm whether the ${kind} was saved. Save again to save it as shown here, or Cancel to check the list.`].filter(Boolean).join(' '),
+    needsRefresh: false,
     validation: [],
   };
 }
 
-/** The fields of `input` that differ from what the form opened with. */
-function changedFields<T extends object>(input: T, original: { [K in keyof T]?: T[K] }): Partial<T> {
-  return Object.fromEntries(Object.entries(input).filter(([field, value]) => original[field as keyof T] !== value)) as Partial<T>;
-}
-
-const TEMPLATE_UNCONFIRMED = 'Payroll couldn’t confirm whether the template was saved.';
+const unconfirmedText = (kind: 'payee' | 'template') => `Payroll couldn’t confirm whether the ${kind} was saved.`;
+const TEMPLATE_UNCONFIRMED = unconfirmedText('template');
 
 /**
  * Only an answer from the server (a 4xx, or maintenance) means a save was
@@ -672,13 +668,14 @@ function saveUnconfirmed(error: unknown): boolean {
   return error.status >= 500 && !error.isWriteMaintenance;
 }
 
-function NoLongerAllowed({ addedPayeeName, unconfirmed = false }: { addedPayeeName?: string | null; unconfirmed?: boolean }) {
+/** `unconfirmed`: a save from this form got no answer, so it may have saved; this never says nothing was saved. */
+function NoLongerAllowed({ kind, addedPayeeName, unconfirmed = false }: { kind: 'payee' | 'template'; addedPayeeName?: string | null; unconfirmed?: boolean }) {
   const added = addedPayeeName ? `“${addedPayeeName}” was added to saved payees.` : null;
   return (
     <p role="alert" className="rounded-xl border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-900">
       You no longer have access to change saved payees for this client, so this form can’t be saved.{' '}
       {unconfirmed
-        ? [added, `${TEMPLATE_UNCONFIRMED} Close this and check the Templates list before trying again.`].filter(Boolean).join(' ')
+        ? [added, `${unconfirmedText(kind)} Close this and check the ${kind === 'payee' ? 'Payees' : 'Templates'} list before trying again.`].filter(Boolean).join(' ')
         : addedPayeeName ? `“${addedPayeeName}” was added to saved payees, but the template was not saved.` : 'Nothing was saved.'}
     </p>
   );
@@ -707,35 +704,26 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
   const [type, setType] = useState<NonEmployeeCheckType | ''>(payee?.default_check_type ?? '');
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
-  // An edit's save got no answer: this form's starting copy may be out of date, so it can't save again.
-  const [staleEdit, setStaleEdit] = useState(false);
+  // A save from this form got no answer, so it may have saved. It stays set: a later refusal doesn't undo that one.
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const savingRef = useRef(false);
-  const { notify } = useFeedback();
   const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
-  const refreshForm = async () => {
-    const fresh = await refresh();
-    if (fresh && staleEdit) {
-      notify({ tone: 'info', message: `List refreshed. Open ${payee!.name} again to see what was saved.` });
-      onClose();
-    }
-  };
+  const close = () => onClose(unconfirmed);
   const errors = fieldErrors(problem);
   const locked = saving || !allowed;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (savingRef.current || staleEdit || !gate.canWrite()) return;
+    if (savingRef.current || !gate.canWrite()) return;
     if (!name.trim()) { setProblem({ message: 'Name can’t be blank', needsRefresh: false, validation: ['Name can’t be blank'] }); return; }
+    // An edit sends every field shown, changed or not: the server stores exactly what the form shows, and writes nothing when that's already saved.
     const input: CheckPayeeInput = { name, default_check_type: type || null };
-    // An edit sends only what changed here, so a form opened on an older copy can't undo someone else's change.
-    const changes = payee ? changedFields(input, { name: payee.name, default_check_type: payee.default_check_type }) : input;
-    if (Object.keys(changes).length === 0) { onClose(); return; }
     savingRef.current = true;
     setSaving(true);
     setProblem(null);
     try {
       if (payee) {
-        const result = await checkPayeesApi.update(payee.id, changes);
+        const result = await checkPayeesApi.update(payee.id, input);
         onSaved(result.check_payee, false);
       } else {
         const result = await checkPayeesApi.create(input);
@@ -743,7 +731,7 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
       }
     } catch (err) {
       if (payee && saveUnconfirmed(err)) {
-        setStaleEdit(true);
+        setUnconfirmed(true);
         setProblem(unconfirmedEditProblem('payee'));
       } else {
         setProblem(savedPayeeError(err, 'The payee could not be saved.'));
@@ -755,7 +743,7 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
   };
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }} returnFocusRef={returnFocusRef}>
+    <Dialog open onOpenChange={(open) => { if (!open && !saving) close(); }} returnFocusRef={returnFocusRef}>
       <DialogContent className="w-full sm:max-w-lg">
         <form onSubmit={(event) => void submit(event)} className="space-y-4" noValidate>
           <DialogHeader>
@@ -771,11 +759,11 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
             <option value="">No default</option>
             {PAYMENT_TYPES.map((item) => <option key={item} value={item}>{paymentTypeLabel(item)}</option>)}
           </Select>
-          {!allowed && <NoLongerAllowed />}
-          <Refusal problem={problem} onRefresh={() => void refreshForm()} refreshing={refreshing} fieldsShown={['name', 'default_check_type']} />
+          {!allowed && <NoLongerAllowed kind="payee" unconfirmed={unconfirmed} />}
+          <Refusal problem={problem} onRefresh={() => void refresh()} refreshing={refreshing} fieldsShown={['name', 'default_check_type']} />
           <DialogFooter className="gap-2">
-            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>{allowed ? 'Cancel' : 'Close'}</Button>
-            {allowed && <Button type="submit" loading={saving} disabled={checking || staleEdit}>{payee ? 'Save changes' : 'Add payee'}</Button>}
+            <Button type="button" variant="outline" disabled={saving} onClick={close}>{allowed ? 'Cancel' : 'Close'}</Button>
+            {allowed && <Button type="submit" loading={saving} disabled={checking}>{payee ? 'Save changes' : 'Add payee'}</Button>}
           </DialogFooter>
         </form>
       </DialogContent>
@@ -804,26 +792,19 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
   const [addedPayee, setAddedPayee] = useState<{ id: number; name: string; type: NonEmployeeCheckType | null } | null>(null);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
-  // The last save got no answer, so it may have saved.
+  // A save from this form got no answer, so it may have saved. It stays set: a later refusal doesn't undo that one.
   const [unconfirmed, setUnconfirmed] = useState(false);
-  // After an edit's save got no answer, this form's starting copy may be out of date, so it can't save again.
-  const staleEdit = unconfirmed && Boolean(template);
   // The saved payees from the form's last successful refresh: the one list the chosen payee is checked against.
   const [checkedPayees, setCheckedPayees] = useState<CheckPayee[] | undefined>(undefined);
   // A refresh failed, so the chosen payee couldn't be checked: no save until one succeeds.
   const [payeeUnchecked, setPayeeUnchecked] = useState(false);
   const savingRef = useRef(false);
-  const { notify } = useFeedback();
   const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
+  const close = () => onClose(unconfirmed);
   const refreshAll = async () => {
     const fresh = await refresh();
     if (fresh === undefined) return;
     if (fresh === null) { setPayeeUnchecked(true); return; }
-    if (staleEdit) {
-      notify({ tone: 'info', message: `List refreshed. Open ${template!.name} again to see what was saved.` });
-      onClose();
-      return;
-    }
     setPayeeUnchecked(false);
     setCheckedPayees(fresh.payees);
   };
@@ -835,9 +816,11 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (savingRef.current || staleEdit || payeeUnchecked || !gate.canWrite()) return;
+    if (savingRef.current || payeeUnchecked || !gate.canWrite()) return;
     const missing = [!name.trim() && 'Name can’t be blank', !payee && 'Check payee must be one of this client’s saved payees'].filter(Boolean) as string[];
     if (missing.length) { setProblem({ message: missing.join(' '), needsRefresh: false, validation: missing }); return; }
+    // An edit sends every field shown, changed or not (the payee too): the server stores exactly what
+    // the form shows, and writes nothing when that's already saved.
     const input: CheckPaymentTemplateInput = {
       name,
       check_payee_id: payee!.id,
@@ -846,30 +829,17 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
       memo_pattern: memo,
       default_description: description,
     };
-    // An edit sends only what changed here, so a form opened on an older copy can't undo someone else's change.
-    const changes = template
-      ? changedFields(input, {
-        name: template.name,
-        check_payee_id: template.check_payee_id,
-        check_type: template.check_type,
-        payment_period_type: template.payment_period_type,
-        memo_pattern: template.memo_pattern ?? '',
-        default_description: template.default_description ?? '',
-      })
-      : input;
-    if (Object.keys(changes).length === 0) { onClose(); return; }
     savingRef.current = true;
     setSaving(true);
     setProblem(null);
-    setUnconfirmed(false);
     try {
       const result = template
-        ? await checkPaymentTemplatesApi.update(template.id, changes)
+        ? await checkPaymentTemplatesApi.update(template.id, input)
         : await checkPaymentTemplatesApi.create(input);
       onSaved(result.check_payment_template);
     } catch (err) {
       const lost = saveUnconfirmed(err);
-      setUnconfirmed(lost);
+      if (lost) setUnconfirmed(true);
       setProblem(lost && template
         ? unconfirmedEditProblem('template', addedPayee?.name ?? null)
         : templateNotSaved(savedPayeeError(err, 'The template could not be saved.'), addedPayee?.name ?? null, lost));
@@ -880,7 +850,7 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
   };
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }} returnFocusRef={returnFocusRef}>
+    <Dialog open onOpenChange={(open) => { if (!open && !saving) close(); }} returnFocusRef={returnFocusRef}>
       <DialogContent className="w-full sm:max-w-xl">
         <form onSubmit={(event) => void submit(event)} className="space-y-4" noValidate>
           <DialogHeader>
@@ -960,7 +930,7 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
             />
             {errors.default_description && <p id={`${descriptionId}-error`} className="text-sm text-danger-600">{errors.default_description}</p>}
           </div>
-          {!allowed && <NoLongerAllowed addedPayeeName={addedPayee?.name} unconfirmed={unconfirmed} />}
+          {!allowed && <NoLongerAllowed kind="template" addedPayeeName={addedPayee?.name} unconfirmed={unconfirmed} />}
           <Refusal
             problem={problem}
             onRefresh={() => void refreshAll()}
@@ -968,8 +938,8 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
             fieldsShown={['name', 'check_payee', 'check_type', 'payment_period_type', 'memo_pattern', 'default_description']}
           />
           <DialogFooter className="gap-2">
-            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>{allowed ? 'Cancel' : 'Close'}</Button>
-            {allowed && <Button type="submit" loading={saving} disabled={checking || staleEdit || payeeUnchecked}>{template ? 'Save changes' : 'Add template'}</Button>}
+            <Button type="button" variant="outline" disabled={saving} onClick={close}>{allowed ? 'Cancel' : 'Close'}</Button>
+            {allowed && <Button type="submit" loading={saving} disabled={checking || payeeUnchecked}>{template ? 'Save changes' : 'Add template'}</Button>}
           </DialogFooter>
         </form>
       </DialogContent>

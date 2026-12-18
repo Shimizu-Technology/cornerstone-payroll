@@ -138,7 +138,7 @@ describe('Saved payees & templates', () => {
     expect(name.value).toBe('Island Power Co');
     fireEvent.change(name, { target: { value: 'Treasurer of Guam' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(mocks.payees.update).toHaveBeenCalledWith(2, { name: 'Treasurer of Guam' }));
+    await waitFor(() => expect(mocks.payees.update).toHaveBeenCalledWith(2, { name: 'Treasurer of Guam', default_check_type: 'vendor' }));
     expect(await within(dialog).findByText('Name is already a saved payee')).toBeTruthy();
     expect(name.getAttribute('aria-invalid')).toBe('true');
     expect(screen.getByRole('dialog')).toBeTruthy();
@@ -482,8 +482,8 @@ describe('Saved payees & templates', () => {
     fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Power bill monthly' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(mocks.templates.update).toHaveBeenCalledTimes(1));
-    // Only the name changed: the payee is not sent, so it can't move to "ABC Power".
-    expect(mocks.templates.update).toHaveBeenCalledWith(20, { name: 'Power bill monthly' });
+    // The whole form is sent, with the payee it shows: "Power", never "ABC Power".
+    expect(mocks.templates.update).toHaveBeenCalledWith(20, expect.objectContaining({ name: 'Power bill monthly', check_payee_id: 8 }));
   });
 
   it('locks the template form when "Refresh payees" after a refused add says the user can no longer make changes', async () => {
@@ -734,7 +734,7 @@ describe('Saved payees & templates', () => {
     expect(screen.queryByRole('button', { name: /Add template/ })).toBeNull();
   });
 
-  it('reopens a just-saved template with what was saved, and an edit sends only what changed', async () => {
+  it('reopens a just-saved template with what was saved, and an edit sends the whole form', async () => {
     mocks.templates.update.mockResolvedValueOnce({ check_payment_template: { ...TEMPLATES[0], check_type: 'vendor' } })
       .mockResolvedValueOnce({ check_payment_template: { ...TEMPLATES[0], name: 'GRT monthly v2', check_type: 'vendor' } });
     renderPage('/checks-payments/saved-payees?view=templates');
@@ -749,7 +749,9 @@ describe('Saved payees & templates', () => {
     mocks.payees.list.mockReturnValueOnce(slowPayees.promise);
     mocks.templates.list.mockReturnValueOnce(slowTemplates.promise);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(mocks.templates.update).toHaveBeenCalledWith(10, { check_type: 'vendor' }));
+    await waitFor(() => expect(mocks.templates.update).toHaveBeenCalledWith(10, {
+      name: 'GRT monthly', check_payee_id: 1, check_type: 'vendor', payment_period_type: 'month', memo_pattern: '{Month} {Year} GRT', default_description: 'Gross receipts tax',
+    }));
     await screen.findByText('Saved template GRT monthly.');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
@@ -765,17 +767,19 @@ describe('Saved payees & templates', () => {
     await waitFor(() => expect((within(dialog).getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(mocks.templates.update).toHaveBeenCalledTimes(2));
-    expect(mocks.templates.update).toHaveBeenLastCalledWith(10, { name: 'GRT monthly v2' });
+    expect(mocks.templates.update).toHaveBeenLastCalledWith(10, expect.objectContaining({ name: 'GRT monthly v2', check_type: 'vendor' }));
   });
 
-  it('closes an unchanged edit without sending anything', async () => {
+  it('sends an unchanged edit too, and shows the normal saved message', async () => {
+    mocks.payees.update.mockResolvedValue({ check_payee: PAYEES[1] });
     renderPage();
     await screen.findByText('Island Power Co', { selector: 'p' });
     fireEvent.click(screen.getByRole('button', { name: 'Edit Island Power Co' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(mocks.payees.update).toHaveBeenCalledWith(2, { name: 'Island Power Co', default_check_type: 'vendor' }));
+    expect(await screen.findByText('Saved Island Power Co.')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    expect(mocks.payees.update).not.toHaveBeenCalled();
   });
 
   it('gives row actions a 44px touch target on phones', async () => {
@@ -953,98 +957,50 @@ describe('Saved payees & templates', () => {
     const lostConnection = () => new ApiError('The connection was interrupted. Check your internet connection and whether your changes were saved before trying again.', 0);
     const NORTH = payee(4, 'Island Power North', { default_check_type: 'vendor' });
 
-    it('closes a template edit whose save got no answer on Refresh, so a later edit starts from what was saved', async () => {
+    it('keeps a template edit open after a lost save, and saving again sends the whole form', async () => {
       setLists({ payees: [...PAYEES, NORTH] });
-      // The server moves "Power bill" to Island Power North, but the answer is lost.
-      mocks.templates.update.mockRejectedValueOnce(lostConnection());
-      renderPage('/checks-payments/saved-payees?view=templates');
-      await screen.findByText('GRT monthly');
-      fireEvent.click(screen.getByRole('button', { name: 'Edit Power bill' }));
-      let dialog = await screen.findByRole('dialog');
-      let payeeField = within(dialog).getByRole('combobox', { name: 'Payee' }) as HTMLInputElement;
-      fireEvent.focus(payeeField);
-      fireEvent.change(payeeField, { target: { value: 'Island Power North' } });
-      fireEvent.click(await within(dialog).findByRole('option', { name: /Island Power North/ }));
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
-      expect(await within(dialog).findByText('Payroll couldn’t confirm whether the template was saved. Refresh to see what was saved, then open the template again to make more changes.')).toBeTruthy();
-      expect(mocks.templates.update).toHaveBeenLastCalledWith(11, { check_payee_id: 4 });
-      // No second save against the copy the form opened with.
-      const save = within(dialog).getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
-      expect(save.disabled).toBe(true);
-      fireEvent.focus(payeeField);
-      fireEvent.change(payeeField, { target: { value: 'Island Power Co' } });
-      fireEvent.click(await within(dialog).findByRole('option', { name: /^Island Power Co/ }));
-      fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Electricity' } });
-      fireEvent.submit(save.closest('form')!);
-      expect(mocks.templates.update).toHaveBeenCalledTimes(1);
-
-      setLists({ payees: [...PAYEES, NORTH], templates: [TEMPLATES[0], { ...TEMPLATES[1], check_payee_id: 4, payee_name: 'Island Power North' }, TEMPLATES[2]] });
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      expect(await screen.findByText('List refreshed. Open Power bill again to see what was saved.')).toBeTruthy();
-
-      // Opened again, it starts from what was saved, so moving it back is sent.
-      mocks.templates.update.mockResolvedValueOnce({ check_payment_template: template(11, 'Electricity', 2, 'Island Power Co', { check_type: 'vendor', payment_period_type: 'none', memo_pattern: null, memo_example: null, default_description: null }) });
-      fireEvent.click(screen.getByRole('button', { name: 'Edit Power bill' }));
-      dialog = await screen.findByRole('dialog');
-      payeeField = within(dialog).getByRole('combobox', { name: 'Payee' }) as HTMLInputElement;
-      expect(payeeField.value).toBe('Island Power North');
-      fireEvent.focus(payeeField);
-      fireEvent.change(payeeField, { target: { value: 'Island Power Co' } });
-      fireEvent.click(await within(dialog).findByRole('option', { name: /^Island Power Co/ }));
-      fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Electricity' } });
-      await waitFor(() => expect((within(dialog).getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(false));
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
-      await waitFor(() => expect(mocks.templates.update).toHaveBeenCalledTimes(2));
-      expect(mocks.templates.update).toHaveBeenLastCalledWith(11, { name: 'Electricity', check_payee_id: 2 });
-    });
-
-    it('keeps a template edit open after a lost save when its Refresh fails, still with no save offered', async () => {
-      mocks.templates.update.mockRejectedValueOnce(new ApiError('The server could not complete this request.', 500));
+      mocks.templates.update.mockRejectedValueOnce(lostConnection())
+        .mockResolvedValueOnce({ check_payment_template: template(11, 'Electricity', 2, 'Island Power Co', { check_type: 'vendor', payment_period_type: 'none', memo_pattern: null, memo_example: null, default_description: null }) });
       renderPage('/checks-payments/saved-payees?view=templates');
       await screen.findByText('GRT monthly');
       fireEvent.click(screen.getByRole('button', { name: 'Edit Power bill' }));
       const dialog = await screen.findByRole('dialog');
+      const payeeField = within(dialog).getByRole('combobox', { name: 'Payee' }) as HTMLInputElement;
+      fireEvent.focus(payeeField);
+      fireEvent.change(payeeField, { target: { value: 'Island Power North' } });
+      fireEvent.click(await within(dialog).findByRole('option', { name: /Island Power North/ }));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+      expect(await within(dialog).findByText('Payroll couldn’t confirm whether the template was saved. Save again to save it as shown here, or Cancel to check the list.')).toBeTruthy();
+      expect(mocks.templates.update).toHaveBeenLastCalledWith(11, expect.objectContaining({ check_payee_id: 4 }));
+
+      // Moved back and renamed in the same form: the payee shown is sent, whatever the first save did.
+      fireEvent.focus(payeeField);
+      fireEvent.change(payeeField, { target: { value: 'Island Power Co' } });
+      fireEvent.click(await within(dialog).findByRole('option', { name: /^Island Power Co/ }));
       fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Electricity' } });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
-      await within(dialog).findByText(/couldn’t confirm whether the template was saved/);
-      mocks.payees.list.mockRejectedValueOnce(lostConnection());
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
-      expect(await within(dialog).findByText(/^Refresh failed:/)).toBeTruthy();
-      expect(screen.getByRole('dialog')).toBe(dialog);
-      expect((within(dialog).getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(true);
+      await waitFor(() => expect(mocks.templates.update).toHaveBeenCalledTimes(2));
+      expect(mocks.templates.update).toHaveBeenLastCalledWith(11, {
+        name: 'Electricity', check_payee_id: 2, check_type: 'vendor', payment_period_type: 'none', memo_pattern: '', default_description: '',
+      });
+      expect(await screen.findByText('Saved template Electricity.')).toBeTruthy();
     });
 
-    it('closes a payee edit whose save got no answer on Refresh, so changing the name back is sent', async () => {
-      mocks.payees.update.mockRejectedValueOnce(lostConnection());
+    it('keeps a payee edit open after a lost save, and changing the name back is sent', async () => {
+      mocks.payees.update.mockRejectedValueOnce(lostConnection())
+        .mockResolvedValueOnce({ check_payee: payee(2, 'Island Power Co', { default_check_type: 'vendor' }) });
       renderPage();
       await screen.findByText('Island Power Co', { selector: 'p' });
       fireEvent.click(screen.getByRole('button', { name: 'Edit Island Power Co' }));
-      let dialog = await screen.findByRole('dialog');
+      const dialog = await screen.findByRole('dialog');
       fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Island Power North' } });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
-      expect(await within(dialog).findByText('Payroll couldn’t confirm whether the payee was saved. Refresh to see what was saved, then open the payee again to make more changes.')).toBeTruthy();
-      const save = within(dialog).getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
-      expect(save.disabled).toBe(true);
-      fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Island Power Co' } });
-      fireEvent.submit(save.closest('form')!);
-      // A no-change edit closes the form; a stale one must not, nor save.
-      expect(screen.getByRole('dialog')).toBe(dialog);
-      expect(mocks.payees.update).toHaveBeenCalledTimes(1);
-
-      setLists({ payees: [PAYEES[0], payee(2, 'Island Power North', { default_check_type: 'vendor' }), PAYEES[2]] });
-      fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-      expect(await screen.findByText('List refreshed. Open Island Power Co again to see what was saved.')).toBeTruthy();
-
-      mocks.payees.update.mockResolvedValueOnce({ check_payee: payee(2, 'Island Power Co', { default_check_type: 'vendor' }) });
-      fireEvent.click(await screen.findByRole('button', { name: 'Edit Island Power North' }));
-      dialog = await screen.findByRole('dialog');
-      expect((within(dialog).getByLabelText('Name') as HTMLInputElement).value).toBe('Island Power North');
+      expect(await within(dialog).findByText('Payroll couldn’t confirm whether the payee was saved. Save again to save it as shown here, or Cancel to check the list.')).toBeTruthy();
       fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Island Power Co' } });
       fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
       await waitFor(() => expect(mocks.payees.update).toHaveBeenCalledTimes(2));
-      expect(mocks.payees.update).toHaveBeenLastCalledWith(2, { name: 'Island Power Co' });
+      expect(mocks.payees.update).toHaveBeenLastCalledWith(2, { name: 'Island Power Co', default_check_type: 'vendor' });
+      expect(await screen.findByText('Saved Island Power Co.')).toBeTruthy();
     });
 
     async function addAfterConflict() {
@@ -1103,6 +1059,192 @@ describe('Saved payees & templates', () => {
       expect(within(dialog).queryByText(/Couldn’t check the payee/)).toBeNull();
       expect(payeeField.value).toBe('');
       expect(mocks.templates.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('round 8: an edit sends the whole form', () => {
+    const lostConnection = () => new ApiError('The connection was interrupted. Check your internet connection and whether your changes were saved before trying again.', 0);
+    const NORTH = payee(4, 'Island Power North', { default_check_type: 'vendor' });
+
+    /**
+     * A small server: updates apply to its records, a lost answer still saves,
+     * and the page's own list reloads can be made to fail so the page keeps the
+     * copy it had (the picker's payee list always answers).
+     */
+    function fakeServer({ payees = [...PAYEES, NORTH], templates = TEMPLATES } = {}) {
+      const server = {
+        payees: payees.map((item) => ({ ...item })) as Array<ReturnType<typeof payee>>,
+        templates: templates.map((item) => ({ ...item })) as Array<ReturnType<typeof template>>,
+        loseNextAnswer: false,
+        pageListsFail: false,
+      };
+      const answer = <T,>(record: T) => {
+        if (server.loseNextAnswer) { server.loseNextAnswer = false; return Promise.reject(lostConnection()); }
+        return Promise.resolve(record);
+      };
+      mocks.payees.list.mockImplementation((options?: { includeInactive?: boolean }) => (
+        options?.includeInactive && server.pageListsFail
+          ? Promise.reject(lostConnection())
+          : Promise.resolve({ check_payees: server.payees.map((item) => ({ ...item })), can_manage: true })
+      ));
+      mocks.templates.list.mockImplementation(() => (server.pageListsFail
+        ? Promise.reject(lostConnection())
+        : Promise.resolve({ check_payment_templates: server.templates.map((item) => ({ ...item })), memo_placeholders: [], can_manage: true })));
+      mocks.payees.update.mockImplementation((id: number, input: Record<string, unknown>) => {
+        const index = server.payees.findIndex((item) => item.id === id);
+        server.payees[index] = { ...server.payees[index], ...input } as ReturnType<typeof payee>;
+        return answer({ check_payee: { ...server.payees[index] } });
+      });
+      mocks.templates.update.mockImplementation((id: number, input: Record<string, unknown>) => {
+        const index = server.templates.findIndex((item) => item.id === id);
+        const next = { ...server.templates[index], ...input } as ReturnType<typeof template>;
+        if ('check_payee_id' in input) next.payee_name = server.payees.find((item) => item.id === input.check_payee_id)!.name;
+        server.templates[index] = next;
+        return answer({ check_payment_template: { ...next } });
+      });
+      return server;
+    }
+
+    async function choosePayee(dialog: HTMLElement, name: RegExp, typed: string) {
+      const field = within(dialog).getByRole('combobox', { name: 'Payee' }) as HTMLInputElement;
+      fireEvent.focus(field);
+      fireEvent.change(field, { target: { value: typed } });
+      fireEvent.click(await within(dialog).findByRole('option', { name }));
+    }
+
+    it('moves a template back to its payee after a lost save, Cancel and reopen on a stale page (Codex round 8)', async () => {
+      const server = fakeServer();
+      renderPage('/checks-payments/saved-payees?view=templates');
+      await screen.findByText('GRT monthly');
+
+      // Move "Power bill" to payee 4; the server saves it but the answer is lost.
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Power bill' }));
+      let dialog = await screen.findByRole('dialog');
+      await choosePayee(dialog, /Island Power North/, 'Island Power North');
+      server.loseNextAnswer = true;
+      server.pageListsFail = true;
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+      await within(dialog).findByText(/couldn’t confirm whether the template was saved/);
+      expect(server.templates[1].check_payee_id).toBe(4);
+
+      // Cancel; the page's reload fails, so it still holds the old copy.
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await screen.findByText(/Check your internet connection/, { selector: 'span' });
+
+      // Reopened: the form shows payee 2. Choose 4, then 2 again, rename, save.
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Power bill' }));
+      dialog = await screen.findByRole('dialog');
+      expect((within(dialog).getByRole('combobox', { name: 'Payee' }) as HTMLInputElement).value).toBe('Island Power Co');
+      await choosePayee(dialog, /Island Power North/, 'Island Power North');
+      await choosePayee(dialog, /^Island Power Co/, 'Island Power Co');
+      fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Electricity' } });
+      await waitFor(() => expect((within(dialog).getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+      await screen.findByText('Saved template Electricity.');
+
+      expect(mocks.templates.update).toHaveBeenLastCalledWith(11, expect.objectContaining({ name: 'Electricity', check_payee_id: 2 }));
+      expect(server.templates[1]).toMatchObject({ name: 'Electricity', check_payee_id: 2, payee_name: 'Island Power Co' });
+    });
+
+    it('renames a payee back after a lost save, Cancel and reopen on a stale page, even with no visible change', async () => {
+      const server = fakeServer();
+      renderPage();
+      await screen.findByText('Island Power Co', { selector: 'p' });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Island Power Co' }));
+      let dialog = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Island Power South' } });
+      server.loseNextAnswer = true;
+      server.pageListsFail = true;
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+      await within(dialog).findByText(/couldn’t confirm whether the payee was saved/);
+      expect(server.payees[1].name).toBe('Island Power South');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      // The page still shows the old name. Saving it as shown puts the old name back.
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Island Power Co' }));
+      dialog = await screen.findByRole('dialog');
+      expect((within(dialog).getByLabelText('Name') as HTMLInputElement).value).toBe('Island Power Co');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+      await screen.findByText('Saved Island Power Co.');
+      expect(mocks.payees.update).toHaveBeenLastCalledWith(2, { name: 'Island Power Co', default_check_type: 'vendor' });
+      expect(server.payees[1].name).toBe('Island Power Co');
+    });
+
+    it('reloads the list when a form closes after a lost save, so the page shows what was saved by its current name', async () => {
+      const server = fakeServer();
+      renderPage();
+      await screen.findByText('Island Power Co', { selector: 'p' });
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Island Power Co' }));
+      let dialog = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Electricity' } });
+      server.loseNextAnswer = true;
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+      await within(dialog).findByText(/couldn’t confirm whether the payee was saved/);
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+      expect(await screen.findByText('Electricity', { selector: 'p' })).toBeTruthy();
+      expect(screen.queryByText('Island Power Co', { selector: 'p' })).toBeNull();
+      // Nothing tells staff to reopen the old name.
+      expect(screen.queryByText(/Open Island Power Co again/)).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Electricity' }));
+      dialog = await screen.findByRole('dialog');
+      expect((within(dialog).getByLabelText('Name') as HTMLInputElement).value).toBe('Electricity');
+    });
+
+    it('never closes another template form when the reload after a lost save comes back late', async () => {
+      fakeServer();
+      renderPage('/checks-payments/saved-payees?view=templates');
+      await screen.findByText('GRT monthly');
+      mocks.templates.update.mockRejectedValueOnce(new ApiError('The server could not complete this request.', 500));
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Power bill' }));
+      let dialog = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Electricity' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+      await within(dialog).findByText(/couldn’t confirm whether the template was saved/);
+
+      // Cancel starts a reload that is slow to answer.
+      const slowPayees = deferred<unknown>();
+      const slowTemplates = deferred<unknown>();
+      mocks.payees.list.mockReturnValueOnce(slowPayees.promise);
+      mocks.templates.list.mockReturnValueOnce(slowTemplates.promise);
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      // Another template is opened and edited before it answers.
+      fireEvent.click(screen.getByRole('button', { name: 'Edit GRT monthly' }));
+      dialog = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'GRT monthly (draft)' } });
+      await act(async () => {
+        slowPayees.resolve({ check_payees: PAYEES, can_manage: true });
+        slowTemplates.resolve({ check_payment_templates: TEMPLATES, memo_placeholders: [], can_manage: true });
+        await Promise.all([slowPayees.promise, slowTemplates.promise]);
+      });
+      expect(screen.getByRole('dialog')).toBe(dialog);
+      expect((within(dialog).getByLabelText('Template name') as HTMLInputElement).value).toBe('GRT monthly (draft)');
+    });
+
+    it('keeps the “couldn’t confirm” wording in the payee form when a later refresh says access ended and the other list fails', async () => {
+      mocks.payees.update.mockRejectedValueOnce(lostConnection()).mockRejectedValueOnce(conflict());
+      renderPage();
+      await screen.findByText('Island Power Co', { selector: 'p' });
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Island Power Co' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText('Name'), { target: { value: 'Electricity' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+      await within(dialog).findByText(/couldn’t confirm whether the payee was saved/);
+      // Saving again is refused with a 409, which offers a Refresh.
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+      await within(dialog).findByText(/Nothing was saved. Refresh, then try again./);
+
+      mocks.payees.list.mockResolvedValueOnce({ check_payees: PAYEES, can_manage: false });
+      mocks.templates.list.mockRejectedValueOnce(lostConnection());
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
+      const notice = await within(dialog).findByText(/You no longer have access to change saved payees for this client/);
+      expect(notice.textContent).toContain('Payroll couldn’t confirm whether the payee was saved. Close this and check the Payees list before trying again.');
+      expect(notice.textContent).not.toMatch(/Nothing was saved/);
     });
   });
 });
