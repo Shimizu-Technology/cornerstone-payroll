@@ -69,31 +69,45 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled = true, refreshToken
   const requestId = useRef<string | null>(null);
 
   const loading = useRef(false);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+
   const load = useCallback(async (silent = false) => {
+    if (!enabledRef.current) return;
     const seq = ++loadSeq.current;
     loading.current = true;
     try {
       const next = await cutoffApi.get();
-      if (isMounted.current && loadSeq.current === seq) {
+      if (isMounted.current && enabledRef.current && loadSeq.current === seq) {
         setWorkspace(next);
         if (!silent) setError('');
       }
     } catch (err) {
-      if (!isMounted.current || loadSeq.current !== seq) return;
+      if (!isMounted.current || !enabledRef.current || loadSeq.current !== seq) return;
       // Not visible to this viewer: show nothing.
-      if (err instanceof ApiError && err.status === 403) setWorkspace(null);
-      // The review itself was saved, so a failed background refresh keeps the last card.
-      else if (!silent) setError(errorMessage(err));
+      if (err instanceof ApiError && err.status === 403) {
+        setWorkspace(null);
+      } else if (err instanceof ApiError && err.status === 404) {
+        // Cutoff became unavailable while enabled: clear stale controls and show the error even on a silent refresh.
+        setWorkspace(null);
+        setAction(null);
+        setError(errorMessage(err));
+      } else if (!silent) {
+        // The review itself was saved, so a failed background refresh keeps the last card.
+        setError(errorMessage(err));
+      }
     } finally {
       if (loadSeq.current === seq) loading.current = false;
     }
   }, [cutoffApi]);
 
   useEffect(() => {
+    enabledRef.current = enabled;
     if (!enabled) {
       loadSeq.current += 1;
       loading.current = false;
       setWorkspace(null);
+      setAction(null);
       setError('');
       return;
     }
@@ -134,12 +148,13 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled = true, refreshToken
     setError('');
     try {
       const response = await cutoffApi.acknowledge(notice);
-      if (!mounted()) return;
+      if (!mounted() || !enabledRef.current) return;
       setWorkspace((current) => (current ? { ...current, notice: response.notice } : current));
       restartLoad();
     } catch (err) {
-      if (!mounted()) return;
+      if (!mounted() || !enabledRef.current) return;
       if (err instanceof ApiError && err.status === 409) await load();
+      if (!mounted() || !enabledRef.current) return;
       setError(errorMessage(err));
     } finally {
       if (mounted()) setAcknowledging(false);
@@ -186,15 +201,16 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled = true, refreshToken
         request_id: requestId.current,
         expected_notice_version: cutoff.notice_version,
       });
-      if (!mounted()) return;
+      if (!mounted() || !enabledRef.current) return;
       requestId.current = null;
       setWorkspace(next);
       restartLoad();
       setSaved(`${ACTION_LABEL[action]} saved. Workers and managers will see the new cutoff.`);
       setAction(null);
     } catch (err) {
-      if (!mounted()) return;
+      if (!mounted() || !enabledRef.current) return;
       if (err instanceof ApiError && err.status === 409) await load();
+      if (!mounted() || !enabledRef.current) return;
       setError(errorMessage(err));
     } finally {
       if (mounted()) setSaving(false);

@@ -87,6 +87,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
   const pagination = useRef<AbortController | null>(null);
   const [editor, setEditor] = useState<{ kind: 'payment'; proof?: RecordedProof } | { kind: 'wages' } | { kind: 'withdraw'; proof: RecordedProof } | null>(null);
   const [notice, setNotice] = useState('');
+  const [fetchError, setFetchError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const refreshController = useRef<AbortController | null>(null);
   const mounted = useRef(false);
@@ -105,23 +106,28 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
     if (!enabled) {
       setLoadingMore(false);
       setRecording(null);
+      setFetchError('');
       return;
     }
     const controller = new AbortController();
     void remittanceRecording.get(companyId, controller.signal).then((data) => {
       if (controller.signal.aborted) return;
       setLoadingMore(false);
+      setFetchError('');
       setRecording(data);
     }).catch((caught: unknown) => {
       if (controller.signal.aborted) return;
       setLoadingMore(false);
       if (caught instanceof ApiError && caught.status === 404) setRecording(null);
-      setNotice(message(caught));
+      setFetchError(message(caught));
     });
     return () => controller.abort();
   }, [companyId, enabled, center, refresh]);
 
-  if (!recording) return notice ? <p role="alert" className="p-4 text-sm">{notice}</p> : null;
+  if (!recording) {
+    if (fetchError) return <p role="alert" className="p-4 text-sm">{fetchError}</p>;
+    return notice ? <p role="status" className="p-4 text-sm">{notice}</p> : null;
+  }
 
   const loadMore = async () => {
     if (!recording.next_page || loadingMore) return;
@@ -131,6 +137,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
     try {
       const next = await remittanceRecording.get(companyId, controller.signal, recording.next_page);
       if (!controller.signal.aborted) {
+        setFetchError('');
         if (recording.withdraw_only !== next.withdraw_only) {
           setRefresh((value) => value + 1);
           return;
@@ -144,17 +151,24 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
         });
       }
     } catch (caught) {
-      if (!controller.signal.aborted) setNotice(message(caught));
+      if (!controller.signal.aborted) setFetchError(message(caught));
     } finally {
       if (!controller.signal.aborted) setLoadingMore(false);
     }
   };
 
-  const saved = (status: string) => {
+  const saved = (status: string, withdrawnId?: number) => {
     if (!mounted.current) return;
 
     setEditor(null);
+    setFetchError('');
     setNotice(status);
+    if (withdrawnId !== undefined) {
+      setRecording((current) => current ? {
+        ...current,
+        settlements: current.settlements.filter((item) => item.id !== withdrawnId),
+      } : current);
+    }
     if (!recording.withdraw_only) setRefresh((value) => value + 1);
     refreshController.current?.abort();
     const controller = new AbortController();
@@ -176,6 +190,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
         <Button type="button" onClick={() => setEditor({ kind: 'payment' })} disabled={!center.obligations.some(({ pay_period_id }) => recording.periods.some(({ id }) => id === pay_period_id))}>Record payment</Button>
         <Button type="button" variant="outline" onClick={() => setEditor({ kind: 'wages' })} disabled={!recording.periods.length}>Attest wage delivery</Button>
       </div>}
+      {fetchError && <p className="text-sm text-danger-800" role="alert">{fetchError}</p>}
       {notice && <p className="text-sm text-neutral-800" role="status">{notice}</p>}
       {!recording.withdraw_only && hasHistorical && <p className="text-sm text-neutral-600">Payer not recorded for historical payments without proof.</p>}
       {recording.settlements.length > 0 && (
@@ -199,7 +214,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
         </ul>
       )}
       {recording.next_page && <Button type="button" variant="outline" onClick={() => void loadMore()} disabled={loadingMore}>{loadingMore ? 'Loading…' : 'Load more evidence and payrolls'}</Button>}
-      {editor?.kind === 'withdraw' && <WithdrawDialog companyId={companyId} proof={editor.proof} onClose={() => setEditor(null)} onSaved={saved} />}
+      {editor?.kind === 'withdraw' && <WithdrawDialog companyId={companyId} proof={editor.proof} onClose={() => setEditor(null)} onSaved={(status) => saved(status, editor.proof.id)} />}
       {!recording.withdraw_only && editor?.kind === 'payment' && (
         <RecordPaymentDialog center={center} recording={recording} previous={editor.proof} onClose={() => setEditor(null)} onSaved={saved} />
       )}
