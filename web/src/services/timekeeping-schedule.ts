@@ -392,7 +392,7 @@ const createTimekeepingScheduleApi = (base: '/admin' | '/client') => ({
     shift_id: string;
     action_key: string;
     break_type: StaffAssistedBreakType;
-    started_at: string;
+    started_at?: string;
     reason: string;
     notes?: string;
   }) => api.post<StaffAssistedBreakResult>(`${base}/timekeeping_team/staff_assisted_break_starts`, payload),
@@ -400,7 +400,7 @@ const createTimekeepingScheduleApi = (base: '/admin' | '/client') => ({
     employee_id: number;
     shift_id: string;
     action_key: string;
-    ended_at: string;
+    ended_at?: string;
     reason: string;
     fully_relieved?: boolean;
   }) => api.post<StaffAssistedBreakResult>(`${base}/timekeeping_team/staff_assisted_break_ends`, payload),

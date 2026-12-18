@@ -310,4 +310,43 @@ RSpec.describe "Supervisor live break start/end (AP-4)", type: :request do
     expect(response).to have_http_status(:forbidden)
     expect(response.parsed_body["code"]).to eq("impersonation_forbidden")
   end
+
+  it "attributes break_end to the ending reviewer in ActivityHistory display and actor filtering when reviewer B ends reviewer A's break" do
+    shift_id = open_shift!(employee: ana, actor: reviewer)
+
+    # Reviewer A (Rita Reviewer) starts Ana's break
+    post "/api/v1/admin/timekeeping_team/staff_assisted_break_starts",
+      params: { employee_id: ana.id, shift_id: shift_id, action_key: "handoff-start-1", break_type: "paid_rest", started_at: iso(9, 10), reason: "Rita started rest break" }.to_json,
+      headers: staff_headers(reviewer)
+    expect(response).to have_http_status(:created), response.body
+
+    # Reviewer B (Rosa Admin) ends Ana's break
+    post "/api/v1/admin/timekeeping_team/staff_assisted_break_ends",
+      params: { employee_id: ana.id, shift_id: shift_id, action_key: "handoff-end-1", ended_at: iso(9, 25), reason: "Rosa ended rest break" }.to_json,
+      headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:ok), response.body
+
+    range_params = { from_date: "2026-12-07", to_date: "2026-12-07", category: "break" }
+    get "/api/v1/admin/timekeeping_activity_history", params: range_params, headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:ok), response.body
+    events = response.parsed_body.fetch("events")
+    started = events.find { |e| e["action"] == "break_started" }
+    ended = events.find { |e| e["action"] == "break_ended" }
+    expect(started["actor"]).to eq("id" => reviewer.id, "name" => "Rita Reviewer")
+    expect(ended["actor"]).to eq("id" => org_admin.id, "name" => "Rosa Admin")
+    expect(response.parsed_body.dig("filters", "actors")).to include(
+      { "id" => reviewer.id, "name" => "Rita Reviewer" },
+      { "id" => org_admin.id, "name" => "Rosa Admin" }
+    )
+
+    # Actor filter for Reviewer B returns ONLY break_ended (not break_started)
+    get "/api/v1/admin/timekeeping_activity_history", params: range_params.merge(actor_user_id: org_admin.id), headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("events").map { |e| e["action"] }).to eq([ "break_ended" ])
+
+    # Actor filter for Reviewer A returns ONLY break_started (not break_ended)
+    get "/api/v1/admin/timekeeping_activity_history", params: range_params.merge(actor_user_id: reviewer.id), headers: staff_headers(org_admin)
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body.fetch("events").map { |e| e["action"] }).to eq([ "break_started" ])
+  end
 end
