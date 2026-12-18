@@ -68,12 +68,13 @@ function CheckRow({ row, editor }: { row: PreviewRow; editor?: Editor }) {
   const conflict = date === row.assumed_date ? row.date_conflict : row.original_date && row.original_date !== date;
   const yearChange = date === row.assumed_date ? row.year_change : row.original_year && row.original_year !== year;
   const issue = editor && edit?.selected && missingDecision(row, edit.choice, editor.today);
+  const issueId = issue ? 'check-issue-' + row.id : undefined;
   return (
     <tr className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 p-4 align-top [overflow-wrap:anywhere] md:table-row">
       <td className={cell}>
         {editor && edit ? (
           <label className={toggle + ' text-primary-800'}>
-            <input className={box} type="checkbox" aria-label={'Select ' + label} checked={edit.selected}
+            <input className={box} type="checkbox" aria-label={'Select ' + label} aria-describedby={issueId} checked={edit.selected}
               onChange={event => editor.change(row.id, { ...edit, selected: event.target.checked })} />
             {label}
           </label>
@@ -86,7 +87,7 @@ function CheckRow({ row, editor }: { row: PreviewRow; editor?: Editor }) {
         <p>Created {formatGuamDate(before.created_at)}</p>
         {row.original_date && <p className="text-neutral-600">Original {formatDate(row.original_date)}</p>}
         {choice && editor && <Input label="Assumed paid date" aria-label={'Assumed paid date for ' + label}
-          type="date" min={row.end_date ?? earliest} max={editor.today} value={date}
+          type="date" aria-describedby={issueId} min={row.end_date ?? earliest} max={editor.today} value={date}
           onChange={event => {
             const next = event.target.value;
             update({ assumed_date: next, approve_1099: choice.approve_1099 && next.slice(0, 4) === date.slice(0, 4) });
@@ -99,30 +100,30 @@ function CheckRow({ row, editor }: { row: PreviewRow; editor?: Editor }) {
         {collision === 'supersede_only' && <p className="font-medium text-warning-800">Same number and amount. Review for supersession in Payments. This check cannot be marked paid here.</p>}
         {row.collisions.map(match => (
           <p key={match.id} className="text-warning-800">
-            Payroll #{match.check_number} · {match.payee} · {formatCurrency(match.net_pay)} · period ending {formatDate(match.end_date)}
+            Same check number as payroll check #{match.check_number} · {match.payee} · {formatCurrency(match.net_pay)} · period ending {formatDate(match.end_date)}
           </p>
         ))}
-        {choice && row.link && row.end_date && <p>{row.link === 'new' ? 'Link FIT to' : 'Keep FIT link to'} payroll #{row.pay_period_id} ending {formatDate(row.end_date)}.</p>}
+        {choice && row.link && row.end_date && <p>{row.link === 'new' ? 'Link FIT to' : 'Keep FIT link to'} payroll ending {formatDate(row.end_date)}.</p>}
         {choice && row.pre_tracking && <p>Before FIT tracking. No payroll link.</p>}
         {choice && !before.printed_at && <p className="text-neutral-600">Issued outside the app</p>}
         {choice && before.printed_at && <p className="text-neutral-600">Printed {formatGuamDate(before.printed_at)}</p>}
         {choice && row.tax_year_1099 && (
           <label className={toggle}>
-            <input className={box} type="checkbox" checked={choice.approve_1099} disabled={!year}
+            <input className={box} type="checkbox" aria-describedby={issueId} checked={choice.approve_1099} disabled={!year}
               onChange={event => update({ approve_1099: event.target.checked })} />
-            Approve {year || 'proposed'} 1099-NEC amount of {formatCurrency(before.amount)}
+            Approve {year || 'proposed'} 1099-NEC amount of {formatCurrency(before.amount)} for {label}
           </label>
         )}
         {choice && collision === 'separate_instrument_required' && <>
           <label className={toggle}>
-            <input className={box} type="checkbox" checked={choice.separate_instrument}
+            <input className={box} type="checkbox" aria-describedby={issueId} checked={choice.separate_instrument}
               onChange={event => update({ separate_instrument: event.target.checked })} />
-            This is a separate check
+            This is a separate check <span className="sr-only">for {label}</span>
           </label>
-          <Input label="Reason for separate check" value={choice.separate_reason}
+          <Input label={'Reason for separate check ' + label} aria-describedby={issueId} value={choice.separate_reason}
             onChange={event => update({ separate_reason: event.target.value })} />
         </>}
-        {issue && <p className="font-medium text-danger-700">{issue}</p>}
+        {issue && <p id={issueId} className="font-medium text-danger-700">{issue}</p>}
       </td>
     </tr>
   );

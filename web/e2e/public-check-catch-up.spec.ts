@@ -81,6 +81,16 @@ for (const width of [1280, 390]) {
       }
     };
     const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const checkFailure = async (action: string, endpoint: string, message: string) => {
+      await page.route('**/admin/check_catch_ups/' + endpoint, route =>
+        route.fulfill({ status: 422, json: { error: message } }), { times: 1 });
+      const submit = button(action);
+      await submit.scrollIntoViewIfNeeded();
+      const before = await submit.boundingBox();
+      await submit.click();
+      await expect(page.getByRole('alert').filter({ hasText: message })).toBeVisible();
+      expect(await submit.boundingBox()).toEqual(before);
+    };
     await page.goto('/checks-payments');
     await page.getByRole('link', { name: 'Catch up past payments' }).click();
     await expect(page.getByText('No current catch-ups.')).toBeVisible();
@@ -94,7 +104,8 @@ for (const width of [1280, 390]) {
       })));
     }
     await capture('cutoff');
-    await button('Build preview').click();
+    await button('Build preview').press('Enter');
+    await expect(page.getByRole('heading', { name: /2 of 3/ })).toBeFocused();
     await button('Select all').click();
     await expect(button('Save selection')).toBeDisabled();
     await page.getByLabel('Assumed paid date for #0081').fill(decision.assumed_date);
@@ -104,20 +115,33 @@ for (const width of [1280, 390]) {
     await expect(page.getByText(/2 of 2 selected · \$821.25/)).toBeVisible();
     await expect(page.getByText('In a current print package.')).toBeVisible();
     await capture('review');
+    await checkFailure('Save selection', 'save_preview', 'Only the proposed FIT payroll can be linked.');
+    await capture('review-error');
     await button('Save selection').click();
+    await expect(page.getByRole('heading', { name: /3 of 3/ })).toBeFocused();
     await page.getByLabel('Who confirmed?').selectOption('client');
     await page.getByLabel(/Confirmation note/).fill(note);
     await capture('confirm');
+    await checkFailure('Mark as paid', 'execute', 'The selection could not be recorded. Try again.');
+    await capture('confirm-error');
     await button('Mark as paid').click();
-    await expect(page.getByText('Recorded 2 payments as paid')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Recorded 2 payments as paid' })).toBeFocused();
+    await expect(page.getByText(/Confirmed by Client/)).toHaveCount(2);
     await expect(page.getByRole('link', { name: /#0081/ })).toHaveAttribute('href', '/checks-payments?tab=payments&payment=51');
     await expect(page.getByText('No earlier catch-ups.')).toBeVisible();
     await capture('results');
     await page.reload();
     await expect(button('Reverse catch-up')).toHaveCount(2);
-    await page.getByRole('listitem').filter({ hasText: '#0081' }).getByRole('button', { name: 'Reverse catch-up' }).click();
+    const reverse = page.getByRole('listitem').filter({ hasText: '#0081' }).getByRole('button', { name: 'Reverse catch-up' });
+    await reverse.press('Enter');
+    await expect(page.getByLabel(/Reversal reason/)).toBeFocused();
+    await button('Cancel').press('Enter');
+    await expect(reverse).toBeFocused();
+    await reverse.click();
     await page.getByLabel(/Reversal reason/).fill(reason);
     await capture('reverse');
+    await checkFailure('Confirm reversal', '90/reverse', 'The reversal could not be recorded. Try again.');
+    await capture('reverse-error');
     await button('Confirm reversal').click();
     await expect(page.getByText(/Reversed Dec 11, 2026/)).toBeVisible();
     await expect(button('Reverse catch-up')).toHaveCount(1);

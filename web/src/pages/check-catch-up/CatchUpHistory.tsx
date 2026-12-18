@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { formatCurrency, formatDate, formatGuamDate } from '@/lib/utils';
 import { catchUps, failure, type Receipt } from './catchUps';
 
-export function CatchUpHistory({ companyId, results }: { companyId: number; results: Receipt[] }) {
+export function CatchUpHistory({ companyId, results, resultsHeading }: { companyId: number; results: Receipt[]; resultsHeading: ReactNode }) {
   const [history, setHistory] = useState<Receipt[]>();
   const [problem, setProblem] = useState<ReturnType<typeof failure>>();
   const [reload, setReload] = useState(0);
@@ -36,7 +36,7 @@ export function CatchUpHistory({ companyId, results }: { companyId: number; resu
   );
   return <>
     {results.length > 0 && <Card className="p-4 sm:p-5">
-      <h2 className="text-lg font-bold text-success-800" role="status">Recorded {results.length} {results.length === 1 ? 'payment' : 'payments'} as paid</h2>
+      {resultsHeading}
       {list(results)}
     </Card>}
     <Card className="p-4 sm:p-5">
@@ -61,6 +61,15 @@ function HistoryItem({ companyId, record, onReversed }: {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<ReturnType<typeof failure>>();
   const { payment, non_employee_check_id: paymentId } = record;
+  const reverseButton = useRef<HTMLButtonElement>(null);
+  const open = reason !== null;
+  const wasOpen = useRef(false);
+
+  useLayoutEffect(() => {
+    if (wasOpen.current && !open) reverseButton.current?.focus({ preventScroll: true });
+    wasOpen.current = open;
+  }, [open]);
+
   async function reverse() {
     if (!reason?.trim() || busy) return;
     setProblem(undefined);
@@ -84,22 +93,23 @@ function HistoryItem({ companyId, record, onReversed }: {
             {payment.check_number ? '#' + payment.check_number : 'Payment ' + paymentId} · {payment.payable_to} · {formatCurrency(payment.amount)}
           </Link>
           <p>Assumed paid {formatDate(record.assumed_date)} · Recorded {formatGuamDate(record.created_at)}</p>
-          <p className="text-neutral-600">Confirmed by {record.confirmed_by} · {record.note}</p>
+          <p className="text-neutral-600">Confirmed by {record.confirmed_by === 'client' ? 'Client' : 'Staff'} · {record.note}</p>
         </div>
-        {!record.reversed_at && reason === null && <Button variant="outline" onClick={() => setReason('')}>Reverse catch-up</Button>}
+        {!record.reversed_at && reason === null && <Button ref={reverseButton} variant="outline" onClick={() => setReason('')}>Reverse catch-up</Button>}
       </div>
-      {record.reversed_at ? (
-        <p className="font-semibold text-neutral-700">Reversed {formatGuamDate(record.reversed_at)} · {record.reversal_reason}</p>
-      ) : reason !== null && (
+      <div role="status" className={record.reversed_at ? undefined : 'sr-only'}>
+        {record.reversed_at && <p className="font-semibold text-neutral-700">Reversed {formatGuamDate(record.reversed_at)} · {record.reversal_reason}</p>}
+      </div>
+      {!record.reversed_at && reason !== null && (
         <div className="space-y-3 rounded-xl border border-danger-200 bg-danger-50 p-4">
           <p>This returns the check to unpaid{record.original_date ? ' with its original date of ' + formatDate(record.original_date) : ' with no payment date'} and removes any FIT link created by this catch-up. No money moves.</p>
-          <Input label="Reversal reason (required)" value={reason} disabled={busy} onChange={event => setReason(event.target.value)} />
-          {problem && <p role="alert" className="text-danger-800">{problem.message}</p>}
+          <Input autoFocus label="Reversal reason (required)" value={reason} disabled={busy} onChange={event => setReason(event.target.value)} />
           <div className="flex flex-col gap-2 sm:flex-row">
             {problem?.action === 'refresh' ? <Button onClick={() => window.location.reload()}>Refresh and retry</Button> :
-              <Button variant="danger" loading={busy} disabled={!reason.trim()} onClick={reverse}>Confirm reversal</Button>}
+              <Button variant="danger" loading={busy} loadingLabel="Reversing…" disabled={!reason.trim()} onClick={reverse}>Confirm reversal</Button>}
             <Button variant="secondary" disabled={busy} onClick={() => { setReason(null); setProblem(undefined); }}>Cancel</Button>
           </div>
+          {problem && <p role="alert" className="text-danger-800">{problem.message}</p>}
         </div>
       )}
     </li>

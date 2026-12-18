@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { Link, Navigate } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -38,19 +38,29 @@ function Workflow({ companyId }: { companyId: number }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<ReturnType<typeof failure>>();
 
-  function nextStep() {
-    setProblem(undefined);
+  // A failed retry can replace the error message without making the old preview usable.
+  const [stale, setStale] = useState(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const step = saved ?? draft ?? results;
+  const previousStep = useRef(step);
+
+  useLayoutEffect(() => {
+    if (previousStep.current === step) return;
+    previousStep.current = step;
     appScroller().scrollTop = 0;
-  }
+    headingRef.current?.focus({ preventScroll: true });
+  }, [step]);
 
   async function run(operation: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
     try {
       await operation();
-      nextStep();
+      setProblem(undefined);
     } catch (error) {
-      setProblem(failure(error));
+      const issue = failure(error);
+      if (issue.action === 'rebuild') setStale(true);
+      setProblem(issue);
     } finally {
       setBusy(false);
     }
@@ -59,6 +69,7 @@ function Workflow({ companyId }: { companyId: number }) {
   function build() {
     return run(async () => {
       const preview = await catchUps.preview(companyId, cutoff);
+      setStale(false);
       setDraft(preview);
       setSaved(undefined);
       setEdits(Object.fromEntries(preview.rows.filter(selectable).map(row => [
@@ -71,7 +82,7 @@ function Workflow({ companyId }: { companyId: number }) {
     setDraft(undefined);
     setSaved(undefined);
     setEdits({});
-    nextStep();
+    setProblem(undefined);
   }
 
   const eligible = draft?.rows.filter(selectable) ?? [];
@@ -82,11 +93,13 @@ function Workflow({ companyId }: { companyId: number }) {
     setEdits(Object.fromEntries(eligible.map(({ id }) => [id, { ...edits[id], selected }])));
   }
 
+  const blocked = stale || !!problem?.action;
+  const resultSummary = results.length ? `Recorded ${results.length} ${results.length === 1 ? 'payment' : 'payments'} as paid` : '';
   const warning = problem && (
     <div role="alert" className="space-y-2 rounded-xl border border-danger-200 bg-danger-50 p-4 text-sm text-danger-800">
       <p>{problem.message}</p>
       {problem.action === 'refresh' && <Button onClick={() => window.location.reload()}>Refresh and retry</Button>}
-      {problem.action === 'rebuild' && <Button loading={busy} onClick={build}>Build a new preview</Button>}
+      {stale && problem.action !== 'refresh' && <Button loading={busy} loadingLabel="Building…" onClick={build}>Build a new preview</Button>}
     </div>
   );
 
@@ -98,8 +111,8 @@ function Workflow({ companyId }: { companyId: number }) {
         </Link>} />
       <div className="space-y-4 p-4 sm:p-6 lg:p-8">
         {saved ? (
-          <Confirm saved={saved} warning={warning} blocked={!!problem?.action} busy={busy}
-            back={() => { setSaved(undefined); nextStep(); }}
+          <Confirm headingRef={headingRef} saved={saved} warning={warning} blocked={blocked} busy={busy}
+            back={() => { setSaved(undefined); setProblem(undefined); }}
             execute={(confirmedBy, note) => run(async () => {
               const { records } = await catchUps.execute(companyId, saved.id, confirmedBy, note);
               const payments = new Map(saved.rows.map(row => [row.id, row.before]));
@@ -112,7 +125,7 @@ function Workflow({ companyId }: { companyId: number }) {
           <>
             <Card>
               <div className="space-y-2 p-4 sm:p-5">
-                <h2 className={heading}>2 of 3 · Review through {formatDate(draft.cutoff)}</h2>
+                <h2 ref={headingRef} tabIndex={-1} className={heading}>2 of 3 · Review through {formatDate(draft.cutoff)}</h2>
                 <p className={hint}>Assumed paid dates start on the day each check was created in Guam. Select only checks you can confirm.</p>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm font-semibold" aria-live="polite">{selected.length} of {eligible.length} selected · {total(selected)}</p>
@@ -127,15 +140,15 @@ function Workflow({ companyId }: { companyId: number }) {
                 <ReviewTable rows={eligible} editor={{ edits, today, change: (id, edit) => setEdits({ ...edits, [id]: edit }) }} />
               </fieldset>}
               <div className="space-y-3 border-t border-neutral-200 p-4 sm:p-5">
-                {warning}
-                {incomplete.length > 0 && <p className="text-sm text-danger-700">Resolve the highlighted items on {incomplete.length} selected {incomplete.length === 1 ? 'check' : 'checks'}.</p>}
                 <div className={actions}>
-                  {!!eligible.length && <Button loading={busy} disabled={!!problem?.action || !selected.length || !!incomplete.length}
+                  {!!eligible.length && <Button loading={busy} loadingLabel="Saving…" disabled={blocked || !selected.length || !!incomplete.length}
                     onClick={() => run(async () => setSaved(await catchUps.save(companyId, draft.id, selected.map(row => edits[row.id].choice))))}>
                     Save selection
                   </Button>}
                   <Button variant="secondary" disabled={busy} onClick={startOver}>Change cutoff</Button>
                 </div>
+                {warning}
+                {incomplete.length > 0 && <p className="text-sm text-danger-700">Resolve the highlighted items on {incomplete.length} selected {incomplete.length === 1 ? 'check' : 'checks'}.</p>}
               </div>
             </Card>
             {excluded.length > 0 && <Card>
@@ -147,32 +160,34 @@ function Workflow({ companyId }: { companyId: number }) {
           <Button variant="secondary" onClick={() => setResults([])}>Start another catch-up</Button>
         ) : (
           <Card className="space-y-3 p-4 sm:p-5">
-            <h2 className={heading}>1 of 3 · Choose a cutoff</h2>
+            <h2 ref={headingRef} tabIndex={-1} className={heading}>1 of 3 · Choose a cutoff</h2>
             <p className={hint}>Preview payments created on or before this date in Guam. You’ll review the checks before anything is marked paid.</p>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
               <Input type="date" label="Cutoff date (Guam)" value={cutoff} min={earliest} max={today} disabled={busy}
                 onChange={event => setCutoff(event.target.value)}
                 error={validDate(cutoff, today) ? undefined : 'Choose a date from 2000 through today in Guam.'} />
-              <Button loading={busy} disabled={!!problem?.action || !validDate(cutoff, today)} onClick={build}>Build preview</Button>
+              <Button loading={busy} loadingLabel="Building…" disabled={!!problem?.action || !validDate(cutoff, today)} onClick={build}>Build preview</Button>
             </div>
             {warning}
           </Card>
         )}
-        {!draft && <CatchUpHistory key={results[0]?.id ?? 'current'} companyId={companyId} results={results} />}
+        {!draft && <CatchUpHistory key={results[0]?.id ?? 'current'} companyId={companyId} results={results}
+          resultsHeading={<h2 ref={headingRef} tabIndex={-1} className="text-lg font-bold text-success-800">{resultSummary}</h2>} />}
       </div>
+      <div role="status" aria-label="Catch-up result" className="sr-only">{resultSummary}</div>
     </div>
   );
 }
 
-function Confirm({ saved, busy, blocked, warning, back, execute }: {
-  saved: Saved; busy: boolean; blocked: boolean; warning: ReactNode; back: () => void;
+function Confirm({ headingRef, saved, busy, blocked, warning, back, execute }: {
+  headingRef: Ref<HTMLHeadingElement>; saved: Saved; busy: boolean; blocked: boolean; warning: ReactNode; back: () => void;
   execute: (by: Confirmation, note: string) => void;
 }) {
   const [by, setBy] = useState<Confirmation | ''>('');
   const [note, setNote] = useState('');
   return (
     <Card className="space-y-4 p-4 sm:p-5">
-      <h2 className={heading}>3 of 3 · Confirm payment</h2>
+      <h2 ref={headingRef} tabIndex={-1} className={heading}>3 of 3 · Confirm payment</h2>
       <p className={hint}>Saved through {formatDate(saved.cutoff)} · {saved.rows.length} {saved.rows.length === 1 ? 'check' : 'checks'} · <strong>{total(saved.rows)}</strong></p>
       <ul className="divide-y divide-neutral-200 border-y border-neutral-200 text-sm">
         {saved.rows.map(({ id, before, decision, link, end_date, original_date, year_change }) => (
@@ -195,11 +210,11 @@ function Confirm({ saved, busy, blocked, warning, back, execute }: {
         </label>
       </div>
       <p className={hint}>This records the checks as paid. Unprinted checks will be marked issued outside the app. Reversal may be unavailable after corrections, reconciliation or payment evidence.</p>
-      {warning}
       <div className={actions}>
-        <Button loading={busy} disabled={blocked || !by || !note.trim()} onClick={() => by && execute(by, note.trim())}>Mark as paid</Button>
+        <Button loading={busy} loadingLabel="Recording…" disabled={blocked || !by || !note.trim()} onClick={() => by && execute(by, note.trim())}>Mark as paid</Button>
         <Button variant="secondary" disabled={busy || blocked} onClick={back}>Back to review</Button>
       </div>
+      {warning}
     </Card>
   );
 }

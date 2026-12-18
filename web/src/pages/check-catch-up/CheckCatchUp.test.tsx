@@ -108,7 +108,8 @@ it('keeps excluded and same-amount matches out, validates FIT, separate checks a
   ] });
   expect(screen.getByText(/Review for supersession/)).toBeTruthy();
   expect(screen.getByText('Already paid.')).toBeTruthy();
-  expect(screen.getByText(/Link FIT to payroll #3/)).toBeTruthy();
+  expect(screen.getByText('Link FIT to payroll ending Dec 15, 2024.')).toBeTruthy();
+  expect(screen.getByText(/Same check number as payroll check #7/)).toBeTruthy();
   expect(screen.getAllByText('Created Jan 1, 2025')).toHaveLength(4);
   expect(screen.getAllByRole('checkbox', { name: /Select/ })).toHaveLength(2);
   click('Select all');
@@ -139,6 +140,39 @@ it('keeps excluded and same-amount matches out, validates FIT, separate checks a
   ] }]);
 });
 
+it('names each decision by check and describes it with only its own unresolved issue', async () => {
+  await openPreview({ ...draft, rows: ['005', '006'].map((check_number, index) => ({
+    ...row, id: index + 1, before: { ...before, check_number }, tax_year_1099: 2025,
+    collision: 'separate_instrument_required', collisions: [{ ...match, check_number }],
+  })) });
+  click('Select all');
+  const approve = screen.getByRole('checkbox', { name: 'Approve 2025 1099-NEC amount of $120.35 for #005', description: 'Approve the 1099 effect.' });
+  fireEvent.click(approve);
+  const description = 'Confirm a separate check and explain why.';
+  const separate = screen.getByRole('checkbox', { name: 'This is a separate check for #005', description });
+  const reason = screen.getByRole('textbox', { name: 'Reason for separate check #005', description });
+  const date = screen.getByLabelText('Assumed paid date for #005');
+  expect(date.getAttribute('aria-describedby')).toBe(reason.getAttribute('aria-describedby'));
+  fireEvent.click(separate);
+  fireEvent.change(reason, { target: { value: 'Different stock' } });
+  expect(reason.hasAttribute('aria-describedby')).toBe(false);
+  expect(screen.getByRole('checkbox', { name: /Approve .*#006/, description: 'Approve the 1099 effect.' })).toBeTruthy();
+});
+
+it('moves focus to each new step heading, including when going back and changing cutoff', async () => {
+  await openPreview();
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: /2 of 3/ }));
+  click('Select all');
+  request.mockResolvedValueOnce(json(saved));
+  click('Save selection');
+  expect(await screen.findByRole('heading', { name: /3 of 3/ })).toBe(document.activeElement);
+  click('Back to review');
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: /2 of 3/ }));
+  click('Change cutoff');
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: /1 of 3/ }));
+  await screen.findByText('No current catch-ups.');
+});
+
 it('uses the saved id and date, requires confirmation and a note and links each executed payment', async () => {
   await confirm();
   expect(screen.getByText(/Assumed paid Jan 2, 2025/)).toBeTruthy();
@@ -150,6 +184,12 @@ it('uses the saved id and date, requires confirmation and a note and links each 
   request.mockResolvedValueOnce(json({ records: [record] }, 201));
   click('Mark as paid');
   expect((await screen.findByRole('link', { name: /#005/ })).getAttribute('href')).toBe('/checks-payments?tab=payments&payment=1');
+  const result = screen.getByRole('heading', { level: 2, name: 'Recorded 1 payment as paid' });
+  expect(document.activeElement).toBe(result);
+  expect(screen.getByRole('status', { name: 'Catch-up result' }).textContent).toContain('Recorded 1 payment as paid');
+  click('Start another catch-up');
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: /1 of 3/ }));
+  await screen.findByText('No current catch-ups.');
   expect(posts()[0]).toEqual(['preview', { cutoff: draft.cutoff }]);
   expect(posts()[2]).toEqual(['execute', { preview_id: 21, confirmed_by: 'staff', note: 'Paper log' }]);
   for (const [, options] of request.mock.calls) expect(new Headers(options.headers).get('X-Company-Id')).toBe('7');
@@ -184,9 +224,17 @@ it.each(['save', 'execute'])('blocks stale %s and rebuilds with no previous sele
   click(action);
   await screen.findByText(/checks or payroll changed/);
   expect(button(action).disabled).toBe(true);
+  request.mockResolvedValueOnce(json({ error: 'Preview unavailable' }, 422));
+  click('Build a new preview');
+  await screen.findByText('Preview unavailable');
+  expect(button(action).disabled).toBe(true);
+  if (step === 'execute') expect(button('Back to review').disabled).toBe(true);
   request.mockResolvedValueOnce(json({ ...draft, id: 33 }));
   click('Build a new preview');
   await screen.findByText(/0 of 1 selected/);
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: /2 of 3/ }));
+  click('Select all');
+  expect(button('Save selection').disabled).toBe(false);
   expect(posts().at(-1)).toEqual(['preview', { cutoff: draft.cutoff }]);
 });
 
@@ -205,9 +253,12 @@ it('loads current history and keeps a refused reversal open until a valid revers
   render(page());
   await screen.findByText('Reverse catch-up');
   click('Reverse catch-up');
+  expect(document.activeElement).toBe(screen.getByLabelText(/Reversal reason/));
+  expect(screen.getByText(/Confirmed by Staff/)).toBeTruthy();
   change(/Reversal reason/, ' ');
   expect(button('Confirm reversal').disabled).toBe(true);
   click('Cancel');
+  expect(document.activeElement).toBe(button('Reverse catch-up'));
   click('Reverse catch-up');
   change(/Reversal reason/, ' Wrong check ');
   request.mockResolvedValueOnce(json({ error: 'Cannot reverse a reconciled check' }, 422));
@@ -215,7 +266,7 @@ it('loads current history and keeps a refused reversal open until a valid revers
   await screen.findByText('Cannot reverse a reconciled check');
   request.mockResolvedValueOnce(json({ ...record, reversed_at: record.created_at, reversal_reason: 'Wrong check' }));
   click('Confirm reversal');
-  await waitFor(() => expect(screen.getByText(/Reversed Jan 3, 2025 · Wrong check/)).toBeTruthy());
+  await waitFor(() => expect(screen.getAllByRole('status').some(node => node.textContent?.includes('Reversed Jan 3, 2025 · Wrong check'))).toBe(true));
   expect(posts().at(-1)).toEqual(['42/reverse', { reason: 'Wrong check' }]);
   expect(screen.queryByText('Reverse catch-up')).toBeNull();
 });
