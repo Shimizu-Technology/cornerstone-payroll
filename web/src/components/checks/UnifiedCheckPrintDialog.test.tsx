@@ -869,6 +869,29 @@ describe('UnifiedCheckPrintDialog', () => {
     ], expect.any(String));
   });
 
+  it('names the record that already uses a refused number, links to it, and closes the dialog to open it', async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    apiMocks.updateCheckNumbers.mockRejectedValue(Object.assign(new Error('used'), { status: 422, data: {
+      code: 'check_number_conflict', error: 'Check number 3129 is already used by the GRT check for November 2026 (#03129). Use a different number.',
+      conflict: { number: '3129', kind: 'payment', live: true, description: 'the GRT check for November 2026 (#03129)',
+        message: 'Check number 3129 is already used by the GRT check for November 2026 (#03129). Use a different number.',
+        link: { path: '/checks-payments?payment=78', label: 'Open that check' } } } }));
+    renderDialog({ onOpenChange });
+
+    const field = await screen.findByRole('textbox', { name: 'Check number for Ada Trainer' });
+    await user.clear(field);
+    await user.type(field, '3129');
+    await user.click(screen.getByRole('button', { name: 'Save check numbers' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe('Not saved. Check number 3129 is already used by the GRT check for November 2026 (#03129). Use a different number. Change the number marked in red, then save again.');
+    const link = screen.getByRole('link', { name: 'Open that check' });
+    expect(link.getAttribute('href')).toBe('/checks-payments?payment=78');
+    await user.click(link);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
   it('refuses a starting number that is not a check number, in plain words', async () => {
     const user = userEvent.setup();
     renderDialog();

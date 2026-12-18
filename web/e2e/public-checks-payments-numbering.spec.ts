@@ -45,7 +45,7 @@ const liabilities = {
 
 type CreateReply = { status: number; json: unknown };
 
-async function mockApi(page: Page, createReplies: CreateReply[]) {
+async function mockApi(page: Page, createReplies: CreateReply[], listed: unknown[] = [draft, grtNovember]) {
   const creates: unknown[] = [];
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
@@ -61,7 +61,7 @@ async function mockApi(page: Page, createReplies: CreateReply[]) {
       const reply = createReplies.shift() ?? { status: 201, json: { non_employee_check: { ...draft, id: 40 } } };
       return route.fulfill({ status: reply.status, json: reply.json });
     }
-    if (path.endsWith('/non_employee_checks')) return route.fulfill({ json: { non_employee_checks: [draft, grtNovember] } });
+    if (path.endsWith('/non_employee_checks')) return route.fulfill({ json: { non_employee_checks: listed } });
     if (path.endsWith('/check_register')) return route.fulfill({ json: { check_register: register } });
     if (path.includes('/remittance_recording')) return route.fulfill({ status: 404, json: { error: 'Not enabled' } });
     if (path.endsWith('/payroll_liability_center')) return route.fulfill({ json: { payroll_liability_center: liabilities } });
@@ -144,6 +144,53 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await expect(question).toBeVisible();
       await question.scrollIntoViewIfNeeded();
       await shot(page, 'delete-confirm');
+    });
+
+    test('a paid check without a number has no check to preview; a tax reservation is not called prepared', async ({ page }) => {
+      const paidNoNumber = { ...draft, id: 36, payable_to: 'Island Freight', paid_at: '2026-12-02T00:00:00Z', check_status: 'paid' };
+      const reserved = { ...draft, id: 37, payable_to: 'Treasurer of Guam', check_type: 'tax_deposit', amount: 412.4,
+        payment_period_type: 'pay_period', pay_period_id: 5, liability_payment: true };
+      await mockApi(page, [], [reserved, paidNoNumber]);
+      await page.goto('/checks-payments');
+      await page.getByRole('combobox', { name: 'Filter payments by status' }).selectOption('all');
+
+      const paidRow = page.locator('div.divide-y > div').filter({ hasText: 'Island Freight' });
+      await expect(paidRow.getByText('No check number', { exact: true })).toBeVisible();
+      await expect(paidRow.getByText(/Draft/)).toHaveCount(0);
+      await expect(paidRow.getByRole('button', { name: 'Preview' })).toBeDisabled();
+      await expect(paidRow.getByRole('button', { name: 'Preview' })).toHaveAttribute('title', 'Paid without a check number, so there is no check to preview');
+
+      const reservedRow = page.locator('div.divide-y > div').filter({ hasText: 'Reserves taxes owed' });
+      await expect(reservedRow.getByText('Reserves taxes owed')).toBeVisible();
+      await expect(reservedRow.getByText('Draft · no check number yet')).toBeVisible();
+      await expect(reservedRow.getByText('prepared', { exact: true })).toHaveCount(0);
+      await page.getByText('Reserves taxes owed').scrollIntoViewIfNeeded();
+      await shot(page, 'no-check-to-preview');
+    });
+
+    test('Fill in FIT number fills a hand-entered deposit draft in place; a used number names the check', async ({ page }) => {
+      await page.goto('/');
+      await page.addScriptTag({ type: 'module', content: `import { mountNonEmployeeChecksPanelHarness } from '/e2e/fixtures/non-employee-checks-panel-harness.tsx'; mountNonEmployeeChecksPanelHarness({ manualDeposit: true, conflictOnSave: true });` });
+      await page.getByRole('button', { name: 'Fill in FIT number' }).click();
+      const field = page.getByRole('textbox', { name: 'Check number for Treasurer of Guam' });
+      await expect(field).toHaveValue('3147');
+      await expect(page.getByRole('textbox', { name: /^Check number for / })).toHaveCount(2);
+      expect(await page.evaluate(() => (window as unknown as { __panelHarnessCalls?: unknown }).__panelHarnessCalls)).toEqual({ generate: 0, saves: 0 });
+      // The "filled in" notice stays until dismissed; close it so it doesn't cover the rows.
+      await expect(page.getByText(/is filled in for the FIT check/)).toBeVisible();
+      await page.getByRole('region', { name: 'Notifications' }).getByRole('button', { name: 'Dismiss notification' }).click();
+      await field.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+      await shot(page, 'fit-draft-filled');
+
+      await page.getByRole('button', { name: 'Save check numbers' }).click();
+      await expect(page.getByText(/already used by the GRT check for November 2026/)).toBeVisible();
+      const link = page.getByRole('link', { name: 'Open that check' });
+      await expect(link).toHaveAttribute('href', '/checks-payments?payment=31');
+      await link.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+      // Let the notice finish its entrance before the screenshot.
+      await page.waitForTimeout(600);
+      await shot(page, 'worksheet-conflict-link');
+      expect(await page.evaluate(() => (window as unknown as { __panelHarnessCalls?: unknown }).__panelHarnessCalls)).toEqual({ generate: 0, saves: 1 });
     });
   });
 }

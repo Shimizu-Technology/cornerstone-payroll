@@ -7,6 +7,7 @@ import type { CompanyListItem } from '@/services/api';
 import type { CheckItem, EarningsStatementItem, PayPeriod, PaymentCancellationSync } from '@/types';
 import { ChecksPanel } from './ChecksPanel';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
+import { MemoryRouter } from 'react-router';
 
 const companyContext = vi.hoisted(() => ({ activeCompany: null as CompanyListItem | null }));
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => companyContext }));
@@ -777,6 +778,26 @@ describe('ChecksPanel next check number confirmation', () => {
     expect(apiMocks.updateCheckNumbers).toHaveBeenLastCalledWith(8, [{ source_type: 'payroll_item', source_id: 42, check_number: '9000' }],
       'Saved from the pay period Checks worksheet',
       { confirm_next_check_number_advance: true, expected_next_check_number: 8102, confirmed_next_check_number: 9001 });
+  });
+
+  it('names the record that already uses a refused number and links to it', async () => {
+    apiMocks.updateCheckNumbers.mockRejectedValueOnce(Object.assign(new Error('used'), { status: 422, data: {
+      code: 'check_number_conflict', error: 'Check number 9000 is already used by the GRT check for November 2026 (#09000). Use a different number.',
+      conflict: { number: '9000', kind: 'payment', live: true, description: 'the GRT check for November 2026 (#09000)',
+        message: 'Check number 9000 is already used by the GRT check for November 2026 (#09000). Use a different number.',
+        link: { path: '/checks-payments?payment=78', label: 'Open that check' } } } }));
+    await askAboutNumber(render(<MemoryRouter>{panel()}</MemoryRouter>));
+
+    expect(await screen.findByText(/already used by the GRT check for November 2026/)).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open that check' }).getAttribute('href')).toBe('/checks-payments?payment=78');
+  });
+
+  it('shows no record link for an ordinary refusal', async () => {
+    apiMocks.updateCheckNumbers.mockRejectedValueOnce(new Error('Could not save check numbers.'));
+    await askAboutNumber(render(<MemoryRouter>{panel()}</MemoryRouter>));
+
+    expect(await screen.findByText('Could not save check numbers.')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: 'Open that check' })).toBeNull();
   });
 
   it('ignores an answer that arrives after the panel moved to another pay run', async () => {

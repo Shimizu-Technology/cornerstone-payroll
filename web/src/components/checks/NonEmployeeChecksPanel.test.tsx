@@ -641,16 +641,100 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
     expect(api.updateCheckNumbers).not.toHaveBeenCalled();
   });
 
-  it('offers to fill in the number of an existing FIT draft instead of assigning one', async () => {
+  it('fills in the number of an existing FIT draft by its id, without asking the server to generate one', async () => {
     api.list.mockResolvedValue({ non_employee_checks: [check, fitDraft] });
-    api.generateFitCheck.mockResolvedValue({ message: 'draft', check_id: 43, check_number: null, created: false, number_assigned: false });
+    const onChecksChanged = vi.fn();
+    render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" onChecksChanged={onChecksChanged} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Fill in FIT number' }));
+
+    const field = screen.getByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement;
+    await waitFor(() => expect(field.value).toBe('3147'));
+    expect(api.generateFitCheck).not.toHaveBeenCalled();
+    expect(api.create).not.toHaveBeenCalled();
+    expect(api.updateCheckNumbers).not.toHaveBeenCalled();
+    expect(onChecksChanged).not.toHaveBeenCalled();
+    expect(api.list).toHaveBeenCalledTimes(1);
+  });
+
+  it('fills a manual Treasurer of Guam tax deposit draft in place, never creating a second payment', async () => {
+    // Entered by hand, so it has no fit_deposit marker; the server's Generate
+    // wouldn't recognize it and would create another check.
+    const manualDeposit = { ...fitDraft, id: 44, auto_generated_type: null } as NonEmployeeCheck;
+    api.list.mockResolvedValue({ non_employee_checks: [check, manualDeposit] });
+    api.generateFitCheck.mockResolvedValue({ message: 'FIT tax deposit check saved as a draft without a number.', check_id: 99, check_number: null, created: true, number_assigned: false });
     render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" />);
 
     fireEvent.click(await screen.findByRole('button', { name: 'Fill in FIT number' }));
 
     const field = screen.getByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement;
     await waitFor(() => expect(field.value).toBe('3147'));
-    expect(api.updateCheckNumbers).not.toHaveBeenCalled();
+    expect(api.generateFitCheck).not.toHaveBeenCalled();
+    expect(screen.getAllByRole('textbox', { name: /^Check number for / }).map((input) => input.getAttribute('aria-label')))
+      .toEqual(['Check number for Synthetic vendor', 'Check number for Treasurer of Guam']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save check numbers' }));
+    await waitFor(() => expect(api.updateCheckNumbers).toHaveBeenCalledTimes(1));
+    expect(api.updateCheckNumbers.mock.calls[0][1]).toEqual([{ source_type: 'non_employee_check', source_id: 44, check_number: '3147' }]);
+  });
+
+  it('keeps a filled-in FIT number and another edited row when a late reload arrives', async () => {
+    api.list.mockResolvedValue({ non_employee_checks: [check, fitDraft] });
+    const view = render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" refreshToken={0} />);
+    const other = await screen.findByRole('textbox', { name: 'Check number for Synthetic vendor' }) as HTMLInputElement;
+    fireEvent.change(other, { target: { value: '8105' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fill in FIT number' }));
+    const fit = screen.getByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement;
+    await waitFor(() => expect(fit.value).toBe('3147'));
+
+    // The pay run reloads the checks (another panel saved something); its
+    // answer arrives after the edits were made.
+    const late = deferred<{ non_employee_checks: NonEmployeeCheck[] }>();
+    api.list.mockReturnValueOnce(late.promise);
+    view.rerender(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" refreshToken={1} />);
+    await act(async () => late.resolve({ non_employee_checks: [check, fitDraft] }));
+
+    expect((screen.getByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement).value).toBe('3147');
+    expect((screen.getByRole('textbox', { name: 'Check number for Synthetic vendor' }) as HTMLInputElement).value).toBe('8105');
+    expect(screen.getByText('2 unsaved check-number changes')).toBeTruthy();
+  });
+
+  it('keeps edits through the reloads after generating a new FIT draft, even when the suggestion answers late', async () => {
+    const suggestion = deferred<{ suggested_check_number: string; next_check_number: number }>();
+    const onChecksChanged = vi.fn();
+    api.generateFitCheck.mockResolvedValue({ message: 'FIT tax deposit check saved as a draft without a number.', check_id: 43, check_number: null, created: true, number_assigned: false });
+    const view = render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" refreshToken={0} onChecksChanged={onChecksChanged} />);
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Check number for Synthetic vendor' }), { target: { value: '8105' } });
+    api.list.mockResolvedValue({ non_employee_checks: [check, fitDraft] });
+    api.nextCheckNumber.mockReturnValueOnce(suggestion.promise);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Generate FIT Check' }));
+    await screen.findByRole('textbox', { name: 'Check number for Treasurer of Guam' });
+    // The pay run asks for its own reload after the save; it lands after ours.
+    const parentReload = deferred<{ non_employee_checks: NonEmployeeCheck[] }>();
+    api.list.mockReturnValueOnce(parentReload.promise);
+    view.rerender(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" refreshToken={1} onChecksChanged={onChecksChanged} />);
+    await act(async () => suggestion.resolve({ suggested_check_number: '3147', next_check_number: 3146 }));
+    await act(async () => parentReload.resolve({ non_employee_checks: [check, fitDraft] }));
+
+    expect((screen.getByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement).value).toBe('3147');
+    expect((screen.getByRole('textbox', { name: 'Check number for Synthetic vendor' }) as HTMLInputElement).value).toBe('8105');
+    expect(api.generateFitCheck).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not overwrite a FIT number the person typed while the suggestion was loading', async () => {
+    const suggestion = deferred<{ suggested_check_number: string; next_check_number: number }>();
+    api.list.mockResolvedValue({ non_employee_checks: [check, fitDraft] });
+    api.nextCheckNumber.mockReturnValueOnce(suggestion.promise);
+    render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Fill in FIT number' }));
+    const fit = screen.getByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement;
+    fireEvent.change(fit, { target: { value: '3200' } });
+
+    await act(async () => suggestion.resolve({ suggested_check_number: '3147', next_check_number: 3146 }));
+
+    expect(fit.value).toBe('3200');
   });
 
   it('names and links the record when a saved check number is already used', async () => {

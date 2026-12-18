@@ -1190,10 +1190,13 @@ module Api
 
           existing = NonEmployeeCheck.find_by(fit_query)
           if (proof = RemittanceSettlements::FitCheckStatus.for(@pay_period, automatic_check_exists: existing.present?))
+            # Nothing was generated: the pay run's Activity says so only when a check is.
+            @skip_default_audit_log = true
             return render json: proof, status: proof.key?(:error) ? :unprocessable_entity : :ok
           end
 
           if existing
+            connected = !existing.payroll_liability_check_allocations.exists?
             PayrollLiabilityFitPaymentConnector.connect!(
               non_employee_check: existing,
               pay_period: @pay_period,
@@ -1202,6 +1205,13 @@ module Api
             # An unnumbered FIT check stays a draft: its number is entered
             # and confirmed in the check-number field, never assigned here.
             existing.reload
+            # No check was generated. Activity records connecting an existing
+            # check to the payroll's liabilities, and nothing for a no-op.
+            if connected && existing.payroll_liability_check_allocations.exists?
+              @default_audit_action_override = "pay_periods#connected_fit_check"
+            else
+              @skip_default_audit_log = true
+            end
             return render json: {
               message: existing.check_number.present? ? "FIT tax deposit check already exists" : FIT_DRAFT_MESSAGE,
               check_id: existing.id,

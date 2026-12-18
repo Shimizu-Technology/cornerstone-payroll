@@ -111,3 +111,9 @@ export function suggestionOption(checkNumber: string, suggested: string | null):
   const number = checkNumber.trim();
   return suggested && number && number === suggested ? { suggested_check_number: suggested } : {};
 }
+
+/** The message and record link a check-number save refusal carries, or null when it isn't a named conflict. */
+export function checkNumberConflictFromError(err: unknown): { message: string; link: RecordLink | null } | null {
+  const asked = paymentSaveQuestionFromError(err);
+  return asked?.kind === 'conflict' ? { message: asked.conflict.message, link: asked.conflict.link } : null;
+}

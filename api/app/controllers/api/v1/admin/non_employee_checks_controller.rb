@@ -462,12 +462,18 @@ module Api
           unless @check.payment_method == "check"
             return render json: { error: "Only check payments have a printable check" }, status: :unprocessable_entity
           end
-          # Only an unpaid, unvoided check without a number is a draft; a
-          # paid check is never one. When combined with Checks & payments
-          # Phase A, its caught-up (paid, numberless) checks must keep their
-          # watermarked "historical record" preview here.
-          if @check.check_number.blank? && !@check.voided? && @check.paid_at.nil?
-            return render json: { error: UNNUMBERED_DRAFT_MESSAGE }, status: :unprocessable_entity
+          # A check without a number has no printable face: both stock
+          # generators would render an ordinary, negotiable check. So the
+          # PDF stays closed for every non-voided numberless check, paid or
+          # not (a paid one isn't a draft, and gets its own message).
+          #
+          # Checks & payments Phase A (PR #1410, the catch-up flow): when the
+          # branches are combined, reopen this ONLY for caught-up checks, and
+          # only with its HISTORICAL RECORD / NOT NEGOTIABLE watermark on
+          # both generators. Every other numberless check stays refused.
+          if @check.check_number.blank? && !@check.voided?
+            message = @check.paid_at.present? ? PAID_WITHOUT_NUMBER_MESSAGE : UNNUMBERED_DRAFT_MESSAGE
+            return render json: { error: message }, status: :unprocessable_entity
           end
           render_company = render_company_for(@check.company)
           if render_company.first_hawaiian_4up_checks?
@@ -633,6 +639,7 @@ module Api
         # should be stored as NULL. Centralised so `check_params` and
         # `audit_snapshot` agree on the normalisation.
         UNNUMBERED_DRAFT_MESSAGE = "This check has no number yet. Confirm a check number before previewing or printing it."
+        PAID_WITHOUT_NUMBER_MESSAGE = "This payment is marked paid but has no check number, so there is no check to preview or print."
         VOIDED_DELETE_MESSAGE = "A voided check stays in payment history so its check number can't be used again. It can't be deleted."
 
         BLANKABLE_TEXT_FIELDS = %i[
@@ -735,7 +742,12 @@ module Api
         # suggestion that went stale asks again with the new one. Returns an
         # object to confirm! before saving and apply! after, or nil.
         def plan_check_number!(company, number, excluding_non_employee_check_id:)
-          return if number.blank?
+          # A blank number moves nothing, but a counter confirmation sent
+          # along must still match the counter as it is now.
+          if number.blank?
+            advance = NextCheckNumberAdvance.new(company:, numbers: [], **NextCheckNumberAdvance.confirmation_from(params))
+            return CurrentConfirmation.new(advance)
+          end
 
           number = number.to_s.strip
           # Only a suggestion the request says it showed and kept counts as
@@ -767,6 +779,14 @@ module Api
               non_employee_check_id: payment.id,
               ip_address: request.remote_ip, user_agent: request.user_agent, request_id: request.request_id)
           })
+        end
+
+        CurrentConfirmation = Struct.new(:advance) do
+          def confirm!
+            advance.verify_current!
+          end
+
+          def apply!(_payment); end
         end
 
         AcceptedSuggestion = Struct.new(:applier) do

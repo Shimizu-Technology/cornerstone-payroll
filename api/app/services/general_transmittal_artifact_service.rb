@@ -21,7 +21,7 @@ class GeneralTransmittalArtifactService
     result = nil
 
     GeneralTransmittal.transaction do
-      locked = GeneralTransmittal.lock.includes(:company, :pay_period, :items, :artifacts).find(transmittal.id)
+      locked = lock_with_linked_checks!
       raise ArgumentError, "Include at least one item before generating" if locked.included_items.empty?
       revalidate_linked_checks!(locked)
 
@@ -55,6 +55,18 @@ class GeneralTransmittalArtifactService
     raise
   end
 
+  # The PDF a preview shows, after the same check of linked checks as
+  # generate!: a preview never shows a number the check no longer has.
+  # Nothing is saved.
+  def preview_pdf!
+    GeneralTransmittal.transaction do
+      locked = lock_with_linked_checks!
+      revalidate_linked_checks!(locked)
+      generator = GeneralTransmittalPdfGenerator.new(locked)
+      [ generator.generate, generator.filename ]
+    end
+  end
+
   def download!(artifact)
     raise ActiveRecord::RecordNotFound unless artifact.general_transmittal_id == transmittal.id
 
@@ -71,9 +83,26 @@ class GeneralTransmittalArtifactService
 
   attr_reader :transmittal, :actor, :storage
 
+  # Locks in the check write order (CheckWriteLock: organization, company,
+  # then pay periods), then the transmittal, then its linked checks in
+  # ascending id, so no check writer can renumber, clear or void a listed
+  # check between this check and the PDF. Returns the locked transmittal.
+  def lock_with_linked_checks!
+    CheckWriteLock.lock!(company_id: transmittal.company_id)
+    locked = GeneralTransmittal.lock.includes(:company, :pay_period, :items, :artifacts).find(transmittal.id)
+    source_ids = locked.included_items.select(&:linked_non_employee_check?).map { |item| item.source_id.to_i }
+    if source_ids.any?
+      checks = NonEmployeeCheck.where(company_id: locked.company_id, id: source_ids)
+      CheckWriteLock.lock!(company_id: locked.company_id, pay_period_ids: checks.distinct.pluck(:pay_period_id).compact)
+      checks.order(:id).lock.pluck(:id)
+    end
+    locked
+  end
+
   # A saved packet can outlive the checks it lists: before a version is
-  # generated, every linked check must still exist, be active and have a
-  # number. Otherwise nothing is generated and the message says which.
+  # generated or previewed, every linked check must still exist, be active
+  # and carry the number the packet will print. Otherwise nothing is
+  # generated and the message says which.
   def revalidate_linked_checks!(locked)
     items = locked.included_items.select(&:linked_non_employee_check?)
     return if items.empty?
@@ -89,7 +118,17 @@ class GeneralTransmittalArtifactService
         raise StaleSource, "#{label}: the check is linked as a duplicate of a payroll check. Remove it from this transmittal."
       end
       raise StaleSource, "#{label}: #{UNNUMBERED_DRAFT_MESSAGE}" if check.unnumbered_draft?
+      next if CheckNumberIdentity.normalize(item.check_number) == CheckNumberIdentity.normalize(check.check_number)
+
+      raise StaleSource, "#{label}: #{number_changed_message(item.check_number, check.check_number)}"
     end
+  end
+
+  def number_changed_message(saved, current)
+    saved_text = saved.present? ? "##{saved.to_s.strip}" : "no check number"
+    current_text = current.present? ? "##{current.to_s.strip}" : "none"
+    "this transmittal lists #{saved_text}, but the check's number is now #{current_text}. " \
+      "Refresh the transmittal or update this item before generating it."
   end
 
   def versioned_filename(filename, version)

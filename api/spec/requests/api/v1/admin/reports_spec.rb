@@ -578,6 +578,25 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       expect(payroll_checks["count"]).to eq(0)
     end
 
+    it "offers the same non-employee checks the transmittal PDF lists, leaving out a FIT draft with no number" do
+      create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Treasurer of Guam",
+        check_type: "tax_deposit", auto_generated_type: "fit_deposit", payment_method: "check", check_number: nil, amount: 100)
+      numbered = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Island Supply",
+        check_type: "vendor", payment_method: "check", check_number: "4100", amount: 25)
+      electronic = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "EFTPS Deposit",
+        check_type: "tax_deposit", payment_method: "eftps", check_number: nil, amount: 30)
+
+      get "/api/v1/admin/reports/transmittal_preview", params: { pay_period_id: pay_period.id }
+
+      expect(response).to have_http_status(:ok)
+      previewed = response.parsed_body["non_employee_checks"]
+      expect(previewed.map { |check| check["id"] }).to eq([ numbered.id, electronic.id ])
+
+      pdf_text = PDF::Reader.new(StringIO.new(TransmittalLogPdfGenerator.new(pay_period).generate)).pages.map(&:text).join(" ")
+      expect(pdf_text).to include("Island Supply").and include("EFTPS Deposit")
+      expect(pdf_text).not_to include("Check for Treasurer of Guam")
+    end
+
     it "saves editable payroll check numbers for generated transmittals" do
       post "/api/v1/admin/reports/transmittal_log_pdf", params: {
         pay_period_id: pay_period.id,

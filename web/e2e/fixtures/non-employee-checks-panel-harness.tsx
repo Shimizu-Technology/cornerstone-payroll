@@ -7,6 +7,9 @@ import { NonEmployeeChecksPanel } from '@/components/checks/NonEmployeeChecksPan
 // The pay run's Non-Employee Checks panel against made-up records: a vendor
 // check and, once "Generate FIT Check" is pressed, a FIT deposit draft with
 // no number. Saving its number first asks before the next check number moves.
+// With manualDeposit, a hand-entered Treasurer of Guam deposit draft (no FIT
+// marker) is already listed; with conflictOnSave, saving names the check that
+// already uses the number. window.__panelHarnessCalls counts the requests.
 
 let root: Root | null = null;
 
@@ -24,13 +27,24 @@ function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
-function installFetch(): void {
+const manualDeposit = {
+  ...fitDraft, id: 44, auto_generated_type: null, amount: 412.4, memo: 'Guam income tax withheld · PPE 11/30/2026',
+};
+
+interface HarnessOptions { manualDeposit?: boolean; conflictOnSave?: boolean }
+type HarnessCalls = { generate: number; saves: number };
+declare global { interface Window { __panelHarnessCalls?: HarnessCalls } }
+
+function installFetch({ manualDeposit: withManual = false, conflictOnSave = false }: HarnessOptions): void {
   let generated = false;
   let saves = 0;
+  const calls: HarnessCalls = { generate: 0, saves: 0 };
+  window.__panelHarnessCalls = calls;
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const method = (init?.method || 'GET').toUpperCase();
     if (url.includes('/generate_fit_check')) {
+      calls.generate += 1;
       generated = true;
       return json({ message: 'FIT tax deposit check saved as a draft without a number. Enter and confirm its check number before printing.',
         check_id: 43, check_number: null, created: true, number_assigned: false });
@@ -38,6 +52,13 @@ function installFetch(): void {
     if (url.includes('/non_employee_checks/next_check_number')) return json({ suggested_check_number: '3147', next_check_number: 3146 });
     if (url.includes('/check_numbers') && method === 'PATCH') {
       saves += 1;
+      calls.saves = saves;
+      if (conflictOnSave) {
+        const message = 'Check number 3147 is already used by the GRT check for November 2026 (#03147). Use a different number.';
+        return json({ code: 'check_number_conflict', error: message, conflict: { number: '3147', kind: 'payment', live: true,
+          description: 'the GRT check for November 2026 (#03147)', message,
+          link: { path: '/checks-payments?payment=31', label: 'Open that check' } } }, 422);
+      }
       if (saves === 1) {
         return json({ code: 'next_check_number_advance_confirmation_required',
           error: 'Next check number will change from 3146 to 3148. Confirm to save these check numbers.',
@@ -45,7 +66,9 @@ function installFetch(): void {
       }
       return json({ updated_count: 1, check_print_queue: { items: [], meta: {} } });
     }
-    if (url.includes('/non_employee_checks')) return json({ non_employee_checks: generated ? [vendor, fitDraft] : [vendor] });
+    if (url.includes('/non_employee_checks')) {
+      return json({ non_employee_checks: withManual ? [vendor, manualDeposit] : generated ? [vendor, fitDraft] : [vendor] });
+    }
     if (url.includes('/companies/1')) return json({ company: { id: 1, name: 'Harbor Finch Demo', check_stock_type: 'bottom_check' } });
     return json({});
   };
@@ -63,8 +86,8 @@ function renderHarness(element: ReactNode): void {
   root.render(element);
 }
 
-export function mountNonEmployeeChecksPanelHarness(): void {
-  installFetch();
+export function mountNonEmployeeChecksPanelHarness(options: HarnessOptions = {}): void {
+  installFetch(options);
   renderHarness(
     <MemoryRouter>
       <FeedbackProvider>

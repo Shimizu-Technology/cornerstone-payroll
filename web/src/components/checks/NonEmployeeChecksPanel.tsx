@@ -23,9 +23,9 @@ import { NextCheckNumberAdvancePrompt } from './NextCheckNumberAdvancePrompt';
 import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
 import { CheckNumberSuggestionField } from './CheckNumberSuggestionField';
 import { PaymentSaveQuestionPanel } from './PaymentSaveQuestionPanel';
-import { answerOptions, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion, type RecordLink } from './paymentSaveQuestions';
-import { Link } from 'react-router';
+import { answerOptions, checkNumberConflictFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion, type RecordLink } from './paymentSaveQuestions';
 import { useCheckNumberSuggestion } from './useCheckNumberSuggestion';
+import { CheckNumberConflictLink } from './CheckNumberConflictLink';
 
 interface NonEmployeeChecksPanelProps {
   payPeriodId: number;
@@ -109,6 +109,9 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const currentListScope = useRef<typeof listScope | null>(listScope);
   const listRequest = useRef(0);
   const [loadedScope, setLoadedScope] = useState<typeof listScope | null>(null);
+  // Edits belong to the pay run they were typed in; another run's reload starts fresh.
+  const loadedScopeRef = useRef<typeof listScope | null>(null);
+  loadedScopeRef.current = loadedScope;
   const runGenerationRef = useRef(0);
   const saveTokenRef = useRef(0);
   const viewRevisionRef = useRef(0);
@@ -174,11 +177,26 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const [form500Open, setForm500Open] = useState(false);
   const [startingSlot, setStartingSlot] = useState(1);
   const [checkNumberDrafts, setCheckNumberDrafts] = useState<Record<number, string>>({});
+  // The saved number each draft was last synced from. A draft that differs
+  // from it is an unsaved edit, which a reload keeps instead of replacing.
+  const draftBaselineRef = useRef<Record<number, string>>({});
+  const syncDrafts = useCallback((nextChecks: NonEmployeeCheck[], { keepEdits }: { keepEdits: boolean }) => {
+    const baseline = draftBaselineRef.current;
+    draftBaselineRef.current = Object.fromEntries(nextChecks.map((check) => [check.id, check.check_number || '']));
+    setCheckNumberDrafts((current) => Object.fromEntries(nextChecks.map((check) => {
+      const saved = check.check_number || '';
+      const draft = current[check.id];
+      const edited = keepEdits && draft !== undefined && draft !== (baseline[check.id] ?? '');
+      return [check.id, edited && !check.voided ? draft : saved];
+    })));
+  }, []);
   const [savingCheckNumbers, setSavingCheckNumbers] = useState(false);
   // The server asked to confirm moving the next check number forward, for
   // these exact drafts; any edit makes new drafts and drops the question.
   const [pendingAdvance, setPendingAdvance] = useState<{ advance: NextCheckNumberAdvance; drafts: Record<number, string> } | null>(null);
   const activeAdvance = pendingAdvance && pendingAdvance.drafts === checkNumberDrafts ? pendingAdvance.advance : null;
+  const checkNumberDraftsRef = useRef(checkNumberDrafts);
+  checkNumberDraftsRef.current = checkNumberDrafts;
   const saveCheckNumbersButtonRef = useRef<HTMLButtonElement>(null);
   // Set when Cancel answers the question, so focus goes back to Save check numbers.
   const restoreSaveFocusRef = useRef(false);
@@ -219,6 +237,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     // and remounts the history component, which re-runs its fetch effect —
     // no fragile setTimeout(0) remount trick needed.
     setChecks(prev => prev.map(c => (c.id === updated.id ? updated : c)));
+    draftBaselineRef.current = { ...draftBaselineRef.current, [updated.id]: updated.check_number || '' };
     setCheckNumberDrafts(prev => ({ ...prev, [updated.id]: updated.check_number || '' }));
   };
 
@@ -230,7 +249,10 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     onChecksLoadedRef.current = onChecksLoaded;
   }, [onChecksLoaded]);
 
-  const loadChecks = useCallback(async () => {
+  // A reload keeps unsaved check-number edits (a filled-in FIT number, or a
+  // number typed into another row) unless keepEdits is false, which only a
+  // finished save of those edits passes.
+  const loadChecks = useCallback(async ({ keepEdits = true }: { keepEdits?: boolean } = {}) => {
     if (currentListScope.current !== listScope) return;
     const request = ++listRequest.current;
     const isCurrent = () => request === listRequest.current && currentListScope.current === listScope;
@@ -240,16 +262,16 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       const res = await nonEmployeeChecksApi.list({ pay_period_id: payPeriodId });
       if (!isCurrent()) return;
       setChecks(res.non_employee_checks);
-      setCheckNumberDrafts(Object.fromEntries(res.non_employee_checks.map((check) => [check.id, check.check_number || ''])));
+      syncDrafts(res.non_employee_checks, { keepEdits: keepEdits && loadedScopeRef.current === listScope });
       setLoadedScope(listScope);
     } catch {
       if (isCurrent()) setLoadError('Could not reload non-employee checks. Saved changes are retained. Reload the checks before continuing.');
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [payPeriodId, listScope, setLoadError]);
+  }, [payPeriodId, listScope, setLoadError, syncDrafts]);
 
-  useEffect(() => { loadChecks(); }, [loadChecks, refreshToken]);
+  useEffect(() => { void loadChecks(); }, [loadChecks, refreshToken]);
 
   // Notify the parent whenever the local checks array changes (initial load,
   // reloads, or single-check updates). Done in an effect so it stays out of
@@ -427,7 +449,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
 
   const discardCheckNumberChanges = () => {
     viewRevisionRef.current += 1;
-    setCheckNumberDrafts(Object.fromEntries(checks.map((check) => [check.id, check.check_number || ''])));
+    syncDrafts(checks, { keepEdits: false });
     setCheckNumberSaveError(null);
     setCheckNumberConflictLink(null);
   };
@@ -466,10 +488,10 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
         setPendingAdvance(null);
         setCheckNumberSaveError(changed.message);
       } else {
-        const asked = paymentSaveQuestionFromError(err);
-        if (asked?.kind === 'conflict') {
-          setCheckNumberSaveError(asked.conflict.message);
-          setCheckNumberConflictLink(asked.conflict.link);
+        const conflict = checkNumberConflictFromError(err);
+        if (conflict) {
+          setCheckNumberSaveError(conflict.message);
+          setCheckNumberConflictLink(conflict.link);
         } else setCheckNumberSaveError(err instanceof Error ? err.message : 'Could not save check numbers. No changes were applied.');
       }
       setSavingCheckNumbers(false);
@@ -478,6 +500,10 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     if (!active()) return;
     setPendingAdvance(null);
     notify({ tone: 'success', message: confirmed ? `Check numbers saved. The next check number is now ${confirmed.proposed}.` : 'Check numbers saved.' });
+    // The saved numbers are the new baseline: a reload replaces them with the
+    // server's values, while any row edited during the save stays edited.
+    const submitted = Object.fromEntries(checkNumberChanges.map((check) => [check.id, (checkNumberDrafts[check.id] || '').trim()]));
+    draftBaselineRef.current = { ...draftBaselineRef.current, ...submitted };
     onChecksChanged?.();
     try {
       await loadChecks();
@@ -499,16 +525,46 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const noFitCheckNeeded = fitNotice?.scope === listScope;
   const showGenerateFit = !noFitCheckNeeded && payPeriodStatus === 'committed' && (!fitCheck || fitCheckNeedsNumber);
 
-  // The FIT check is created (or found) as a draft without a number. Its
-  // number is never assigned here: the suggested next number is filled into
-  // its check-number field, and it is saved only when the person saves the
-  // check numbers (and confirms any move of the next check number).
+  // Fills the suggested next number into this payment's check-number field.
+  // Nothing is saved: the number is used only when the person saves the
+  // check numbers (and confirms any move of the next check number). A value
+  // the person typed or cleared in that field meanwhile is kept.
+  const fillSuggestedNumber = async (checkId: number, generation: number) => {
+    const before = checkNumberDraftsRef.current[checkId] ?? '';
+    let offered: string | null = null;
+    try {
+      offered = (await nonEmployeeChecksApi.nextCheckNumber()).suggested_check_number || null;
+    } catch {
+      offered = null;
+    }
+    if (generation !== runGenerationRef.current) return;
+    if (!offered) {
+      setFitError('Could not load the suggested check number. Type the FIT check number in its field, then save check numbers.');
+      return;
+    }
+    if ((checkNumberDraftsRef.current[checkId] ?? '') !== before) return;
+    viewRevisionRef.current += 1;
+    setCheckNumberDrafts((current) => ((current[checkId] ?? '') === before ? { ...current, [checkId]: offered } : current));
+    notify({ tone: 'info', message: `Check #${offered} is filled in for the FIT check. Review it, then save check numbers to use it.` });
+  };
+
+  // The FIT check is created as a draft without a number. Its number is
+  // never assigned here: the suggested next number is filled into its
+  // check-number field. "Fill in FIT number" works on the FIT payment already
+  // listed, by id, and never asks the server to generate one, so it can't
+  // create a second payment.
   const handleGenerateFitCheck = async () => {
     if (payPeriodVoided) return;
+    const generation = runGenerationRef.current;
     setGeneratingFit(true);
     setFitError(null);
     try {
+      if (fitCheck) {
+        if (!fitCheck.check_number) await fillSuggestedNumber(fitCheck.id, generation);
+        return;
+      }
       const result = await payPeriodsApi.generateFitCheck(payPeriodId);
+      if (generation !== runGenerationRef.current) return;
       if (result?.message && result.check_id == null) {
         setFitNotice({ scope: listScope, message: result.message });
         return;
@@ -516,16 +572,9 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       onChecksChanged?.();
       await loadChecks();
       const draftId = result?.check_id;
-      if (draftId != null && !result.check_number) {
-        const offered = await refreshSuggestion();
-        if (offered) {
-          viewRevisionRef.current += 1;
-          setCheckNumberDrafts((current) => (current[draftId] ? current : { ...current, [draftId]: offered }));
-          notify({ tone: 'info', message: `Check #${offered} is filled in for the FIT check. Review it, then save check numbers to use it.` });
-        }
-      }
+      if (draftId != null && !result.check_number) await fillSuggestedNumber(draftId, generation);
     } catch (err) {
-      setFitError(err instanceof Error ? err.message : 'Failed to generate FIT check');
+      if (generation === runGenerationRef.current) setFitError(err instanceof Error ? err.message : 'Failed to generate FIT check');
     } finally {
       setGeneratingFit(false);
     }
@@ -614,11 +663,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
         </div>
       )}
       {checkNumberSaveError && <ActionFeedback retryKey={checkNumberSaveErrorFeedbackAttempt} tone="error" message={checkNumberSaveError} />}
-      {checkNumberSaveError && checkNumberConflictLink && (
-        <p className="mx-4 mt-1 text-sm">
-          <Link to={checkNumberConflictLink.path} className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2 sm:min-h-0">{checkNumberConflictLink.label}</Link>
-        </p>
-      )}
+      {checkNumberSaveError && <CheckNumberConflictLink link={checkNumberConflictLink} className="mx-4 mt-1" />}
 
       {showForm && (
         <div className="p-4 border-b bg-blue-50/30">

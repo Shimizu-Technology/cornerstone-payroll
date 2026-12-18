@@ -73,6 +73,7 @@ const PERIOD_LABELS: Record<PaymentPeriodType, string> = {
 };
 
 const STATUS_COLORS: Record<string, string> = {
+  draft: 'bg-neutral-100 text-neutral-700',
   pending: 'bg-neutral-100 text-neutral-700',
   prepared: 'bg-primary-100 text-primary-800',
   unprinted: 'bg-warning-100 text-warning-800',
@@ -890,6 +891,9 @@ export function ChecksPayments() {
             if (updated.company_id !== currentPreviewCompany.current) return;
             setLiabilityCenter(updated);
             void loadChecks();
+            // Recording a payment can mark a check paid or void a reservation,
+            // which changes what the register shows.
+            refreshRegister();
           }}
         />
 
@@ -958,7 +962,7 @@ export function ChecksPayments() {
                         <span className="font-medium text-neutral-900">{check.payable_to}</span>
                         <Badge className={STATUS_COLORS[displayCheckStatus(check)] || 'bg-neutral-100 text-neutral-700'}>{displayCheckStatus(check)}</Badge>
                         <Badge variant="outline">{CHECK_TYPE_LABELS[check.check_type]}</Badge>
-                        {check.liability_payment && <Badge variant="outline">Payroll liability</Badge>}
+                        {check.liability_payment && <Badge variant="outline">{liabilityBadgeLabel(check)}</Badge>}
                         {check.edit_count ? (
                           <button className="text-xs font-medium text-blue-700" onClick={() => toggleHistory(check.id)}>
                             {check.edit_count} edit{check.edit_count === 1 ? '' : 's'}
@@ -997,7 +1001,7 @@ export function ChecksPayments() {
                       )}
                     </div>
                     <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
-                      {check.payment_method === 'check' && !check.supersession && <Button size="sm" variant="outline" onClick={() => handlePreview(check)} disabled={busyId === check.id || previewBusyId === check.id || isUnnumberedDraft(check)} title={isUnnumberedDraft(check) ? 'Add a check number before previewing or printing' : undefined}>
+                      {check.payment_method === 'check' && !check.supersession && <Button size="sm" variant="outline" onClick={() => handlePreview(check)} disabled={busyId === check.id || previewBusyId === check.id || hasNoCheckToPreview(check)} title={previewBlockedReason(check)}>
                         <FileText className="mr-1.5 h-3.5 w-3.5" /> Preview
                       </Button>}
                       <Button size="sm" variant="outline" onClick={() => handleVoucherPreview(check)} disabled={busyId === check.id || previewBusyId === check.id}>
@@ -1134,15 +1138,32 @@ function formatVoucherDate(value: string) {
 
 // A paper check with no number that isn't voided or paid is a draft: it
 // can't be previewed or printed until a number is confirmed. A paid check is
-// never a draft. When this branch meets Checks & payments Phase A, its
-// caught-up (paid, numberless) checks must keep their watermarked
-// "historical record" preview.
+// never called a draft.
 function isUnnumberedDraft(check: NonEmployeeCheck) {
   return check.payment_method === 'check' && !check.check_number && !check.voided && !check.paid_at;
 }
 
+// No paper check without a number has a printable face, paid or not: the
+// server refuses its PDF. Checks & payments Phase A (the catch-up flow)
+// reopens the preview only for caught-up checks, with a HISTORICAL RECORD /
+// NOT NEGOTIABLE watermark, when the branches are combined.
+function hasNoCheckToPreview(check: NonEmployeeCheck) {
+  return check.payment_method === 'check' && !check.check_number && !check.voided;
+}
+
+function previewBlockedReason(check: NonEmployeeCheck) {
+  if (!hasNoCheckToPreview(check)) return undefined;
+  return check.paid_at ? 'Paid without a check number, so there is no check to preview' : 'Add a check number before previewing or printing';
+}
+
+// The check's own state. A payment that reserves taxes owed is not thereby
+// prepared for printing: that reservation is shown by its own badge.
 function displayCheckStatus(check: NonEmployeeCheck) {
-  return check.liability_payment && check.check_status === 'pending' ? 'prepared' : check.check_status;
+  return isUnnumberedDraft(check) ? 'draft' : check.check_status;
+}
+
+function liabilityBadgeLabel(check: NonEmployeeCheck) {
+  return !check.paid_at && !check.voided && check.check_status === 'pending' ? 'Reserves taxes owed' : 'Payroll liability';
 }
 
 function liabilityPaymentType(obligations: PayrollLiabilityCenterObligation[]): NonEmployeeCheckType {

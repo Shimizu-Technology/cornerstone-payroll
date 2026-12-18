@@ -181,7 +181,22 @@ it('never labels a paid check without a number as a draft', async () => {
 
   expect(await screen.findByText('No check number')).toBeTruthy();
   expect(screen.queryByText('Draft · no check number yet')).toBeNull();
-  expect((screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.queryByText('draft')).toBeNull();
+  // There is no check to preview: the server refuses a numberless check's PDF.
+  const preview = screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+  expect(preview.disabled).toBe(true);
+  expect(preview.title).toBe('Paid without a check number, so there is no check to preview');
+});
+
+it('shows a payment that reserves taxes owed as reserving them, not as prepared for printing', async () => {
+  const reserved = { ...draft, id: 35, check_type: 'tax_deposit', liability_payment: true } as NonEmployeeCheck;
+  routeFetch([reserved]);
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  expect(await screen.findByText('Draft · no check number yet')).toBeTruthy();
+  expect(screen.getByText('draft')).toBeTruthy();
+  expect(screen.getByText('Reserves taxes owed')).toBeTruthy();
+  expect(screen.queryByText('prepared')).toBeNull();
 });
 
 it('reloads the check register after a check is marked printed', async () => {

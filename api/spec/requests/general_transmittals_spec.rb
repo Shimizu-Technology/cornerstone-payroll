@@ -310,6 +310,32 @@ RSpec.describe "General Transmittals Admin API", type: :request do
   end
 
   describe "POST /api/v1/admin/general_transmittals/:id/preview_pdf" do
+    it "refuses to preview a packet whose linked check lost or changed its number" do
+      check = create(:non_employee_check, :standalone, company: company, payable_to: "Guam DRT", check_number: "7000")
+      transmittal = create(:general_transmittal, company: company)
+      transmittal.items << GeneralTransmittalItem.from_non_employee_check(check, position: 0)
+
+      post "/api/v1/admin/general_transmittals/#{transmittal.id}/preview_pdf"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to start_with("%PDF")
+
+      check.update_columns(check_number: "7001")
+      post "/api/v1/admin/general_transmittals/#{transmittal.id}/preview_pdf"
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("Check for Guam DRT").and include("#7000").and include("#7001")
+
+      check.update_columns(check_number: nil)
+      post "/api/v1/admin/general_transmittals/#{transmittal.id}/preview_pdf"
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("no number yet")
+
+      check.update_columns(check_number: "7000", voided: true, voided_at: Time.current, void_reason: "Misprint")
+      post "/api/v1/admin/general_transmittals/#{transmittal.id}/preview_pdf"
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("voided")
+      expect(transmittal.reload.artifacts.count).to eq(0)
+    end
+
     it "returns an error when PDF preview generation fails" do
       transmittal = create(:general_transmittal, :with_item, company: company)
       allow_any_instance_of(GeneralTransmittalPdfGenerator)
@@ -393,7 +419,7 @@ RSpec.describe "General Transmittals Admin API", type: :request do
       expect(transmittal.reload.status).to eq("draft")
       expect(transmittal.artifacts.count).to eq(0)
 
-      check.update_columns(check_number: "7001")
+      check.update_columns(check_number: transmittal.items.find_by!(source_id: check.id).check_number)
       voided.update!(voided: true, voided_at: Time.current, void_reason: "Misprint")
 
       post "/api/v1/admin/general_transmittals/#{transmittal.id}/generate_pdf"
@@ -408,6 +434,53 @@ RSpec.describe "General Transmittals Admin API", type: :request do
 
       expect(response).to have_http_status(:ok)
       expect(transmittal.reload.artifacts.count).to eq(1)
+    end
+
+    it "refuses a packet whose check was cleared and renumbered since it was added, naming the item" do
+      check = create(:non_employee_check, :standalone, company: company, payable_to: "Guam DRT", check_number: "7000")
+      transmittal = create(:general_transmittal, company: company)
+      transmittal.items << GeneralTransmittalItem.from_non_employee_check(check, position: 0)
+      check.update_columns(check_number: nil)
+      check.update_columns(check_number: "7001")
+
+      expect(GeneralTransmittalPdfGenerator).not_to receive(:new)
+      post "/api/v1/admin/general_transmittals/#{transmittal.id}/generate_pdf"
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["error"]).to include("Check for Guam DRT").and include("#7000").and include("#7001")
+      expect(transmittal.reload.status).to eq("draft")
+      expect(transmittal.artifacts.count).to eq(0)
+    end
+
+    it "treats a padded copy of the saved number as the same number" do
+      check = create(:non_employee_check, :standalone, company: company, payable_to: "Guam DRT", check_number: "7000")
+      transmittal = create(:general_transmittal, company: company)
+      transmittal.items << GeneralTransmittalItem.from_non_employee_check(check, position: 0)
+      check.update_columns(check_number: "007000")
+
+      post "/api/v1/admin/general_transmittals/#{transmittal.id}/generate_pdf"
+
+      expect(response).to have_http_status(:ok)
+    end
+
+    it "takes the check write lock before the transmittal and locks the linked checks" do
+      check = create(:non_employee_check, :standalone, company: company, payable_to: "Guam DRT", check_number: "7000")
+      transmittal = create(:general_transmittal, company: company)
+      transmittal.items << GeneralTransmittalItem.from_non_employee_check(check, position: 0)
+      order = []
+      allow(CheckWriteLock).to receive(:lock!).and_wrap_original do |original, **kwargs|
+        order << :check_write_lock
+        original.call(**kwargs)
+      end
+      allow(GeneralTransmittal).to receive(:lock).and_wrap_original do |original, *args|
+        order << :transmittal
+        original.call(*args)
+      end
+
+      post "/api/v1/admin/general_transmittals/#{transmittal.id}/generate_pdf"
+
+      expect(response).to have_http_status(:ok)
+      expect(order.first(2)).to eq([ :check_write_lock, :transmittal ])
     end
 
     it "returns a conflict when a concurrent version allocation collides" do

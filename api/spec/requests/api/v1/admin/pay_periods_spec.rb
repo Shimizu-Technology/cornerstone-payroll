@@ -407,6 +407,37 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
       )
     end
 
+    it "records generating the FIT check in Activity only when one is generated, and numbering only when it is numbered" do
+      allow_any_instance_of(Api::V1::Admin::CheckNumbersController).to receive(:current_company_id).and_return(company.id)
+      allow_any_instance_of(Api::V1::Admin::CheckNumbersController).to receive(:current_user).and_return(admin_user)
+      create(:payroll_item, company: company, pay_period: pay_period, employee: employee, employment_type: "hourly",
+        withholding_tax: 43.13, additional_withholding: 0, voided: false)
+      generated = -> { AuditLog.where(company_id: company.id, action: "pay_periods#generate_fit_check").count }
+      numbered = -> { AuditLog.where(company_id: company.id, action: "non_employee_checks#updated").count }
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check"
+      expect(response.parsed_body.fetch("created")).to be(true)
+      fit_check = pay_period.non_employee_checks.find_by!(auto_generated_type: "fit_deposit")
+      expect(generated.call).to eq(1)
+
+      # Asked again before the number is saved: nothing is generated, so
+      # Activity gains nothing, and no second check exists.
+      expect { post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check" }
+        .not_to change { [ generated.call, numbered.call, NonEmployeeCheck.where(pay_period: pay_period).pluck(:id) ] }
+      expect(response.parsed_body).to include("created" => false, "check_id" => fit_check.id)
+
+      patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers", params: {
+        changes: [ { source_type: "non_employee_check", source_id: fit_check.id, check_number: "8000" } ],
+        reason: "Saved from the non-employee Checks worksheet"
+      }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(fit_check.reload.check_number).to eq("8000")
+      expect(numbered.call).to eq(1)
+
+      # Asked again after numbering: still nothing recorded as generated.
+      expect { post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check" }.not_to change { [ generated.call, numbered.call ] }
+    end
+
     it "rechecks a committed payroll voided after request loading before creating or numbering a FIT payment" do
       item = create(:payroll_item, company: company, pay_period: pay_period, employee: employee,
         withholding_tax: 43.13, additional_withholding: 5, voided: false)

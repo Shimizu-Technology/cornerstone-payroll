@@ -113,11 +113,13 @@ module Api
         end
 
         def preview_pdf
-          generator = GeneralTransmittalPdfGenerator.new(@transmittal)
-          send_data generator.generate,
-            filename: generator.filename,
+          pdf_bytes, filename = GeneralTransmittalArtifactService.new(transmittal: @transmittal, actor: current_user).preview_pdf!
+          send_data pdf_bytes,
+            filename: filename,
             type: "application/pdf",
             disposition: "inline"
+        rescue GeneralTransmittalArtifactService::StaleSource => e
+          render json: { error: e.message }, status: :unprocessable_entity
         rescue Prawn::Errors::CannotFit => e
           render_pdf_generation_error(e)
         end

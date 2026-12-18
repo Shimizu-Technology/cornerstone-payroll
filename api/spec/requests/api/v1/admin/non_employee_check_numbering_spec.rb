@@ -260,6 +260,27 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(draft.reload.printed_at).to be_nil
     end
 
+    it "refuses a blank save sent with a counter confirmation made against an older counter" do
+      expect {
+        create_payment({ check_number: "" }, confirm_next_check_number_advance: true,
+          expected_next_check_number: 3100, confirmed_next_check_number: 3101)
+      }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("next_check_number_changed")
+      expect(company.reload.next_check_number).to eq(3146)
+    end
+
+    it "still saves a blank draft sent with a confirmation that matches the counter" do
+      expect {
+        create_payment({ check_number: "" }, confirm_next_check_number_advance: true,
+          expected_next_check_number: 3146, confirmed_next_check_number: 3147)
+      }.to change(NonEmployeeCheck, :count).by(1)
+
+      expect(response).to have_http_status(:created)
+      expect(company.reload.next_check_number).to eq(3146)
+    end
+
     it "does not number a prepared payroll-liability payment the person left blank" do
       allow(PayrollLiabilityCheckAllocationService).to receive(:allocate!)
 
@@ -283,6 +304,16 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
 
       expect(response).to have_http_status(:ok)
       expect(check.reload.check_number).to be_nil
+    end
+
+    it "refuses clearing a number with a counter confirmation made against an older counter" do
+      patch "/api/v1/admin/non_employee_checks/#{check.id}",
+        params: { non_employee_check: { check_number: "" }, confirm_next_check_number_advance: true,
+                  expected_next_check_number: 3100, confirmed_next_check_number: 3101 }, as: :json
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("next_check_number_changed")
+      expect(check.reload.check_number).to eq("3001")
     end
 
     it "refuses to clear a prepared check's number but allows renumbering it to match the stock" do
@@ -336,15 +367,36 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(draft.reload.check_number).to be_nil
     end
 
-    it "does not treat a paid check without a number as a draft when previewing it" do
-      paid = standalone_check(check_number: nil, check_type: "vendor", payment_period_type: "none", payable_to: "Harbor Supply")
-      paid.update_columns(printed_at: Time.current, print_count: 1, paid_at: Time.current, paid_by_id: admin_user.id,
-        payment_date: Date.new(2026, 12, 1))
+    # Both stock generators render an ordinary, negotiable face, so a check
+    # with no number gets no PDF at all, paid or not. (Phase A reopens it
+    # only for caught-up checks, watermarked.)
+    %w[bottom_check first_hawaiian_4up].each do |stock|
+      it "refuses a printable PDF for a paid check without a number on #{stock} stock, without calling it a draft" do
+        company.update!(check_stock_type: stock)
+        paid = standalone_check(check_number: nil, check_type: "vendor", payment_period_type: "none", payable_to: "Harbor Supply")
+        paid.update_columns(printed_at: Time.current, print_count: 1, paid_at: Time.current, paid_by_id: admin_user.id,
+          payment_date: Date.new(2026, 12, 1))
+        expect(NonEmployeeCheckGenerator).not_to receive(:new)
+        expect(FirstHawaiianFourUpCheckGenerator).not_to receive(:new)
 
-      get "/api/v1/admin/non_employee_checks/#{paid.id}/check_pdf"
+        get "/api/v1/admin/non_employee_checks/#{paid.id}/check_pdf"
 
-      expect(response).to have_http_status(:ok)
-      expect(response.media_type).to eq("application/pdf")
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.media_type).to eq("application/json")
+        error = response.parsed_body.fetch("error")
+        expect(error).to include("marked paid but has no check number")
+        expect(error).not_to match(/draft|no number yet/i)
+      end
+
+      it "refuses a printable PDF for an unpaid draft on #{stock} stock" do
+        company.update!(check_stock_type: stock)
+        draft = standalone_check(check_number: nil, check_type: "vendor", payment_period_type: "none", payable_to: "Harbor Supply")
+
+        get "/api/v1/admin/non_employee_checks/#{draft.id}/check_pdf"
+
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body.fetch("error")).to include("Confirm a check number")
+      end
     end
 
     it "refuses to change a paid check's number" do
