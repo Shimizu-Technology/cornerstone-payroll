@@ -101,4 +101,15 @@ RSpec.describe CheckPayees::Seeder do
 
     seeder.call
   end
+
+  it "audits under the organization the company belongs to once the lock is held" do
+    2.times { payment("Treasurer of Guam") }
+    stale_seeder = described_class.new(company: Company.find(company.id))
+    new_org = create(:organization)
+    company.update_columns(organization_id: new_org.id)
+
+    stale_seeder.call(apply: true)
+
+    expect(AuditLog.where(action: "check_payees.seeded").sole.organization_id).to eq(new_org.id)
+  end
 end

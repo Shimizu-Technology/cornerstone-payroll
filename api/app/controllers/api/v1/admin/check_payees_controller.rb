@@ -11,6 +11,11 @@ module Api
       # change a past payment's payable_to.
       class CheckPayeesController < BaseController
         before_action :set_payee, only: %i[update deactivate reactivate]
+        # Real changes are audited explicitly under the client's organization.
+        # A no-op (an existing payee named again, a repeated deactivate or
+        # reactivate) changes nothing, and the generic request audit would file
+        # the client's names under the actor's organization, so skip it.
+        before_action :skip_default_audit_log!, only: %i[create update deactivate reactivate]
 
         # The client moved to another organization between reading it and
         # locking it. Nothing was saved; the next try locks the new one.

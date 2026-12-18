@@ -51,6 +51,20 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
       expect(logs.pluck(:action)).to include("check_payees.created", "check_payment_templates.created")
       expect(logs.pluck(:organization_id).uniq).to eq([ company.organization_id ])
     end
+
+    it "writes no audit row under the actor's organization for requests that change nothing" do
+      post "/api/v1/admin/check_payees", params: { check_payee: { name: "Treasurer of Guam" } }, as: :json
+      expect(response).to have_http_status(:ok)
+      post "/api/v1/admin/check_payees/#{payee.id}/reactivate", as: :json
+      expect(response).to have_http_status(:ok)
+      post "/api/v1/admin/check_payment_templates/#{template.id}/reactivate", as: :json
+      expect(response).to have_http_status(:ok)
+      patch "/api/v1/admin/check_payees/#{payee.id}", params: { check_payee: { name: "Treasurer of Guam" } }, as: :json
+      expect(response).to have_http_status(:ok)
+
+      expect(AuditLog.where(organization_id: outside_org.id)).to be_empty
+      expect(AuditLog.where(company_id: company.id)).to be_empty
+    end
   end
 
   describe "saved payees" do

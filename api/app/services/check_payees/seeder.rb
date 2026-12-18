@@ -42,6 +42,9 @@ module CheckPayees
         # check write lock order (organization, then company) so seeding
         # can't deadlock with an organization transfer.
         CheckWriteLock.lock!(company_id: @company.id)
+        # A transfer may have committed before the lock; audit under the
+        # organization the company belongs to now.
+        @company.reload
         known = CheckPayee.where(company_id: @company.id).pluck(:name).to_set { |name| CheckPayee.name_key(name) }
         result[:candidates] = candidates
         result[:candidates].each do |candidate|

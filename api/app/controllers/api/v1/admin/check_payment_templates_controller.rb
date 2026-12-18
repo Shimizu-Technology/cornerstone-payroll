@@ -10,6 +10,11 @@ module Api
       # payment and reserves no check number.
       class CheckPaymentTemplatesController < BaseController
         before_action :set_template, only: %i[update deactivate reactivate prefill]
+        # Real changes are audited explicitly under the client's organization.
+        # A no-op (an unchanged update, a repeated deactivate or
+        # reactivate) changes nothing, and the generic request audit would file
+        # the client's names under the actor's organization, so skip it.
+        before_action :skip_default_audit_log!, only: %i[create update deactivate reactivate]
 
         # The client moved to another organization between reading it and
         # locking it. Nothing was saved; the next try locks the new one.
