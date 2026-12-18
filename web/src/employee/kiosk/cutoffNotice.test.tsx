@@ -91,7 +91,7 @@ describe('kiosk cutoff notice (#879)', () => {
   it('shows the notice beside the actions and keeps Clock in usable before it is acknowledged', async () => {
     const ack = vi.spyOn(kioskApi, 'acknowledgeCutoffNotice');
     await bootAndSignIn(session());
-    expect(screen.getByText('Time for Dec 1–15 locks Thu, Dec 17, 5:00 PM.')).toBeTruthy();
+    expect(screen.getByText('Time cutoff for Dec 1–15 is Thu, Dec 17, 5:00 PM.')).toBeTruthy();
     const clockIn = screen.getByRole('button', { name: 'Clock in, Working as Line cook' }) as HTMLButtonElement;
     expect(clockIn.disabled).toBe(false);
     expect(ack).not.toHaveBeenCalled();
@@ -103,7 +103,7 @@ describe('kiosk cutoff notice (#879)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
     await flush();
     expect(ack).toHaveBeenCalledWith('dev-1', 'ses-luis', NOTICE);
-    expect(screen.getByText('Thanks. You saw this.')).toBeTruthy();
+    expect(screen.getByText('Marked as read.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Got it' })).toBeNull();
   });
 
@@ -117,8 +117,15 @@ describe('kiosk cutoff notice (#879)', () => {
     vi.useRealTimers();
 
     await bootAndSignIn(session({ ...NOTICE, stage: '4h', acknowledged: true }));
-    expect(screen.getByText('Time for Dec 1–15 locks soon, Thu, Dec 17, 5:00 PM.')).toBeTruthy();
-    expect(screen.getByText('Thanks. You saw this.')).toBeTruthy();
+    expect(screen.getByText('Time cutoff for Dec 1–15 is soon, Thu, Dec 17, 5:00 PM.')).toBeTruthy();
+    expect(screen.getByText('Marked as read.')).toBeTruthy();
+    cleanup();
+    vi.useRealTimers();
+
+    await bootAndSignIn(session({ ...NOTICE, stage: 'locked', acknowledged: false }));
+    expect(screen.getByText('Time cutoff for Dec 1–15 has passed.')).toBeTruthy();
+    expect(screen.getByText('You can still clock in and out. Tell your manager about any missed punch.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Clock in, Working as Line cook' }) as HTMLButtonElement).disabled).toBe(false);
     cleanup();
     vi.useRealTimers();
 
@@ -159,14 +166,14 @@ describe('kiosk cutoff notice (#879)', () => {
     await bootAndSignIn(working);
     fireEvent.click(screen.getByRole('button', { name: 'Got it' }));
     await flush();
-    expect(screen.getByText('Thanks. You saw this.')).toBeTruthy();
+    expect(screen.getByText('Marked as read.')).toBeTruthy();
 
     // A short shift asks its own question before clocking out, which replaces the worker screen.
     await tap('Clock out');
     expect(screen.getByRole('heading', { name: 'This shift is only 12 min.' })).toBeTruthy();
     expect(document.querySelector('[data-kiosk-cutoff]')).toBeNull();
     await tap('Go back');
-    expect(screen.getByText('Thanks. You saw this.')).toBeTruthy();
+    expect(screen.getByText('Marked as read.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Got it' })).toBeNull();
 
     // The next worker's session is a different token: the same notice asks again.

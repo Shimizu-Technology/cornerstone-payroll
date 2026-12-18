@@ -19,13 +19,13 @@ import {
 } from '@/services/timekeeping-cutoff';
 
 const STAGE_LABEL: Record<CutoffNotice['stage'], string> = {
-  '24h': 'Less than a day left',
-  '4h': 'Less than 4 hours left',
-  locked: 'Time for this period is locked',
+  '24h': 'Cutoff is coming up — less than a day left',
+  '4h': 'Cutoff is coming up — less than 4 hours left',
+  locked: 'Cutoff passed — payroll review in progress',
 };
 
 const ACTION_LABEL: Record<CutoffAction, string> = {
-  lock_now: 'Lock now',
+  lock_now: 'End cutoff now',
   change: 'Move cutoff',
   reset: 'Reset to schedule',
 };
@@ -167,7 +167,7 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
             <h2 id="tk-cutoff-heading" className="text-base font-semibold">Time cutoff</h2>
             {cutoff ? (
               <p className="text-sm text-neutral-700">
-                {formatCutoffPeriod(cutoff.period)} {cutoff.state === 'locked' ? 'locked' : 'locks'}{' '}
+                {formatCutoffPeriod(cutoff.period)} {cutoff.state === 'locked' ? 'cutoff passed' : 'cutoff is'}{' '}
                 <span className="font-medium">{formatCutoffTime(cutoff.cutoff_at, cutoff.time_zone)}</span>{' '}
                 <span className="text-neutral-500">({cutoff.time_zone})</span>
               </p>
@@ -177,11 +177,19 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
           </div>
           {cutoff && (
             <div className="flex gap-2">
-              <Badge variant={cutoff.state === 'locked' ? 'danger' : 'info'}>{cutoff.state === 'locked' ? 'Locked' : 'Scheduled'}</Badge>
+              <Badge variant={cutoff.state === 'locked' ? 'warning' : 'info'}>
+                {cutoff.state === 'locked' ? 'Cutoff passed' : 'Scheduled'}
+              </Badge>
               {cutoff.source === 'override' && <Badge variant="outline">Moved by an admin</Badge>}
             </div>
           )}
         </div>
+
+        {cutoff?.state === 'locked' && (
+          <p className="text-sm text-neutral-600" data-testid="cutoff-review-note">
+            Supervisors can still review, edit, and approve shifts until payroll locks this period.
+          </p>
+        )}
 
         {cutoff && (
           <p className="text-sm text-neutral-700" data-testid="cutoff-pending">
@@ -230,7 +238,7 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
             {cutoff.unavailable_reason && <p className="text-sm text-neutral-600">{cutoff.unavailable_reason}.</p>}
             {!cutoff.unavailable_reason && !cutoff.can_lock_now && cutoff.window && (
               <p className="text-sm text-neutral-600">
-                Lock now opens {formatCutoffTime(cutoff.window.lock_now_available_at, cutoff.time_zone)}, after the period ends.
+                End cutoff now opens {formatCutoffTime(cutoff.window.lock_now_available_at, cutoff.time_zone)}, after the period ends.
               </p>
             )}
 
@@ -249,7 +257,11 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
                       helperText={`Between ${formatCutoffTime(cutoff.window.earliest_at, cutoff.time_zone)} and ${formatCutoffTime(cutoff.window.latest_at, cutoff.time_zone)}.`}
                     />
                   )}
-                  {action === 'lock_now' && <p className="text-sm text-neutral-700">Time for {formatCutoffPeriod(cutoff.period)} locks as soon as you save. This can&apos;t be undone.</p>}
+                  {action === 'lock_now' && (
+                    <p className="text-sm text-neutral-700">
+                      Ends the cutoff for {formatCutoffPeriod(cutoff.period)} as soon as you save. Supervisors can still review shifts until payroll locks this period. This can&apos;t be undone.
+                    </p>
+                  )}
                   {action === 'reset' && cutoff.policy_cutoff_at && (
                     <p className="text-sm text-neutral-700">Back to the schedule&apos;s cutoff: {formatCutoffTime(cutoff.policy_cutoff_at, cutoff.time_zone)}.</p>
                   )}

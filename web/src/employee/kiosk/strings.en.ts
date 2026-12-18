@@ -427,13 +427,13 @@ export const STRINGS = {
   'region.actions': 'Actions',
   'region.answers': 'Answers',
   // Cutoff notice (#879). Never blocks a punch.
-  'cutoff.t24': 'Time for {period} locks {when}.',
-  'cutoff.t4': 'Time for {period} locks soon, {when}.',
-  'cutoff.tLocked': 'Time for {period} is locked.',
+  'cutoff.t24': 'Time cutoff for {period} is {when}.',
+  'cutoff.t4': 'Time cutoff for {period} is soon, {when}.',
+  'cutoff.tLocked': 'Time cutoff for {period} has passed.',
   'cutoff.b': 'Tell your manager now about any missed punch.',
-  'cutoff.bLocked': 'Tell your manager about any missed punch.',
+  'cutoff.bLocked': 'You can still clock in and out. Tell your manager about any missed punch.',
   'cutoff.ok': 'Got it',
-  'cutoff.done': 'Thanks. You saw this.',
+  'cutoff.done': 'Marked as read.',
 } as const;
 
 export type StringKey = keyof typeof STRINGS;
