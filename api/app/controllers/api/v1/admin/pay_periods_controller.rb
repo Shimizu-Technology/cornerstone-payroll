@@ -1201,6 +1201,19 @@ module Api
 
           caught_up = CheckCatchUp.current.where(company_id: @pay_period.company_id, pay_period_id: @pay_period.id)
           if existing&.paid_at || caught_up.exists?(non_employee_check_id: NonEmployeeCheck.active.select(:id))
+            # A paid check with no number is history, not a draft: its number
+            # is locked, so it gets its own answer and nothing offers to fill one in.
+            if existing&.paid_at && existing.check_number.blank?
+              return render json: {
+                error: FIT_PAID_WITHOUT_NUMBER_MESSAGE,
+                outcome: "paid_without_number",
+                check_id: existing.id,
+                check_number: nil,
+                created: false,
+                number_assigned: false
+              }, status: :unprocessable_entity
+            end
+
             return render json: { error: "FIT was already paid. Review the existing payment." }, status: :unprocessable_entity
           end
 
@@ -1221,12 +1234,13 @@ module Api
             else
               @skip_default_audit_log = true
             end
-            # A paid (or printed) check with no number is history, not a
-            # draft: its number is locked, so nothing offers to fill one in.
-            if existing.check_number.blank? && (existing.paid_at.present? || existing.printed_at.present?)
+            # A printed check with no number isn't a draft either: its number
+            # is locked, so nothing offers to fill one in. (A paid one was
+            # answered above.)
+            if existing.check_number.blank? && existing.printed_at.present?
               return render json: {
-                message: existing.paid_at.present? ? FIT_PAID_WITHOUT_NUMBER_MESSAGE : FIT_PRINTED_WITHOUT_NUMBER_MESSAGE,
-                outcome: existing.paid_at.present? ? "paid_without_number" : "printed_without_number",
+                message: FIT_PRINTED_WITHOUT_NUMBER_MESSAGE,
+                outcome: "printed_without_number",
                 check_id: existing.id,
                 check_number: nil,
                 created: false,

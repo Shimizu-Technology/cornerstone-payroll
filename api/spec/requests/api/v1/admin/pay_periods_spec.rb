@@ -419,11 +419,12 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
       expect { post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check" }
         .not_to change { [ NonEmployeeCheck.where(pay_period: pay_period).pluck(:id), company.reload.next_check_number ] }
 
-      expect(response).to have_http_status(:ok)
+      # Refused like any paid FIT check (Phase A), with its own answer.
+      expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body).to include("outcome" => "paid_without_number", "check_id" => fit_check.id,
         "check_number" => nil, "created" => false, "number_assigned" => false)
-      expect(response.parsed_body.fetch("message")).to include("already paid without a check number")
-      expect(response.parsed_body.fetch("message")).not_to include("draft")
+      expect(response.parsed_body.fetch("error")).to include("already paid without a check number")
+      expect(response.parsed_body.fetch("error")).not_to include("draft")
       expect(fit_check.reload.check_number).to be_nil
     end
 

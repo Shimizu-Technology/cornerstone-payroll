@@ -100,6 +100,15 @@ const CHECK_TYPE_LABELS: Record<NonEmployeeCheckType, string> = {
   other: 'Other',
 };
 
+// Generate FIT Check refuses a FIT check already paid without a number
+// (422, outcome paid_without_number). Its message, or null.
+function paidWithoutNumberFromError(err: unknown): string | null {
+  if (typeof err !== 'object' || err === null) return null;
+  const { data } = err as { data?: { outcome?: unknown; error?: unknown } | null };
+  if (data?.outcome !== 'paid_without_number') return null;
+  return typeof data.error === 'string' && data.error ? data.error : 'This FIT check is already paid without a check number.';
+}
+
 export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus, payPeriodVoided = false, payDate, refreshToken = 0, onChecksLoaded, onChecksChanged }: NonEmployeeChecksPanelProps) {
   const { notify } = useFeedback();
   const formId = useId();
@@ -612,7 +621,17 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       const draftId = result?.check_id;
       if (draftId != null && !result.check_number) await fillSuggestedNumber(draftId, generation);
     } catch (err) {
-      if (generation === runGenerationRef.current) setFitError(err instanceof Error ? err.message : 'Failed to generate FIT check');
+      if (generation !== runGenerationRef.current) return;
+      const paid = paidWithoutNumberFromError(err);
+      if (paid) {
+        // The server refuses a paid FIT check (this list was out of date): it
+        // has no number to fill in, so show it and say so.
+        setFitNotice({ scope: listScope, message: paid });
+        onChecksChanged?.();
+        await loadChecks();
+        return;
+      }
+      setFitError(err instanceof Error ? err.message : 'Failed to generate FIT check');
     } finally {
       setGeneratingFit(false);
     }

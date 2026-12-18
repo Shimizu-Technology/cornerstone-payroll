@@ -835,8 +835,10 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
 
   it('says a paid FIT check without a number is paid when Generate finds one, and fills nothing in', async () => {
     const paidFit = { ...fitDraft, printed_at: '2026-11-01T00:00:00Z', paid_at: '2026-11-02T00:00:00Z', check_status: 'paid' } as NonEmployeeCheck;
-    api.generateFitCheck.mockResolvedValue({ message: "This pay run's FIT tax deposit check is already paid without a check number.",
-      outcome: 'paid_without_number', check_id: 43, check_number: null, created: false, number_assigned: false });
+    // The server refuses any paid FIT check (422); this one says it has no number.
+    api.generateFitCheck.mockRejectedValue(Object.assign(new Error('refused'), { status: 422, data: {
+      error: "This pay run's FIT tax deposit check is already paid without a check number.",
+      outcome: 'paid_without_number', check_id: 43, check_number: null, created: false, number_assigned: false } }));
     await renderChecks();
     api.list.mockResolvedValue({ non_employee_checks: [check, paidFit] });
 
