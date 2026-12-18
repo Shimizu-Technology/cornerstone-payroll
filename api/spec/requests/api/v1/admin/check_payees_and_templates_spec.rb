@@ -348,13 +348,14 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
     # read and its lock: every write stops with nothing saved.
     it "refuses every write with a conflict when the client moves organization while it is saved" do
       template.update!(active: false, deactivated_at: Time.current)
-      allow(CheckWriteLock).to receive(:lock!).and_raise(CheckWriteLock::Error, "moved")
+      allow(CheckWriteLock).to receive(:lock!).and_raise(CheckWriteLock::OrganizationChanged, "moved")
 
       before_state = saved_state
       mutations.each do |label, request|
         request.call
         expect(response).to have_http_status(:conflict), "#{label}: expected 409, got #{response.status} #{response.body}"
-        expect(errors).to include("moved to another organization")
+        expect(response.parsed_body).to include("code" => "organization_changed")
+        expect(errors).to include("organization changed", "Refresh and retry")
       end
       expect(saved_state).to eq(before_state)
       expect(CheckWriteLock).to have_received(:lock!).with(company_id: company.id).exactly(mutations.size).times

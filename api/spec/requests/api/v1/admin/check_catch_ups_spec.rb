@@ -162,11 +162,16 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
   end
 
   it "returns a refreshable conflict when a client transfer interrupts the lock" do
-    allow(CheckWriteLock).to receive(:lock!).and_raise(CheckWriteLock::Error, "This client moved to another organization while its checks were being changed. Try again.")
+    allow(CheckWriteLock).to receive(:lock!).and_raise(CheckWriteLock::OrganizationChanged, "moved")
     post "#{endpoint}/preview", params: { cutoff: today }, as: :json
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body).to include("code" => "organization_changed")
+    expect(response.parsed_body["error"]).to include("Refresh and retry")
     expect(CheckCatchUpPreview.count).to eq(0)
+
+    # Any other lock error is a bug, not a refreshable conflict.
+    allow(CheckWriteLock).to receive(:lock!).and_raise(CheckWriteLock::Error, "Check writes must run inside a transaction")
+    expect { post "#{endpoint}/preview", params: { cutoff: today }, as: :json }.to raise_error(CheckWriteLock::Error)
   end
 
   it "rejects malformed selections instead of saving the default date" do

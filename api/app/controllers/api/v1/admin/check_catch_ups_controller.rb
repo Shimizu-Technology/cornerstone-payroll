@@ -11,14 +11,9 @@ module Api
         rescue_from CheckCatchUps::Workflow::Stale do |error|
           render json: { error: error.message }, status: :conflict
         end
-        # A client transfer committed between the organization read and the
-        # lock. The transaction rolled back before any write; ask the caller to
-        # refresh the client and retry. A lock-order bug is not recoverable.
-        rescue_from CheckWriteLock::Error do |error|
-          raise error if error.is_a?(CheckWriteLock::OutOfOrder)
-
-          render json: { error: error.message, code: "organization_changed" }, status: :conflict
-        end
+        # A client transfer between the organization read and the lock raises
+        # CheckWriteLock::OrganizationChanged after rollback; ApplicationController
+        # answers with the refresh-and-retry conflict. Other lock errors are bugs.
 
         def preview
           render json: workflow.preview!(cutoff: params.require(:cutoff)), status: :created
