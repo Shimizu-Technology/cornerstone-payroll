@@ -3374,7 +3374,8 @@ describe('TimekeepingShiftReview', () => {
       // The next undoable approval also takes down the toast that is still up.
       fireEvent.click(await screen.findByRole('button', { name: "Approve Cara Lee's shift" }));
       expect((await screen.findByTestId('single-undo-notice')).textContent).toContain("Approved Cara Lee's shift");
-      expect(toasts()).toBe('');
+      // The toast is withdrawn in an effect, one commit after the notice appears.
+      await waitFor(() => expect(toasts()).toBe(''));
     });
 
     it('closes the single-shift Undo once its 15 minutes are up', async () => {
