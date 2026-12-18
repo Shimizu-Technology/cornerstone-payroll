@@ -1159,10 +1159,13 @@ module Timekeeping
 
         now = Time.current
         event = KioskLockout.lock_company!(company: locked_company, actor: actor, reason: clean_reason, now: now)
-        closed = live.sum do |device|
-          close_active_sessions_for_device!(company_id: locked_company.id, device_id: device.id, status: "revoked",
-            reason: "manager_lock", now: now)
+        # Company-wide, after the lockout row: a tablet paired while the
+        # device rows above were being locked can't keep a session either.
+        sessions = TimekeepingKioskSession.where(company_id: locked_company.id).active.order(:id).lock("FOR UPDATE").to_a
+        sessions.each do |session|
+          session.update!(status: "revoked", session_token_digest: nil, ended_at: now, ended_reason: "manager_lock")
         end
+        closed = sessions.size
 
         AuditLog.record!(
           user: actor,
@@ -1969,11 +1972,18 @@ module Timekeeping
         raise ConflictError.new("shift_mismatch", "Your active shift changed. Refresh and try again.") if shift.id != requested_shift_id
 
         switched_at = recheck.call(capture_punch_at!(employee, shift: shift))
-        row = Timekeeping::CategorySwitches.record!(
-          company: locked_company, subject: subject, shift: shift, employee: employee, work_category_id: requested_category,
-          at: switched_at, channel: "kiosk", actor: nil, key: key, fingerprint: fingerprint, errors: self.class,
-          kiosk_device: device, kiosk_session: session
-        )
+        # The fence already holds Phone clock open, so Off here means clock
+        # rules closed meanwhile. Say the switch is unavailable, never
+        # module_switched_off: the tablet reads that as a shutdown and unpairs.
+        row = begin
+          Timekeeping::CategorySwitches.record!(
+            company: locked_company, subject: subject, shift: shift, employee: employee, work_category_id: requested_category,
+            at: switched_at, channel: "kiosk", actor: nil, key: key, fingerprint: fingerprint, errors: self.class,
+            kiosk_device: device, kiosk_session: session
+          )
+        rescue ModuleSwitch::Off
+          raise NotFoundError.new("work_switch_unavailable", "Switching work isn't available on this time clock.")
+        end
         Result.new(status_code: 201, payload: kiosk_switch_payload(locked_company, row, assignment), replayed: false)
       end
     end

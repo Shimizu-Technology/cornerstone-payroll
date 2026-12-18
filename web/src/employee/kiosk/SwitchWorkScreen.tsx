@@ -182,7 +182,7 @@ export function SwitchWorkScreen({
       bottom={(
         <BottomRow
           left={(
-            <button type="button" className="k-btn k-btn-exit" data-kiosk-back="" onClick={onBack}>
+            <button type="button" className="k-btn k-btn-exit" data-kiosk-back="" disabled={busy} onClick={onBack}>
               <Icon name="left" /> {t('common.back')}
             </button>
           )}

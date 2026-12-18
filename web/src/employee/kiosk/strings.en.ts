@@ -158,7 +158,7 @@ export const STRINGS = {
   'notice.switchUnconfirmed.b': 'Tap the same job again. It will not switch twice.',
   'notice.switchSame.t': "You're already working on that job.",
   'notice.switchShiftChanged.t': 'Your shift just changed.',
-  'notice.switchShiftChanged.b': 'Tap Back to see where you are now.',
+  'notice.switchShiftChanged.b': 'Tap Exit and sign in again to see where you are now.',
   'notice.switchOff.t': "Switching work isn't on for this time clock.",
   'notice.switchOff.b': 'Tell your manager if you need to change jobs.',
   'notice.switchCategory.t': "You can't switch to that job.",

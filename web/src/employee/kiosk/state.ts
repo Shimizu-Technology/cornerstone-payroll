@@ -321,7 +321,7 @@ export type KioskEvent =
   | { type: 'PAGE'; delta: 1 | -1 }
   /** A worker-screen result that changes nothing else, such as a pay stub request (#880). */
   | { type: 'NOTICE'; notice: WorkerNotice }
-  | { type: 'SWITCH_WORK_OK'; switched: SwitchedWork; workSwitch: KioskWorker['work_switch'] }
+  | { type: 'SWITCH_WORK_OK'; token: string; switched: SwitchedWork; workSwitch: KioskWorker['work_switch'] }
   | { type: 'CHECK_ANSWER'; answer: 'still_working' | 'still_on_break' | 'forgot_break_end' }
   | { type: 'START_COUNTDOWN'; pending: PendingAction; now: number }
   | { type: 'BEGIN_SAVE'; pending: PendingAction; now: number; atServerMs?: number | null }
@@ -773,11 +773,14 @@ function reduceState(model: KioskModel, event: KioskEvent): KioskModel {
       return { ...model, state: { ...state, notice: event.notice } };
 
     // Switch work saved (AP-2): the session stays open and the same screen confirms it.
+    // It also lands if the worker went Back while it was saving, as long as the same
+    // session is still on screen: the switch is saved, so the confirmation shows.
     case 'SWITCH_WORK_OK': {
-      if (state.kind !== 'worker' || state.view !== 'switchWork' || state.switched) return model;
+      if (state.kind !== 'worker' || state.session.token !== event.token || state.switched) return model;
+      if (state.view !== 'switchWork' && state.view !== 'actions') return model;
       const worker = { ...state.session.data.worker, work_switch: event.workSwitch ?? null };
       const session = { ...state.session, data: { ...state.session.data, worker } };
-      return { ...model, state: { ...state, session, notice: null, switched: event.switched } };
+      return { ...model, state: { ...state, view: 'switchWork', session, notice: null, switched: event.switched } };
     }
 
     // A page change is a screen change, so the forward lock covers it (4.7).

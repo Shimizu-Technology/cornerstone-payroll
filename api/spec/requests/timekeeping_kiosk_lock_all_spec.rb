@@ -168,6 +168,27 @@ RSpec.describe "Kiosk lock all", type: :request do
     expect(lock_events.count { |row| row.kind == "failure" }).to eq(0)
   end
 
+  # A tablet paired after the device rows were locked is not in that list;
+  # the session close is company-wide, so its worker is signed out too.
+  it "signs out a session on a tablet the device lock did not see" do
+    late = pair_kiosk!("Late")
+    expect(sign_in(late, "1101", "2468")).to have_http_status(:created)
+    session_token = response.parsed_body.fetch("session_token")
+    allow(TimekeepingKioskDevice).to receive(:where).and_wrap_original do |original, *args, **kwargs|
+      original.call(*args, **kwargs).where.not(id: late[:id])
+    end
+    expect(lock_all!("Late tablet")).to have_http_status(:ok), response.body
+    RSpec::Mocks.space.proxy_for(TimekeepingKioskDevice).reset
+    audit = TenantScope.with_company(company.id) { AuditLog.where(company_id: company.id, action: "timekeeping_kiosk#company_locked").sole }
+    expect(audit.metadata).to include("devices_count" => 0, "closed_sessions_count" => 1)
+    session = TenantScope.with_company(company.id) { TimekeepingKioskSession.where(company_id: company.id).sole }
+    expect(session).to have_attributes(status: "revoked", ended_reason: "manager_lock", session_token_digest: nil)
+    post "/api/v1/kiosk/clock/in", params: { action_key: "after-late-lock" }.to_json, headers: {
+      "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => late[:token], "X-Kiosk-Session-Token" => session_token
+    }
+    expect(response).to have_http_status(:unauthorized)
+  end
+
   it "requires a reason, and a second tap changes nothing" do
     pair_kiosk!("Front")
     [ nil, "", "   ", 42 ].each do |reason|

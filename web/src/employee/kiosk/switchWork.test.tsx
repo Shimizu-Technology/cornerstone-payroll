@@ -231,6 +231,32 @@ describe('switch work mid-shift (AP-2)', () => {
     expect(call.mock.calls[1][2].actionKey).not.toBe(call.mock.calls[0][2].actionKey);
   });
 
+  it('keeps Back off while the switch is saving, then shows it saved', async () => {
+    await boot(workingSession());
+    await openSwitch();
+    let resolve: (res: KioskSwitchWorkResponse) => void = () => {};
+    vi.spyOn(kioskApi, 'switchWorkCategory').mockReturnValue(new Promise((done) => { resolve = done; }));
+    await tapEl(tile('2'));
+    const back = document.querySelector<HTMLButtonElement>('[data-kiosk-back]');
+    expect(back?.disabled).toBe(true);
+    await tapEl(back);
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('What are you working on now?');
+
+    await act(async () => { resolve(saved()); });
+    await flush();
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toContain("You're now working on Front counter.");
+  });
+
+  it('sends the worker to sign in again when the shift changed, not Back to a stale screen', async () => {
+    await boot(workingSession());
+    await openSwitch();
+    vi.spyOn(kioskApi, 'switchWorkCategory').mockRejectedValueOnce(new KioskApiError('changed', 409, 'shift_mismatch'));
+    await tapEl(tile('2'));
+    expect(screen.getByText('Your shift just changed.')).toBeTruthy();
+    expect(screen.getByText('Tap Exit and sign in again to see where you are now.')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('Tap Back to see where you are now.');
+  });
+
   it('Back returns to the worker actions with nothing saved', async () => {
     await boot(workingSession());
     await openSwitch();

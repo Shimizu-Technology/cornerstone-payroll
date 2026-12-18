@@ -858,6 +858,7 @@ export function useKioskController({
         switchKeyRef.current = null;
         send({
           type: 'SWITCH_WORK_OK',
+          token: s.session.token,
           switched: { name: res.switch.to_work_category_name || categoryName, at: res.switch.switched_at },
           workSwitch: res.work_switch,
         });

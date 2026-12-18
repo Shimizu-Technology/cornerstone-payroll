@@ -268,6 +268,19 @@ RSpec.describe "Kiosk work category switch", type: :request do
     )
   end
 
+  # The fence holds Phone clock open, so an Off from record! means clock rules
+  # closed meanwhile; module_switched_off would make the tablet unpair itself.
+  it "answers work_switch_unavailable, not module_switched_off, when clock rules closes mid-switch" do
+    shift_id = clock_in_at("2026-12-07 08:00")
+    allow(Timekeeping::CategorySwitches).to receive(:record!)
+      .and_raise(ModuleSwitch::Off, "Work category switches are off for this company")
+    switch_at("2026-12-07 09:00", shift_id, @other_category)
+    expect(response).to have_http_status(:not_found), response.body
+    expect(response.parsed_body["code"]).to eq("work_switch_unavailable")
+    expect(switches).to be_empty
+    expect(in_company { TimekeepingKioskDevice.find(@device[:id]).status }).to eq("paired")
+  end
+
   it "stays dark where clock rules are unavailable" do
     shift_id = clock_in_at("2026-12-07 08:00")
     allow(Timekeeping::ClockRules).to receive(:available?).and_return(false)
