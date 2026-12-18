@@ -9,7 +9,9 @@ import { NonEmployeeChecksPanel } from '@/components/checks/NonEmployeeChecksPan
 // no number. Saving its number first asks before the next check number moves.
 // With manualDeposit, a hand-entered Treasurer of Guam deposit draft (no FIT
 // marker) is already listed; with conflictOnSave, saving names the check that
-// already uses the number. window.__panelHarnessCalls counts the requests.
+// already uses the number. With paidFit, the pay run's FIT deposit check is
+// already paid without a number (history, nothing to fill in).
+// window.__panelHarnessCalls counts the requests.
 
 let root: Root | null = null;
 
@@ -31,11 +33,15 @@ const manualDeposit = {
   ...fitDraft, id: 44, auto_generated_type: null, amount: 412.4, memo: 'Guam income tax withheld · PPE 11/30/2026',
 };
 
-interface HarnessOptions { manualDeposit?: boolean; conflictOnSave?: boolean }
+const paidFit = {
+  ...fitDraft, printed_at: '2026-12-06T00:00:00Z', paid_at: '2026-12-07T00:00:00Z', check_status: 'paid',
+};
+
+interface HarnessOptions { manualDeposit?: boolean; conflictOnSave?: boolean; paidFit?: boolean }
 type HarnessCalls = { generate: number; saves: number };
 declare global { interface Window { __panelHarnessCalls?: HarnessCalls } }
 
-function installFetch({ manualDeposit: withManual = false, conflictOnSave = false }: HarnessOptions): void {
+function installFetch({ manualDeposit: withManual = false, conflictOnSave = false, paidFit: withPaidFit = false }: HarnessOptions): void {
   let generated = false;
   let saves = 0;
   const calls: HarnessCalls = { generate: 0, saves: 0 };
@@ -67,6 +73,7 @@ function installFetch({ manualDeposit: withManual = false, conflictOnSave = fals
       return json({ updated_count: 1, check_print_queue: { items: [], meta: {} } });
     }
     if (url.includes('/non_employee_checks')) {
+      if (withPaidFit) return json({ non_employee_checks: [vendor, paidFit] });
       return json({ non_employee_checks: withManual ? [vendor, manualDeposit] : generated ? [vendor, fitDraft] : [vendor] });
     }
     if (url.includes('/companies/1')) return json({ company: { id: 1, name: 'Harbor Finch Demo', check_stock_type: 'bottom_check' } });

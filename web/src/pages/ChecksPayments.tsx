@@ -1073,7 +1073,8 @@ export function ChecksPayments() {
                         </>
                       )}
                       {!check.liability_payment && !check.printed_at && !check.prepared_at && !check.paid_at && !check.voided && confirmingDeleteId !== check.id && (
-                        <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => setConfirmingDeleteId(check.id)} disabled={busyId === check.id}>
+                        <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => setConfirmingDeleteId(check.id)} disabled={busyId === check.id}
+                          aria-label="Delete payment" title={`Delete the payment to ${check.payable_to}`}>
                           <Trash2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Delete
                         </Button>
                       )}

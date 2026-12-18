@@ -43,7 +43,8 @@ const liabilities = {
   payments: [],
 };
 
-type CreateReply = { status: number; json: unknown };
+// wait holds the answer back, as a slow server would.
+type CreateReply = { status: number; json: unknown; wait?: Promise<void> };
 
 async function mockApi(page: Page, createReplies: CreateReply[], listed: unknown[] = [draft, grtNovember]) {
   const creates: unknown[] = [];
@@ -59,6 +60,7 @@ async function mockApi(page: Page, createReplies: CreateReply[], listed: unknown
     if (path.endsWith('/non_employee_checks') && request.method() === 'POST') {
       creates.push(request.postDataJSON());
       const reply = createReplies.shift() ?? { status: 201, json: { non_employee_check: { ...draft, id: 40 } } };
+      if (reply.wait) await reply.wait;
       return route.fulfill({ status: reply.status, json: reply.json });
     }
     if (path.endsWith('/non_employee_checks')) return route.fulfill({ json: { non_employee_checks: listed } });
@@ -139,7 +141,8 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await shot(page, 'register-planned-printed');
 
       await expect(page.getByText('Draft · no check number yet')).toBeVisible();
-      await page.getByRole('button', { name: 'Delete' }).click();
+      await expect(page.getByRole('button', { name: 'Delete payment', exact: true })).toHaveAttribute('title', 'Delete the payment to Harbor Finch Supply');
+      await page.getByRole('button', { name: 'Delete payment', exact: true }).click();
       const question = page.getByRole('group', { name: 'Delete the payment to Harbor Finch Supply?' });
       await expect(question).toBeVisible();
       await question.scrollIntoViewIfNeeded();
@@ -166,6 +169,60 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await expect(reservedRow.getByText('prepared', { exact: true })).toHaveCount(0);
       await page.getByText('Reserves taxes owed').scrollIntoViewIfNeeded();
       await shot(page, 'no-check-to-preview');
+    });
+
+    test('liability Prepare leaves the check number blank and offers the suggestion', async ({ page }) => {
+      const creates = await mockApi(page, []);
+      await page.goto('/checks-payments');
+      await page.getByRole('button', { name: /^Prepare \$412\.40/ }).click();
+      const number = page.getByRole('textbox', { name: 'Check number' });
+      await expect(page.getByRole('button', { name: 'Use #3147' })).toBeVisible();
+      await expect(number).toHaveValue('');
+      await number.scrollIntoViewIfNeeded();
+      await shot(page, 'prepare-blank-number');
+
+      await page.getByRole('button', { name: 'Prepare Payment' }).click();
+      await expect(page.getByText(/saved without a number/)).toBeVisible();
+      expect(creates[0]).not.toHaveProperty('suggested_check_number');
+      expect((creates[0] as { non_employee_check: Record<string, unknown> }).non_employee_check).not.toHaveProperty('check_number');
+    });
+
+    test('a question about values changed while saving is dropped, never authorizing the new ones', async ({ page }) => {
+      let answer!: () => void;
+      const wait = new Promise<void>((resolve) => { answer = resolve; });
+      const message = 'A Vendor check for $25.00 to Harbor Finch Supply already exists (#03146).';
+      const creates = await mockApi(page, [{ status: 409, wait, json: { code: 'possible_duplicate_payment', error: message, existing: {
+        id: 33, check_number: '03146', description: 'Vendor check', amount: '25.0', link: { path: '/checks-payments?payment=33', label: 'Open it' } } } }]);
+      await page.goto('/checks-payments');
+      await page.getByRole('button', { name: 'New Payment' }).click();
+      await expect(page.getByRole('textbox', { name: 'Check number' })).toHaveValue('3147');
+      await page.getByRole('textbox', { name: 'Payable to' }).fill('Harbor Finch Supply');
+      const amount = page.getByPlaceholder('e.g., 256.78');
+      await amount.fill('25');
+      await page.getByRole('button', { name: 'Create Payment' }).click();
+      await expect.poll(() => creates.length).toBe(1);
+      await amount.fill('50');
+      answer();
+
+      await expect(page.getByText(/The form changed while saving/)).toBeVisible();
+      await expect(page.getByText(message)).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Create anyway' })).toHaveCount(0);
+      await page.getByText(/The form changed while saving/).scrollIntoViewIfNeeded();
+      await shot(page, 'form-changed-while-saving');
+    });
+
+    test('a FIT check already paid without a number offers nothing to fill in or preview', async ({ page }) => {
+      await page.goto('/');
+      await page.addScriptTag({ type: 'module', content: `import { mountNonEmployeeChecksPanelHarness } from '/e2e/fixtures/non-employee-checks-panel-harness.tsx'; mountNonEmployeeChecksPanelHarness({ paidFit: true });` });
+      const field = page.getByRole('textbox', { name: 'Check number for Treasurer of Guam' });
+      await expect(field).toHaveValue('');
+      await expect(page.getByRole('button', { name: 'Fill in FIT number' })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Generate FIT Check' })).toHaveCount(0);
+      const preview = page.getByRole('button', { name: 'Preview' }).nth(1);
+      await expect(preview).toBeDisabled();
+      await expect(preview).toHaveAttribute('title', 'Paid without a check number, so there is no check to preview');
+      await field.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+      await shot(page, 'paid-fit-no-fill');
     });
 
     test('Fill in FIT number fills a hand-entered deposit draft in place; a used number names the check', async ({ page }) => {

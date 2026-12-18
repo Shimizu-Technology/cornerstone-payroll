@@ -163,6 +163,42 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(company.reload.next_check_number).to eq(3201)
     end
 
+    it "asks before a manual number far above the counter moves it, on create, edit and the worksheet" do
+      company.update!(next_check_number: 1041)
+      ask = { "code" => "next_check_number_advance_confirmation_required",
+              "current_next_check_number" => 1041, "proposed_next_check_number" => 990_902 }
+
+      expect { create_payment({ check_number: "990901" }) }.not_to change(NonEmployeeCheck, :count)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include(ask)
+      expect(company.reload.next_check_number).to eq(1041)
+
+      check = standalone_check(check_number: nil, check_type: "vendor", payment_period_type: "none", payable_to: "Island Supply")
+      patch "/api/v1/admin/non_employee_checks/#{check.id}", params: { non_employee_check: { check_number: "990901" } }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include(ask)
+      expect(check.reload.check_number).to be_nil
+
+      allow_any_instance_of(Api::V1::Admin::CheckNumbersController).to receive(:current_company_id).and_return(company.id)
+      allow_any_instance_of(Api::V1::Admin::CheckNumbersController).to receive(:current_user).and_return(admin_user)
+      ensure_verified_test_tax_years(2026)
+      pay_period.update!(status: "committed", committed_at: Time.current)
+      fit = create(:non_employee_check, company:, pay_period:, payment_method: "check", check_number: nil, check_type: "tax_deposit")
+      patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers", params: {
+        changes: [ { source_type: "non_employee_check", source_id: fit.id, check_number: "990901" } ],
+        reason: "Saved from the non-employee Checks worksheet"
+      }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include(ask)
+      expect(fit.reload.check_number).to be_nil
+      expect(company.reload.next_check_number).to eq(1041)
+
+      create_payment({ check_number: "990901" }, confirm_next_check_number_advance: true,
+        expected_next_check_number: 1041, confirmed_next_check_number: 990_902)
+      expect(response).to have_http_status(:created)
+      expect(company.reload.next_check_number).to eq(990_902)
+    end
+
     it "asks before a typed number that only happens to equal the suggestion moves the counter" do
       expect { create_payment({ check_number: "3146" }) }.not_to change(NonEmployeeCheck, :count)
 

@@ -96,13 +96,15 @@ it('labels Delete and asks in place before deleting', async () => {
   const user = userEvent.setup();
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
-  await user.click(await screen.findByRole('button', { name: 'Delete' }));
+  const opener = await screen.findByRole('button', { name: 'Delete payment' });
+  expect(opener.getAttribute('title')).toBe('Delete the payment to Treasurer of Guam');
+  await user.click(opener);
   const question = screen.getByRole('group', { name: 'Delete the payment to Treasurer of Guam?' });
   await user.click(within(question).getByRole('button', { name: 'Keep it' }));
   expect(deleted).toBe(false);
 
-  await user.click(screen.getByRole('button', { name: 'Delete' }));
   await user.click(screen.getByRole('button', { name: 'Delete payment' }));
+  await user.click(within(screen.getByRole('group', { name: 'Delete the payment to Treasurer of Guam?' })).getByRole('button', { name: 'Delete payment' }));
   await waitFor(() => expect(deleted).toBe(true));
 });
 
@@ -221,10 +223,10 @@ it('shows the payment as it is now when deleting it is refused', async () => {
   const user = userEvent.setup();
   render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 
-  await user.click(await screen.findByRole('button', { name: 'Delete' }));
-  await user.click(screen.getByRole('button', { name: 'Delete payment' }));
+  await user.click(await screen.findByRole('button', { name: 'Delete payment' }));
+  await user.click(within(screen.getByRole('group', { name: 'Delete the payment to Treasurer of Guam?' })).getByRole('button', { name: 'Delete payment' }));
 
   expect(await screen.findByText(/stays in payment history/)).toBeTruthy();
   await waitFor(() => expect(listCalls).toBe(2));
-  expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Delete payment' })).toBeNull();
 });
