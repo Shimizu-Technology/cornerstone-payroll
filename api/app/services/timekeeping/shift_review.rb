@@ -65,6 +65,15 @@ module Timekeeping
       end
     end
 
+    # Review batches (or clock rules, which they need) are off while Phone clock is still on.
+    # A ModuleSwitch::Off, so every caller that fails closed on a switched-off module still does,
+    # but the API answers with its own code so the client keeps the action key and can retry.
+    class ReviewBatchesOff < ModuleSwitch::Off
+      def initialize(message = "Review batches are switched off for this company.")
+        super
+      end
+    end
+
     Result = Data.define(:status_code, :payload, :replayed)
 
     LONG_BREAK_REVIEW_TYPE = "long_break_review"
@@ -907,7 +916,7 @@ module Timekeeping
           # A retry of an action key that already has a batch stays with that batch: while review
           # batches are off it is refused, never re-run outside the batch on the legacy path.
           unless review_batches_available?(company)
-            raise ModuleSwitch::Off, "Review batches are off for this company" if review_batch_recorded?(company, key)
+            raise ReviewBatchesOff if review_batch_recorded?(company, key)
 
             next legacy_bulk_decide!(company: company, actor: actor, key: key, status: status, reason: normalized_reason, rows: rows)
           end
@@ -953,7 +962,7 @@ module Timekeeping
     # review groups (p3.09, #882). Zero pay fields are ever included.
     def list_batches(company:, actor:, limit: RECENT_BATCHES_LIMIT)
       require_module_on!(company)
-      raise ModuleSwitch::Off, "Review batches are off for this company" unless review_batches_available?(company)
+      raise ReviewBatchesOff unless review_batches_available?(company)
       ensure_company_reviewer_access!(company: company, actor: actor, request_method: "GET", action_name: "batches")
 
       assigned_group_ids = ActiveRecord::Base.uncached do
@@ -1013,10 +1022,10 @@ module Timekeeping
               locked_company.operating? && !locked_company.practice_copy?
 
             locked_company.association(:organization).target = locked_organization
-            raise ModuleSwitch::Off, "Review batches are off for this company" unless review_batches_available?(locked_company)
+            raise ReviewBatchesOff unless review_batches_available?(locked_company)
 
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
-              Timekeeping::ClockRules.hold_opt_in!(locked_company)
+              hold_review_batches!(locked_company)
               # Match the global lock order (Employee before User) used by
               # with_locked_review_context and PhoneClock#clock_out!.
               probed_employee_ids = TimekeepingShiftReviewDecision
@@ -2345,7 +2354,7 @@ module Timekeeping
             locked_company.association(:organization).target = locked_organization
 
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
-              Timekeeping::ClockRules.hold_opt_in!(locked_company) if hold_clock_rules
+              hold_review_batches!(locked_company) if hold_clock_rules
               shift_probe = TimekeepingShift.not_undone.where(company_id: locked_company.id)
                 .joins(:clock_subject)
                 .where(id: shift_id)
@@ -2526,8 +2535,8 @@ module Timekeeping
             locked_company.association(:organization).target = locked_org
 
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
-              raise ModuleSwitch::Off, "Review batches are off for this company" unless review_batches_available?(locked_company)
-              Timekeeping::ClockRules.hold_opt_in!(locked_company)
+              raise ReviewBatchesOff unless review_batches_available?(locked_company)
+              hold_review_batches!(locked_company)
               existing = TimekeepingReviewBatch.where(company_id: locked_company.id, action_key: action_key)
                 .includes(:actor_user, :undone_by_user)
                 .lock("FOR UPDATE")
@@ -2666,7 +2675,16 @@ module Timekeeping
       )
       return replayed_result if replayed_result
 
+      # Once one row finds Phone clock, clock rules or review batches closed, every later row is
+      # refused the same way, even if the switch reopens mid-loop: one batch never saves rows
+      # on both sides of a switch-off.
+      switched_off_message = nil
       results = rows.map do |row|
+        if switched_off_message
+          next { "shift_id" => row[:shift_id].to_s, "outcome" => "refused", "code" => "module_switched_off",
+                 "message" => switched_off_message, "details" => {}, "review_group_id" => refused_row_group_id(company, row[:shift_id]) }
+        end
+
         result = decide_shift!(
           company: company, actor: actor, shift_id: row[:shift_id], action_key: bulk_row_key(key, row[:shift_id]),
           review_status: status, reason: normalized_reason,
@@ -2694,14 +2712,14 @@ module Timekeeping
       rescue Error => error
         { "shift_id" => row[:shift_id].to_s, "outcome" => "refused", "code" => error.code, "message" => error.message,
           "details" => error.details, "review_group_id" => refused_row_group_id(company, row[:shift_id]) }
-      rescue ModuleSwitch::Off
-        message = if ModuleSwitch.on?(company, SWITCH_KEY)
+      rescue ModuleSwitch::Off => error
+        switched_off_message = if error.is_a?(ReviewBatchesOff)
           "Review batches were switched off for this company, so this shift was not saved."
         else
           "Phone clock is switched off for this company."
         end
         { "shift_id" => row[:shift_id].to_s, "outcome" => "refused", "code" => "module_switched_off",
-          "message" => message, "details" => {}, "review_group_id" => refused_row_group_id(company, row[:shift_id]) }
+          "message" => switched_off_message, "details" => {}, "review_group_id" => refused_row_group_id(company, row[:shift_id]) }
       end
 
       finalized_batch, already_finalized, results = finalize_review_batch!(
@@ -2718,14 +2736,15 @@ module Timekeeping
       # check against the groups the reviewer covers now, not when this request began.
       return replay_bulk_result(finalized_batch, key, company: company, actor: actor) if already_finalized
 
-      results = redact_reconciled_rows(company, actor, results)
+      results, covered = redact_rows_outside_current_groups(company, actor, results, finalized_batch)
       Result.new(
         status_code: 200,
         payload: {
           "action" => "bulk_decide",
           "action_key" => key,
           "review_status" => status,
-          "batch" => serialize_batch(finalized_batch),
+          # Left out (as on the legacy path) when the reviewer no longer covers every group in it.
+          **(covered ? { "batch" => serialize_batch(finalized_batch) } : {}),
           "summary" => {
             "requested" => rows.size,
             "saved" => results.count { |row| row["outcome"] == "saved" },
@@ -2777,6 +2796,16 @@ module Timekeeping
     # Demo companies, and real companies opted into timekeeping.clock_rules
     # (Timekeeping::ClockRules.opted_in?); the locked batch paths also hold
     # that switch (Timekeeping::ClockRules.hold_opt_in!).
+    # Holds timekeeping.clock_rules open (FOR SHARE) for the rest of the transaction. Called with
+    # Phone clock already held open, so a closed switch here means review batches are off.
+    def hold_review_batches!(locked_company)
+      Timekeeping::ClockRules.hold_opt_in!(locked_company)
+    rescue ReviewBatchesOff
+      raise
+    rescue ModuleSwitch::Off
+      raise ReviewBatchesOff
+    end
+
     def review_batches_available?(company)
       Timekeeping::ClockRules.opted_in?(company)
     end
@@ -2879,30 +2908,44 @@ module Timekeeping
     end
 
     # The batch keeps every committed decision (counts and snapshot), but this
-    # response shows a reconciled row's decision only to a reviewer who still
-    # covers its review group, as a replay does (replay_bulk_result); for
-    # anyone else the row reads as refused, with no decision details.
-    def redact_reconciled_rows(company, actor, results)
-      return results.map { |row| row.except("reconciled") } if client_manager_company_scope? || results.none? { |row| row["reconciled"] }
+    # response shows a saved or replayed row's decision only to a reviewer who
+    # still covers its review group, read fresh now, as a replay does
+    # (replay_bulk_result): a group lost during the request, or before a
+    # resumed one, reads as refused with no decision details. Returns [rows,
+    # covered], covered false when any row was withheld or the reviewer no
+    # longer covers every group in the batch (the response then leaves the
+    # batch out). Client managers review the whole company.
+    def redact_rows_outside_current_groups(company, actor, results, batch)
+      return [ results.map { |row| row.except("reconciled") }, true ] if client_manager_company_scope?
 
       current_group_ids = ActiveRecord::Base.uncached do
         self.class.assigned_review_group_ids_for(audience: @audience, company: company, actor: actor)
       end
-      results.map do |row|
-        next row.except("reconciled") unless row["reconciled"]
-        next row.except("reconciled") if row["review_group_id"] && current_group_ids.include?(row["review_group_id"])
+      covered = (batch.review_group_ids - current_group_ids).empty?
+      decided = results.select { |row| %w[saved replayed].include?(row["outcome"]) }
+      group_by_decision = ActiveRecord::Base.uncached do
+        TimekeepingShiftReviewDecision.where(company_id: company.id, id: decided.filter_map { |row| row["decision_id"] })
+          .pluck(:id, :review_group_id).to_h.transform_keys(&:to_s)
+      end
+      rows = results.map do |row|
+        next row.except("reconciled") unless %w[saved replayed].include?(row["outcome"])
 
+        group_id = group_by_decision[row["decision_id"].to_s]
+        next row.except("reconciled") if group_id && current_group_ids.include?(group_id)
+
+        covered = false
         {
           "shift_id" => row["shift_id"], "outcome" => "refused", "code" => "review_group_unauthorized",
           "message" => "You are not assigned to the review group for this shift.", "details" => {},
-          "review_group_id" => row["review_group_id"]
+          "review_group_id" => group_id
         }
       end
+      [ rows, covered ]
     end
 
     # A refused row whose shift already has a decision in this batch, committed
     # by an earlier request, becomes a replayed row with that decision
-    # (marked "reconciled" for redact_reconciled_rows; never stored).
+    # (marked "reconciled"; never stored).
     def reconcile_committed_batch_rows(company, batch, results)
       linked = TimekeepingShiftReviewDecision
         .where(company_id: company.id, review_batch_id: batch.id, decision_source: "bulk_batch")

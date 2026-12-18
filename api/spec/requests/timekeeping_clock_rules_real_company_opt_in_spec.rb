@@ -144,6 +144,13 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
     expect(response.parsed_body["code"]).to eq("module_switched_off")
   end
 
+  # Phone clock stays on, so the review-batch endpoints answer with their own code.
+  def expect_batches_switched_off
+    expect(response).to have_http_status(:not_found), response.body
+    expect(response.parsed_body).to include("code" => "review_batches_switched_off",
+                                            "error" => "Review batches are switched off for this company.")
+  end
+
   def at(day, hour, minute = 0, &block)
     travel_to(guam.local(2026, 12, day, hour, minute), &block)
   end
@@ -297,9 +304,9 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
       end
 
       get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(manager)
-      expect_switched_off
+      expect_batches_switched_off
       get "/api/v1/client/timekeeping_reviews/batches", headers: client_headers
-      expect_switched_off
+      expect_batches_switched_off
 
       # Bulk review stays on the one-decision-per-shift path, with no batch to undo.
       result = bulk_approve("admin", "off-bulk", [ shift_id ])
@@ -462,10 +469,10 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
           expect(review_list(base)["review_batches_available"]).to be(false), base
         end
         get "/api/v1/client/timekeeping_reviews/batches", headers: client_headers
-        expect_switched_off
+        expect_batches_switched_off
         post "/api/v1/admin/timekeeping_reviews/batches/1/undo", params: { action_key: "late-undo", reason: "No" }.to_json,
           headers: staff_headers(manager)
-        expect_switched_off
+        expect_batches_switched_off
         legacy = bulk_approve("admin", "legacy-after-off", [ first_id ])
         expect(legacy).not_to have_key("batch")
       end
@@ -558,11 +565,11 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
 
         # Off: no batch list or undo, and an identical retry is refused rather than re-run outside the batch.
         get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(manager)
-        expect_switched_off
+        expect_batches_switched_off
         post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
           params: { action_key: "mid-batch", review_status: "approved", reason: "Verified", items: items }.to_json,
           headers: staff_headers(manager)
-        expect_switched_off
+        expect_batches_switched_off
         TenantScope.with_company(company.id) do
           expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: second_id)).to be_empty
         end
@@ -583,6 +590,46 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
           params: { action_key: "mid-undo", reason: "Recheck" }.to_json, headers: staff_headers(manager)
         expect(response).to have_http_status(:ok), response.body
         expect(response.parsed_body["results"].sole).to include("shift_id" => first_id.to_s, "outcome" => "reverted")
+      end
+    end
+
+    it "keeps refusing the rest of a batch after a switch-off even if clock rules reopens before the next row" do
+      %w[2026-12-16 2026-12-17 2026-12-18].each { |day| schedule!(day, 540, 660) }
+      ids = [ 16, 17, 18 ].map do |day|
+        id = at(day, 9) { clock_in!("reopen-#{day}-in") }
+        at(day, 11) { clock_out!("reopen-#{day}-out") }
+        id
+      end
+
+      at(18, 11, 5) do
+        items = ids.map { |id| bulk_item("admin", id) }
+        # Clock rules closes before the second row and is back on before the third.
+        rows_decided = 0
+        allow_any_instance_of(Timekeeping::ShiftReview).to receive(:decide_shift!).and_wrap_original do |original, **kwargs|
+          next original.call(**kwargs) unless kwargs[:review_batch_id] && (rows_decided += 1) == 2
+
+          turn_clock_rules_off!
+          begin
+            original.call(**kwargs)
+          ensure
+            turn_clock_rules_on!
+          end
+        end
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+          params: { action_key: "reopen-batch", review_status: "approved", reason: "Verified", items: items }.to_json,
+          headers: staff_headers(manager)
+        expect(response).to have_http_status(:ok), response.body
+        body = response.parsed_body
+        expect(rows_decided).to eq(2)
+        expect(body["summary"]).to include("requested" => 3, "saved" => 1, "refused" => 2)
+        rows = body["results"].index_by { |row| row["shift_id"] }
+        ids.drop(1).each do |id|
+          expect(rows[id.to_s]).to include("outcome" => "refused", "code" => "module_switched_off",
+            "message" => "Review batches were switched off for this company, so this shift was not saved.")
+        end
+        TenantScope.with_company(company.id) do
+          expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: ids.drop(1))).to be_empty
+        end
       end
     end
 
@@ -697,6 +744,9 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
         expect(rows[first_id.to_s].keys).not_to include("decision_id", "decision_number", "review_status")
         expect(response.body).not_to include(%("#{committed.id}"))
         expect(response.parsed_body["summary"]).to include("saved" => 0, "replayed" => 0, "refused" => 2)
+        # The batch itself (its counts and lost groups) is left out of the response.
+        expect(response.parsed_body["batch"]).to be_nil
+        expect(response.parsed_body).not_to have_key("batch")
 
         TenantScope.with_company(company.id) do
           batch = TimekeepingReviewBatch.find_by!(company_id: company.id, action_key: "lost-batch")
@@ -710,52 +760,123 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
       end
     end
 
-    it "runs both bulk review paths under one company-wide lock per action key" do
+    it "withholds a row saved earlier in the same batch once the reviewer loses its group mid-batch" do
+      TenantScope.with_company(company.id) do
+        back = TimekeepingReviewGroup.create!(company: company, name: "Back Office", status: "active", created_by_user: org_admin)
+        TimekeepingReviewGroupReviewer.create!(company: company, review_group: back, user: manager, status: "active",
+          assigned_by_user: org_admin, assigned_at: 10.days.ago)
+      end
       schedule!("2026-12-16", 540, 660)
-      shift_id = at(16, 9) { clock_in!("lockkey-in") }
-      at(16, 11) { clock_out!("lockkey-out") }
-      stub_const("Timekeeping::ShiftReview::BULK_LOCK_WAIT_SECONDS", 0.2)
-      held = Queue.new
-      release = Queue.new
-      # Another request, by anyone, owns the key; no actor is part of it.
-      holder = Thread.new do
-        DedicatedAdvisoryLock.with_lock(Timekeeping::ShiftReview.bulk_action_lock_key(company.id, "shared-key"), wait_seconds: 5) do
-          held << true
-          release.pop(timeout: 10)
+      schedule!("2026-12-17", 540, 660)
+      first_id = at(16, 9) { clock_in!("rev-1-in") }
+      at(16, 11) { clock_out!("rev-1-out") }
+      second_id = at(17, 9) { clock_in!("rev-2-in") }
+      at(17, 11) { clock_out!("rev-2-out") }
+
+      at(17, 11, 5) do
+        items = [ bulk_item("admin", first_id), bulk_item("admin", second_id) ]
+        rows_decided = 0
+        allow_any_instance_of(Timekeeping::ShiftReview).to receive(:decide_shift!).and_wrap_original do |original, **kwargs|
+          if kwargs[:review_batch_id] && (rows_decided += 1) == 2
+            TenantScope.with_company(company.id) do
+              TimekeepingReviewGroupReviewer.find_by!(company_id: company.id, review_group_id: team[:group].id, user_id: manager.id)
+                .update!(status: "revoked", revoked_at: Time.current, revoked_by_user: org_admin)
+            end
+          end
+          original.call(**kwargs)
+        end
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+          params: { action_key: "rev-batch", review_status: "approved", reason: "Verified", items: items }.to_json,
+          headers: staff_headers(manager)
+        expect(response).to have_http_status(:ok), response.body
+        body = response.parsed_body
+        rows = body["results"].index_by { |row| row["shift_id"] }
+        expect(rows[first_id.to_s]).to include("outcome" => "refused", "code" => "review_group_unauthorized", "details" => {})
+        expect(rows[first_id.to_s].keys).not_to include("decision_id", "decision_number", "review_status", "revision_token")
+        expect(rows[second_id.to_s]).to include("outcome" => "refused", "code" => "review_group_unauthorized")
+        expect(body["summary"]).to include("saved" => 0, "refused" => 2)
+        expect(body).not_to have_key("batch")
+
+        TenantScope.with_company(company.id) do
+          batch = TimekeepingReviewBatch.find_by!(company_id: company.id, action_key: "rev-batch")
+          committed = TimekeepingShiftReviewDecision.find_by!(company_id: company.id, shift_id: first_id, review_batch_id: batch.id)
+          expect(response.body).not_to include(%("#{committed.id}"))
+          expect(batch).to have_attributes(saved_count: 1, refused_count: 1, review_group_ids: [ team[:group].id ])
+          expect(batch.results_snapshot.find { |row| row["shift_id"] == first_id.to_s }).to include("outcome" => "saved")
         end
       end
-      expect(held.pop(timeout: 10)).to be(true)
+    end
 
-      at(16, 11, 5) do
-        item = bulk_item("admin", shift_id)
-        body = { action_key: "shared-key", review_status: "approved", reason: "Verified", items: [ item ] }.to_json
-        # Batch path (clock rules on), staff and client manager alike.
-        post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: body, headers: staff_headers(manager)
-        expect(response).to have_http_status(:conflict), response.body
-        expect(response.parsed_body["code"]).to eq("bulk_review_in_progress")
-        post "/api/v1/client/timekeeping_reviews/bulk_decisions", params: body, headers: client_headers
-        expect(response).to have_http_status(:conflict), response.body
-        # Legacy path (clock rules off) waits on the same lock instead of deciding outside it.
-        turn_clock_rules_off!
-        post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: body, headers: staff_headers(manager)
+    it "runs both bulk review paths under one company-wide lock per action key" do
+      schedule!("2026-12-16", 540, 660)
+      schedule!("2026-12-17", 540, 660)
+      schedule!("2026-12-18", 540, 660)
+      shifts = { 16 => nil, 17 => nil, 18 => nil }.to_h do |day, _|
+        id = at(day, 9) { clock_in!("lockkey-#{day}-in") }
+        at(day, 11) { clock_out!("lockkey-#{day}-out") }
+        [ day, id ]
+      end
+      staff_shift, client_shift, legacy_shift = shifts.values_at(16, 17, 18)
+      stub_const("Timekeeping::ShiftReview::BULK_LOCK_WAIT_SECONDS", 0.2)
+      keys = %w[held-staff held-client held-legacy]
+      held = Queue.new
+      release = Queue.new
+      # Another request, by anyone, owns each key; no actor is part of it.
+      holders = keys.map do |held_key|
+        Thread.new do
+          DedicatedAdvisoryLock.with_lock(Timekeeping::ShiftReview.bulk_action_lock_key(company.id, held_key), wait_seconds: 5) do
+            held << true
+            release.pop(timeout: 10)
+          end
+        end
+      end
+      3.times { expect(held.pop(timeout: 10)).to be(true) }
+
+      payload = ->(held_key, base, shift_id) do
+        { action_key: held_key, review_status: "approved", reason: "Verified", items: [ bulk_item(base, shift_id) ] }.to_json
+      end
+      expect_in_progress = lambda do
         expect(response).to have_http_status(:conflict), response.body
         expect(response.parsed_body["code"]).to eq("bulk_review_in_progress")
       end
+
+      at(18, 11, 5) do
+        # Batch path (clock rules on), staff and client manager alike.
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: payload.call("held-staff", "admin", staff_shift),
+          headers: staff_headers(manager)
+        expect_in_progress.call
+        post "/api/v1/client/timekeeping_reviews/bulk_decisions", params: payload.call("held-client", "client", client_shift),
+          headers: client_headers
+        expect_in_progress.call
+        # Legacy path (clock rules off) waits on the same lock instead of deciding outside it.
+        turn_clock_rules_off!
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: payload.call("held-legacy", "admin", legacy_shift),
+          headers: staff_headers(manager)
+        expect_in_progress.call
+      end
       TenantScope.with_company(company.id) do
-        expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shift_id)).to be_empty
+        expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shifts.values)).to be_empty
         expect(TimekeepingReviewBatch.where(company_id: company.id)).to be_empty
       end
 
-      release << true
-      holder.join(5)
-      at(16, 11, 10) do
-        result = bulk_approve("admin", "shared-key", [ shift_id ])
-        expect(result).not_to have_key("batch")
-        expect(result["summary"]).to include("saved" => 1)
+      release << true << true << true
+      holders.each { |thread| thread.join(5) }
+      at(18, 11, 10) do
+        legacy = bulk_approve("admin", "held-legacy", [ legacy_shift ])
+        expect(legacy).not_to have_key("batch")
+        expect(legacy["summary"]).to include("saved" => 1)
+
+        turn_clock_rules_on!
+        staff = bulk_approve("admin", "held-staff", [ staff_shift ])
+        expect(staff.dig("batch", "id")).to be_present
+        expect(staff["summary"]).to include("saved" => 1)
+        client = bulk_approve("client", "held-client", [ client_shift ])
+        expect(client.dig("batch", "id")).to be_present
+        expect(client["summary"]).to include("saved" => 1)
       end
     ensure
-      release&.push(true)
-      holder&.join(2)
+      3.times { release&.push(true) }
+      holders&.each { |thread| thread.join(2) }
     end
 
     it "keeps a client manager of one company out of another company that also has clock rules on" do

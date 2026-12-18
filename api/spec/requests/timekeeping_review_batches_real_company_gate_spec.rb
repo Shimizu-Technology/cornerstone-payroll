@@ -92,18 +92,18 @@ RSpec.describe "Review batches stay demo-only for a real Phone clock company", t
     TenantScope.with_company(company.id) { TimekeepingReviewBatch.where(company_id: company.id).count }
   end
 
-  it "answers 404 module_switched_off on the batch list and undo, and never writes a batch" do
+  it "answers 404 review_batches_switched_off on the batch list and undo, and never writes a batch" do
     expect(company.demo?).to be(false)
     expect(ModuleSwitch.on?(company, Timekeeping::PhoneClock::SWITCH_KEY)).to be(true)
 
     get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(manager)
     expect(response).to have_http_status(:not_found), response.body
-    expect(response.parsed_body["code"]).to eq("module_switched_off")
+    expect(response.parsed_body["code"]).to eq("review_batches_switched_off")
 
     post "/api/v1/admin/timekeeping_reviews/batches/1/undo", params: { action_key: "rb-undo", reason: "Recheck" }.to_json,
       headers: staff_headers(manager)
     expect(response).to have_http_status(:not_found), response.body
-    expect(response.parsed_body["code"]).to eq("module_switched_off")
+    expect(response.parsed_body["code"]).to eq("review_batches_switched_off")
     expect(batch_count).to eq(0)
   end
 

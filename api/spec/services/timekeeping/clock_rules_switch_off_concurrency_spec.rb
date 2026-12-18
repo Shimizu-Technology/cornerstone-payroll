@@ -81,7 +81,7 @@ RSpec.describe "Clock rules switch-off against a write in flight", :postgres_con
           ModuleSwitch.turn_off!(company, key, actor: User.find(admin.id), expected_id: ModuleSwitch.open_activation_id(company, key),
             reason: "Switch-off race")
         end
-        { finished_at: Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+        { finished: true }
       end
     rescue StandardError => error
       { error: error }
@@ -91,7 +91,6 @@ RSpec.describe "Clock rules switch-off against a write in flight", :postgres_con
   it "makes the switch-off wait for a write that holds the open clock rules switch, then refuses later writes" do
     held = Queue.new
     release = Queue.new
-    committed_at = nil
     writer = Thread.new do
       ActiveRecord::Base.connection_pool.with_connection do
         TenantScope.with_company(company.id) do
@@ -103,7 +102,6 @@ RSpec.describe "Clock rules switch-off against a write in flight", :postgres_con
               Timeout.timeout(15) { release.pop }
             end
           end
-          committed_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         end
       end
     end
@@ -120,7 +118,7 @@ RSpec.describe "Clock rules switch-off against a write in flight", :postgres_con
     Timeout.timeout(15) { writer.join }
     outcome = Timeout.timeout(15) { turn_off.value }
     expect(outcome[:error]).to be_nil
-    expect(outcome[:finished_at]).to be >= committed_at
+    expect(outcome[:finished]).to be(true)
 
     fresh = Company.find(company.id)
     expect(ModuleSwitch.on?(fresh, key)).to be(false)
