@@ -1,0 +1,301 @@
+// AP-6: on the clock page's recent shifts, a worker can withdraw their own
+// pending logged entry or ask a reviewer to change a pending shift. Withdrawn
+// entries stay listed, read-only, so nothing they recorded disappears.
+import { useCallback, useState, type FormEvent, type ReactElement } from 'react';
+import { PencilLine, Undo2 } from 'lucide-react';
+import { EmployeeApiError } from './api';
+import { useReadySession } from './contexts';
+import { changeRequestChip, guamIso, guamParts, type EntryChangeRequest, type ShiftEntryChanges, type WithdrawnEntry } from './entry-changes-contracts';
+import { shortDate } from './format';
+import { Chip, EmpButton, FormMessage } from './ui';
+
+function newActionKey(prefix: string): string {
+  const random = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  return `${prefix}-${random}`;
+}
+
+function guamTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString('en-US', { timeZone: 'Pacific/Guam', hour: 'numeric', minute: '2-digit' });
+}
+
+function guamDateTime(iso: string): string {
+  return new Date(iso).toLocaleString('en-US', {
+    timeZone: 'Pacific/Guam', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  });
+}
+
+function errorText(error: unknown, fallback: string): string {
+  if (error instanceof EmployeeApiError) {
+    const message = error.details?.error;
+    if (typeof message === 'string' && message.trim() !== '') return message;
+    if (error.kind === 'offline' || error.kind === 'network') return "You're offline. Nothing was sent. Try again when you're connected.";
+  }
+  return fallback;
+}
+
+function ChangeRequestSummary({ request }: { request: EntryChangeRequest }): ReactElement {
+  const chip = changeRequestChip(request);
+  return (
+    <div className="mt-2.5 rounded-lg border border-neutral-200 bg-neutral-50 p-2.5 text-xs text-neutral-700" data-testid="entry-change-status">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Chip tone={chip.tone}>{chip.label}</Chip>
+        {request.requestedClockedInAt && request.requestedClockedOutAt && (
+          <span>
+            Asked for {guamTime(request.requestedClockedInAt)} – {guamTime(request.requestedClockedOutAt)}
+            {request.requestedUnpaidBreakSeconds ? `, ${Math.round(request.requestedUnpaidBreakSeconds / 60)} min unpaid break` : ''}
+          </span>
+        )}
+      </div>
+      <p className="mt-1">Your reason: {request.reason}</p>
+      {request.decisionReason && <p className="mt-1">Reviewer note: {request.decisionReason}</p>}
+    </div>
+  );
+}
+
+function WithdrawForm({ shiftId, onDone, onCancel }: { shiftId: string; onDone: () => void; onCancel: () => void }): ReactElement {
+  const { api, state: session } = useReadySession();
+  const [reason, setReason] = useState('');
+  const [actionKey, setActionKey] = useState(() => newActionKey('withdraw'));
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (submitting) return;
+    if (reason.trim() === '') {
+      setError('Say why you are withdrawing this entry.');
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      await api.withdrawEntry(session.link.id, actionKey, { shiftId, reason: reason.trim() });
+      setActionKey(newActionKey('withdraw'));
+      onDone();
+    } catch (caught) {
+      setError(errorText(caught, "We couldn't withdraw this entry. Nothing changed."));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit} className="mt-3 space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50 p-3" aria-label="Withdraw this entry">
+      <p className="text-sm font-semibold text-neutral-900">Withdraw this entry?</p>
+      <p className="text-xs text-neutral-600">
+        It stops counting toward your hours and leaves the review queue. It stays in your history marked Withdrawn.
+      </p>
+      <label className="block text-xs font-medium text-neutral-700">
+        Reason
+        <input
+          type="text"
+          required
+          maxLength={1000}
+          className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-base"
+          placeholder="Logged the wrong day"
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+        />
+      </label>
+      {error && <FormMessage tone="bad">{error}</FormMessage>}
+      <div className="flex flex-wrap gap-2">
+        <EmpButton type="submit" variant="danger" className="min-h-[44px]" disabled={submitting}>
+          <Undo2 aria-hidden="true" className="size-4" />
+          {submitting ? 'Withdrawing…' : 'Withdraw entry'}
+        </EmpButton>
+        <EmpButton variant="quiet" className="min-h-[44px]" onClick={onCancel} disabled={submitting}>Keep it</EmpButton>
+      </div>
+    </form>
+  );
+}
+
+function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges; onDone: () => void; onCancel: () => void }): ReactElement {
+  const { api, state: session } = useReadySession();
+  const start = guamParts(info.effective.clockedInAt);
+  const end = guamParts(info.effective.clockedOutAt);
+  const [startDate, setStartDate] = useState(start.date);
+  const [startTime, setStartTime] = useState(start.time);
+  const [endDate, setEndDate] = useState(end.date);
+  const [endTime, setEndTime] = useState(end.time);
+  const [breakMinutes, setBreakMinutes] = useState(String(Math.round(info.effective.unpaidBreakSeconds / 60)));
+  const [reason, setReason] = useState('');
+  const [actionKey, setActionKey] = useState(() => newActionKey('change'));
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (submitting) return;
+    const clockedInAt = guamIso(startDate, startTime);
+    const clockedOutAt = guamIso(endDate, endTime);
+    const minutes = breakMinutes.trim() === '' ? 0 : Number(breakMinutes);
+    if (!clockedInAt || !clockedOutAt) {
+      setError('Enter a start and end date and time.');
+      return;
+    }
+    if (!Number.isInteger(minutes) || minutes < 0) {
+      setError('Enter the unpaid break in whole minutes.');
+      return;
+    }
+    if (reason.trim() === '') {
+      setError('Say what should change and why.');
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      await api.requestShiftChange(session.link.id, actionKey, {
+        shiftId: info.shiftId, clockedInAt, clockedOutAt, unpaidBreakMinutes: minutes, reason: reason.trim(),
+      });
+      setActionKey(newActionKey('change'));
+      onDone();
+    } catch (caught) {
+      setError(errorText(caught, "We couldn't send this request. Nothing changed."));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const inputClass = 'mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-base';
+  return (
+    <form onSubmit={submit} className="mt-3 space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50 p-3" aria-label="Request a change">
+      <p className="text-sm font-semibold text-neutral-900">Request a change</p>
+      <p className="text-xs text-neutral-600">
+        Your shift stays as it is until a reviewer approves the change. Times are Guam time (ChST).
+      </p>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="block text-xs font-medium text-neutral-700">
+          Start date
+          <input type="date" required className={inputClass} value={startDate} onChange={(event) => setStartDate(event.target.value)} />
+        </label>
+        <label className="block text-xs font-medium text-neutral-700">
+          Start time
+          <input type="time" required className={inputClass} value={startTime} onChange={(event) => setStartTime(event.target.value)} />
+        </label>
+        <label className="block text-xs font-medium text-neutral-700">
+          End date
+          <input type="date" required className={inputClass} value={endDate} onChange={(event) => setEndDate(event.target.value)} />
+        </label>
+        <label className="block text-xs font-medium text-neutral-700">
+          End time
+          <input type="time" required className={inputClass} value={endTime} onChange={(event) => setEndTime(event.target.value)} />
+        </label>
+      </div>
+      <label className="block text-xs font-medium text-neutral-700">
+        Unpaid break (minutes)
+        <input
+          type="number"
+          inputMode="numeric"
+          min={0}
+          step={1}
+          className={inputClass}
+          value={breakMinutes}
+          onChange={(event) => setBreakMinutes(event.target.value)}
+        />
+      </label>
+      <label className="block text-xs font-medium text-neutral-700">
+        Reason
+        <input
+          type="text"
+          required
+          maxLength={1000}
+          className={inputClass}
+          placeholder="Forgot to clock out at 5:00"
+          value={reason}
+          onChange={(event) => setReason(event.target.value)}
+        />
+      </label>
+      {error && <FormMessage tone="bad">{error}</FormMessage>}
+      <div className="flex flex-wrap gap-2">
+        <EmpButton type="submit" className="min-h-[44px]" disabled={submitting}>
+          <PencilLine aria-hidden="true" className="size-4" />
+          {submitting ? 'Sending…' : 'Send request'}
+        </EmpButton>
+        <EmpButton variant="quiet" className="min-h-[44px]" onClick={onCancel} disabled={submitting}>Cancel</EmpButton>
+      </div>
+    </form>
+  );
+}
+
+/** Withdraw / Request change controls and the latest change request, for one recent shift. */
+export function ShiftEntryChangeControls({
+  info,
+  canEdit,
+  onChanged,
+}: {
+  info: ShiftEntryChanges | undefined;
+  canEdit: boolean;
+  onChanged: () => void;
+}): ReactElement | null {
+  const [open, setOpen] = useState<'withdraw' | 'change' | null>(null);
+  const close = useCallback(() => setOpen(null), []);
+  const done = useCallback(() => {
+    setOpen(null);
+    onChanged();
+  }, [onChanged]);
+  if (!info) return null;
+
+  const showButtons = canEdit && open === null && (info.canWithdraw || info.canRequestChange);
+  return (
+    <div data-testid={`entry-changes-${info.shiftId}`}>
+      {info.changeRequest && <ChangeRequestSummary request={info.changeRequest} />}
+      {showButtons && (
+        <div className="mt-2.5 flex flex-wrap gap-2">
+          {info.canRequestChange && (
+            <EmpButton variant="secondary" className="min-h-[44px]" onClick={() => setOpen('change')}>
+              <PencilLine aria-hidden="true" className="size-4" />
+              Request change
+            </EmpButton>
+          )}
+          {info.canWithdraw && (
+            <EmpButton variant="quiet" className="min-h-[44px]" onClick={() => setOpen('withdraw')}>
+              <Undo2 aria-hidden="true" className="size-4" />
+              Withdraw
+            </EmpButton>
+          )}
+        </div>
+      )}
+      {canEdit && open === 'withdraw' && <WithdrawForm shiftId={info.shiftId} onDone={done} onCancel={close} />}
+      {canEdit && open === 'change' && <ChangeRequestForm info={info} onDone={done} onCancel={close} />}
+    </div>
+  );
+}
+
+function withdrawnDuration(entry: WithdrawnEntry): string | null {
+  if (entry.workedSeconds == null) return null;
+  const minutes = Math.round(entry.workedSeconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return hours > 0 ? `${hours}h ${rest}m` : `${rest}m`;
+}
+
+/** Entries the worker withdrew: read-only, so their record stays visible. */
+export function WithdrawnEntriesList({ entries }: { entries: WithdrawnEntry[] }): ReactElement | null {
+  if (entries.length === 0) return null;
+  return (
+    <div className="mt-4">
+      <h3 className="text-sm font-semibold text-neutral-900">Withdrawn entries</h3>
+      <ul className="mt-2 space-y-2" aria-label="Withdrawn entries">
+        {entries.map((entry) => {
+          const duration = withdrawnDuration(entry);
+          return (
+            <li key={entry.shiftId} className="rounded-xl border border-dashed border-neutral-300 bg-neutral-50 p-3 text-sm text-neutral-700">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-neutral-800">{shortDate(entry.clockInWorkDate)}</span>
+                <Chip tone="neutral">Withdrawn</Chip>
+              </div>
+              <p className="mt-1 text-neutral-500 line-through decoration-neutral-400">
+                {guamTime(entry.clockedInAt)} – {guamTime(entry.clockedOutAt)}{duration ? ` · ${duration}` : ''}
+              </p>
+              <p className="mt-1 text-xs">
+                Withdrawn {guamDateTime(entry.withdrawnAt)}{entry.reason ? ` · ${entry.reason}` : ''}. It no longer counts toward your hours.
+              </p>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}

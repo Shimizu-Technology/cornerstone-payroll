@@ -13,6 +13,12 @@ class TimekeepingShiftAttendance < ApplicationRecord
   belongs_to :shift, class_name: "TimekeepingShift"
   belongs_to :scheduled_shift, class_name: "TimekeepingScheduledShift", optional: true
 
+  # A withdrawn manual entry (AP-6) no longer covers the scheduled shift it matched.
+  scope :counted, -> do
+    where("NOT EXISTS (SELECT 1 FROM timekeeping_shifts withdrawn_shift WHERE withdrawn_shift.id = timekeeping_shift_attendances.shift_id " \
+      "AND withdrawn_shift.company_id = timekeeping_shift_attendances.company_id AND withdrawn_shift.status = 'withdrawn')")
+  end
+
   validates :attendance_status, inclusion: { in: STATUSES }
   validates :capture_channel, inclusion: { in: CAPTURE_CHANNELS }
   validates :clocked_in_at, presence: true

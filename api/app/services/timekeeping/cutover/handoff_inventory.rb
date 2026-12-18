@@ -833,7 +833,7 @@ module Timekeeping
       # -- native activity ---------------------------------------------------
 
       def native_activity
-        shifts = TimekeepingShift.where(company_id: company.id).where.not(status: "undone")
+        shifts = TimekeepingShift.not_undone.where(company_id: company.id)
         {
           "native_punches_on_or_after_effective_date" => shifts.where(clock_in_work_date: native_effective_on..).count,
           "open_native_shifts" => TimekeepingShift.where(company_id: company.id).active.count,

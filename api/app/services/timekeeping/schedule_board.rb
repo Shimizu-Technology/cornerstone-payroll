@@ -339,7 +339,7 @@ module Timekeeping
         upcoming_rows = base.where(work_date: (today - 1)..(today + UPCOMING_DAYS)).where("ends_at > ?", now)
           .ordered.limit(UPCOMING_LIMIT).to_a
         ids = (week_rows + upcoming_rows).map(&:id).uniq
-        attendance_by_scheduled = TimekeepingShiftAttendance.where(company_id: company.id, clock_subject_id: subject.id, scheduled_shift_id: ids)
+        attendance_by_scheduled = TimekeepingShiftAttendance.counted.where(company_id: company.id, clock_subject_id: subject.id, scheduled_shift_id: ids)
           .order(:clocked_in_at, :id)
           .group_by(&:scheduled_shift_id)
           .transform_values(&:first)
@@ -697,12 +697,12 @@ module Timekeeping
     def worked_scheduled_shift_ids(company, scheduled)
       return Set.new if scheduled.empty?
 
-      worked = TimekeepingShiftAttendance.where(company_id: company.id, scheduled_shift_id: scheduled.map(&:id))
+      worked = TimekeepingShiftAttendance.counted.where(company_id: company.id, scheduled_shift_id: scheduled.map(&:id))
         .distinct.pluck(:scheduled_shift_id).to_set
       remaining = scheduled.reject { |row| worked.include?(row.id) }
       return worked if remaining.empty?
 
-      clock_shifts = TimekeepingShift.where(company_id: company.id, clock_subject_id: remaining.map(&:clock_subject_id).uniq)
+      clock_shifts = TimekeepingShift.not_withdrawn.where(company_id: company.id, clock_subject_id: remaining.map(&:clock_subject_id).uniq)
         .where("clocked_in_at < ? AND COALESCE(clocked_out_at, clocked_in_at + interval '24 hours') > ?",
           remaining.map(&:ends_at).max, remaining.map(&:starts_at).min)
         .pluck(:clock_subject_id, :clocked_in_at, :clocked_out_at)
