@@ -63,6 +63,7 @@ const TEMPLATE_TO_AREA: Record<string, string> = {
   '/companies/:companyId/year-end': 'year_end',
   '/historical-payroll': 'historical_payroll',
   '/checks-payments': 'checks_payments',
+  '/checks-payments/catch-up': 'checks_payments',
   '/reports': 'reports',
   '/reports/client-profitability': 'client_profitability',
   '/year-end': 'year_end',
