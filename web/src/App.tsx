@@ -110,6 +110,7 @@ const Organizations = lazyPage(() => import('@/pages/Organizations').then((modul
 const OrganizationPackage = lazyPage(() => import('@/pages/OrganizationPackage').then((module) => ({ default: module.OrganizationPackage })));
 const AuditLogs = lazyPage(() => import('@/pages/AuditLogs').then((module) => ({ default: module.AuditLogs })));
 const Activity = lazyPage(() => import('@/pages/Activity').then((module) => ({ default: module.Activity })));
+const SavedPayeesTemplates = lazyPage(() => import('@/pages/SavedPayeesTemplates').then((module) => ({ default: module.SavedPayeesTemplates })));
 const CheckSettingsPage = lazyPage(() => import('@/pages/CheckSettings').then((module) => ({ default: module.CheckSettingsPage })));
 const EmployeeLoans = lazyPage(() => import('@/pages/EmployeeLoans'));
 const PayrollFields = lazyPage(() => import('@/pages/PayrollFields'));
@@ -532,6 +533,7 @@ function AppRoutes() {
         </Route>
         <Route path="historical-payroll" element={<HistoricalPayrollRoute><HistoricalPayroll /></HistoricalPayrollRoute>} />
         <Route path="checks-payments" element={<StaffOnlyRoute><ChecksPayments /></StaffOnlyRoute>} />
+        <Route path="checks-payments/saved-payees" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><SavedPayeesTemplates /></CapabilityRoute></StaffOnlyRoute>} />
         <Route path="pay-periods/:id/form-500" element={<StaffOnlyRoute><Form500Page /></StaffOnlyRoute>} />
         <Route path="payroll/run" element={<Navigate to="/pay-periods" replace />} />
         <Route path="reports" element={isClient ? <ClientReports /> : <Reports />} />

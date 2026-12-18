@@ -1,0 +1,655 @@
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Link, useSearchParams } from 'react-router';
+import { ArrowLeft, Plus, Search } from 'lucide-react';
+import { Header } from '@/components/layout/Header';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
+import { FIELD_LABEL } from '@/components/ui/field-styles';
+import { Textarea } from '@/components/ui/textarea';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { useFeedback } from '@/components/ui/action-feedback';
+import { PayeePicker, type PickedPayee } from '@/components/checks/PayeePicker';
+import {
+  MONTH_NAMES,
+  PAYMENT_TYPES,
+  PERIOD_KINDS,
+  PERIOD_KIND_LABELS,
+  defaultTemplatePeriod,
+  memoPatternProblem,
+  paymentTypeLabel,
+  renderMemoPattern,
+} from '@/components/checks/savedPayeeLabels';
+import { useCompany } from '@/contexts/CompanyContext';
+import { useLiveRefresh } from '@/hooks/useLiveRefresh';
+import { useGuamToday } from '@/lib/useGuamToday';
+import { cn, formatGuamDate } from '@/lib/utils';
+import {
+  checkPayeesApi,
+  checkPaymentTemplatesApi,
+  savedPayeeError,
+  type CheckPayee,
+  type CheckPaymentTemplate,
+  type SavedPayeeError,
+  type TemplatePeriodKind,
+} from '@/services/check-payees';
+import type { NonEmployeeCheckType } from '@/types';
+
+type View = 'payees' | 'templates';
+type Lists = { payees: CheckPayee[]; templates: CheckPaymentTemplate[]; canManage: boolean };
+
+const REFRESH_MS = 30_000;
+const nameKey = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
+
+/** Which form field a server validation message belongs to, from its leading words. */
+function fieldFor(message: string): string {
+  if (/^Name\b/.test(message)) return 'name';
+  if (/^Memo pattern\b/.test(message)) return 'memo_pattern';
+  if (/^(Check payee|Payee)\b/.test(message)) return 'check_payee';
+  if (/^Check type\b/.test(message)) return 'check_type';
+  if (/^Default check type\b/.test(message)) return 'default_check_type';
+  if (/^Payment period type\b/.test(message)) return 'payment_period_type';
+  if (/^Default description\b/.test(message)) return 'default_description';
+  return 'base';
+}
+
+function fieldErrors(problem: SavedPayeeError | null): Record<string, string> {
+  if (!problem) return {};
+  const fields: Record<string, string[]> = {};
+  for (const message of problem.validation) (fields[fieldFor(message)] ??= []).push(message);
+  return Object.fromEntries(Object.entries(fields).map(([field, messages]) => [field, messages.join(' ')]));
+}
+
+/** A refusal shown in place: the message, and a refresh button when the list is out of date. */
+function Refusal({ problem, onRefresh, fieldsShown = [] }: { problem: SavedPayeeError | null; onRefresh: () => void; fieldsShown?: string[] }) {
+  if (!problem) return null;
+  const leftover = problem.validation.length
+    ? problem.validation.filter((message) => !fieldsShown.includes(fieldFor(message)))
+    : [problem.message];
+  if (leftover.length === 0) return null;
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-danger-200 bg-danger-50 px-3 py-2 text-sm text-danger-800">
+      <span className="min-w-0 flex-1">{leftover.join(' ')}</span>
+      {problem.needsRefresh && (
+        <Button type="button" variant="outline" size="sm" onClick={onRefresh}>Refresh</Button>
+      )}
+    </div>
+  );
+}
+
+export function SavedPayeesTemplates() {
+  const { activeCompanyId } = useCompany();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const view: View = searchParams.get('view') === 'templates' ? 'templates' : 'payees';
+  const [query, setQuery] = useState('');
+  const [showInactive, setShowInactive] = useState(false);
+  const [payeeFilter, setPayeeFilter] = useState<number | null>(null);
+  const [lists, setLists] = useState<Lists | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [rowProblems, setRowProblems] = useState<Record<string, SavedPayeeError>>({});
+  const [busyRow, setBusyRow] = useState<string | null>(null);
+  const [payeeDialog, setPayeeDialog] = useState<CheckPayee | 'new' | null>(null);
+  const [templateDialog, setTemplateDialog] = useState<CheckPaymentTemplate | 'new' | null>(null);
+  const [confirming, setConfirming] = useState<{ kind: 'payee'; record: CheckPayee } | { kind: 'template'; record: CheckPaymentTemplate } | null>(null);
+  const [highlight, setHighlight] = useState<string | null>(null);
+  const { notify } = useFeedback();
+  const loadSeq = useRef(0);
+
+  const fetchLists = useCallback(async (signal?: AbortSignal) => {
+    const seq = ++loadSeq.current;
+    const [payees, templates] = await Promise.all([
+      checkPayeesApi.list({ includeInactive: true, signal }),
+      checkPaymentTemplatesApi.list({ includeInactive: true, signal }),
+    ]);
+    if (seq !== loadSeq.current) return;
+    setLists({
+      payees: payees.check_payees,
+      templates: templates.check_payment_templates,
+      canManage: payees.can_manage && templates.can_manage,
+    });
+    setLoadError(null);
+  }, []);
+
+  const reload = useCallback(async () => {
+    try {
+      await fetchLists();
+    } catch (err) {
+      setLoadError(savedPayeeError(err, 'Saved payees could not be loaded.').message);
+    }
+  }, [fetchLists]);
+
+  useEffect(() => {
+    setLists(null);
+    setLoadError(null);
+    setRowProblems({});
+    setPayeeFilter(null);
+    void reload();
+  }, [activeCompanyId, reload]);
+
+  const dialogOpen = Boolean(payeeDialog || templateDialog || confirming);
+  // Keeps the lists current when someone else adds or changes a payee; never while a form is open.
+  useLiveRefresh({ intervalMs: REFRESH_MS, onRefresh: (signal) => fetchLists(signal), enabled: lists !== null, paused: dialogOpen, resetKey: activeCompanyId });
+
+  const setView = (next: View) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === 'templates') params.set('view', 'templates');
+    else params.delete('view');
+    setSearchParams(params, { replace: true });
+  };
+
+  const key = nameKey(query);
+  const payees = useMemo(() => (lists?.payees ?? [])
+    .filter((payee) => showInactive || payee.active)
+    .filter((payee) => !key || nameKey(payee.name).includes(key)), [lists, showInactive, key]);
+  const templates = useMemo(() => (lists?.templates ?? [])
+    .filter((template) => showInactive || template.active)
+    .filter((template) => !payeeFilter || template.check_payee_id === payeeFilter)
+    .filter((template) => !key || [template.name, template.payee_name, template.memo_pattern ?? '', template.default_description ?? '']
+      .some((text) => nameKey(text).includes(key))), [lists, showInactive, payeeFilter, key]);
+  const templateGroups = useMemo(() => {
+    const groups = new Map<number, { name: string; active: boolean; items: CheckPaymentTemplate[] }>();
+    for (const template of templates) {
+      const group = groups.get(template.check_payee_id) ?? { name: template.payee_name, active: template.payee_active, items: [] };
+      group.items.push(template);
+      groups.set(template.check_payee_id, group);
+    }
+    return [...groups.entries()].sort(([, a], [, b]) => a.name.localeCompare(b.name));
+  }, [templates]);
+  const activePayeeCount = (lists?.payees ?? []).filter((payee) => payee.active).length;
+  const activeTemplateCount = (lists?.templates ?? []).filter((template) => template.active).length;
+  const canManage = Boolean(lists?.canManage);
+
+  const clearRowProblem = (rowKey: string) => setRowProblems((current) => {
+    const next = { ...current };
+    delete next[rowKey];
+    return next;
+  });
+
+  const flash = (rowKey: string) => {
+    setHighlight(rowKey);
+    window.setTimeout(() => setHighlight((current) => (current === rowKey ? null : current)), 4000);
+  };
+
+  const toggleActive = async (target: { kind: 'payee'; record: CheckPayee } | { kind: 'template'; record: CheckPaymentTemplate }) => {
+    const rowKey = `${target.kind}-${target.record.id}`;
+    const deactivating = target.record.active;
+    setBusyRow(rowKey);
+    clearRowProblem(rowKey);
+    try {
+      if (target.kind === 'payee') {
+        await (deactivating ? checkPayeesApi.deactivate(target.record.id) : checkPayeesApi.reactivate(target.record.id));
+      } else {
+        await (deactivating ? checkPaymentTemplatesApi.deactivate(target.record.id) : checkPaymentTemplatesApi.reactivate(target.record.id));
+      }
+      notify({ tone: 'success', message: `${target.record.name} ${deactivating ? 'deactivated. Past payments keep it.' : 'reactivated.'}` });
+      setConfirming(null);
+      await reload();
+      flash(rowKey);
+    } catch (err) {
+      const problem = savedPayeeError(err, `${target.record.name} could not be ${deactivating ? 'deactivated' : 'reactivated'}.`);
+      setRowProblems((current) => ({ ...current, [rowKey]: problem }));
+      setConfirming(null);
+    } finally {
+      setBusyRow(null);
+    }
+  };
+
+  const savedPayee = async (payee: CheckPayee, existing: boolean) => {
+    setPayeeDialog(null);
+    notify({
+      tone: 'success',
+      message: existing ? `“${payee.name}” is already a saved payee, so nothing new was added. It's highlighted below.` : `Saved ${payee.name}.`,
+    });
+    if (existing) { setQuery(''); setShowInactive(false); }
+    await reload();
+    flash(`payee-${payee.id}`);
+  };
+
+  const savedTemplate = async (template: CheckPaymentTemplate) => {
+    setTemplateDialog(null);
+    notify({ tone: 'success', message: `Saved template ${template.name}.` });
+    await reload();
+    flash(`template-${template.id}`);
+  };
+
+  const rowActions = (target: { kind: 'payee'; record: CheckPayee } | { kind: 'template'; record: CheckPaymentTemplate }) => {
+    if (!canManage) return null;
+    const rowKey = `${target.kind}-${target.record.id}`;
+    const busy = busyRow === rowKey;
+    return (
+      <div className="flex shrink-0 flex-wrap gap-2">
+        {target.record.active && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label={`Edit ${target.record.name}`}
+            disabled={busy}
+            onClick={() => (target.kind === 'payee' ? setPayeeDialog(target.record) : setTemplateDialog(target.record))}
+          >
+            Edit
+          </Button>
+        )}
+        {target.record.active ? (
+          <Button type="button" variant="ghost" size="sm" aria-label={`Deactivate ${target.record.name}`} disabled={busy} onClick={() => setConfirming(target)}>
+            Deactivate
+          </Button>
+        ) : (
+          <Button type="button" variant="outline" size="sm" aria-label={`Reactivate ${target.record.name}`} loading={busy} onClick={() => void toggleActive(target)}>
+            Reactivate
+          </Button>
+        )}
+      </div>
+    );
+  };
+
+  const rowShell = (rowKey: string, inactive: boolean, children: ReactNode) => (
+    <li
+      key={rowKey}
+      data-row={rowKey}
+      className={cn(
+        'space-y-2 px-4 py-4 transition-colors duration-500 motion-reduce:transition-none sm:px-5',
+        inactive && 'bg-neutral-50',
+        highlight === rowKey && 'bg-primary-50',
+      )}
+    >
+      {children}
+      <Refusal problem={rowProblems[rowKey] ?? null} onRefresh={() => { clearRowProblem(rowKey); void reload(); }} />
+    </li>
+  );
+
+  return (
+    <>
+      <Header
+        title="Saved payees & templates"
+        description="Names you pay often, and starting points for payments you make every month, quarter or year. Renaming or deactivating one never changes a past payment."
+        actions={canManage ? (
+          view === 'payees'
+            ? <Button type="button" onClick={() => setPayeeDialog('new')}><Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />Add payee</Button>
+            : <Button type="button" onClick={() => setTemplateDialog('new')}><Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />Add template</Button>
+        ) : undefined}
+      />
+      <div className="mx-auto min-w-0 max-w-5xl space-y-4 p-4 sm:p-6 lg:p-8">
+        <Link to="/checks-payments" className="flex w-fit min-h-11 items-center gap-2 text-sm font-semibold text-primary-800 hover:underline">
+          <ArrowLeft aria-hidden="true" className="h-4 w-4" />Checks &amp; payments
+        </Link>
+
+        <div role="tablist" aria-label="Show" className="grid grid-cols-2 gap-1 rounded-2xl bg-neutral-100 p-1 sm:inline-grid sm:w-auto">
+          {(['payees', 'templates'] as const).map((item) => (
+            <button
+              key={item}
+              type="button"
+              role="tab"
+              aria-selected={view === item}
+              onClick={() => setView(item)}
+              className={cn(
+                'min-h-11 rounded-xl px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300',
+                view === item ? 'bg-white text-neutral-950 shadow-sm' : 'text-neutral-600 hover:text-neutral-900',
+              )}
+            >
+              {item === 'payees' ? 'Payees' : 'Templates'}
+              {lists && <span className="ml-1.5 tabular-nums text-neutral-500">{item === 'payees' ? activePayeeCount : activeTemplateCount}</span>}
+            </button>
+          ))}
+        </div>
+
+        <div className="-mx-4 flex flex-nowrap items-center gap-2 overflow-x-auto px-4 py-0.5 [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
+          <label className="relative block w-64 snap-start sm:w-72">
+            <span className="sr-only">{view === 'payees' ? 'Search payees' : 'Search templates'}</span>
+            <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={view === 'payees' ? 'Search payees' : 'Search templates or memos'}
+              className="h-11 w-full rounded-xl border border-neutral-300 bg-white pl-9 pr-3 text-base text-neutral-900 shadow-sm placeholder:text-neutral-400 focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:h-10 sm:text-sm"
+            />
+          </label>
+          {view === 'templates' && (
+            <label className="block w-56 snap-start">
+              <span className="sr-only">Payee</span>
+              <select
+                value={payeeFilter ?? ''}
+                onChange={(event) => setPayeeFilter(Number(event.target.value) || null)}
+                className="h-11 w-full rounded-xl border border-neutral-300 bg-white px-3 text-base text-neutral-900 shadow-sm focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:h-10 sm:text-sm"
+              >
+                <option value="">All payees</option>
+                {(lists?.payees ?? []).filter((payee) => showInactive || payee.active).map((payee) => (
+                  <option key={payee.id} value={payee.id}>{payee.name}{payee.active ? '' : ' (deactivated)'}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button
+            type="button"
+            aria-pressed={showInactive}
+            onClick={() => setShowInactive((current) => !current)}
+            className={cn(
+              'inline-flex min-h-11 snap-start items-center gap-2 rounded-full border px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10',
+              showInactive ? 'border-primary-300 bg-primary-50 text-primary-800' : 'border-neutral-300 bg-white text-neutral-700 hover:border-neutral-400',
+            )}
+          >
+            <span aria-hidden="true" className={cn('h-2.5 w-2.5 rounded-full', showInactive ? 'bg-primary-600' : 'bg-neutral-300')} />
+            Show deactivated
+          </button>
+        </div>
+
+        {!canManage && lists && (
+          <p className="text-sm text-neutral-600">You can see these and use them on payments. Changing them needs client check settings access.</p>
+        )}
+
+        {loadError && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-danger-200 bg-danger-50 px-4 py-3 text-sm text-danger-800">
+            <span className="min-w-0 flex-1">{loadError}</span>
+            <Button type="button" variant="outline" size="sm" onClick={() => void reload()}>Try again</Button>
+          </div>
+        )}
+
+        {!lists && !loadError && <p role="status" className="text-sm text-neutral-600">Loading saved payees…</p>}
+
+        {lists && view === 'payees' && (
+          <section aria-label="Saved payees" className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
+            {payees.length === 0 ? (
+              <p className="px-5 py-8 text-center text-sm text-neutral-600">
+                {lists.payees.length === 0
+                  ? 'No saved payees yet. Add the names you pay often, like Treasurer of Guam.'
+                  : 'No payees match. Clear the search or show deactivated payees.'}
+              </p>
+            ) : (
+              <ul className="divide-y divide-neutral-200">
+                {payees.map((payee) => rowShell(`payee-${payee.id}`, !payee.active, (
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 space-y-1">
+                      <p className="break-words font-semibold text-neutral-950">{payee.name}</p>
+                      <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-600">
+                        <Badge variant={payee.default_check_type ? 'info' : 'default'}>{paymentTypeLabel(payee.default_check_type)}</Badge>
+                        <span>{payee.active_template_count === 1 ? '1 template' : `${payee.active_template_count ?? 0} templates`}</span>
+                        {!payee.active && <Badge variant="warning">Deactivated {payee.deactivated_at ? formatGuamDate(payee.deactivated_at) : ''}</Badge>}
+                      </div>
+                    </div>
+                    {rowActions({ kind: 'payee', record: payee })}
+                  </div>
+                )))}
+              </ul>
+            )}
+          </section>
+        )}
+
+        {lists && view === 'templates' && (
+          <section aria-label="Payment templates" className="space-y-4">
+            {templateGroups.length === 0 ? (
+              <p className="rounded-2xl border border-neutral-200 bg-white px-5 py-8 text-center text-sm text-neutral-600">
+                {lists.templates.length === 0
+                  ? (activePayeeCount === 0
+                    ? 'No templates yet. Add a saved payee first, then a template for a payment you make every month, quarter or year.'
+                    : 'No templates yet. A template fills in the payee, type, period and memo for a payment you make every month, quarter or year.')
+                  : 'No templates match. Clear the search, choose all payees or show deactivated templates.'}
+              </p>
+            ) : templateGroups.map(([payeeId, group]) => (
+              <div key={payeeId} className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
+                <h2 className="flex flex-wrap items-center gap-2 border-b border-neutral-200 bg-neutral-50 px-4 py-3 text-sm font-semibold text-neutral-800 sm:px-5">
+                  <span className="break-words">{group.name}</span>
+                  {!group.active && <Badge variant="warning">Payee deactivated</Badge>}
+                </h2>
+                <ul className="divide-y divide-neutral-200">
+                  {group.items.map((template) => rowShell(`template-${template.id}`, !template.active, (
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="break-words font-semibold text-neutral-950">{template.name}</p>
+                          {!template.active && <Badge variant="warning">Deactivated</Badge>}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <Badge variant="info">{paymentTypeLabel(template.check_type)}</Badge>
+                          <Badge>{PERIOD_KIND_LABELS[template.payment_period_type]}</Badge>
+                        </div>
+                        <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
+                          <dt className="text-neutral-500">Memo</dt>
+                          <dd className="min-w-0 break-words text-neutral-800">
+                            {template.memo_pattern ? (
+                              <>
+                                <code className="rounded bg-neutral-100 px-1.5 py-0.5 font-mono text-[0.8125rem]">{template.memo_pattern}</code>
+                                {template.memo_example && <span className="text-neutral-600"> → {template.memo_example}</span>}
+                              </>
+                            ) : <span className="text-neutral-500">None</span>}
+                          </dd>
+                          <dt className="text-neutral-500">Description</dt>
+                          <dd className="min-w-0 whitespace-pre-line break-words text-neutral-800">{template.default_description || <span className="text-neutral-500">None</span>}</dd>
+                        </dl>
+                      </div>
+                      {rowActions({ kind: 'template', record: template })}
+                    </div>
+                  )))}
+                </ul>
+              </div>
+            ))}
+          </section>
+        )}
+      </div>
+
+      {payeeDialog && (
+        <PayeeFormDialog
+          payee={payeeDialog === 'new' ? null : payeeDialog}
+          onClose={() => setPayeeDialog(null)}
+          onSaved={(payee, existing) => void savedPayee(payee, existing)}
+          onRefresh={() => void reload()}
+        />
+      )}
+      {templateDialog && (
+        <TemplateFormDialog
+          template={templateDialog === 'new' ? null : templateDialog}
+          onClose={() => setTemplateDialog(null)}
+          onSaved={(template) => void savedTemplate(template)}
+          onRefresh={() => void reload()}
+        />
+      )}
+      <Dialog open={Boolean(confirming)} onOpenChange={(open) => { if (!open && !busyRow) setConfirming(null); }}>
+        {confirming && (
+          <DialogContent className="w-full sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>Deactivate {confirming.record.name}?</DialogTitle>
+              <DialogDescription>
+                {confirming.kind === 'payee'
+                  ? 'It stops appearing when someone picks a payee for a new payment. Past payments keep the name they were made out to. You can reactivate it later.'
+                  : 'It stops appearing when someone starts a payment from a template. Past payments are not changed. You can reactivate it later.'}
+              </DialogDescription>
+            </DialogHeader>
+            {confirming.kind === 'payee' && (confirming.record.active_template_count ?? 0) > 0 && (
+              <p className="mt-3 rounded-xl bg-warning-50 px-3 py-2 text-sm text-warning-900">
+                {confirming.record.active_template_count === 1 ? '1 active template uses' : `${confirming.record.active_template_count} active templates use`} this payee. Deactivate {confirming.record.active_template_count === 1 ? 'it' : 'them'} first.
+              </p>
+            )}
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" disabled={Boolean(busyRow)} onClick={() => setConfirming(null)}>Keep it</Button>
+              <Button type="button" variant="danger" loading={Boolean(busyRow)} onClick={() => void toggleActive(confirming)}>Deactivate</Button>
+            </DialogFooter>
+          </DialogContent>
+        )}
+      </Dialog>
+    </>
+  );
+}
+
+function PayeeFormDialog({ payee, onClose, onSaved, onRefresh }: {
+  payee: CheckPayee | null;
+  onClose: () => void;
+  onSaved: (payee: CheckPayee, existing: boolean) => void;
+  onRefresh: () => void;
+}) {
+  const [name, setName] = useState(payee?.name ?? '');
+  const [type, setType] = useState<NonEmployeeCheckType | ''>(payee?.default_check_type ?? '');
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<SavedPayeeError | null>(null);
+  const errors = fieldErrors(problem);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (saving) return;
+    if (!name.trim()) { setProblem({ message: 'Name can’t be blank', needsRefresh: false, validation: ['Name can’t be blank'] }); return; }
+    setSaving(true);
+    setProblem(null);
+    try {
+      const input = { name, default_check_type: type || null };
+      if (payee) {
+        const result = await checkPayeesApi.update(payee.id, input);
+        onSaved(result.check_payee, false);
+      } else {
+        const result = await checkPayeesApi.create(input);
+        onSaved(result.check_payee, result.existing);
+      }
+    } catch (err) {
+      setProblem(savedPayeeError(err, 'The payee could not be saved.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
+      <DialogContent className="w-full sm:max-w-lg">
+        <form onSubmit={(event) => void submit(event)} className="space-y-4" noValidate>
+          <DialogHeader>
+            <DialogTitle>{payee ? `Edit ${payee.name}` : 'Add a saved payee'}</DialogTitle>
+            <DialogDescription>
+              {payee
+                ? 'A new name is used on payments made from now on. Past payments keep the name they were made out to.'
+                : 'Staff can pick this name in “Payable to” on new payments.'}
+            </DialogDescription>
+          </DialogHeader>
+          <Input label="Name" value={name} maxLength={255} autoFocus onChange={(event) => setName(event.target.value)} error={errors.name} disabled={saving} />
+          <Select label="Default payment type" value={type} onChange={(event) => setType(event.target.value as NonEmployeeCheckType | '')} error={errors.default_check_type} disabled={saving}>
+            <option value="">No default</option>
+            {PAYMENT_TYPES.map((item) => <option key={item} value={item}>{paymentTypeLabel(item)}</option>)}
+          </Select>
+          <Refusal problem={problem} onRefresh={() => { setProblem(null); onRefresh(); }} fieldsShown={['name', 'default_check_type']} />
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
+            <Button type="submit" loading={saving}>{payee ? 'Save changes' : 'Add payee'}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function TemplateFormDialog({ template, onClose, onSaved, onRefresh }: {
+  template: CheckPaymentTemplate | null;
+  onClose: () => void;
+  onSaved: (template: CheckPaymentTemplate) => void;
+  onRefresh: () => void;
+}) {
+  const today = useGuamToday();
+  const descriptionId = useId();
+  const [name, setName] = useState(template?.name ?? '');
+  const [payee, setPayee] = useState<PickedPayee | null>(template ? { id: template.check_payee_id, name: template.payee_name } : null);
+  const [type, setType] = useState<NonEmployeeCheckType>(template?.check_type ?? 'grt');
+  const [typeTouched, setTypeTouched] = useState(Boolean(template));
+  const [kind, setKind] = useState<TemplatePeriodKind>(template?.payment_period_type ?? 'month');
+  const [memo, setMemo] = useState(template?.memo_pattern ?? '');
+  const [description, setDescription] = useState(template?.default_description ?? '');
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<SavedPayeeError | null>(null);
+  const errors = fieldErrors(problem);
+  const memoHint = memo.trim() ? memoPatternProblem(memo, kind) : null;
+  const example = memo.trim() && !memoHint ? renderMemoPattern(memo, defaultTemplatePeriod(kind, today)) : null;
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (saving) return;
+    const missing = [!name.trim() && 'Name can’t be blank', !payee && 'Check payee must be one of this client’s saved payees'].filter(Boolean) as string[];
+    if (missing.length) { setProblem({ message: missing.join(' '), needsRefresh: false, validation: missing }); return; }
+    setSaving(true);
+    setProblem(null);
+    try {
+      const input = {
+        name,
+        check_payee_id: payee!.id,
+        check_type: type,
+        payment_period_type: kind,
+        memo_pattern: memo,
+        default_description: description,
+      };
+      const result = template
+        ? await checkPaymentTemplatesApi.update(template.id, input)
+        : await checkPaymentTemplatesApi.create(input);
+      onSaved(result.check_payment_template);
+    } catch (err) {
+      setProblem(savedPayeeError(err, 'The template could not be saved.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
+      <DialogContent className="w-full sm:max-w-xl">
+        <form onSubmit={(event) => void submit(event)} className="space-y-4" noValidate>
+          <DialogHeader>
+            <DialogTitle>{template ? `Edit ${template.name}` : 'Add a payment template'}</DialogTitle>
+            <DialogDescription>
+              Choosing this template on a new payment fills in the payee, type, period and memo. Staff still type the date and amount and confirm the check number.
+            </DialogDescription>
+          </DialogHeader>
+          <Input label="Template name" value={name} maxLength={255} placeholder="GRT monthly" onChange={(event) => setName(event.target.value)} error={errors.name} disabled={saving} />
+          <PayeePicker
+            label="Payee"
+            value={payee}
+            onChange={(next) => {
+              setPayee(next);
+              if (next?.default_check_type && !typeTouched) setType(next.default_check_type);
+            }}
+            newPayeeCheckType={type}
+            error={errors.check_payee}
+            disabled={saving}
+          />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Select label="Payment type" value={type} error={errors.check_type} disabled={saving} onChange={(event) => { setType(event.target.value as NonEmployeeCheckType); setTypeTouched(true); }}>
+              {PAYMENT_TYPES.map((item) => <option key={item} value={item}>{paymentTypeLabel(item)}</option>)}
+            </Select>
+            <Select label="Period" value={kind} error={errors.payment_period_type} disabled={saving} onChange={(event) => setKind(event.target.value as TemplatePeriodKind)}>
+              {PERIOD_KINDS.map((item) => <option key={item} value={item}>{PERIOD_KIND_LABELS[item]}</option>)}
+            </Select>
+          </div>
+          <Input
+            label="Memo pattern"
+            value={memo}
+            maxLength={200}
+            placeholder={kind === 'month' ? '{Month} {Year} GRT' : kind === 'quarter' ? '{Quarter} {Year} estimated tax' : kind === 'year' ? '{Year} annual filing' : 'Monthly service'}
+            onChange={(event) => setMemo(event.target.value)}
+            error={errors.memo_pattern ?? memoHint ?? undefined}
+            helperText={example
+              ? `Example for ${kind === 'month' ? `${MONTH_NAMES[(defaultTemplatePeriod(kind, today).tax_month ?? 1) - 1]}` : 'the last full period'}: ${example}`
+              : `Placeholders: ${kind === 'month' ? '{Month}, {Year}' : kind === 'quarter' ? '{Quarter}, {Year}' : kind === 'year' ? '{Year}' : 'none for a no-period template'}. Optional.`}
+            disabled={saving}
+          />
+          <div className="space-y-1.5">
+            <label htmlFor={descriptionId} className={FIELD_LABEL}>Default description</label>
+            <Textarea
+              id={descriptionId}
+              value={description}
+              rows={3}
+              placeholder="Optional. Goes in the payment's description."
+              onChange={(event) => setDescription(event.target.value)}
+              aria-invalid={errors.default_description ? 'true' : 'false'}
+              aria-describedby={errors.default_description ? `${descriptionId}-error` : undefined}
+              disabled={saving}
+            />
+            {errors.default_description && <p id={`${descriptionId}-error`} className="text-sm text-danger-600">{errors.default_description}</p>}
+          </div>
+          <Refusal
+            problem={problem}
+            onRefresh={() => { setProblem(null); onRefresh(); }}
+            fieldsShown={['name', 'check_payee', 'check_type', 'payment_period_type', 'memo_pattern', 'default_description']}
+          />
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
+            <Button type="submit" loading={saving}>{template ? 'Save changes' : 'Add template'}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export default SavedPayeesTemplates;
