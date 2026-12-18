@@ -1175,6 +1175,8 @@ module Api
               {
                 id: c.id,
                 check_number: c.check_number,
+                # Listed with a blank number that can't be overridden.
+                paid_without_number: c.paid_without_number?,
                 payable_to: c.payable_to,
                 amount: c.amount.to_f,
                 check_type: c.check_type,

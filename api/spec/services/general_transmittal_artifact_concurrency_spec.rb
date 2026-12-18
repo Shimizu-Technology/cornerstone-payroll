@@ -93,6 +93,73 @@ RSpec.describe GeneralTransmittalArtifactService, :postgres_concurrency do
     expect(storage.uploads).to be_empty
   end
 
+  # Refresh (UnifiedTransmittalBootstrapService) and generation lock the same
+  # packet. Refresh is paused just before it locks the packet, holding what
+  # it took first; generation then starts. With one lock order (company,
+  # pay period, packet, checks) generation waits on the company and both
+  # finish; with Refresh taking the period first and generation the packet
+  # first, they deadlock (PG::TRDeadlockDetected).
+  it "lets a Refresh and a generation of the same pay-run packet wait for each other instead of deadlocking" do
+    period = create(:pay_period, company: company, start_date: Date.new(2026, 11, 16), end_date: Date.new(2026, 11, 30),
+      pay_date: Date.new(2026, 12, 5))
+    period_check = create(:non_employee_check, company: company, pay_period: period, payable_to: "Guam DRT FIT", check_number: "7100")
+    # The pay run's packet as Refresh first builds it, listing its check.
+    packet = TenantScope.with_company(company.id) do
+      UnifiedTransmittalBootstrapService.new(pay_period: period, actor: admin).call
+    end
+    expect(packet.items.map(&:source_id)).to include(period_check.id)
+
+    paused = Queue.new
+    resume = Queue.new
+    allow(GeneralTransmittal).to receive(:lock).and_wrap_original do |original, *args|
+      if Thread.current[:pause_before_packet]
+        Thread.current[:pause_before_packet] = false
+        paused << true
+        resume.pop
+      end
+      original.call(*args)
+    end
+
+    results = Queue.new
+    refresh = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        Thread.current[:pause_before_packet] = true
+        results << [ :refresh, TenantScope.with_company(company.id) do
+          UnifiedTransmittalBootstrapService.new(pay_period: PayPeriod.find(period.id), actor: User.find(admin.id)).call
+        end ]
+      rescue StandardError => e
+        paused << e
+        results << [ :refresh, e ]
+      end
+    end
+    reached = Timeout.timeout(10) { paused.pop }
+    raise reached if reached.is_a?(Exception)
+
+    generator_pid = Queue.new
+    generation = Thread.new do
+      ActiveRecord::Base.connection_pool.with_connection do
+        generator_pid << ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()")
+        results << [ :generate, TenantScope.with_company(company.id) do
+          described_class.new(transmittal: GeneralTransmittal.find(packet.id), actor: User.find(admin.id), storage: storage).generate!
+        end ]
+      rescue StandardError => e
+        results << [ :generate, e ]
+      end
+    end
+    begin
+      wait_for_database_lock!(Timeout.timeout(5) { generator_pid.pop })
+    ensure
+      resume << true
+      [ refresh, generation ].each { |thread| Timeout.timeout(20) { thread.join } }
+    end
+
+    outcomes = 2.times.map { results.pop }.to_h
+    errors = outcomes.values.grep(Exception)
+    expect(errors).to be_empty, -> { errors.map { |error| "#{error.class}: #{error.message.lines.first}" }.join("; ") }
+    expect(outcomes.fetch(:generate)).to be_present
+    expect(storage.uploads.size).to eq(1)
+  end
+
   def wait_for_database_lock!(backend_pid)
     pid = Integer(backend_pid)
     Timeout.timeout(5) do

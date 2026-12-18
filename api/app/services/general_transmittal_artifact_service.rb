@@ -83,20 +83,35 @@ class GeneralTransmittalArtifactService
 
   attr_reader :transmittal, :actor, :storage
 
-  # Locks in the check write order (CheckWriteLock: organization, company,
-  # then pay periods), then the transmittal, then its linked checks in
-  # ascending id, so no check writer can renumber, clear or void a listed
-  # check between this check and the PDF. Returns the locked transmittal.
+  # Locks in the one transmittal order: company, pay periods (the packet's
+  # own and its linked checks'), the transmittal, then its linked checks in
+  # ascending id. UnifiedTransmittalBootstrapService (Refresh) takes the same
+  # company, period, packet order, so the two wait instead of deadlocking,
+  # and no check writer can renumber, clear or void a listed check between
+  # this check and the PDF. Returns the locked transmittal.
   def lock_with_linked_checks!
-    CheckWriteLock.lock!(company_id: transmittal.company_id)
+    CheckWriteLock.lock!(company_id: transmittal.company_id, pay_period_ids: packet_period_ids(GeneralTransmittal.find(transmittal.id)))
     locked = GeneralTransmittal.lock.includes(:company, :pay_period, :items, :artifacts).find(transmittal.id)
-    source_ids = locked.included_items.select(&:linked_non_employee_check?).map { |item| item.source_id.to_i }
+    source_ids = linked_check_ids(locked)
     if source_ids.any?
       checks = NonEmployeeCheck.where(company_id: locked.company_id, id: source_ids)
+      # A check linked after the first read can bring a period not yet
+      # held. The company row, held exclusively first, already serializes
+      # every packet and check writer in the company, so taking it here
+      # can't deadlock with them.
       CheckWriteLock.lock!(company_id: locked.company_id, pay_period_ids: checks.distinct.pluck(:pay_period_id).compact)
       checks.order(:id).lock.pluck(:id)
     end
     locked
+  end
+
+  def packet_period_ids(packet)
+    check_periods = NonEmployeeCheck.where(company_id: packet.company_id, id: linked_check_ids(packet)).distinct.pluck(:pay_period_id)
+    ([ packet.pay_period_id ] + check_periods).compact.uniq
+  end
+
+  def linked_check_ids(packet)
+    packet.included_items.select(&:linked_non_employee_check?).map { |item| item.source_id.to_i }
   end
 
   # A saved packet can outlive the checks it lists: before a version is

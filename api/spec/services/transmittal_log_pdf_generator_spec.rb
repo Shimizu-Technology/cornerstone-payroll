@@ -79,6 +79,19 @@ RSpec.describe TransmittalLogPdfGenerator do
     expect(text).to match(/Check #:\s+____\s+Payable to:\s+Paid Vendor\s+Amount:\s+\$14\.25/)
   end
 
+  it "ignores a cover number override for a paid paper check with no number, keeping it blank" do
+    paid = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Paid Vendor",
+      payment_method: "check", check_number: nil, amount: 14.25, payment_date: Date.new(2026, 4, 15))
+    paid.update_columns(printed_at: 2.days.ago, paid_at: 1.day.ago,
+      paid_by_id: create(:user, company:, organization: company.organization, role: "admin").id)
+
+    pdf = described_class.new(pay_period, non_employee_check_numbers: { paid.id => "9999" }).generate
+    text = PDF::Reader.new(StringIO.new(pdf)).pages.map(&:text).join(" ")
+
+    expect(text).not_to include("9999")
+    expect(text).to match(/Check #:\s+____\s+Payable to:\s+Paid Vendor\s+Amount:\s+\$14\.25/)
+  end
+
   it "prints non-employee GRT check type in all caps" do
     pdf = described_class.new(pay_period).generate
     text = PDF::Reader.new(StringIO.new(pdf)).pages.first.text

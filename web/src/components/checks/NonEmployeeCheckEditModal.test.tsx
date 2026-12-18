@@ -75,7 +75,8 @@ describe('NonEmployeeCheckEditModal', () => {
     auto_generated_type: undefined, printed_at: undefined, print_count: 0, check_status: 'unprinted', amount: 25 } as unknown as NonEmployeeCheck;
   const askAboutDuplicate = () => Object.assign(new Error('dup'), { status: 409, data: {
     code: 'possible_duplicate_payment', error: 'A Vendor check for $25.00 to Island Supply already exists (#3101).',
-    existing: { id: 12, check_number: '3101', description: 'Vendor check', amount: '25.0', link: { path: '/checks-payments?payment=12', label: 'Open it' } } } });
+    existing: { id: 12, check_number: '3101', description: 'Vendor check', amount: '25.0', link: { path: '/checks-payments?payment=12', label: 'Open it' } },
+    duplicate_token: 'question-1' } });
 
   it('drops a question about values changed while the save was pending, so it never authorizes the new amount', async () => {
     let refuse!: (reason: Error) => void;
@@ -93,12 +94,38 @@ describe('NonEmployeeCheckEditModal', () => {
     refuse(askAboutDuplicate());
 
     expect(await screen.findByText(/The form changed while saving/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Create anyway' })).toBeNull();
+    expect(screen.queryByLabelText('Why save it anyway?')).toBeNull();
     api.update.mockRejectedValueOnce(askAboutDuplicate());
     await user.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(api.update).toHaveBeenCalledTimes(2));
     expect(api.update.mock.calls[1][1]).toEqual(expect.objectContaining({ amount: 50 }));
     expect(api.update.mock.calls[1][3]).toEqual({});
+  });
+
+  it('asks before an edit that matches another payment, binds the answer to the matches shown, and asks again when they change', async () => {
+    const newer = { id: 13, check_number: '3102', description: 'Vendor check', amount: '25.0', link: { path: '/checks-payments?payment=13', label: 'Open it' } };
+    api.update.mockRejectedValueOnce(askAboutDuplicate());
+    api.update.mockRejectedValueOnce(Object.assign(new Error('dup'), { status: 409, data: {
+      code: 'possible_duplicate_payment', asked_again: true, duplicate_token: 'question-2',
+      error: 'The possible duplicates changed since you answered. Nothing was saved. A Vendor check for $25.00 to Island Supply already exists (#3102). 1 more like it exists.',
+      existing: newer, matches: [newer, { id: 12, check_number: '3101', description: 'Vendor check', amount: '25.0', link: { path: '/checks-payments?payment=12', label: 'Open it' } }] } }));
+    const user = userEvent.setup();
+    renderModal(vendor);
+    const amount = screen.getByPlaceholderText('e.g., 256.78');
+    await user.clear(amount);
+    await user.type(amount, '25.5');
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    expect(await screen.findByText(/already exists \(#3101\)/)).toBeTruthy();
+    expect(screen.getByText(/save these changes anyway and say why/)).toBeTruthy();
+    await user.type(screen.getByLabelText('Why save it anyway?'), 'Separate amended check');
+    await user.click(screen.getAllByRole('button', { name: 'Save anyway' }).at(-1)!);
+    await waitFor(() => expect(api.update).toHaveBeenCalledTimes(2));
+    expect(api.update.mock.calls[1][3]).toEqual(expect.objectContaining({
+      duplicate_override_reason: 'Separate amended check', duplicate_override_token: 'question-1' }));
+
+    expect(await screen.findByText(/The possible duplicates changed since you answered/)).toBeTruthy();
+    await waitFor(() => expect((screen.getByLabelText('Why save it anyway?') as HTMLTextAreaElement).value).toBe(''));
   });
 
   it('clears the counter question and its confirmation when the next check number moved after confirming', async () => {

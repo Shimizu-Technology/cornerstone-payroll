@@ -30,6 +30,7 @@ const created = { id: 77, check_number: null, payable_to: 'Island Supply', amoun
 const duplicate = {
   code: 'possible_duplicate_payment', error: 'A Vendor check for $25.00 to Island Supply already exists (#3101).',
   existing: { id: 12, check_number: '3101', description: 'the vendor check to Island Supply (#3101)', amount: '25.0', link: { path: '/checks-payments?payment=12', label: 'Open it' } },
+  duplicate_token: 'question-1',
 };
 
 let createAnswers: Array<() => Promise<Response>> = [];
@@ -109,6 +110,34 @@ it('drops a duplicate question about values changed while the save was pending, 
   expect((createBodies[1].non_employee_check as Record<string, unknown>).amount).toBe(50);
   expect(createBodies[1].duplicate_override_reason).toBeUndefined();
   expect(await screen.findByText(duplicate.error)).toBeTruthy();
+});
+
+it('asks again, with every match and an empty reason, when another matching payment arrived after the warning', async () => {
+  const newer = { id: 13, check_number: '3102', description: 'the vendor check to Island Supply (#3102)', amount: '25.0', link: { path: '/checks-payments?payment=13', label: 'Open it' } };
+  createAnswers.push(async () => json(duplicate, 409));
+  createAnswers.push(async () => json({
+    ...duplicate, asked_again: true, duplicate_token: 'question-2', existing: newer, matches: [newer, duplicate.existing],
+    error: 'The possible duplicates changed since you answered. Nothing was saved. A Vendor check for $25.00 already exists (#3102). 1 more like it exists.',
+  }, 409));
+  const user = userEvent.setup();
+  renderPage();
+  await openVendorForm(user, '25');
+
+  await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+  await user.type(await screen.findByLabelText('Why create another one?'), 'Amended return');
+  await user.click(screen.getByRole('button', { name: 'Create anyway' }));
+
+  await waitFor(() => expect(createBodies).toHaveLength(2));
+  expect(createBodies[1]).toMatchObject({ duplicate_override_reason: 'Amended return', duplicate_override_token: 'question-1' });
+  expect(await screen.findByText(/The possible duplicates changed since you answered/)).toBeTruthy();
+  expect((screen.getByLabelText('Why create another one?') as HTMLTextAreaElement).value).toBe('');
+  expect(screen.getByRole('link', { name: /Open the vendor check to Island Supply \(#3101\)/ }).getAttribute('href')).toBe('/checks-payments?payment=12');
+  expect((screen.getByRole('button', { name: 'Create anyway' }) as HTMLButtonElement).disabled).toBe(true);
+
+  await user.type(screen.getByLabelText('Why create another one?'), 'Amended return, both reviewed');
+  await user.click(screen.getByRole('button', { name: 'Create anyway' }));
+  await waitFor(() => expect(createBodies).toHaveLength(3));
+  expect(createBodies[2]).toMatchObject({ duplicate_override_reason: 'Amended return, both reviewed', duplicate_override_token: 'question-2' });
 });
 
 it('clears the counter question and its confirmation when the next check number moved after confirming', async () => {

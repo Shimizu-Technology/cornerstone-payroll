@@ -303,8 +303,10 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("error")).to include("Confirm a check number")
 
-      post "/api/v1/admin/non_employee_checks/#{draft.id}/mark_printed", as: :json
+      post "/api/v1/admin/non_employee_checks/#{draft.id}/mark_printed",
+        params: { expected_check_number: "", expected_updated_at: draft.updated_at.iso8601(3) }, as: :json
       expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("Confirm a check number")
       expect(draft.reload.printed_at).to be_nil
     end
 
@@ -498,6 +500,127 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
     end
   end
 
+  describe "releasing a check PDF" do
+    let!(:check) { standalone_check(check_number: "3001", check_type: "vendor", payable_to: "Island Supply", amount: 50) }
+    let!(:other) { standalone_check(check_number: nil, check_type: "vendor", payable_to: "Harbor Fuel", amount: 75) }
+
+    # Runs change while the PDF renders, the way a concurrent writer would:
+    # under the check write lock, committed before the release check.
+    def during_render(generator, method = :generate, &change)
+      allow_any_instance_of(generator).to receive(method).and_wrap_original do |original, *args|
+        original.call(*args).tap do
+          ApplicationRecord.transaction(requires_new: true) do
+            CheckWriteLock.lock!(company_id: company.id)
+            change.call
+          end
+        end
+      end
+    end
+
+    it "refuses the single PDF when the number was cleared and given to another payment while it rendered" do
+      during_render(NonEmployeeCheckGenerator) do
+        NonEmployeeCheck.where(id: check.id).update_all(check_number: nil, updated_at: Time.current)
+        NonEmployeeCheck.where(id: other.id).update_all(check_number: "3001", updated_at: Time.current)
+      end
+
+      get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf"
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "check_changed")
+      expect(response.parsed_body.fetch("error")).to include("changed while its PDF was being prepared").and include("Refresh and try again")
+    end
+
+    it "refuses the single PDF when the check was voided or renumbered while it rendered" do
+      [ { voided: true, voided_at: Time.current, void_reason: "Misprint" }, { check_number: "3002" } ].each do |change|
+        check.reload.update_columns(voided: false, voided_at: nil, void_reason: nil, check_number: "3001")
+        during_render(NonEmployeeCheckGenerator) { NonEmployeeCheck.where(id: check.id).update_all(change.merge(updated_at: Time.current)) }
+
+        get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf"
+
+        expect(response).to have_http_status(:conflict)
+      end
+    end
+
+    it "refuses a batch PDF when any rendered check changed, on both stock layouts" do
+      second = standalone_check(check_number: "3003", check_type: "vendor", payable_to: "Reef Supply", amount: 20)
+      { NonEmployeeCheckGenerator => "bottom_check", FirstHawaiianFourUpCheckGenerator => "first_hawaiian_4up" }.each do |generator, stock|
+        company.update!(check_stock_type: stock)
+        second.reload.update_columns(check_number: "3003")
+        during_render(generator) { NonEmployeeCheck.where(id: second.id).update_all(check_number: "3004", updated_at: Time.current) }
+
+        post "/api/v1/admin/non_employee_checks/batch_pdf", params: { ids: [ check.id, second.id ] }, as: :json
+
+        expect(response).to have_http_status(:conflict), "#{stock}: #{response.body.first(200)}"
+        expect(response.parsed_body).to include("code" => "check_changed")
+      end
+    end
+
+    it "still releases the PDF when nothing changed" do
+      get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf"
+      expect(response).to have_http_status(:ok)
+
+      post "/api/v1/admin/non_employee_checks/batch_pdf", params: { ids: [ check.id ] }, as: :json
+      expect(response).to have_http_status(:ok)
+    end
+  end
+
+  describe "Mark Printed" do
+    let!(:check) { standalone_check(check_number: "2900", check_type: "vendor", payable_to: "Island Supply", amount: 12) }
+
+    def mark_printed(number, updated_at)
+      post "/api/v1/admin/non_employee_checks/#{check.id}/mark_printed",
+        params: { expected_check_number: number, expected_updated_at: updated_at }, as: :json
+    end
+
+    it "refuses to mark a number the person didn't review, and marks the one they did" do
+      reviewed_at = check.updated_at.iso8601(3)
+      check.update!(check_number: "2901")
+
+      mark_printed("2900", reviewed_at)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "check_changed")
+      expect(response.parsed_body.fetch("error")).to include("changed after you reviewed it")
+      expect(response.parsed_body.dig("non_employee_check", "check_number")).to eq("2901")
+      expect(check.reload.printed_at).to be_nil
+
+      mark_printed("2901", check.reload.updated_at.iso8601(3))
+
+      expect(response).to have_http_status(:ok)
+      expect(check.reload.printed_at).to be_present
+    end
+
+    it "refuses a check edited since it was reviewed, even with the same number" do
+      reviewed_at = check.updated_at.iso8601(3)
+      check.update_columns(amount: 15, updated_at: check.updated_at + 1.second)
+
+      mark_printed("2900", reviewed_at)
+
+      expect(response).to have_http_status(:conflict)
+      expect(check.reload.printed_at).to be_nil
+    end
+
+    it "refuses a Mark Printed that doesn't say what was reviewed" do
+      post "/api/v1/admin/non_employee_checks/#{check.id}/mark_printed", as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("Refresh the page")
+      expect(check.reload.printed_at).to be_nil
+    end
+
+    it "reads the number under the lock, so a renumber that lands first is refused" do
+      reviewed_at = check.updated_at.iso8601(3)
+      allow_any_instance_of(NonEmployeeCheck).to receive(:lock_check_write!).and_wrap_original do |original, *args|
+        original.call(*args).tap { NonEmployeeCheck.where(id: check.id).update_all(check_number: "2901", updated_at: Time.current) }
+      end
+
+      mark_printed("2900", reviewed_at)
+
+      expect(response).to have_http_status(:conflict)
+      expect(check.reload.printed_at).to be_nil
+    end
+  end
+
   describe "possible duplicates" do
     let!(:existing) do
       standalone_check(check_number: "03145", check_type: "grt", payment_period_type: "month", tax_year: 2026, tax_month: 11,
@@ -515,14 +638,96 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(body.dig("existing", "link")).to eq("path" => "/checks-payments?payment=#{existing.id}", "label" => "Open it")
     end
 
+    def duplicate_token(attrs = { check_number: "" })
+      create_payment(attrs)
+      expect(response).to have_http_status(:conflict)
+      response.parsed_body.fetch("duplicate_token")
+    end
+
     it "creates it anyway with a reason and audits the reason" do
+      token = duplicate_token
       expect {
-        create_payment({ check_number: "" }, duplicate_override_reason: "DRT asked for a second copy")
+        create_payment({ check_number: "" }, duplicate_override_reason: "DRT asked for a second copy", duplicate_override_token: token)
       }.to change(NonEmployeeCheck, :count).by(1)
 
       expect(response).to have_http_status(:created)
       log = AuditLog.find_by(action: "non_employee_checks#duplicate_created", record_id: NonEmployeeCheck.last.id)
-      expect(log.metadata).to include("existing_non_employee_check_id" => existing.id, "reason" => "DRT asked for a second copy")
+      expect(log.metadata).to include("existing_non_employee_check_id" => existing.id, "existing_non_employee_check_ids" => [ existing.id ],
+        "reason" => "DRT asked for a second copy")
+    end
+
+    it "asks again, saving nothing, when another matching payment arrived after the warning" do
+      token = duplicate_token
+      expect(response.parsed_body.fetch("matches").pluck("id")).to eq([ existing.id ])
+      newer = standalone_check(check_number: "2401", check_type: "grt", payment_period_type: "month", tax_year: 2026, tax_month: 11,
+        amount: 3156.77, payable_to: "Treasurer of Guam")
+
+      expect {
+        create_payment({ check_number: "" }, duplicate_override_reason: "DRT asked for a second copy", duplicate_override_token: token)
+      }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:conflict)
+      body = response.parsed_body
+      expect(body).to include("code" => "possible_duplicate_payment", "asked_again" => true)
+      expect(body.fetch("error")).to start_with("The possible duplicates changed since you answered.")
+      expect(body.fetch("matches").pluck("id")).to contain_exactly(existing.id, newer.id)
+      expect(body.fetch("duplicate_token")).not_to eq(token)
+      expect(AuditLog.where(action: "non_employee_checks#duplicate_created")).to be_empty
+
+      create_payment({ check_number: "" }, duplicate_override_reason: "DRT asked for a second copy",
+        duplicate_override_token: body.fetch("duplicate_token"))
+      expect(response).to have_http_status(:created)
+      log = AuditLog.find_by(action: "non_employee_checks#duplicate_created", record_id: NonEmployeeCheck.last.id)
+      expect(log.metadata).to include("existing_non_employee_check_ids" => [ existing.id, newer.id ].sort)
+    end
+
+    it "asks again when the payment details changed since the warning, or the answer has no token" do
+      token = duplicate_token
+
+      create_payment({ check_number: "", payment_date: "2026-12-19" }, duplicate_override_reason: "Second copy", duplicate_override_token: token)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("asked_again" => true)
+
+      create_payment({ check_number: "" }, duplicate_override_reason: "Second copy")
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("asked_again" => false)
+      expect(NonEmployeeCheck.count).to eq(1)
+    end
+
+    it "asks before an edit makes a payment match another, binding the answer the same way" do
+      other = standalone_check(check_number: "2500", check_type: "grt", payment_period_type: "month", tax_year: 2026, tax_month: 11,
+        amount: 10, payable_to: "Treasurer of Guam")
+      edit = ->(**top) { patch "/api/v1/admin/non_employee_checks/#{other.id}", params: { non_employee_check: { amount: 3156.77 }, **top }, as: :json }
+
+      edit.call
+      expect(response).to have_http_status(:conflict)
+      body = response.parsed_body
+      expect(body).to include("code" => "possible_duplicate_payment")
+      expect(body.fetch("matches").pluck("id")).to eq([ existing.id ])
+      expect(other.reload.amount).to eq(10)
+
+      newer = standalone_check(check_type: "grt", payment_period_type: "month", tax_year: 2026, tax_month: 11, amount: 3156.77,
+        payable_to: "Treasurer of Guam")
+      edit.call(duplicate_override_reason: "Amended return", duplicate_override_token: body.fetch("duplicate_token"))
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("matches").pluck("id")).to contain_exactly(existing.id, newer.id)
+      expect(other.reload.amount).to eq(10)
+
+      edit.call(duplicate_override_reason: "Amended return", duplicate_override_token: response.parsed_body.fetch("duplicate_token"))
+      expect(response).to have_http_status(:ok)
+      expect(other.reload.amount).to eq(3156.77)
+      log = AuditLog.find_by(action: "non_employee_checks#duplicate_saved", record_id: other.id)
+      expect(log.metadata).to include("existing_non_employee_check_ids" => [ existing.id, newer.id ].sort, "reason" => "Amended return")
+    end
+
+    it "doesn't ask on an edit that leaves the matched fields alone" do
+      twin = standalone_check(check_type: "grt", payment_period_type: "month", tax_year: 2026, tax_month: 11, amount: 3156.77,
+        payable_to: "Treasurer of Guam")
+
+      patch "/api/v1/admin/non_employee_checks/#{twin.id}", params: { non_employee_check: { memo: "November GRT", amount: "3156.77" } }, as: :json
+
+      expect(response).to have_http_status(:ok)
+      expect(twin.reload.memo).to eq("November GRT")
     end
 
     it "does not take a non-text answer as the reason" do

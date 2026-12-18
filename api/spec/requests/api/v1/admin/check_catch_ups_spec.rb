@@ -437,8 +437,11 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
       report = Form941GuAggregator.new(company, 2026, quarter)
       [ report.generate, report.recorded_daily_liabilities(range: Date.new(2026, 7, 1)..Date.new(2026, 12, 31)) ]
     end
-    [ reports, periods.map { |p| Form500Generator.default_fields(company:, pay_period: p.reload) },
-      PayrollItem.where(company:).order(:id).map(&:attributes) ].to_json
+    # Parsed back from JSON: the same values and types on both sides, and
+    # hashes compared by content, so the order their keys were built in
+    # (an unordered grouping, say) can't fail the comparison.
+    JSON.parse([ reports, periods.map { |p| Form500Generator.default_fields(company:, pay_period: p.reload) },
+      PayrollItem.where(company:).order(:id).map(&:attributes) ].to_json)
   end
 
   it "clears each Guam balance from June 30 through November 30 without changing Treasury, payroll, 941 schedules or Form 500" do
@@ -596,11 +599,16 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     end.to raise_error(CheckNumberBatchCorrectionService::Error, /payment/)
   end
 
-  it "refuses duplicate FIT generation after linking a standalone historical check" do
+  it "refuses duplicate FIT generation after linking a standalone historical check, saying it is paid without a number" do
     period
-    execute(save(fit_check(nil)))
-    expect { post "/api/v1/admin/pay_periods/#{period.id}/generate_fit_check" }.not_to change(NonEmployeeCheck, :count)
+    historical = fit_check(nil)
+    execute(save(historical))
+    expect { post "/api/v1/admin/pay_periods/#{period.id}/generate_fit_check" }
+      .not_to change { [ NonEmployeeCheck.count, company.reload.next_check_number ] }
     expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body).to include("outcome" => "paid_without_number", "check_id" => historical.id,
+      "check_number" => nil, "created" => false, "number_assigned" => false)
+    expect(response.parsed_body.fetch("error")).to include("already paid without a check number")
   end
 
   def pdf_text(bytes)
@@ -647,8 +655,10 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect(response).to have_http_status(:unprocessable_entity)
     post "#{base}/mark_all_printed", params: { ids: [ fit.id ] }, as: :json
     expect(response.parsed_body.fetch("marked_printed")).to eq(0)
-    post "#{base}/#{fit.id}/mark_printed"
+    post "#{base}/#{fit.id}/mark_printed", params: { expected_check_number: fit.reload.check_number.to_s,
+      expected_updated_at: fit.updated_at.iso8601(3) }, as: :json
     expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to include("Historical")
     expect(fit.reload.printed_at).to be_nil
     get "#{base}/#{fit.id}/check_pdf"
     expect(response).to have_http_status(:ok)

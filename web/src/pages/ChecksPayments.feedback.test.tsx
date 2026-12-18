@@ -232,6 +232,36 @@ it('reloads the check register after a check is marked printed', async () => {
   await waitFor(() => expect(Math.max(...registerVersions)).toBeGreaterThan(0));
 });
 
+it('marks printed only the check as reviewed, and shows the current number when it changed', async () => {
+  // A fictional prepared check, reviewed as #2900; someone else saved #2901 since.
+  const reviewed = { ...printed, id: 35, check_number: '2900', printed_at: undefined, print_count: 0, check_status: 'unprinted',
+    updated_at: '2026-12-10T01:02:03.456Z' } as unknown as NonEmployeeCheck;
+  const renumbered = { ...reviewed, check_number: '2901', updated_at: '2026-12-10T01:05:00.000Z' } as NonEmployeeCheck;
+  let listCalls = 0;
+  const bodies: Array<Record<string, unknown>> = [];
+  routeFetch([reviewed], (url, options) => {
+    if (url.endsWith('/35/mark_printed') && options?.method === 'POST') {
+      bodies.push(JSON.parse(String(options.body)));
+      return json({ code: 'check_changed', error: 'This check changed after you reviewed it. Nothing was marked. Refresh and check it again.',
+        non_employee_check: renumbered }, 409);
+    }
+    if (/\/admin\/non_employee_checks(\?|$)/.test(url)) { listCalls += 1; return json({ non_employee_checks: [listCalls === 1 ? reviewed : renumbered] }); }
+    return null;
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  expect(await screen.findByText(/#2900/)).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Mark Printed' }));
+
+  await waitFor(() => expect(bodies).toHaveLength(1));
+  expect(bodies[0]).toEqual({ expected_check_number: '2900', expected_updated_at: '2026-12-10T01:02:03.456Z' });
+  expect(await screen.findByText(/changed after you reviewed #2900, so nothing was marked/)).toBeTruthy();
+  await waitFor(() => expect(listCalls).toBe(2));
+  expect(await screen.findByText(/#2901/)).toBeTruthy();
+  expect(screen.getByText(/check its number again before marking it printed/)).toBeTruthy();
+});
+
 it('shows the payment as it is now when deleting it is refused', async () => {
   let listCalls = 0;
   const voided = { ...draft, voided: true, check_number: '3109', check_status: 'voided' } as NonEmployeeCheck;

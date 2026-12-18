@@ -34,7 +34,7 @@ import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
 import { appScroller } from '@/lib/app-scroll';
 import { CheckNumberSuggestionField } from '@/components/checks/CheckNumberSuggestionField';
 import { PaymentSaveQuestionPanel } from '@/components/checks/PaymentSaveQuestionPanel';
-import { answerOptions, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from '@/components/checks/paymentSaveQuestions';
+import { answerOptions, optionsForQuestion, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from '@/components/checks/paymentSaveQuestions';
 import { useCheckNumberSuggestion } from '@/components/checks/useCheckNumberSuggestion';
 import { hasNoCheckToPreview, previewBlockedReason } from '@/components/checks/checkPreview';
 
@@ -397,7 +397,7 @@ export function ChecksPayments() {
         setSuggestedNumber(asked.suggested);
         setForm(current => ({ ...current, check_number: asked.suggested }));
       }
-      if (asked) setQuestion({ question: asked, options });
+      if (asked) setQuestion({ question: asked, options: optionsForQuestion(asked, options) });
       else if (counterChanged) {
         setQuestion(null);
         setError(counterChanged);
@@ -468,12 +468,20 @@ export function ChecksPayments() {
   const handleMarkPrinted = async (check: NonEmployeeCheck) => {
     setBusyId(check.id);
     try {
-      const response = await nonEmployeeChecksApi.markPrinted(check.id);
+      // Marks printed only the check as shown: a renumber or edit since is refused (409).
+      const response = await nonEmployeeChecksApi.markPrinted(check.id, { check_number: check.check_number, updated_at: check.updated_at });
       handleSavedCheck(response.non_employee_check);
       notify({ tone: 'success', message: 'Check marked printed.' });
       await loadLiabilities();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to mark printed');
+      const status = (err as { status?: unknown } | null)?.status;
+      if (status === 409) {
+        // Show the check as it is now, so the person reviews the current number before marking it.
+        await loadChecks({ afterSave: true }).catch(() => undefined);
+        setError(`This check changed after you reviewed #${check.check_number}, so nothing was marked. The list now shows it as saved; check its number again before marking it printed.`);
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to mark printed');
+      }
     } finally {
       setBusyId(null);
     }

@@ -86,17 +86,27 @@ class CheckRegisterService
   # renumber a printed, unissued paycheck to match the stock, and
   # check_printed_at stays from the old number; only a print event recorded
   # for the current number makes the register say Printed. A paycheck with no
-  # print events at all (recorded before they existed) keeps check_printed_at.
+  # print events at all (recorded before they existed) keeps check_printed_at
+  # only while its history shows no other number: once it was renumbered (a
+  # check event, such as the correction's "renumbered" event, recorded a
+  # different number), that timestamp belongs to an earlier number.
   def printed_at_for_current_number(item)
     prints = item.check_events.select { |event| event.event_type == "printed" }
-    return item.check_printed_at if prints.empty?
+    return (item.check_printed_at unless renumbered?(item)) if prints.empty?
 
     current = prints.select { |event| event.check_number.to_s == item.check_number.to_s }
     return if current.empty?
-    # Every print was of this number, so check_printed_at is its first print.
-    return item.check_printed_at if current.size == prints.size
+    # Every print was of this number, so check_printed_at is its first print
+    # (unless it was set under an earlier, unevented number).
+    return item.check_printed_at if current.size == prints.size && !renumbered?(item)
 
     current.map(&:created_at).min
+  end
+
+  def renumbered?(item)
+    item.check_events.any? do |event|
+      event.event_type == "renumbered" || (event.check_number.present? && event.check_number.to_s != item.check_number.to_s)
+    end
   end
 
   # A non-paycheck payment is issued when it is marked paid; until then its

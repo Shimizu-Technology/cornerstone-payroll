@@ -1201,13 +1201,19 @@ module Api
 
           caught_up = CheckCatchUp.current.where(company_id: @pay_period.company_id, pay_period_id: @pay_period.id)
           if existing&.paid_at || caught_up.exists?(non_employee_check_id: NonEmployeeCheck.active.select(:id))
+            # The payment that already paid FIT: the pay run's own FIT check,
+            # or one linked to this pay run through the paper-check catch-up
+            # (a standalone historical payment, FIT first).
+            paid = existing if existing&.paid_at
+            paid ||= NonEmployeeCheck.active.where(company_id: @pay_period.company_id, id: caught_up.select(:non_employee_check_id))
+              .order(Arel.sql("CASE WHEN check_type = 'tax_deposit' THEN 0 ELSE 1 END"), :id).first
             # A paid check with no number is history, not a draft: its number
             # is locked, so it gets its own answer and nothing offers to fill one in.
-            if existing&.paid_at && existing.check_number.blank?
+            if paid&.paid_at.present? && paid.check_number.blank?
               return render json: {
                 error: FIT_PAID_WITHOUT_NUMBER_MESSAGE,
                 outcome: "paid_without_number",
-                check_id: existing.id,
+                check_id: paid.id,
                 check_number: nil,
                 created: false,
                 number_assigned: false

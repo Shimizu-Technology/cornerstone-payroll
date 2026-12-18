@@ -9,7 +9,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { nonEmployeeChecksApi, type PaymentSaveOptions } from '@/services/api';
 import { CheckNumberSuggestionField } from './CheckNumberSuggestionField';
 import { PaymentSaveQuestionPanel } from './PaymentSaveQuestionPanel';
-import { answerOptions, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from './paymentSaveQuestions';
+import { answerOptions, optionsForQuestion, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from './paymentSaveQuestions';
 import { useCheckNumberSuggestion } from './useCheckNumberSuggestion';
 import type { NonEmployeeCheck, NonEmployeeCheckType, PaymentPeriodType } from '@/types';
 import { VoucherLineItemsEditor } from '@/components/checks/VoucherLineItemsEditor';
@@ -346,7 +346,7 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
         keepQuestionRef.current = true;
         setForm(p => p && { ...p, check_number: asked.suggested });
       }
-      if (asked) setQuestion({ question: asked, options });
+      if (asked) setQuestion({ question: asked, options: optionsForQuestion(asked, options) });
       else if (counterChanged) {
         setQuestion(null);
         setError(counterChanged);
@@ -641,6 +641,7 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
                 onAnswer={(reason) => void handleSave(answerOptions(question.question, question.options, reason), true)}
                 onCancel={() => setQuestion(null)}
                 onOpenLink={onClose}
+                action="edit"
               />
             )}
           </div>

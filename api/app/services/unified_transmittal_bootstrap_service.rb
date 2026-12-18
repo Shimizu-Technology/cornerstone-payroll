@@ -17,7 +17,12 @@ class UnifiedTransmittalBootstrapService
 
   def call
     PayPeriod.transaction do
-      locked_period = PayPeriod.lock.find(pay_period.id)
+      # The one transmittal lock order: company, pay period, packet, then
+      # checks (GeneralTransmittalArtifactService takes the same), so a
+      # refresh and a preview or generation of the same packet wait for
+      # each other instead of deadlocking.
+      CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
+      locked_period = PayPeriod.find(pay_period.id)
       transmittal = GeneralTransmittal.lock.find_by(pay_period_id: locked_period.id)
       transmittal ||= create_transmittal!(locked_period)
       raise ArgumentError, "Pay period belongs to a different client" unless transmittal.company_id == locked_period.company_id

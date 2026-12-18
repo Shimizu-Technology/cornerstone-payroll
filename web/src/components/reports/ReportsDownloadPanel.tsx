@@ -453,7 +453,8 @@ export function TransmittalEditorModal({
           const neNums: Record<number, string> = {};
           data.non_employee_checks.forEach(c => {
             const savedNum = saved.non_employee_check_numbers?.[String(c.id)];
-            neNums[c.id] = c.check_number || savedNum || '';
+            // A check paid without a number stays blank: a saved number isn't its number.
+            neNums[c.id] = c.paid_without_number ? '' : c.check_number || savedNum || '';
           });
           setNeCheckNumbers(neNums);
           setCustomEntries(saved.custom_entries?.length ? saved.custom_entries.map(e => ({ ...e })) : []);
@@ -693,12 +694,18 @@ export function TransmittalEditorModal({
                           <span>Check #:</span>
                           <input
                             type="text"
-                            value={neCheckNumbers[check.id] || ''}
+                            aria-label={`Check number for ${check.payable_to}`}
+                            value={check.paid_without_number ? '' : neCheckNumbers[check.id] || ''}
                             onChange={(e) => setNeCheckNumbers(prev => ({ ...prev, [check.id]: e.target.value }))}
-                            className="w-24 border rounded px-2 py-0.5 text-base sm:text-sm font-medium text-neutral-900 text-center"
+                            disabled={check.paid_without_number}
+                            aria-describedby={check.paid_without_number ? `ne-check-${check.id}-no-number` : undefined}
+                            className="w-24 border rounded px-2 py-0.5 text-base sm:text-sm font-medium text-neutral-900 text-center disabled:bg-neutral-100 disabled:text-neutral-500"
                             placeholder="____"
                           />
                         </div>
+                        {check.paid_without_number && (
+                          <p id={`ne-check-${check.id}-no-number`} className="text-xs text-neutral-500">Paid without a check number, so it stays blank.</p>
+                        )}
                         <p>Amount: <span className="font-medium text-neutral-900">{fmt(check.amount)}</span></p>
                         <p>Payable to: <span className="font-medium text-neutral-900">{check.payable_to}</span></p>
                         {check.memo && <p>For: {displayCheckType(check.check_type)} — {check.memo}</p>}
@@ -1312,6 +1319,7 @@ export function ReportsDownloadPanel({ payPeriodId, payPeriodStatus, payDate, re
 
   const savedToOptions = (saved: SavedTransmittal, preview?: TransmittalPreview): TransmittalOptions => {
     const liveNonEmployeeNumbers = preview?.non_employee_checks.reduce<Record<number, string>>((acc, check) => {
+      if (check.paid_without_number) return acc;
       const savedNum = saved.non_employee_check_numbers?.[String(check.id)];
       const number = check.check_number || savedNum;
       if (number) acc[check.id] = number;

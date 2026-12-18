@@ -611,7 +611,16 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       previewed = response.parsed_body["non_employee_checks"]
       expect(previewed.map { |check| check["id"] }).to include(paid.id)
       expect(previewed.map { |check| check["id"] }).not_to include(draft.id)
-      expect(previewed.find { |check| check["id"] == paid.id }).to include("check_number" => nil, "amount" => 14.25)
+      expect(previewed.find { |check| check["id"] == paid.id }).to include("check_number" => nil, "amount" => 14.25,
+        "paid_without_number" => true)
+
+      # A cover override can't give the paid check a number no check carries.
+      post "/api/v1/admin/reports/transmittal_log_pdf",
+        params: { pay_period_id: pay_period.id, non_employee_check_numbers: { paid.id.to_s => "8888" } }
+      expect(response).to have_http_status(:ok)
+      overridden = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join(" ")
+      expect(overridden).not_to include("8888")
+      expect(overridden).to match(/Check #:\s+____\s+Payable to:\s+Paid Vendor/)
 
       # A number override sent for the unpaid draft has nothing to label: the draft isn't on the PDF either.
       pdf = TransmittalLogPdfGenerator.new(pay_period, non_employee_check_numbers: { draft.id => "9999" }).generate

@@ -196,6 +196,31 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
     expect(row).to include("issue_state" => "printed", "issue_state_on" => "2026-08-20")
   end
 
+  it "doesn't call a legacy paycheck printed after it was renumbered, until its new number is printed" do
+    legacy = create(:payroll_item, :with_check, company:, pay_period: period,
+      employee: create(:employee, company:, first_name: "Legacy", last_name: "Renumber"), check_number: "1800", net_pay: 900)
+    untouched = create(:payroll_item, :with_check, company:, pay_period: period,
+      employee: create(:employee, company:, first_name: "Legacy", last_name: "Kept"), check_number: "1810", net_pay: 900)
+    # Printed before print events were recorded: only check_printed_at.
+    [ legacy, untouched ].each { |item| item.update_column(:check_printed_at, Time.utc(2026, 8, 18, 20, 0)) }
+    expect(legacy.check_events.where(event_type: "printed")).to be_empty
+    legacy.update_column(:check_number, "1900")
+    legacy.check_events.create!(user: actor, event_type: "renumbered", check_number: "1900", reason: "Matched the check stock")
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    rows = response.parsed_body.dig("check_register", "rows").index_by { |row| row.fetch("check_number") }
+    expect(rows.fetch("1900")).to include("issue_state" => "planned", "issued_on" => nil)
+    expect(rows.fetch("1810")).to include("issue_state" => "printed", "issue_state_on" => "2026-08-19")
+
+    legacy.check_events.create!(user: actor, event_type: "printed", check_number: "1900", created_at: Time.utc(2026, 8, 19, 22, 0))
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    row = response.parsed_body.dig("check_register", "rows").find { |candidate| candidate.fetch("check_number") == "1900" }
+    expect(row).to include("issue_state" => "printed", "issue_state_on" => "2026-08-20")
+  end
+
   it "rejects client users" do
     client = create(:user, company:, organization: company.organization, role: "client")
     get "/api/v1/admin/check_register", headers: headers.merge("X-E2E-User-Email" => client.email),

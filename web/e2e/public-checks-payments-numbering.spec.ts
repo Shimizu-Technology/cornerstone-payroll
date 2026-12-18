@@ -51,8 +51,12 @@ const liabilities = {
 // wait holds the answer back, as a slow server would.
 type CreateReply = { status: number; json: unknown; wait?: Promise<void> };
 
+// Mark Printed requests, as sent.
+const markPrinted: unknown[] = [];
+
 async function mockApi(page: Page, createReplies: CreateReply[], listed: unknown[] = [draft, grtNovember]) {
   const creates: unknown[] = [];
+  markPrinted.length = 0;
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -69,6 +73,11 @@ async function mockApi(page: Page, createReplies: CreateReply[], listed: unknown
       return route.fulfill({ status: reply.status, json: reply.json });
     }
     if (path.endsWith('/non_employee_checks')) return route.fulfill({ json: { non_employee_checks: listed } });
+    if (path.endsWith('/mark_printed') && request.method() === 'POST') {
+      markPrinted.push(request.postDataJSON());
+      return route.fulfill({ status: 409, json: { code: 'check_changed',
+        error: 'This check changed after you reviewed it. Nothing was marked. Refresh and check it again.' } });
+    }
     if (path.endsWith('/check_pdf')) return route.fulfill({ contentType: 'application/pdf', body: historicalCheckPdf ? readFileSync(historicalCheckPdf) : twoPagePdf() });
     if (path.endsWith('/check_register')) return route.fulfill({ json: { check_register: register } });
     if (path.includes('/remittance_recording')) return route.fulfill({ status: 404, json: { error: 'Not enabled' } });
@@ -119,7 +128,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       const message = 'A GRT check for November 2026 for $3,156.77 already exists (#03145).';
       const creates = await mockApi(page, [{ status: 409, json: { code: 'possible_duplicate_payment', error: message, existing: {
         id: 31, check_number: '03145', description: 'GRT check for November 2026', amount: '3156.77',
-        link: { path: '/checks-payments?payment=31', label: 'Open it' } } } }]);
+        link: { path: '/checks-payments?payment=31', label: 'Open it' } }, duplicate_token: 'question-1' } }]);
       await page.goto('/checks-payments');
       await page.getByRole('button', { name: 'New Payment' }).click();
       await page.getByRole('textbox', { name: 'Payable to' }).fill('Treasurer of Guam');
@@ -133,7 +142,51 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await shot(page, 'duplicate-warning');
       await page.getByRole('button', { name: 'Create anyway' }).click();
       await expect(page.getByText(/Draft check to Treasurer of Guam saved without a number/)).toBeVisible();
-      expect(creates[1]).toMatchObject({ duplicate_override_reason: 'DRT asked for an amended return payment', non_employee_check: { payable_to: 'Treasurer of Guam' } });
+      expect(creates[1]).toMatchObject({ duplicate_override_reason: 'DRT asked for an amended return payment', duplicate_override_token: 'question-1',
+        non_employee_check: { payable_to: 'Treasurer of Guam' } });
+    });
+
+    test('a duplicate answer about other matches asks again, listing every match', async ({ page }) => {
+      const first = { id: 31, check_number: '03145', description: 'GRT check for November 2026', amount: '3156.77',
+        link: { path: '/checks-payments?payment=31', label: 'Open it' } };
+      const newer = { ...first, id: 34, check_number: '03148', link: { path: '/checks-payments?payment=34', label: 'Open it' } };
+      const creates = await mockApi(page, [
+        { status: 409, json: { code: 'possible_duplicate_payment', error: 'A GRT check for November 2026 for $3,156.77 already exists (#03145).',
+          existing: first, matches: [first], duplicate_token: 'question-1' } },
+        { status: 409, json: { code: 'possible_duplicate_payment', asked_again: true, existing: newer, matches: [newer, first], duplicate_token: 'question-2',
+          error: 'The possible duplicates changed since you answered. Nothing was saved. A GRT check for November 2026 for $3,156.77 already exists (#03148). 1 more like it exists.' } },
+      ]);
+      await page.goto('/checks-payments');
+      await page.getByRole('button', { name: 'New Payment' }).click();
+      await page.getByRole('textbox', { name: 'Payable to' }).fill('Treasurer of Guam');
+      await page.getByPlaceholder('e.g., 256.78').fill('3156.77');
+      await page.getByRole('textbox', { name: 'Check number' }).fill('');
+      await page.getByRole('button', { name: 'Create Payment' }).click();
+      await page.getByLabel('Why create another one?').fill('DRT asked for an amended return payment');
+      await page.getByRole('button', { name: 'Create anyway' }).click();
+
+      await expect(page.getByText(/The possible duplicates changed since you answered/)).toBeVisible();
+      expect(creates[1]).toMatchObject({ duplicate_override_token: 'question-1' });
+      await expect(page.getByLabel('Why create another one?')).toHaveValue('');
+      await expect(page.getByRole('link', { name: 'Open GRT check for November 2026 (#03145)' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Create anyway' })).toBeDisabled();
+      await page.getByRole('button', { name: 'Create anyway' }).scrollIntoViewIfNeeded();
+      await shot(page, 'duplicate-asked-again');
+      expect(creates).toHaveLength(2);
+    });
+
+    test('Mark Printed sends the number reviewed and says so when the check changed', async ({ page }) => {
+      const prepared = { ...grtNovember, id: 35, check_number: '2900', check_status: 'unprinted', printed_at: null,
+        payable_to: 'Harbor Finch Supply', check_type: 'vendor', updated_at: '2026-12-10T01:02:03.456Z' };
+      await mockApi(page, [], [prepared]);
+      await page.goto('/checks-payments');
+      await page.getByRole('button', { name: 'Mark Printed' }).click();
+
+      const refused = page.getByText(/changed after you reviewed #2900, so nothing was marked/);
+      await expect(refused).toBeVisible();
+      expect(markPrinted).toEqual([{ expected_check_number: '2900', expected_updated_at: '2026-12-10T01:02:03.456Z' }]);
+      await refused.scrollIntoViewIfNeeded();
+      await shot(page, 'mark-printed-changed');
     });
 
     test('delete asks in place; register says Printed and Planned; liability card says Payday', async ({ page }) => {
@@ -225,7 +278,8 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       const wait = new Promise<void>((resolve) => { answer = resolve; });
       const message = 'A Vendor check for $25.00 to Harbor Finch Supply already exists (#03146).';
       const creates = await mockApi(page, [{ status: 409, wait, json: { code: 'possible_duplicate_payment', error: message, existing: {
-        id: 33, check_number: '03146', description: 'Vendor check', amount: '25.0', link: { path: '/checks-payments?payment=33', label: 'Open it' } } } }]);
+        id: 33, check_number: '03146', description: 'Vendor check', amount: '25.0', link: { path: '/checks-payments?payment=33', label: 'Open it' } },
+        duplicate_token: 'question-1' } }]);
       await page.goto('/checks-payments');
       await page.getByRole('button', { name: 'New Payment' }).click();
       await expect(page.getByRole('textbox', { name: 'Check number' })).toHaveValue('3147');

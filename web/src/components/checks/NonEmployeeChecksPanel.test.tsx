@@ -412,7 +412,7 @@ describe('NonEmployeeChecksPanel suggested check numbers and duplicates', () => 
     api.create.mockRejectedValueOnce(Object.assign(new Error('dup'), { status: 409, data: {
       code: 'possible_duplicate_payment', error: 'A GRT check for November 2026 for $3,156.77 already exists (#03145).',
       existing: { id: 77, check_number: '03145', description: 'GRT check for November 2026', amount: '3156.77',
-        link: { path: '/checks-payments?payment=77', label: 'Open it' } } } }));
+        link: { path: '/checks-payments?payment=77', label: 'Open it' } }, duplicate_token: 'question-1' } }));
     api.create.mockResolvedValueOnce({});
     await renderChecks();
     await fillCheck();
@@ -424,7 +424,36 @@ describe('NonEmployeeChecksPanel suggested check numbers and duplicates', () => 
     fireEvent.change(screen.getByLabelText('Why create another one?'), { target: { value: 'Amended return' } });
     fireEvent.click(createAnyway);
     await waitFor(() => expect(api.create).toHaveBeenLastCalledWith(expect.anything(),
-      { duplicate_override_reason: 'Amended return', suggested_check_number: '3147' }));
+      { duplicate_override_reason: 'Amended return', duplicate_override_token: 'question-1', suggested_check_number: '3147' }));
+  });
+
+  it('asks again with the new matches when another matching payment arrived after the warning', async () => {
+    const first = { id: 77, check_number: '03145', description: 'GRT check for November 2026', amount: '3156.77',
+      link: { path: '/checks-payments?payment=77', label: 'Open it' } };
+    const newer = { ...first, id: 78, check_number: '03146', link: { path: '/checks-payments?payment=78', label: 'Open it' } };
+    api.create.mockRejectedValueOnce(Object.assign(new Error('dup'), { status: 409, data: {
+      code: 'possible_duplicate_payment', error: 'A GRT check for November 2026 for $3,156.77 already exists (#03145).',
+      existing: first, matches: [first], duplicate_token: 'question-1' } }));
+    api.create.mockRejectedValueOnce(Object.assign(new Error('dup'), { status: 409, data: {
+      code: 'possible_duplicate_payment', asked_again: true, existing: newer, matches: [newer, first], duplicate_token: 'question-2',
+      error: 'The possible duplicates changed since you answered. Nothing was saved. A GRT check for November 2026 for $3,156.77 already exists (#03146). 1 more like it exists.' } }));
+    api.create.mockResolvedValueOnce({});
+    await renderChecks();
+    await fillCheck();
+    fireEvent.click(screen.getByRole('button', { name: 'Create Check' }));
+    fireEvent.change(await screen.findByLabelText('Why create another one?'), { target: { value: 'Amended return' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create anyway' }));
+
+    expect(await screen.findByText(/The possible duplicates changed since you answered/)).toBeTruthy();
+    expect(api.create.mock.calls[1][1]).toEqual(expect.objectContaining({ duplicate_override_token: 'question-1' }));
+    await waitFor(() => expect((screen.getByLabelText('Why create another one?') as HTMLTextAreaElement).value).toBe(''));
+    expect(screen.getByRole('link', { name: /Open GRT check for November 2026 \(#03145\)/ }).getAttribute('href')).toBe('/checks-payments?payment=77');
+
+    fireEvent.change(screen.getByLabelText('Why create another one?'), { target: { value: 'Amended return again' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create anyway' }));
+    await waitFor(() => expect(api.create).toHaveBeenCalledTimes(3));
+    expect(api.create.mock.calls[2][1]).toEqual(expect.objectContaining({
+      duplicate_override_reason: 'Amended return again', duplicate_override_token: 'question-2' }));
   });
 
   it('drops a duplicate question about an amount changed while the save was pending', async () => {
@@ -439,7 +468,7 @@ describe('NonEmployeeChecksPanel suggested check numbers and duplicates', () => 
     await act(async () => pending.reject(Object.assign(new Error('dup'), { status: 409, data: {
       code: 'possible_duplicate_payment', error: 'A Vendor check for $25.00 already exists (#03145).',
       existing: { id: 77, check_number: '03145', description: 'Vendor check', amount: '25.0',
-        link: { path: '/checks-payments?payment=77', label: 'Open it' } } } })));
+        link: { path: '/checks-payments?payment=77', label: 'Open it' } }, duplicate_token: 'question-1' } })));
 
     expect(await screen.findByText(/The form changed while saving/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Create anyway' })).toBeNull();

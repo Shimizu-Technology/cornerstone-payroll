@@ -3,6 +3,17 @@
 class NonEmployeeCheck < ApplicationRecord
   class PaymentStateError < ArgumentError; end
 
+  # The check changed after the person reviewed it (its number, or any saved
+  # edit), so the action they confirmed no longer describes this check.
+  # Nothing was written; the caller answers 409 and the page refreshes.
+  class ChangedSinceReviewed < StandardError
+    MESSAGE = "This check changed after you reviewed it. Nothing was marked. Refresh and check it again."
+
+    def initialize(message = MESSAGE)
+      super
+    end
+  end
+
   CHECK_TYPES = %w[
     contractor tax_deposit grt estimated_tax w1_balance swica
     child_support garnishment vendor reimbursement other
@@ -118,6 +129,12 @@ class NonEmployeeCheck < ApplicationRecord
     payment_method == "check" && check_number.blank? && paid_at.blank?
   end
 
+  # A paper check paid without a number: history, listed with a blank
+  # number. Nothing (a transmittal override included) gives it one.
+  def paid_without_number?
+    payment_method == "check" && check_number.blank? && paid_at.present?
+  end
+
   def prepared?
     printed? || (prepared_at.present? && prepared_source_updated_at == updated_at)
   end
@@ -161,7 +178,11 @@ class NonEmployeeCheck < ApplicationRecord
     end
   end
 
-  def mark_printed!
+  # reviewed: the check number and updated_at the person saw when they chose
+  # Mark Printed. Read under the lock, so a renumber or edit that lands first
+  # is refused instead of certifying a number they never reviewed. Internal
+  # callers that print what they just loaded pass nothing.
+  def mark_printed!(reviewed: nil)
     self.class.transaction do
       lock_check_write!
       with_lock do
@@ -170,6 +191,7 @@ class NonEmployeeCheck < ApplicationRecord
         raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
         raise ArgumentError, "Only check payments can be printed" unless payment_method == "check"
         raise ArgumentError, "Confirm a check number before printing this check" if check_number.blank?
+        raise ChangedSinceReviewed if reviewed && !matches_reviewed?(**reviewed)
 
         update!(
           printed_at: printed_at || Time.current,
@@ -177,6 +199,18 @@ class NonEmployeeCheck < ApplicationRecord
         )
       end
     end
+  end
+
+  # Whether this row still is the check the person reviewed: the same saved
+  # number, exactly as stored, and no save since (updated_at compared at the
+  # millisecond precision the API sends).
+  def matches_reviewed?(check_number:, updated_at:)
+    return false unless check_number.to_s == self.check_number.to_s
+
+    reviewed_at = updated_at.is_a?(String) ? Time.iso8601(updated_at) : updated_at
+    reviewed_at.present? && reviewed_at.to_time.floor(3) == self.updated_at.floor(3)
+  rescue ArgumentError
+    false
   end
 
   def mark_paid!(actor:, payment_date:, confirmation_number: nil, recording_remittance: false)

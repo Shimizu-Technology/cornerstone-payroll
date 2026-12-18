@@ -31,6 +31,8 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
       [ 1, "Copies a check number onto a transmittal line; it writes no check row." ],
     "app/controllers/api/v1/admin/non_employee_checks_controller.rb#create" => [ 3, "spec/services/check_write_lock_writers_spec.rb" ],
     "app/controllers/api/v1/admin/non_employee_checks_controller.rb#destroy" => [ 1, "spec/services/check_write_lock_writers_spec.rb" ],
+    # Assigns the edit, asks about a possible duplicate, then saves it.
+    "app/controllers/api/v1/admin/non_employee_checks_controller.rb#update" => [ 1, "spec/services/check_write_lock_writers_spec.rb" ],
     "app/controllers/api/v1/admin/pay_periods_controller.rb#create_fit_tax_deposit_check!" =>
       [ 1, "spec/requests/api/v1/admin/remittance_recordings_spec.rb" ],
     "app/models/company.rb#assign_check_numbers!" => [ 1, "spec/services/check_write_lock_writers_spec.rb" ],
@@ -75,7 +77,6 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
   dynamic_writers = {
     "app/services/check_catch_ups/workflow.rb#reverse!" => "spec/requests/api/v1/admin/check_catch_ups_spec.rb",
     "app/controllers/api/v1/admin/payroll_items_controller.rb#update" => "spec/services/check_write_lock_writers_spec.rb",
-    "app/controllers/api/v1/admin/non_employee_checks_controller.rb#update" => "spec/services/check_write_lock_writers_spec.rb",
     "app/services/year_end/one_off_payee_resolver.rb#set_link!" => "spec/requests/api/v1/admin/form_1099_year_end_spec.rb"
   }.freeze
 

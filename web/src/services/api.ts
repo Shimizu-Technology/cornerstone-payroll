@@ -4774,6 +4774,8 @@ export interface TransmittalPreview {
   non_employee_checks: {
     id: number;
     check_number: string | null;
+    /** A paper check paid without a number: shown with a blank number that can't be filled in. */
+    paid_without_number?: boolean;
     payable_to: string;
     amount: number;
     check_type: string;
@@ -7116,6 +7118,8 @@ export const invoiceChatSessionsApi = {
 export interface PaymentSaveOptions {
   suggested_check_number?: string;
   duplicate_override_reason?: string;
+  /** The question the reason answers: its matches and the payment details they were found for. */
+  duplicate_override_token?: string;
   confirm_next_check_number_advance?: true;
   expected_next_check_number?: number;
   confirmed_next_check_number?: number;
@@ -7186,8 +7190,12 @@ export const nonEmployeeChecksApi = {
     api.get<{ history: import('@/types').NonEmployeeCheckEdit[] }>(`/admin/non_employee_checks/${id}/history`),
   delete: (id: number) =>
     api.delete<{ message: string }>(`/admin/non_employee_checks/${id}`),
-  markPrinted: (id: number) =>
-    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/mark_printed`),
+  /** Marks printed only the check as reviewed: its number and saved version must still match (409 otherwise). */
+  markPrinted: (id: number, reviewed: { check_number: string | null | undefined; updated_at: string }) =>
+    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/mark_printed`, {
+      expected_check_number: reviewed.check_number ?? '',
+      expected_updated_at: reviewed.updated_at,
+    }),
   markPaid: (id: number, data: { payment_date: string; confirmation_number?: string }) =>
     api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/mark_paid`, data),
   payrollMatches: (id: number): Promise<{ payroll_matches: Array<{ payroll_item_id: number; employee_name: string; pay_period_id: number; pay_date: string; check_number: string; net_pay: number }> }> => api.get<{ payroll_matches: Array<{ payroll_item_id: number; employee_name: string; pay_period_id: number; pay_date: string; check_number: string; net_pay: number }> }>(`/admin/non_employee_checks/${id}/payroll_matches`),

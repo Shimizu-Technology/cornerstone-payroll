@@ -23,7 +23,7 @@ import { NextCheckNumberAdvancePrompt } from './NextCheckNumberAdvancePrompt';
 import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
 import { CheckNumberSuggestionField } from './CheckNumberSuggestionField';
 import { PaymentSaveQuestionPanel } from './PaymentSaveQuestionPanel';
-import { answerOptions, checkNumberConflictFromError, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion, type RecordLink } from './paymentSaveQuestions';
+import { answerOptions, optionsForQuestion, checkNumberConflictFromError, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion, type RecordLink } from './paymentSaveQuestions';
 import { useCheckNumberSuggestion } from './useCheckNumberSuggestion';
 import { CheckNumberConflictLink } from './CheckNumberConflictLink';
 import { hasNoCheckToPreview, previewBlockedReason } from './checkPreview';
@@ -356,7 +356,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
         setSuggestedNumber(asked.suggested);
         setFormData((current) => ({ ...current, check_number: asked.suggested }));
       }
-      if (asked) setCreateQuestion({ question: asked, options });
+      if (asked) setCreateQuestion({ question: asked, options: optionsForQuestion(asked, options) });
       else if (counterChanged) {
         setCreateQuestion(null);
         setFormError(counterChanged);
