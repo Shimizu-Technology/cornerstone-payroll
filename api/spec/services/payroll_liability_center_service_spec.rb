@@ -45,7 +45,7 @@ RSpec.describe PayrollLiabilityCenterService do
 
   it "releases a voided payment without erasing its audit row" do
     check = create(:non_employee_check, company:, amount: 100, payable_to: "Treasurer of Guam",
-      check_type: "tax_deposit", payment_method: "check", payment_date: period.pay_date)
+      check_type: "tax_deposit", payment_method: "check", check_number: "4601", payment_date: period.pay_date)
     PayrollLiabilityCheckAllocationService.allocate!(
       non_employee_check: check,
       entry_ids: posting.entries.where(authority: PayrollLiabilityPostingService::GUAM_DRT).pluck(:id)

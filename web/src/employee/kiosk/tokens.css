@@ -977,3 +977,13 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   /* The lock's fill is hidden; the ready ring stays as a plain state change (4.22 §3). */
   .kiosk[data-guard-phase="locked"] [data-lock="fwd"]::before { display: none; }
 }
+
+/* ===== Switch work mid-shift (AP-2) ===== */
+/* The job tiles stack in band Q (one column on phones, two on tablets) and page like the clock-in
+   tiles when a worker has many jobs, so Back and Exit in band B never move. */
+[data-kiosk-screen="switchWork"] .k-answers { flex-direction: column; }
+[data-kiosk-screen="switchWork"] .k-q-title .k-ic,
+[data-kiosk-screen="switchWork"] .k-q-title svg { vertical-align: -0.12em; }
+.k-switch-tiles { flex: none; }
+.k-switch-tiles .k-tile { min-height: max(56px, var(--k-btn2-h)); }
+.k-tile-line:disabled { color: #475569; border-color: #94a3b8; background: var(--k-surface); cursor: default; }

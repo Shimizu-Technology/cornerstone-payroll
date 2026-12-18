@@ -1131,6 +1131,58 @@ module Timekeeping
       end
     end
 
+    # "Lock all time clocks" (AP-2): one audited company pause that only a
+    # manager's Unlock all lifts. No one can sign in, and every signed-in
+    # worker is signed out at once; a session closed this way can't deliver
+    # its commit grant either (GRANT_DELIVERABLE_ENDED_REASONS). A punch a
+    # worker tapped and finished before the lock may still finish saving.
+    # A second tap while the lock is in force changes nothing. Works while
+    # the switch is paused, like Unlock all.
+    def lock_all_devices!(company:, reason:, authorize:)
+      clean_reason = reason.is_a?(String) ? reason.strip : ""
+      if clean_reason.empty?
+        raise ValidationError.new("reason_required", "Say why you're locking every time clock.")
+      end
+      if clean_reason.length > TimekeepingKioskLockEvent::REASON_MAX
+        raise ValidationError.new("invalid_reason",
+          "The reason must be #{TimekeepingKioskLockEvent::REASON_MAX} characters or fewer.")
+      end
+
+      with_admin_locked_company(company, authorize: authorize, require_open: false) do |locked_company, _activation, actor|
+        devices = TimekeepingKioskDevice.where(company_id: locked_company.id).order(:id).lock("FOR UPDATE").to_a
+        live = devices.reject(&:revoked?)
+        KioskLockout.acquire!(locked_company.id)
+        if (existing = KioskLockout.manager_lock_in_force(locked_company.id))
+          next { locked: true, already_locked: true, devices_count: live.size, company_lock: company_lock_payload(locked_company) }
+            .merge(lock_event_id: existing.id.to_s)
+        end
+
+        now = Time.current
+        event = KioskLockout.lock_company!(company: locked_company, actor: actor, reason: clean_reason, now: now)
+        # Company-wide, after the lockout row: a tablet paired while the
+        # device rows above were being locked can't keep a session either.
+        sessions = TimekeepingKioskSession.where(company_id: locked_company.id).active.order(:id).lock("FOR UPDATE").to_a
+        sessions.each do |session|
+          session.update!(status: "revoked", session_token_digest: nil, ended_at: now, ended_reason: "manager_lock")
+        end
+        closed = sessions.size
+
+        AuditLog.record!(
+          user: actor,
+          organization_id: locked_company.organization_id,
+          company_id: locked_company.id,
+          action: "timekeeping_kiosk#company_locked",
+          record_type: "Company",
+          record_id: locked_company.id,
+          event_category: "security",
+          metadata: { lock_event_id: event.id, devices_count: live.size, closed_sessions_count: closed, reason: clean_reason }
+        )
+
+        { locked: true, already_locked: false, devices_count: live.size, lock_event_id: event.id.to_s,
+          company_lock: company_lock_payload(locked_company) }
+      end
+    end
+
     # Clears a typed-number lock for this worker's number; no device involved.
     def unlock_worker_code!(company:, employee_id:, authorize:)
       parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Invalid worker ID.")
@@ -1451,6 +1503,7 @@ module Timekeeping
             "last_action_problem" => KioskDelivery.serialize_problem(problem, calendar[:timezone]),
             "assignment_version" => assignment.version,
             "allowed_work_categories" => allowed_categories,
+            "work_switch" => kiosk_work_switch_state(locked_company, active_shift, allowed_categories, calendar[:timezone]),
             **policy.break_configuration(settings.break_types),
             "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar),
             # "Send me my pay stub" is offered only where it can be fulfilled (#880).
@@ -1875,6 +1928,63 @@ module Timekeeping
         next result unless normalized_shift_check == "forgot_clock_out" && !delivery.grant?
 
         with_next_session(result, replace_session_for_new_shift!(locked_company, device, session, site))
+      end
+    end
+
+    # "Switch work" on the shared tablet (AP-2, AIRE parity): the signed-in
+    # worker's open, working shift changes work category through the same
+    # CategorySwitches.record! the phone and staff recovery use, so the 1-minute
+    # segment guard, the assigned-category check, period locks and the shift's
+    # single history hold here too. Dark unless clock rules are available for
+    # the company (ClockRules.available?). Idempotent on the action key: the
+    # same key and request answers the saved switch again; the key with another
+    # request is refused. The row names the tablet and session, never a user.
+    def switch_work_category!(company_id:, device_id:, device_token:, session_token:, action_key:, shift_id:, work_category_id:)
+      key = normalize_action_key!(action_key)
+      requested_shift_id = parse_positive_id!(shift_id, code: "invalid_shift_id", message: "Supply a valid shift ID.")
+      requested_category = work_category_id.to_s.strip
+
+      with_fenced_kiosk_punch_locks(
+        company_id: company_id, device_id: device_id, device_token: device_token, session_token: session_token
+      ) do |locked_company, _activation, device, session, site, employee, subject, assignment, recheck, _verified_at|
+        unless Timekeeping::ClockRules.available?(locked_company)
+          raise NotFoundError.new("work_switch_unavailable", "Switching work isn't available on this time clock.")
+        end
+
+        fingerprint = build_fingerprint(
+          action_type: "switch_work_category", company_id: locked_company.id, clock_subject_id: subject.id,
+          kiosk_device_id: device.id, site_id: site.id, shift_id: requested_shift_id,
+          extra: { work_category_id: requested_category }
+        )
+        existing = TimekeepingWorkCategorySwitch.find_by(company_id: locked_company.id, clock_subject_id: subject.id,
+          client_action_key: key)
+        if existing
+          unless existing.capture_channel == "kiosk" &&
+              ActiveSupport::SecurityUtils.secure_compare(existing.request_fingerprint, fingerprint)
+            raise ConflictError.new("clock_action_key_reused", "This action key was already used for a different clock action.")
+          end
+
+          next Result.new(status_code: 201, payload: kiosk_switch_payload(locked_company, existing, assignment), replayed: true)
+        end
+
+        shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id).active.lock("FOR UPDATE").first
+        raise ConflictError.new("not_clocked_in", "You are not currently clocked in.") unless shift
+        raise ConflictError.new("shift_mismatch", "Your active shift changed. Refresh and try again.") if shift.id != requested_shift_id
+
+        switched_at = recheck.call(capture_punch_at!(employee, shift: shift))
+        # The fence already holds Phone clock open, so Off here means clock
+        # rules closed meanwhile. Say the switch is unavailable, never
+        # module_switched_off: the tablet reads that as a shutdown and unpairs.
+        row = begin
+          Timekeeping::CategorySwitches.record!(
+            company: locked_company, subject: subject, shift: shift, employee: employee, work_category_id: requested_category,
+            at: switched_at, channel: "kiosk", actor: nil, key: key, fingerprint: fingerprint, errors: self.class,
+            kiosk_device: device, kiosk_session: session
+          )
+        rescue ModuleSwitch::Off
+          raise NotFoundError.new("work_switch_unavailable", "Switching work isn't available on this time clock.")
+        end
+        Result.new(status_code: 201, payload: kiosk_switch_payload(locked_company, row, assignment), replayed: false)
       end
     end
 
@@ -4328,6 +4438,36 @@ module Timekeeping
       )
     end
 
+    # Whether the tablet offers Switch work (AP-2): only with clock rules
+    # available, an open shift and two or more assigned categories. The
+    # segment start lets the tablet wait out the 1-minute guard
+    # (CategorySwitches::MIN_SEGMENT_SECONDS) instead of tapping into a refusal.
+    def kiosk_work_switch_state(company, shift, allowed_categories, timezone)
+      # Only while working: a break must end before a switch (CategorySwitches), so on a break
+      # the tablet offers none and no switch rows are read.
+      return nil unless shift&.status == "working" && allowed_categories.size >= 2 && Timekeeping::ClockRules.available?(company)
+
+      switches = shift.work_category_switches.sort_by { |row| [ row.sequence_number, row.id ] }
+      current_id, current_name = Timekeeping::CategorySwitches.current_category(shift, switches)
+      {
+        "current_work_category" => current_id ? { "id" => current_id.to_s, "name" => current_name } : nil,
+        "segment_started_at" => format_instant(switches.last&.switched_at || shift.clocked_in_at, timezone),
+        "min_segment_seconds" => Timekeeping::CategorySwitches::MIN_SEGMENT_SECONDS
+      }
+    end
+
+    def kiosk_switch_payload(company, row, assignment)
+      shift = TimekeepingShift.where(company_id: company.id, id: row.shift_id).includes(:work_category_switches).first
+      timezone = shift.timezone
+      {
+        "action" => "switch_work_category",
+        "action_key" => row.client_action_key,
+        "saved" => true,
+        "switch" => Timekeeping::CategorySwitches.serialize_switch(row, timezone),
+        "work_switch" => kiosk_work_switch_state(company, shift, allowed_work_categories(assignment), timezone)
+      }
+    end
+
     def kiosk_review_channel(device, session)
       {
         capture_channel: "kiosk",
@@ -4652,9 +4792,10 @@ module Timekeeping
     def build_undo_response_payload(locked_company:, subject:, assignment:, calendar:, policy:, settings:, now:, original_kind:, original_key:)
       active_shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
         .active
-        .includes(:punches, work_choice_record: %i[site work_category schedule review_group])
+        .includes(:punches, :work_category_switches, work_choice_record: %i[site work_category schedule review_group])
         .first
       active_break = active_break_for(locked_company, active_shift)
+      allowed_categories = allowed_work_categories(assignment)
 
       {
         "undone" => true,
@@ -4668,9 +4809,11 @@ module Timekeeping
           ) : nil,
           "active_break" => active_break ? serialize_active_break(active_break, at: now, policy: policy) : nil,
           "assignment_version" => assignment.version,
-          "allowed_work_categories" => allowed_work_categories(assignment),
+          "allowed_work_categories" => allowed_categories,
           **policy.break_configuration(settings.break_types),
-          "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar)
+          "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar),
+          # Self-contained like the session payload: an undone break end hands Switch work back.
+          "work_switch" => kiosk_work_switch_state(locked_company, active_shift, allowed_categories, calendar[:timezone])
         }
       }
     end
@@ -4690,9 +4833,19 @@ module Timekeeping
       KioskLockout.new(company: company, device: device, identification_mode: mode, now: now).public_state
     end
 
+    # Staff only: a manager lock also says who locked, when and why.
     def company_lock_payload(company)
       lockout = KioskLockout.new(company: company, device: nil)
-      lockout.company_state.merge("pause_count_24h" => lockout.company_pause_count_24h)
+      payload = lockout.company_state.merge("pause_count_24h" => lockout.company_pause_count_24h)
+      manager_lock = KioskLockout.manager_lock_in_force(company.id)
+      if manager_lock
+        payload["manager_lock"] = {
+          "locked_at" => manager_lock.occurred_at.iso8601,
+          "locked_by" => manager_lock.actor_user&.then { |user| user.name.presence || user.email },
+          "reason" => manager_lock.reason
+        }
+      end
+      payload
     end
 
     def code_lockout_for(company, settings: KioskSettings.for(company))

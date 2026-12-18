@@ -507,7 +507,8 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
       patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers",
         params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "3000" } ] }
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to eq(retired)
+      # The worksheet names the voided check (Checks & payments Phase B).
+      expect(response.parsed_body["error"]).to start_with("Check number 3000 belongs to voided check #3000")
       post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { reason: "Damaged in the printer tray", replacement_check_number: "3000" }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to eq(retired)
@@ -535,7 +536,8 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
       expect(response.parsed_body["error"]).to eq(retired)
       patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers",
         params: { changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "03000" } ] }
-      expect(response.parsed_body["error"]).to eq(retired)
+      # The worksheet names the voided check (Checks & payments Phase B).
+      expect(response.parsed_body["error"]).to start_with("Check number 03000 belongs to voided check #3000")
       post "/api/v1/admin/payroll_items/#{item_b.id}/reprint", params: { reason: "Damaged in the printer tray", replacement_check_number: "003000" }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(item_a.reload.check_number).to eq("3789")
@@ -560,7 +562,7 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
         params: { changes: [ { source_type: "payroll_item", source_id: item_b.id, check_number: "3128" } ] }
       expect(response).to have_http_status(:unprocessable_entity)
       patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers",
-        params: { changes: [ { source_type: "non_employee_check", source_id: standalone.id, check_number: "3001" } ] }
+        params: { changes: [ { source_type: "non_employee_check", source_id: standalone.id, **reviewed_worksheet_row(standalone), check_number: "3001" } ] }
       expect(response).to have_http_status(:unprocessable_entity)
       expect(item_b.reload.check_number).to eq("3001")
       expect(standalone.reload.check_number).to eq("03128")
@@ -1706,6 +1708,48 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
         "active_printer_profile_id",
         "active_printer_profile_name"
       )
+    end
+
+    it "says where the next check number came from" do
+      NonEmployeeCheck.create!(company:, payable_to: "Treasurer of Guam", amount: 25, check_type: "grt",
+        payment_method: "check", payment_period_type: "month", tax_year: 2026, tax_month: 11, check_number: "9200")
+      AuditLog.record!(user: admin_user, organization_id: company.organization_id, company_id: company.id,
+        action: "checks#update_next_check_number", record_type: "Company", record_id: company.id, subject_name: company.name,
+        metadata: { before_values: { "next_check_number" => 9300 }, after_values: { "next_check_number" => 9201 } },
+        event_category: "activity")
+
+      get "/api/v1/admin/companies/check_settings"
+
+      source = response.parsed_body.dig("check_settings", "next_check_number_source")
+      expect(source).to include("highest_used_check_number" => "9200",
+        "highest_used_description" => "the GRT check for November 2026 (#9200)")
+      expect(source.fetch("last_change")).to include("before" => 9300, "after" => 9201, "how" => "set_in_check_printing_setup",
+        "by" => admin_user.name)
+    end
+
+    it "leaves out who changed the counter and why for staff without audit history access" do
+      AuditLog.record!(user: admin_user, organization_id: company.organization_id, company_id: company.id,
+        action: "checks#next_check_number_advanced", record_type: "Company", record_id: company.id, subject_name: company.name,
+        metadata: { before_values: { "next_check_number" => 3000 }, after_values: { "next_check_number" => 3001 },
+                    reason: "Used the suggested check number 3000 on a payment" },
+        event_category: "activity")
+      manager_user = User.create!(company:, email: "checks-manager@example.com", name: "Checks Manager",
+        role: "manager", active: true)
+      expect(StaffRolePolicy.allowed?(manager_user, :manage_client_check_settings)).to be(true)
+      expect(StaffRolePolicy.allowed?(manager_user, :view_audit_history)).to be(false)
+      allow_any_instance_of(Api::V1::Admin::ChecksController).to receive(:current_user).and_return(manager_user)
+
+      get "/api/v1/admin/companies/check_settings"
+      expect(response).to have_http_status(:ok)
+      change = response.parsed_body.dig("check_settings", "next_check_number_source", "last_change")
+      expect(change).to include("before" => 3000, "after" => 3001, "how" => "confirmed_while_saving_a_check")
+      expect(change.keys).not_to include("by", "reason")
+
+      patch "/api/v1/admin/companies/check_settings", params: { check_offset_x: 0 }
+      expect(response).to have_http_status(:ok)
+      change = response.parsed_body.dig("check_settings", "next_check_number_source", "last_change")
+      expect(change.keys).not_to include("by", "reason")
+      expect(response.parsed_body.dig("check_settings", "next_check_number")).to eq(3000)
     end
 
     it "includes the active printer profile when one is selected" do

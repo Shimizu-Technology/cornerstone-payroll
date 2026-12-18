@@ -871,6 +871,48 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       await waitFor(() => expect(screen.queryByText('All time clocks are paused')).toBeNull());
     });
 
+    it('locks every time clock only with a reason, then shows who locked them and why (AP-2)', async () => {
+      const managerLock = {
+        state: 'paused' as const, scope: 'company' as const, paused_until: null, retry_after_seconds: 3600, requires_manager: true,
+        trigger: 'manager_lock' as const, pause_count_24h: 0,
+        manager_lock: { locked_at: '2026-12-07T09:00:00+10:00', locked_by: 'Mia Santos', reason: 'Front tablet is missing' },
+      };
+      vi.spyOn(timekeepingKiosksApi, 'getWorkspace')
+        .mockResolvedValueOnce(workspace())
+        .mockResolvedValue(workspace({ company_lock: managerLock }));
+      const lockAll = vi.spyOn(timekeepingKiosksApi, 'lockAllDevices').mockResolvedValue({
+        locked: true, already_locked: false, devices_count: 1, lock_event_id: '55', company_lock: managerLock,
+      });
+
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: /^Lock all time clocks$/ }));
+      const dialog = await screen.findByRole('dialog');
+      const submit = within(dialog).getByRole('button', { name: /Lock all time clocks/ }) as HTMLButtonElement;
+      // A blank or spaces-only reason can't be sent.
+      expect(submit.disabled).toBe(true);
+      fireEvent.change(within(dialog).getByLabelText('Reason (required)'), { target: { value: '   ' } });
+      expect(submit.disabled).toBe(true);
+      expect(lockAll).not.toHaveBeenCalled();
+
+      fireEvent.change(within(dialog).getByLabelText('Reason (required)'), { target: { value: '  Front tablet is missing ' } });
+      fireEvent.click(submit);
+      await waitFor(() => expect(lockAll).toHaveBeenCalledWith('Front tablet is missing'));
+      expect(await screen.findByText('Locked all time clocks (1). No one can sign in until you unlock them.')).toBeTruthy();
+
+      const banner = await screen.findByTestId('kiosk-manager-lock');
+      expect(banner.textContent).toContain('All time clocks are locked');
+      expect(banner.textContent).toContain('Mia Santos locked them');
+      // In the site's zone, like the device rows (9:00 AM Guam, whatever the test machine's zone).
+      expect(banner.textContent).toContain('on Mon, Dec 7, 9:00 AM');
+      expect(banner.textContent).toContain('Reason: Front tablet is missing');
+      // Never the wrong-PIN wording, and Lock all hides while the lock lasts.
+      expect(screen.queryByText('All time clocks are paused')).toBeNull();
+      expect(screen.queryByText(/possible PIN guessing/)).toBeNull();
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(within(screen.getByTestId('kiosk-lock-actions')).queryByRole('button', { name: /^Lock all time clocks$/ })).toBeNull();
+      expect(within(screen.getByTestId('kiosk-lock-actions')).getByRole('button', { name: /Unlock all time clocks/ })).toBeTruthy();
+    });
+
     it('shows Setup ends in N days from 7 days out and renews', async () => {
       const expiring = { ...device, expires_at: iso(3 * DAY - 60_000) };
       const renewed = { ...device, expires_at: '2027-01-06T08:00:00+10:00' };

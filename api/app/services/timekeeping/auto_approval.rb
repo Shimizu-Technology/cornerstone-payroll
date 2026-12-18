@@ -39,6 +39,8 @@ module Timekeeping
 
       rules = Timekeeping::ClockRules.for(company)
       return nil unless rules.auto_approval_on?
+      # A real company holds its open clock rules switch until the clock-out commits.
+      return nil unless Timekeeping::ClockRules.hold_opt_in?(company)
       return nil unless %w[phone kiosk].include?(capture_channel)
       return nil unless shift.completed? && %w[phone kiosk].include?(shift.entry_source)
 

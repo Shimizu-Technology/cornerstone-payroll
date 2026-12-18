@@ -24,7 +24,7 @@ module TimekeepingKiosksActions
                assign_all_worker_pins]
     before_action :limit_typed_pins!, only: %i[check_worker_pin assign_worker_pin]
     before_action :require_switch_history!,
-      only: %i[index revoke disable_worker_credential unlock unlock_all unlock_worker_credential unsaved_actions
+      only: %i[index revoke disable_worker_credential unlock unlock_all lock_all unlock_worker_credential unsaved_actions
                handle_unsaved_action]
   end
 
@@ -165,6 +165,16 @@ module TimekeepingKiosksActions
   def unlock_all
     skip_default_audit_log!
     render json: service.unlock_all_devices!(company: current_company, authorize: write_authorizer)
+  end
+
+  # "Lock all time clocks": a short reason is required (AP-2).
+  def lock_all
+    skip_default_audit_log!
+    render json: service.lock_all_devices!(
+      company: current_company,
+      reason: request.request_parameters["reason"],
+      authorize: write_authorizer
+    )
   end
 
   def unlock_worker_credential

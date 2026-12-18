@@ -734,7 +734,9 @@ class PayPeriodLifecycleService
         company_id: pay_period.company_id,
         payable_to: "Treasurer of Guam",
         amount: total_fit,
-        check_number: pay_period.company.next_check_number!,
+        # A draft: the check number is confirmed before printing (Checks &
+        # payments Phase B), so commit never uses a number nobody saw.
+        check_number: nil,
         check_type: "tax_deposit",
         auto_generated_type: NonEmployeeCheck::AUTO_GENERATED_TYPES[:fit_deposit],
         payment_period_type: "pay_period",

@@ -184,7 +184,7 @@ RSpec.describe "1099 payees, sign-off and official copies", :check_write_guard, 
       link(one_off_payee, cruz)
       first, second = NonEmployeeCheck.order(:id).to_a
 
-      patch "/api/v1/admin/non_employee_checks/#{first.id}", params: { non_employee_check: { payable_to: "Island Supply" }, reason: "Wrong payee" }
+      patch "/api/v1/admin/non_employee_checks/#{first.id}", params: { **reviewed_check_params(first), non_employee_check: { payable_to: "Island Supply" }, reason: "Wrong payee" }
 
       expect(response).to have_http_status(:ok), response.body
       expect(first.reload.payee_employee_id).to be_nil

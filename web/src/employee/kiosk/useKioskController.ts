@@ -281,6 +281,32 @@ export function breakTypesFor(worker: KioskWorker, companyTypes: KioskBreakType[
   return worker.break_types ?? companyTypes;
 }
 
+/** The notice for a switch the server refused, or one we couldn't confirm (AP-2). */
+export function switchNotice(code: string | null, network: boolean): WorkerNotice {
+  if (network) return { tone: 'info', titleKey: 'notice.switchUnconfirmed.t', bodyKey: 'notice.switchUnconfirmed.b' };
+  switch (code) {
+    case 'segment_too_short':
+      return { tone: 'info', titleKey: 'switch.wait.t', bodyKey: 'switch.wait.b' };
+    case 'same_work_category':
+      return { tone: 'info', titleKey: 'notice.switchSame.t' };
+    case 'on_break':
+    case 'not_clocked_in':
+    case 'shift_mismatch':
+      return { tone: 'err', titleKey: 'notice.switchShiftChanged.t', bodyKey: 'notice.switchShiftChanged.b' };
+    case 'work_switch_unavailable':
+      return { tone: 'err', titleKey: 'notice.switchOff.t', bodyKey: 'notice.switchOff.b' };
+    case 'invalid_work_category':
+    case 'work_category_not_assigned':
+    case 'work_category_archived':
+    case 'no_active_assignment':
+      return { tone: 'err', titleKey: 'notice.switchCategory.t', bodyKey: 'notice.switchCategory.b' };
+    case 'too_many_switches':
+      return { tone: 'err', titleKey: 'notice.switchTooMany.t', bodyKey: 'notice.switchTooMany.b' };
+    default:
+      return { tone: 'err', titleKey: 'notice.switchFailed.t', bodyKey: 'notice.generic.b' };
+  }
+}
+
 export interface KioskController {
   model: KioskModel;
   deviceToken: string | null;
@@ -316,6 +342,11 @@ export interface KioskController {
   requestPayStub: () => void;
   /** True while that request is on the wire. */
   payStubBusy: boolean;
+  /** Switch work mid-shift (AP-2): open the category screen, then save the chosen one. */
+  openSwitchWork: () => void;
+  switchWork: (categoryId: string, categoryName: string) => void;
+  /** True while a switch is on the wire. */
+  switchBusy: boolean;
   /** Countdown (4.10). */
   cancelCountdown: () => void;
   commitNow: () => void;
@@ -371,7 +402,7 @@ export function useKioskController({
     setModel(next);
   }, []);
 
-  const stop = useCallback((reason: StopReason, extra: { until?: string | null; requiresManager?: boolean } = {}) => {
+  const stop = useCallback((reason: StopReason, extra: { until?: string | null; requiresManager?: boolean; managerLock?: boolean } = {}) => {
     epochRef.current += 1;
     const session = sessionOf(modelRef.current.state);
     if (session) queue.endSession(session.token);
@@ -673,6 +704,11 @@ export function useKioskController({
   const exit = useCallback(() => {
     const s = modelRef.current.state;
     if (s.kind !== 'worker') return;
+    // A saved work switch (AP-2) did change something: clear like Done after a saved punch.
+    if (s.switched) {
+      clearToIdle(null, true);
+      return;
+    }
     // Exit on the meal question: the break did NOT end. Everywhere else: nothing was changed.
     const message: IdleMessage = s.view === 'mealQuestion'
       ? { kind: 'breakNotEnded' }
@@ -681,15 +717,20 @@ export function useKioskController({
   }, [clearToIdle]);
 
   const notMe = useCallback(() => {
-    const kind = modelRef.current.state.kind;
-    if (kind !== 'worker') return;
-    clearToIdle({ kind: 'notMe' }, true);
+    const s = modelRef.current.state;
+    if (s.kind !== 'worker') return;
+    // After a saved work switch (AP-2), "Nothing was saved" would be untrue.
+    clearToIdle(s.switched ? null : { kind: 'notMe' }, true);
   }, [clearToIdle]);
 
   /** The session timed out (Still here ran out, or the server session lapsed). */
   const timeOut = useCallback((endServer: boolean) => {
     const s = modelRef.current.state;
     if (s.kind !== 'worker') return;
+    if (s.switched) {
+      clearToIdle(null, endServer);
+      return;
+    }
     const message: IdleMessage = viewOf(s) === 'mealQuestion'
       ? { kind: 'breakNotEnded' }
       : { kind: 'privacy', still: stillKeyFor(s.session.data.worker) };
@@ -783,6 +824,59 @@ export function useKioskController({
       .finally(() => {
         payStubInFlightRef.current = false;
         setPayStubBusy(false);
+      });
+  }, [handleDeviceError, send, timeOut]);
+
+  // ----- Switch work (AP-2) -----
+  // Like the pay stub request: no countdown and no delivery queue. The switch saves
+  // at once, and the session stays open so the confirmation can show; Done ends it.
+  // A dropped connection keeps the action key, so trying the same job again replays
+  // the saved switch rather than adding a second one.
+  const [switchBusy, setSwitchBusy] = useState(false);
+  const switchInFlightRef = useRef(false);
+  const switchKeyRef = useRef<{ categoryId: string; key: string } | null>(null);
+  const openSwitchWork = useCallback(() => {
+    const s = modelRef.current.state;
+    if (s.kind !== 'worker' || s.view !== 'actions' || !s.session.data.worker.work_switch) return;
+    switchKeyRef.current = null;
+    send({ type: 'SHOW_VIEW', view: 'switchWork' });
+  }, [send]);
+  const switchWork = useCallback((categoryId: string, categoryName: string) => {
+    const token = tokenRef.current;
+    const s = modelRef.current.state;
+    const shiftId = s.kind === 'worker' ? s.session.data.worker.active_shift?.id : null;
+    if (!token || s.kind !== 'worker' || s.view !== 'switchWork' || s.switched || !shiftId || switchInFlightRef.current) return;
+    const epoch = epochRef.current;
+    const kept = switchKeyRef.current;
+    const actionKey = kept && kept.categoryId === categoryId ? kept.key : generateKioskActionKey('kiosk-switch');
+    switchKeyRef.current = { categoryId, key: actionKey };
+    switchInFlightRef.current = true;
+    setSwitchBusy(true);
+    kioskApi.switchWorkCategory(token, s.session.token, { actionKey, shiftId, workCategoryId: categoryId })
+      .then((res) => {
+        if (epochRef.current !== epoch) return;
+        switchKeyRef.current = null;
+        send({
+          type: 'SWITCH_WORK_OK',
+          token: s.session.token,
+          switched: { name: res.switch.to_work_category_name || categoryName, at: res.switch.switched_at },
+          workSwitch: res.work_switch,
+        });
+      })
+      .catch((err: unknown) => {
+        if (epochRef.current !== epoch || handleDeviceError(err)) return;
+        const code = err instanceof KioskApiError ? err.code : null;
+        if (code && isSessionInvalidCode(code)) {
+          timeOut(false);
+          return;
+        }
+        // Only a dropped connection keeps the key: the switch may have saved.
+        if (!(err instanceof KioskNetworkError)) switchKeyRef.current = null;
+        send({ type: 'NOTICE', notice: switchNotice(code, err instanceof KioskNetworkError) });
+      })
+      .finally(() => {
+        switchInFlightRef.current = false;
+        setSwitchBusy(false);
       });
   }, [handleDeviceError, send, timeOut]);
 
@@ -1261,6 +1355,10 @@ export function useKioskController({
       return;
     }
     if (s.kind !== 'worker') return;
+    if (s.switched) {
+      clearToIdle(null, true);
+      return;
+    }
     // OK at the time limit, or Exit: nothing was changed.
     clearToIdle(s.view === 'mealQuestion' && !s.stillHere?.limit
       ? { kind: 'breakNotEnded' }
@@ -1428,6 +1526,9 @@ export function useKioskController({
     page,
     requestPayStub,
     payStubBusy,
+    openSwitchWork,
+    switchWork,
+    switchBusy,
     cancelCountdown,
     commitNow,
     retryNow,

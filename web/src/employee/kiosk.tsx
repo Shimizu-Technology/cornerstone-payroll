@@ -13,6 +13,7 @@ import { SaveFailedScreen } from './kiosk/SaveFailedScreen';
 import { SavingScreen } from './kiosk/SavingScreen';
 import { SetupReadyScreen } from './kiosk/SetupReadyScreen';
 import { SetupScreen } from './kiosk/SetupScreen';
+import { SwitchWorkScreen } from './kiosk/SwitchWorkScreen';
 import { ShortShiftScreen } from './kiosk/ShortShiftScreen';
 import type { KioskState, WorkerState } from './kiosk/state';
 import { StillHereDialog } from './kiosk/StillHereDialog';
@@ -210,6 +211,7 @@ function KioskBody({
           <StopScreen
             reason={state.reason}
             requiresManager={state.requiresManager}
+            managerLock={state.managerLock}
             until={state.until}
             interrupted={state.interrupted}
             phoneClockAllowed={config.phoneClockAllowed}
@@ -432,6 +434,23 @@ function WorkerViews({
         />
       );
       break;
+    case 'switchWork':
+      view = (
+        <SwitchWorkScreen
+          worker={state.session.data.worker}
+          serverNow={controller.serverNow}
+          timeZone={config.timezone}
+          focusSeq={focusSeq}
+          busy={controller.switchBusy}
+          notice={state.notice}
+          switched={state.switched ?? null}
+          onSwitch={controller.switchWork}
+          onBack={controller.back}
+          onDone={controller.exit}
+          onExit={controller.exit}
+        />
+      );
+      break;
     case 'mealQuestion':
       view = (
         <MealQuestionScreen
@@ -463,6 +482,7 @@ function WorkerViews({
           onExit={controller.exit}
           onPayStub={state.session.data.worker.pay_stub_requests ? controller.requestPayStub : undefined}
           payStubBusy={controller.payStubBusy}
+          onSwitchWork={state.session.data.worker.work_switch ? controller.openSwitchWork : undefined}
           cutoffNotice={cutoffNotice}
         />
       );
@@ -475,7 +495,7 @@ function WorkerViews({
           until={state.stillHere.until}
           now={now}
           limit={state.stillHere.limit}
-          context={state.view === 'mealQuestion' ? 'meal' : 'default'}
+          context={state.view === 'mealQuestion' ? 'meal' : state.switched ? 'saved' : 'default'}
           onYes={controller.stillHereYes}
           onExit={controller.stillHereExit}
         />

@@ -26,6 +26,8 @@ import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapabili
 import { useCompany } from '@/contexts/CompanyContext';
 import { canWriteCompany } from '@/lib/company-write-access';
 import { safeCheckPrintingReturnPath } from '@/lib/routes';
+import { formatGuamDate } from '@/lib/utils';
+import type { NextCheckNumberSource } from '@/types';
 
 type TestCheckType = 'payroll' | 'fit' | 'grt' | 'vendor';
 
@@ -1518,6 +1520,7 @@ export function CheckSettingsPage() {
               <p>This is the next blank check number the app will use, not the last check number used.</p>
               <p>You can move it forward, or set it back down if it was moved too far by mistake. It must stay higher than every check number this client has already issued, used, voided, or retired.</p>
               <p>Current next number: <span className="font-mono font-medium text-gray-900">{settings?.next_check_number}</span></p>
+              <NextNumberSource source={settings?.next_check_number_source} />
             </div>
           </CardContent>
         </Card></>}
@@ -1546,5 +1549,32 @@ export function CheckSettingsPage() {
 
       <PdfPreview artifact={checkPreview} onClose={() => setCheckPreview(null)} />
     </div>
+  );
+}
+
+// Where the next check number came from: the highest number any check uses
+// (and which check), and the last recorded change to the counter.
+function NextNumberSource({ source }: { source?: NextCheckNumberSource }) {
+  if (!source) return null;
+  const change = source.last_change;
+  return (
+    <>
+      {source.highest_used_check_number && (
+        <p>
+          Highest check number in use: <span className="font-mono font-medium text-gray-900">#{source.highest_used_check_number}</span>
+          {source.highest_used_description ? `, ${source.highest_used_description}` : ''}.{' '}
+          {source.highest_used_link && (
+            <Link className="font-medium text-primary-800 underline underline-offset-2" to={source.highest_used_link.path}>{source.highest_used_link.label}</Link>
+          )}
+        </p>
+      )}
+      {change && (
+        <p>
+          Last changed {formatGuamDate(change.at)}{change.by ? ` by ${change.by}` : ''}
+          {change.before != null && change.after != null ? `, from ${change.before} to ${change.after}` : ''}
+          {change.how === 'set_in_check_printing_setup' ? ', in Check printing setup.' : `, while saving a check${change.reason ? ` (${change.reason})` : ''}.`}
+        </p>
+      )}
+    </>
   );
 }

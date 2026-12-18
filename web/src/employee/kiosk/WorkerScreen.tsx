@@ -164,6 +164,7 @@ export function WorkerScreen({
   onExit,
   onPayStub,
   payStubBusy = false,
+  onSwitchWork,
   cutoffNotice = null,
 }: {
   state: WorkerState;
@@ -184,6 +185,8 @@ export function WorkerScreen({
   /** "Send me my pay stub" (#880), when the company offers it. */
   onPayStub?: () => void;
   payStubBusy?: boolean;
+  /** "Switch work" (AP-2), when the worker is working with two or more jobs and the server offers it. */
+  onSwitchWork?: () => void;
   /** The cutoff notice (#879): in the information column where notices sit above band A, below it on portrait tablets, so it never moves band A. */
   cutoffNotice?: ReactNode;
 }): ReactElement {
@@ -200,10 +203,32 @@ export function WorkerScreen({
   const allowedBreaks = breakTiles(breakTypes);
   const threeBreaks = worker.status === 'working' && allowedBreaks.length === 3;
   const splitRow = compact && threeBreaks;
+  // Switch work (AP-2) is a row in band A; on a sideways phone, where band A has no room for
+  // another row, it takes band B's empty left half beside Exit instead.
+  const switchOffered = worker.status === 'working' && Boolean(onSwitchWork && worker.work_switch);
+  const switchInBandB = switchOffered && compact && !onPayStub;
   const busy = worker.status !== 'clocked_out';
   // Notices sit in the information column on landscape tablets and above band A on phones
   // (where margin-top: auto absorbs the notice height); under band A on portrait tablets (4.5).
   const noticeAbove = landscape || phone;
+
+  const currentJob = worker.work_switch?.current_work_category ?? null;
+  const switchButton = switchOffered && onSwitchWork ? (
+    <button
+      type="button"
+      className={switchInBandB ? 'k-btn k-btn-exit' : 'k-btn k-btn-line'}
+      data-lock="fwd"
+      data-kiosk-action="switchWork"
+      onClick={onSwitchWork}
+    >
+      <Icon name="refresh" />
+      <span className="k-btn-col">
+        {t('actions.switchWork')}
+        <span className="k-sr">,</span>{' '}
+        <span className="k-sub">{currentJob ? t('switch.current', { cat: currentJob.name }) : t('actions.switchWorkSub')}</span>
+      </span>
+    </button>
+  ) : null;
 
   let actions: ReactNode;
   if (worker.status === 'clocked_out') {
@@ -280,6 +305,7 @@ export function WorkerScreen({
             ))}
           </div>
         ) : null}
+        {switchOffered && !switchInBandB ? switchButton : null}
       </>
     );
   } else {
@@ -319,7 +345,10 @@ export function WorkerScreen({
         {!noticeAbove && cutoffNotice ? <div className="k-notice-act" data-kiosk-cutoff-zone="act">{cutoffNotice}</div> : null}
         <div className="k-a-lift" aria-hidden="true" />
         {/* Band B's empty left half, so the actions above never move for it (4.22, UI-07). */}
-        <BottomRow left={onPayStub ? <PayStubButton busy={payStubBusy} onClick={onPayStub} /> : undefined} right={<ExitButton onClick={onExit} />} />
+        <BottomRow
+          left={onPayStub ? <PayStubButton busy={payStubBusy} onClick={onPayStub} /> : switchInBandB ? switchButton : undefined}
+          right={<ExitButton onClick={onExit} />}
+        />
       </section>
     </main>
   );

@@ -12,7 +12,9 @@ export type KioskIdentificationMode = 'pin_only' | 'worker_code_and_pin';
 export type KioskBreakType = 'paid_rest' | 'unpaid_meal' | 'on_duty_meal';
 // Configurable pairing and renewal lengths (p1.17); strictly no infinite option.
 export type KioskPairingDurationDays = 30 | 90 | 180 | 365;
-export type KioskPauseTrigger = 'hourly_device' | 'daily_device' | 'hourly_company' | 'daily_company' | 'repeat_pause';
+export type KioskPauseTrigger = 'hourly_device' | 'daily_device' | 'hourly_company' | 'daily_company' | 'repeat_pause' | 'manager_lock';
+/** Most a Lock all reason can hold (the database check). */
+export const KIOSK_LOCK_REASON_MAX = 1000;
 
 export interface KioskSettings {
   identification_mode: KioskIdentificationMode;
@@ -37,7 +39,22 @@ export type KioskLockState =
   | { state: 'delay'; retry_after_seconds: number }
   | KioskPausedLock;
 
-export type KioskCompanyLock = KioskLockState & { pause_count_24h?: number };
+/** A manager's Lock all in force: who, when and why (staff only; AP-2). */
+export interface KioskManagerLock {
+  locked_at: string;
+  locked_by: string | null;
+  reason: string | null;
+}
+
+export type KioskCompanyLock = KioskLockState & { pause_count_24h?: number; manager_lock?: KioskManagerLock };
+
+export interface LockAllDevicesResponse {
+  locked: boolean;
+  already_locked: boolean;
+  devices_count: number;
+  lock_event_id: string;
+  company_lock?: KioskCompanyLock;
+}
 
 export interface AdminKioskDevice {
   id: string;
@@ -247,6 +264,10 @@ const createTimekeepingKiosksApi = (base: '/admin' | '/client') => ({
 
   unlockAllDevices: () =>
     api.post<{ unlocked: boolean; devices_count: number }>(`${base}/timekeeping_kiosks/unlock_all`, {}),
+
+  // A manager lock on every time clock; the reason is required and recorded (AP-2).
+  lockAllDevices: (reason: string) =>
+    api.post<LockAllDevicesResponse>(`${base}/timekeeping_kiosks/lock_all`, { reason }),
 
   unlockWorkerCredential: (employeeId: string) =>
     api.post<{ credential: AdminKioskCredential }>(`${workerBase(base)}/timekeeping_kiosks/workers/${employeeId}/credential/unlock`, {}),

@@ -17,6 +17,9 @@ import { PdfDocumentView } from '@/components/documents/PdfPreview';
 import { PrinterProfileManagerDialog } from './PrinterProfileManagerDialog';
 import { checkNumberNamedInError, checkNumberValidationError, sequentialCheckNumbers } from './checkNumberDrafts';
 import { CheckPrintingSetupLink } from './CheckPrintingSetupLink';
+import { CheckNumberConflictLink } from './CheckNumberConflictLink';
+import { changedChecksFromError, checkChangedMessage } from './checkChanged';
+import { checkNumberConflictFromError, type RecordLink } from './paymentSaveQuestions';
 import { NextCheckNumberAdvancePrompt } from './NextCheckNumberAdvancePrompt';
 import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, proposedNextCheckNumber, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
 
@@ -198,6 +201,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const [draftNumbers, setDraftNumbersState] = useState<Record<string, string>>({});
   const [savingNumbers, setSavingNumbers] = useState(false);
   const [numberSaveError, setNumberSaveError] = useState<string | null>(null);
+  // The record a refused number belongs to, when the server named one.
+  const [numberConflictLink, setNumberConflictLink] = useState<RecordLink | null>(null);
   // Says the save worked, until the next edit.
   const [numbersSaved, setNumbersSaved] = useState(false);
   // The next check number a confirmed save moved the counter to, for the saved message.
@@ -708,10 +713,15 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     setCounterChanged(null);
     let saved: Awaited<ReturnType<typeof checksApi.updateCheckNumbers>>;
     try {
+      // A standalone check's row also says the number and saved version
+      // this list showed, so one renumbered or saved since isn't overwritten.
       const changes = numberChanges.map((item) => ({
         source_type: item.source_type,
         source_id: item.source_id,
         check_number: (draftNumbers[item.key] || '').trim() || null,
+        ...(item.source_type === 'non_employee_check'
+          ? { expected_check_number: item.check_number ?? '', expected_version: item.version ?? '' }
+          : {}),
       }));
       const reason = 'Saved from the unified check-print worksheet';
       saved = confirmed
@@ -727,10 +737,22 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       // taken at once, so a failed reload can't propose the old one again.
       const advance = nextCheckNumberAdvanceFromError(err);
       const changed = advance ? null : nextCheckNumberChangedFromError(err);
+      const changedChecks = advance || changed ? null : changedChecksFromError(err);
       const serverNext = advance?.current ?? changed?.current;
       if (serverNext !== undefined) takeNextCheckNumber(serverNext);
       if (advance) {
         if (viewRevision === viewRevisionRef.current) setPendingAdvance(advance);
+      } else if (changedChecks) {
+        // A check changed after this list showed it: nothing was saved.
+        // Reload the saved numbers, keeping the typed ones, and name it.
+        setPendingAdvance(null);
+        // Shown like a moved counter: one sentence, no "fix the numbers".
+        setCounterChanged(checkChangedMessage(changedChecks, 'saved'));
+        try {
+          await loadQueue({ preserveSelection: true, preserveDrafts: true, keepDrafts: renumbered });
+        } catch {
+          // The message stands; the server checks the numbers again on the next save.
+        }
       } else if (changed) {
         setPendingAdvance(null);
         setCounterChanged(changed.message);
@@ -739,7 +761,11 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
         } catch {
           // The message stands; the server checks the number again on the next save.
         }
-      } else setNumberSaveError(err instanceof Error && err.message.trim() ? err.message : 'Could not save the check numbers.');
+      } else {
+        const conflict = checkNumberConflictFromError(err);
+        setNumberSaveError(conflict?.message ?? (err instanceof Error && err.message.trim() ? err.message : 'Could not save the check numbers.'));
+        setNumberConflictLink(conflict?.link ?? null);
+      }
       if (workspaceToken === workspaceRequestRef.current) setSavingNumbers(false);
       return;
     }
@@ -1160,7 +1186,8 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                   {(counterChanged || numberSaveError) && (
                     <div className="mb-4 space-y-2 rounded-xl border border-red-300 bg-red-50 px-4 py-3">
                       {counterChanged && <p role="alert" className="text-sm leading-5 text-red-900"><span className="font-semibold">Not saved.</span> {counterChanged}</p>}
-                      {numberSaveError && <p role="alert" className="text-sm leading-5 text-red-900"><span className="font-semibold">Not saved.</span> {numberSaveError}. {Object.keys(savedNumberFieldErrors).length > 0 ? 'Change the number marked in red, then save again.' : 'Nothing was changed. Fix the numbers, then save again.'}</p>}
+                      {numberSaveError && <p role="alert" className="text-sm leading-5 text-red-900"><span className="font-semibold">Not saved.</span> {numberSaveError.replace(/\.\s*$/, '')}. {Object.keys(savedNumberFieldErrors).length > 0 ? 'Change the number marked in red, then save again.' : 'Nothing was changed. Fix the numbers, then save again.'}</p>}
+                      {numberSaveError && <CheckNumberConflictLink link={numberConflictLink} onOpen={() => onOpenChange(false)} />}
                     </div>
                   )}
                   {numbersSaved && !hasUnsavedNumbers && (

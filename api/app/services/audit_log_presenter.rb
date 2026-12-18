@@ -107,6 +107,7 @@ class AuditLogPresenter
     "pay_periods#destroy" => "deleted the pay period",
     "pay_periods#update" => "updated the pay period",
     "pay_periods#generate_fit_check" => "generated the FIT check for",
+    "pay_periods#connected_fit_check" => "connected the existing FIT check to payroll liabilities for",
     "pay_periods#void" => "voided payroll for",
     "pay_periods#correct_pay_date" => "corrected the pay date for",
     "checks#update_check_number" => "updated the check number for",

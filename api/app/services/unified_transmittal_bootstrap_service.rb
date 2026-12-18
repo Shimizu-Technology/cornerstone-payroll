@@ -17,13 +17,21 @@ class UnifiedTransmittalBootstrapService
 
   def call
     PayPeriod.transaction do
-      locked_period = PayPeriod.lock.find(pay_period.id)
-      transmittal = GeneralTransmittal.lock.find_by(pay_period_id: locked_period.id)
-      transmittal ||= create_transmittal!(locked_period)
-      raise ArgumentError, "Pay period belongs to a different client" unless transmittal.company_id == locked_period.company_id
+      # The one transmittal lock order: company, pay period, packet, then
+      # checks (GeneralTransmittalArtifactService takes the same), so a
+      # refresh and a preview or generation of the same packet wait for
+      # each other instead of deadlocking. What is read under the lock is
+      # read past the query cache, so a copy from before it cannot stand in.
+      ActiveRecord::Base.uncached do
+        CheckWriteLock.lock!(company_id: pay_period.company_id, pay_period_ids: [ pay_period.id ])
+        locked_period = PayPeriod.find(pay_period.id)
+        transmittal = GeneralTransmittal.lock.find_by(pay_period_id: locked_period.id)
+        transmittal ||= create_transmittal!(locked_period)
+        raise ArgumentError, "Pay period belongs to a different client" unless transmittal.company_id == locked_period.company_id
 
-      append_missing_sources!(transmittal, source_specs(locked_period))
-      transmittal.reload
+        append_missing_sources!(transmittal, source_specs(locked_period))
+        transmittal.reload
+      end
     end
   rescue ActiveRecord::RecordNotUnique
     GeneralTransmittal.find_by!(pay_period_id: pay_period.id, company_id: pay_period.company_id)
@@ -71,7 +79,9 @@ class UnifiedTransmittalBootstrapService
 
   def source_specs(period)
     payroll_items = period.payroll_items.financially_reportable.reportable.includes(:employee).order(:id).to_a
-    non_employee_checks = period.non_employee_checks.active.without_catch_ups.order(:id).to_a
+    # Unnumbered drafts join on a later refresh, once they have a number;
+    # checks recorded through the paper-check catch-up never join.
+    non_employee_checks = period.non_employee_checks.active.without_unnumbered_drafts.without_catch_ups.order(:id).to_a
 
     payroll_check_specs(payroll_items.reject(&:voided?)) +
       non_employee_check_specs(non_employee_checks) +

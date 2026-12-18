@@ -2276,7 +2276,7 @@ export const payPeriodsApi = {
       };
     }>(`/admin/pay_periods/${id}/correct_pay_date`, data),
   generateFitCheck: (id: number) =>
-    api.post<{ message: string; check_id?: number }>(`/admin/pay_periods/${id}/generate_fit_check`),
+    api.post<{ message: string; check_id?: number; check_number?: string | null; created?: boolean; number_assigned?: boolean; outcome?: 'draft' | 'existing' | 'paid_without_number' | 'printed_without_number' }>(`/admin/pay_periods/${id}/generate_fit_check`),
   // Either file can be sent alone; the current package keeps the other one.
   previewImport: async (
     id: number,
@@ -4774,6 +4774,8 @@ export interface TransmittalPreview {
   non_employee_checks: {
     id: number;
     check_number: string | null;
+    /** A paper check paid without a number: shown with a blank number that can't be filled in. */
+    paid_without_number?: boolean;
     payable_to: string;
     amount: number;
     check_type: string;
@@ -4877,7 +4879,15 @@ export const checksApi = {
 
   updateCheckNumbers: (
     payPeriodId: number,
-    changes: Array<{ source_type: 'payroll_item' | 'non_employee_check'; source_id: number; check_number: string | null }>,
+    // A standalone check's row also says the number and saved version the
+    // worksheet showed (409 check_changed if either moved since).
+    changes: Array<{
+      source_type: 'payroll_item' | 'non_employee_check';
+      source_id: number;
+      check_number: string | null;
+      expected_check_number?: string;
+      expected_version?: string;
+    }>,
     reason?: string,
     // Sent only after the person confirmed moving the next check number forward.
     confirmation?: NextCheckNumberAdvanceConfirmation
@@ -5167,6 +5177,10 @@ export interface CompanyListItem {
   phone_clock_on?: boolean;
   /** Staff only: cutoff notices are on, which opens leave and pay stub requests for a real client. */
   cutoff_controls_on?: boolean;
+  /** Staff only: clock rules, hours alerts and review batches are on for a real client (timekeeping.clock_rules). */
+  clock_rules_on?: boolean;
+  /** Staff only: the Workforce history workspace is open for this client (ExternalWorkforceHistory::Gate). */
+  external_workforce_history_enabled?: boolean;
   /** Staff only: this client is its organization's practice company, the only one with practice choices and Tax time history. */
   timekeeping_practice_company?: boolean;
   manage_client_timekeeping?: boolean;
@@ -6078,7 +6092,7 @@ export const payrollReportsApi = {
 // ============================================================
 // Employee Loans API
 // ============================================================
-import type { EmployeeLoan, LoanSchedule, NonEmployeeCheck } from '../types';
+import type { EmployeeLoan, LoanSchedule, NonEmployeeCheck, ReviewedCheck } from '../types';
 
 export const employeeLoansApi = {
   list: (params?: { employee_id?: number; status?: string }) =>
@@ -7108,6 +7122,36 @@ export const invoiceChatSessionsApi = {
 // ============================================================
 // Non-Employee Checks API
 // ============================================================
+/**
+ * Answers a payment save carries to the server's questions: the suggested
+ * check number the person kept, a reason to create a possible duplicate
+ * anyway, and a confirmed move of the next check number.
+ */
+export interface PaymentSaveOptions {
+  suggested_check_number?: string;
+  duplicate_override_reason?: string;
+  /** The question the reason answers: its matches and the payment details they were found for. */
+  duplicate_override_token?: string;
+  confirm_next_check_number_advance?: true;
+  expected_next_check_number?: number;
+  confirmed_next_check_number?: number;
+}
+
+/** Member routes: the number and saved version the page showed for this check. */
+const reviewedCheckParams = (check: ReviewedCheck) => ({
+  expected_check_number: check.check_number ?? '',
+  expected_version: check.version,
+});
+
+/** Batch routes: the number and saved version the page showed for every check in the batch. */
+const reviewedCheckEntries = (checks: ReviewedCheck[]) =>
+  checks.map((check) => ({ id: check.id, check_number: check.check_number ?? '', version: check.version }));
+
+/**
+ * Every call that prints, renders a PDF, marks printed or edits a check sends
+ * what the page showed for it (ReviewedCheck); the server refuses the whole
+ * request with 409 check_changed if any of those checks moved since.
+ */
 export const nonEmployeeChecksApi = {
   list: (params?: {
     pay_period_id?: number;
@@ -7136,9 +7180,13 @@ export const nonEmployeeChecksApi = {
       description: string; reference_number?: string | null; service_period?: string | null;
       amount: number; position: number;
     }>;
-  }) =>
-    api.post<{ non_employee_check: NonEmployeeCheck }>('/admin/non_employee_checks', { non_employee_check: data }),
-  update: (id: number, data: Partial<{
+  }, options?: PaymentSaveOptions) =>
+    api.post<{ non_employee_check: NonEmployeeCheck }>('/admin/non_employee_checks', { non_employee_check: data, ...options }),
+  /** The number a new paper payment is offered before saving; nothing is reserved. */
+  nextCheckNumber: () =>
+    api.get<{ suggested_check_number: string | null; next_check_number: number }>('/admin/non_employee_checks/next_check_number'),
+  /** Edits the check as the form showed it (its saved number and version); a check saved since is refused (409 check_changed). */
+  update: (reviewed: ReviewedCheck, data: Partial<{
     pay_period_id: number | null; payable_to: string; amount: number; check_type: string;
     memo: string; description: string; reference_number: string;
     payment_period_type: string; tax_year: number | null; tax_quarter: number | null;
@@ -7153,49 +7201,48 @@ export const nonEmployeeChecksApi = {
     // on (company_id, check_number) WHERE check_number IS NOT NULL from
     // tripping when multiple checks in the same company have no number.
     check_number: string | null;
-  }>, reason?: string) =>
+  }>, reason?: string, options?: PaymentSaveOptions) =>
     api.patch<{ non_employee_check: NonEmployeeCheck }>(
-      `/admin/non_employee_checks/${id}`,
-      { non_employee_check: data, ...(reason ? { reason } : {}) }
-    ),
-  updateCheckNumber: (id: number, checkNumber: string | null, reason?: string) =>
-    api.patch<{ non_employee_check: NonEmployeeCheck }>(
-      `/admin/non_employee_checks/${id}`,
-      {
-        non_employee_check: { check_number: checkNumber },
-        ...(reason ? { reason } : {}),
-      }
+      `/admin/non_employee_checks/${reviewed.id}`,
+      { non_employee_check: data, ...reviewedCheckParams(reviewed), ...(reason ? { reason } : {}), ...options }
     ),
   history: (id: number) =>
     api.get<{ history: import('@/types').NonEmployeeCheckEdit[] }>(`/admin/non_employee_checks/${id}/history`),
   delete: (id: number) =>
     api.delete<{ message: string }>(`/admin/non_employee_checks/${id}`),
-  markPrinted: (id: number) =>
-    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/mark_printed`),
-  markPaid: (id: number, data: { payment_date: string; confirmation_number?: string }) =>
-    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/mark_paid`, data),
+  /** Marks printed only the check as reviewed: its number and saved version must still match (409 otherwise). */
+  markPrinted: (reviewed: ReviewedCheck) =>
+    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${reviewed.id}/mark_printed`, reviewedCheckParams(reviewed)),
+  /** Records the payment of the check as the Confirm Paid dialog showed it: a check renumbered or saved since is refused (409 check_changed). */
+  markPaid: (reviewed: ReviewedCheck, data: { payment_date: string; confirmation_number?: string }) =>
+    api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${reviewed.id}/mark_paid`, { ...data, ...reviewedCheckParams(reviewed) }),
   payrollMatches: (id: number): Promise<{ payroll_matches: Array<{ payroll_item_id: number; employee_name: string; pay_period_id: number; pay_date: string; check_number: string; net_pay: number }> }> => api.get<{ payroll_matches: Array<{ payroll_item_id: number; employee_name: string; pay_period_id: number; pay_date: string; check_number: string; net_pay: number }> }>(`/admin/non_employee_checks/${id}/payroll_matches`),
   supersedeWithPayrollItem: (id: number, payrollItemId: number, reason: string, recipientVerified: boolean): Promise<{ non_employee_check: NonEmployeeCheck }> =>
     api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/supersede_with_payroll_item`, { payroll_item_id: payrollItemId, reason, recipient_verified: recipientVerified }),
   voidCheck: (id: number, reason: string, options?: { released_reason?: import('@/types').PaymentReleaseReason; confirmed_destroyed_or_unsent?: boolean }) =>
     api.post<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}/void_check`, { reason, ...options }),
-  checkPdf: (id: number, options?: { startingSlot?: number }) =>
-    api.getBlob(`/admin/non_employee_checks/${id}/check_pdf`, {
+  /** The PDF of the check as reviewed: a check renumbered or saved since is refused (409 check_changed). */
+  checkPdf: (reviewed: ReviewedCheck, options?: { startingSlot?: number }) =>
+    api.getBlob(`/admin/non_employee_checks/${reviewed.id}/check_pdf`, {
+      ...reviewedCheckParams(reviewed),
       starting_slot: options?.startingSlot,
     }),
-  batchPdf: (options: { payPeriodId?: number; ids?: number[]; startingSlot?: number }) =>
+  /** One PDF of exactly these checks as reviewed (a pay run's, when payPeriodId is given). */
+  batchPdf: (checks: ReviewedCheck[], options: { payPeriodId?: number; startingSlot?: number } = {}) =>
     api.postBlob('/admin/non_employee_checks/batch_pdf', {
-      pay_period_id: options.payPeriodId,
-      ids: options.ids,
+      ...(options.payPeriodId ? { pay_period_id: options.payPeriodId } : { ids: checks.map((check) => check.id) }),
+      reviewed: reviewedCheckEntries(checks),
       starting_slot: options.startingSlot,
     }),
-  markAllPrinted: (options: { payPeriodId?: number; ids?: number[] }) =>
+  /** Marks exactly these checks printed as reviewed; one changed check refuses the whole batch (409 check_changed). */
+  markAllPrinted: (checks: ReviewedCheck[], options: { payPeriodId?: number } = {}) =>
     api.post<{ marked_printed: number }>('/admin/non_employee_checks/mark_all_printed', {
-      pay_period_id: options.payPeriodId,
-      ids: options.ids,
+      ...(options.payPeriodId ? { pay_period_id: options.payPeriodId } : { ids: checks.map((check) => check.id) }),
+      reviewed: reviewedCheckEntries(checks),
     }),
-  voucherPdf: (id: number) =>
-    api.getBlob(`/admin/non_employee_checks/${id}/voucher_pdf`),
+  /** The voucher of the payment as reviewed: one renumbered or saved since is refused (409 check_changed). */
+  voucherPdf: (reviewed: ReviewedCheck) =>
+    api.getBlob(`/admin/non_employee_checks/${reviewed.id}/voucher_pdf`, reviewedCheckParams(reviewed)),
 };
 
 export const payrollLiabilityCenterApi = {
