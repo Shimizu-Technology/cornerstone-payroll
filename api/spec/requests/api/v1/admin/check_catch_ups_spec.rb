@@ -200,6 +200,15 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     end
   end
 
+  it "recalculates the date conflict for an edited date" do
+    check = create(:non_employee_check, company:, payment_date: today - 5)
+    draft = workflow.preview!(cutoff: today)
+    expect(draft.rows.sole["date_conflict"]).to be(true)
+    preview = save(check, assumed_date: (today - 5).iso8601)
+    expect(preview.rows.sole["date_conflict"]).to be(false)
+    expect(preview.rows.sole["decision"]).to include("date_conflict" => false)
+  end
+
   it "requires individual 1099 decisions, preserving the edited tax year and real printed history" do
     contractor = create(:employee, company:, employment_type: "contractor")
     printed = create(:non_employee_check, company:, check_type: "contractor", printed_at: 1.month.ago, print_count: 2)
@@ -405,7 +414,14 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
       allocate(payment, p) if i >= 4
       payment
     end
-    outstanding = -> { PayrollLiabilityCenterService.new(company:).call[:obligations].group_by { |row| row[:authority] } }
+    stable = lambda do |value|
+      case value
+      when Hash then value.to_h { |key, item| [ key, key.to_s == "entry_ids" ? item.sort : stable.call(item) ] }
+      when Array then value.map { |item| stable.call(item) }
+      else value
+      end
+    end
+    outstanding = -> { stable.call(PayrollLiabilityCenterService.new(company:).call[:obligations]).group_by { |row| row[:authority] } }
     before = outstanding.call
     filings = exports(periods)
     expect(before.fetch(CheckCatchUps::FitLinks::AUTHORITY).pluck(:outstanding_amount)).to all(be_positive)

@@ -36,6 +36,7 @@ module CheckCatchUps
         rows.each do |row|
           row["decision"] = decision(row, options.fetch(row["id"]))
           row["year_change"] = row["decision"].fetch("year_change")
+          row["date_conflict"] = row["decision"].fetch("date_conflict")
         end
 
         preview = previews.create!(cutoff: draft.cutoff, rows:, saved_at: Time.current)
@@ -149,6 +150,7 @@ module CheckCatchUps
 
       { "assumed_date" => date.iso8601, "tax_year_1099" => (date.year if row["tax_year_1099"]),
         "year_change" => row["original_year"].present? && row["original_year"] != date.year,
+        "date_conflict" => row["original_date"].present? && row["original_date"].to_s != date.iso8601,
         "approve_1099" => choice[:approve_1099] == true,
         "separate_instrument" => row["collision"].present?, "separate_reason" => (reason.strip if row["collision"]) }
     end
@@ -163,7 +165,7 @@ module CheckCatchUps
       current = Selection.new(company:, cutoff: parse_date(preview.cutoff)).rows(ids:)
       # The saved flag reflects the edited date. Compare the underlying years
       # (original_year and assumed_date) and all other frozen inputs.
-      unless current.map { |row| row.except("year_change") } == rows.map { |row| row.except("decision", "year_change") }
+      unless current.map { |row| row.except("year_change", "date_conflict") } == rows.map { |row| row.except("decision", "year_change", "date_conflict") }
         raise Stale, "The checks or payroll changed. Review a new preview."
       end
       checks
