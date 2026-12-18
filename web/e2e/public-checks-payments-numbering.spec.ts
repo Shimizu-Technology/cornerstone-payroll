@@ -72,11 +72,11 @@ async function mockApi(page: Page, createReplies: CreateReply[], listed: unknown
   return creates;
 }
 
-async function shot(page: Page, name: string) {
+async function shot(page: Page, name: string, { fullPage = false }: { fullPage?: boolean } = {}) {
   const width = page.viewportSize()?.width ?? 0;
   const sideways = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(sideways, 'no sideways scrolling').toBeLessThanOrEqual(1);
-  if (evidenceDir) await page.screenshot({ path: `${evidenceDir}/${name}-${width}.png`, fullPage: false });
+  if (evidenceDir) await page.screenshot({ path: `${evidenceDir}/${name}-${width}.png`, fullPage });
 }
 
 for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
@@ -221,8 +221,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       const preview = page.getByRole('button', { name: 'Preview' }).nth(1);
       await expect(preview).toBeDisabled();
       await expect(preview).toHaveAttribute('title', 'Paid without a check number, so there is no check to preview');
-      await field.evaluate((element) => element.scrollIntoView({ block: 'center' }));
-      await shot(page, 'paid-fit-no-fill');
+      await shot(page, 'paid-fit-no-fill', { fullPage: true });
     });
 
     test('Fill in FIT number fills a hand-entered deposit draft in place; a used number names the check', async ({ page }) => {
