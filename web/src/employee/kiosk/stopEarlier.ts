@@ -20,6 +20,18 @@ function isoMs(iso: string | null | undefined): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
+/**
+ * A lower bound as whole minutes, rounded up. Date.parse keeps milliseconds only, so
+ * 08:00:00.000001 would read as 08:00 and offer a minute the server refuses: any fraction
+ * past the milliseconds counts as a moment later, which rounds up to 08:01.
+ */
+export function ceilIsoMinute(iso: string | null | undefined): number | null {
+  const ms = isoMs(iso);
+  if (ms === null || !iso) return null;
+  const beyondMs = /\.\d{3}(\d+)/.exec(iso)?.[1] ?? '';
+  return ceilMinute(/[1-9]/.test(beyondMs) ? ms + 1 : ms);
+}
+
 export interface StopEarlierBounds {
   /** The earliest whole minute the stop takes: clock-in, the last job change, the last break end or the open break start. */
   stopMin: number;
@@ -33,15 +45,16 @@ export interface StopEarlierBounds {
 export function stopEarlierBounds(worker: KioskWorker, serverNow: number | null): StopEarlierBounds | null {
   const shift = worker.active_shift;
   if (!shift || worker.status === 'clocked_out' || serverNow === null) return null;
-  const stopFloor = isoMs(worker.stop_earlier?.earliest_stop_at) ?? isoMs(worker.active_break?.started_at) ?? isoMs(shift.clocked_in_at);
-  if (stopFloor === null) return null;
+  const stopMin = ceilIsoMinute(worker.stop_earlier?.earliest_stop_at)
+    ?? ceilIsoMinute(worker.active_break?.started_at) ?? ceilIsoMinute(shift.clocked_in_at);
+  if (stopMin === null) return null;
   const onBreak = worker.status === 'on_break' && Boolean(worker.active_break);
-  const breakFloor = onBreak
-    ? isoMs(worker.stop_earlier?.earliest_break_end_at) ?? isoMs(worker.active_break?.started_at)
+  const breakMin = onBreak
+    ? ceilIsoMinute(worker.stop_earlier?.earliest_break_end_at) ?? ceilIsoMinute(worker.active_break?.started_at)
     : null;
   return {
-    stopMin: ceilMinute(stopFloor),
-    breakMin: breakFloor === null ? null : ceilMinute(breakFloor),
+    stopMin,
+    breakMin,
     max: floorMinute(serverNow),
   };
 }

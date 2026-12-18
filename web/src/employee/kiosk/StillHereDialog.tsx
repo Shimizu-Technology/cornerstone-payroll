@@ -89,7 +89,10 @@ export function StillHereDialog({
               <Icon name="door" />
               <span className="k-btn-col">
                 {t('actions.exit')}{' '}
-                <span className="k-sub">{t(context === 'failed' ? 'failed.exitSub' : 'actions.exitSub')}</span>
+                {/* After a saved switch or earlier stop, "Change nothing" would be untrue. */}
+                {context === 'saved' || context === 'stopped' ? null : (
+                  <span className="k-sub">{t(context === 'failed' ? 'failed.exitSub' : 'actions.exitSub')}</span>
+                )}
               </span>
             </button>
           </>

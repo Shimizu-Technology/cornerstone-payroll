@@ -4623,10 +4623,18 @@ module Timekeeping
       if brk
         metadata["break_id"] = brk.id.to_s
         metadata["stated_break_ended_at"] = format_instant(brk.ended_at, shift.timezone)
+        metadata["fully_relieved"] = brk.fully_relieved unless brk.fully_relieved.nil?
       end
       worked = shift.worked_seconds.to_i
       stated_label = stated_out_at.in_time_zone(shift.timezone).strftime("%-l:%M %p")
       reported_label = reported_at.in_time_zone(shift.timezone).strftime("%-l:%M %p")
+      # On a break, the card says when it ended and the off-duty answer, so it stands on its own.
+      break_note = ""
+      if brk
+        break_note = " Break ended at a stated #{brk.ended_at.in_time_zone(shift.timezone).strftime('%-l:%M %p')}"
+        break_note += "; fully off duty: #{brk.fully_relieved ? 'yes' : 'no'}" unless brk.fully_relieved.nil?
+        break_note += "."
+      end
       ReviewExceptions.record!(
         company_id: shift.company_id,
         clock_subject_id: shift.clock_subject_id,
@@ -4641,7 +4649,7 @@ module Timekeeping
         timezone: shift.timezone,
         reason: STOPPED_EARLIER_REASON,
         evidence_summary: "#{STALE_REVIEW_ACTION_LABELS.fetch(action_kind)} at a stated #{stated_label}, entered at " \
-          "#{reported_label} (#{worked / 3600} h #{(worked % 3600) / 60} min worked). Worker answer: stopped earlier.",
+          "#{reported_label} (#{worked / 3600} h #{(worked % 3600) / 60} min worked).#{break_note} Worker answer: stopped earlier.",
         client_action_key: derived_child_action_key(action_key, "stale_shift_review"),
         metadata: metadata,
         **channel
@@ -4745,9 +4753,15 @@ module Timekeeping
       raise ValidationError.new("invalid_clock_out", "Send clock_out: true to end the break and clock out, or leave it out.")
     end
 
+    KIOSK_INSTANT_FORMAT = /\A(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})\z/
+
     def parse_kiosk_instant!(raw, code:, message:)
       value = raw.is_a?(String) ? raw.strip : ""
       raise ValidationError.new(code, message) if value.empty?
+      # Time.iso8601 rolls an impossible date (Nov 31 becomes Dec 1) and takes a missing offset
+      # as server-local time, so both are refused before it parses.
+      date = value.match(KIOSK_INSTANT_FORMAT)
+      raise ValidationError.new(code, message) unless date && Date.valid_date?(date[1].to_i, date[2].to_i, date[3].to_i)
 
       Time.iso8601(value).utc.floor(6)
     rescue ArgumentError

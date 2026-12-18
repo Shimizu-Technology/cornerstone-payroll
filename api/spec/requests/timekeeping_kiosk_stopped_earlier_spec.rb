@@ -164,6 +164,8 @@ RSpec.describe "Kiosk I stopped earlier", type: :request do
         expect(review.metadata).to include("action_kind" => "clock_out", "worker_answer" => "stopped_earlier",
           "stated_clock_out_at" => iso("2026-12-07 16:30"), "reported_at" => iso("2026-12-07 18:05"))
         expect(review.reason).to include("stopped earlier")
+        expect(review.metadata).not_to have_key("fully_relieved")
+        expect(review.evidence_summary).not_to include("Break ended")
 
         expect(TimekeepingShiftReviewDecision.where(shift_id: shift_id)).to be_empty
         expect(TimekeepingRecoveryEvent.where(shift_id: shift_id)).to be_empty
@@ -233,6 +235,14 @@ RSpec.describe "Kiosk I stopped earlier", type: :request do
         expect(response).to have_http_status(:unprocessable_entity)
         expect(response.parsed_body["code"]).to eq("invalid_clock_out_time")
 
+        # An impossible date is refused, never rolled to Dec 1; so is a time with no offset.
+        stopped_earlier(shift_id, { action_key: "se-nov31", clocked_out_at: "2026-11-31T16:00:00+10:00" })
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["code"]).to eq("invalid_clock_out_time")
+        stopped_earlier(shift_id, { action_key: "se-no-offset", clocked_out_at: "2026-12-07T16:00:00" })
+        expect(response).to have_http_status(:unprocessable_entity)
+        expect(response.parsed_body["code"]).to eq("invalid_clock_out_time")
+
         stopped_earlier(shift_id, { action_key: "se-break-details", clocked_out_at: iso("2026-12-07 16:00"),
                                     break_ended_at: iso("2026-12-07 15:00") })
         expect(response).to have_http_status(:conflict)
@@ -245,7 +255,7 @@ RSpec.describe "Kiosk I stopped earlier", type: :request do
         expect(TimekeepingShiftException.where(shift_id: shift_id)).to be_empty
         expect(TimekeepingClockAction.where(action_key: %w[se-early se-in-break se-break-details]).pluck(:outcome_kind).uniq)
           .to eq([ "rejected" ])
-        expect(TimekeepingClockAction.where(action_key: %w[se-future se-bad])).to be_empty
+        expect(TimekeepingClockAction.where(action_key: %w[se-future se-bad se-nov31 se-no-offset])).to be_empty
       end
     end
 
@@ -365,7 +375,8 @@ RSpec.describe "Kiosk I stopped earlier", type: :request do
           worked_seconds: (8 * 3600) - (40 * 60), unpaid_break_seconds: 40 * 60)
         review = TimekeepingShiftException.find_by!(shift_id: shift_id, exception_type: "stale_shift_review")
         expect(review.metadata).to include("action_kind" => "break_end_clock_out", "break_id" => break_id.to_s,
-          "worker_answer" => "stopped_earlier", "stated_break_ended_at" => iso("2026-12-07 12:40"))
+          "worker_answer" => "stopped_earlier", "stated_break_ended_at" => iso("2026-12-07 12:40"), "fully_relieved" => true)
+        expect(review.evidence_summary).to include("Break ended at a stated 12:40 PM; fully off duty: yes.")
         audit = AuditLog.where(record_type: "TimekeepingShift", record_id: shift_id, action: "timekeeping_kiosk#clock_out").sole
         expect(audit.metadata).to include("active_break_id" => break_id.to_i, "fully_relieved" => true,
           "stated_break_ended_at" => guam.parse("2026-12-07 12:40").utc.iso8601(6))

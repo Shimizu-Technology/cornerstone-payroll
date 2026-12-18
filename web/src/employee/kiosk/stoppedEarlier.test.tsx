@@ -17,6 +17,7 @@ import {
 } from '../kiosk-api';
 import { initialModel, kioskReducer, screenKey, workerState, type KioskModel, type Session } from './state';
 import {
+  ceilIsoMinute,
   ceilMinute,
   floorMinute,
   initialBreakEnd,
@@ -144,6 +145,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  Reflect.deleteProperty(window, 'matchMedia');
   cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -162,6 +164,17 @@ describe('the picker arithmetic', () => {
     });
     expect(ceilMinute(Date.parse('2026-12-07T08:00:00+10:00'))).toBe(Date.parse('2026-12-07T08:00:00+10:00'));
     expect(floorMinute(Date.parse('2026-12-07T08:00:59+10:00'))).toBe(Date.parse('2026-12-07T08:00:00+10:00'));
+  });
+
+  it('rounds a microsecond past a whole minute up, and keeps an exact whole minute', () => {
+    expect(ceilIsoMinute('2026-12-07T08:00:00.000001+10:00')).toBe(Date.parse('2026-12-07T08:01:00+10:00'));
+    expect(ceilIsoMinute('2026-12-07T08:00:00.000000+10:00')).toBe(Date.parse('2026-12-07T08:00:00+10:00'));
+    expect(ceilIsoMinute('2026-12-07T08:00:00+10:00')).toBe(Date.parse('2026-12-07T08:00:00+10:00'));
+    expect(ceilIsoMinute('2026-12-07T08:00:00.001+10:00')).toBe(Date.parse('2026-12-07T08:01:00+10:00'));
+    expect(ceilIsoMinute(null)).toBeNull();
+    const bounds = stopEarlierBounds({ ...worker, stop_earlier: { earliest_stop_at: '2026-12-07T08:00:00.000001+10:00' } },
+      Date.parse('2026-12-07T18:05:42+10:00'));
+    expect(bounds?.stopMin).toBe(Date.parse('2026-12-07T08:01:00+10:00'));
   });
 
   it('falls back to clock-in, and offers nothing when clocked out or before the server time arrives', () => {
@@ -314,7 +327,7 @@ describe('I stopped earlier (AP-2b)', () => {
     expect(call.mock.calls[0][2].fullyRelieved).toBeUndefined();
   });
 
-  it('is offered as "No, I stopped earlier" on the stale-shift check', async () => {
+  it('is offered as "I stopped earlier" on the stale-shift check', async () => {
     await boot(session({ active_shift: { ...SHIFT, open_check: { state: 'stale', reason: 'elapsed', open_seconds: 36_300 } } as KioskWorker['active_shift'] }));
     expect(heading()).toBe('Are you still working?');
     await tapEl(q('[data-kiosk-answer="stopped-earlier"]'));
@@ -334,6 +347,37 @@ describe('I stopped earlier (AP-2b)', () => {
     expect(call).toHaveBeenCalledTimes(2);
     expect(call.mock.calls[1][2].actionKey).toBe(call.mock.calls[0][2].actionKey);
     expect(heading()).toContain('Saved.');
+  });
+
+  it.each([
+    ['Exit', () => q('[data-kiosk-exit]')],
+    ["This isn't me", () => screen.getByRole('button', { name: "This isn't me. Clear the screen." })],
+  ])('%s after a dropped save says "We don\'t know", never "Nothing was changed"', async (_name, control) => {
+    await boot(session());
+    await openFromWorker();
+    await pickStopAndConfirm();
+    vi.spyOn(kioskApi, 'stoppedEarlier').mockRejectedValueOnce(new KioskNetworkError('offline', false));
+    await tapEl(q('[data-kiosk-early-save]'));
+    expect(screen.getByText("We can't tell if it saved.")).toBeTruthy();
+    fireEvent.click(control() as HTMLElement);
+    await flush();
+    expect(q('main[data-kiosk-screen="idle"]')).toBeTruthy();
+    expect(document.body.textContent).toContain("We don't know if your clock-out was saved.");
+    expect(document.body.textContent).not.toMatch(/Nothing was (changed|saved)/);
+  });
+
+  it('a time-out after a dropped save says "We don\'t know", never "Nothing was changed"', async () => {
+    await boot(session());
+    await openFromWorker();
+    await pickStopAndConfirm();
+    vi.spyOn(kioskApi, 'stoppedEarlier').mockRejectedValueOnce(new KioskNetworkError('offline', false));
+    await tapEl(q('[data-kiosk-early-save]'));
+    await flush(46_000);
+    expect(q('[data-kiosk-still-here]')).toBeTruthy();
+    await flush(25_000);
+    expect(q('main[data-kiosk-screen="idle"]')).toBeTruthy();
+    expect(document.body.textContent).toContain("We don't know if your clock-out was saved.");
+    expect(document.body.textContent).not.toMatch(/Nothing was (changed|saved)/);
   });
 
   it('shows a refusal in plain words, keeps the worker clocked in, and uses a new key next time', async () => {
@@ -362,6 +406,51 @@ describe('I stopped earlier (AP-2b)', () => {
     await tapEl(q('[data-kiosk-early-save]'));
     expect(heading()).toBe('Were you completely off duty for your entire lunch break?');
     expect(call).toHaveBeenCalledTimes(1);
+    await tapEl(q('[data-kiosk-answer="no-work"]'));
+    expect(heading()).toBe('When did you stop working?');
+    await tapEl(q('[data-kiosk-early-next]'));
+    // The confirmation shows the answer, and the server's question no longer shows.
+    expect(q('[data-kiosk-early-confirm="meal"]')?.textContent).toContain('Yes');
+    expect(q('[data-kiosk-notice]')).toBeNull();
+    await tapEl(q('[data-kiosk-early-save]'));
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(call.mock.calls[1][2]).toMatchObject({ fullyRelieved: true });
+    expect(call.mock.calls[1][2].breakEndedAt).toBeTruthy();
+    expect(heading()).toContain('Saved.');
+  });
+
+  it('sends "No" when the server asks the lunch question and the worker answers it', async () => {
+    await boot(onLunch());
+    await openFromWorker();
+    await tapEl(step('tenDown'));
+    await tapEl(q('[data-kiosk-early-next]'));
+    await tapEl(q('[data-kiosk-early-next]'));
+    const call = vi.spyOn(kioskApi, 'stoppedEarlier')
+      .mockRejectedValueOnce(new KioskApiError('meal', 422, 'meal_relief_required'))
+      .mockResolvedValueOnce(saved());
+    await tapEl(q('[data-kiosk-early-save]'));
+    await tapEl(q('[data-kiosk-answer="some-work"]'));
+    await tapEl(q('[data-kiosk-early-next]'));
+    expect(q('[data-kiosk-early-confirm="meal"]')?.textContent).toContain('No');
+    await tapEl(q('[data-kiosk-early-save]'));
+    expect(call.mock.calls[1][2]).toMatchObject({ fullyRelieved: false });
+    expect(heading()).toContain('Saved.');
+  });
+
+  it('Exit in "Still here?" after a save never says "Change nothing" or "Nothing was changed"', async () => {
+    await boot(session());
+    await openFromWorker();
+    await pickStopAndConfirm();
+    vi.spyOn(kioskApi, 'stoppedEarlier').mockResolvedValue(saved());
+    await tapEl(q('[data-kiosk-early-save]'));
+    await flush(46_000);
+    const dialog = q('[data-kiosk-still-here]');
+    expect(dialog).toBeTruthy();
+    expect(dialog?.textContent).not.toContain('Change nothing');
+    fireEvent.click(q('.k-dialog-exit') as HTMLElement);
+    await flush();
+    expect(q('main[data-kiosk-screen="idle"]')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Nothing was (changed|saved)|Change nothing/);
   });
 
   it('"This isn\'t me" after a save never says nothing was saved', async () => {
@@ -391,6 +480,20 @@ describe('I stopped earlier (AP-2b)', () => {
     expect(document.body.textContent).not.toMatch(/Nothing was (changed|saved)/);
   });
 
+  it('locks Save again when the step changes, so a double tap on Next cannot save', async () => {
+    await boot(session());
+    await openFromWorker();
+    const call = vi.spyOn(kioskApi, 'stoppedEarlier').mockResolvedValue(saved());
+    await tapEl(q('[data-kiosk-early-next]'));
+    expect(heading()).toBe('Save this stop time?');
+    // The second tap of a double tap: Save just replaced Next and is locked.
+    fireEvent.click(q('[data-kiosk-early-save]') as HTMLElement);
+    await flush();
+    expect(call).not.toHaveBeenCalled();
+    await tapEl(q('[data-kiosk-early-save]'));
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
   it('Back walks back through the steps and then to the actions, with nothing saved', async () => {
     await boot(session());
     await openFromWorker();
@@ -400,6 +503,28 @@ describe('I stopped earlier (AP-2b)', () => {
     await tapEl(q('[data-kiosk-back]'));
     expect(q('[data-kiosk-screen="worker"]')).toBeTruthy();
     expect(kioskApi.endSession).not.toHaveBeenCalled();
+  });
+
+  // jsdom has no matchMedia: this one is a 390 px portrait phone.
+  it.each([
+    ['three break types', { break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'] as KioskWorker['break_types'] }],
+    ['Switch work', {
+      allowed_work_categories: [{ id: '40', name: 'Line cook' }, { id: '41', name: 'Prep' }],
+      work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T08:00:00+10:00', min_segment_seconds: 60 },
+    } as Partial<KioskWorker>],
+  ])('on a phone with %s, stays reachable from band B beside Exit, clear of band A', async (_name, over) => {
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width: 599px') && !query.includes('max-height'), media: query,
+      addEventListener: () => undefined, removeEventListener: () => undefined,
+    })) as unknown as typeof window.matchMedia;
+    await boot(session(over));
+    const entry = q('[data-kiosk-action="stoppedEarlier"]');
+    expect(entry).toBeTruthy();
+    expect(entry?.closest('[data-band="B"] .k-slot-l')).toBeTruthy();
+    expect(entry?.closest('[data-band="A"]')).toBeNull();
+    expect(entry?.closest('[data-kiosk-zone="info"]')).toBeNull();
+    await openFromWorker();
+    expect(heading()).toBe('When did you stop working?');
   });
 
   it('is not offered to a worker who is clocked out', async () => {

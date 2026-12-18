@@ -147,6 +147,24 @@ for (const size of SIZES) {
       expect(errors).toEqual([]);
     });
 
+    test('with a busy band A (Switch work, three breaks) it stays reachable without moving the actions', async ({ page }) => {
+      const errors = collectErrors(page);
+      for (const [worker, name] of [['switchEarly', '13-switch-entry'], ['threeBreaksEarly', '14-three-breaks-entry']] as const) {
+        await openKiosk(page, { worker });
+        await signIn(page);
+        await screenIs(page, 'worker');
+        const entry = page.locator('[data-kiosk-action="stoppedEarlier"]');
+        await expect(entry).toBeVisible();
+        // On a phone it sits in band B beside Exit; on a tablet beside the status chip.
+        const where = size.tag === '@kiosk-phone' ? '[data-band="B"] [data-kiosk-action="stoppedEarlier"]' : '[data-kiosk-zone="info"] [data-kiosk-action="stoppedEarlier"]';
+        await expect(page.locator(where)).toBeVisible();
+        await shot(page, size.name, name);
+        await step(page, '[data-kiosk-action="stoppedEarlier"]', 'stoppedEarlier');
+        await expect(heading(page)).toHaveText('When did you stop working?');
+      }
+      expect(errors).toEqual([]);
+    });
+
     test('"This isn\'t me" after a save never says nothing was saved', async ({ page }) => {
       const errors = collectErrors(page);
       await openKiosk(page, { worker: 'workingEarly' });

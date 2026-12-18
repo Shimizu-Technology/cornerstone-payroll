@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import type { KioskWorker } from '../kiosk-api';
 import { formatClock, formatLongDate, formatWeekday, siteDateKey, t } from './i18n';
 import { Icon } from './icons';
@@ -13,6 +13,7 @@ import {
   toIso,
   type StopEarlierBounds,
 } from './stopEarlier';
+import { useTapGuardHandle } from './tapGuard';
 import type { StoppedEarlierInput } from './useKioskController';
 import { useHeadingFocus } from './view';
 
@@ -107,12 +108,45 @@ export function StoppedEarlierScreen({
   const [breakEnd, setBreakEnd] = useState<number | null>(() => (bounds ? initialBreakEnd(worker, bounds) : null));
   const [stop, setStop] = useState<number | null>(() => (bounds ? bounds.max : null));
   const [relief, setRelief] = useState<boolean | undefined>(undefined);
+  // The server asked the lunch question though this screen didn't (meal_relief_required).
+  const [mealForced, setMealForced] = useState(false);
+  // A notice the worker has since acted on (answered the lunch question, changed the break end).
+  const [settledNotice, setSettledNotice] = useState<WorkerNotice | null>(null);
   const headingRef = useHeadingFocus(focusSeq + (step === 'break' ? 0 : step === 'meal' ? 1 : step === 'stop' ? 2 : 3) * 1000);
+
+  // Each step replaces the buttons in place, so it locks and guards like a new screen (4.22):
+  // a double tap on Next can't land on Save.
+  const { rearm } = useTapGuardHandle();
+  const firstStep = useRef(true);
+  useLayoutEffect(() => {
+    if (firstStep.current) {
+      firstStep.current = false;
+      return;
+    }
+    rearm();
+  }, [step, rearm]);
 
   // The server asked the lunch question after all: ask it, then come back to confirm.
   useEffect(() => {
-    if (notice?.titleKey === 'early.err.meal.t' && onBreak) setStep('meal');
+    if (notice?.titleKey === 'early.err.meal.t' && onBreak) {
+      setMealForced(true);
+      setStep('meal');
+    }
   }, [notice, onBreak]);
+  const asksMeal = (end: number | null): boolean => onBreak && (mealForced || needsMealQuestion(worker, end));
+  // A new break end makes the old lunch answer and the server's question moot.
+  const changeBreakEnd = (ms: number): void => {
+    if (ms === breakEnd) return;
+    setBreakEnd(ms);
+    setRelief(undefined);
+    setMealForced(false);
+    if (notice) setSettledNotice(notice);
+  };
+  const answerMeal = (answer: boolean): void => {
+    setRelief(answer);
+    if (notice) setSettledNotice(notice);
+    setStep('stop');
+  };
 
   if (saved) {
     const at = Date.parse(saved.stoppedAt);
@@ -146,7 +180,7 @@ export function StoppedEarlierScreen({
   const back = (): void => {
     if (busy) return;
     if (step === 'confirm') setStep('stop');
-    else if (step === 'stop' && onBreak) setStep(needsMealQuestion(worker, breakEnd) ? 'meal' : 'break');
+    else if (step === 'stop' && onBreak) setStep(asksMeal(breakEnd) ? 'meal' : 'break');
     else if (step === 'meal') setStep('break');
     else onBack();
   };
@@ -160,7 +194,8 @@ export function StoppedEarlierScreen({
       right={<ExitButton onClick={onExit} />}
     />
   );
-  const noticeBlock = notice ? <div className="k-notice" data-kiosk-notice=""><NoticePanel notice={notice} /></div> : null;
+  const shownNotice = notice && notice !== settledNotice ? notice : null;
+  const noticeBlock = shownNotice ? <div className="k-notice" data-kiosk-notice=""><NoticePanel notice={shownNotice} /></div> : null;
 
   if (!bounds || stop === null) {
     return (
@@ -196,7 +231,7 @@ export function StoppedEarlierScreen({
               className="k-btn k-answer"
               data-lock="fwd"
               data-kiosk-answer="no-work"
-              onClick={() => { setRelief(true); setStep('stop'); }}
+              onClick={() => answerMeal(true)}
             >
               {t('meal.offDuty')}
             </button>
@@ -205,7 +240,7 @@ export function StoppedEarlierScreen({
               className="k-btn k-answer"
               data-lock="fwd"
               data-kiosk-answer="some-work"
-              onClick={() => { setRelief(false); setStep('stop'); }}
+              onClick={() => answerMeal(false)}
             >
               {t('meal.notOffDuty')}
             </button>
@@ -220,7 +255,7 @@ export function StoppedEarlierScreen({
   const now = formatClock(bounds.max, timeZone);
 
   if (step === 'confirm') {
-    const askedMeal = onBreak && needsMealQuestion(worker, breakEnd) && relief !== undefined;
+    const askedMeal = asksMeal(breakEnd) && relief !== undefined;
     return (
       <QuestionFrame
         screen="stoppedEarlier"
@@ -280,9 +315,10 @@ export function StoppedEarlierScreen({
   }
   const next = (): void => {
     if (isBreak) {
-      setBreakEnd(value);
+      const moved = value !== breakEnd;
+      changeBreakEnd(value);
       setStop((current) => clampTime(current ?? bounds.max, Math.max(bounds.stopMin, value), bounds.max));
-      setStep(needsMealQuestion(worker, value) ? 'meal' : 'stop');
+      setStep(onBreak && ((mealForced && !moved) || needsMealQuestion(worker, value)) ? 'meal' : 'stop');
     } else {
       setStop(value);
       setStep('confirm');
@@ -309,7 +345,7 @@ export function StoppedEarlierScreen({
             min={min}
             max={bounds.max}
             disabled={busy}
-            onChange={(ms) => (isBreak ? setBreakEnd(ms) : setStop(ms))}
+            onChange={(ms) => (isBreak ? changeBreakEnd(ms) : setStop(ms))}
           />
           <button type="button" className="k-btn k-btn-in" data-lock="fwd" data-kiosk-early-next="" disabled={busy} onClick={next}>
             {t('early.next')} <Icon name="right" />

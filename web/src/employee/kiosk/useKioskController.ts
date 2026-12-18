@@ -53,6 +53,7 @@ import {
   type Session,
   type StopReason,
   type WorkerNotice,
+  type WorkerState,
 } from './state';
 import { INPUT_LOCK_MS } from './tapGuard';
 import { deadlineFromServer, monotonicNow, serverNowMs, SLEEP_GAP_MS, useSleepGap } from './timers';
@@ -741,41 +742,41 @@ export function useKioskController({
   const serverNow = useCallback(() => serverNowMs(modelRef.current.config.serverClock), []);
 
   // ----- Exits (4.14) -----
+  // The session token whose "I stopped earlier" save may have reached the server (a dropped
+  // connection): its exits say "We don't know if your clock-out was saved", never "Nothing was changed".
+  const stoppedEarlierUncertainRef = useRef<string | null>(null);
+  /** The idle message after a saved switch or earlier stop (none), an uncertain earlier stop, or else `fallback`. */
+  const exitMessage = useCallback((s: WorkerState, fallback: IdleMessage): IdleMessage | null => {
+    if (s.switched || s.stoppedEarly) return null;
+    if (stoppedEarlierUncertainRef.current === s.session.token) return { kind: 'unconfirmed', action: 'clock_out' };
+    return fallback;
+  }, []);
+
   const exit = useCallback(() => {
     const s = modelRef.current.state;
     if (s.kind !== 'worker') return;
     // A saved work switch (AP-2) or earlier stop (AP-2b) did change something: clear like Done after a saved punch.
-    if (s.switched || s.stoppedEarly) {
-      clearToIdle(null, true);
-      return;
-    }
     // Exit on the meal question: the break did NOT end. Everywhere else: nothing was changed.
-    const message: IdleMessage = s.view === 'mealQuestion'
+    clearToIdle(exitMessage(s, s.view === 'mealQuestion'
       ? { kind: 'breakNotEnded' }
-      : { kind: 'done', still: stillKeyFor(s.session.data.worker) };
-    clearToIdle(message, true);
-  }, [clearToIdle]);
+      : { kind: 'done', still: stillKeyFor(s.session.data.worker) }), true);
+  }, [clearToIdle, exitMessage]);
 
   const notMe = useCallback(() => {
     const s = modelRef.current.state;
     if (s.kind !== 'worker') return;
     // After a saved work switch (AP-2) or earlier stop (AP-2b), "Nothing was saved" would be untrue.
-    clearToIdle(s.switched || s.stoppedEarly ? null : { kind: 'notMe' }, true);
-  }, [clearToIdle]);
+    clearToIdle(exitMessage(s, { kind: 'notMe' }), true);
+  }, [clearToIdle, exitMessage]);
 
   /** The session timed out (Still here ran out, or the server session lapsed). */
   const timeOut = useCallback((endServer: boolean) => {
     const s = modelRef.current.state;
     if (s.kind !== 'worker') return;
-    if (s.switched || s.stoppedEarly) {
-      clearToIdle(null, endServer);
-      return;
-    }
-    const message: IdleMessage = viewOf(s) === 'mealQuestion'
+    clearToIdle(exitMessage(s, viewOf(s) === 'mealQuestion'
       ? { kind: 'breakNotEnded' }
-      : { kind: 'privacy', still: stillKeyFor(s.session.data.worker) };
-    clearToIdle(message, endServer);
-  }, [clearToIdle]);
+      : { kind: 'privacy', still: stillKeyFor(s.session.data.worker) }), endServer);
+  }, [clearToIdle, exitMessage]);
 
   /** Leaving the "we don't know" card: the tablet keeps trying, unattended, on the grant (4.15). */
   const leaveFailed = useCallback((endServer: boolean) => {
@@ -961,6 +962,7 @@ export function useKioskController({
       .then((res) => {
         if (epochRef.current !== epoch) return;
         stoppedEarlierKeyRef.current = null;
+        stoppedEarlierUncertainRef.current = null;
         send({
           type: 'STOPPED_EARLIER_OK',
           token: s.session.token,
@@ -977,8 +979,11 @@ export function useKioskController({
           timeOut(false);
           return;
         }
-        // Only a dropped connection keeps the key: the stop may have saved.
-        if (!(err instanceof KioskNetworkError)) stoppedEarlierKeyRef.current = null;
+        // Only a dropped connection keeps the key: the stop may have saved. Until a save succeeds,
+        // leaving says "We don't know", not "Nothing was changed"; a later refusal doesn't settle it,
+        // since the dropped save may be why a changed time is refused.
+        if (err instanceof KioskNetworkError) stoppedEarlierUncertainRef.current = s.session.token;
+        else stoppedEarlierKeyRef.current = null;
         send({ type: 'NOTICE', notice: stoppedEarlierNotice(code, err instanceof KioskNetworkError) });
       })
       .finally(() => {
@@ -1462,15 +1467,12 @@ export function useKioskController({
       return;
     }
     if (s.kind !== 'worker') return;
-    if (s.switched) {
-      clearToIdle(null, true);
-      return;
-    }
+    // After a saved work switch or earlier stop, something was changed: say nothing on idle.
     // OK at the time limit, or Exit: nothing was changed.
-    clearToIdle(s.view === 'mealQuestion' && !s.stillHere?.limit
+    clearToIdle(exitMessage(s, s.view === 'mealQuestion' && !s.stillHere?.limit
       ? { kind: 'breakNotEnded' }
-      : { kind: 'done', still: stillKeyFor(s.session.data.worker) }, true);
-  }, [clearToIdle, leaveFailed]);
+      : { kind: 'done', still: stillKeyFor(s.session.data.worker) }), true);
+  }, [clearToIdle, exitMessage, leaveFailed]);
 
   // Any touch on a worker screen is activity; with under 60 s left it also extends in the background (7.1).
   // On the success screen a touch restarts the 15 s, but not during its first second (4.12, R3-N3).

@@ -1001,7 +1001,7 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-early-summary { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: var(--k-fs-body); }
 .k-early-open { margin-top: 12px; align-self: flex-start; }
 /* Beside the status chip: the row is as tall as the chip with its margin, so it adds no height. */
-.k-status-row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; column-gap: 12px; }
+.k-status-row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; column-gap: 12px; row-gap: 8px; }
 .k-status-row > .k-early-open { margin-top: 0; flex: 0 0 auto; }
 @media (max-width: 599px) {
   [data-kiosk-screen="stoppedEarlier"].k-wk-q > .k-info { min-height: 0; }

@@ -221,16 +221,21 @@ export function WorkerScreen({
   const noticeAbove = landscape || phone;
 
   // "I stopped earlier" (AP-2b) sits beside the status chip in the information column, which
-  // nothing lands on (4.22), on the chip's own row so band A never moves for it. Band B's left half is no place for it: Undo, Back and Continue land there.
-  // On a phone the column shares the height with band A, so it shows only when band A and the
-  // notice slot leave it room; there the stale-shift and short-shift checks still offer it.
+  // nothing lands on (4.22), on the chip's own row so band A never moves for it. On a phone the
+  // column shares the height with band A, so with a busy band A (three breaks, Switch work) or a
+  // notice it moves to band B's empty left half instead, where nothing lands without a notice
+  // (Undo leaves one) and its forward lock covers Back from the picker. Only with that half
+  // taken too (pay stub) does it stay in the column.
   const earlyOffered = busy && Boolean(onStoppedEarlier && worker.active_shift);
   const roomy = !phone && !compact;
-  const earlyInInfo = earlyOffered && !shortLandscape && (roomy || (!notice && !cutoffNotice && !threeBreaks && !switchOffered));
+  const bandBFree = !onPayStub && !switchInBandB;
+  const infoFits = roomy || (!shortLandscape && !notice && !cutoffNotice && !threeBreaks && !switchOffered);
+  const earlyInInfo = earlyOffered && (infoFits || (!bandBFree && !shortLandscape && !notice));
+  const earlyInBandB = earlyOffered && !earlyInInfo && bandBFree && !notice;
   const earlyButton = earlyOffered && onStoppedEarlier ? (
     <button
       type="button"
-      className="k-btn k-btn-line k-btn-small k-early-open"
+      className={earlyInBandB ? 'k-btn k-btn-exit' : 'k-btn k-btn-line k-btn-small k-early-open'}
       data-lock="fwd"
       data-kiosk-action="stoppedEarlier"
       onClick={onStoppedEarlier}
@@ -373,7 +378,7 @@ export function WorkerScreen({
         <div className="k-a-lift" aria-hidden="true" />
         {/* Band B's empty left half, so the actions above never move for it (4.22, UI-07). */}
         <BottomRow
-          left={onPayStub ? <PayStubButton busy={payStubBusy} onClick={onPayStub} /> : switchInBandB ? switchButton : undefined}
+          left={onPayStub ? <PayStubButton busy={payStubBusy} onClick={onPayStub} /> : switchInBandB ? switchButton : earlyInBandB ? earlyButton : undefined}
           right={<ExitButton onClick={onExit} />}
         />
       </section>

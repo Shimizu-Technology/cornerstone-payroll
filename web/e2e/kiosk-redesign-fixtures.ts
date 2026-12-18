@@ -178,6 +178,19 @@ export const WORKERS = {
     active_shift: shift('2026-12-07T08:48:00+10:00'),
     stop_earlier: { earliest_stop_at: '2026-12-07T08:48:00.000000+10:00' },
   },
+  // A busy band A on a phone: "I stopped earlier" moves to band B beside Exit (AP-2b).
+  switchEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T05:00:00+10:00', min_segment_seconds: 60 },
+    stop_earlier: { earliest_stop_at: '2026-12-07T05:00:00.000000+10:00' },
+  },
+  threeBreaksEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'],
+    stop_earlier: { earliest_stop_at: '2026-12-07T05:00:00.000000+10:00' },
+  },
   // A meal of 28:50 at sign-in: no question, so the server's 422 opens it (W3's over-30 retry).
   meal28: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: breakAt('unpaid_meal', '2026-12-07T08:31:10+10:00') },
 } satisfies Record<string, Record<string, unknown>>;
@@ -348,7 +361,8 @@ async function handle(route: Route, holder: Holder): Promise<void> {
   if (/^\/shifts\/[^/]+\/stopped_earlier$/.test(path)) {
     const stop = typeof body?.clocked_out_at === 'string' ? body.clocked_out_at : NOW;
     const breakEnd = typeof body?.break_ended_at === 'string' ? body.break_ended_at : null;
-    return json(200, {
+    if (state.netDown) return abort();
+    const result = () => json(200, {
       action: 'stopped_earlier',
       action_key: typeof body?.action_key === 'string' ? body.action_key : 'k',
       saved: true,
@@ -360,6 +374,11 @@ async function handle(route: Route, holder: Holder): Promise<void> {
       undo_available: false,
       review_exceptions: [{ id: '1', exception_type: 'stale_shift_review' }],
     });
+    if (state.holdPunches) {
+      state.held.push(result);
+      return undefined;
+    }
+    return result();
   }
   if (path === '/sessions/end' || path.startsWith('/actions/')) return json(202, {});
   if (path === '/sessions/extend') {
