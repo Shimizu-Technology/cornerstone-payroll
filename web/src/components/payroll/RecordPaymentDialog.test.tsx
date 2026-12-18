@@ -160,6 +160,18 @@ it('shows an error on a real 404 when remittance recording is switched on', asyn
   expect((await screen.findByRole('alert')).textContent).toContain('Remittance recording is off for this client');
 });
 
+it('keeps the recording panel visible when a subsequent refresh fails with a non-404 error', async () => {
+  const enabledCenter = { ...center, remittance_recording_enabled: true };
+  get.mockResolvedValueOnce(recording).mockRejectedValueOnce(new ApiError('Temporary server error', 500));
+  const { rerender } = render(<RemittanceRecordingPanel center={enabledCenter} onUpdated={vi.fn()} />);
+  expect(await screen.findByRole('button', { name: 'Record payment' })).toBeTruthy();
+
+  rerender(<RemittanceRecordingPanel center={{ ...enabledCenter }} onUpdated={vi.fn()} />);
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  expect((await screen.findByRole('status')).textContent).toContain('Temporary server error');
+  expect(screen.getByRole('button', { name: 'Record payment' })).toBeTruthy();
+});
+
 it('exposes withdrawal when unresolved proof appears with recording switched off', async () => {
   const onUpdated = vi.fn();
   const { rerender } = render(<RemittanceRecordingPanel center={{ ...center, remittance_recording_enabled: false }} onUpdated={onUpdated} />);

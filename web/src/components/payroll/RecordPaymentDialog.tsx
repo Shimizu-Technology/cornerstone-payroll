@@ -115,7 +115,7 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
     }).catch((caught: unknown) => {
       if (controller.signal.aborted) return;
       setLoadingMore(false);
-      setRecording(null);
+      if (caught instanceof ApiError && caught.status === 404) setRecording(null);
       setNotice(message(caught));
     });
     return () => controller.abort();
@@ -163,7 +163,6 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
       if (!controller.signal.aborted) onUpdated(response.payroll_liability_center);
     }).catch(() => {
       if (!controller.signal.aborted) {
-        if (recording.withdraw_only) setRefresh((value) => value + 1);
         setNotice(`${status} Refresh the Liability Center for updated balances.`);
       }
     });
