@@ -70,13 +70,30 @@ class CheckRegisterService
       amount: item.net_pay,
       register_date: item.pay_period.pay_date,
       planned_on: item.pay_period.pay_date,
-      printed_on: item.check_printed_at && PayrollBusinessClock.date_for(item.check_printed_at),
+      printed_on: (printed_at = printed_at_for_current_number(item)) && PayrollBusinessClock.date_for(printed_at),
       issued_on: issued_event&.effective_on,
       issued_by: issued_event&.user&.name,
       issuance_method: issued_event&.evidence_type,
       issuance_reference: issued_event&.evidence_reference,
       previous_check_numbers: item.check_events.map(&:check_number).compact.uniq - [ item.check_number ]
     )
+  end
+
+  # When this paycheck was printed under its current number. A correction can
+  # renumber a printed, unissued paycheck to match the stock, and
+  # check_printed_at stays from the old number; only a print event recorded
+  # for the current number makes the register say Printed. A paycheck with no
+  # print events at all (recorded before they existed) keeps check_printed_at.
+  def printed_at_for_current_number(item)
+    prints = item.check_events.select { |event| event.event_type == "printed" }
+    return item.check_printed_at if prints.empty?
+
+    current = prints.select { |event| event.check_number.to_s == item.check_number.to_s }
+    return if current.empty?
+    # Every print was of this number, so check_printed_at is its first print.
+    return item.check_printed_at if current.size == prints.size
+
+    current.map(&:created_at).min
   end
 
   # A non-paycheck payment is issued when it is marked paid; until then its

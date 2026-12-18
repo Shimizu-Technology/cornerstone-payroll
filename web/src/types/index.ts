@@ -2898,11 +2898,13 @@ export interface NextCheckNumberSource {
   highest_used_link: { path: string; label: string } | null;
   last_change: {
     at: string;
-    by: string | null;
+    /** Only for staff who may read audit history. */
+    by?: string | null;
     before: number | null;
     after: number | null;
     how: 'set_in_check_printing_setup' | 'confirmed_while_saving_a_check';
-    reason: string | null;
+    /** Only for staff who may read audit history. */
+    reason?: string | null;
   } | null;
 }
 

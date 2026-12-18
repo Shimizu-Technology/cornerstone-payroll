@@ -244,6 +244,18 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(company.reload.next_check_number).to eq(3146)
     end
 
+    it "saves the number without surrounding spaces, keeping leading zeros, on create and edit" do
+      create_payment({ check_number: " 3001 " })
+      expect(response).to have_http_status(:created)
+      check = NonEmployeeCheck.find(response.parsed_body.dig("non_employee_check", "id"))
+      expect(check.check_number).to eq("3001")
+
+      patch "/api/v1/admin/non_employee_checks/#{check.id}", params: { non_employee_check: { check_number: " 003002\t" } }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(check.reload.check_number).to eq("003002")
+      expect(company.reload.next_check_number).to eq(3146)
+    end
+
     it "saves a cleared number as a draft that can't be previewed or printed" do
       expect { create_payment({ check_number: "" }) }.to change(NonEmployeeCheck, :count).by(1)
 
@@ -511,6 +523,16 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
 
       create_payment(vendor.merge(payment_date: "2026-12-19"))
       expect(response).to have_http_status(:created)
+    end
+
+    it "matches a payee stored with tabs or other whitespace around it" do
+      standalone_check(check_type: "vendor", payment_period_type: "none", payable_to: "\tIsland \t Supply\t", amount: 40,
+        payment_date: Date.new(2026, 12, 18))
+
+      create_payment({ check_type: "vendor", payment_period_type: "none", payable_to: "island supply", amount: 40, check_number: "" })
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("possible_duplicate_payment")
     end
 
     it "matches a payment for the same pay period" do

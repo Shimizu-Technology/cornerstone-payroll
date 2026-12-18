@@ -33,7 +33,7 @@ import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
 import { appScroller } from '@/lib/app-scroll';
 import { CheckNumberSuggestionField } from '@/components/checks/CheckNumberSuggestionField';
 import { PaymentSaveQuestionPanel } from '@/components/checks/PaymentSaveQuestionPanel';
-import { answerOptions, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from '@/components/checks/paymentSaveQuestions';
+import { answerOptions, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from '@/components/checks/paymentSaveQuestions';
 import { useCheckNumberSuggestion } from '@/components/checks/useCheckNumberSuggestion';
 
 const CHECK_TYPE_LABELS: Record<NonEmployeeCheckType, string> = {
@@ -238,6 +238,11 @@ export function ChecksPayments() {
     setQuestion(null);
     setForm(update);
   }, []);
+  // The form as it is now. A save's answer (a question, a replacement
+  // number) belongs to the values that were submitted: if the form changed
+  // while the save was pending, the answer is dropped.
+  const formRef = useRef(form);
+  formRef.current = form;
   // Offer the suggested next number in an empty paper-check field, without
   // overwriting a number the person typed or cleared while it loaded
   // (refresh resolves to null then).
@@ -364,6 +369,7 @@ export function ChecksPayments() {
     }
 
     const saveOptions = { ...options, ...(form.payment_method === 'check' ? suggestionOption(form.check_number, suggestedNumber) : {}) };
+    const submitted = form;
     setCreating(true);
     try {
       const response = await nonEmployeeChecksApi.create(payload, saveOptions);
@@ -378,12 +384,22 @@ export function ChecksPayments() {
       await Promise.all([loadChecks(), loadLiabilities()]);
     } catch (err) {
       const asked = paymentSaveQuestionFromError(err);
+      if (asked && formRef.current !== submitted) {
+        // The question was about values the person has since changed.
+        setQuestion(null);
+        setError('Nothing was saved. The form changed while saving; review it and save again.');
+        return;
+      }
+      const counterChanged = asked ? null : counterChangedFromError(err);
       if (asked?.kind === 'suggestion_changed') {
         setSuggestedNumber(asked.suggested);
         setForm(current => ({ ...current, check_number: asked.suggested }));
       }
       if (asked) setQuestion({ question: asked, options });
-      else setError(err instanceof Error ? err.message : 'Failed to create check');
+      else if (counterChanged) {
+        setQuestion(null);
+        setError(counterChanged);
+      } else setError(err instanceof Error ? err.message : 'Failed to create check');
     } finally {
       setCreating(false);
     }
@@ -394,12 +410,17 @@ export function ChecksPayments() {
     void handleCreate(answerOptions(question.question, question.options, reason));
   };
 
-  const openForm = (next: FormState) => {
+  // fillSuggestion false shows the suggested number beside the empty field
+  // (with "Use #N") without writing it in: liability Prepare leaves the
+  // number blank, so saving it as is makes a draft.
+  const openForm = (next: FormState, { fillSuggestion = true }: { fillSuggestion?: boolean } = {}) => {
     setError(null);
     setQuestion(null);
     setShowForm(true);
     setForm(next);
-    if (next.payment_method === 'check' && next.check_number === '') void offerSuggestedNumber();
+    if (next.payment_method !== 'check' || next.check_number !== '') return;
+    if (fillSuggestion) void offerSuggestedNumber();
+    else void refreshSuggestion();
   };
 
   const handleCloneCheck = (check: NonEmployeeCheck) => {
@@ -438,7 +459,7 @@ export function ChecksPayments() {
         service_period: formatDateRange(obligation.period_start, obligation.period_end),
         amount: Math.max(obligation.unreserved_amount, 0).toFixed(2),
       })),
-    });
+    }, { fillSuggestion: false });
     window.requestAnimationFrame(() => appScroller().scrollTo({ top: 0, behavior: 'smooth' }));
   };
 

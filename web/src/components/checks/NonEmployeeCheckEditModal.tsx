@@ -9,7 +9,7 @@ import { NumericInput } from '@/components/ui/numeric-input';
 import { nonEmployeeChecksApi, type PaymentSaveOptions } from '@/services/api';
 import { CheckNumberSuggestionField } from './CheckNumberSuggestionField';
 import { PaymentSaveQuestionPanel } from './PaymentSaveQuestionPanel';
-import { answerOptions, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from './paymentSaveQuestions';
+import { answerOptions, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from './paymentSaveQuestions';
 import { useCheckNumberSuggestion } from './useCheckNumberSuggestion';
 import type { NonEmployeeCheck, NonEmployeeCheckType, PaymentPeriodType } from '@/types';
 import { VoucherLineItemsEditor } from '@/components/checks/VoucherLineItemsEditor';
@@ -161,6 +161,10 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
   // What the server asked instead of saving, and the answers the retry carries.
   const [question, setQuestion] = useState<{ question: PaymentSaveQuestion; options: PaymentSaveOptions } | null>(null);
   const keepQuestionRef = useRef(false);
+  // The form as it is now: a save's question or replacement number belongs
+  // to the submitted values, and is dropped if the form changed meanwhile.
+  const formRef = useRef(form);
+  formRef.current = form;
   const { suggested: suggestedNumber, setSuggested: setSuggestedNumber, refresh: refreshSuggestion, reset: resetSuggestion } = useCheckNumberSuggestion();
 
   // Reset form whenever the modal is opened with a (possibly different) check.
@@ -270,6 +274,7 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
 
     setError(null);
     setSaving(true);
+    let submitted: FormState | null = null;
 
     try {
       const amountNum = parseFloat(form.amount);
@@ -323,18 +328,29 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
       }
 
       const saveOptions = check.check_number ? options : { ...options, ...suggestionOption(form.check_number, suggestedNumber) };
+      submitted = form;
       const res = await nonEmployeeChecksApi.update(check.id, payload, form.reason || undefined, saveOptions);
       onSaved(res.non_employee_check);
       onClose();
     } catch (err) {
       const asked = paymentSaveQuestionFromError(err);
+      if (asked && formRef.current !== submitted) {
+        // The question was about values the person has since changed.
+        setQuestion(null);
+        setError('Nothing was saved. The form changed while saving; review it and save again.');
+        return;
+      }
+      const counterChanged = asked ? null : counterChangedFromError(err);
       if (asked?.kind === 'suggestion_changed') {
         setSuggestedNumber(asked.suggested);
         keepQuestionRef.current = true;
         setForm(p => p && { ...p, check_number: asked.suggested });
       }
       if (asked) setQuestion({ question: asked, options });
-      else setError(err instanceof Error ? err.message : 'Failed to save check');
+      else if (counterChanged) {
+        setQuestion(null);
+        setError(counterChanged);
+      } else setError(err instanceof Error ? err.message : 'Failed to save check');
     } finally {
       setSaving(false);
     }

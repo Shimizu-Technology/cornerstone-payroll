@@ -23,7 +23,7 @@ import { NextCheckNumberAdvancePrompt } from './NextCheckNumberAdvancePrompt';
 import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
 import { CheckNumberSuggestionField } from './CheckNumberSuggestionField';
 import { PaymentSaveQuestionPanel } from './PaymentSaveQuestionPanel';
-import { answerOptions, checkNumberConflictFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion, type RecordLink } from './paymentSaveQuestions';
+import { answerOptions, checkNumberConflictFromError, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion, type RecordLink } from './paymentSaveQuestions';
 import { useCheckNumberSuggestion } from './useCheckNumberSuggestion';
 import { CheckNumberConflictLink } from './CheckNumberConflictLink';
 
@@ -146,6 +146,10 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     setCreateQuestion(null);
     setFormData(update);
   };
+  // The form as it is now: a save's question or replacement number belongs
+  // to the submitted values, and is dropped if the form changed meanwhile.
+  const formDataRef = useRef(formData);
+  formDataRef.current = formData;
   const openCreateForm = async () => {
     setShowForm(true);
     setCreateQuestion(null);
@@ -197,6 +201,16 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const activeAdvance = pendingAdvance && pendingAdvance.drafts === checkNumberDrafts ? pendingAdvance.advance : null;
   const checkNumberDraftsRef = useRef(checkNumberDrafts);
   checkNumberDraftsRef.current = checkNumberDrafts;
+  // Counts the person's edits to each row's check number (typing, reset)
+  // and to the whole worksheet (Discard). A suggestion filled in after any
+  // of them is dropped, even if the field is back to what it was.
+  const rowEditRevisionsRef = useRef<Record<number, number>>({});
+  const worksheetResetRevisionRef = useRef(0);
+  const draftEditRevision = (checkId: number) => `${worksheetResetRevisionRef.current}:${rowEditRevisionsRef.current[checkId] ?? 0}`;
+  const markDraftEdited = (checkId: number) => {
+    viewRevisionRef.current += 1;
+    rowEditRevisionsRef.current = { ...rowEditRevisionsRef.current, [checkId]: (rowEditRevisionsRef.current[checkId] ?? 0) + 1 };
+  };
   const saveCheckNumbersButtonRef = useRef<HTMLButtonElement>(null);
   // Set when Cancel answers the question, so focus goes back to Save check numbers.
   const restoreSaveFocusRef = useRef(false);
@@ -298,6 +312,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       setFormError('Payable To and Amount are required');
       return;
     }
+    const submitted = formData;
     setCreating(true);
     try {
       await nonEmployeeChecksApi.create({
@@ -320,12 +335,22 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       loadChecks();
     } catch (err) {
       const asked = paymentSaveQuestionFromError(err);
+      if (asked && formDataRef.current !== submitted) {
+        // The question was about values the person has since changed.
+        setCreateQuestion(null);
+        setFormError('Nothing was saved. The form changed while saving; review it and save again.');
+        return;
+      }
+      const counterChanged = asked ? null : counterChangedFromError(err);
       if (asked?.kind === 'suggestion_changed') {
         setSuggestedNumber(asked.suggested);
         setFormData((current) => ({ ...current, check_number: asked.suggested }));
       }
       if (asked) setCreateQuestion({ question: asked, options });
-      else setFormError(err instanceof Error ? err.message : 'Failed to create check');
+      else if (counterChanged) {
+        setCreateQuestion(null);
+        setFormError(counterChanged);
+      } else setFormError(err instanceof Error ? err.message : 'Failed to create check');
     } finally {
       setCreating(false);
     }
@@ -449,6 +474,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
 
   const discardCheckNumberChanges = () => {
     viewRevisionRef.current += 1;
+    worksheetResetRevisionRef.current += 1;
     syncDrafts(checks, { keepEdits: false });
     setCheckNumberSaveError(null);
     setCheckNumberConflictLink(null);
@@ -521,15 +547,19 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
         (c.check_type === 'tax_deposit' && !c.remittance_settlement_id &&
           (c.payable_to === 'Treasurer of Guam' || c.payable_to === 'EFTPS - Federal Income Tax')))
   );
-  const fitCheckNeedsNumber = Boolean(fitCheck && !fitCheck.check_number);
+  // A paid or printed FIT check with no number is history: its number is
+  // locked, so Fill in FIT number is never offered for it.
+  const fitCheckNumberLocked = Boolean(fitCheck && (fitCheck.paid_at || fitCheck.printed_at));
+  const fitCheckNeedsNumber = Boolean(fitCheck && !fitCheck.check_number && !fitCheckNumberLocked);
   const noFitCheckNeeded = fitNotice?.scope === listScope;
   const showGenerateFit = !noFitCheckNeeded && payPeriodStatus === 'committed' && (!fitCheck || fitCheckNeedsNumber);
 
   // Fills the suggested next number into this payment's check-number field.
   // Nothing is saved: the number is used only when the person saves the
   // check numbers (and confirms any move of the next check number). A value
-  // the person typed or cleared in that field meanwhile is kept.
-  const fillSuggestedNumber = async (checkId: number, generation: number) => {
+  // the person typed or cleared in that field meanwhile, or a Discard, is
+  // kept: any edit since the request started drops the fill.
+  const fillSuggestedNumber = async (checkId: number, generation: number, revision = draftEditRevision(checkId)) => {
     const before = checkNumberDraftsRef.current[checkId] ?? '';
     let offered: string | null = null;
     try {
@@ -542,7 +572,7 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
       setFitError('Could not load the suggested check number. Type the FIT check number in its field, then save check numbers.');
       return;
     }
-    if ((checkNumberDraftsRef.current[checkId] ?? '') !== before) return;
+    if (draftEditRevision(checkId) !== revision || (checkNumberDraftsRef.current[checkId] ?? '') !== before) return;
     viewRevisionRef.current += 1;
     setCheckNumberDrafts((current) => ((current[checkId] ?? '') === before ? { ...current, [checkId]: offered } : current));
     notify({ tone: 'info', message: `Check #${offered} is filled in for the FIT check. Review it, then save check numbers to use it.` });
@@ -560,13 +590,20 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     setFitError(null);
     try {
       if (fitCheck) {
-        if (!fitCheck.check_number) await fillSuggestedNumber(fitCheck.id, generation);
+        if (fitCheckNeedsNumber) await fillSuggestedNumber(fitCheck.id, generation);
         return;
       }
       const result = await payPeriodsApi.generateFitCheck(payPeriodId);
       if (generation !== runGenerationRef.current) return;
       if (result?.message && result.check_id == null) {
         setFitNotice({ scope: listScope, message: result.message });
+        return;
+      }
+      if (result?.outcome === 'paid_without_number' || result?.outcome === 'printed_without_number') {
+        // Already paid (or printed) without a number: nothing to fill in.
+        setFitNotice({ scope: listScope, message: result.message });
+        onChecksChanged?.();
+        await loadChecks();
         return;
       }
       onChecksChanged?.();
@@ -880,11 +917,11 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                               dirty={checkNumberChanges.some((changed) => changed.id === check.id)}
                               error={checkNumberErrors[check.id]}
                               onChange={(value) => {
-                                viewRevisionRef.current += 1;
+                                markDraftEdited(check.id);
                                 setCheckNumberDrafts((current) => ({ ...current, [check.id]: value }));
                               }}
                               onReset={() => {
-                                viewRevisionRef.current += 1;
+                                markDraftEdited(check.id);
                                 setCheckNumberDrafts((current) => ({ ...current, [check.id]: check.check_number || '' }));
                               }}
                             />
@@ -921,7 +958,9 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                         variant="outline"
                         onClick={() => handlePreviewPdf(check)}
                         disabled={pdfLoading === check.id || (!check.voided && !check.check_number)}
-                        title={!check.voided && !check.check_number ? 'Add a check number before previewing or printing' : undefined}
+                        title={!check.voided && !check.check_number
+                          ? check.paid_at ? 'Paid without a check number, so there is no check to preview' : 'Add a check number before previewing or printing'
+                          : undefined}
                         className="text-xs px-2 py-1"
                       >
                         {pdfLoading === check.id ? '...' : 'Preview'}

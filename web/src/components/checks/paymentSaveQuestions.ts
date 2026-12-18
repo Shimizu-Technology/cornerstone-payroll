@@ -1,4 +1,4 @@
-import { advanceConfirmation, nextCheckNumberAdvanceFromError, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
+import { advanceConfirmation, nextCheckNumberAdvanceFromError, nextCheckNumberChangedFromError, type NextCheckNumberAdvance } from './nextCheckNumberAdvance';
 import type { PaymentSaveOptions } from '@/services/api';
 
 export interface RecordLink {
@@ -97,6 +97,17 @@ export function paymentSaveQuestionFromError(err: unknown): PaymentSaveQuestion 
     };
   }
   return null;
+}
+
+/**
+ * The message for a save refused because the next check number changed
+ * after the person confirmed moving it (409 next_check_number_changed), or
+ * null. Nothing was saved, and the question and the confirmation it carried
+ * no longer apply: the form drops both, so the next save starts fresh and
+ * asks again against the current counter if it still needs to.
+ */
+export function counterChangedFromError(err: unknown): string | null {
+  return nextCheckNumberChangedFromError(err)?.message ?? null;
 }
 
 /** The answers a retry carries after the person answered question. */

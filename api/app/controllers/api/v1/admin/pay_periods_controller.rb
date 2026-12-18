@@ -1156,6 +1156,10 @@ module Api
         end
 
         FIT_DRAFT_MESSAGE = "FIT tax deposit check saved as a draft without a number. Enter and confirm its check number before printing."
+        FIT_PAID_WITHOUT_NUMBER_MESSAGE = "This pay run's FIT tax deposit check is already paid without a check number. " \
+          "It stays as a record of the payment; a paid check's number can't be added or changed."
+        FIT_PRINTED_WITHOUT_NUMBER_MESSAGE = "This pay run's FIT tax deposit check was printed without a check number, " \
+          "so its number can't be added. Void it and create a new check instead."
 
         # POST /api/v1/admin/pay_periods/:id/generate_fit_check
         def generate_fit_check
@@ -1212,8 +1216,22 @@ module Api
             else
               @skip_default_audit_log = true
             end
+            # A paid (or printed) check with no number is history, not a
+            # draft: its number is locked, so nothing offers to fill one in.
+            if existing.check_number.blank? && (existing.paid_at.present? || existing.printed_at.present?)
+              return render json: {
+                message: existing.paid_at.present? ? FIT_PAID_WITHOUT_NUMBER_MESSAGE : FIT_PRINTED_WITHOUT_NUMBER_MESSAGE,
+                outcome: existing.paid_at.present? ? "paid_without_number" : "printed_without_number",
+                check_id: existing.id,
+                check_number: nil,
+                created: false,
+                number_assigned: false
+              }
+            end
+
             return render json: {
               message: existing.check_number.present? ? "FIT tax deposit check already exists" : FIT_DRAFT_MESSAGE,
+              outcome: existing.check_number.present? ? "existing" : "draft",
               check_id: existing.id,
               check_number: existing.check_number,
               created: false,
@@ -1228,6 +1246,7 @@ module Api
           if fit_check
             render json: {
               message: FIT_DRAFT_MESSAGE,
+              outcome: "draft",
               check_id: fit_check.id,
               check_number: fit_check.check_number,
               created: true,

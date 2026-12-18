@@ -615,6 +615,9 @@ module Api
           BLANKABLE_TEXT_FIELDS.each do |field|
             permitted[field] = nil if permitted.key?(field) && permitted[field].blank?
           end
+          # The number is checked stripped, so save it stripped (" 3146 "
+          # becomes "3146"; leading zeros stay, "003146" is kept as typed).
+          permitted[:check_number] = permitted[:check_number].strip if permitted[:check_number].is_a?(String)
 
           permitted
         end

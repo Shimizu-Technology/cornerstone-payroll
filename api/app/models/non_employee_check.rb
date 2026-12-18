@@ -87,11 +87,15 @@ class NonEmployeeCheck < ApplicationRecord
     where.not(id: RemittanceSettlementApplication.active.joins(:settlement)
       .where(remittance_settlements: { payer: %w[client other] }).select(:non_employee_check_id))
   }
-  # A paper check with no number is a draft: it can't be printed or handed
-  # over, so it stays out of transmittals. Electronic payments never carry a
-  # check number and stay in.
+  # An unpaid paper check with no number is a draft: it can't be printed or
+  # handed over, so it stays out of transmittals. A paid one is history (paid
+  # before numbers were required) and stays in, with a blank number, so the
+  # log keeps its amount. Electronic payments never carry a check number and
+  # stay in. Printing still needs a number either way (mark_printed!).
   scope :without_unnumbered_drafts, -> {
-    where("non_employee_checks.payment_method <> 'check' OR NULLIF(BTRIM(non_employee_checks.check_number), '') IS NOT NULL")
+    where("non_employee_checks.payment_method <> 'check' " \
+      "OR NULLIF(BTRIM(non_employee_checks.check_number), '') IS NOT NULL " \
+      "OR non_employee_checks.paid_at IS NOT NULL")
   }
   scope :printed, -> { where.not(printed_at: nil) }
   scope :unprinted, -> { where(printed_at: nil, voided: false) }
@@ -102,8 +106,9 @@ class NonEmployeeCheck < ApplicationRecord
     printed_at.present?
   end
 
+  # The Ruby form of without_unnumbered_drafts: unpaid, paper, no number.
   def unnumbered_draft?
-    payment_method == "check" && check_number.blank?
+    payment_method == "check" && check_number.blank? && paid_at.blank?
   end
 
   def prepared?

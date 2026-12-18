@@ -89,6 +89,26 @@ RSpec.describe "General Transmittals Admin API", type: :request do
       expect(response).to have_http_status(:created)
     end
 
+    it "takes a paid paper check with no number as history and previews it with a blank number" do
+      paid = create(:non_employee_check, :standalone, company: company, payable_to: "Paid Vendor", payment_method: "check",
+        check_number: nil)
+      # Paid before this release, when a number could still be cleared.
+      paid.update_columns(printed_at: 2.days.ago, paid_at: 1.day.ago,
+      paid_by_id: create(:user, company:, organization: company.organization, role: "admin").id)
+
+      post "/api/v1/admin/general_transmittals",
+        params: { general_transmittal: { title: "Paid packet", transmittal_date: "2026-05-02",
+          items: [ { source_type: "NonEmployeeCheck", source_id: paid.id, position: 0 } ] } }
+
+      expect(response).to have_http_status(:created)
+      transmittal = GeneralTransmittal.find(response.parsed_body.dig("general_transmittal", "id"))
+      expect(transmittal.items.sole).to have_attributes(source_id: paid.id, check_number: nil)
+
+      post "/api/v1/admin/general_transmittals/#{transmittal.id}/preview_pdf"
+      expect(response).to have_http_status(:ok)
+      expect(response.body).to start_with("%PDF")
+    end
+
     it "rejects duplicate linked checks in the same transmittal" do
       check = create(:non_employee_check, :standalone, :with_check_number, company: company)
 

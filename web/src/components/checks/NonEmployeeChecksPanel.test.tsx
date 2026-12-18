@@ -427,6 +427,50 @@ describe('NonEmployeeChecksPanel suggested check numbers and duplicates', () => 
       { duplicate_override_reason: 'Amended return', suggested_check_number: '3147' }));
   });
 
+  it('drops a duplicate question about an amount changed while the save was pending', async () => {
+    const pending = deferred<never>();
+    api.create.mockReturnValueOnce(pending.promise);
+    api.create.mockResolvedValueOnce({});
+    await renderChecks();
+    await fillCheck();
+    fireEvent.click(screen.getByRole('button', { name: 'Create Check' }));
+    await waitFor(() => expect(api.create).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByPlaceholderText('Amount *'), { target: { value: '50' } });
+    await act(async () => pending.reject(Object.assign(new Error('dup'), { status: 409, data: {
+      code: 'possible_duplicate_payment', error: 'A Vendor check for $25.00 already exists (#03145).',
+      existing: { id: 77, check_number: '03145', description: 'Vendor check', amount: '25.0',
+        link: { path: '/checks-payments?payment=77', label: 'Open it' } } } })));
+
+    expect(await screen.findByText(/The form changed while saving/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Create anyway' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Create Check' }));
+    await waitFor(() => expect(api.create).toHaveBeenCalledTimes(2));
+    expect(api.create.mock.calls[1][0]).toEqual(expect.objectContaining({ amount: 50 }));
+    expect(api.create.mock.calls[1][1]).not.toHaveProperty('duplicate_override_reason');
+  });
+
+  it('clears the counter question and its confirmation when the next check number moved after confirming', async () => {
+    api.create.mockRejectedValueOnce(Object.assign(new Error('ask'), { status: 409, data: {
+      code: 'next_check_number_advance_confirmation_required', current_next_check_number: 3146, proposed_next_check_number: 3201 } }));
+    api.create.mockRejectedValueOnce(Object.assign(new Error('moved'), { status: 409, data: {
+      code: 'next_check_number_changed', current_next_check_number: 3150,
+      error: "This client's next check number changed to 3150 before you confirmed. Your check numbers were not saved—review the updated list and save again." } }));
+    api.create.mockResolvedValueOnce({});
+    await renderChecks();
+    await fillCheck();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Check #' }), { target: { value: '3200' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Check' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm and save check numbers' }));
+    await waitFor(() => expect(api.create).toHaveBeenCalledTimes(2));
+    expect(api.create.mock.calls[1][1]).toEqual(expect.objectContaining({ expected_next_check_number: 3146 }));
+
+    expect(await screen.findByText(/next check number changed to 3150/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Confirm and save check numbers' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Create Check' }));
+    await waitFor(() => expect(api.create).toHaveBeenCalledTimes(3));
+    expect(api.create.mock.calls[2][1]).toEqual({});
+  });
+
   it('names the record that already uses a number, with a link to it', async () => {
     api.create.mockRejectedValueOnce(Object.assign(new Error('used'), { status: 422, data: {
       code: 'check_number_conflict', error: 'Check number 3147 is already used by the GRT check for November 2026 (#3147). Use a different number.',
@@ -735,6 +779,59 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
     await act(async () => suggestion.resolve({ suggested_check_number: '3147', next_check_number: 3146 }));
 
     expect(fit.value).toBe('3200');
+  });
+
+  it.each([
+    ['typed in, then cleared', (fit: HTMLInputElement) => {
+      fireEvent.change(fit, { target: { value: '9' } });
+      fireEvent.change(fit, { target: { value: '' } });
+    }],
+    ['discarded', () => {
+      fireEvent.change(screen.getByRole('textbox', { name: 'Check number for Synthetic vendor' }), { target: { value: '8105' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    }],
+  ])('does not refill a FIT number the person %s while the suggestion was loading', async (_label, edit) => {
+    const suggestion = deferred<{ suggested_check_number: string; next_check_number: number }>();
+    api.list.mockResolvedValue({ non_employee_checks: [check, fitDraft] });
+    api.nextCheckNumber.mockReturnValueOnce(suggestion.promise);
+    render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Fill in FIT number' }));
+    const fit = screen.getByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement;
+    edit(fit);
+
+    await act(async () => suggestion.resolve({ suggested_check_number: '3147', next_check_number: 3146 }));
+
+    expect(fit.value).toBe('');
+    expect(screen.queryByText(/unsaved check-number change/)).toBeNull();
+  });
+
+  it('never offers Fill in FIT number for a FIT check that is already paid without a number', async () => {
+    const paidFit = { ...fitDraft, printed_at: '2026-11-01T00:00:00Z', paid_at: '2026-11-02T00:00:00Z', check_status: 'paid' } as NonEmployeeCheck;
+    api.list.mockResolvedValue({ non_employee_checks: [check, paidFit] });
+    render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" />);
+
+    await screen.findByRole('textbox', { name: 'Check number for Treasurer of Guam' });
+    expect(screen.queryByRole('button', { name: 'Fill in FIT number' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Generate FIT Check' })).toBeNull();
+    const previews = screen.getAllByRole('button', { name: 'Preview' }) as HTMLButtonElement[];
+    expect(previews[1].disabled).toBe(true);
+    expect(previews[1].title).toBe('Paid without a check number, so there is no check to preview');
+  });
+
+  it('says a paid FIT check without a number is paid when Generate finds one, and fills nothing in', async () => {
+    const paidFit = { ...fitDraft, printed_at: '2026-11-01T00:00:00Z', paid_at: '2026-11-02T00:00:00Z', check_status: 'paid' } as NonEmployeeCheck;
+    api.generateFitCheck.mockResolvedValue({ message: "This pay run's FIT tax deposit check is already paid without a check number.",
+      outcome: 'paid_without_number', check_id: 43, check_number: null, created: false, number_assigned: false });
+    await renderChecks();
+    api.list.mockResolvedValue({ non_employee_checks: [check, paidFit] });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Generate FIT Check' }));
+
+    expect(await screen.findByText(/already paid without a check number/)).toBeTruthy();
+    const fit = await screen.findByRole('textbox', { name: 'Check number for Treasurer of Guam' }) as HTMLInputElement;
+    expect(fit.value).toBe('');
+    expect(api.nextCheckNumber).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Fill in FIT number' })).toBeNull();
   });
 
   it('names and links the record when a saved check number is already used', async () => {

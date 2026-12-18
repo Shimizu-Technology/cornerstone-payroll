@@ -1727,6 +1727,31 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
         "by" => admin_user.name)
     end
 
+    it "leaves out who changed the counter and why for staff without audit history access" do
+      AuditLog.record!(user: admin_user, organization_id: company.organization_id, company_id: company.id,
+        action: "checks#next_check_number_advanced", record_type: "Company", record_id: company.id, subject_name: company.name,
+        metadata: { before_values: { "next_check_number" => 3000 }, after_values: { "next_check_number" => 3001 },
+                    reason: "Used the suggested check number 3000 on a payment" },
+        event_category: "activity")
+      manager_user = User.create!(company:, email: "checks-manager@example.com", name: "Checks Manager",
+        role: "manager", active: true)
+      expect(StaffRolePolicy.allowed?(manager_user, :manage_client_check_settings)).to be(true)
+      expect(StaffRolePolicy.allowed?(manager_user, :view_audit_history)).to be(false)
+      allow_any_instance_of(Api::V1::Admin::ChecksController).to receive(:current_user).and_return(manager_user)
+
+      get "/api/v1/admin/companies/check_settings"
+      expect(response).to have_http_status(:ok)
+      change = response.parsed_body.dig("check_settings", "next_check_number_source", "last_change")
+      expect(change).to include("before" => 3000, "after" => 3001, "how" => "confirmed_while_saving_a_check")
+      expect(change.keys).not_to include("by", "reason")
+
+      patch "/api/v1/admin/companies/check_settings", params: { check_offset_x: 0 }
+      expect(response).to have_http_status(:ok)
+      change = response.parsed_body.dig("check_settings", "next_check_number_source", "last_change")
+      expect(change.keys).not_to include("by", "reason")
+      expect(response.parsed_body.dig("check_settings", "next_check_number")).to eq(3000)
+    end
+
     it "includes the active printer profile when one is selected" do
       profile = PrinterProfile.create!(
         organization: company.organization,

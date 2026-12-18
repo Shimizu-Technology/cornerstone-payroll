@@ -61,7 +61,7 @@ class NonEmployeeCheckDuplicateFinder
     when "year" then scope.where(payment_period_type: "year", tax_year: check.tax_year)
     else
       scope.where(payment_period_type: "none")
-        .where("LOWER(REGEXP_REPLACE(BTRIM(payable_to), '\\s+', ' ', 'g')) = ?", normalized_payee)
+        .where("LOWER(BTRIM(REGEXP_REPLACE(payable_to, '\\s+', ' ', 'g'))) = ?", normalized_payee)
         .where(<<~SQL.squish, payment_date)
           COALESCE(payment_date, (created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Pacific/Guam')::date) = ?
         SQL

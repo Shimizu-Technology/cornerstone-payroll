@@ -407,6 +407,26 @@ RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request 
       )
     end
 
+    it "says an already-paid FIT check with no number is paid, not a draft to number" do
+      create(:payroll_item, company: company, pay_period: pay_period, employee: employee, employment_type: "hourly",
+        withholding_tax: 43.13, additional_withholding: 0, voided: false)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check"
+      fit_check = pay_period.non_employee_checks.find_by!(auto_generated_type: "fit_deposit")
+      expect(fit_check.payroll_liability_check_allocations).to exist
+      # Paid before this release, when a number could still be cleared.
+      fit_check.update_columns(printed_at: 2.days.ago, paid_at: 1.day.ago, paid_by_id: admin_user.id)
+
+      expect { post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check" }
+        .not_to change { [ NonEmployeeCheck.where(pay_period: pay_period).pluck(:id), company.reload.next_check_number ] }
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("outcome" => "paid_without_number", "check_id" => fit_check.id,
+        "check_number" => nil, "created" => false, "number_assigned" => false)
+      expect(response.parsed_body.fetch("message")).to include("already paid without a check number")
+      expect(response.parsed_body.fetch("message")).not_to include("draft")
+      expect(fit_check.reload.check_number).to be_nil
+    end
+
     it "records generating the FIT check in Activity only when one is generated, and numbering only when it is numbered" do
       allow_any_instance_of(Api::V1::Admin::CheckNumbersController).to receive(:current_company_id).and_return(company.id)
       allow_any_instance_of(Api::V1::Admin::CheckNumbersController).to receive(:current_user).and_return(admin_user)

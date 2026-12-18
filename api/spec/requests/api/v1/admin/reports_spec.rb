@@ -597,6 +597,30 @@ RSpec.describe "Api::V1::Admin::Reports", type: :request do
       expect(pdf_text).not_to include("Check for Treasurer of Guam")
     end
 
+    it "keeps a paid paper check with no number in both the preview and the PDF, while an unpaid draft stays out of both" do
+      draft = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Draft Vendor",
+        check_type: "vendor", payment_method: "check", check_number: nil, amount: 12)
+      paid = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Paid Vendor",
+        check_type: "vendor", payment_method: "check", check_number: nil, amount: 14.25, payment_date: pay_period.pay_date)
+      # Paid before this release, when a number could still be cleared.
+      paid.update_columns(printed_at: 2.days.ago, paid_at: 1.day.ago,
+      paid_by_id: create(:user, company:, organization: company.organization, role: "admin").id)
+
+      get "/api/v1/admin/reports/transmittal_preview", params: { pay_period_id: pay_period.id }
+
+      previewed = response.parsed_body["non_employee_checks"]
+      expect(previewed.map { |check| check["id"] }).to include(paid.id)
+      expect(previewed.map { |check| check["id"] }).not_to include(draft.id)
+      expect(previewed.find { |check| check["id"] == paid.id }).to include("check_number" => nil, "amount" => 14.25)
+
+      # A number override sent for the unpaid draft has nothing to label: the draft isn't on the PDF either.
+      pdf = TransmittalLogPdfGenerator.new(pay_period, non_employee_check_numbers: { draft.id => "9999" }).generate
+      pdf_text = PDF::Reader.new(StringIO.new(pdf)).pages.map(&:text).join(" ")
+      expect(pdf_text).to include("Check for Paid Vendor")
+      expect(pdf_text).not_to include("Draft Vendor")
+      expect(pdf_text).not_to include("9999")
+    end
+
     it "saves editable payroll check numbers for generated transmittals" do
       post "/api/v1/admin/reports/transmittal_log_pdf", params: {
         pay_period_id: pay_period.id,

@@ -167,6 +167,35 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
     expect(csv.fetch("8210")["Issue Status"]).to eq("Printed 2026-08-19")
   end
 
+  it "doesn't call a paycheck printed under its new number when only its old number was printed" do
+    item = create(:payroll_item, :with_check, company:, pay_period: period,
+      employee: create(:employee, company:, first_name: "Renumbered", last_name: "Example"), check_number: "8220", net_pay: 900)
+    item.mark_printed!(user: actor)
+    item.update_column(:check_printed_at, Time.utc(2026, 8, 18, 20, 0))
+    # A correction to match the stock keeps check_printed_at from #8220.
+    item.update_column(:check_number, "8221")
+    item.check_events.create!(user: actor, event_type: "renumbered", check_number: "8221", reason: "Matched the check stock")
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    row = response.parsed_body.dig("check_register", "rows").find { |candidate| candidate.fetch("check_number") == "8221" }
+    expect(row).to include("issue_state" => "planned", "issued_on" => nil)
+    expect(row.fetch("previous_check_numbers")).to include("8220")
+
+    get "/api/v1/admin/check_register/export", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    csv = CSV.parse(response.body, headers: true).index_by { |csv_row| csv_row["Check Number"] }
+    expect(csv.fetch("8221")["Issue Status"]).to start_with("Planned")
+
+    # Printed again, under the new number.
+    item.check_events.create!(user: actor, event_type: "printed", check_number: "8221", created_at: Time.utc(2026, 8, 19, 22, 0))
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    row = response.parsed_body.dig("check_register", "rows").find { |candidate| candidate.fetch("check_number") == "8221" }
+    expect(row).to include("issue_state" => "printed", "issue_state_on" => "2026-08-20")
+  end
+
   it "rejects client users" do
     client = create(:user, company:, organization: company.organization, role: "client")
     get "/api/v1/admin/check_register", headers: headers.merge("X-E2E-User-Email" => client.email),

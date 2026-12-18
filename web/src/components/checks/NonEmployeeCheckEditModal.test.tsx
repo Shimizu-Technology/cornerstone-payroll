@@ -69,4 +69,58 @@ describe('NonEmployeeCheckEditModal', () => {
     await user.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(api.update).toHaveBeenCalledWith(9, expect.objectContaining({ check_number: '3147' }), undefined, { suggested_check_number: '3147' }));
   });
+
+  // A fictional unprinted vendor check, so nothing asks before saving.
+  const vendor = { ...printedFit, id: 10, check_number: '3130', payable_to: 'Island Supply', check_type: 'vendor',
+    auto_generated_type: undefined, printed_at: undefined, print_count: 0, check_status: 'unprinted', amount: 25 } as unknown as NonEmployeeCheck;
+  const askAboutDuplicate = () => Object.assign(new Error('dup'), { status: 409, data: {
+    code: 'possible_duplicate_payment', error: 'A Vendor check for $25.00 to Island Supply already exists (#3101).',
+    existing: { id: 12, check_number: '3101', description: 'Vendor check', amount: '25.0', link: { path: '/checks-payments?payment=12', label: 'Open it' } } } });
+
+  it('drops a question about values changed while the save was pending, so it never authorizes the new amount', async () => {
+    let refuse!: (reason: Error) => void;
+    api.update.mockReturnValueOnce(new Promise((_resolve, reject) => { refuse = reject; }));
+    const user = userEvent.setup();
+    renderModal(vendor);
+    const amount = screen.getByPlaceholderText('e.g., 256.78');
+    await user.clear(amount);
+    await user.type(amount, '30');
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+
+    await user.clear(amount);
+    await user.type(amount, '50');
+    refuse(askAboutDuplicate());
+
+    expect(await screen.findByText(/The form changed while saving/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Create anyway' })).toBeNull();
+    api.update.mockRejectedValueOnce(askAboutDuplicate());
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledTimes(2));
+    expect(api.update.mock.calls[1][1]).toEqual(expect.objectContaining({ amount: 50 }));
+    expect(api.update.mock.calls[1][3]).toEqual({});
+  });
+
+  it('clears the counter question and its confirmation when the next check number moved after confirming', async () => {
+    api.update.mockRejectedValueOnce(Object.assign(new Error('ask'), { status: 409, data: {
+      code: 'next_check_number_advance_confirmation_required', current_next_check_number: 3146, proposed_next_check_number: 3201 } }));
+    api.update.mockRejectedValueOnce(Object.assign(new Error('moved'), { status: 409, data: {
+      code: 'next_check_number_changed', current_next_check_number: 3150,
+      error: "This client's next check number changed to 3150 before you confirmed. Your check numbers were not saved—review the updated list and save again." } }));
+    const user = userEvent.setup();
+    renderModal(vendor);
+    const number = screen.getByRole('textbox', { name: 'Check Number' });
+    await user.clear(number);
+    await user.type(number, '3200');
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await user.click(await screen.findByRole('button', { name: 'Confirm and save check numbers' }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledTimes(2));
+    expect(api.update.mock.calls[1][3]).toEqual(expect.objectContaining({ expected_next_check_number: 3146 }));
+
+    expect(await screen.findByText(/next check number changed to 3150/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Confirm and save check numbers' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledTimes(3));
+    expect(api.update.mock.calls[2][3]).toEqual({});
+  });
 });

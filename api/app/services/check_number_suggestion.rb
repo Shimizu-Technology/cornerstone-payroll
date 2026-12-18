@@ -43,8 +43,10 @@ class CheckNumberSuggestion
 
   # Where the client's next check number came from, for Check printing
   # setup: the highest number in use (and what uses it) and the last
-  # recorded change to the counter.
-  def self.source(company)
+  # recorded change to the counter. Who made that change and why come from
+  # the audit log, so they are included only for staff who may read audit
+  # history (`view_audit_history`); everyone else sees when and what changed.
+  def self.source(company, include_audit_detail: false)
     highest = highest_used(company)
     conflict = highest && CheckNumberConflict.find(company:, number: highest.to_s)
     change = AuditLog.where(company_id: company.id, record_type: "Company", record_id: company.id,
@@ -56,12 +58,10 @@ class CheckNumberSuggestion
       highest_used_link: conflict&.link_path && { path: conflict.link_path, label: conflict.link_label },
       last_change: change && {
         at: change.created_at,
-        by: change.user&.name,
         before: change.metadata&.dig("before_values", "next_check_number"),
         after: change.metadata&.dig("after_values", "next_check_number"),
-        how: change.action == "checks#update_next_check_number" ? "set_in_check_printing_setup" : "confirmed_while_saving_a_check",
-        reason: change.metadata&.dig("reason")
-      }
+        how: change.action == "checks#update_next_check_number" ? "set_in_check_printing_setup" : "confirmed_while_saving_a_check"
+      }.merge(include_audit_detail ? { by: change.user&.name, reason: change.metadata&.dig("reason") } : {})
     }
   end
 
