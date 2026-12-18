@@ -113,7 +113,8 @@ function useOpenGroups(userId: number | string | null | undefined, pathname: str
 /** Links whose pages have child pages that belong to other links (Employee app branding vs. /employee-app/rollout). */
 function matchesExactly(href: string): boolean {
   const path = href.split('?')[0];
-  return path === '/app' || path === '/reports' || path.endsWith('/employee-app');
+  // Checks & payments has its own sidebar entry for Saved payees under it.
+  return path === '/app' || path === '/reports' || path === '/checks-payments' || path.endsWith('/employee-app');
 }
 
 function hrefIsActive(href: string, pathname: string): boolean {
