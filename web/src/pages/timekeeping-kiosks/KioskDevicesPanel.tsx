@@ -67,6 +67,8 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
   const managerLocked = isManagerLock(companyPaused);
   const liveDevices = workspace.devices.filter((device) => device.status !== 'revoked');
   const revokedDevices = workspace.devices.filter((device) => device.status === 'revoked');
+  // A company lock has no site of its own: show it in the zone the device rows use.
+  const companyTimeZone = (liveDevices[0] && timeZoneBySite.get(liveDevices[0].site_id)) ?? activeSites[0]?.timezone;
 
   const [busy, setBusy] = useState<{ deviceId: string; action: 'unlock' | 'renew' } | null>(null);
   const busyRef = useRef(false);
@@ -289,7 +291,7 @@ export function KioskDevicesPanel({ workspace, notify, reload, revokingId, onRev
           </p>
           <p className="mt-1 break-words">
             {companyLock?.manager_lock?.locked_by ? `${companyLock.manager_lock.locked_by} locked them` : 'A manager locked them'}
-            {companyLock?.manager_lock?.locked_at ? ` on ${formatDayTime(companyLock.manager_lock.locked_at)}` : ''}.
+            {companyLock?.manager_lock?.locked_at ? ` on ${formatDayTime(companyLock.manager_lock.locked_at, companyTimeZone)}` : ''}.
             {companyLock?.manager_lock?.reason ? ` Reason: ${companyLock.manager_lock.reason}` : ''}
           </p>
           <p className="mt-1">No one can sign in on any tablet. Unlock all time clocks reopens them, and the unlock is recorded.</p>

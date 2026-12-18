@@ -243,6 +243,31 @@ RSpec.describe "Kiosk work category switch", type: :request do
     expect(switches).to be_empty
   end
 
+  it "offers no switch on a break, and an undone break hands it back in the undo response" do
+    clock_in_at("2026-12-07 08:00")
+    expect(start_break_at("2026-12-07 09:00", "paid_rest")).to have_http_status(:created)
+    at("2026-12-07 09:01") { sign_in! }
+    expect(@session.dig("worker", "status")).to eq("on_break")
+    expect(@session.dig("worker", "work_switch")).to be_nil
+    expect(end_break_at("2026-12-07 09:15")).to have_http_status(:ok)
+
+    at("2026-12-07 10:00") do
+      token = sign_in!
+      kiosk_post("breaks/start", { action_key: "bs-undo", break_type: "paid_rest" }, token: token)
+      expect(response).to have_http_status(:created), response.body
+      travel 4.seconds
+      post "/api/v1/kiosk/actions/bs-undo/undo", params: {}.to_json, headers: {
+        "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => @device[:token], "X-Kiosk-Session-Token" => token
+      }
+    end
+    expect(response).to have_http_status(:ok), response.body
+    expect(response.parsed_body).to include("undone" => true, "undone_action" => "break_start")
+    expect(response.parsed_body.dig("worker", "status")).to eq("working")
+    expect(response.parsed_body.dig("worker", "work_switch")).to include(
+      "current_work_category" => { "id" => @category.to_s, "name" => "Line cook" }, "min_segment_seconds" => 60
+    )
+  end
+
   it "stays dark where clock rules are unavailable" do
     shift_id = clock_in_at("2026-12-07 08:00")
     allow(Timekeeping::ClockRules).to receive(:available?).and_return(false)

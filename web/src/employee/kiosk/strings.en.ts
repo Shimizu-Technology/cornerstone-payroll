@@ -331,6 +331,7 @@ export const STRINGS = {
   'stillHere.bodyFailed': "We still don't know if your {action} was saved.",
   'stillHere.limitTitle': 'Please sign in again',
   'stillHere.limit': 'This screen has to close now. Nothing was changed.',
+  'stillHere.limitSaved': 'This screen has to close now. Your work switch is saved.',
   'stillHere.ok': 'OK',
   'stillHere.yes': "Yes, I'm still here",
   'stillHere.unit': 'seconds',

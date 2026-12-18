@@ -902,6 +902,8 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       const banner = await screen.findByTestId('kiosk-manager-lock');
       expect(banner.textContent).toContain('All time clocks are locked');
       expect(banner.textContent).toContain('Mia Santos locked them');
+      // In the site's zone, like the device rows (9:00 AM Guam, whatever the test machine's zone).
+      expect(banner.textContent).toContain('on Mon, Dec 7, 9:00 AM');
       expect(banner.textContent).toContain('Reason: Front tablet is missing');
       // Never the wrong-PIN wording, and Lock all hides while the lock lasts.
       expect(screen.queryByText('All time clocks are paused')).toBeNull();

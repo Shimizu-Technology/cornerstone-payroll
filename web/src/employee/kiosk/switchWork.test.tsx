@@ -154,6 +154,37 @@ describe('switch work mid-shift (AP-2)', () => {
     await tapEl(document.querySelector('[data-kiosk-switch-done]'));
     expect(kioskApi.endSession).toHaveBeenCalledWith('dev-1', 'ses-kai');
     expect(document.querySelector('[data-kiosk-screen="worker"]')).toBeNull();
+    expect(document.querySelector('main[data-kiosk-screen="idle"]')).toBeTruthy();
+    // The switch was saved: the idle screen never says otherwise.
+    expect(document.body.textContent).not.toMatch(/Nothing was (changed|saved)/);
+  });
+
+  it('never says "Nothing was changed" when a saved switch times out', async () => {
+    await boot(workingSession());
+    await openSwitch();
+    vi.spyOn(kioskApi, 'switchWorkCategory').mockResolvedValue(saved());
+    await tapEl(tile('2'));
+    expect(document.querySelector('[data-kiosk-switched]')).toBeTruthy();
+
+    // Still here opens after 45 s without a tap; its time-limit words say the switch is saved.
+    await flush(46_000);
+    expect(document.querySelector('[data-kiosk-still-here]')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Nothing was (changed|saved)/);
+    await flush(25_000);
+    expect(document.querySelector('main[data-kiosk-screen="idle"]')).toBeTruthy();
+    expect(kioskApi.endSession).toHaveBeenCalled();
+    expect(document.body.textContent).not.toMatch(/Nothing was (changed|saved)/);
+  });
+
+  it('"This isn\'t me" after a saved switch never says nothing was saved', async () => {
+    await boot(workingSession());
+    await openSwitch();
+    vi.spyOn(kioskApi, 'switchWorkCategory').mockResolvedValue(saved());
+    await tapEl(tile('2'));
+    fireEvent.click(screen.getByRole('button', { name: "This isn't me. Clear the screen." }));
+    await flush();
+    expect(document.querySelector('main[data-kiosk-screen="idle"]')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Nothing was (changed|saved)/);
   });
 
   it('waits out the first minute after clock-in or the last switch', async () => {

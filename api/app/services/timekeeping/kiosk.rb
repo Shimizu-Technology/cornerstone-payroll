@@ -4433,7 +4433,9 @@ module Timekeeping
     # segment start lets the tablet wait out the 1-minute guard
     # (CategorySwitches::MIN_SEGMENT_SECONDS) instead of tapping into a refusal.
     def kiosk_work_switch_state(company, shift, allowed_categories, timezone)
-      return nil unless shift && allowed_categories.size >= 2 && Timekeeping::ClockRules.available?(company)
+      # Only while working: a break must end before a switch (CategorySwitches), so on a break
+      # the tablet offers none and no switch rows are read.
+      return nil unless shift&.status == "working" && allowed_categories.size >= 2 && Timekeeping::ClockRules.available?(company)
 
       switches = shift.work_category_switches.sort_by { |row| [ row.sequence_number, row.id ] }
       current_id, current_name = Timekeeping::CategorySwitches.current_category(shift, switches)
@@ -4780,9 +4782,10 @@ module Timekeeping
     def build_undo_response_payload(locked_company:, subject:, assignment:, calendar:, policy:, settings:, now:, original_kind:, original_key:)
       active_shift = TimekeepingShift.where(company_id: locked_company.id, clock_subject_id: subject.id)
         .active
-        .includes(:punches, work_choice_record: %i[site work_category schedule review_group])
+        .includes(:punches, :work_category_switches, work_choice_record: %i[site work_category schedule review_group])
         .first
       active_break = active_break_for(locked_company, active_shift)
+      allowed_categories = allowed_work_categories(assignment)
 
       {
         "undone" => true,
@@ -4796,9 +4799,11 @@ module Timekeeping
           ) : nil,
           "active_break" => active_break ? serialize_active_break(active_break, at: now, policy: policy) : nil,
           "assignment_version" => assignment.version,
-          "allowed_work_categories" => allowed_work_categories(assignment),
+          "allowed_work_categories" => allowed_categories,
           **policy.break_configuration(settings.break_types),
-          "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar)
+          "hours_summary" => worker_hours_summary(locked_company, subject, calendar: calendar),
+          # Self-contained like the session payload: an undone break end hands Switch work back.
+          "work_switch" => kiosk_work_switch_state(locked_company, active_shift, allowed_categories, calendar[:timezone])
         }
       }
     end

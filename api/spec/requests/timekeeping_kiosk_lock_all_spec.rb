@@ -29,7 +29,7 @@ RSpec.describe "Kiosk lock all", type: :request do
 
   around do |example|
     saved = ENV[DemoOutbound::ENV_KEY]
-    ENV[DemoOutbound::ENV_KEY] = "lockall.kiosk@demo-clock.example"
+    ENV[DemoOutbound::ENV_KEY] = "lockall.kiosk@demo-clock.example,manager@lockall-client.example,viewer@lockall-client.example"
     travel_to(start_time)
     example.run
   ensure
@@ -69,12 +69,12 @@ RSpec.describe "Kiosk lock all", type: :request do
     @unknown_code = 5000
   end
 
-  def admin_headers(user = admin)
-    bearer(user.clerk_id).merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+  def admin_headers(user = admin, target: company)
+    bearer(user.clerk_id).merge("X-Company-Id" => target.id.to_s, "CONTENT_TYPE" => "application/json")
   end
 
-  def pair_kiosk!(name, site_id = @site_a)
-    post "/api/v1/admin/timekeeping_kiosks", params: { site_id: site_id, name: name }.to_json, headers: admin_headers
+  def pair_kiosk!(name, site_id = @site_a, target: company)
+    post "/api/v1/admin/timekeeping_kiosks", params: { site_id: site_id, name: name }.to_json, headers: admin_headers(target: target)
     expect(response).to have_http_status(:created)
     device_id = response.parsed_body.dig("device", "id")
     post "/api/v1/kiosk/pair",
@@ -238,10 +238,74 @@ RSpec.describe "Kiosk lock all", type: :request do
     expect(lock_all!("Paused site")).to have_http_status(:ok)
   end
 
-  it "is offered on the client route too" do
-    pair_kiosk!("Front")
-    expect(Rails.application.routes.recognize_path("/api/v1/client/timekeeping_kiosks/lock_all", method: :post))
-      .to include(controller: "api/v1/client/timekeeping_kiosks", action: "lock_all")
+  describe "the client portal" do
+    def portal_user(level)
+      create(:user, organization: organization, company: company, role: :client, client_access_level: level,
+        email: "#{level}@lockall-client.example", clerk_id: "user_lockall_client_#{level}").tap do |user|
+        CompanyAssignment.create!(user: user, company: company)
+      end
+    end
+
+    def client_lock_all!(user, reason)
+      post "/api/v1/client/timekeeping_kiosks/lock_all", params: { reason: reason }.to_json,
+        headers: bearer(user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
+          .merge("X-Company-Id" => company.id.to_s, "CONTENT_TYPE" => "application/json")
+      response
+    end
+
+    before do
+      # Client managers reach Time through the phone clock switch (Timekeeping::ClientAccess).
+      TenantScope.with_company(company.id) do
+        unless ModuleSwitch.on?(company, Timekeeping::PhoneClock::SWITCH_KEY)
+          ModuleSwitch.turn_on_for_demo!(company, Timekeeping::PhoneClock::SWITCH_KEY, actor: admin, expected_id: nil)
+        end
+      end
+    end
+
+    it "lets a client manager lock every time clock, naming them and the reason" do
+      front = pair_kiosk!("Front")
+      manager = portal_user("manager")
+
+      expect(client_lock_all!(manager, "  Counter tablet missing  ")).to have_http_status(:ok), response.body
+      expect(response.parsed_body).to include("locked" => true, "already_locked" => false, "devices_count" => 1)
+      event = lock_events.sole
+      expect(event).to have_attributes(trigger: "manager_lock", actor_user_id: manager.id, reason: "Counter tablet missing")
+      expect(lock_of(front)).to include("state" => "paused", "scope" => "company", "trigger" => "manager_lock")
+      audit = TenantScope.with_company(company.id) { AuditLog.where(company_id: company.id, action: "timekeeping_kiosk#company_locked").sole }
+      expect(audit.user_id).to eq(manager.id)
+    end
+
+    it "refuses a client viewer" do
+      front = pair_kiosk!("Front")
+      expect(client_lock_all!(portal_user("viewer"), "Viewer tries")).to have_http_status(:forbidden)
+      expect(lock_events).to be_empty
+      expect(lock_of(front)).to eq("state" => "open")
+    end
+  end
+
+  it "locks only its own company: another company's time clocks stay open" do
+    other = create(:company,
+      organization: organization,
+      name: "Other Lock Demo Co",
+      payroll_environment: "live",
+      demo: true,
+      subdomain_slug: "lock-all-kiosk-other",
+      test_workspace_manifest: { "version" => 1, "purpose" => "demo", "demo_fixture_key" => "lock-all-kiosk-other" })
+    other_site = TenantScope.with_company(other.id) do
+      ModuleSwitch.turn_on_for_demo!(other, Timekeeping::Kiosk::SWITCH_KEY, actor: admin, expected_id: nil)
+      Timekeeping::Assignments.new.create_site!(company: other, params: { name: "Other Clinic", code: "OTH" },
+        authorize: ->(_locked) { admin })[:id]
+    end
+    mine = pair_kiosk!("Front")
+    theirs = pair_kiosk!("Other Front", other_site, target: other)
+
+    expect(lock_all!("Company A only")).to have_http_status(:ok)
+    expect(lock_of(mine)).to include("state" => "paused", "trigger" => "manager_lock")
+    expect(lock_of(theirs)).to eq("state" => "open")
+    TenantScope.with_company(other.id) do
+      expect(TimekeepingKioskLockEvent.where(company_id: other.id)).to be_empty
+      expect(AuditLog.where(company_id: other.id, action: "timekeeping_kiosk#company_locked")).to be_empty
+    end
   end
 
   describe "the database" do

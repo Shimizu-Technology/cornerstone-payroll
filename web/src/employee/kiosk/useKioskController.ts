@@ -704,6 +704,11 @@ export function useKioskController({
   const exit = useCallback(() => {
     const s = modelRef.current.state;
     if (s.kind !== 'worker') return;
+    // A saved work switch (AP-2) did change something: clear like Done after a saved punch.
+    if (s.switched) {
+      clearToIdle(null, true);
+      return;
+    }
     // Exit on the meal question: the break did NOT end. Everywhere else: nothing was changed.
     const message: IdleMessage = s.view === 'mealQuestion'
       ? { kind: 'breakNotEnded' }
@@ -712,15 +717,20 @@ export function useKioskController({
   }, [clearToIdle]);
 
   const notMe = useCallback(() => {
-    const kind = modelRef.current.state.kind;
-    if (kind !== 'worker') return;
-    clearToIdle({ kind: 'notMe' }, true);
+    const s = modelRef.current.state;
+    if (s.kind !== 'worker') return;
+    // After a saved work switch (AP-2), "Nothing was saved" would be untrue.
+    clearToIdle(s.switched ? null : { kind: 'notMe' }, true);
   }, [clearToIdle]);
 
   /** The session timed out (Still here ran out, or the server session lapsed). */
   const timeOut = useCallback((endServer: boolean) => {
     const s = modelRef.current.state;
     if (s.kind !== 'worker') return;
+    if (s.switched) {
+      clearToIdle(null, endServer);
+      return;
+    }
     const message: IdleMessage = viewOf(s) === 'mealQuestion'
       ? { kind: 'breakNotEnded' }
       : { kind: 'privacy', still: stillKeyFor(s.session.data.worker) };
@@ -1344,6 +1354,10 @@ export function useKioskController({
       return;
     }
     if (s.kind !== 'worker') return;
+    if (s.switched) {
+      clearToIdle(null, true);
+      return;
+    }
     // OK at the time limit, or Exit: nothing was changed.
     clearToIdle(s.view === 'mealQuestion' && !s.stillHere?.limit
       ? { kind: 'breakNotEnded' }

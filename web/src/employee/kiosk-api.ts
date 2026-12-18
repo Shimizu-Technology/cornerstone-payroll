@@ -188,6 +188,8 @@ export interface KioskUndoActionResponse {
     allowed_work_categories: KioskWorkCategoryOption[];
     break_types?: KioskBreakType[];
     hours_summary?: KioskWorkerHoursSummary | null;
+    /** Switch work, as in the session payload (AP-2). */
+    work_switch?: KioskWorkSwitch | null;
   };
 }
 

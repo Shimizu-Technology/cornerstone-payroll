@@ -495,7 +495,7 @@ function WorkerViews({
           until={state.stillHere.until}
           now={now}
           limit={state.stillHere.limit}
-          context={state.view === 'mealQuestion' ? 'meal' : 'default'}
+          context={state.view === 'mealQuestion' ? 'meal' : state.switched ? 'saved' : 'default'}
           onYes={controller.stillHereYes}
           onExit={controller.stillHereExit}
         />
