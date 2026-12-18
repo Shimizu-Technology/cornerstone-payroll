@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ArrowLeft, Plus, Search } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -39,7 +39,8 @@ import {
 import type { NonEmployeeCheckType } from '@/types';
 import { useWriteGate, type WriteGate } from './savedPayeesWriteGate';
 
-type View = 'payees' | 'templates';
+const VIEWS = ['payees', 'templates'] as const;
+type View = (typeof VIEWS)[number];
 type Lists = { payees: CheckPayee[]; templates: CheckPaymentTemplate[] };
 
 const REFRESH_MS = 30_000;
@@ -165,6 +166,22 @@ function SavedPayeesPage() {
     setSearchParams(params, { replace: true });
   };
 
+  const tabsId = useId();
+  const tabRefs = useRef<Partial<Record<View, HTMLButtonElement | null>>>({});
+  // Tabs pattern: arrows move between tabs (wrapping), Home and End go to the ends; the tab focused is shown.
+  const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const at = VIEWS.indexOf(view);
+    const next = event.key === 'ArrowRight' ? VIEWS[(at + 1) % VIEWS.length]
+      : event.key === 'ArrowLeft' ? VIEWS[(at - 1 + VIEWS.length) % VIEWS.length]
+        : event.key === 'Home' ? VIEWS[0]
+          : event.key === 'End' ? VIEWS[VIEWS.length - 1]
+            : null;
+    if (!next) return;
+    event.preventDefault();
+    setView(next);
+    tabRefs.current[next]?.focus();
+  };
+
   const key = nameKey(query);
   const payees = useMemo(() => (lists?.payees ?? [])
     .filter((payee) => showInactive || payee.active)
@@ -259,6 +276,15 @@ function SavedPayeesPage() {
     flash(`payee-${payee.id}`);
   };
 
+  /** A payee added from the template form is saved even if the template never is: the Payees tab shows it now. */
+  const addedFromTemplate = (payee: CheckPayee) => {
+    setLists((current) => {
+      if (!current) return current;
+      const shown = current.payees.find((item) => item.id === payee.id);
+      return { ...current, payees: upsert(current.payees, { ...payee, active_template_count: shown?.active_template_count ?? payee.active_template_count ?? 0 }) };
+    });
+  };
+
   const savedTemplate = async (template: CheckPaymentTemplate) => {
     setTemplateDialog(null);
     // A form opened again before the reload returns starts from what was saved.
@@ -338,13 +364,18 @@ function SavedPayeesPage() {
           <ArrowLeft aria-hidden="true" className="h-4 w-4" />Checks &amp; payments
         </Link>
 
-        <div role="tablist" aria-label="Show" className="grid grid-cols-2 gap-1 rounded-2xl bg-neutral-100 p-1 sm:inline-grid sm:w-auto">
-          {(['payees', 'templates'] as const).map((item) => (
+        <div role="tablist" aria-label="Show" className="grid grid-cols-2 gap-1 rounded-2xl bg-neutral-100 p-1 sm:inline-grid sm:w-auto" onKeyDown={onTabKeyDown}>
+          {VIEWS.map((item) => (
             <button
               key={item}
+              ref={(element) => { tabRefs.current[item] = element; }}
+              id={`${tabsId}-${item}-tab`}
               type="button"
               role="tab"
               aria-selected={view === item}
+              // Only the shown tab's panel exists on the page.
+              aria-controls={view === item ? `${tabsId}-${item}-panel` : undefined}
+              tabIndex={view === item ? 0 : -1}
               onClick={() => setView(item)}
               className={cn(
                 'min-h-11 rounded-xl px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300',
@@ -357,142 +388,144 @@ function SavedPayeesPage() {
           ))}
         </div>
 
-        <div className="-mx-4 flex flex-nowrap items-center gap-2 overflow-x-auto px-4 py-0.5 [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
-          <label className="relative block w-64 snap-start sm:w-72">
-            <span className="sr-only">{view === 'payees' ? 'Search payees' : 'Search templates'}</span>
-            <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={view === 'payees' ? 'Search payees' : 'Search templates or memos'}
-              className="h-11 w-full rounded-xl border border-neutral-300 bg-white pl-9 pr-3 text-base text-neutral-900 shadow-sm placeholder:text-neutral-400 focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:h-10 sm:text-sm"
-            />
-          </label>
-          {view === 'templates' && (
-            <label className="block w-56 snap-start">
-              <span className="sr-only">Payee</span>
-              <select
-                value={activePayeeFilter ?? ''}
-                onChange={(event) => setPayeeFilter(Number(event.target.value) || null)}
-                className="h-11 w-full rounded-xl border border-neutral-300 bg-white px-3 text-base text-neutral-900 shadow-sm focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:h-10 sm:text-sm"
-              >
-                <option value="">All payees</option>
-                {payeeFilterOptions.map((payee) => (
-                  <option key={payee.id} value={payee.id}>{payee.name}{payee.active ? '' : ' (deactivated)'}</option>
-                ))}
-              </select>
+        <div role="tabpanel" id={`${tabsId}-${view}-panel`} aria-labelledby={`${tabsId}-${view}-tab`} className="space-y-4">
+          <div className="-mx-4 flex flex-nowrap items-center gap-2 overflow-x-auto px-4 py-0.5 [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
+            <label className="relative block w-64 snap-start sm:w-72">
+              <span className="sr-only">{view === 'payees' ? 'Search payees' : 'Search templates'}</span>
+              <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={view === 'payees' ? 'Search payees' : 'Search templates or memos'}
+                className="h-11 w-full rounded-xl border border-neutral-300 bg-white pl-9 pr-3 text-base text-neutral-900 shadow-sm placeholder:text-neutral-400 focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:h-10 sm:text-sm"
+              />
             </label>
-          )}
-          <button
-            type="button"
-            aria-pressed={showInactive}
-            onClick={() => {
-              // Hiding deactivated payees drops a filter set to one of them, so the list and the filter agree.
-              if (showInactive && payeeFilter && !lists?.payees.find((payee) => payee.id === payeeFilter)?.active) setPayeeFilter(null);
-              setShowInactive(!showInactive);
-            }}
-            className={cn(
-              'inline-flex min-h-11 snap-start items-center gap-2 rounded-full border px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10',
-              showInactive ? 'border-primary-300 bg-primary-50 text-primary-800' : 'border-neutral-300 bg-white text-neutral-700 hover:border-neutral-400',
+            {view === 'templates' && (
+              <label className="block w-56 snap-start">
+                <span className="sr-only">Payee</span>
+                <select
+                  value={activePayeeFilter ?? ''}
+                  onChange={(event) => setPayeeFilter(Number(event.target.value) || null)}
+                  className="h-11 w-full rounded-xl border border-neutral-300 bg-white px-3 text-base text-neutral-900 shadow-sm focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:h-10 sm:text-sm"
+                >
+                  <option value="">All payees</option>
+                  {payeeFilterOptions.map((payee) => (
+                    <option key={payee.id} value={payee.id}>{payee.name}{payee.active ? '' : ' (deactivated)'}</option>
+                  ))}
+                </select>
+              </label>
             )}
-          >
-            <span aria-hidden="true" className={cn('h-2.5 w-2.5 rounded-full', showInactive ? 'bg-primary-600' : 'bg-neutral-300')} />
-            Show deactivated
-          </button>
-        </div>
-
-        {!canManage && lists && (
-          <p className="text-sm text-neutral-600">You can see these and use them on payments. Changing them needs client check settings access.</p>
-        )}
-
-        {loadError && (
-          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-danger-200 bg-danger-50 px-4 py-3 text-sm text-danger-800">
-            <span className="min-w-0 flex-1">{loadError}</span>
-            <Button type="button" variant="outline" size="sm" onClick={() => void reload()}>Try again</Button>
+            <button
+              type="button"
+              aria-pressed={showInactive}
+              onClick={() => {
+                // Hiding deactivated payees drops a filter set to one of them, so the list and the filter agree.
+                if (showInactive && payeeFilter && !lists?.payees.find((payee) => payee.id === payeeFilter)?.active) setPayeeFilter(null);
+                setShowInactive(!showInactive);
+              }}
+              className={cn(
+                'inline-flex min-h-11 snap-start items-center gap-2 rounded-full border px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10',
+                showInactive ? 'border-primary-300 bg-primary-50 text-primary-800' : 'border-neutral-300 bg-white text-neutral-700 hover:border-neutral-400',
+              )}
+            >
+              <span aria-hidden="true" className={cn('h-2.5 w-2.5 rounded-full', showInactive ? 'bg-primary-600' : 'bg-neutral-300')} />
+              Show deactivated
+            </button>
           </div>
-        )}
 
-        {!lists && !loadError && <p role="status" className="text-sm text-neutral-600">Loading saved payees…</p>}
+          {!canManage && lists && (
+            <p className="text-sm text-neutral-600">You can see these and use them on payments. Changing them needs client check settings access.</p>
+          )}
 
-        {lists && view === 'payees' && (
-          <section aria-label="Saved payees" className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
-            {payees.length === 0 ? (
-              <p className="px-5 py-8 text-center text-sm text-neutral-600">
-                {lists.payees.length === 0
-                  ? 'No saved payees yet. Add the names you pay often, like Treasurer of Guam.'
-                  : 'No payees match. Clear the search or show deactivated payees.'}
-              </p>
-            ) : (
-              <ul className="divide-y divide-neutral-200">
-                {payees.map((payee) => rowShell(`payee-${payee.id}`, !payee.active, (
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 space-y-1">
-                      <p className="break-words font-semibold text-neutral-950">{payee.name}</p>
-                      <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-600">
-                        <Badge variant={payee.default_check_type ? 'info' : 'default'}>{paymentTypeLabel(payee.default_check_type)}</Badge>
-                        <span>{payee.active_template_count === 1 ? '1 template' : `${payee.active_template_count ?? 0} templates`}</span>
-                        {!payee.active && <Badge variant="warning">Deactivated {payee.deactivated_at ? formatGuamDate(payee.deactivated_at) : ''}</Badge>}
-                      </div>
-                    </div>
-                    {rowActions({ kind: 'payee', record: payee })}
-                  </div>
-                )))}
-              </ul>
-            )}
-          </section>
-        )}
+          {loadError && (
+            <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-danger-200 bg-danger-50 px-4 py-3 text-sm text-danger-800">
+              <span className="min-w-0 flex-1">{loadError}</span>
+              <Button type="button" variant="outline" size="sm" onClick={() => void reload()}>Try again</Button>
+            </div>
+          )}
 
-        {lists && view === 'templates' && (
-          <section aria-label="Payment templates" className="space-y-4">
-            {templateGroups.length === 0 ? (
-              <p className="rounded-2xl border border-neutral-200 bg-white px-5 py-8 text-center text-sm text-neutral-600">
-                {lists.templates.length === 0
-                  ? (activePayeeCount === 0
-                    ? 'No templates yet. Add a saved payee first, then a template for a payment you make every month, quarter or year.'
-                    : 'No templates yet. A template fills in the payee, type, period and memo for a payment you make every month, quarter or year.')
-                  : 'No templates match. Clear the search, choose all payees or show deactivated templates.'}
-              </p>
-            ) : templateGroups.map(([payeeId, group]) => (
-              <div key={payeeId} className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
-                <h2 className="flex flex-wrap items-center gap-2 border-b border-neutral-200 bg-neutral-50 px-4 py-3 text-sm font-semibold text-neutral-800 sm:px-5">
-                  <span className="break-words">{group.name}</span>
-                  {!group.active && <Badge variant="warning">Payee deactivated</Badge>}
-                </h2>
+          {!lists && !loadError && <p role="status" className="text-sm text-neutral-600">Loading saved payees…</p>}
+
+          {lists && view === 'payees' && (
+            <section aria-label="Saved payees" className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
+              {payees.length === 0 ? (
+                <p className="px-5 py-8 text-center text-sm text-neutral-600">
+                  {lists.payees.length === 0
+                    ? 'No saved payees yet. Add the names you pay often, like Treasurer of Guam.'
+                    : 'No payees match. Clear the search or show deactivated payees.'}
+                </p>
+              ) : (
                 <ul className="divide-y divide-neutral-200">
-                  {group.items.map((template) => rowShell(`template-${template.id}`, !template.active, (
-                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="min-w-0 space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="break-words font-semibold text-neutral-950">{template.name}</p>
-                          {!template.active && <Badge variant="warning">Deactivated</Badge>}
+                  {payees.map((payee) => rowShell(`payee-${payee.id}`, !payee.active, (
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0 space-y-1">
+                        <p className="break-words font-semibold text-neutral-950">{payee.name}</p>
+                        <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-600">
+                          <Badge variant={payee.default_check_type ? 'info' : 'default'}>{paymentTypeLabel(payee.default_check_type)}</Badge>
+                          <span>{payee.active_template_count === 1 ? '1 template' : `${payee.active_template_count ?? 0} templates`}</span>
+                          {!payee.active && <Badge variant="warning">Deactivated {payee.deactivated_at ? formatGuamDate(payee.deactivated_at) : ''}</Badge>}
                         </div>
-                        <div className="flex flex-wrap gap-2">
-                          <Badge variant="info">{paymentTypeLabel(template.check_type)}</Badge>
-                          <Badge>{PERIOD_KIND_LABELS[template.payment_period_type]}</Badge>
-                        </div>
-                        <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
-                          <dt className="text-neutral-500">Memo</dt>
-                          <dd className="min-w-0 break-words text-neutral-800">
-                            {template.memo_pattern ? (
-                              <>
-                                <code className="rounded bg-neutral-100 px-1.5 py-0.5 font-mono text-[0.8125rem]">{template.memo_pattern}</code>
-                                {template.memo_example && <span className="text-neutral-600"> → {template.memo_example}</span>}
-                              </>
-                            ) : <span className="text-neutral-500">None</span>}
-                          </dd>
-                          <dt className="text-neutral-500">Description</dt>
-                          <dd className="min-w-0 whitespace-pre-line break-words text-neutral-800">{template.default_description || <span className="text-neutral-500">None</span>}</dd>
-                        </dl>
                       </div>
-                      {rowActions({ kind: 'template', record: template })}
+                      {rowActions({ kind: 'payee', record: payee })}
                     </div>
                   )))}
                 </ul>
-              </div>
-            ))}
-          </section>
-        )}
+              )}
+            </section>
+          )}
+
+          {lists && view === 'templates' && (
+            <section aria-label="Payment templates" className="space-y-4">
+              {templateGroups.length === 0 ? (
+                <p className="rounded-2xl border border-neutral-200 bg-white px-5 py-8 text-center text-sm text-neutral-600">
+                  {lists.templates.length === 0
+                    ? (activePayeeCount === 0
+                      ? 'No templates yet. Add a saved payee first, then a template for a payment you make every month, quarter or year.'
+                      : 'No templates yet. A template fills in the payee, type, period and memo for a payment you make every month, quarter or year.')
+                    : 'No templates match. Clear the search, choose all payees or show deactivated templates.'}
+                </p>
+              ) : templateGroups.map(([payeeId, group]) => (
+                <div key={payeeId} className="overflow-hidden rounded-2xl border border-neutral-200 bg-white">
+                  <h2 className="flex flex-wrap items-center gap-2 border-b border-neutral-200 bg-neutral-50 px-4 py-3 text-sm font-semibold text-neutral-800 sm:px-5">
+                    <span className="break-words">{group.name}</span>
+                    {!group.active && <Badge variant="warning">Payee deactivated</Badge>}
+                  </h2>
+                  <ul className="divide-y divide-neutral-200">
+                    {group.items.map((template) => rowShell(`template-${template.id}`, !template.active, (
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                        <div className="min-w-0 space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="break-words font-semibold text-neutral-950">{template.name}</p>
+                            {!template.active && <Badge variant="warning">Deactivated</Badge>}
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <Badge variant="info">{paymentTypeLabel(template.check_type)}</Badge>
+                            <Badge>{PERIOD_KIND_LABELS[template.payment_period_type]}</Badge>
+                          </div>
+                          <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr]">
+                            <dt className="text-neutral-500">Memo</dt>
+                            <dd className="min-w-0 break-words text-neutral-800">
+                              {template.memo_pattern ? (
+                                <>
+                                  <code className="rounded bg-neutral-100 px-1.5 py-0.5 font-mono text-[0.8125rem]">{template.memo_pattern}</code>
+                                  {template.memo_example && <span className="text-neutral-600"> → {template.memo_example}</span>}
+                                </>
+                              ) : <span className="text-neutral-500">None</span>}
+                            </dd>
+                            <dt className="text-neutral-500">Description</dt>
+                            <dd className="min-w-0 whitespace-pre-line break-words text-neutral-800">{template.default_description || <span className="text-neutral-500">None</span>}</dd>
+                          </dl>
+                        </div>
+                        {rowActions({ kind: 'template', record: template })}
+                      </div>
+                    )))}
+                  </ul>
+                </div>
+              ))}
+            </section>
+          )}
+        </div>
       </div>
 
       {payeeDialog && (
@@ -516,6 +549,7 @@ function SavedPayeesPage() {
           returnFocusRef={returnFocus}
           onClose={() => setTemplateDialog(null)}
           onSaved={(template) => void savedTemplate(template)}
+          onPayeeAdded={addedFromTemplate}
           onRefresh={refreshFromDialog}
         />
       )}
@@ -586,12 +620,23 @@ function changedFields<T extends object>(input: T, original: { [K in keyof T]?: 
   return Object.fromEntries(Object.entries(input).filter(([field, value]) => original[field as keyof T] !== value)) as Partial<T>;
 }
 
-function NoLongerAllowed() {
+function NoLongerAllowed({ addedPayeeName }: { addedPayeeName?: string | null }) {
   return (
     <p role="alert" className="rounded-xl border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-900">
-      You no longer have access to change saved payees for this client, so this form can’t be saved. Nothing was saved.
+      You no longer have access to change saved payees for this client, so this form can’t be saved.{' '}
+      {addedPayeeName ? `“${addedPayeeName}” was added to saved payees, but the template was not saved.` : 'Nothing was saved.'}
     </p>
   );
+}
+
+/**
+ * A refused template save after a payee was added from the same form: the
+ * payee is saved, so "Nothing was saved" would be wrong. Says what was and wasn't.
+ */
+function templateNotSaved(problem: SavedPayeeError, addedPayeeName: string | null): SavedPayeeError {
+  if (!addedPayeeName || problem.validation.length) return problem;
+  const rest = problem.message.replace(/\s*Nothing was saved\.\s*/, ' ').trim();
+  return { ...problem, message: `“${addedPayeeName}” was added to saved payees, but the template was not saved. ${rest}`.trim() };
 }
 
 function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClose, onSaved, onRefresh }: FormDialogProps & {
@@ -663,9 +708,11 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
   );
 }
 
-function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef, onClose, onSaved, onRefresh }: FormDialogProps & {
+function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef, onClose, onSaved, onPayeeAdded, onRefresh }: FormDialogProps & {
   template: CheckPaymentTemplate | null;
   onSaved: (template: CheckPaymentTemplate) => void;
+  /** A payee "Add new" saved from this form; it stays saved whatever happens to the template. */
+  onPayeeAdded: (payee: CheckPayee) => void;
 }) {
   const today = useGuamToday();
   const descriptionId = useId();
@@ -679,7 +726,7 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
   const [memo, setMemo] = useState(template?.memo_pattern ?? '');
   const [description, setDescription] = useState(template?.default_description ?? '');
   // A payee added from this form and the type it was saved with. Saving the template never changes it.
-  const [addedPayee, setAddedPayee] = useState<{ id: number; type: NonEmployeeCheckType | null } | null>(null);
+  const [addedPayee, setAddedPayee] = useState<{ id: number; name: string; type: NonEmployeeCheckType | null } | null>(null);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
   const savingRef = useRef(false);
@@ -724,7 +771,7 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
         : await checkPaymentTemplatesApi.create(input);
       onSaved(result.check_payment_template);
     } catch (err) {
-      setProblem(savedPayeeError(err, 'The template could not be saved.'));
+      setProblem(templateNotSaved(savedPayeeError(err, 'The template could not be saved.'), addedPayee?.name ?? null));
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -753,7 +800,8 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
             // A payee added here is saved with the type chosen now; saving the template never changes it.
             newPayeeCheckType={type}
             onAdded={(added, existing) => {
-              if (!existing) setAddedPayee({ id: added.id, type: added.default_check_type ?? null });
+              onPayeeAdded(added);
+              if (!existing) setAddedPayee({ id: added.id, name: added.name, type: added.default_check_type ?? null });
             }}
             // A refused add asks for a refresh: reload the page's lists too, so lost access locks this form.
             onRefresh={() => void refresh()}
@@ -803,7 +851,7 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
             />
             {errors.default_description && <p id={`${descriptionId}-error`} className="text-sm text-danger-600">{errors.default_description}</p>}
           </div>
-          {!allowed && <NoLongerAllowed />}
+          {!allowed && <NoLongerAllowed addedPayeeName={addedPayee?.name} />}
           <Refusal
             problem={problem}
             onRefresh={() => void refresh()}

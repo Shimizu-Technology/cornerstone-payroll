@@ -186,6 +186,79 @@ describe('PayeePicker', () => {
     expect((field() as HTMLInputElement).value).toBe('');
   });
 
+  it('keeps the chosen payee when the list opens and Enter is pressed without a change', async () => {
+    mocks.list.mockResolvedValue({ check_payees: [payee(7, 'ABC Power'), payee(8, 'Power')], can_manage: true });
+    const onChange = vi.fn();
+    function Chosen() {
+      const [value, setValue] = useState<PickedPayee | null>({ id: 8, name: 'Power' });
+      return (
+        <>
+          <PayeePicker value={value} onChange={(next) => { setValue(next); onChange(next); }} />
+          <output data-testid="picked">{value ? `${value.id}:${value.name}` : 'none'}</output>
+        </>
+      );
+    }
+    render(<Chosen />);
+    fireEvent.focus(field());
+    const chosen = await screen.findByRole('option', { name: 'Power' });
+    // "ABC Power" is listed first, but the list starts on the payee already chosen.
+    expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(['ABC Power', 'Power']);
+    expect(chosen.getAttribute('aria-selected')).toBe('true');
+    expect(field().getAttribute('aria-activedescendant')).toBe(chosen.id);
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(screen.getByTestId('picked').textContent).toBe('8:Power');
+    expect(onChange).not.toHaveBeenCalledWith(expect.objectContaining({ id: 7 }));
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('keeps a chosen payee that is no longer listed when Enter is pressed without a change', async () => {
+    // "Power" was deactivated: only "ABC Power" is offered, and it must not replace it.
+    mocks.list.mockResolvedValue({ check_payees: [payee(7, 'ABC Power'), payee(8, 'Power', { active: false })], can_manage: true });
+    const onChange = vi.fn();
+    render(<PayeePicker value={{ id: 8, name: 'Power' }} onChange={onChange} />);
+    fireEvent.focus(field());
+    const other = await screen.findByRole('option', { name: 'ABC Power' });
+    expect(other.getAttribute('aria-selected')).toBe('false');
+    expect(field().getAttribute('aria-activedescendant')).toBeNull();
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('starts on the exact match for a typed name, not the first partial match', async () => {
+    mocks.list.mockResolvedValue({ check_payees: [payee(7, 'ABC Power'), payee(8, 'Power')], can_manage: true });
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    fireEvent.focus(field());
+    await screen.findByRole('option', { name: 'ABC Power' });
+    fireEvent.change(field(), { target: { value: 'power' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(onChange).toHaveBeenLastCalledWith({ id: 8, name: 'Power', default_check_type: null });
+  });
+
+  it('scrolls the active option into view as the keyboard moves through a long list', async () => {
+    mocks.list.mockResolvedValue({
+      check_payees: Array.from({ length: 30 }, (_, index) => payee(index + 1, `Vendor ${String(index + 1).padStart(2, '0')}`)),
+      can_manage: true,
+    });
+    const scrolled: string[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element, options?: boolean | ScrollIntoViewOptions) {
+      expect(options).toEqual({ block: 'nearest' });
+      scrolled.push(this.textContent ?? '');
+    };
+    try {
+      render(<Harness />);
+      fireEvent.focus(field());
+      await screen.findByRole('option', { name: 'Vendor 01' });
+      for (let step = 0; step < 24; step += 1) fireEvent.keyDown(field(), { key: 'ArrowDown' });
+      expect(screen.getByRole('option', { name: 'Vendor 25' }).getAttribute('aria-selected')).toBe('true');
+      expect(scrolled.at(-1)).toBe('Vendor 25');
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
   it('keeps the active option at the first result when ArrowDown is pressed while payees load', async () => {
     let finish!: (value: unknown) => void;
     mocks.list.mockReturnValueOnce(new Promise((done) => { finish = done; }));

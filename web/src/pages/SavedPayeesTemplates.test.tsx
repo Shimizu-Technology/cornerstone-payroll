@@ -386,9 +386,104 @@ describe('Saved payees & templates', () => {
     await within(dialog).findByText('Added “Harbor Water Works” to saved payees.');
     fireEvent.change(within(dialog).getByLabelText('Payment type'), { target: { value: 'vendor' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Add template' }));
-    await within(dialog).findByText(/Nothing was saved. Refresh, then try again./);
+    // The payee was saved, so the form must not say nothing was.
+    const alert = await within(dialog).findByText(/“Harbor Water Works” was added to saved payees, but the template was not saved\./);
+    expect(alert.textContent).toContain('Refresh, then try again.');
+    expect(within(dialog).queryByText(/Nothing was saved/)).toBeNull();
     expect(mocks.templates.create).toHaveBeenCalledTimes(1);
     expect(mocks.payees.update).not.toHaveBeenCalled();
+  });
+
+  it('lists a payee added from the template form on the Payees tab right away, even when the template is not saved', async () => {
+    mocks.payees.create.mockResolvedValue({ check_payee: payee(40, 'Harbor Water Works', { default_check_type: 'grt' }), existing: false });
+    mocks.templates.create.mockRejectedValue(conflict());
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.click(screen.getByRole('button', { name: /Add template/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Water bill' } });
+    const payeeField = within(dialog).getByRole('combobox', { name: 'Payee' });
+    fireEvent.focus(payeeField);
+    await within(dialog).findByRole('option', { name: /Treasurer of Guam/ });
+    fireEvent.change(payeeField, { target: { value: 'Harbor Water Works' } });
+    fireEvent.click(within(dialog).getByRole('option', { name: 'Add “Harbor Water Works” as a new payee' }));
+    await within(dialog).findByText('Added “Harbor Water Works” to saved payees.');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add template' }));
+    await within(dialog).findByText(/was added to saved payees, but the template was not saved/);
+    const listCalls = mocks.payees.list.mock.calls.length;
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    fireEvent.click(screen.getByRole('tab', { name: /Payees/ }));
+    // Shown without waiting for a reload.
+    expect(within(payeeRow('Harbor Water Works')).getByText('0 templates')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /Payees/ }).textContent).toContain('3');
+    expect(mocks.payees.list.mock.calls.length).toBe(listCalls);
+  });
+
+  it('moves between the Payees and Templates tabs with arrow keys, Home and End', async () => {
+    renderPage();
+    await screen.findByText('Treasurer of Guam', { selector: 'p' });
+    const payeesTab = screen.getByRole('tab', { name: /Payees/ });
+    const templatesTab = screen.getByRole('tab', { name: /Templates/ });
+    // Roving tabindex: only the shown tab is in the Tab order, and it names its panel.
+    expect(payeesTab.tabIndex).toBe(0);
+    expect(templatesTab.tabIndex).toBe(-1);
+    const panel = screen.getByRole('tabpanel');
+    expect(payeesTab.getAttribute('aria-controls')).toBe(panel.id);
+    expect(panel.getAttribute('aria-labelledby')).toBe(payeesTab.id);
+    expect(templatesTab.getAttribute('aria-controls')).toBeNull();
+
+    payeesTab.focus();
+    fireEvent.keyDown(payeesTab, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(templatesTab);
+    expect(templatesTab.getAttribute('aria-selected')).toBe('true');
+    expect(templatesTab.tabIndex).toBe(0);
+    expect(payeesTab.tabIndex).toBe(-1);
+    expect(await screen.findByText('GRT monthly')).toBeTruthy();
+    expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(templatesTab.id);
+    expect(templatesTab.getAttribute('aria-controls')).toBe(screen.getByRole('tabpanel').id);
+
+    // Wraps around both ways.
+    fireEvent.keyDown(templatesTab, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(payeesTab);
+    expect(payeesTab.getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(payeesTab, { key: 'ArrowLeft' });
+    expect(document.activeElement).toBe(templatesTab);
+    expect(templatesTab.getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.keyDown(templatesTab, { key: 'Home' });
+    expect(document.activeElement).toBe(payeesTab);
+    expect(payeesTab.getAttribute('aria-selected')).toBe('true');
+    fireEvent.keyDown(payeesTab, { key: 'End' });
+    expect(document.activeElement).toBe(templatesTab);
+    expect(templatesTab.getAttribute('aria-selected')).toBe('true');
+
+    // Other keys leave the tabs alone.
+    fireEvent.keyDown(templatesTab, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(templatesTab);
+    expect(templatesTab.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('keeps a template’s payee when its payee field is focused and Enter is pressed without a change', async () => {
+    const abc = payee(7, 'ABC Power');
+    const power = payee(8, 'Power');
+    setLists({ payees: [abc, power], templates: [template(20, 'Power bill', 8, 'Power', { check_type: 'vendor' })] });
+    mocks.payees.list.mockResolvedValue({ check_payees: [abc, power], can_manage: true });
+    mocks.templates.update.mockResolvedValue({ check_payment_template: template(20, 'Power bill monthly', 8, 'Power', { check_type: 'vendor' }) });
+    renderPage('/checks-payments/saved-payees?view=templates');
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Power bill' }));
+    const dialog = await screen.findByRole('dialog');
+    const payeeField = within(dialog).getByRole('combobox', { name: 'Payee' });
+    fireEvent.focus(payeeField);
+    await within(dialog).findByRole('option', { name: 'ABC Power' });
+    fireEvent.keyDown(payeeField, { key: 'Enter' });
+    expect((payeeField as HTMLInputElement).value).toBe('Power');
+    fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Power bill monthly' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(mocks.templates.update).toHaveBeenCalledTimes(1));
+    // Only the name changed: the payee is not sent, so it can't move to "ABC Power".
+    expect(mocks.templates.update).toHaveBeenCalledWith(20, { name: 'Power bill monthly' });
   });
 
   it('locks the template form when "Refresh payees" after a refused add says the user can no longer make changes', async () => {

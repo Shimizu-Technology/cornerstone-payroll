@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Check, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { controlClassName, FIELD_LABEL } from '@/components/ui/field-styles';
@@ -164,9 +164,32 @@ export function PayeePicker({
     return list;
   }, [payees, query, allowAddNew]);
 
+  // The option the list starts on: the payee already chosen, else the one the
+  // typed name matches exactly, else the first. With a chosen payee that isn't
+  // listed (its name only part of another's), none is active, so Enter keeps it.
+  const preferred = useMemo(() => {
+    if (value) {
+      const chosen = options.findIndex((option) => option.kind === 'payee' && option.payee.id === value.id);
+      if (chosen >= 0) return chosen;
+      if (nameKey(query) === nameKey(value.name)) return -1;
+    }
+    const key = nameKey(query);
+    const exact = key ? options.findIndex((option) => option.kind === 'payee' && nameKey(option.payee.name) === key) : -1;
+    return exact >= 0 ? exact : 0;
+  }, [options, value, query]);
+
+  // Opening the list, typing, or the list loading starts again from the preferred
+  // option, before the browser paints, so no key press can land on a stale one.
+  useLayoutEffect(() => {
+    if (open) setActive(preferred);
+  }, [open, options, preferred]);
+
+  // Keyboard moves keep the active option in sight in a long list. (jsdom has no scrollIntoView.)
   useEffect(() => {
-    setActive((current) => Math.min(current, Math.max(options.length - 1, 0)));
-  }, [options.length]);
+    if (!open || active < 0) return;
+    const element = document.getElementById(`${listId}-${active}`);
+    if (element && typeof element.scrollIntoView === 'function') element.scrollIntoView({ block: 'nearest' });
+  }, [open, active, listId]);
 
   const choose = (payee: PickedPayee, message: string | null = null) => {
     setQuery(payee.name);
@@ -221,9 +244,13 @@ export function PayeePicker({
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       setActive((current) => Math.max(current - 1, 0));
+    } else if (event.key === 'Enter' && open && active < 0) {
+      // No option is active: the chosen payee stays as it is.
+      event.preventDefault();
+      setOpen(false);
     } else if (event.key === 'Enter' && open && options.length > 0) {
       event.preventDefault();
-      pick(options[Math.min(Math.max(active, 0), options.length - 1)]);
+      pick(options[Math.min(active, options.length - 1)]);
     } else if (event.key === 'Escape' && open) {
       event.preventDefault();
       setOpen(false);
@@ -235,7 +262,7 @@ export function PayeePicker({
     note ? `${inputId}-note` : null,
     helperText ? `${inputId}-helper` : null,
   ].filter(Boolean).join(' ') || undefined;
-  const activeOption = open ? options[active] : undefined;
+  const activeOption = open && active >= 0 ? options[active] : undefined;
   const addHeld = canAddNew?.() === false;
 
   return (
@@ -271,7 +298,6 @@ export function PayeePicker({
             const next = event.target.value;
             setQuery(next);
             setOpen(true);
-            setActive(0);
             setNote(null);
             setAddError(null);
             if (value && nameKey(next) !== nameKey(value.name)) emit(null);

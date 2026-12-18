@@ -535,7 +535,7 @@ function AppRoutes() {
         <Route path="historical-payroll" element={<HistoricalPayrollRoute><HistoricalPayroll /></HistoricalPayrollRoute>} />
         <Route path="checks-payments/catch-up" element={<CapabilityRoute capability="catch_up_checks" requireCompany><CheckCatchUp /></CapabilityRoute>} />
         <Route path="checks-payments" element={<StaffOnlyRoute><ChecksPayments /></StaffOnlyRoute>} />
-        <Route path="checks-payments/saved-payees" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><SavedPayeesTemplates /></CapabilityRoute></StaffOnlyRoute>} />
+        <Route path="checks-payments/saved-payees" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations" requireCompany><SavedPayeesTemplates /></CapabilityRoute></StaffOnlyRoute>} />
         <Route path="pay-periods/:id/form-500" element={<StaffOnlyRoute><Form500Page /></StaffOnlyRoute>} />
         <Route path="payroll/run" element={<Navigate to="/pay-periods" replace />} />
         <Route path="reports" element={isClient ? <ClientReports /> : <Reports />} />

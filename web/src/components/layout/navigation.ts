@@ -488,6 +488,8 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
     group: 'payroll',
     scope: 'client',
     href: () => '/checks-payments',
+    // The sidebar matches this entry exactly (Saved payees has its own); its other child pages stay under it.
+    alsoAt: ['/checks-payments/catch-up'],
     visible: (ctx) => !ctx.isClient,
     icon: WalletCards,
     keywords: ['checks', 'payments', 'deposits', 'direct deposit'],
