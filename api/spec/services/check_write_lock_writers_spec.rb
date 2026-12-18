@@ -29,7 +29,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
       [ 1, "Builds an unsaved sample check for the test print PDF; nothing is written." ],
     "app/controllers/api/v1/admin/general_transmittals_controller.rb#assign_item_attributes!" =>
       [ 1, "Copies a check number onto a transmittal line; it writes no check row." ],
-    "app/controllers/api/v1/admin/non_employee_checks_controller.rb#create" => [ 5, "spec/services/check_write_lock_writers_spec.rb" ],
+    "app/controllers/api/v1/admin/non_employee_checks_controller.rb#create" => [ 3, "spec/services/check_write_lock_writers_spec.rb" ],
     "app/controllers/api/v1/admin/non_employee_checks_controller.rb#destroy" => [ 1, "spec/services/check_write_lock_writers_spec.rb" ],
     "app/controllers/api/v1/admin/pay_periods_controller.rb#create_fit_tax_deposit_check!" =>
       [ 1, "spec/requests/api/v1/admin/remittance_recordings_spec.rb" ],
@@ -132,7 +132,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     it "sees a write in each form the scan covers" do
       found = CheckWriterScan.writers
       # check.save, @check.destroy! and check.check_number = are counted.
-      expect(found["app/controllers/api/v1/admin/non_employee_checks_controller.rb#create"]).to eq(5)
+      expect(found["app/controllers/api/v1/admin/non_employee_checks_controller.rb#create"]).to eq(3)
       expect(found["app/controllers/api/v1/admin/non_employee_checks_controller.rb#destroy"]).to eq(1)
       expect(found).not_to have_key("app/services/fulfillment_steps/live_signals.rb#payroll_checks")
     end
@@ -244,7 +244,8 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
           pay_period_id: period.id, payable_to: "Island Vendor", amount: 125.50, check_type: "vendor", memo: "Office supplies"
         } }, as: :json
         check_id = response.parsed_body.dig("non_employee_check", "id") || NonEmployeeCheck.where(company: company).last.id
-        patch "/api/v1/admin/non_employee_checks/#{check_id}", params: { non_employee_check: { check_number: "7301" } }, as: :json
+        # Below the next check number, so the save doesn't ask to move it.
+        patch "/api/v1/admin/non_employee_checks/#{check_id}", params: { non_employee_check: { check_number: "6901" } }, as: :json
         expect(response).to have_http_status(:ok), response.body
         delete "/api/v1/admin/non_employee_checks/#{check_id}"
       end

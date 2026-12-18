@@ -1,0 +1,328 @@
+require "rails_helper"
+
+# Phase B of Checks & payments: check-number conflicts name what uses the
+# number, a blank number is offered a suggestion instead of being assigned
+# silently, numbers lock once a check is printed, and a second copy of an
+# active payment is asked about first.
+RSpec.describe "Non-employee check numbering", :check_write_guard, type: :request do
+  let!(:company) { create(:company, next_check_number: 3146) }
+  let!(:pay_period) do
+    create(:pay_period, company:, start_date: Date.new(2026, 11, 16), end_date: Date.new(2026, 11, 30), pay_date: Date.new(2026, 12, 5))
+  end
+  let!(:admin_user) do
+    User.create!(company:, email: "numbering-admin@example.com", name: "Numbering Admin", role: "admin", active: true)
+  end
+  let(:grt_params) do
+    { payable_to: "Treasurer of Guam", amount: 3156.77, check_type: "grt", payment_method: "check",
+      payment_period_type: "month", tax_year: 2026, tax_month: 11, payment_date: "2026-12-18" }
+  end
+
+  before do
+    allow_any_instance_of(Api::V1::Admin::NonEmployeeChecksController).to receive(:current_company_id).and_return(company.id)
+    allow_any_instance_of(Api::V1::Admin::NonEmployeeChecksController).to receive(:current_user).and_return(admin_user)
+  end
+
+  def create_payment(attrs = {}, **top_level)
+    post "/api/v1/admin/non_employee_checks", params: { non_employee_check: grt_params.merge(attrs), **top_level }, as: :json
+  end
+
+  def standalone_check(**attrs)
+    create(:non_employee_check, company:, pay_period: nil, payment_method: "check", **attrs)
+  end
+
+  describe "conflict messages" do
+    it "names the live payment that uses the number, by number identity, with a link to open it" do
+      existing = standalone_check(check_number: "03145", check_type: "grt", tax_year: 2026, tax_month: 11, amount: 10)
+
+      expect { create_payment({ check_number: "3145", amount: 20 }) }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      body = response.parsed_body
+      expect(body.fetch("code")).to eq("check_number_conflict")
+      expect(body.fetch("error")).to eq("Check number 3145 is already used by the GRT check for November 2026 (#03145). Use a different number.")
+      expect(body.fetch("conflict")).to include("kind" => "payment", "live" => true, "source_id" => existing.id,
+        "link" => { "path" => "/checks-payments?payment=#{existing.id}", "label" => "Open that check" })
+    end
+
+    it "keeps a voided payment's number blocked and says why it can't be reused" do
+      voided = standalone_check(check_number: "3109", check_type: "grt", tax_year: 2026, tax_month: 9, amount: 10)
+      voided.update!(voided: true, voided_at: Time.zone.parse("2026-10-10 02:00:00"), void_reason: "Misprint")
+
+      expect { create_payment({ check_number: "3109" }) }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      conflict = response.parsed_body.fetch("conflict")
+      expect(conflict).to include("kind" => "voided_payment", "live" => false)
+      expect(response.parsed_body.fetch("error")).to start_with("Check number 3109 belongs to voided check #3109 (GRT check for September 2026, voided Oct 10, 2026).")
+      expect(response.parsed_body.fetch("error")).to include("can't be used again")
+    end
+
+    it "names the paycheck and pay run that use the number" do
+      employee = create(:employee, company:)
+      create(:payroll_item, pay_period:, employee:, check_number: "3150")
+
+      create_payment({ check_number: "3150" })
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("the paycheck for #{employee.full_name} in pay run PPE 11/30/2026 (#3150)")
+      expect(response.parsed_body.dig("conflict", "link", "path")).to eq("/pay-periods/#{pay_period.id}")
+    end
+
+    it "keeps a voided paycheck's number blocked and names it" do
+      employee = create(:employee, company:)
+      item = create(:payroll_item, pay_period:, employee:, check_number: "3160")
+      CheckEvent.create!(payroll_item: item, company_id: company.id, event_type: "voided", check_number: "3155",
+        effective_on: Date.new(2026, 12, 6), user: admin_user, reason: "Lost in mail")
+
+      create_payment({ check_number: "3155" })
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("conflict")).to include("kind" => "voided_paycheck", "live" => false)
+      expect(response.parsed_body.fetch("error")).to include("voided check #3155 (paycheck for #{employee.full_name} in pay run PPE 11/30/2026, voided Dec 6, 2026)")
+    end
+
+    it "keeps a replaced paycheck's number blocked and names it" do
+      employee = create(:employee, company:)
+      create(:payroll_item, pay_period:, employee:, check_number: "3171", replaced_check_number: "3170")
+
+      create_payment({ check_number: "3170" })
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("conflict")).to include("kind" => "replaced_paycheck", "live" => false)
+      expect(response.parsed_body.fetch("error")).to include("replaced check #3170")
+    end
+
+    it "names the record on an edit too" do
+      existing = standalone_check(check_number: "3001", check_type: "vendor", payment_period_type: "none", payable_to: "Island Supply")
+      check = standalone_check(check_number: nil, check_type: "vendor", payment_period_type: "none")
+
+      patch "/api/v1/admin/non_employee_checks/#{check.id}", params: { non_employee_check: { check_number: "3001" } }, as: :json
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("the Vendor check to Island Supply (#3001)")
+      expect(response.parsed_body.dig("conflict", "source_id")).to eq(existing.id)
+      expect(check.reload.check_number).to be_nil
+    end
+  end
+
+  describe "suggested next number" do
+    it "offers the next free number without reserving it" do
+      standalone_check(check_number: "3146")
+
+      get "/api/v1/admin/non_employee_checks/next_check_number"
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to eq("suggested_check_number" => "3147", "next_check_number" => 3146)
+      expect(company.reload.next_check_number).to eq(3146)
+    end
+
+    it "moves the counter one past an accepted suggestion without asking, and audits the move" do
+      standalone_check(check_number: "3146")
+
+      expect { create_payment({ check_number: "3147" }, suggested_check_number: "3147") }.to change(NonEmployeeCheck, :count).by(1)
+
+      expect(response).to have_http_status(:created)
+      expect(NonEmployeeCheck.last.check_number).to eq("3147")
+      expect(company.reload.next_check_number).to eq(3148)
+      log = AuditLog.where(action: "checks#next_check_number_advanced", company_id: company.id).last
+      expect(log.metadata).to include("next_check_number_before" => 3146, "next_check_number_after" => 3148)
+    end
+
+    it "asks again with the new number when the suggestion went stale, and saves nothing" do
+      standalone_check(check_number: "3146")
+
+      expect { create_payment({ check_number: "3146" }, suggested_check_number: "3146") }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "check_number_suggestion_changed",
+        "seen_check_number" => "3146", "suggested_check_number" => "3147")
+      expect(company.reload.next_check_number).to eq(3146)
+    end
+
+    it "asks again when someone moved the counter past a free suggestion" do
+      company.update!(next_check_number: 3200)
+
+      expect { create_payment({ check_number: "3146" }, suggested_check_number: "3146") }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("suggested_check_number")).to eq("3200")
+    end
+
+    it "asks before a typed number above the counter moves it, then saves when confirmed" do
+      expect { create_payment({ check_number: "3200" }) }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "next_check_number_advance_confirmation_required",
+        "current_next_check_number" => 3146, "proposed_next_check_number" => 3201)
+
+      expect {
+        create_payment({ check_number: "3200" }, confirm_next_check_number_advance: true,
+          expected_next_check_number: 3146, confirmed_next_check_number: 3201)
+      }.to change(NonEmployeeCheck, :count).by(1)
+      expect(response).to have_http_status(:created)
+      expect(company.reload.next_check_number).to eq(3201)
+    end
+
+    it "saves a free number below the counter without moving it" do
+      create_payment({ check_number: "3001" })
+
+      expect(response).to have_http_status(:created)
+      expect(company.reload.next_check_number).to eq(3146)
+    end
+
+    it "saves a cleared number as a draft that can't be previewed or printed" do
+      expect { create_payment({ check_number: "" }) }.to change(NonEmployeeCheck, :count).by(1)
+
+      draft = NonEmployeeCheck.last
+      expect(draft.check_number).to be_nil
+      expect(company.reload.next_check_number).to eq(3146)
+
+      get "/api/v1/admin/non_employee_checks/#{draft.id}/check_pdf"
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("Confirm a check number")
+
+      post "/api/v1/admin/non_employee_checks/#{draft.id}/mark_printed", as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(draft.reload.printed_at).to be_nil
+    end
+
+    it "does not number a prepared payroll-liability payment the person left blank" do
+      allow(PayrollLiabilityCheckAllocationService).to receive(:allocate!)
+
+      create_payment({ check_number: nil, liability_entry_ids: [ 1 ] })
+
+      expect(response).to have_http_status(:created)
+      expect(NonEmployeeCheck.last.check_number).to be_nil
+      expect(company.reload.next_check_number).to eq(3146)
+    end
+  end
+
+  describe "locked numbers" do
+    let!(:check) { standalone_check(check_number: "3001", check_type: "vendor", payment_period_type: "none") }
+
+    def renumber(number)
+      patch "/api/v1/admin/non_employee_checks/#{check.id}", params: { non_employee_check: { check_number: number } }, as: :json
+    end
+
+    it "lets an unprinted, unprepared, unpaid check be cleared to a draft" do
+      renumber("")
+
+      expect(response).to have_http_status(:ok)
+      expect(check.reload.check_number).to be_nil
+    end
+
+    it "refuses to clear a prepared check's number but allows renumbering it to match the stock" do
+      check.update_columns(prepared_at: Time.current, prepared_source_updated_at: check.updated_at)
+
+      renumber("")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("can't be cleared")
+      expect(check.reload.check_number).to eq("3001")
+
+      renumber("3002")
+      expect(response).to have_http_status(:ok)
+      expect(check.reload.check_number).to eq("3002")
+      expect(check.prepared?).to be(false)
+    end
+
+    it "refuses to clear or change a printed check's number" do
+      check.mark_printed!
+
+      renumber("")
+      expect(response).to have_http_status(:unprocessable_entity)
+      renumber("3002")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body.fetch("error")).to include("can't be changed")
+      expect(check.reload.check_number).to eq("3001")
+    end
+
+    it "refuses to clear or change a reconciled check's number" do
+      check.mark_printed!
+      check.mark_paid!(actor: admin_user, payment_date: PayrollBusinessClock.today.iso8601)
+      CheckReconciliationEvent.create!(company:, non_employee_check: check, recorded_by: admin_user,
+        event_type: "cleared", check_number: "3001", amount: check.amount, effective_on: PayrollBusinessClock.today,
+        idempotency_key: "phase-b-#{SecureRandom.hex(4)}", evidence_type: "bank_statement",
+        evidence_reference: "Synthetic statement", reason: "Synthetic clearing review")
+
+      renumber("3002")
+      expect(response).to have_http_status(:unprocessable_entity)
+      renumber("")
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(check.reload.check_number).to eq("3001")
+    end
+
+    it "refuses to change a paid check's number" do
+      check.mark_printed!
+      check.mark_paid!(actor: admin_user, payment_date: "2026-12-18")
+
+      renumber("3002")
+
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(check.reload.check_number).to eq("3001")
+    end
+  end
+
+  describe "possible duplicates" do
+    let!(:existing) do
+      standalone_check(check_number: "03145", check_type: "grt", payment_period_type: "month", tax_year: 2026, tax_month: 11,
+        amount: 3156.77, payable_to: "Treasurer of Guam")
+    end
+
+    it "asks before creating a second payment of the same type, period and amount" do
+      expect { create_payment({ check_number: "" }) }.not_to change(NonEmployeeCheck, :count)
+
+      expect(response).to have_http_status(:conflict)
+      body = response.parsed_body
+      expect(body.fetch("code")).to eq("possible_duplicate_payment")
+      expect(body.fetch("error")).to eq("A GRT check for November 2026 for $3,156.77 already exists (#03145).")
+      expect(body.dig("existing", "id")).to eq(existing.id)
+      expect(body.dig("existing", "link")).to eq("path" => "/checks-payments?payment=#{existing.id}", "label" => "Open it")
+    end
+
+    it "creates it anyway with a reason and audits the reason" do
+      expect {
+        create_payment({ check_number: "" }, duplicate_override_reason: "DRT asked for a second copy")
+      }.to change(NonEmployeeCheck, :count).by(1)
+
+      expect(response).to have_http_status(:created)
+      log = AuditLog.find_by(action: "non_employee_checks#duplicate_created", record_id: NonEmployeeCheck.last.id)
+      expect(log.metadata).to include("existing_non_employee_check_id" => existing.id, "reason" => "DRT asked for a second copy")
+    end
+
+    it "ignores voided and superseded payments, other months and other amounts" do
+      existing.update!(voided: true, voided_at: Time.current, void_reason: "Replaced")
+      create_payment({ check_number: "" })
+      expect(response).to have_http_status(:created)
+
+      create_payment({ check_number: "", tax_month: 10 })
+      expect(response).to have_http_status(:created)
+    end
+
+    it "asks before a duplicate even when the number is fine, before the counter question" do
+      create_payment({ check_number: "3300" })
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body.fetch("code")).to eq("possible_duplicate_payment")
+    end
+
+    it "matches payments with no tax period on type, payee, amount and date" do
+      standalone_check(check_type: "vendor", payment_period_type: "none", payable_to: "Island  Supply", amount: 40,
+        payment_date: Date.new(2026, 12, 18))
+      vendor = { check_type: "vendor", payment_period_type: "none", payable_to: "island supply", amount: 40, check_number: "" }
+
+      create_payment(vendor)
+      expect(response).to have_http_status(:conflict)
+
+      create_payment(vendor.merge(payment_date: "2026-12-19"))
+      expect(response).to have_http_status(:created)
+    end
+
+    it "matches a payment for the same pay period" do
+      create(:non_employee_check, company:, pay_period:, payment_period_type: "pay_period", check_type: "vendor", amount: 75)
+
+      create_payment({ pay_period_id: pay_period.id, check_type: "vendor", amount: 75, check_number: "" })
+
+      expect(response).to have_http_status(:conflict)
+    end
+  end
+end

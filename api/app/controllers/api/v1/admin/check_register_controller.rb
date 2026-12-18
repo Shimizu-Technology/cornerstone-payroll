@@ -111,19 +111,24 @@ module Api
           CSV.generate do |csv|
             csv << [
               "Register Date", "Check Number", "Payee", "Amount", "Type", "Payment Status",
-              "Reconciliation", "Issued On", "Issued By", "Issuance Method", "Issuance Reference",
+              "Reconciliation", "Issue Status", "Issued On", "Issued By", "Issuance Method", "Issuance Reference",
               "Evidence Date", "Evidence Type", "Evidence Reference", "Reason", "Previous Check Numbers"
             ]
             payload[:rows].each do |row|
               event = row[:latest_reconciliation_event]
               csv << sanitize_csv_row([
                 row[:register_date], row[:check_number], row[:payee], format("%.2f", row[:amount]),
-                row[:source_type], row[:status], row[:reconciliation_status], row[:issued_on], row[:issued_by],
+                row[:source_type], row[:status], row[:reconciliation_status], issue_state_label(row), row[:issued_on], row[:issued_by],
                 row[:issuance_method], row[:issuance_reference], event&.dig(:effective_on), event&.dig(:evidence_type),
                 event&.dig(:evidence_reference), event&.dig(:reason), row[:previous_check_numbers].join("; ")
               ])
             end
           end
+        end
+
+        # "Planned 2026-12-18", "Printed 2026-12-18" or "Issued 2026-12-18".
+        def issue_state_label(row)
+          [ row[:issue_state].to_s.capitalize, row[:issue_state_on] ].compact_blank.join(" ")
         end
 
         def sanitize_csv_row(row)

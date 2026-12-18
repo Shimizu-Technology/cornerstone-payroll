@@ -349,6 +349,28 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
     expect(non_employee_check.reload.check_number).to eq("3500")
   end
 
+  it "refuses to clear a prepared other-payment check's number but renumbers it to match the stock" do
+    non_employee_check.mark_package_prepared!
+
+    patch worksheet_path, params: { changes: [ { source_type: "non_employee_check", source_id: non_employee_check.id, check_number: "" } ] }
+
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("number can't be cleared")
+    expect(non_employee_check.reload.check_number).to eq("3500")
+
+    patch worksheet_path, params: { changes: [ { source_type: "non_employee_check", source_id: non_employee_check.id, check_number: "2900" } ] }
+
+    expect(response).to have_http_status(:ok)
+    expect(non_employee_check.reload.check_number).to eq("2900")
+  end
+
+  it "lets an unprepared other-payment check be cleared to a draft from the worksheet" do
+    patch worksheet_path, params: { changes: [ { source_type: "non_employee_check", source_id: non_employee_check.id, check_number: "" } ] }
+
+    expect(response).to have_http_status(:ok)
+    expect(non_employee_check.reload.check_number).to be_nil
+  end
+
   it "does not allow a blank payroll check number" do
     patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers", params: {
       changes: [ { source_type: "payroll_item", source_id: item_a.id, check_number: "" } ]

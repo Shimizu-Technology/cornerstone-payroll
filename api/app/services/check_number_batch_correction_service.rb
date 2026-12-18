@@ -50,6 +50,7 @@ class CheckNumberBatchCorrectionService
 
           Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.refuse_renumbering!(targets.fetch(target_key(change)), error_class: Error)
         end
+        refuse_clearing_prepared_checks!(effective_changes, targets)
         validate_final_numbers!(effective_changes)
         # Only once the numbers are valid: moving the next check number
         # forward needs this exact change confirmed, or nothing is written.
@@ -154,12 +155,24 @@ class CheckNumberBatchCorrectionService
     non_employee_checks.each_value do |check|
       raise Error, "Cannot change the number on a voided non-employee check" if check.voided?
       raise Error, "Only paper-check payments can have check numbers corrected" unless check.payment_method == "check"
-      if check.printed? || %w[issued cleared replacement_required].include?(CheckReconciliationStatus.for(check))
+      if check.printed? || check.check_reconciliation_events.exists? || %w[issued cleared replacement_required].include?(CheckReconciliationStatus.for(check))
         raise Error, "Other-payment check numbers cannot be changed after printing, payment, or reconciliation"
       end
       targets[[ "non_employee_check", check.id ]] = check
     end
     targets
+  end
+
+  # A prepared other-payment check keeps a number: renumbering it to match
+  # the stock is allowed, clearing it is not.
+  def refuse_clearing_prepared_checks!(effective_changes, targets)
+    cleared = effective_changes.find do |change|
+      change.fetch(:source_type) == "non_employee_check" && change.fetch(:check_number).blank? &&
+        targets.fetch(target_key(change)).prepared_at.present?
+    end
+    return unless cleared
+
+    raise Error, "A prepared check's number can't be cleared. Enter its number, or void the check if it won't be used."
   end
 
   def validate_final_numbers!(effective_changes)

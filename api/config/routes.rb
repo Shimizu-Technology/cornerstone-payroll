@@ -1658,6 +1658,7 @@ Rails.application.routes.draw do
 
         resources :non_employee_checks, except: [ :new, :edit ] do
           collection do
+            get :next_check_number
             post :batch_pdf
             post :mark_all_printed
           end

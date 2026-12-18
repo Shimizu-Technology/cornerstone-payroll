@@ -143,6 +143,7 @@ class NonEmployeeCheck < ApplicationRecord
         raise ArgumentError, "Cannot print a voided check" if voided?
         raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
         raise ArgumentError, "Only check payments can be printed" unless payment_method == "check"
+        raise ArgumentError, "Confirm a check number before printing this check" if check_number.blank?
 
         update!(
           printed_at: printed_at || Time.current,

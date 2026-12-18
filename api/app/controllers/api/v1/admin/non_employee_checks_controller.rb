@@ -96,34 +96,32 @@ module Api
           end
 
           created = false
+          duplicate = nil
           ActiveRecord::Base.transaction(requires_new: true) do
             CheckWriteLock.lock!(company_id: check.company_id, pay_period_ids: [ check.pay_period_id ])
             check.company.reload
             if check.pay_period_id && PayPeriod.find(check.pay_period_id).voided?
               raise ArgumentError, "Cannot create a payment for a voided payroll"
             end
-            needs_number = check.payment_method == "check" && check.check_number.blank?
-            if needs_number && liability_entry_ids.empty?
-              check.check_number = check.company.next_check_number!
-            elsif check.payment_method != "check"
-              check.check_number = nil
-            end
-            validate_check_number_assignment!(check.check_number, excluding_non_employee_check_id: nil)
+            # A paper check saves with the number the person saw and kept, or
+            # with none (a draft that can't be printed until a number is
+            # confirmed). Nothing assigns a number they didn't see.
+            check.check_number = nil if check.payment_method != "check"
+            counter = plan_check_number!(check.company, check.check_number, excluding_non_employee_check_id: nil)
+            duplicate = refuse_unanswered_duplicate!(check)
+            counter&.confirm!
             created = check.save
             if created && liability_entry_ids.any?
               PayrollLiabilityCheckAllocationService.allocate!(
                 non_employee_check: check,
                 entry_ids: liability_entry_ids
-              ) do |payment|
-                if needs_number
-                  number = check.company.next_check_number!
-                  validate_check_number_assignment!(number, excluding_non_employee_check_id: check.id)
-                  payment.update!(check_number: number)
-                end
-              end
+              )
               check.reload
             end
-            advance_next_check_number!(check.company, check.check_number) if created
+            if created
+              counter&.apply!
+              record_duplicate_override!(check, duplicate) if duplicate
+            end
             raise ActiveRecord::Rollback unless created
           end
 
@@ -132,12 +130,26 @@ module Api
           else
             render json: { errors: check.errors.full_messages }, status: :unprocessable_entity
           end
+        rescue CheckNumberConflict::Error => e
+          render json: e.payload, status: :unprocessable_entity
+        rescue NextCheckNumberAdvance::Conflict, CheckNumberSuggestion::Changed, NonEmployeeCheckDuplicateFinder::Found => e
+          render json: e.payload, status: :conflict
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordNotUnique
           render json: { error: "Check number is already in use for this company" }, status: :unprocessable_entity
         rescue PayrollLiabilityCheckAllocationService::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # GET /api/v1/admin/non_employee_checks/next_check_number
+        # The number a new paper payment is offered before saving.
+        def next_check_number
+          company = Company.find(current_company_id)
+          render json: {
+            suggested_check_number: CheckNumberSuggestion.peek(company),
+            next_check_number: company.next_check_number
+          }
         end
 
         # PATCH /api/v1/admin/non_employee_checks/:id
@@ -188,11 +200,13 @@ module Api
               raise ArgumentError, "Cannot attach or update a payment for a voided payroll"
             end
             before_snapshot = audit_snapshot(@check)
-            if attrs.key?("check_number")
-              validate_check_number_assignment!(
-                check_number_value(attrs),
-                excluding_non_employee_check_id: @check.id
-              )
+            counter = nil
+            if attrs.key?("check_number") && check_number_value(attrs).to_s != @check.check_number.to_s
+              refuse_locked_check_number_change!(@check, check_number_value(attrs))
+              counter = plan_check_number!(@check.company, check_number_value(attrs), excluding_non_employee_check_id: @check.id)
+              counter&.confirm!
+            elsif NextCheckNumberAdvance.confirmation_submitted?(**NextCheckNumberAdvance.confirmation_from(params))
+              NextCheckNumberAdvance.new(company: @check.company, numbers: [], **NextCheckNumberAdvance.confirmation_from(params)).verify_current!
             end
 
             if @check.update(attrs)
@@ -211,7 +225,7 @@ module Api
               end
 
               if changed.include?("check_number")
-                advance_next_check_number!(@check.company, @check.check_number)
+                counter&.apply!
                 sync_transmittal_check_number!(@check)
               end
 
@@ -239,6 +253,10 @@ module Api
           # is reflected in `edit_count` without issuing a second COUNT query.
           @check.edits.reset
           render json: { non_employee_check: check_payload(@check) }
+        rescue CheckNumberConflict::Error => e
+          render json: e.payload, status: :unprocessable_entity
+        rescue NextCheckNumberAdvance::Conflict, CheckNumberSuggestion::Changed => e
+          render json: e.payload, status: :conflict
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordNotUnique
@@ -434,6 +452,9 @@ module Api
           unless @check.payment_method == "check"
             return render json: { error: "Only check payments have a printable check" }, status: :unprocessable_entity
           end
+          if @check.check_number.blank? && !@check.voided?
+            return render json: { error: UNNUMBERED_DRAFT_MESSAGE }, status: :unprocessable_entity
+          end
           render_company = render_company_for(@check.company)
           if render_company.first_hawaiian_4up_checks?
             generator = FirstHawaiianFourUpCheckGenerator.new(
@@ -597,6 +618,8 @@ module Api
         # Optional text fields whose blank ("" or whitespace-only) values
         # should be stored as NULL. Centralised so `check_params` and
         # `audit_snapshot` agree on the normalisation.
+        UNNUMBERED_DRAFT_MESSAGE = "This check has no number yet. Confirm a check number before previewing or printing it."
+
         BLANKABLE_TEXT_FIELDS = %i[
           check_number memo description reference_number confirmation_number
         ].freeze
@@ -683,21 +706,105 @@ module Api
           raise ArgumentError, "Check number must be greater than 0" if normalized.to_i < 1
           raise ArgumentError, "Check number cannot exceed 9,999,999" if normalized.to_i > 9_999_999
 
-          # By number identity (CheckNumberIdentity): a padded copy is the same number.
-          conflict = Company.find(current_company_id).check_number_conflicts([ normalized ],
-            excluding_non_employee_check_ids: Array(excluding_non_employee_check_id))[normalized]
-          case conflict
-          when :payroll then raise ArgumentError, "Check number #{normalized} is already used by a payroll check"
-          when :retired then raise ArgumentError, Company.retired_check_number_message(normalized)
-          when :standalone then raise ArgumentError, "Check number #{normalized} is already used by another non-employee check"
+          # By number identity (CheckNumberIdentity): a padded copy is the
+          # same number. The message names the record that holds it.
+          CheckNumberConflict.find!(company: Company.find(current_company_id), number: normalized,
+            excluding_non_employee_check_ids: Array(excluding_non_employee_check_id))
+        end
+
+        # How saving number moves the client's next check number, checked
+        # under the check write lock with the company reloaded. Keeping the
+        # suggested number moves the counter one past it without asking;
+        # any other number at or above the counter asks first (the prompt
+        # payroll checks use); a lower free number leaves it alone. A
+        # suggestion that went stale asks again with the new one. Returns an
+        # object to confirm! before saving and apply! after, or nil.
+        def plan_check_number!(company, number, excluding_non_employee_check_id:)
+          return if number.blank?
+
+          number = number.to_s.strip
+          seen = params[:suggested_check_number].to_s.strip.presence
+          current = CheckNumberSuggestion.peek(company)
+          accepted = current.present? && CheckNumberIdentity.same?(number, current)
+          if seen && CheckNumberIdentity.same?(number, seen) && !accepted
+            validate_check_number_format!(number)
+            raise CheckNumberSuggestion::Changed.new(seen: seen, suggested: current)
+          end
+          validate_check_number_assignment!(number, excluding_non_employee_check_id:)
+          return AcceptedSuggestion.new(-> { CheckNumberSuggestion.accept!(company:, number: CheckNumberIdentity.numeric(number), actor: current_user, request:) }) if accepted
+
+          advance = NextCheckNumberAdvance.new(company:, numbers: [ number ], **NextCheckNumberAdvance.confirmation_from(params))
+          ConfirmedAdvance.new(advance, -> {
+            advance.apply!(actor: current_user, pay_period_id: @check&.pay_period_id, reason: "Saved a check number on Checks & payments",
+              ip_address: request.remote_ip, user_agent: request.user_agent, request_id: request.request_id)
+          })
+        end
+
+        AcceptedSuggestion = Struct.new(:applier) do
+          def confirm!; end
+
+          def apply!
+            applier.call
           end
         end
 
-        def advance_next_check_number!(company, check_number)
-          return if check_number.blank?
+        ConfirmedAdvance = Struct.new(:advance, :applier) do
+          def confirm!
+            advance.confirm!
+          end
 
-          next_number = check_number.to_i + 1
-          company.update!(next_check_number: next_number) if next_number > company.next_check_number
+          def apply!
+            applier.call
+          end
+        end
+
+        def validate_check_number_format!(number)
+          raise ArgumentError, "Check number must be numeric" unless number.match?(/\A\d+\z/)
+        end
+
+        # A check's number can't be cleared once the check is prepared,
+        # printed, paid or reconciled, and can't be changed once it is
+        # printed, paid or reconciled. Renumbering a prepared, unprinted
+        # check to match the physical stock stays allowed (its old package
+        # no longer counts).
+        def refuse_locked_check_number_change!(check, new_number)
+          reconciled = check.check_reconciliation_events.exists?
+          if new_number.blank?
+            if check.prepared_at.present? || check.printed? || check.paid_at.present? || reconciled
+              raise ArgumentError, "This check's number can't be cleared because the check is already prepared, printed, paid or reconciled. Void it instead if it won't be used."
+            end
+          elsif check.check_number.present? && (check.printed? || check.paid_at.present? || reconciled)
+            raise ArgumentError, "This check's number can't be changed because the check is already printed, paid or reconciled. Void it and create a new check instead."
+          end
+        end
+
+        # A new payment that looks like a second copy of an active one is
+        # created only with a reason. Returns the matching payment when the
+        # person answered "Create anyway".
+        def refuse_unanswered_duplicate!(check)
+          return unless check.valid?
+
+          existing = NonEmployeeCheckDuplicateFinder.find(check)
+          return unless existing
+          raise NonEmployeeCheckDuplicateFinder::Found.new(existing) if duplicate_override_reason.blank?
+
+          existing
+        end
+
+        def duplicate_override_reason
+          params[:duplicate_override_reason].to_s.strip.presence
+        end
+
+        def record_duplicate_override!(check, existing)
+          AuditLog.record!(
+            user: current_user, organization_id: check.company.organization_id, company_id: check.company_id,
+            action: "non_employee_checks#duplicate_created", record_type: "non_employee_checks", record_id: check.id,
+            subject_name: check.payable_to,
+            metadata: { existing_non_employee_check_id: existing.id, existing_check_number: existing.check_number,
+                        amount: check.amount.to_s, reason: duplicate_override_reason },
+            ip_address: request.remote_ip, user_agent: request.user_agent, request_id: request.request_id,
+            event_category: "activity"
+          )
         end
 
         def sync_transmittal_check_number!(check)

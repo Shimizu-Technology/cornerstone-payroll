@@ -62,15 +62,15 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", :check_write_guard, type: :r
       expect(NonEmployeeCheck.last.payment_period_type).to eq("pay_period")
     end
 
-    it "automatically reserves the next safe check number when none is supplied" do
+    it "saves a paper check with no number as an unprintable draft and never assigns one" do
       company.update!(next_check_number: 4200)
 
       post "/api/v1/admin/non_employee_checks", params: valid_params, as: :json
 
       expect(response).to have_http_status(:created)
-      expect(NonEmployeeCheck.last.check_number).to eq("4200")
-      expect(company.reload.next_check_number).to eq(4201)
-      expect(response.parsed_body.dig("non_employee_check", "check_status")).to eq("unprinted")
+      expect(NonEmployeeCheck.last.check_number).to be_nil
+      expect(company.reload.next_check_number).to eq(4200)
+      expect(response.parsed_body.dig("non_employee_check", "check_status")).to eq("pending")
     end
 
     it "creates a standalone GRT check without a pay period" do
@@ -236,6 +236,9 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", :check_write_guard, type: :r
   end
 
   describe "PATCH /api/v1/admin/non_employee_checks/:id" do
+    # Numbers below the counter save without the move-the-counter question.
+    before { company.update!(next_check_number: 5000) }
+
     let!(:check) do
       NonEmployeeCheck.create!(
         company: company,
@@ -353,7 +356,8 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", :check_write_guard, type: :r
         as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to include("payroll check")
+      expect(response.parsed_body["error"]).to include("paycheck for #{employee.full_name} in pay run PPE #{pay_period.end_date.strftime('%m/%d/%Y')}")
+      expect(response.parsed_body.dig("conflict", "link", "path")).to eq("/pay-periods/#{pay_period.id}")
       expect(check.reload.check_number).to be_nil
     end
 
@@ -384,17 +388,26 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", :check_write_guard, type: :r
       }.not_to raise_error
     end
 
-    it "advances next_check_number when assigning a higher non-employee check number" do
+    it "asks before a higher check number moves the next check number, and moves it once confirmed" do
       company.update!(next_check_number: 2000)
 
       patch "/api/v1/admin/non_employee_checks/#{check.id}",
-        params: {
-          non_employee_check: { check_number: "2469" }
-        },
-        as: :json
+        params: { non_employee_check: { check_number: "2469" } }, as: :json
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "next_check_number_advance_confirmation_required",
+        "current_next_check_number" => 2000, "proposed_next_check_number" => 2470)
+      expect(check.reload.check_number).to be_nil
+      expect(company.reload.next_check_number).to eq(2000)
+
+      patch "/api/v1/admin/non_employee_checks/#{check.id}",
+        params: { non_employee_check: { check_number: "2469" }, confirm_next_check_number_advance: true,
+                  expected_next_check_number: 2000, confirmed_next_check_number: 2470 }, as: :json
 
       expect(response).to have_http_status(:ok)
+      expect(check.reload.check_number).to eq("2469")
       expect(company.reload.next_check_number).to eq(2470)
+      expect(AuditLog.where(action: "checks#next_check_number_advanced", company_id: company.id).count).to eq(1)
     end
 
     it "rejects changing the pay period to another company" do

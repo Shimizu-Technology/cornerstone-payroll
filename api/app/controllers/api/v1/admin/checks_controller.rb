@@ -1090,6 +1090,9 @@ module Api
           render_company = render_settings.apply_to(company)
           {
             next_check_number: company.next_check_number,
+            # Where the next number came from: the highest number in use and
+            # what uses it, and the last recorded change to the counter.
+            next_check_number_source: CheckNumberSuggestion.source(company),
             check_stock_type: company.check_stock_type,
             check_offset_x: render_company.check_offset_x,
             check_offset_y: render_company.check_offset_y,

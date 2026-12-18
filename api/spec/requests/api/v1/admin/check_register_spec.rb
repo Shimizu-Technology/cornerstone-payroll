@@ -125,6 +125,31 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
     expect(response.parsed_body.dig("check_register", "rows").map { |row| row.fetch("check_number") }).not_to include(foreign_item.check_number)
   end
 
+  it "shows an unpaid payment as planned, or printed, and only a paid one as issued" do
+    planned = create(:non_employee_check, company:, pay_period: nil, payment_period_type: "none",
+      payment_method: "check", check_number: "8202", payment_date: Date.new(2026, 8, 22), payable_to: "Planned Vendor")
+    printed = create(:non_employee_check, company:, pay_period: nil, payment_period_type: "none",
+      payment_method: "check", check_number: "8203", payment_date: Date.new(2026, 8, 23), payable_to: "Printed Vendor")
+    printed.mark_printed!
+    printed.update_column(:printed_at, Time.utc(2026, 8, 21, 20, 0))
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    rows = response.parsed_body.dig("check_register", "rows").index_by { |row| row.fetch("check_number") }
+    expect(rows.fetch("8202")).to include("issue_state" => "planned", "issue_state_on" => "2026-08-22", "issued_on" => nil)
+    expect(rows.fetch("8203")).to include("issue_state" => "printed", "issue_state_on" => "2026-08-22", "issued_on" => nil)
+    expect(rows.fetch("8201")).to include("issue_state" => "issued", "issue_state_on" => "2026-08-20", "issued_on" => "2026-08-20")
+    expect(rows.fetch("8200")).to include("issue_state" => "issued")
+
+    get "/api/v1/admin/check_register/export", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    csv = CSV.parse(response.body, headers: true).index_by { |row| row["Check Number"] }
+    expect(csv.fetch("8202")["Issue Status"]).to eq("Planned 2026-08-22")
+    expect(csv.fetch("8202")["Issued On"]).to be_nil
+    expect(csv.fetch("8203")["Issue Status"]).to eq("Printed 2026-08-22")
+    expect(csv.fetch("8201")["Issue Status"]).to eq("Issued 2026-08-20")
+  end
+
   it "rejects client users" do
     client = create(:user, company:, organization: company.organization, role: "client")
     get "/api/v1/admin/check_register", headers: headers.merge("X-E2E-User-Email" => client.email),

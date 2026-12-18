@@ -1708,6 +1708,23 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
       )
     end
 
+    it "says where the next check number came from" do
+      NonEmployeeCheck.create!(company:, payable_to: "Treasurer of Guam", amount: 25, check_type: "grt",
+        payment_method: "check", payment_period_type: "month", tax_year: 2026, tax_month: 11, check_number: "9200")
+      AuditLog.record!(user: admin_user, organization_id: company.organization_id, company_id: company.id,
+        action: "checks#update_next_check_number", record_type: "Company", record_id: company.id, subject_name: company.name,
+        metadata: { before_values: { "next_check_number" => 9300 }, after_values: { "next_check_number" => 9201 } },
+        event_category: "activity")
+
+      get "/api/v1/admin/companies/check_settings"
+
+      source = response.parsed_body.dig("check_settings", "next_check_number_source")
+      expect(source).to include("highest_used_check_number" => "9200",
+        "highest_used_description" => "the GRT check for November 2026 (#9200)")
+      expect(source.fetch("last_change")).to include("before" => 9300, "after" => 9201, "how" => "set_in_check_printing_setup",
+        "by" => admin_user.name)
+    end
+
     it "includes the active printer profile when one is selected" do
       profile = PrinterProfile.create!(
         organization: company.organization,
