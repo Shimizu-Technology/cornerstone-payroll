@@ -54,25 +54,33 @@ module Timekeeping
             historical_assignments_by_subject: historical
           )
         end
-        base.merge("requests" => visible.first(LIST_LIMIT).map { |row| serialize(row) })
+        reviewer = ShiftReview.new(audience: @audience)
+        now = Time.current
+        base.merge("requests" => visible.first(LIST_LIMIT).map do |row|
+          serialize(row).merge("source_revision" => (source_revision_for(reviewer, company, row.shift, now) if row.pending?))
+        end)
       end
 
       def approve!(company:, actor:, request_id:, action_key:, expected_correction_revision:, expected_decision_number:,
         expected_revision_token:, note: nil, export_acknowledged: false, locked_period_override: false)
+        require_decider!(company, actor)
         key = normalize_action_key!(action_key)
         text = normalize_note(note)
         request = find_request!(company, request_id)
-        if (replayed = decided_replay(request, actor, key, "approved"))
-          return replayed
-        end
-
-        reason = [ "Worker change request: #{request.reason}", text && "Reviewer note: #{text}" ].compact.join(" ")[0, MAX_NOTE_LENGTH]
         fingerprint = Digest::SHA256.hexdigest(JSON.generate(
           { version: 1, action: "approve_change_request", request_id: request.id, note: text,
             expected: [ expected_correction_revision, expected_decision_number, expected_revision_token ] }
         ))
+        return replay_decided!(company, actor, request, key, "approved", fingerprint) unless request.pending?
+
+        # Refuse early when another reviewer already decided or corrected the
+        # shift; checked again below under the shift lock.
+        ensure_shift_unchanged!(company, request, correction_revision: original_correction_revision(request))
+        reason = [ "Worker change request: #{request.reason}", text && "Reviewer note: #{text}" ].compact.join(" ")[0, MAX_NOTE_LENGTH]
 
         TimekeepingShift.transaction do
+          # The correction refuses a source revision other than the one the
+          # reviewer saw, and takes the reviewer locks (shift FOR UPDATE).
           correction_result = ShiftReview.new(audience: @audience).correct_shift!(
             company: company, actor: actor, shift_id: request.shift_id, action_key: key,
             corrected_clocked_in_at: request.requested_clocked_in_at.utc.iso8601(6),
@@ -82,14 +90,15 @@ module Timekeeping
             expected_decision_number: expected_decision_number, expected_revision_token: expected_revision_token,
             export_acknowledged: export_acknowledged, locked_period_override: locked_period_override
           )
-          # The shift is locked FOR UPDATE by the correction; its request next.
-          locked = TimekeepingShiftChangeRequest.where(company_id: company.id, id: request.id).lock("FOR UPDATE").first!
-          if (replayed = decided_replay(locked, actor, key, "approved"))
-            next replayed
+          if correction_result.replayed
+            raise ConflictError.new("action_key_conflict", "This action key was already used for a different decision.")
           end
-          raise_decided! unless locked.pending?
+
+          locked = TimekeepingShiftChangeRequest.where(company_id: company.id, id: request.id).lock("FOR UPDATE").first!
+          next decided_result!(locked, actor, key, "approved", fingerprint) unless locked.pending?
 
           correction = TimekeepingShiftCorrection.find_by!(company_id: company.id, clock_subject_id: locked.clock_subject_id, action_key: key)
+          ensure_shift_unchanged!(company, locked, correction_revision: correction.revision_number - 1)
           now = Time.current.floor(6)
           locked.update!(
             status: "approved", decided_by_user: actor, decided_at: now, decision_reason: text, decision_action_key: key,
@@ -103,29 +112,27 @@ module Timekeeping
             replayed: false
           )
         end
+      rescue ActiveRecord::RecordNotUnique
+        raise ConflictError.new("action_key_conflict", "This action key was already used for a different decision.")
       end
 
       def reject!(company:, actor:, request_id:, action_key:, reason:)
+        require_decider!(company, actor)
         key = normalize_action_key!(action_key)
         text = normalize_note(reason)
         raise ValidationError.new("invalid_reason", "Say why this change is rejected so the worker knows.") unless text
 
         request = find_request!(company, request_id)
-        if (replayed = decided_replay(request, actor, key, "rejected"))
-          return replayed
-        end
-
         fingerprint = Digest::SHA256.hexdigest(JSON.generate({ version: 1, action: "reject_change_request", request_id: request.id, reason: text }))
+        return replay_decided!(company, actor, request, key, "rejected", fingerprint) unless request.pending?
+
         ShiftReview.new(audience: @audience).with_shift_review_locks(
           company: company, actor: actor, shift_id: request.shift_id, request_method: "POST", action_name: "create_correction"
         ) do |ctx|
           locked_company = ctx.fetch(:company)
           fresh_actor = ctx.fetch(:actor)
           locked = TimekeepingShiftChangeRequest.where(company_id: locked_company.id, id: request.id).lock("FOR UPDATE").first!
-          if (replayed = decided_replay(locked, fresh_actor, key, "rejected"))
-            next replayed
-          end
-          raise_decided! unless locked.pending?
+          next decided_result!(locked, fresh_actor, key, "rejected", fingerprint) unless locked.pending?
 
           locked.update!(
             status: "rejected", decided_by_user: fresh_actor, decided_at: ctx.fetch(:now), decision_reason: text,
@@ -156,13 +163,69 @@ module Timekeeping
         row
       end
 
-      # A retry of the same decision by the same reviewer replays it; anything
-      # else on a decided request is refused.
-      def decided_replay(row, actor, key, status)
-        return nil if row.pending?
-        return nil unless row.status == status && row.decided_by_user_id == actor.id && row.decision_action_key == key
+      # Module and decision rights come before any lookup, so a caller who
+      # can't decide here (a client viewer, a revoked reviewer) gets the same
+      # refusal whether or not the request exists, and never a replay.
+      def require_decider!(company, actor)
+        require_module_on!(company)
+        return if actor.is_a?(User) && can_review?(company, actor, "POST", "create_correction")
+
+        raise ForbiddenError.new("review_unauthorized", "You are not authorized to decide change requests for this company.")
+      end
+
+      # A decided request replays only for the reviewer who decided it with
+      # this action key, under the reviewer locks (scope and self-review are
+      # checked again) and only for the identical decision.
+      def replay_decided!(company, actor, request, key, status, fingerprint)
+        raise_decided! unless request.decided_by_user_id == actor.id && request.decision_action_key == key
+
+        ShiftReview.new(audience: @audience).with_shift_review_locks(
+          company: company, actor: actor, shift_id: request.shift_id, request_method: "POST", action_name: "create_correction"
+        ) do |ctx|
+          locked = TimekeepingShiftChangeRequest.where(company_id: ctx.fetch(:company).id, id: request.id).lock("FOR UPDATE").first!
+          decided_result!(locked, ctx.fetch(:actor), key, status, fingerprint)
+        end
+      end
+
+      def decided_result!(row, actor, key, status, fingerprint)
+        raise_decided! unless row.decided_by_user_id == actor.id && row.decision_action_key == key
+        unless row.status == status && ActiveSupport::SecurityUtils.secure_compare(row.decision_fingerprint.to_s, fingerprint)
+          raise ConflictError.new("action_key_conflict", "This action key was already used for a different decision.")
+        end
 
         Result.new(status_code: 200, payload: { "change_request" => serialize(row) }, replayed: true)
+      end
+
+      # The shift's revision as the reviewer sees it now. Approving sends it
+      # back, so a decision or correction made since is refused (409), never
+      # silently overwritten.
+      def source_revision_for(reviewer, company, shift, now)
+        snapshot = reviewer.material_snapshot_for_shift(company: company, shift: shift, now: now)
+        {
+          "correction_revision" => snapshot[:correction_revision],
+          "decision_number" => snapshot[:decision_number],
+          "revision_token" => snapshot[:revision_token]
+        }
+      rescue Timekeeping::PolicyEvaluator::AmbiguousCrossDateAllocationError
+        nil
+      end
+
+      def original_correction_revision(request)
+        request.original_snapshot.is_a?(Hash) ? request.original_snapshot["correction_revision"].to_i : 0
+      end
+
+      # The request was made on the shift as it stood: still undecided, with
+      # no reviewer correction since. Anything else means someone else acted.
+      def ensure_shift_unchanged!(company, request, correction_revision:)
+        latest = TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: request.shift_id)
+          .order(decision_number: :desc, id: :desc).first
+        if latest && %w[approved denied].include?(latest.review_status)
+          raise ConflictError.new("shift_already_decided",
+            "This shift was already #{latest.review_status}, so the change can't be applied. Refresh to see the latest.")
+        end
+        return if correction_revision == original_correction_revision(request)
+
+        raise ConflictError.new("stale_shift", "This shift was corrected after the worker asked for this change. Refresh to see the latest.")
       end
 
       def raise_decided!

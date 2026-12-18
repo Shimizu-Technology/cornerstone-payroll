@@ -13,6 +13,7 @@ const request = {
   requested_clocked_in_at: '2026-12-04T23:00:00Z', requested_clocked_out_at: '2026-12-05T06:30:00Z',
   requested_unpaid_break_seconds: 1800, requested_at: '2026-12-06T23:00:00Z',
   decided_at: null, decided_by_name: null, decision_reason: null,
+  source_revision: { correction_revision: 0, decision_number: 0, revision_token: 'tok-1' },
 };
 
 async function mockChangeRequests(page: Page, canDecide: boolean): Promise<string[]> {

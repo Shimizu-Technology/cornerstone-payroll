@@ -225,6 +225,30 @@ describe('withdraw and request change on the clock page (AP-6)', () => {
     expect(within(row).queryByRole('button', { name: 'Request change' })).toBeNull();
   });
 
+  it('uses a fresh action key after the server refuses, so a retry never sticks on a used key', async () => {
+    const posts: Array<Record<string, unknown> | null> = [];
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState([loggedShift()])),
+      'GET /employee/clock/entry_changes': () => Response.json({ shifts: [entryShift()], withdrawn_entries: [] }),
+      'POST /employee/clock/entry_changes/change_requests': ({ body }) => {
+        posts.push(body);
+        return Response.json({ code: 'overlapping_shift', error: 'Those times overlap another shift.' }, { status: 422 });
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const row = await screen.findByTestId('entry-changes-801');
+    await user.click(within(row).getByRole('button', { name: 'Request change' }));
+    const form = within(row).getByRole('form', { name: 'Request a change' });
+    await user.type(within(form).getByLabelText('Reason'), 'Left early');
+    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+    expect(await within(form).findByText('Those times overlap another shift.')).toBeTruthy();
+    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+    await waitFor(() => expect(posts).toHaveLength(2));
+    expect(posts[1]?.action_key).not.toBe(posts[0]?.action_key);
+  });
+
   it('shows a rejected request with the reviewer note and no controls on a decided shift', async () => {
     vi.stubGlobal('fetch', respond({
       ...baseRoutes,

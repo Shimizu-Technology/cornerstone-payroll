@@ -106,7 +106,7 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
 
   # A completed shift worked from in_date to out_date (overnight when they
   # differ), optionally with a correction moving its dates.
-  def overnight_shift!(in_date:, out_date:, corrected: nil)
+  def overnight_shift!(in_date:, out_date:, corrected: nil, entry_source: "phone")
     employee = create(:employee, company: company)
     clocked_in_at = guam.local(in_date.year, in_date.month, in_date.day, 20, 0)
     clocked_out_at = guam.local(out_date.year, out_date.month, out_date.day, in_date == out_date ? 23 : 4, 0)
@@ -114,7 +114,7 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
       activation = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY)
       subject = TimekeepingClockSubject.create!(company: company, employee: employee, subject_kind: "employee")
       shift = TimekeepingShift.create!(
-        company: company, clock_subject: subject, module_switch: activation, status: "completed", entry_source: "phone",
+        company: company, clock_subject: subject, module_switch: activation, status: "completed", entry_source: entry_source,
         clocked_in_at: clocked_in_at, clock_in_work_date: in_date, workweek_started_on: in_date - in_date.wday,
         timezone: "Pacific/Guam", clocked_out_at: clocked_out_at, clock_out_work_date: out_date,
         worked_seconds: (clocked_out_at - clocked_in_at).to_i, paid_break_seconds: 0, unpaid_break_seconds: 0
@@ -179,6 +179,19 @@ RSpec.describe Timekeeping::PeriodOwnershipFence do
 
       with_tenant { committed_legacy.update_columns(status: "committed") }
       expect(inventory).to include("uncovered_native_shifts" => 0, "unhandled" => 0)
+    end
+
+    it "leaves out a manual entry the worker withdrew (AP-6), as it never pays" do
+      native_period = create(:pay_period, company: company, start_date: effective_on, end_date: Date.new(2026, 12, 31), pay_date: Date.new(2027, 1, 5))
+      shift = overnight_shift!(in_date: effective_on + 1, out_date: effective_on + 1, entry_source: "manual_recovery")
+      expect(inventory).to include("unclosed_native_period_ids" => [ native_period.id ])
+
+      handoff = -> { with_tenant { Timekeeping::Cutover::HandoffInventory.native_in_flight(company: company, native_effective_on: effective_on) } }
+      expect(handoff.call).to include("unclosed_native_periods" => 1)
+
+      with_tenant { shift.update!(status: "withdrawn", withdrawn_at: shift.clocked_out_at + 1.hour) }
+      expect(inventory).to include("unclosed_native_periods" => 0, "uncovered_native_shifts" => 0, "unhandled" => 0)
+      expect(handoff.call).to include("unclosed_native_periods" => 0, "uncovered_native_shifts" => 0)
     end
 
     it "leaves a shift wholly inside the committed legacy period alone" do

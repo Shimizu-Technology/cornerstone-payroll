@@ -12,7 +12,7 @@ test.use({ baseURL: employeeBaseUrl, viewport: { width: 390, height: 844 }, devi
 async function snap(page: Page, name: string): Promise<void> {
   if (!screenshotDir) return;
   const width = page.viewportSize()?.width ?? 390;
-  const grow = await page.addStyleTag({ content: '.emp-shell{height:auto!important}.emp-main{overflow:visible!important}.emp-shell{position:relative!important}.emp-nav{position:absolute!important}' });
+  const grow = await page.addStyleTag({ content: '.emp-shell{height:auto!important}.emp-main{overflow:visible!important}.emp-shell{position:relative!important}.emp-nav{display:none!important}.emp-top{position:static!important}' });
   await page.screenshot({ path: `${screenshotDir}/${width}-${name}.png`, fullPage: true });
   await grow.evaluate((node) => node.remove());
 }

@@ -26,6 +26,11 @@ function guamDateTime(iso: string): string {
   });
 }
 
+/** The server answered and refused, so nothing was saved under that key: the next try needs a new one. */
+function refusedByServer(error: unknown): boolean {
+  return error instanceof EmployeeApiError && error.status !== null && error.status >= 400 && error.status < 500;
+}
+
 function errorText(error: unknown, fallback: string): string {
   if (error instanceof EmployeeApiError) {
     const message = error.details?.error;
@@ -75,6 +80,7 @@ function WithdrawForm({ shiftId, onDone, onCancel }: { shiftId: string; onDone: 
       setActionKey(newActionKey('withdraw'));
       onDone();
     } catch (caught) {
+      if (refusedByServer(caught)) setActionKey(newActionKey('withdraw'));
       setError(errorText(caught, "We couldn't withdraw this entry. Nothing changed."));
     } finally {
       setSubmitting(false);
@@ -96,7 +102,7 @@ function WithdrawForm({ shiftId, onDone, onCancel }: { shiftId: string; onDone: 
           className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-base"
           placeholder="Logged the wrong day"
           value={reason}
-          onChange={(event) => setReason(event.target.value)}
+          onChange={(event) => { setReason(event.target.value); setActionKey(newActionKey('withdraw')); }}
         />
       </label>
       {error && <FormMessage tone="bad">{error}</FormMessage>}
@@ -124,6 +130,11 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
   const [actionKey, setActionKey] = useState(() => newActionKey('change'));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A changed request is a new request, so it gets a new key.
+  const edit = (set: (value: string) => void, value: string): void => {
+    set(value);
+    setActionKey(newActionKey('change'));
+  };
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
@@ -152,6 +163,7 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
       setActionKey(newActionKey('change'));
       onDone();
     } catch (caught) {
+      if (refusedByServer(caught)) setActionKey(newActionKey('change'));
       setError(errorText(caught, "We couldn't send this request. Nothing changed."));
     } finally {
       setSubmitting(false);
@@ -168,19 +180,19 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
       <div className="grid grid-cols-2 gap-2">
         <label className="block text-xs font-medium text-neutral-700">
           Start date
-          <input type="date" required className={inputClass} value={startDate} onChange={(event) => setStartDate(event.target.value)} />
+          <input type="date" required className={inputClass} value={startDate} onChange={(event) => edit(setStartDate, event.target.value)} />
         </label>
         <label className="block text-xs font-medium text-neutral-700">
           Start time
-          <input type="time" required className={inputClass} value={startTime} onChange={(event) => setStartTime(event.target.value)} />
+          <input type="time" required className={inputClass} value={startTime} onChange={(event) => edit(setStartTime, event.target.value)} />
         </label>
         <label className="block text-xs font-medium text-neutral-700">
           End date
-          <input type="date" required className={inputClass} value={endDate} onChange={(event) => setEndDate(event.target.value)} />
+          <input type="date" required className={inputClass} value={endDate} onChange={(event) => edit(setEndDate, event.target.value)} />
         </label>
         <label className="block text-xs font-medium text-neutral-700">
           End time
-          <input type="time" required className={inputClass} value={endTime} onChange={(event) => setEndTime(event.target.value)} />
+          <input type="time" required className={inputClass} value={endTime} onChange={(event) => edit(setEndTime, event.target.value)} />
         </label>
       </div>
       <label className="block text-xs font-medium text-neutral-700">
@@ -192,7 +204,7 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
           step={1}
           className={inputClass}
           value={breakMinutes}
-          onChange={(event) => setBreakMinutes(event.target.value)}
+          onChange={(event) => edit(setBreakMinutes, event.target.value)}
         />
       </label>
       <label className="block text-xs font-medium text-neutral-700">
@@ -204,7 +216,7 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
           className={inputClass}
           placeholder="Forgot to clock out at 5:00"
           value={reason}
-          onChange={(event) => setReason(event.target.value)}
+          onChange={(event) => edit(setReason, event.target.value)}
         />
       </label>
       {error && <FormMessage tone="bad">{error}</FormMessage>}

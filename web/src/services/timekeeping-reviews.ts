@@ -542,6 +542,8 @@ export interface ShiftChangeRequestItem {
   decided_at: string | null;
   decided_by_name: string | null;
   decision_reason: string | null;
+  /** The shift's revision when the list loaded (pending requests only); approving sends it back. */
+  source_revision?: Pick<TimekeepingSourceRevision, 'correction_revision' | 'decision_number' | 'revision_token'> | null;
 }
 
 export interface ShiftChangeRequestList {

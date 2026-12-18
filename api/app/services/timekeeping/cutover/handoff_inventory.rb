@@ -100,7 +100,7 @@ module Timekeeping
         unclosed = PayPeriod.where(company_id: company.id).where.not(status: "committed")
           .where("start_date >= ?", native_effective_on).where("correction_status IS DISTINCT FROM 'voided'")
           .where(<<~SQL.squish, company.id).count
-            EXISTS (SELECT 1 FROM timekeeping_shifts s WHERE s.company_id = ?
+            EXISTS (SELECT 1 FROM timekeeping_shifts s WHERE s.company_id = ? AND s.status NOT IN ('undone', 'withdrawn')
               AND s.clock_in_work_date BETWEEN pay_periods.start_date AND pay_periods.end_date)
           SQL
         uncovered = shifts.where(status: "completed")

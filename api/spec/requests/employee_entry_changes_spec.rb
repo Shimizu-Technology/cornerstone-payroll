@@ -383,6 +383,142 @@ RSpec.describe "AP-6: worker withdraw and change requests on pending time", type
     end
   end
 
+  describe "reviewer decisions stay bound to what the reviewer saw (Gemini P1 #2, #3)" do
+    def decide_shift!(shift_id, status, key)
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/decisions",
+        params: { action_key: key, review_status: status, reason: "Reviewed", **review_tokens(shift_id) }.to_json, headers: staff_headers
+      expect(response).to have_http_status(:created), response.body
+    end
+
+    def approve_request(request_id, key, tokens, note: nil, headers: staff_headers, base: "admin")
+      post "/api/v1/#{base}/timekeeping_shift_change_requests/#{request_id}/approve",
+        params: { action_key: key, note: note, **tokens }.to_json, headers: headers
+    end
+
+    def listed_tokens(request_id)
+      get "/api/v1/admin/timekeeping_shift_change_requests", headers: staff_headers
+      revision = response.parsed_body["requests"].find { |row| row["id"] == request_id }.fetch("source_revision")
+      { expected_correction_revision: revision["correction_revision"], expected_decision_number: revision["decision_number"],
+        expected_revision_token: revision["revision_token"] }
+    end
+
+    def expect_untouched(shift_id, request_id, corrections: 0)
+      in_tenant do
+        expect(TimekeepingShiftCorrection.where(shift_id: shift_id).count).to eq(corrections)
+        expect(TimekeepingShiftChangeRequest.find(request_id)).to have_attributes(status: "pending", decided_by_user_id: nil)
+        expect(AuditLog.where(action: "timekeeping_shift_change_request#approve", record_id: request_id.to_i)).to be_empty
+      end
+    end
+
+    it "lists the shift's revision and refuses an approval once the shift was approved or denied" do
+      travel_to(guam.parse("2026-12-06 18:00:00")) do
+        %w[approved denied].each_with_index do |status, index|
+          shift_id = log_work!("cw-decided-#{index}", from: "0#{index + 1}:00", to: "0#{index + 2}:00")
+          request_change!(shift_id, key: "chg-decided-#{index}", from: "0#{index + 1}:00", to: "0#{index + 2}:30")
+          request_id = response.parsed_body.dig("change_request", "id")
+          expect(listed_tokens(request_id)).to eq(review_tokens(shift_id))
+
+          decide_shift!(shift_id, status, "decide-#{index}")
+          approve_request(request_id, "apply-decided-#{index}", review_tokens(shift_id))
+          expect(response).to have_http_status(:conflict), response.body
+          expect(response.parsed_body["code"]).to eq("shift_already_decided")
+          expect_untouched(shift_id, request_id)
+        end
+      end
+    end
+
+    it "refuses an approval on a stale revision, or after another reviewer corrected the shift" do
+      travel_to(guam.parse("2026-12-06 18:00:00")) do
+        shift_id = log_work!("cw-stale")
+        request_change!(shift_id, key: "chg-stale")
+        request_id = response.parsed_body.dig("change_request", "id")
+        stale = listed_tokens(request_id)
+
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/corrections",
+          params: { action_key: "other-fix", corrected_clocked_in_at: "2026-12-06T09:00:00+10:00",
+                    corrected_clocked_out_at: "2026-12-06T11:30:00+10:00", reason: "Badge log", **stale }.to_json, headers: staff_headers
+        expect(response).to have_http_status(:created), response.body
+
+        approve_request(request_id, "apply-stale", stale)
+        expect(response).to have_http_status(:conflict), response.body
+        expect_untouched(shift_id, request_id, corrections: 1)
+
+        approve_request(request_id, "apply-fresh", listed_tokens(request_id))
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("stale_shift")
+        expect_untouched(shift_id, request_id, corrections: 1)
+      end
+    end
+
+    it "checks rights before looking anything up, and replays only the identical decision by the same reviewer" do
+      travel_to(guam.parse("2026-12-06 18:00:00")) do
+        shift_id = log_work!("cw-replay")
+        request_change!(shift_id, key: "chg-replay")
+        request_id = response.parsed_body.dig("change_request", "id")
+
+        # A client viewer gets the same 403 for a real request and one that doesn't exist.
+        refusals = [ request_id, "999999999" ].map do |id|
+          post "/api/v1/client/timekeeping_shift_change_requests/#{id}/reject",
+            params: { action_key: "viewer-#{id}", reason: "No" }.to_json, headers: client_headers(client_viewer)
+          [ response.status, response.parsed_body["code"] ]
+        end
+        expect(refusals.uniq).to eq([ [ 403, refusals.first.last ] ])
+
+        post "/api/v1/client/timekeeping_shift_change_requests/#{request_id}/reject",
+          params: { action_key: "rej-replay", reason: "You left at noon." }.to_json, headers: client_headers(client_manager)
+        expect(response).to have_http_status(:ok), response.body
+        post "/api/v1/client/timekeeping_shift_change_requests/#{request_id}/reject",
+          params: { action_key: "rej-replay", reason: "You left at noon." }.to_json, headers: client_headers(client_manager)
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        post "/api/v1/client/timekeeping_shift_change_requests/#{request_id}/reject",
+          params: { action_key: "rej-replay", reason: "A different reason." }.to_json, headers: client_headers(client_manager)
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("action_key_conflict")
+
+        # Once the manager is demoted to viewer, the same retry is refused, not replayed.
+        client_manager.update!(client_access_level: "viewer")
+        post "/api/v1/client/timekeeping_shift_change_requests/#{request_id}/reject",
+          params: { action_key: "rej-replay", reason: "You left at noon." }.to_json, headers: client_headers(client_manager)
+        expect(response).to have_http_status(:forbidden)
+        expect(response.headers["X-Idempotent-Replay"]).to be_nil
+      end
+    end
+
+    it "refuses an approve note change on the same key, and a key reused across two workers' requests with 409, not 500" do
+      travel_to(guam.parse("2026-12-06 18:00:00")) do
+        ana_shift = log_work!("cw-ana")
+        request_change!(ana_shift, key: "chg-ana")
+        ana_request = response.parsed_body.dig("change_request", "id")
+        ben_shift = log_work!("cw-ben", user: coworker_user, employee_link: coworker_link)
+        worker_post("entry_changes/change_requests", { action_key: "chg-ben", shift_id: ben_shift, reason: "Stayed late.",
+          clocked_in_at: "2026-12-06T09:00:00+10:00", clocked_out_at: "2026-12-06T12:30:00+10:00" },
+          user: coworker_user, employee_link: coworker_link)
+        expect(response).to have_http_status(:created), response.body
+        ben_request = response.parsed_body.dig("change_request", "id")
+
+        tokens = listed_tokens(ana_request)
+        approve_request(ana_request, "apply-shared", tokens, note: "Count sheet")
+        expect(response).to have_http_status(:ok), response.body
+        approve_request(ana_request, "apply-shared", tokens, note: "Count sheet")
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        approve_request(ana_request, "apply-shared", tokens, note: "Another note")
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body["code"]).to eq("action_key_conflict")
+
+        approve_request(ben_request, "apply-shared", listed_tokens(ben_request))
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("action_key_conflict")
+        expect_untouched(ben_shift, ben_request)
+
+        post "/api/v1/admin/timekeeping_shift_change_requests/#{ben_request}/reject",
+          params: { action_key: "apply-shared", reason: "No" }.to_json, headers: staff_headers
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("action_key_conflict")
+        in_tenant { expect(TimekeepingShiftChangeRequest.find(ben_request).status).to eq("pending") }
+      end
+    end
+  end
+
   describe "database guards" do
     def savepoint(&block)
       ActiveRecord::Base.transaction(requires_new: true, &block)

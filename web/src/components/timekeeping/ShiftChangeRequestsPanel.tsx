@@ -17,7 +17,7 @@ import {
 // recorded. Client viewers see the list without decision buttons, and the
 // server never lists or decides a reviewer's own time.
 
-type ChangeRequestApi = Partial<Pick<TimekeepingReviewsApi, 'listChangeRequests' | 'approveChangeRequest' | 'rejectChangeRequest' | 'getShiftDetail'>>;
+type ChangeRequestApi = Partial<Pick<TimekeepingReviewsApi, 'listChangeRequests' | 'approveChangeRequest' | 'rejectChangeRequest'>>;
 
 interface ShiftChangeRequestsPanelProps {
   reviewsApi: ChangeRequestApi;
@@ -32,7 +32,8 @@ function timeRange(inAt: string | null | undefined, outAt: string | null | undef
 }
 
 function breakText(seconds: number | null | undefined): string {
-  return `${Math.round((seconds ?? 0) / 60)} min unpaid break`;
+  if (seconds == null) return 'No break change';
+  return `${Math.round(seconds / 60)} min unpaid break`;
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -48,11 +49,13 @@ function ChangeRequestRow({
   canDecide,
   reviewsApi,
   onDone,
+  onConflict,
 }: {
   request: ShiftChangeRequestItem;
   canDecide: boolean;
   reviewsApi: ChangeRequestApi;
   onDone: (approved: boolean) => void;
+  onConflict: () => void;
 }): ReactElement {
   const [mode, setMode] = useState<'approve' | 'reject' | null>(null);
   const [text, setText] = useState('');
@@ -78,9 +81,10 @@ function ChangeRequestRow({
     setError('');
     try {
       if (mode === 'approve') {
-        if (!reviewsApi.getShiftDetail || !reviewsApi.approveChangeRequest) return;
-        const detail = await reviewsApi.getShiftDetail(request.shift_id);
-        const revision = detail.shift.source_revision;
+        // The revision loaded with the list, never a fresh read: if another
+        // reviewer decided or corrected the shift since, the server refuses.
+        const revision = request.source_revision;
+        if (!reviewsApi.approveChangeRequest || !revision) return;
         await reviewsApi.approveChangeRequest(request.id, {
           action_key: keyRef.current,
           note: text.trim() || undefined,
@@ -99,6 +103,7 @@ function ChangeRequestRow({
         keyRef.current = generateReviewActionKey(`change-${mode}-${request.id}`);
       }
       setError(errorMessage(err, 'Could not save this decision. Nothing changed.'));
+      if (err instanceof ApiError && err.status === 409) onConflict();
     } finally {
       setSaving(false);
     }
@@ -125,7 +130,9 @@ function ChangeRequestRow({
 
       {canDecide && mode === null && (
         <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" className="min-h-11 sm:min-h-9" onClick={() => open('approve')}>Approve change</Button>
+          <Button type="button" size="sm" className="min-h-11 sm:min-h-9" disabled={!request.source_revision} onClick={() => open('approve')}>
+            Approve change
+          </Button>
           <Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => open('reject')}>Reject</Button>
         </div>
       )}
@@ -213,7 +220,14 @@ export function ShiftChangeRequestsPanel({ reviewsApi, refreshToken, onDecided }
         ) : (
           <ul className="divide-y text-sm" aria-label="Change requests from workers">
             {requests.map((request) => (
-              <ChangeRequestRow key={request.id} request={request} canDecide={canDecide} reviewsApi={reviewsApi} onDone={done} />
+              <ChangeRequestRow
+                key={request.id}
+                request={request}
+                canDecide={canDecide}
+                reviewsApi={reviewsApi}
+                onDone={done}
+                onConflict={() => { void load(); onDecided(); }}
+              />
             ))}
           </ul>
         )}

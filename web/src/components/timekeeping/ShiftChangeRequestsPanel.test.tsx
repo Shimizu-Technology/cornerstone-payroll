@@ -2,6 +2,7 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/services/api';
 import { ShiftChangeRequestsPanel } from './ShiftChangeRequestsPanel';
 import type { ShiftChangeRequestItem, TimekeepingReviewsApi } from '@/services/timekeeping-reviews';
 
@@ -20,16 +21,14 @@ const request: ShiftChangeRequestItem = {
   decided_at: null,
   decided_by_name: null,
   decision_reason: null,
+  source_revision: { correction_revision: 0, decision_number: 0, revision_token: 'tok-1' },
 };
 
-function mockApi(canDecide: boolean) {
+function mockApi(canDecide: boolean, rows: ShiftChangeRequestItem[] = [request]) {
   return {
-    listChangeRequests: vi.fn(async () => ({ status: 'pending', can_decide: canDecide, requests: [request] })),
+    listChangeRequests: vi.fn(async () => ({ status: 'pending', can_decide: canDecide, requests: rows })),
     approveChangeRequest: vi.fn(async () => ({ change_request: { ...request, status: 'approved' as const }, shift: {} })),
     rejectChangeRequest: vi.fn(async () => ({ change_request: { ...request, status: 'rejected' as const } })),
-    getShiftDetail: vi.fn(async () => ({
-      shift: { source_revision: { correction_revision: 0, decision_number: 0, revision_token: 'tok-1' } },
-    })),
   };
 }
 
@@ -49,7 +48,7 @@ describe('ShiftChangeRequestsPanel (AP-6)', () => {
     expect(within(row).queryByRole('button', { name: 'Reject' })).toBeNull();
   });
 
-  it('approves with the shift revision it just read, then reloads the queue', async () => {
+  it('approves with the shift revision the list loaded, never a fresh read, then reloads the queue', async () => {
     const api = mockApi(true);
     const onDecided = vi.fn();
     render(<ShiftChangeRequestsPanel reviewsApi={asApi(api)} onDecided={onDecided} />);
@@ -58,11 +57,35 @@ describe('ShiftChangeRequestsPanel (AP-6)', () => {
     await user.click(within(row).getByRole('button', { name: 'Approve change' }));
     await user.click(within(row).getByRole('button', { name: 'Apply change' }));
     await waitFor(() => expect(api.approveChangeRequest).toHaveBeenCalledTimes(1));
-    expect(api.getShiftDetail).toHaveBeenCalledWith('801');
     expect(api.approveChangeRequest).toHaveBeenCalledWith('55', expect.objectContaining({
       expected_correction_revision: 0, expected_decision_number: 0, expected_revision_token: 'tok-1',
     }));
     expect(onDecided).toHaveBeenCalled();
+  });
+
+  it('shows a 409 when another reviewer decided or corrected the shift since the list loaded', async () => {
+    const api = mockApi(true);
+    api.approveChangeRequest.mockRejectedValueOnce(new ApiError('conflict', 409, undefined, {
+      code: 'shift_already_decided', error: 'This shift was already approved, so the change can\'t be applied. Refresh to see the latest.',
+    }));
+    const onDecided = vi.fn();
+    render(<ShiftChangeRequestsPanel reviewsApi={asApi(api)} onDecided={onDecided} />);
+    const user = userEvent.setup();
+    const row = await screen.findByTestId('change-request-55');
+    await user.click(within(row).getByRole('button', { name: 'Approve change' }));
+    await user.click(within(row).getByRole('button', { name: 'Apply change' }));
+    expect(await within(row).findByText(/already approved/)).toBeTruthy();
+    // The panel and the queue reload so the reviewer sees the shift as it is now.
+    await waitFor(() => expect(api.listChangeRequests).toHaveBeenCalledTimes(2));
+    expect(onDecided).toHaveBeenCalled();
+  });
+
+  it('cannot approve without a loaded revision, and says when the break is unchanged', async () => {
+    const api = mockApi(true, [{ ...request, source_revision: null, requested_unpaid_break_seconds: null }]);
+    render(<ShiftChangeRequestsPanel reviewsApi={asApi(api)} onDecided={() => undefined} />);
+    const row = await screen.findByTestId('change-request-55');
+    expect((within(row).getByRole('button', { name: 'Approve change' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(row.textContent).toContain('No break change');
   });
 
   it('needs a reason to reject and keeps the shift untouched', async () => {
