@@ -357,6 +357,7 @@ Rails.application.routes.draw do
         post "clock/out", to: "kiosks#clock_out"
         post "breaks/start", to: "kiosks#start_break"
         post "breaks/end", to: "kiosks#end_break"
+        post "shifts/:shift_id/category_switches", to: "kiosks#switch_work_category", constraints: { shift_id: /\d+/ }
         post "sessions/leaving_report", to: "kiosks#report_leaving"
         post "actions/intent", to: "kiosks#record_intent"
         post "actions/:action_key/cancel", to: "kiosks#cancel_intent", constraints: { action_key: /[A-Za-z0-9._:-]+/ }
@@ -444,6 +445,7 @@ Rails.application.routes.draw do
         post "timekeeping_kiosks/:id/renew", to: "timekeeping_kiosks#renew"
         patch "timekeeping_kiosks/devices/:id/site", to: "timekeeping_kiosks#change_site"
         post "timekeeping_kiosks/unlock_all", to: "timekeeping_kiosks#unlock_all"
+        post "timekeeping_kiosks/lock_all", to: "timekeeping_kiosks#lock_all"
         get "timekeeping_kiosks/unsaved_actions", to: "timekeeping_kiosks#unsaved_actions"
         post "timekeeping_kiosks/unsaved_actions/:id/handle", to: "timekeeping_kiosks#handle_unsaved_action"
         put "timekeeping_kiosks/settings", to: "timekeeping_kiosks#update_settings"

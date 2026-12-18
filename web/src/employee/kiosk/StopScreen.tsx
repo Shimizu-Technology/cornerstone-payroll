@@ -10,7 +10,8 @@ function stopOffersSetup(reason: StopReason): boolean {
   return reason === 'expired' || reason === 'revoked' || reason === 'siteClosed';
 }
 
-function reasonKeys(reason: StopReason, requiresManager: boolean): { reason: StringKey; mgr: StringKey } {
+function reasonKeys(reason: StopReason, requiresManager: boolean, managerLock: boolean): { reason: StringKey; mgr: StringKey } {
+  if (reason === 'paused' && managerLock) return { reason: 'stop.managerLock.reason', mgr: 'stop.managerLock.mgr' };
   if (reason === 'paused') {
     return requiresManager
       ? { reason: 'stop.pausedHold.reason', mgr: 'stop.pausedHold.mgr' }
@@ -28,6 +29,7 @@ function reasonKeys(reason: StopReason, requiresManager: boolean): { reason: Str
 export function StopScreen({
   reason,
   requiresManager,
+  managerLock = false,
   until,
   interrupted,
   phoneClockAllowed,
@@ -40,6 +42,8 @@ export function StopScreen({
 }: {
   reason: StopReason;
   requiresManager: boolean;
+  /** A manager's Lock all (AP-2): "locked by a manager", never "wrong PINs". */
+  managerLock?: boolean;
   /** paused_until (ISO) for a timed pause. */
   until: string | null;
   interrupted: ActionKind | null;
@@ -58,7 +62,7 @@ export function StopScreen({
   }, [focusSeq]);
 
   const paused = reason === 'paused';
-  const keys = reasonKeys(reason, requiresManager);
+  const keys = reasonKeys(reason, requiresManager, managerLock);
   const clock = serverNow !== null ? formatClock(serverNow, timeZone) : '';
   const untilMs = until ? Date.parse(until) : Number.NaN;
   const untilLabel = Number.isFinite(untilMs) ? formatClock(untilMs, timeZone) : '';
@@ -66,7 +70,7 @@ export function StopScreen({
   const showPhone = (reason === 'offline' || paused) && phoneClockAllowed;
 
   return (
-    <main className="k-body k-scroll" data-kiosk-screen="stop" data-stop-reason={reason}>
+    <main className="k-body k-scroll" data-kiosk-screen="stop" data-stop-reason={reason} data-manager-lock={paused && managerLock ? '' : undefined}>
       <div className="k-stop">
         <div className="k-stop-clock">
           <div className="k-clock" data-kiosk-clock="">{clock}</div>
@@ -81,7 +85,7 @@ export function StopScreen({
               <span className={`k-big-icon k-tone-${tone}`}>
                 <Icon name={reason === 'offline' ? 'wifiOff' : paused ? 'pause' : 'power'} />
               </span>
-              {paused ? t('stop.pausedTitle') : t('stop.workerTitle')}
+              {paused ? t(managerLock ? 'stop.lockedTitle' : 'stop.pausedTitle') : t('stop.workerTitle')}
             </h1>
             {paused ? <p className="k-worker-do">{t('stop.pausedLine')}</p> : null}
             <p className="k-worker-do">{clock ? t('stop.workerDo', { time: clock }) : t('stop.workerDoNoTime')}</p>
@@ -89,7 +93,7 @@ export function StopScreen({
           </div>
           <div className="k-stop-act">
             <p className="k-reason">
-              {paused && !requiresManager && !untilLabel
+              {paused && !managerLock && !requiresManager && !untilLabel
                 ? t('stop.pausedNoTime.reason')
                 : t(keys.reason, { time: untilLabel })}
             </p>

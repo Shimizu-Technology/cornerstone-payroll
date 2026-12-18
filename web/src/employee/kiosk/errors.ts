@@ -227,6 +227,7 @@ export function signInFailureFrom(err: unknown): SignInFailure {
         kind: 'paused',
         until: stringOrNull(details.paused_until),
         requiresManager: details.requires_manager === true,
+        managerLock: details.trigger === 'manager_lock',
       };
     case 'pin_attempts_limited':
       return { kind: 'codeLocked', until: stringOrNull(details.locked_until), retryAfterSeconds: retryAfterSeconds ?? null };

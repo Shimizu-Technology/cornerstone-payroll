@@ -9,7 +9,8 @@ module Timekeeping
   # unlock and the next failure share a timestamp).
   #
   # Lock order: the caller holds the device row (FOR UPDATE) before acquire!;
-  # unlock_all locks every device in id order first. Worker rows come after.
+  # unlock_all and lock_all lock every device in id order first. Worker rows
+  # come after.
   class KioskLockout
     MODES = %w[worker_code_and_pin pin_only].freeze
     DEFAULT_MODE = "worker_code_and_pin"
@@ -61,6 +62,28 @@ module Timekeeping
       )
       devices.reject(&:revoked?).each { |device| clear_device_state!(device) }
       event
+    end
+
+    # A manager's Lock all (AP-2): one company pause that only Unlock all
+    # lifts, naming the manager and the reason. The caller holds every device
+    # row (FOR UPDATE, id order) first, the order unlock_company! uses.
+    def self.lock_company!(company:, actor:, reason:, now: Time.current)
+      acquire!(company.id)
+      TimekeepingKioskLockEvent.create!(
+        company_id: company.id, kind: "company_pause", scope: "company", trigger: TimekeepingKioskLockEvent::MANAGER_LOCK,
+        requires_manager: true, paused_until: nil, actor_user_id: actor.id, reason: reason, occurred_at: now
+      )
+    end
+
+    # The manager lock in force for the company, if any (after the latest
+    # Unlock all).
+    def self.manager_lock_in_force(company_id)
+      floor = TimekeepingKioskLockEvent.where(company_id: company_id).unlocks.where(scope: "company").maximum(:id) || 0
+      TimekeepingKioskLockEvent.where(company_id: company_id).company_pauses
+        .where(trigger: TimekeepingKioskLockEvent::MANAGER_LOCK)
+        .where("id > ?", floor)
+        .order(id: :desc)
+        .first
     end
 
     # The typed-number count matches every key version a recent failure was
@@ -199,7 +222,7 @@ module Timekeeping
     end
 
     def company_pause_count_24h
-      company_pauses.where("occurred_at > ?", now - DAY).count
+      automatic_company_pauses.where("occurred_at > ?", now - DAY).count
     end
 
     # 5 wrong PINs for one typed number within 15 minutes lock that number for
@@ -258,6 +281,12 @@ module Timekeeping
       events.company_pauses.where("id > ?", company_unlock_id)
     end
 
+    # The wrong-PIN pauses only: a manager lock never counts toward the
+    # automatic-pause budget or restarts the hourly failure count.
+    def automatic_company_pauses
+      company_pauses.automatic
+    end
+
     def latest_device_pause
       device_pauses.order(id: :desc).first
     end
@@ -290,11 +319,11 @@ module Timekeeping
 
       # Counted after the latest company pause, so the 2nd trip is the 40th
       # failure after the first pause has ended.
-      hour_floor = [ company_unlock_id, company_pauses.maximum(:id) || 0 ].max
+      hour_floor = [ company_unlock_id, automatic_company_pauses.maximum(:id) || 0 ].max
       hour_count = company_failures_since(now - HOUR, floor_id: hour_floor)
       return if hour_count < COMPANY_HOURLY_FAILURES
 
-      if company_pauses.where("occurred_at > ?", now - DAY).count >= COMPANY_AUTOMATIC_PAUSES_PER_DAY
+      if automatic_company_pauses.where("occurred_at > ?", now - DAY).count >= COMPANY_AUTOMATIC_PAUSES_PER_DAY
         write_pause!(kind: "company_pause", trigger: "repeat_pause", requires_manager: true, failures: hour_count, window: HOUR)
       else
         write_pause!(kind: "company_pause", trigger: "hourly_company", requires_manager: false, duration: COMPANY_PAUSE,
@@ -411,7 +440,7 @@ module Timekeeping
       payload = pause_payload(pause)
       Kiosk::RateLimitError.new(
         "kiosk_paused",
-        "This time clock is paused after too many wrong PINs.",
+        pause.manager_lock? ? "A manager locked this time clock." : "This time clock is paused after too many wrong PINs.",
         retry_after: payload.fetch("retry_after_seconds"),
         details: payload.slice("paused_until", "scope", "requires_manager", "trigger")
       )

@@ -23,6 +23,8 @@ require Rails.root.join("db/migrate/20261207140300_create_timekeeping_kiosk_leav
 require Rails.root.join("db/migrate/20261209153000_add_kiosk_pin_self_set_and_worker_undo")
 require Rails.root.join("db/migrate/20261211001000_add_pairing_duration_days_to_timekeeping_kiosk_settings")
 require Rails.root.join("db/migrate/20261213034339_configure_timekeeping_break_lengths")
+require Rails.root.join("db/migrate/20261218180000_allow_kiosk_work_category_switches")
+require Rails.root.join("db/migrate/20261218190000_allow_manager_kiosk_lock_all")
 
 RSpec.describe "Timekeeping kiosk rollback" do
   let(:organization) { create(:organization) }
@@ -39,6 +41,7 @@ RSpec.describe "Timekeeping kiosk rollback" do
   # Newest first, the order a rollback runs them.
   let(:migrations) do
     [
+      AllowManagerKioskLockAll.new, KioskPlainIndexMigration.wrap(AllowKioskWorkCategorySwitches.new),
       ConfigureTimekeepingBreakLengths.new,
       AddPairingDurationDaysToTimekeepingKioskSettings.new,
       AddKioskPinSelfSetAndWorkerUndo.new,
@@ -58,8 +61,12 @@ RSpec.describe "Timekeeping kiosk rollback" do
   # the intent reference indexes and the intent-to-action key hold no rows,
   # so their downs have no destructive step to guard. Break lengths
   # restore the earlier checks independently of the kiosk history guard.
+  # Kiosk work switches and manager Lock all (AP-2) refuse on their own rows
+  # instead (their migration specs and proofs), and otherwise drop only empty
+  # nullable columns and widened checks.
   let(:guarded_through_extend_clock) do
     unguarded = [
+      AllowManagerKioskLockAll, AllowKioskWorkCategorySwitches,
       ConfigureTimekeepingBreakLengths, ValidateReviewExceptionConstraints, ValidateKioskBreakConstraints, IndexKioskBreaksDevice,
       IndexKioskIntentReferences, LinkKioskIntentsToClockActions
     ]

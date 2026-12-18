@@ -10,9 +10,10 @@ module Timekeeping
   # are worked out from it so the segments always add up to the shift's
   # worked time exactly (after a correction, too).
   #
-  # The worker switches from their phone (PhoneClock#switch_work_category!);
-  # an authorized reviewer recovers a switch the worker missed, with a reason
-  # (StaffAssistedEntry#switch_work_category!). Either way the caller holds the
+  # The worker switches from their phone (PhoneClock#switch_work_category!)
+  # or the shared kiosk (Kiosk#switch_work_category!, AP-2); an authorized
+  # reviewer recovers a switch the worker missed, with a reason
+  # (StaffAssistedEntry#switch_work_category!). Every way, the caller holds the
   # worker's TimekeepingClockSubject and the open shift FOR UPDATE, so two
   # switches, or a switch and a clock-out, can't interleave; the database
   # refuses a switch outside an open, working shift or out of order.
@@ -25,13 +26,21 @@ module Timekeeping
 
     module_function
 
-    # `errors` is the caller's error namespace (PhoneClock or
-    # StaffAssistedEntry), so each surface keeps its own error shape.
+    AUDIT_ACTIONS = {
+      "phone" => "timekeeping_shift#switch_work_category",
+      "kiosk" => "timekeeping_shift#kiosk_switch_work_category",
+      "manual_recovery" => "timekeeping_shift#staff_assisted_switch_work_category"
+    }.freeze
+
+    # `errors` is the caller's error namespace (PhoneClock, Kiosk or
+    # StaffAssistedEntry), so each surface keeps its own error shape. A kiosk
+    # switch passes actor: nil and its tablet and session; the audit row then
+    # names the tablet, as every kiosk audit row does.
     def record!(company:, subject:, shift:, employee:, work_category_id:, at:, channel:, actor:, key:, fingerprint:, errors:,
-      link: nil, reason: nil)
+      link: nil, reason: nil, kiosk_device: nil, kiosk_session: nil)
       # The caller's locked company row and open phone clock activation; a
       # real company also holds its open clock rules switch until the write
-      # commits (Timekeeping::ClockRules.hold_opt_in?).
+      # commits (Timekeeping::ClockRules.hold_opt_in?). Kiosk switches too.
       unless Timekeeping::ClockRules.available?(company) && Timekeeping::ClockRules.hold_opt_in?(company)
         raise ModuleSwitch::Off, "Work category switches are off for this company"
       end
@@ -82,6 +91,8 @@ module Timekeeping
         capture_channel: channel,
         actor_user: actor,
         employee_account_link: link,
+        kiosk_device: kiosk_device,
+        kiosk_session: kiosk_session,
         client_action_key: key,
         request_fingerprint: fingerprint,
         reason: reason,
@@ -89,11 +100,23 @@ module Timekeeping
       )
       shift.association(:work_category_switches).reset
 
+      audit = -> { audit_switch!(row, company: company, actor: actor, channel: channel, subject: subject, employee: employee,
+        category: category, from_id: from_id, at: at, reason: reason) }
+      if kiosk_device
+        Current.set(actor: AuditActor.kiosk(id: kiosk_device.id, name: kiosk_device.name)) { audit.call }
+      else
+        audit.call
+      end
+      row
+    end
+
+    def audit_switch!(row, company:, actor:, channel:, subject:, employee:, category:, from_id:, at:, reason:)
+      shift = row.shift
       AuditLog.record!(
         user: actor,
         organization_id: company.organization_id,
         company_id: company.id,
-        action: channel == "phone" ? "timekeeping_shift#switch_work_category" : "timekeeping_shift#staff_assisted_switch_work_category",
+        action: AUDIT_ACTIONS.fetch(channel),
         record_type: "TimekeepingShift",
         record_id: shift.id,
         metadata: {
@@ -106,10 +129,11 @@ module Timekeeping
           to_work_category_id: category.id,
           switched_at: at.iso8601(6),
           capture_channel: channel,
+          kiosk_device_id: row.kiosk_device_id,
+          kiosk_session_id: row.kiosk_session_id,
           reason: reason
         }.compact
       )
-      row
     end
 
     # The category the worker can switch to must be on their active
