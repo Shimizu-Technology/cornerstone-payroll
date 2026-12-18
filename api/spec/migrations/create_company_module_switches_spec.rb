@@ -69,12 +69,15 @@ require Rails.root.join("db/migrate/20261215063000_add_timekeeping_auto_approval
 require Rails.root.join("db/migrate/20261215070000_create_external_workforce_cutoff_carry")
 require Rails.root.join("db/migrate/20261215090000_create_timekeeping_period_ownership_fences")
 require Rails.root.join("db/migrate/20261215110000_create_timekeeping_handoff_rehearsals")
+require Rails.root.join("db/migrate/20261218200000_add_timekeeping_shift_withdrawals_and_change_requests")
 
 RSpec.describe CreateCompanyModuleSwitches do
   # The p1.08 kiosk migrations after the shift review tables, newest first:
   # their keys reference the kiosk sessions, so they roll back before them.
+  # AP-6's change requests reference shift corrections, so they go first.
   def later_kiosk_migrations
     [
+      AddTimekeepingShiftWithdrawalsAndChangeRequests.new,
       ConfigureTimekeepingBreakLengths.new,
       AddKioskPinSelfSetAndWorkerUndo.new,
       AddLocationBlockedRecoverySource.new, AddSiteLocationRules.new,

@@ -117,6 +117,12 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/clock/recoveries" ] =>
       { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "GET",    "/api/v1/employee/clock/entry_changes" ] =>
+      { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/clock/entry_changes/withdrawals" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
+    [ "POST",   "/api/v1/employee/clock/entry_changes/change_requests" ] =>
+      { kind: :link, access: :write, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "GET",    "/api/v1/employee/clock/cutoff_notice" ] =>
       { kind: :link, access: :read, feature: :phone_clock, demo_only: true, view_as_denied: true },
     [ "POST",   "/api/v1/employee/clock/cutoff_notice/acknowledge" ] =>
@@ -685,6 +691,13 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       end
       minutes = shift ? TenantScope.with_company(clock_demo_alpha.id) { Timekeeping::WorkLines.effective_session(shift)[:minutes] } : 60
       { action_key: "wl-iso-split-#{SecureRandom.hex(6)}", shift_id: shift&.id || 1, lines: [ { minutes: [ minutes, 1 ].max } ] }
+    # AP-6: shift_id 1 is no shift at all, so every refusal dimension stops
+    # before the lookup; the baseline and effect checks swap in a real entry.
+    when "/api/v1/employee/clock/entry_changes/withdrawals"
+      { action_key: "ec-iso-wd-#{SecureRandom.hex(6)}", shift_id: 1, reason: "Logged the wrong day" }
+    when "/api/v1/employee/clock/entry_changes/change_requests"
+      { action_key: "ec-iso-chg-#{SecureRandom.hex(6)}", shift_id: 1, reason: "Left later than logged",
+        clocked_in_at: 3.days.ago.iso8601, clocked_out_at: (3.days.ago + 45.minutes).iso8601, unpaid_break_minutes: 0 }
     when "/api/v1/employee/clock/recoveries"
       {
         action_key: "ck-iso-rec-#{SecureRandom.hex(6)}",
@@ -781,6 +794,32 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
 
   def link_headers(link, subject: link.user.clerk_id, azp: alpha_origin, **claims)
     bearer(subject, azp: azp, **claims).merge("X-Employee-Link-Id" => link.id.to_s)
+  end
+
+  ENTRY_CHANGE_WRITES = %w[/api/v1/employee/clock/entry_changes/withdrawals /api/v1/employee/clock/entry_changes/change_requests].freeze
+
+  # A short entry the worker logged themselves (AP-6), each on its own earlier day.
+  def seed_logged_entry!(target_link)
+    @logged_entry_seq = (@logged_entry_seq || 0) + 1
+    day = PayrollBusinessClock.today - (@logged_entry_seq + 1)
+    clocked_in_at = Time.find_zone!("Pacific/Guam").local(day.year, day.month, day.day, 6, 0)
+    TenantScope.with_company(target_link.company_id) do
+      Timekeeping::PhoneClock.new(context: target_link, actor: target_link.user, link: target_link).recover!(
+        action_key: "iso-logged-#{SecureRandom.hex(4)}", recovery_kind: "completed_work", recovery_source: nil, reason: nil,
+        clocked_in_at: clocked_in_at.iso8601, clocked_out_at: (clocked_in_at + 30.minutes).iso8601
+      )
+    end
+    [ TenantScope.with_company(target_link.company_id) do
+      TimekeepingShift.joins(:clock_subject).where(company_id: target_link.company_id, clocked_in_at: clocked_in_at,
+        timekeeping_clock_subjects: { employee_id: target_link.employee_id }).sole.id
+    end, clocked_in_at ]
+  end
+
+  def entry_change_body(route, body, target_link)
+    shift_id, clocked_in_at = seed_logged_entry!(target_link)
+    return body.merge(shift_id: shift_id) if route.last.end_with?("/withdrawals")
+
+    body.merge(shift_id: shift_id, clocked_in_at: clocked_in_at.iso8601, clocked_out_at: (clocked_in_at + 45.minutes).iso8601)
   end
 
   def link_routes
@@ -915,9 +954,11 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       body = payload_for(route)
       body[:preview_token] = w9_preview_token if route.last == "/api/v1/employee/w9/sign"
       if route.last == "/api/v1/employee/clock/exceptions"
-        clock_shift = TenantScope.with_company(clock_demo_alpha.id) { TimekeepingShift.where(company_id: clock_demo_alpha.id).last }
+        # The logged entries seeded for the entry-change routes are not clock shifts.
+        clock_shift = TenantScope.with_company(clock_demo_alpha.id) { TimekeepingShift.where(company_id: clock_demo_alpha.id).where.not(entry_source: "manual_recovery").last }
         body = body.merge(shift_id: clock_shift.id) if clock_shift
       end
+      body = entry_change_body(route, body, clock_link_a) if ENTRY_CHANGE_WRITES.include?(route.last)
       send_employee_request(route, path: path, headers: active_headers, body: body)
       if route.last == "/api/v1/employee/w9/preview"
         w9_preview_token = response.parsed_body.dig("data", "preview_token")
@@ -1313,6 +1354,19 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
         expect(TimekeepingRecoveryEvent.where(company_id: clock_demo_alpha.id, clock_subject_id: subject_a.id).count).to eq(1)
         expect(TimekeepingClockSubject.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_b.id)).to be_empty
       },
+      [ "POST", "/api/v1/employee/clock/entry_changes/withdrawals" ] => lambda {
+        TenantScope.with_company(clock_demo_alpha.id) do
+          withdrawn = TimekeepingShiftChangeRequest.where(company_id: clock_demo_alpha.id, kind: "withdrawal")
+          expect(withdrawn.pluck(:employee_id)).to eq([ clock_emp_a.id ])
+          expect(TimekeepingShift.find(withdrawn.sole.shift_id).status).to eq("withdrawn")
+        end
+      },
+      [ "POST", "/api/v1/employee/clock/entry_changes/change_requests" ] => lambda {
+        TenantScope.with_company(clock_demo_alpha.id) do
+          expect(TimekeepingShiftChangeRequest.where(company_id: clock_demo_alpha.id, kind: "change", status: "pending").pluck(:employee_id))
+            .to eq([ clock_emp_a.id ])
+        end
+      },
       # Ordered: a request exists before it is cancelled, and is cancelled before the undo.
       [ "POST", "/api/v1/employee/leave_requests" ] => lambda {
         expect(TimekeepingLeaveRequest.where(company_id: clock_demo_alpha.id, employee_id: clock_emp_a.id, status: "pending").count).to eq(1)
@@ -1385,9 +1439,11 @@ RSpec.describe "Employee endpoint isolation matrix", type: :request do
       base_payload = route.last == "/api/v1/employee/profile/email/confirm" ? issued_email_verification : payload_for(route)
       base_payload[:preview_token] = w9_preview_token if route.last == "/api/v1/employee/w9/sign"
       if route.last == "/api/v1/employee/clock/exceptions"
-        clock_shift = TenantScope.with_company(clock_demo_alpha.id) { TimekeepingShift.where(company_id: clock_demo_alpha.id).last }
+        # The logged entries seeded for the entry-change routes are not clock shifts.
+        clock_shift = TenantScope.with_company(clock_demo_alpha.id) { TimekeepingShift.where(company_id: clock_demo_alpha.id).where.not(entry_source: "manual_recovery").last }
         base_payload = base_payload.merge(shift_id: clock_shift.id) if clock_shift
       end
+      base_payload = entry_change_body(route, base_payload, clock_link_a) if ENTRY_CHANGE_WRITES.include?(route.last)
       spoofed_emp = demo_clock_route ? clock_emp_b : (contractor_route ? contractor_b : emp_b)
       spoofed_link = demo_clock_route ? clock_link_b : (contractor_route ? contractor_link_b : link_b)
       body = base_payload.merge(employee_id: spoofed_emp.id, employee_account_link_id: spoofed_link.id)

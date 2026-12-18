@@ -25,6 +25,7 @@ require Rails.root.join("db/migrate/20261211001000_add_pairing_duration_days_to_
 require Rails.root.join("db/migrate/20261213034339_configure_timekeeping_break_lengths")
 require Rails.root.join("db/migrate/20261218180000_allow_kiosk_work_category_switches")
 require Rails.root.join("db/migrate/20261218190000_allow_manager_kiosk_lock_all")
+require Rails.root.join("db/migrate/20261218200000_add_timekeeping_shift_withdrawals_and_change_requests")
 
 RSpec.describe "Timekeeping kiosk rollback" do
   let(:organization) { create(:organization) }
@@ -41,6 +42,7 @@ RSpec.describe "Timekeeping kiosk rollback" do
   # Newest first, the order a rollback runs them.
   let(:migrations) do
     [
+      AddTimekeepingShiftWithdrawalsAndChangeRequests.new,
       AllowManagerKioskLockAll.new, KioskPlainIndexMigration.wrap(AllowKioskWorkCategorySwitches.new),
       ConfigureTimekeepingBreakLengths.new,
       AddPairingDurationDaysToTimekeepingKioskSettings.new,
@@ -63,10 +65,12 @@ RSpec.describe "Timekeeping kiosk rollback" do
   # restore the earlier checks independently of the kiosk history guard.
   # Kiosk work switches and manager Lock all (AP-2) refuse on their own rows
   # instead (their migration specs and proofs), and otherwise drop only empty
-  # nullable columns and widened checks.
+  # nullable columns and widened checks. AP-6 withdrawals and change
+  # requests refuse on their own rows too; it rolls back first because it
+  # reinstalls the phone clock guards with the withdrawal branch.
   let(:guarded_through_extend_clock) do
     unguarded = [
-      AllowManagerKioskLockAll, AllowKioskWorkCategorySwitches,
+      AddTimekeepingShiftWithdrawalsAndChangeRequests, AllowManagerKioskLockAll, AllowKioskWorkCategorySwitches,
       ConfigureTimekeepingBreakLengths, ValidateReviewExceptionConstraints, ValidateKioskBreakConstraints, IndexKioskBreaksDevice,
       IndexKioskIntentReferences, LinkKioskIntentsToClockActions
     ]
