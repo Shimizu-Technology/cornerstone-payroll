@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode, type Dispatch, type SetStateAction } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Dispatch, type SetStateAction } from 'react';
 import { createPortal } from 'react-dom';
 import { WRITE_MAINTENANCE_EVENT } from '@/services/write-maintenance';
 import { errorRecovery } from '@/lib/error-recovery';
@@ -24,6 +24,25 @@ const tones = {
   warning: { label: 'Review this action', icon: TriangleAlert, style: 'border-amber-300 bg-white text-amber-950', accent: 'bg-amber-100 text-amber-700' },
   info: { label: 'Update', icon: Info, style: 'border-blue-300 bg-white text-blue-950', accent: 'bg-blue-100 text-blue-700' },
 };
+
+/**
+ * How far down the screen the page header that's showing reaches, in pixels,
+ * so toasts open below its title and buttons instead of over them. 0 when no
+ * header is on screen, or when one reaches past half the screen (a phone on
+ * its side), where toasts keep their usual place rather than sit at the bottom.
+ */
+export function pageHeaderClearance(): number {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return 0;
+  let bottom = 0;
+  for (const header of document.querySelectorAll<HTMLElement>('[data-page-header]')) {
+    const rect = header.getBoundingClientRect();
+    if (rect.height > 0 && rect.bottom > 0) bottom = Math.max(bottom, rect.bottom);
+  }
+  return bottom > window.innerHeight / 2 ? 0 : Math.ceil(bottom);
+}
+
+// Headers change with the route and nothing announces it, so while a toast shows its place is checked this often.
+const CLEARANCE_CHECK_MS = 300;
 
 /** Scoped to the signed-in user and company, so notices never cross client boundaries. */
 export function FeedbackProvider({ children, scopeKey = 'default' }: { children: ReactNode; scopeKey?: string }) {
@@ -94,10 +113,40 @@ export function FeedbackProvider({ children, scopeKey = 'default' }: { children:
   const value = useMemo(() => ({ notify, publish, release, dismissNotice }), [notify, publish, release, dismissNotice]);
   useEffect(() => { setEntries((current) => current.filter((entry) => entry.scope === scopeKey)); }, [scopeKey]);
   const visible = entries.filter((entry) => entry.scope === scopeKey);
+  const region = useRef<HTMLDivElement>(null);
+  const showing = visible.length > 0;
+  // Below the page header when one is on screen; otherwise the usual spot under the app bar.
+  useLayoutEffect(() => {
+    const element = region.current;
+    if (!showing || !element) return;
+    let last = -1;
+    let frame: number | null = null;
+    const place = () => {
+      const clearance = pageHeaderClearance();
+      if (clearance === last) return;
+      last = clearance;
+      element.style.setProperty('--feedback-header-clearance', `${clearance}px`);
+    };
+    // Scrolling fires many events a frame (any scrolling list counts); one measurement a frame is enough.
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => { frame = null; place(); });
+    };
+    place();
+    window.addEventListener('scroll', schedule, { capture: true, passive: true });
+    window.addEventListener('resize', schedule);
+    const timer = window.setInterval(place, CLEARANCE_CHECK_MS);
+    return () => {
+      window.removeEventListener('scroll', schedule, { capture: true });
+      window.removeEventListener('resize', schedule);
+      window.clearInterval(timer);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+    };
+  }, [showing]);
   return <FeedbackContext.Provider value={value}>
     {children}
     {typeof document !== 'undefined' && createPortal(
-      <div data-feedback-portal role="region" aria-label="Notifications" className={`pointer-events-none fixed inset-x-0 top-[calc(4.5rem+env(safe-area-inset-top))] mx-auto ${ACTION_OVERLAY_LAYERS.feedback} flex max-h-[min(60dvh,36rem)] w-[min(32rem,calc(100vw-2rem))] flex-col gap-3 overflow-y-auto overscroll-contain p-1 lg:inset-x-auto lg:right-6 lg:top-[calc(6.5rem+env(safe-area-inset-top))] lg:mx-0 lg:w-[min(28rem,calc(100vw-3rem))]`}>
+      <div ref={region} data-feedback-portal role="region" aria-label="Notifications" className={`pointer-events-none fixed inset-x-0 [--feedback-top:max(calc(4.5rem+env(safe-area-inset-top)),calc(var(--feedback-header-clearance,0px)+0.75rem))] top-(--feedback-top) mx-auto ${ACTION_OVERLAY_LAYERS.feedback} flex max-h-[min(60dvh,36rem,calc(100dvh-var(--feedback-top)-max(1rem,env(safe-area-inset-bottom))))] w-[min(32rem,calc(100vw-2rem))] flex-col gap-3 overflow-y-auto overscroll-contain p-1 lg:inset-x-auto lg:right-6 lg:[--feedback-top:max(calc(6.5rem+env(safe-area-inset-top)),calc(var(--feedback-header-clearance,0px)+0.75rem))] lg:mx-0 lg:w-[min(28rem,calc(100vw-3rem))]`}>
         {visible.map((entry) => <FeedbackToast key={entry.id} entry={entry} dismiss={dismiss} />)}
       </div>, document.body)}
   </FeedbackContext.Provider>;

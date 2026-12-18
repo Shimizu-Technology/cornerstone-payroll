@@ -160,18 +160,88 @@ describe('Saved payees & templates', () => {
     expect(within(dialog).queryByRole('alert')).toBeNull();
   });
 
-  it('confirms a deactivation in the page and shows a refusal on the row', async () => {
-    mocks.payees.deactivate.mockRejectedValue(new ApiError('refused', 422, undefined, {
-      errors: ['Deactivate the templates that use this payee first: GRT monthly'],
-    }));
+  it('never offers Deactivate for a payee its active templates use, says why with the count, and links to them', async () => {
     renderPage();
     await screen.findByText('Treasurer of Guam', { selector: 'p' });
     fireEvent.click(screen.getByRole('button', { name: 'Deactivate Treasurer of Guam' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/1 active template uses this payee/)).toBeTruthy();
+    const reason = within(dialog).getByText(/You can’t deactivate this payee yet\. 1 active template uses it\./);
+    expect(reason.textContent).toContain('Deactivate that template first, then come back to deactivate the payee.');
+    const deactivate = within(dialog).getByRole('button', { name: 'Deactivate' }) as HTMLButtonElement;
+    expect(deactivate.disabled).toBe(true);
+    // Screen readers hear why it's unavailable, on the button and when the dialog opens; not the link's name too.
+    const reasonText = document.getElementById(deactivate.getAttribute('aria-describedby')!)?.textContent;
+    expect(reasonText).toContain('1 active template uses it');
+    expect(reasonText).not.toContain('Show the template');
+    expect(dialog.getAttribute('aria-describedby')).toBe(deactivate.getAttribute('aria-describedby'));
+    fireEvent.click(deactivate);
+    expect(mocks.payees.deactivate).not.toHaveBeenCalled();
+    expect(within(dialog).getByRole('button', { name: 'Close' })).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Show the template' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('tab', { name: /Templates/ }).getAttribute('aria-selected')).toBe('true');
+    // Focus lands on the Templates tab once the page is usable again, not on the Payees row that's gone.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('tab', { name: /Templates/ })));
+    expect((screen.getByLabelText('Payee') as HTMLSelectElement).value).toBe('1');
+    expect(screen.getByText('GRT monthly')).toBeTruthy();
+    expect(screen.queryByText('Power bill')).toBeNull();
+  });
+
+  it('counts several templates in the reason', async () => {
+    setLists({ payees: [payee(1, 'Treasurer of Guam', { active_template_count: 3 })], templates: [] });
+    renderPage();
+    await screen.findByText('Treasurer of Guam', { selector: 'p' });
+    fireEvent.click(screen.getByRole('button', { name: 'Deactivate Treasurer of Guam' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/3 active templates use it\. Deactivate those templates first/)).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Show the 3 templates' })).toBeTruthy();
+    expect((within(dialog).getByRole('button', { name: 'Deactivate' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('still shows the server’s refusal on the row when the count was out of date', async () => {
+    mocks.payees.deactivate.mockRejectedValue(new ApiError('refused', 422, undefined, {
+      errors: ['Deactivate the templates that use this payee first: Power bill'],
+    }));
+    renderPage();
+    await screen.findByText('Island Power Co', { selector: 'p' });
+    fireEvent.click(screen.getByRole('button', { name: 'Deactivate Island Power Co' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByText(/can’t deactivate this payee yet/)).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Deactivate' }));
-    await waitFor(() => expect(mocks.payees.deactivate).toHaveBeenCalledWith(1));
-    expect(await within(payeeRow('Treasurer of Guam')).findByText(/Deactivate the templates that use this payee first: GRT monthly/)).toBeTruthy();
+    await waitFor(() => expect(mocks.payees.deactivate).toHaveBeenCalledWith(2));
+    expect(await within(payeeRow('Island Power Co')).findByText(/Deactivate the templates that use this payee first: Power bill/)).toBeTruthy();
+  });
+
+  it('links a payee’s template count to its templates', async () => {
+    renderPage();
+    await screen.findByText('Treasurer of Guam', { selector: 'p' });
+    // No link for a payee with none.
+    expect(within(payeeRow('Island Power Co')).queryByRole('button', { name: /templates? for/ })).toBeNull();
+    expect(within(payeeRow('Island Power Co')).getByText('0 templates')).toBeTruthy();
+    fireEvent.click(within(payeeRow('Treasurer of Guam')).getByRole('button', { name: 'Show 1 template for Treasurer of Guam' }));
+    const tab = screen.getByRole('tab', { name: /Templates/ });
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tab);
+    expect((screen.getByLabelText('Payee') as HTMLSelectElement).value).toBe('1');
+    expect(screen.getByText('GRT monthly')).toBeTruthy();
+    expect(screen.queryByText('Power bill')).toBeNull();
+  });
+
+  it('shows all payees again after saving a template the payee filter would hide', async () => {
+    mocks.templates.create.mockResolvedValue({ check_payment_template: template(21, 'Power deposit', 2, 'Island Power Co', { check_type: 'vendor' }) });
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.change(screen.getByLabelText('Payee'), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: /Add template/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Power deposit' } });
+    fireEvent.focus(within(dialog).getByRole('combobox', { name: 'Payee' }));
+    fireEvent.click(await within(dialog).findByRole('option', { name: /Island Power Co/ }));
+    setLists({ templates: [...TEMPLATES, template(21, 'Power deposit', 2, 'Island Power Co', { check_type: 'vendor' })] });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add template' }));
+    expect(await screen.findByText('Power deposit', { selector: 'p' })).toBeTruthy();
+    expect((screen.getByLabelText('Payee') as HTMLSelectElement).value).toBe('');
   });
 
   it('reactivates a deactivated payee', async () => {
@@ -232,6 +302,81 @@ describe('Saved payees & templates', () => {
       memo_pattern: '{Quarter} {Year} estimate', default_description: 'Quarterly estimate',
     }));
     expect(await screen.findByText('Saved template Estimated tax.')).toBeTruthy();
+  });
+
+  it('inserts memo placeholders at the cursor, offering only the ones the period fills', async () => {
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.click(screen.getByRole('button', { name: /Add template/ }));
+    const dialog = await screen.findByRole('dialog');
+    const chips = () => within(dialog).queryByRole('group', { name: 'Insert a placeholder in the memo' });
+    const tokens = () => within(chips()!).getAllByRole('button').map((button) => button.textContent);
+    expect(tokens()).toEqual(['{Month}', '{Year}']);
+
+    const memo = within(dialog).getByLabelText('Memo pattern') as HTMLInputElement;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Month}' }));
+    expect(memo.value).toBe('{Month}');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Year}' }));
+    expect(memo.value).toBe('{Month} {Year}');
+    expect(within(dialog).getByText('Example for November: November 2026')).toBeTruthy();
+
+    // At the cursor: between "Water" and "bill", with a space on each side.
+    fireEvent.change(memo, { target: { value: 'Water bill' } });
+    memo.focus();
+    memo.setSelectionRange(5, 5);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Month}' }));
+    expect(memo.value).toBe('Water {Month} bill');
+    await waitFor(() => expect(document.activeElement).toBe(memo));
+    expect(memo.selectionStart).toBe('Water {Month}'.length);
+
+    // Where the cursor was when the field lost focus (a keyboard user tabbing to the chip).
+    memo.setSelectionRange(0, 0);
+    act(() => { memo.blur(); });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Year}' }));
+    expect(memo.value).toBe('{Year} Water {Month} bill');
+
+    // Tabbing in selects the whole memo; a chip then adds to it instead of replacing it.
+    memo.focus();
+    memo.setSelectionRange(0, memo.value.length);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Month}' }));
+    expect(memo.value).toBe('{Year} Water {Month} bill {Month}');
+
+    fireEvent.change(within(dialog).getByLabelText('Period'), { target: { value: 'quarter' } });
+    expect(tokens()).toEqual(['{Quarter}', '{Year}']);
+    fireEvent.change(within(dialog).getByLabelText('Period'), { target: { value: 'year' } });
+    expect(tokens()).toEqual(['{Year}']);
+    fireEvent.change(within(dialog).getByLabelText('Period'), { target: { value: 'none' } });
+    expect(chips()).toBeNull();
+  });
+
+  it('won’t insert a placeholder past the memo’s 200 characters', async () => {
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.click(screen.getByRole('button', { name: /Add template/ }));
+    const dialog = await screen.findByRole('dialog');
+    const memo = within(dialog).getByLabelText('Memo pattern') as HTMLInputElement;
+    fireEvent.change(memo, { target: { value: 'x'.repeat(195) } });
+    expect((within(dialog).getByRole('button', { name: 'Insert {Month}' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(dialog).getByRole('button', { name: 'Insert {Year}' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Exactly fits without the space: it goes in without one rather than doing nothing.
+    fireEvent.change(memo, { target: { value: 'x'.repeat(194) } });
+    expect((within(dialog).getByRole('button', { name: 'Insert {Month}' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Year}' }));
+    expect(memo.value).toBe(`${'x'.repeat(194)}{Year}`);
+    expect(memo.value).toHaveLength(200);
+  });
+
+  it('adds a placeholder to the end of an existing memo when no one has been in the field', async () => {
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit GRT monthly' }));
+    const dialog = await screen.findByRole('dialog');
+    const memo = within(dialog).getByLabelText('Memo pattern') as HTMLInputElement;
+    fireEvent.change(memo, { target: { value: 'GRT' } });
+    memo.setSelectionRange(0, 0);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Insert {Month}' }));
+    expect(memo.value).toBe('GRT {Month}');
   });
 
   it('shows server validation for a template on the matching fields', async () => {
@@ -809,23 +954,24 @@ describe('Saved payees & templates', () => {
   });
 
   it('clears a payee’s "deactivate its templates first" refusal once a template changes', async () => {
+    // The count said none, so the server's guard is what refused it.
     mocks.payees.deactivate.mockRejectedValue(new ApiError('refused', 422, undefined, {
-      errors: ['Deactivate the templates that use this payee first: GRT monthly'],
+      errors: ['Deactivate the templates that use this payee first: Power bill'],
     }));
-    mocks.templates.deactivate.mockResolvedValue({ check_payment_template: { ...TEMPLATES[0], active: false } });
+    mocks.templates.deactivate.mockResolvedValue({ check_payment_template: { ...TEMPLATES[1], active: false } });
     renderPage();
-    await screen.findByText('Treasurer of Guam', { selector: 'p' });
-    fireEvent.click(screen.getByRole('button', { name: 'Deactivate Treasurer of Guam' }));
+    await screen.findByText('Island Power Co', { selector: 'p' });
+    fireEvent.click(screen.getByRole('button', { name: 'Deactivate Island Power Co' }));
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Deactivate' }));
     await screen.findByText(/Deactivate the templates that use this payee first/);
 
     fireEvent.click(screen.getByRole('tab', { name: /Templates/ }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Deactivate GRT monthly' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Deactivate Power bill' }));
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Deactivate' }));
-    await waitFor(() => expect(mocks.templates.deactivate).toHaveBeenCalledWith(10));
-    await screen.findByText('GRT monthly deactivated. Past payments keep it.');
+    await waitFor(() => expect(mocks.templates.deactivate).toHaveBeenCalledWith(11));
+    await screen.findByText('Power bill deactivated. Past payments keep it.');
     fireEvent.click(screen.getByRole('tab', { name: /Payees/ }));
-    await screen.findByText('Treasurer of Guam', { selector: 'p' });
+    await screen.findByText('Island Power Co', { selector: 'p' });
     expect(screen.queryByText(/Deactivate the templates that use this payee first/)).toBeNull();
   });
 
