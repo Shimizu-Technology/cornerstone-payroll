@@ -12,7 +12,7 @@ module Api
 
         # A reviewer records the work category switch a worker missed on their
         # open shift, now or when they actually changed work (p3.02, #875).
-        # Staff only, and demo-only until Phase 3 acceptance
+        # Staff only, where clock rules are open
         # (Timekeeping::ClockRules.available?).
         def create_staff_assisted_category_switch
           skip_default_audit_log!

@@ -770,9 +770,23 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       if (!parsed) throw new EmployeeApiError('server');
       return parsed;
     },
-    async clockOut(linkId: string, actionKey: string, shiftId?: string | null): Promise<PhoneClockActionResult> {
-      const body: Record<string, string> = { action_key: actionKey };
+    /**
+     * With endActiveBreak the open break ends at the clock-out time in the same
+     * request ("End break & clock out"); fullyRelieved answers the lunch question.
+     */
+    async clockOut(
+      linkId: string,
+      actionKey: string,
+      shiftId?: string | null,
+      endBreak?: { breakId?: string | null; fullyRelieved?: boolean | null },
+    ): Promise<PhoneClockActionResult> {
+      const body: Record<string, unknown> = { action_key: actionKey };
       if (shiftId) body.shift_id = shiftId;
+      if (endBreak) {
+        body.end_active_break = true;
+        if (endBreak.breakId) body.break_id = endBreak.breakId;
+        if (typeof endBreak.fullyRelieved === 'boolean') body.fully_relieved = endBreak.fullyRelieved;
+      }
       const response = await send(
         employeeUrl(base, '/employee/clock/out'),
         { linkId, method: 'POST', body },
@@ -864,8 +878,9 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       linkId: string,
       actionKey: string,
       payload: {
-        recoveryKind: ClockRecoveryKind;
-        recoverySource: ClockRecoverySource;
+        /** completed_work is the routine "Log completed work" entry; it has no incident source. */
+        recoveryKind: ClockRecoveryKind | 'completed_work';
+        recoverySource?: ClockRecoverySource | null;
         reason: string;
         shiftId?: string | null;
         clockedInAt?: string | null;
@@ -898,13 +913,13 @@ export function createEmployeeApi({ baseUrl, getToken, grantToken, fetchImpl = (
       const body: Record<string, unknown> = {
         action_key: actionKey,
         recovery_kind: payload.recoveryKind,
-        recovery_source: payload.recoverySource,
         reason: payload.reason.trim(),
         clocked_out_at: payload.clockedOutAt,
       };
+      if (payload.recoveryKind !== 'completed_work' && payload.recoverySource) body.recovery_source = payload.recoverySource;
       if (payload.shiftId) body.shift_id = payload.shiftId;
       if (payload.clockedInAt) body.clocked_in_at = payload.clockedInAt;
-      if (payload.recoveryKind === 'outage_shift') {
+      if (payload.recoveryKind === 'outage_shift' || payload.recoveryKind === 'completed_work') {
         if (payload.siteId) body.site_id = payload.siteId;
         if (payload.workCategoryId) body.work_category_id = payload.workCategoryId;
         if (payload.assignmentVersion !== undefined && payload.assignmentVersion !== null) {

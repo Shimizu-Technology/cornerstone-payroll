@@ -476,7 +476,7 @@ RSpec.describe "Timekeeping::ShiftReview concurrency", :rls, type: :model do
         .dig("shift", "source_revision", "revision_token")
     end
     stub_const("Timekeeping::ShiftReview::BULK_LOCK_WAIT_SECONDS", 0.2)
-    key = Timekeeping::ShiftReview.bulk_action_lock_key(company.id, reviewer_1.id, "held-bulk-1")
+    key = Timekeeping::ShiftReview.bulk_action_lock_key(company.id, "held-bulk-1")
     held = Queue.new
     release = Queue.new
     holder = Thread.new do
