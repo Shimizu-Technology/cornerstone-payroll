@@ -328,4 +328,47 @@ describe('TemplatePicker', () => {
     expect(screen.queryByRole('button', { name: 'Refresh templates' })).toBeNull();
     expect(picker().value).toBe('');
   });
+
+  it('fills in a focused, untouched Year when the prefill arrives, and leaving it changes nothing', async () => {
+    const pending = deferred<{ prefill: ReturnType<typeof prefill> }>();
+    mocks.prefill.mockReturnValueOnce(pending.promise);
+    const onPrefill = vi.fn();
+    render(<TemplatePicker onPrefill={onPrefill} />);
+    await waitFor(() => expect(picker().disabled).toBe(false));
+    fireEvent.change(picker(), { target: { value: '1' } });
+    const year = screen.getByLabelText('Year') as HTMLInputElement;
+    fireEvent.focus(year);
+    expect(year.value).toBe('');
+    await act(async () => { pending.resolve({ prefill: prefill() }); await pending.promise; });
+    expect(year.value).toBe('2026');
+    expect((screen.getByLabelText('Month') as HTMLSelectElement).value).toBe('11');
+    expect(onPrefill).toHaveBeenLastCalledWith(expect.objectContaining({ memo: 'November 2026 GRT' }));
+
+    fireEvent.blur(year);
+    await act(async () => { await Promise.resolve(); });
+    expect(year.value).toBe('2026');
+    expect(mocks.prefill).toHaveBeenCalledTimes(1);
+    expect(onPrefill).toHaveBeenLastCalledWith(expect.objectContaining({ memo: 'November 2026 GRT' }));
+    expect(screen.getByText(/Memo “November 2026 GRT”/)).toBeTruthy();
+  });
+
+  it('keeps a year the user typed when a later prefill arrives, and follows the server again for a new template', async () => {
+    const onPrefill = vi.fn();
+    render(<TemplatePicker onPrefill={onPrefill} />);
+    await waitFor(() => expect(picker().disabled).toBe(false));
+    fireEvent.change(picker(), { target: { value: '1' } });
+    await waitFor(() => expect(onPrefill).toHaveBeenLastCalledWith(expect.objectContaining({ memo: 'November 2026 GRT' })));
+    const year = screen.getByLabelText('Year') as HTMLInputElement;
+    fireEvent.focus(year);
+    mocks.prefill.mockResolvedValueOnce({ prefill: prefill({ tax_year: 2025, memo: 'November 2025 GRT', period_defaulted: false }) });
+    fireEvent.change(year, { target: { value: '2025' } });
+    await waitFor(() => expect(onPrefill).toHaveBeenLastCalledWith(expect.objectContaining({ memo: 'November 2025 GRT' })));
+    expect(mocks.prefill).toHaveBeenLastCalledWith(1, { tax_year: 2025, tax_month: 11 }, expect.anything());
+    expect(year.value).toBe('2025');
+    fireEvent.blur(year);
+
+    fireEvent.change(picker(), { target: { value: '' } });
+    fireEvent.change(picker(), { target: { value: '1' } });
+    await waitFor(() => expect((screen.getByLabelText('Year') as HTMLInputElement).value).toBe('2026'));
+  });
 });

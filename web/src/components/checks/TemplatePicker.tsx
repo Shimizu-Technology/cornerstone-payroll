@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
-import { NumericInput } from '@/components/ui/numeric-input';
-import { FIELD_LABEL } from '@/components/ui/field-styles';
+import { FIELD_LABEL, controlClassName } from '@/components/ui/field-styles';
 import {
   checkPaymentTemplatesApi,
   savedPayeeError,
@@ -57,6 +56,10 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
   const [kind, setKind] = useState<TemplatePeriodKind | null>(null);
   const [prefill, setPrefill] = useState<CheckPaymentPrefill | null>(null);
   const [period, setPeriod] = useState<PrefillPeriod>({});
+  // What the Year field shows. It follows the year the server fills in until
+  // the user types in it, even while it has focus.
+  const [yearDraft, setYearDraft] = useState('');
+  const yearEdited = useRef(false);
   const [loadingPrefill, setLoadingPrefill] = useState(false);
   const [prefillProblem, setPrefillProblem] = useState<Problem | null>(null);
   const prefillSeq = useRef(0);
@@ -121,6 +124,8 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
     setKind(null);
     setPrefill(null);
     setPeriod({});
+    setYearDraft('');
+    yearEdited.current = false;
     setPrefillProblem(null);
     deliver(null);
   }, [cancelPending, deliver]);
@@ -165,6 +170,7 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
         tax_month: result.prefill.tax_month ?? undefined,
         tax_quarter: result.prefill.tax_quarter ?? undefined,
       });
+      if (!yearEdited.current) setYearDraft(result.prefill.tax_year ? String(result.prefill.tax_year) : '');
       deliver(result.prefill);
     } catch (err) {
       if (seq !== prefillSeq.current || isAbort(err)) return;
@@ -188,6 +194,8 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
     setKind((templates ?? []).find((template) => template.id === id)?.payment_period_type ?? null);
     setPrefill(null);
     setPeriod({});
+    setYearDraft('');
+    yearEdited.current = false;
     setPrefillProblem(null);
     // The previous template's fields no longer apply.
     deliver(null);
@@ -269,14 +277,21 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
           )}
           <label className="block space-y-1.5">
             <span className={FIELD_LABEL}>Year</span>
-            <NumericInput
+            <input
+              type="text"
               inputMode="numeric"
+              autoComplete="off"
               maxLength={4}
-              value={period.tax_year ?? null}
-              // A cleared year stays cleared and counts as incomplete.
-              emptyValue={null}
-              notifyEmptyOnChange
-              onValueChange={(year) => changePeriod({ ...period, tax_year: year ?? undefined })}
+              value={yearDraft}
+              className={controlClassName()}
+              // Each keystroke is the year; leaving the field changes nothing. A cleared year stays cleared and counts as incomplete.
+              onChange={(event) => {
+                const next = event.target.value;
+                if (!/^\d{0,4}$/.test(next)) return;
+                yearEdited.current = true;
+                setYearDraft(next);
+                changePeriod({ ...period, tax_year: next ? Number(next) : undefined });
+              }}
             />
           </label>
         </fieldset>

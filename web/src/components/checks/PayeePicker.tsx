@@ -3,7 +3,7 @@ import { Check, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { controlClassName, FIELD_LABEL } from '@/components/ui/field-styles';
 import { cn } from '@/lib/utils';
-import { checkPayeesApi, savedPayeeError, type CheckPayee } from '@/services/check-payees';
+import { checkPayeesApi, savedPayeeError, type CheckPayee, type CheckPayeeInput } from '@/services/check-payees';
 import type { NonEmployeeCheckType } from '@/types';
 import { paymentTypeLabel } from './savedPayeeLabels';
 
@@ -23,8 +23,19 @@ export interface PayeePickerProps {
   allowAddNew?: boolean;
   /** The type a payee added here defaults to. */
   newPayeeCheckType?: NonEmployeeCheckType | null;
-  /** Called after "Add new" saves (or finds) a payee, before onChange picks it. */
+  /** Called after "Add new" saves (or finds) a payee, before onChange picks it. Only while the picker is on screen. */
   onAdded?: (payee: CheckPayee, existing: boolean) => void;
+  /**
+   * Saves "Add new". Defaults to the saved-payees API. A page passes its own to
+   * hear about a payee that saves after the form holding this picker has closed.
+   */
+  createPayee?: (input: CheckPayeeInput) => Promise<{ check_payee: CheckPayee; existing: boolean }>;
+  /**
+   * Changing this drops the saved payees the picker has loaded and loads them
+   * again, e.g. when the surrounding form refreshes, and checks the chosen
+   * payee against what comes back.
+   */
+  refreshKey?: number;
   /**
    * Called when the user asks to refresh after a refused "Add new", so the
    * surrounding form reloads too and learns whether the user can still save.
@@ -63,6 +74,8 @@ export function PayeePicker({
   allowAddNew = true,
   newPayeeCheckType = null,
   onAdded,
+  createPayee = checkPayeesApi.create,
+  refreshKey,
   onRefresh,
   trackList,
   canAddNew,
@@ -82,6 +95,8 @@ export function PayeePicker({
   const [addError, setAddError] = useState<{ message: string; needsRefresh: boolean } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const loadSeq = useRef(0);
+  // A list request whose answer is still wanted, so opening the list doesn't ask twice.
+  const loading = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   // The value this field last asked the parent for, so a clear it caused while
   // typing isn't mistaken for a parent reset.
@@ -96,6 +111,9 @@ export function PayeePicker({
   trackListRef.current = trackList;
   const canAddNewRef = useRef(canAddNew);
   canAddNewRef.current = canAddNew;
+  // The payee chosen now, so a list that loads later is checked against it.
+  const valueRef = useRef(value);
+  valueRef.current = value;
   const addingRef = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -137,23 +155,64 @@ export function PayeePicker({
     return () => window.removeEventListener('keydown', onEscape, true);
   }, [open]);
 
-  const load = useCallback(async () => {
+  /**
+   * The chosen payee as the list now has it. Someone may have renamed or
+   * deactivated it since it was picked, and another payee may have its old
+   * name: a payment must never go to a record the name no longer means.
+   */
+  const reconcile = (fresh: CheckPayee[]) => {
+    const chosen = valueRef.current;
+    if (!chosen) return;
+    const current = fresh.find((payee) => payee.id === chosen.id);
+    if (current && current.name === chosen.name) return;
+    if (current && nameKey(current.name) === nameKey(chosen.name)) {
+      // Only spacing or capitals changed: it is the same payee by the same name.
+      emit({ id: current.id, name: current.name, default_check_type: current.default_check_type ?? null });
+      return;
+    }
+    setQuery('');
+    setAddError(null);
+    setNote(current
+      ? `“${chosen.name}” was renamed to “${current.name}” since you chose it. Choose the payee again.`
+      : `“${chosen.name}” is no longer an active saved payee. Choose the payee again.`);
+    emit(null);
+  };
+  const reconcileRef = useRef(reconcile);
+  reconcileRef.current = reconcile;
+
+  /** `recheck`: a refresh, so the chosen payee is checked against what comes back. */
+  const load = useCallback(async ({ recheck = false }: { recheck?: boolean } = {}) => {
     const seq = ++loadSeq.current;
+    loading.current = true;
     setLoadError(null);
     const request = checkPayeesApi.list();
     try {
       // Every response goes to the form's tracker, even one a newer load supersedes.
       const result = await (trackListRef.current ? trackListRef.current(request) : request);
+      if (seq !== loadSeq.current || !mounted.current) return;
       // Only active payees can be picked for a new payment.
-      if (seq === loadSeq.current) setPayees(result.check_payees.filter((payee) => payee.active));
+      const active = result.check_payees.filter((payee) => payee.active);
+      setPayees(active);
+      if (recheck) reconcileRef.current(active);
     } catch (err) {
       if (seq === loadSeq.current) setLoadError(savedPayeeError(err, 'Saved payees could not be loaded.').message);
+    } finally {
+      if (seq === loadSeq.current) loading.current = false;
     }
   }, []);
 
   useEffect(() => {
-    if (open && payees === null) void load();
+    if (open && payees === null && !loading.current) void load();
   }, [open, payees, load]);
+
+  // A refresh of the surrounding form drops what was loaded and checks the chosen payee again.
+  const lastRefreshKey = useRef(refreshKey);
+  useEffect(() => {
+    if (refreshKey === lastRefreshKey.current) return;
+    lastRefreshKey.current = refreshKey;
+    setPayees(null);
+    void load({ recheck: true });
+  }, [refreshKey, load]);
 
   const options = useMemo<Option[]>(() => {
     const key = nameKey(query);
@@ -206,7 +265,7 @@ export function PayeePicker({
     setAddError(null);
     try {
       // The payee is saved with the type chosen when the add started.
-      const result = await checkPayeesApi.create({ name, default_check_type: newPayeeCheckType ?? undefined });
+      const result = await createPayee({ name, default_check_type: newPayeeCheckType ?? undefined });
       // The form this was for has closed: nothing left to tell.
       if (!mounted.current) return;
       const payee = result.check_payee;
@@ -362,7 +421,7 @@ export function PayeePicker({
           {/* A refused "Add new" is newer than the form's own check and says what to do next. */}
           <span>{addError?.message ?? error}</span>
           {addError?.needsRefresh && (
-            <Button type="button" variant="ghost" size="sm" onClick={() => { setAddError(null); setPayees(null); void load(); onRefresh?.(); }}>
+            <Button type="button" variant="ghost" size="sm" onClick={() => { setAddError(null); setPayees(null); void load({ recheck: true }); onRefresh?.(); }}>
               Refresh payees
             </Button>
           )}

@@ -25,6 +25,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useLiveRefresh } from '@/hooks/useLiveRefresh';
 import { useGuamToday } from '@/lib/useGuamToday';
 import { cn, formatGuamDate } from '@/lib/utils';
+import { ApiError } from '@/services/api';
 import {
   checkPayeesApi,
   checkPaymentTemplatesApi,
@@ -276,14 +277,30 @@ function SavedPayeesPage() {
     flash(`payee-${payee.id}`);
   };
 
-  /** A payee added from the template form is saved even if the template never is: the Payees tab shows it now. */
-  const addedFromTemplate = (payee: CheckPayee) => {
-    setLists((current) => {
-      if (!current) return current;
-      const shown = current.payees.find((item) => item.id === payee.id);
-      return { ...current, payees: upsert(current.payees, { ...payee, active_template_count: shown?.active_template_count ?? payee.active_template_count ?? 0 }) };
-    });
-  };
+  const pageMounted = useRef(true);
+  useEffect(() => {
+    pageMounted.current = true;
+    return () => { pageMounted.current = false; };
+  }, []);
+
+  /**
+   * "Add new" from the template form, saved through the page: a payee added
+   * there is saved even if the template never is, and even if the form closes
+   * before the answer comes back, so the Payees tab shows it now. Another
+   * client is another page, so an answer for the last one is ignored.
+   */
+  const addPayeeFromTemplate = useCallback(async (input: CheckPayeeInput) => {
+    const result = await checkPayeesApi.create(input);
+    if (pageMounted.current) {
+      const added = result.check_payee;
+      setLists((current) => {
+        if (!current) return current;
+        const shown = current.payees.find((item) => item.id === added.id);
+        return { ...current, payees: upsert(current.payees, { ...added, active_template_count: shown?.active_template_count ?? added.active_template_count ?? 0 }) };
+      });
+    }
+    return result;
+  }, []);
 
   const savedTemplate = async (template: CheckPaymentTemplate) => {
     setTemplateDialog(null);
@@ -549,7 +566,7 @@ function SavedPayeesPage() {
           returnFocusRef={returnFocus}
           onClose={() => setTemplateDialog(null)}
           onSaved={(template) => void savedTemplate(template)}
-          onPayeeAdded={addedFromTemplate}
+          createPayee={addPayeeFromTemplate}
           onRefresh={refreshFromDialog}
         />
       )}
@@ -620,20 +637,39 @@ function changedFields<T extends object>(input: T, original: { [K in keyof T]?: 
   return Object.fromEntries(Object.entries(input).filter(([field, value]) => original[field as keyof T] !== value)) as Partial<T>;
 }
 
-function NoLongerAllowed({ addedPayeeName }: { addedPayeeName?: string | null }) {
+const TEMPLATE_UNCONFIRMED = 'Payroll couldn’t confirm whether the template was saved.';
+
+/**
+ * Only an answer from the server (a 4xx, or maintenance) means a save was
+ * refused. A lost connection or a server error may have saved it.
+ */
+function saveUnconfirmed(error: unknown): boolean {
+  if (!(error instanceof ApiError) || error.status === 0) return true;
+  return error.status >= 500 && !error.isWriteMaintenance;
+}
+
+function NoLongerAllowed({ addedPayeeName, unconfirmed = false }: { addedPayeeName?: string | null; unconfirmed?: boolean }) {
+  const added = addedPayeeName ? `“${addedPayeeName}” was added to saved payees.` : null;
   return (
     <p role="alert" className="rounded-xl border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-900">
       You no longer have access to change saved payees for this client, so this form can’t be saved.{' '}
-      {addedPayeeName ? `“${addedPayeeName}” was added to saved payees, but the template was not saved.` : 'Nothing was saved.'}
+      {unconfirmed
+        ? [added, `${TEMPLATE_UNCONFIRMED} Close this and check the Templates list before trying again.`].filter(Boolean).join(' ')
+        : addedPayeeName ? `“${addedPayeeName}” was added to saved payees, but the template was not saved.` : 'Nothing was saved.'}
     </p>
   );
 }
 
 /**
- * A refused template save after a payee was added from the same form: the
- * payee is saved, so "Nothing was saved" would be wrong. Says what was and wasn't.
+ * A template save that didn't succeed. A refusal after a payee was added from
+ * the same form says the payee is saved, so "Nothing was saved" would be
+ * wrong. A lost answer never says the template wasn't saved: it might have been.
  */
-function templateNotSaved(problem: SavedPayeeError, addedPayeeName: string | null): SavedPayeeError {
+function templateNotSaved(problem: SavedPayeeError, addedPayeeName: string | null, unconfirmed: boolean): SavedPayeeError {
+  const added = addedPayeeName ? `“${addedPayeeName}” was added to saved payees.` : null;
+  if (unconfirmed) {
+    return { message: [added, TEMPLATE_UNCONFIRMED, 'Refresh to check before trying again.'].filter(Boolean).join(' '), needsRefresh: true, validation: [] };
+  }
   if (!addedPayeeName || problem.validation.length) return problem;
   const rest = problem.message.replace(/\s*Nothing was saved\.\s*/, ' ').trim();
   return { ...problem, message: `“${addedPayeeName}” was added to saved payees, but the template was not saved. ${rest}`.trim() };
@@ -708,11 +744,11 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
   );
 }
 
-function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef, onClose, onSaved, onPayeeAdded, onRefresh }: FormDialogProps & {
+function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef, onClose, onSaved, createPayee, onRefresh }: FormDialogProps & {
   template: CheckPaymentTemplate | null;
   onSaved: (template: CheckPaymentTemplate) => void;
-  /** A payee "Add new" saved from this form; it stays saved whatever happens to the template. */
-  onPayeeAdded: (payee: CheckPayee) => void;
+  /** Saves a payee "Add new" from this form; it stays saved whatever happens to the template or the form. */
+  createPayee: (input: CheckPayeeInput) => Promise<{ check_payee: CheckPayee; existing: boolean }>;
 }) {
   const today = useGuamToday();
   const descriptionId = useId();
@@ -729,8 +765,16 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
   const [addedPayee, setAddedPayee] = useState<{ id: number; name: string; type: NonEmployeeCheckType | null } | null>(null);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
+  // The last save got no answer, so it may have saved.
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  // Bumped by the form's Refresh so the payee picker loads its list again and re-checks the chosen payee.
+  const [payeeRefreshKey, setPayeeRefreshKey] = useState(0);
   const savingRef = useRef(false);
   const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
+  const refreshAll = () => {
+    setPayeeRefreshKey((current) => current + 1);
+    void refresh();
+  };
   const errors = fieldErrors(problem);
   const locked = saving || !allowed;
   const memoHint = memo.trim() ? memoPatternProblem(memo, kind) : null;
@@ -765,13 +809,16 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
     savingRef.current = true;
     setSaving(true);
     setProblem(null);
+    setUnconfirmed(false);
     try {
       const result = template
         ? await checkPaymentTemplatesApi.update(template.id, changes)
         : await checkPaymentTemplatesApi.create(input);
       onSaved(result.check_payment_template);
     } catch (err) {
-      setProblem(templateNotSaved(savedPayeeError(err, 'The template could not be saved.'), addedPayee?.name ?? null));
+      const lost = saveUnconfirmed(err);
+      setUnconfirmed(lost);
+      setProblem(templateNotSaved(savedPayeeError(err, 'The template could not be saved.'), addedPayee?.name ?? null, lost));
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -799,11 +846,13 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
             }}
             // A payee added here is saved with the type chosen now; saving the template never changes it.
             newPayeeCheckType={type}
+            // Saved through the page, which lists the payee even if this form has closed by then.
+            createPayee={createPayee}
             onAdded={(added, existing) => {
-              onPayeeAdded(added);
               if (!existing) setAddedPayee({ id: added.id, name: added.name, type: added.default_check_type ?? null });
             }}
-            // A refused add asks for a refresh: reload the page's lists too, so lost access locks this form.
+            refreshKey={payeeRefreshKey}
+            // A refused add asks for a refresh: the picker reloads itself; reload the page's lists too, so lost access locks this form.
             onRefresh={() => void refresh()}
             // Its own payee list requests hold the save too, and can lock the form.
             trackList={gate.track}
@@ -851,10 +900,10 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
             />
             {errors.default_description && <p id={`${descriptionId}-error`} className="text-sm text-danger-600">{errors.default_description}</p>}
           </div>
-          {!allowed && <NoLongerAllowed addedPayeeName={addedPayee?.name} />}
+          {!allowed && <NoLongerAllowed addedPayeeName={addedPayee?.name} unconfirmed={unconfirmed} />}
           <Refusal
             problem={problem}
-            onRefresh={() => void refresh()}
+            onRefresh={refreshAll}
             refreshing={refreshing}
             fieldsShown={['name', 'check_payee', 'check_type', 'payment_period_type', 'memo_pattern', 'default_description']}
           />

@@ -824,4 +824,128 @@ describe('Saved payees & templates', () => {
     await screen.findByText('Treasurer of Guam', { selector: 'p' });
     expect(screen.queryByText(/Deactivate the templates that use this payee first/)).toBeNull();
   });
+
+  describe('round 6', () => {
+    const addTemplateButton = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: 'Add template' }) as HTMLButtonElement;
+
+    it('re-checks the chosen payee when the form refreshes, so a renamed one is never saved by its old name', async () => {
+      mocks.templates.create.mockRejectedValueOnce(conflict())
+        .mockResolvedValue({ check_payment_template: template(42, 'Power bill 2', 6, 'Island Power Co', { check_type: 'vendor' }) });
+      renderPage('/checks-payments/saved-payees?view=templates');
+      await screen.findByText('GRT monthly');
+      fireEvent.click(screen.getByRole('button', { name: /Add template/ }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Power bill 2' } });
+      const payeeField = within(dialog).getByRole('combobox', { name: 'Payee' }) as HTMLInputElement;
+      fireEvent.focus(payeeField);
+      fireEvent.click(await within(dialog).findByRole('option', { name: /Island Power Co/ }));
+      fireEvent.click(addTemplateButton(dialog));
+      await within(dialog).findByText(/Nothing was saved. Refresh, then try again./);
+      expect(mocks.templates.create).toHaveBeenLastCalledWith(expect.objectContaining({ check_payee_id: 2 }));
+
+      // Meanwhile someone renamed payee 2 and saved a new "Island Power Co".
+      setLists({ payees: [PAYEES[0], payee(2, 'Island Power (old account)', { default_check_type: 'vendor' }), PAYEES[2], payee(6, 'Island Power Co', { default_check_type: 'vendor' })] });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
+      expect(await within(dialog).findByText('“Island Power Co” was renamed to “Island Power (old account)” since you chose it. Choose the payee again.')).toBeTruthy();
+      expect(payeeField.value).toBe('');
+
+      fireEvent.focus(payeeField);
+      fireEvent.change(payeeField, { target: { value: 'Island Power Co' } });
+      const options = await within(await within(dialog).findByRole('listbox')).findAllByRole('option');
+      expect(options.map((option) => option.textContent)).toEqual(['Island Power CoVendor']);
+      fireEvent.click(options[0]);
+      await waitFor(() => expect(addTemplateButton(dialog).disabled).toBe(false));
+      fireEvent.click(addTemplateButton(dialog));
+      await waitFor(() => expect(mocks.templates.create).toHaveBeenCalledTimes(2));
+      expect(mocks.templates.create).toHaveBeenLastCalledWith(expect.objectContaining({ check_payee_id: 6 }));
+    });
+
+    it('clears a chosen payee that a refresh shows was deactivated', async () => {
+      mocks.templates.create.mockRejectedValueOnce(conflict());
+      renderPage('/checks-payments/saved-payees?view=templates');
+      await screen.findByText('GRT monthly');
+      fireEvent.click(screen.getByRole('button', { name: /Add template/ }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Power bill 2' } });
+      const payeeField = within(dialog).getByRole('combobox', { name: 'Payee' }) as HTMLInputElement;
+      fireEvent.focus(payeeField);
+      fireEvent.click(await within(dialog).findByRole('option', { name: /Island Power Co/ }));
+      fireEvent.click(addTemplateButton(dialog));
+      await within(dialog).findByText(/Nothing was saved. Refresh, then try again./);
+
+      setLists({ payees: [PAYEES[0], payee(2, 'Island Power Co', { active: false, deactivated_at: '2026-12-18T00:00:00Z' }), PAYEES[2]] });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
+      expect(await within(dialog).findByText('“Island Power Co” is no longer an active saved payee. Choose the payee again.')).toBeTruthy();
+      expect(payeeField.value).toBe('');
+      await waitFor(() => expect(addTemplateButton(dialog).disabled).toBe(false));
+      fireEvent.click(addTemplateButton(dialog));
+      expect(await within(dialog).findByText('Check payee must be one of this client’s saved payees')).toBeTruthy();
+      expect(mocks.templates.create).toHaveBeenCalledTimes(1);
+    });
+
+    for (const [label, lost] of [
+      ['a lost connection', () => new ApiError('The connection was interrupted. Check your internet connection and whether your changes were saved before trying again.', 0)],
+      ['a server error', () => new ApiError('The server could not complete this request.', 500)],
+    ] as const) {
+      it(`never says the template was not saved after ${label}`, async () => {
+        mocks.payees.create.mockResolvedValue({ check_payee: payee(40, 'Harbor Water Works', { default_check_type: 'grt' }), existing: false });
+        mocks.templates.create.mockRejectedValue(lost());
+        const { dialog } = await startInlineAdd();
+        await within(dialog).findByText('Added “Harbor Water Works” to saved payees.');
+        fireEvent.click(addTemplateButton(dialog));
+        const alert = await within(dialog).findByText(/Payroll couldn’t confirm whether the template was saved/);
+        expect(alert.textContent).toBe('“Harbor Water Works” was added to saved payees. Payroll couldn’t confirm whether the template was saved. Refresh to check before trying again.');
+        expect(within(dialog).queryByText(/the template was not saved/)).toBeNull();
+        expect(within(dialog).getByRole('button', { name: 'Refresh' })).toBeTruthy();
+
+        // A refresh that says access ended locks the form; its notice still doesn't claim the template wasn't saved.
+        setLists({ canManage: false, payees: [...PAYEES, payee(40, 'Harbor Water Works', { default_check_type: 'grt' })] });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
+        const notice = await within(dialog).findByText(/You no longer have access to change saved payees for this client/);
+        expect(notice.textContent).toContain('“Harbor Water Works” was added to saved payees. Payroll couldn’t confirm whether the template was saved.');
+        expect(notice.textContent).not.toMatch(/template was not saved|Nothing was saved/);
+      });
+    }
+
+    it('still says a template refused by the server was not saved', async () => {
+      mocks.payees.create.mockResolvedValue({ check_payee: payee(40, 'Harbor Water Works', { default_check_type: 'grt' }), existing: false });
+      mocks.templates.create.mockRejectedValue(new ApiError('refused', 403, undefined, { error: 'You can’t change check settings for this client.' }));
+      const { dialog } = await startInlineAdd();
+      await within(dialog).findByText('Added “Harbor Water Works” to saved payees.');
+      fireEvent.click(addTemplateButton(dialog));
+      expect(await within(dialog).findByText(/“Harbor Water Works” was added to saved payees, but the template was not saved\./)).toBeTruthy();
+      expect(within(dialog).queryByText(/couldn’t confirm/)).toBeNull();
+    });
+
+    it('lists a payee added from the template form even when the form was closed before the add finished', async () => {
+      const created = deferred<unknown>();
+      mocks.payees.create.mockReturnValue(created.promise);
+      const { dialog } = await startInlineAdd();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await act(async () => {
+        created.resolve({ check_payee: payee(40, 'Harbor Water Works', { default_check_type: 'grt' }), existing: false });
+        await created.promise;
+      });
+      fireEvent.click(screen.getByRole('tab', { name: /Payees/ }));
+      expect(within(payeeRow('Harbor Water Works')).getByText('0 templates')).toBeTruthy();
+      expect(screen.getByRole('tab', { name: /Payees/ }).textContent).toContain('3');
+    });
+
+    it('ignores an inline add that finishes after the selected client changed', async () => {
+      const created = deferred<unknown>();
+      mocks.payees.create.mockReturnValue(created.promise);
+      const { dialog } = await startInlineAdd();
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      mocks.company.id = 7;
+      cleanup();
+      renderPage();
+      await screen.findByText('Island Power Co', { selector: 'p' });
+      await act(async () => {
+        created.resolve({ check_payee: payee(40, 'Harbor Water Works', { default_check_type: 'grt' }), existing: false });
+        await created.promise;
+      });
+      expect(screen.queryByText('Harbor Water Works', { selector: 'p' })).toBeNull();
+    });
+  });
 });
