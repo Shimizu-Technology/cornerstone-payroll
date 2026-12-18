@@ -220,6 +220,8 @@ export interface MockState {
   lock: Record<string, unknown> | null;
   /** Refuse every pairing with this error code (Setup's red banner). */
   pairError: string | null;
+  /** The paired site's name, when it isn't the fixture's. */
+  siteName: string | null;
   /** Every request the time clock sent, in order; `attended` is false once the worker has left (X-Kiosk-Attended). */
   calls: { method: string; path: string; body: Record<string, unknown> | null; attended: boolean }[];
 }
@@ -309,7 +311,11 @@ async function handle(route: Route, holder: Holder): Promise<void> {
   const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
   state.calls.push({ method: req.method(), path, body, attended: (await req.allHeaders())['x-kiosk-attended'] !== 'false' });
 
-  const dev = state.expiresAt ? { ...device, expires_at: state.expiresAt } : device;
+  const dev = {
+    ...device,
+    ...(state.expiresAt ? { expires_at: state.expiresAt } : {}),
+    ...(state.siteName ? { site_name: state.siteName } : {}),
+  };
   if (path === '/status') {
     if (state.statusDown) return abort();
     return json(200, {
@@ -413,6 +419,8 @@ export interface KioskOptions {
   expiresAt?: string;
   lock?: Record<string, unknown>;
   pairError?: string;
+  /** The paired site's name, when it isn't the fixture's (a site named like its company). */
+  siteName?: string;
 }
 
 /** Answers every held punch (see `holdPunches`). */
@@ -488,6 +496,7 @@ export async function openKiosk(page: Page, options: KioskOptions = {}): Promise
     expiresAt: options.expiresAt ?? null,
     lock: options.lock ?? null,
     pairError: options.pairError ?? null,
+    siteName: options.siteName ?? null,
     calls: [],
   };
   const existing = mocks.get(page);

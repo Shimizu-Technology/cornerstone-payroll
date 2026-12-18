@@ -39,7 +39,10 @@ export function Frame({
   const company = companyName?.trim() || '';
   const showWorker = variant === 'worker' && typeof onNotMe === 'function';
   const generic = variant === 'generic' || !company;
-  const subLabel = [siteName?.trim(), deviceName?.trim()].filter(Boolean).join(' · ');
+  // A site named like its company would read "Harbor Finch · Harbor Finch · Tablet": say it once (walkthrough #17).
+  const site = siteName?.trim() || '';
+  const siteShown = site && site.toLocaleLowerCase() !== company.toLocaleLowerCase() ? site : '';
+  const subLabel = [siteShown, deviceName?.trim()].filter(Boolean).join(' · ');
   // The tenant logo only when the employee app found real branding (useBrand, 8.2).
   const logo = !generic && !brand.isFallback && brand.logoUrl ? brand.logoUrl : null;
 

@@ -290,7 +290,7 @@ export function StoppedEarlierScreen({
               fullyRelieved: askedMeal ? relief : undefined,
             })}
           >
-            <Icon name="left" /> {t('early.save')}
+            <Icon name="check" /> {t('early.save')}
           </button>
         )}
         bottom={bottom}

@@ -41,7 +41,7 @@ export function ShortShiftScreen({
       answers={(
         <>
           <button type="button" className="k-btn k-btn-out" data-lock="fwd" data-kiosk-answer="anyway" onClick={onAnyway}>
-            <Icon name="left" /> {t('short.anyway')}
+            <Icon name="out" /> {t('short.anyway')}
           </button>
           {/* Go back undoes the step, so it's never locked (4.22 §4). */}
           <button type="button" className="k-btn k-btn-line k-tall" data-kiosk-answer="back" onClick={onBack}>

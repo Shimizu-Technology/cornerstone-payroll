@@ -252,7 +252,7 @@ export function IdleScreen({
         {reserveSwitchDevice ? (
           <button
             type="button"
-            className={`k-btn k-btn-line k-btn-small k-device-switch${hideSwitchDevice ? ' k-device-switch-hidden' : ''}`}
+            className={`k-btn k-btn-small k-device-switch${hideSwitchDevice ? ' k-device-switch-hidden' : ''}`}
             data-kiosk-device-switch=""
             disabled={hideSwitchDevice}
             aria-hidden={hideSwitchDevice || undefined}
