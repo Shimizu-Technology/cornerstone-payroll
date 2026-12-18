@@ -11,6 +11,7 @@ import { CheckNumberSuggestionField } from './CheckNumberSuggestionField';
 import { PaymentSaveQuestionPanel } from './PaymentSaveQuestionPanel';
 import { answerOptions, optionsForQuestion, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from './paymentSaveQuestions';
 import { useCheckNumberSuggestion } from './useCheckNumberSuggestion';
+import { changedChecksFromError, checkChangedMessage } from './checkChanged';
 import type { NonEmployeeCheck, NonEmployeeCheckType, PaymentPeriodType } from '@/types';
 import { VoucherLineItemsEditor } from '@/components/checks/VoucherLineItemsEditor';
 import { normalizeVoucherLineItems, type VoucherLineItemForm } from '@/components/checks/voucherLineItems';
@@ -151,7 +152,15 @@ function handlePeriodTypeChange(
   }
 }
 
-export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmployeeCheckEditModalProps) {
+export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved }: NonEmployeeCheckEditModalProps) {
+  // The check the form edits: as it was opened, or as saved when a save was
+  // refused because someone changed it first (409 check_changed). Saving
+  // sends this check's number and version, so a stale form is refused
+  // instead of putting back a number it never showed.
+  const [reloaded, setReloaded] = useState<{ opened: NonEmployeeCheck; current: NonEmployeeCheck; message: string } | null>(null);
+  const isReloaded = reloaded !== null && reloaded.opened === openedCheck;
+  const check = isReloaded ? reloaded.current : openedCheck;
+  const reloadedMessage = isReloaded ? reloaded.message : null;
   const [form, setForm] = useState<FormState | null>(null);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -174,13 +183,13 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
     setQuestion(null);
     if (check) {
       setForm(buildInitialState(check));
-      setError(null);
+      setError(reloadedMessage);
       // A draft with no number is offered the next number (not filled in).
       if (check.payment_method === 'check' && !check.check_number && !check.voided) void refreshSuggestion();
     } else {
       setForm(null);
     }
-  }, [check, refreshSuggestion, resetSuggestion, setError]);
+  }, [check, reloadedMessage, refreshSuggestion, resetSuggestion, setError]);
 
   // Editing the form drops any pending question; the answers were for other values.
   useEffect(() => {
@@ -329,10 +338,25 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
 
       const saveOptions = check.check_number ? options : { ...options, ...suggestionOption(form.check_number, suggestedNumber) };
       submitted = form;
-      const res = await nonEmployeeChecksApi.update(check.id, payload, form.reason || undefined, saveOptions);
+      const res = await nonEmployeeChecksApi.update(check, payload, form.reason || undefined, saveOptions);
       onSaved(res.non_employee_check);
       onClose();
     } catch (err) {
+      const changed = changedChecksFromError(err);
+      if (changed) {
+        // Someone saved this check after the form opened. Nothing was saved:
+        // show the check as saved now and say what changed.
+        const message = checkChangedMessage(changed, 'saved');
+        const current = (err as { data?: { non_employee_check?: NonEmployeeCheck } }).data?.non_employee_check;
+        setQuestion(null);
+        if (current && openedCheck && current.id === openedCheck.id) {
+          onSaved(current);
+          setReloaded({ opened: openedCheck, current, message });
+        } else {
+          setError(message);
+        }
+        return;
+      }
       const asked = paymentSaveQuestionFromError(err);
       if (asked && formRef.current !== submitted) {
         // The question was about values the person has since changed.

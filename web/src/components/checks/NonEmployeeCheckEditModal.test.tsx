@@ -15,7 +15,7 @@ const printedFit: NonEmployeeCheck = {
   id: 9, pay_period_id: 4, company_id: 7, check_number: '3120', payable_to: 'Treasurer of Guam', amount: 200,
   check_type: 'tax_deposit', auto_generated_type: 'fit_deposit', payment_period_type: 'pay_period', payment_method: 'check',
   line_items: [], print_count: 1, printed_at: '2026-12-01T00:00:00Z', voided: false, check_status: 'printed',
-  created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+  created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', version: '2026-12-01T00:00:00.000000Z',
 } as NonEmployeeCheck;
 
 const renderModal = (check: NonEmployeeCheck) =>
@@ -67,7 +67,7 @@ describe('NonEmployeeCheckEditModal', () => {
     await user.click(await screen.findByRole('button', { name: 'Use #3147' }));
     expect((screen.getByRole('textbox', { name: 'Check Number' }) as HTMLInputElement).value).toBe('3147');
     await user.click(screen.getByRole('button', { name: 'Save Changes' }));
-    await waitFor(() => expect(api.update).toHaveBeenCalledWith(9, expect.objectContaining({ check_number: '3147' }), undefined, { suggested_check_number: '3147' }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledWith(expect.objectContaining({ id: 9, check_number: null, version: '2026-12-01T00:00:00.000000Z' }), expect.objectContaining({ check_number: '3147' }), undefined, { suggested_check_number: '3147' }));
   });
 
   // A fictional unprinted vendor check, so nothing asks before saving.
@@ -126,6 +126,36 @@ describe('NonEmployeeCheckEditModal', () => {
 
     expect(await screen.findByText(/The possible duplicates changed since you answered/)).toBeTruthy();
     await waitFor(() => expect((screen.getByLabelText('Why save it anyway?') as HTMLTextAreaElement).value).toBe(''));
+  });
+
+  // P1-4: someone renumbered #3130 to #3131 after this form opened. A memo
+  // edit must not put #3130 back: it sends the version the form opened, is
+  // refused, and the form then shows the check as saved.
+  it('sends the saved version it opened, and on a refused stale edit shows the check as saved and names the change', async () => {
+    const renumbered = { ...vendor, check_number: '3131', version: '2026-12-02T00:00:00.000001Z', memo: 'Changed elsewhere' } as NonEmployeeCheck;
+    api.update.mockRejectedValueOnce(Object.assign(new Error('changed'), { status: 409, data: {
+      code: 'check_changed', error: 'Check #3130 (now #3131) changed after you reviewed it. Nothing was done.',
+      changed: [{ id: 10, shown_number: '3130', current_number: '3131' }], non_employee_check: renumbered } }));
+    const onSaved = vi.fn();
+    const user = userEvent.setup();
+    render(<MemoryRouter><NonEmployeeCheckEditModal check={vendor} onClose={vi.fn()} onSaved={onSaved} /></MemoryRouter>);
+    await user.type(screen.getByPlaceholderText('e.g., May GRT payment'), 'Office supplies');
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+
+    await waitFor(() => expect(api.update).toHaveBeenCalledOnce());
+    expect(api.update.mock.calls[0][0]).toEqual(expect.objectContaining({ id: 10, check_number: '3130', version: '2026-12-01T00:00:00.000000Z' }));
+    expect(await screen.findByText(/Check #3130 \(now #3131\) changed after you reviewed it, so nothing was saved/)).toBeTruthy();
+    expect(onSaved).toHaveBeenCalledWith(renumbered);
+    expect((screen.getByRole('textbox', { name: 'Check Number' }) as HTMLInputElement).value).toBe('3131');
+    expect((screen.getByPlaceholderText('e.g., May GRT payment') as HTMLInputElement).value).toBe('Changed elsewhere');
+
+    // Saving again is of the check as saved now.
+    api.update.mockResolvedValueOnce({ non_employee_check: renumbered });
+    await user.type(screen.getByPlaceholderText('e.g., May GRT payment'), '!');
+    await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledTimes(2));
+    expect(api.update.mock.calls[1][0]).toEqual(expect.objectContaining({ id: 10, check_number: '3131', version: '2026-12-02T00:00:00.000001Z' }));
+    expect(api.update.mock.calls[1][1]).toEqual(expect.objectContaining({ check_number: '3131' }));
   });
 
   it('clears the counter question and its confirmation when the next check number moved after confirming', async () => {

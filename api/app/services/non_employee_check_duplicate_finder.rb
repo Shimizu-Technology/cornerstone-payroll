@@ -10,11 +10,13 @@ class NonEmployeeCheckDuplicateFinder
   # A possible duplicate the person hasn't answered, or answered about other
   # matches or other payment details. Nothing was saved.
   #
-  # token binds an answer to this question: the ids of every match shown and
-  # the payment details they were found for. "Create anyway" counts only when
-  # it sends back the token of the question as it stands now, so a match that
-  # arrives (or goes) after the warning, or a change to the payment, asks
-  # again instead of saving.
+  # token binds an answer to this question: every match shown (its id,
+  # number, status and saved version), the payment details they were found
+  # for, the person asked, and a time it expires (TOKEN_TTL). "Create anyway"
+  # counts only when it sends back the token of the question as it stands
+  # now, so a match that arrives, goes or changes after the warning, a change
+  # to the payment, another person's answer or an old one asks again instead
+  # of saving.
   class Found < StandardError
     CODE = "possible_duplicate_payment"
     ASKED_AGAIN_PREFIX = "The possible duplicates changed since you answered. Nothing was saved. "
@@ -67,22 +69,24 @@ class NonEmployeeCheckDuplicateFinder
     check_type amount payment_period_type pay_period_id tax_year tax_quarter tax_month payable_to payment_date
   ].freeze
 
+  # How long an answer to the question stays good.
+  TOKEN_TTL = 15.minutes
+
   def self.find(check)
     new(check).find
   end
 
-  # Raises Found unless there is no match, or answer_token is the token of
-  # the current matches for these payment details. Returns the matches the
-  # answer covered (empty when there were none).
-  def self.verify_answer!(check, answer_token:)
+  # Raises Found unless there is no match, or answer_token is a current
+  # token this person was given for the current matches, as they are now,
+  # and these payment details. Returns the matches the answer covered (empty
+  # when there were none).
+  def self.verify_answer!(check, answer_token:, user:, now: Time.current)
     finder = new(check)
     matches = finder.matches
     return [] if matches.empty?
+    return matches if finder.answered?(answer_token, matches, user:, now:)
 
-    token = finder.token(matches)
-    return matches if answer_token.is_a?(String) && ActiveSupport::SecurityUtils.secure_compare(answer_token, token)
-
-    raise Found.new(matches, token:, asked_again: answer_token.present?)
+    raise Found.new(matches, token: finder.token(matches, user:, now:), asked_again: answer_token.present?)
   end
 
   def initialize(check)
@@ -94,25 +98,49 @@ class NonEmployeeCheckDuplicateFinder
     matches.first
   end
 
-  # Every active match, most recent first.
+  # Every active match, most recent first. Read past the query cache: the
+  # caller holds the check write lock, and a copy from before it could hide
+  # a payment saved meanwhile.
   def matches
-    scope.order(created_at: :desc, id: :desc).to_a
+    ActiveRecord::Base.uncached { scope.order(created_at: :desc, id: :desc).to_a }
   end
 
-  # A digest of the match ids and the details they were found for, signed
-  # with the app secret so it can only come from a question this server asked.
-  def token(matches)
+  # "<expires at>.<signature>": the signature covers the details the matches
+  # were found for, each match as it is now, the person asked and the expiry,
+  # signed with the app secret so it can only come from a question this
+  # server asked.
+  def token(matches, user:, now: Time.current)
+    expires_at = (now + TOKEN_TTL).to_i
+    "#{expires_at}.#{signature(matches, user:, expires_at:)}"
+  end
+
+  # Whether answer_token is a token this person was given, not yet expired,
+  # for these matches as they are now.
+  def answered?(answer_token, matches, user:, now: Time.current)
+    return false unless answer_token.is_a?(String)
+
+    expires_at, given = answer_token.split(".", 2)
+    return false unless expires_at.to_s.match?(/\A\d{1,12}\z/) && given.present?
+    return false unless Integer(expires_at, 10) > now.to_i
+
+    ActiveSupport::SecurityUtils.secure_compare(given, signature(matches, user:, expires_at: Integer(expires_at, 10)))
+  end
+
+  private
+
+  def signature(matches, user:, expires_at:)
     facts = {
       check_id: check.id, company_id: check.company_id, check_type: check.check_type,
       amount: check.amount.to_d.round(2).to_s("F"), payment_period_type: check.payment_period_type,
       pay_period_id: check.pay_period_id, tax_year: check.tax_year, tax_quarter: check.tax_quarter,
       tax_month: check.tax_month, payee: normalized_payee, payment_date: payment_date.to_s,
-      match_ids: matches.map(&:id).sort
+      matches: matches.sort_by(&:id).map { |match|
+        [ match.id, match.check_number.to_s, match.check_status, match.paid_at.present?, match.review_version ]
+      },
+      user_id: user&.id, expires_at: expires_at
     }
     OpenSSL::HMAC.hexdigest("SHA256", Rails.application.secret_key_base, "non_employee_check_duplicate:#{facts.to_json}")
   end
-
-  private
 
   def scope
     relation = NonEmployeeCheck.active.where(company_id: check.company_id, check_type: check.check_type, amount: check.amount.to_d.round(2))
@@ -138,7 +166,10 @@ class NonEmployeeCheckDuplicateFinder
     check.payable_to.to_s.strip.gsub(/\s+/, " ").downcase
   end
 
+  # The candidate's date as payments are stored and compared: its own
+  # payment date, else the day it was created (an edit of an older undated
+  # payment keeps its own day), else today for a new one.
   def payment_date
-    check.payment_date || PayrollBusinessClock.today
+    check.effective_payment_date
   end
 end

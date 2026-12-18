@@ -21,32 +21,34 @@ class GeneralTransmittalArtifactService
     result = nil
 
     GeneralTransmittal.transaction do
-      locked = lock_with_linked_checks!
-      raise ArgumentError, "Include at least one item before generating" if locked.included_items.empty?
-      revalidate_linked_checks!(locked)
+      ActiveRecord::Base.uncached do
+        locked = lock_with_linked_checks!
+        raise ArgumentError, "Include at least one item before generating" if locked.included_items.empty?
+        revalidate_linked_checks!(locked)
 
-      generator = GeneralTransmittalPdfGenerator.new(locked)
-      pdf_bytes = generator.generate
-      version = locked.artifacts.maximum(:version_number).to_i + 1
-      token = SecureRandom.uuid
-      storage_key = StagingStoragePolicy.new_key("general-transmittals/company-#{locked.company_id}/transmittal-#{locked.id}/#{token}.pdf")
-      filename = versioned_filename(generator.filename, version)
-      storage.upload(storage_key, StringIO.new(pdf_bytes), content_type: "application/pdf")
+        generator = GeneralTransmittalPdfGenerator.new(locked)
+        pdf_bytes = generator.generate
+        version = locked.artifacts.maximum(:version_number).to_i + 1
+        token = SecureRandom.uuid
+        storage_key = StagingStoragePolicy.new_key("general-transmittals/company-#{locked.company_id}/transmittal-#{locked.id}/#{token}.pdf")
+        filename = versioned_filename(generator.filename, version)
+        storage.upload(storage_key, StringIO.new(pdf_bytes), content_type: "application/pdf")
 
-      artifact = locked.artifacts.create!(
-        company: locked.company,
-        created_by: actor,
-        version_number: version,
-        storage_key: storage_key,
-        filename: filename,
-        content_type: "application/pdf",
-        byte_size: pdf_bytes.bytesize,
-        sha256: Digest::SHA256.hexdigest(pdf_bytes),
-        template_version: GeneralTransmittalPdfGenerator::TEMPLATE_VERSION,
-        snapshot: snapshot_for(locked)
-      )
-      locked.mark_generated!(actor: actor)
-      result = Result.new(artifact:, pdf_bytes:)
+        artifact = locked.artifacts.create!(
+          company: locked.company,
+          created_by: actor,
+          version_number: version,
+          storage_key: storage_key,
+          filename: filename,
+          content_type: "application/pdf",
+          byte_size: pdf_bytes.bytesize,
+          sha256: Digest::SHA256.hexdigest(pdf_bytes),
+          template_version: GeneralTransmittalPdfGenerator::TEMPLATE_VERSION,
+          snapshot: snapshot_for(locked)
+        )
+        locked.mark_generated!(actor: actor)
+        result = Result.new(artifact:, pdf_bytes:)
+      end
     end
 
     result
@@ -60,10 +62,12 @@ class GeneralTransmittalArtifactService
   # Nothing is saved.
   def preview_pdf!
     GeneralTransmittal.transaction do
-      locked = lock_with_linked_checks!
-      revalidate_linked_checks!(locked)
-      generator = GeneralTransmittalPdfGenerator.new(locked)
-      [ generator.generate, generator.filename ]
+      ActiveRecord::Base.uncached do
+        locked = lock_with_linked_checks!
+        revalidate_linked_checks!(locked)
+        generator = GeneralTransmittalPdfGenerator.new(locked)
+        [ generator.generate, generator.filename ]
+      end
     end
   end
 
@@ -89,6 +93,12 @@ class GeneralTransmittalArtifactService
   # company, period, packet order, so the two wait instead of deadlocking,
   # and no check writer can renumber, clear or void a listed check between
   # this check and the PDF. Returns the locked transmittal.
+  #
+  # The packet, its items and its checks are read past the query cache: the
+  # copy of the items made before the lock (to find its periods) would
+  # otherwise stand in for the read under it, and an item removed meanwhile
+  # would still be printed. Callers run it, and every read after it, inside
+  # ActiveRecord::Base.uncached.
   def lock_with_linked_checks!
     CheckWriteLock.lock!(company_id: transmittal.company_id, pay_period_ids: packet_period_ids(GeneralTransmittal.find(transmittal.id)))
     locked = GeneralTransmittal.lock.includes(:company, :pay_period, :items, :artifacts).find(transmittal.id)

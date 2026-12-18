@@ -11,6 +11,7 @@ const historicalCheckPdf = process.env.HISTORICAL_CHECK_PDF;
 
 const base = {
   company_id: 1, line_items: [], voided: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+  version: '2026-12-01T00:00:00.000000Z',
   payment_method: 'check', print_count: 0, edit_count: 0, created_by_name: 'Review Admin',
 };
 const grtNovember = {
@@ -51,12 +52,16 @@ const liabilities = {
 // wait holds the answer back, as a slow server would.
 type CreateReply = { status: number; json: unknown; wait?: Promise<void> };
 
-// Mark Printed requests, as sent.
+// Mark Printed requests and edits, as sent.
 const markPrinted: unknown[] = [];
+const edits: unknown[] = [];
 
-async function mockApi(page: Page, createReplies: CreateReply[], listed: unknown[] = [draft, grtNovember]) {
+// The list after a refusal: what someone else saved meanwhile.
+async function mockApi(page: Page, createReplies: CreateReply[], listed: unknown[] = [draft, grtNovember], reloaded?: unknown[]) {
   const creates: unknown[] = [];
   markPrinted.length = 0;
+  edits.length = 0;
+  let refused = false;
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -72,11 +77,21 @@ async function mockApi(page: Page, createReplies: CreateReply[], listed: unknown
       if (reply.wait) await reply.wait;
       return route.fulfill({ status: reply.status, json: reply.json });
     }
-    if (path.endsWith('/non_employee_checks')) return route.fulfill({ json: { non_employee_checks: listed } });
+    if (path.endsWith('/non_employee_checks')) return route.fulfill({ json: { non_employee_checks: refused && reloaded ? reloaded : listed } });
     if (path.endsWith('/mark_printed') && request.method() === 'POST') {
       markPrinted.push(request.postDataJSON());
+      refused = true;
       return route.fulfill({ status: 409, json: { code: 'check_changed',
-        error: 'This check changed after you reviewed it. Nothing was marked. Refresh and check it again.' } });
+        error: 'Check #2900 (now #2901) changed after you reviewed it. Nothing was done.',
+        changed: [{ id: 35, shown_number: '2900', current_number: '2901' }] } });
+    }
+    if (/\/non_employee_checks\/\d+$/.test(path) && request.method() === 'PATCH') {
+      edits.push(request.postDataJSON());
+      refused = true;
+      const current = (reloaded ?? listed)[0] as { id: number; check_number: string | null };
+      return route.fulfill({ status: 409, json: { code: 'check_changed',
+        error: 'Check #2400 (now #2401) changed after you reviewed it. Nothing was done.',
+        changed: [{ id: current.id, shown_number: '2400', current_number: current.check_number }], non_employee_check: current } });
     }
     if (path.endsWith('/check_pdf')) return route.fulfill({ contentType: 'application/pdf', body: historicalCheckPdf ? readFileSync(historicalCheckPdf) : twoPagePdf() });
     if (path.endsWith('/check_register')) return route.fulfill({ json: { check_register: register } });
@@ -175,18 +190,52 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       expect(creates).toHaveLength(2);
     });
 
-    test('Mark Printed sends the number reviewed and says so when the check changed', async ({ page }) => {
+    test('Mark Printed sends the number and saved version reviewed and names the change when the check changed', async ({ page }) => {
       const prepared = { ...grtNovember, id: 35, check_number: '2900', check_status: 'unprinted', printed_at: null,
-        payable_to: 'Harbor Finch Supply', check_type: 'vendor', updated_at: '2026-12-10T01:02:03.456Z' };
-      await mockApi(page, [], [prepared]);
+        payable_to: 'Harbor Finch Supply', check_type: 'vendor', updated_at: '2026-12-10T01:02:03.456Z', version: '2026-12-10T01:02:03.456789Z' };
+      await mockApi(page, [], [prepared], [{ ...prepared, check_number: '2901', version: '2026-12-10T01:05:00.000001Z' }]);
       await page.goto('/checks-payments');
       await page.getByRole('button', { name: 'Mark Printed' }).click();
 
-      const refused = page.getByText(/changed after you reviewed #2900, so nothing was marked/);
+      const refused = page.getByText(/Check #2900 \(now #2901\) changed after you reviewed it, so nothing was marked printed/);
       await expect(refused).toBeVisible();
-      expect(markPrinted).toEqual([{ expected_check_number: '2900', expected_updated_at: '2026-12-10T01:02:03.456Z' }]);
+      expect(markPrinted).toEqual([{ expected_check_number: '2900', expected_version: '2026-12-10T01:02:03.456789Z' }]);
+      // The reloaded list shows the number saved now.
+      await expect(page.getByText(/Check #2901/).first()).toBeVisible();
       await refused.scrollIntoViewIfNeeded();
       await shot(page, 'mark-printed-changed');
+    });
+
+    test('an edit of a check renumbered since the form opened is refused, and the form shows the saved number', async ({ page }) => {
+      const opened = { ...grtNovember, id: 39, check_number: '2400', check_status: 'unprinted', printed_at: null,
+        payable_to: 'Harbor Finch Supply', check_type: 'vendor', memo: 'Supplies', version: '2026-12-10T01:02:03.456789Z' };
+      const renumbered = { ...opened, check_number: '2401', version: '2026-12-10T01:05:00.000001Z' };
+      await mockApi(page, [], [opened], [renumbered]);
+      await page.goto('/checks-payments');
+      await page.getByRole('button', { name: 'Edit', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Edit Check' });
+      await dialog.getByPlaceholder('e.g., May GRT payment').fill('Office supplies');
+      await dialog.getByRole('button', { name: 'Save Changes' }).click();
+
+      const refused = page.getByText(/Check #2400 \(now #2401\) changed after you reviewed it, so nothing was saved/);
+      await expect(refused).toBeVisible();
+      expect(edits).toHaveLength(1);
+      expect(edits[0]).toMatchObject({ expected_check_number: '2400', expected_version: '2026-12-10T01:02:03.456789Z' });
+      await expect(dialog.getByRole('textbox', { name: 'Check Number', exact: true })).toHaveValue('2401');
+      await refused.scrollIntoViewIfNeeded();
+      await shot(page, 'stale-edit-refused');
+    });
+
+    test('the pay run panel turns Print off while a check number is typed but not saved', async ({ page }) => {
+      await page.goto('/');
+      await page.addScriptTag({ type: 'module', content: `import { mountNonEmployeeChecksPanelHarness } from '/e2e/fixtures/non-employee-checks-panel-harness.tsx'; mountNonEmployeeChecksPanelHarness({});` });
+      const print = page.getByRole('button', { name: 'Print', exact: true });
+      await expect(print).toBeEnabled();
+      await page.getByRole('textbox', { name: 'Check number for Harbor Finch Supply' }).fill('3141');
+      await expect(print).toBeDisabled();
+      await expect(print).toHaveAttribute('title', 'Save or discard the check-number changes before printing');
+      await print.scrollIntoViewIfNeeded();
+      await shot(page, 'print-off-unsaved-numbers', { fullPage: true });
     });
 
     test('delete asks in place; register says Printed and Planned; liability card says Payday', async ({ page }) => {

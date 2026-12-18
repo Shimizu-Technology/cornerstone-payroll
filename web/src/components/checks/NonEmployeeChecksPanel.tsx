@@ -27,6 +27,9 @@ import { answerOptions, optionsForQuestion, checkNumberConflictFromError, counte
 import { useCheckNumberSuggestion } from './useCheckNumberSuggestion';
 import { CheckNumberConflictLink } from './CheckNumberConflictLink';
 import { hasNoCheckToPreview, previewBlockedReason } from './checkPreview';
+import { changedChecksFromError, checkChangedMessage } from './checkChanged';
+
+const UNSAVED_NUMBERS_REASON = 'Save or discard the check-number changes before printing';
 
 interface NonEmployeeChecksPanelProps {
   payPeriodId: number;
@@ -413,18 +416,31 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     return invalidatePreview;
   }, [previewScope, invalidatePreview]);
 
+  // A check renumbered or saved since the list showed it (409
+  // check_changed): reload, keeping unsaved worksheet numbers, and name
+  // the checks that changed. Any other refusal is shown as sent.
+  const refuseChangedOr = (err: unknown, fallback: string) => {
+    const changed = changedChecksFromError(err);
+    if (changed) {
+      void loadChecks();
+      notify({ tone: 'error', message: checkChangedMessage(changed, 'printed') });
+      return;
+    }
+    notify({ tone: 'error', message: err instanceof Error ? err.message : fallback });
+  };
+
   const handlePreviewPdf = async (check: NonEmployeeCheck) => {
     const request = ++previewRequest.current;
     const scope = currentPreviewScope.current;
     setPdfLoading(check.id);
     try {
-      const blob = await nonEmployeeChecksApi.checkPdf(check.id, isFirstHawaiian4Up ? { startingSlot } : undefined);
+      const blob = await nonEmployeeChecksApi.checkPdf(check, isFirstHawaiian4Up ? { startingSlot } : undefined);
       if (request !== previewRequest.current || scope !== currentPreviewScope.current) return;
       setPreview({ blob, filename: `ne_check_${check.check_number || check.id}.pdf`,
         title: `${check.payable_to}${check.check_number ? ` — Check #${check.check_number}` : ''}`,
         note: `${CHECK_TYPE_LABELS[check.check_type as NonEmployeeCheckType] || check.check_type} · ${fmt(check.amount)}` });
     } catch (err) {
-      if (request === previewRequest.current && scope === currentPreviewScope.current) notify({ tone: 'error', message: err instanceof Error ? err.message : 'Failed to load check PDF' });
+      if (request === previewRequest.current && scope === currentPreviewScope.current) refuseChangedOr(err, 'Failed to load check PDF');
     } finally {
       if (request === previewRequest.current && scope === currentPreviewScope.current) setPdfLoading(null);
     }
@@ -453,12 +469,12 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
     setPdfLoading(check.id);
     try {
       const blob = await nonEmployeeChecksApi.checkPdf(
-        check.id,
+        check,
         isFirstHawaiian4Up ? { startingSlot } : undefined
       );
       openBlobForPrint(blob);
     } catch (err) {
-      notify({ tone: 'error', message: err instanceof Error ? err.message : 'Failed to generate PDF' });
+      refuseChangedOr(err, 'Failed to generate PDF');
     } finally {
       setPdfLoading(null);
     }
@@ -467,6 +483,9 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
   const checkNumberChanges = useMemo(() => checks.filter((check) =>
     !check.voided && (checkNumberDrafts[check.id] ?? check.check_number ?? '').trim() !== (check.check_number || '').trim()
   ), [checkNumberDrafts, checks]);
+  // While check numbers are typed but unsaved, the saved number is not the
+  // one on screen: Print is off for every check, and Preview for those rows.
+  const unsavedNumberIds = useMemo(() => new Set(checkNumberChanges.map((check) => check.id)), [checkNumberChanges]);
   const checkNumberErrors = useMemo(() => {
     const errors: Record<number, string> = {};
     const owners = new Map<string, number[]>();
@@ -977,8 +996,8 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                         size="sm"
                         variant="outline"
                         onClick={() => handlePreviewPdf(check)}
-                        disabled={pdfLoading === check.id || hasNoCheckToPreview(check)}
-                        title={previewBlockedReason(check)}
+                        disabled={pdfLoading === check.id || hasNoCheckToPreview(check) || unsavedNumberIds.has(check.id)}
+                        title={unsavedNumberIds.has(check.id) ? UNSAVED_NUMBERS_REASON : previewBlockedReason(check)}
                         className="text-xs px-2 py-1"
                       >
                         {pdfLoading === check.id ? '...' : 'Preview'}
@@ -987,8 +1006,8 @@ export function NonEmployeeChecksPanel({ payPeriodId, companyId, payPeriodStatus
                         size="sm"
                         variant="outline"
                         onClick={() => handlePrintSingle(check)}
-                        disabled={pdfLoading === check.id || !check.check_number}
-                        title={!check.check_number ? 'Add a check number before printing' : undefined}
+                        disabled={pdfLoading === check.id || !check.check_number || checkNumberChanges.length > 0}
+                        title={checkNumberChanges.length > 0 ? UNSAVED_NUMBERS_REASON : !check.check_number ? 'Add a check number before printing' : undefined}
                         className="text-xs px-2 py-1"
                       >
                         Print

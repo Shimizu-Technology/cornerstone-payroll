@@ -96,7 +96,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       existing = standalone_check(check_number: "3001", check_type: "vendor", payment_period_type: "none", payable_to: "Island Supply")
       check = standalone_check(check_number: nil, check_type: "vendor", payment_period_type: "none")
 
-      patch "/api/v1/admin/non_employee_checks/#{check.id}", params: { non_employee_check: { check_number: "3001" } }, as: :json
+      patch "/api/v1/admin/non_employee_checks/#{check.id}", params: { **reviewed_check_params(check), non_employee_check: { check_number: "3001" } }, as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("error")).to include("the Vendor check to Island Supply (#3001)")
@@ -174,7 +174,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(company.reload.next_check_number).to eq(1041)
 
       check = standalone_check(check_number: nil, check_type: "vendor", payment_period_type: "none", payable_to: "Island Supply")
-      patch "/api/v1/admin/non_employee_checks/#{check.id}", params: { non_employee_check: { check_number: "990901" } }, as: :json
+      patch "/api/v1/admin/non_employee_checks/#{check.id}", params: { **reviewed_check_params(check), non_employee_check: { check_number: "990901" } }, as: :json
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include(ask)
       expect(check.reload.check_number).to be_nil
@@ -286,7 +286,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       check = NonEmployeeCheck.find(response.parsed_body.dig("non_employee_check", "id"))
       expect(check.check_number).to eq("3001")
 
-      patch "/api/v1/admin/non_employee_checks/#{check.id}", params: { non_employee_check: { check_number: " 003002\t" } }, as: :json
+      patch "/api/v1/admin/non_employee_checks/#{check.id}", params: { **reviewed_check_params(check), non_employee_check: { check_number: " 003002\t" } }, as: :json
       expect(response).to have_http_status(:ok)
       expect(check.reload.check_number).to eq("003002")
       expect(company.reload.next_check_number).to eq(3146)
@@ -299,12 +299,12 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(draft.check_number).to be_nil
       expect(company.reload.next_check_number).to eq(3146)
 
-      get "/api/v1/admin/non_employee_checks/#{draft.id}/check_pdf"
+      get "/api/v1/admin/non_employee_checks/#{draft.id}/check_pdf", params: reviewed_check_params(draft)
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("error")).to include("Confirm a check number")
 
       post "/api/v1/admin/non_employee_checks/#{draft.id}/mark_printed",
-        params: { expected_check_number: "", expected_updated_at: draft.updated_at.iso8601(3) }, as: :json
+        params: { expected_check_number: "", expected_version: draft.review_version }, as: :json
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("error")).to include("Confirm a check number")
       expect(draft.reload.printed_at).to be_nil
@@ -346,7 +346,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
     let!(:check) { standalone_check(check_number: "3001", check_type: "vendor", payment_period_type: "none") }
 
     def renumber(number)
-      patch "/api/v1/admin/non_employee_checks/#{check.id}", params: { non_employee_check: { check_number: number } }, as: :json
+      patch "/api/v1/admin/non_employee_checks/#{check.id}", params: { **reviewed_check_params(check), non_employee_check: { check_number: number } }, as: :json
     end
 
     it "lets an unprinted, unprepared, unpaid check be cleared to a draft" do
@@ -358,7 +358,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
 
     it "refuses clearing a number with a counter confirmation made against an older counter" do
       patch "/api/v1/admin/non_employee_checks/#{check.id}",
-        params: { non_employee_check: { check_number: "" }, confirm_next_check_number_advance: true,
+        params: { **reviewed_check_params(check), non_employee_check: { check_number: "" }, confirm_next_check_number_advance: true,
                   expected_next_check_number: 3100, confirmed_next_check_number: 3101 }, as: :json
 
       expect(response).to have_http_status(:conflict)
@@ -410,7 +410,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       draft = standalone_check(check_number: nil, check_type: "vendor", payment_period_type: "none", payable_to: "Harbor Supply")
       draft.update_columns(printed_at: Time.current, print_count: 1)
 
-      patch "/api/v1/admin/non_employee_checks/#{draft.id}", params: { non_employee_check: { check_number: "3002" } }, as: :json
+      patch "/api/v1/admin/non_employee_checks/#{draft.id}", params: { **reviewed_check_params(draft), non_employee_check: { check_number: "3002" } }, as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body.fetch("error")).to include("can't be changed")
@@ -429,7 +429,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
         expect(NonEmployeeCheckGenerator).not_to receive(:new)
         expect(FirstHawaiianFourUpCheckGenerator).not_to receive(:new)
 
-        get "/api/v1/admin/non_employee_checks/#{paid.id}/check_pdf"
+        get "/api/v1/admin/non_employee_checks/#{paid.id}/check_pdf", params: reviewed_check_params(paid)
 
         expect(response).to have_http_status(:unprocessable_entity)
         expect(response.media_type).to eq("application/json")
@@ -442,7 +442,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
         company.update!(check_stock_type: stock)
         draft = standalone_check(check_number: nil, check_type: "vendor", payment_period_type: "none", payable_to: "Harbor Supply")
 
-        get "/api/v1/admin/non_employee_checks/#{draft.id}/check_pdf"
+        get "/api/v1/admin/non_employee_checks/#{draft.id}/check_pdf", params: reviewed_check_params(draft)
 
         expect(response).to have_http_status(:unprocessable_entity)
         expect(response.parsed_body.fetch("error")).to include("Confirm a check number")
@@ -523,7 +523,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
         NonEmployeeCheck.where(id: other.id).update_all(check_number: "3001", updated_at: Time.current)
       end
 
-      get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf"
+      get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf", params: reviewed_check_params(check)
 
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include("code" => "check_changed")
@@ -535,7 +535,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
         check.reload.update_columns(voided: false, voided_at: nil, void_reason: nil, check_number: "3001")
         during_render(NonEmployeeCheckGenerator) { NonEmployeeCheck.where(id: check.id).update_all(change.merge(updated_at: Time.current)) }
 
-        get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf"
+        get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf", params: reviewed_check_params(check)
 
         expect(response).to have_http_status(:conflict)
       end
@@ -548,7 +548,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
         second.reload.update_columns(check_number: "3003")
         during_render(generator) { NonEmployeeCheck.where(id: second.id).update_all(check_number: "3004", updated_at: Time.current) }
 
-        post "/api/v1/admin/non_employee_checks/batch_pdf", params: { ids: [ check.id, second.id ] }, as: :json
+        post "/api/v1/admin/non_employee_checks/batch_pdf", params: { ids: [ check.id, second.id ], **reviewed_check_entries(check, second) }, as: :json
 
         expect(response).to have_http_status(:conflict), "#{stock}: #{response.body.first(200)}"
         expect(response.parsed_body).to include("code" => "check_changed")
@@ -556,10 +556,10 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
     end
 
     it "still releases the PDF when nothing changed" do
-      get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf"
+      get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf", params: reviewed_check_params(check)
       expect(response).to have_http_status(:ok)
 
-      post "/api/v1/admin/non_employee_checks/batch_pdf", params: { ids: [ check.id ] }, as: :json
+      post "/api/v1/admin/non_employee_checks/batch_pdf", params: { ids: [ check.id ], **reviewed_check_entries(check) }, as: :json
       expect(response).to have_http_status(:ok)
     end
   end
@@ -567,13 +567,13 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
   describe "Mark Printed" do
     let!(:check) { standalone_check(check_number: "2900", check_type: "vendor", payable_to: "Island Supply", amount: 12) }
 
-    def mark_printed(number, updated_at)
+    def mark_printed(number, version)
       post "/api/v1/admin/non_employee_checks/#{check.id}/mark_printed",
-        params: { expected_check_number: number, expected_updated_at: updated_at }, as: :json
+        params: { expected_check_number: number, expected_version: version }, as: :json
     end
 
     it "refuses to mark a number the person didn't review, and marks the one they did" do
-      reviewed_at = check.updated_at.iso8601(3)
+      reviewed_at = check.review_version
       check.update!(check_number: "2901")
 
       mark_printed("2900", reviewed_at)
@@ -584,14 +584,14 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(response.parsed_body.dig("non_employee_check", "check_number")).to eq("2901")
       expect(check.reload.printed_at).to be_nil
 
-      mark_printed("2901", check.reload.updated_at.iso8601(3))
+      mark_printed("2901", check.reload.review_version)
 
       expect(response).to have_http_status(:ok)
       expect(check.reload.printed_at).to be_present
     end
 
     it "refuses a check edited since it was reviewed, even with the same number" do
-      reviewed_at = check.updated_at.iso8601(3)
+      reviewed_at = check.review_version
       check.update_columns(amount: 15, updated_at: check.updated_at + 1.second)
 
       mark_printed("2900", reviewed_at)
@@ -609,7 +609,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
     end
 
     it "reads the number under the lock, so a renumber that lands first is refused" do
-      reviewed_at = check.updated_at.iso8601(3)
+      reviewed_at = check.review_version
       allow_any_instance_of(NonEmployeeCheck).to receive(:lock_check_write!).and_wrap_original do |original, *args|
         original.call(*args).tap { NonEmployeeCheck.where(id: check.id).update_all(check_number: "2901", updated_at: Time.current) }
       end
@@ -697,7 +697,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
     it "asks before an edit makes a payment match another, binding the answer the same way" do
       other = standalone_check(check_number: "2500", check_type: "grt", payment_period_type: "month", tax_year: 2026, tax_month: 11,
         amount: 10, payable_to: "Treasurer of Guam")
-      edit = ->(**top) { patch "/api/v1/admin/non_employee_checks/#{other.id}", params: { non_employee_check: { amount: 3156.77 }, **top }, as: :json }
+      edit = ->(**top) { patch "/api/v1/admin/non_employee_checks/#{other.id}", params: { **reviewed_check_params(other), non_employee_check: { amount: 3156.77 }, **top }, as: :json }
 
       edit.call
       expect(response).to have_http_status(:conflict)
@@ -724,7 +724,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       twin = standalone_check(check_type: "grt", payment_period_type: "month", tax_year: 2026, tax_month: 11, amount: 3156.77,
         payable_to: "Treasurer of Guam")
 
-      patch "/api/v1/admin/non_employee_checks/#{twin.id}", params: { non_employee_check: { memo: "November GRT", amount: "3156.77" } }, as: :json
+      patch "/api/v1/admin/non_employee_checks/#{twin.id}", params: { **reviewed_check_params(twin), non_employee_check: { memo: "November GRT", amount: "3156.77" } }, as: :json
 
       expect(response).to have_http_status(:ok)
       expect(twin.reload.memo).to eq("November GRT")

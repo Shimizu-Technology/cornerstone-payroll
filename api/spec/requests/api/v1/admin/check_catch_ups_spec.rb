@@ -651,16 +651,18 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect(pdf_text(TransmittalLogPdfGenerator.new(period).generate)).not_to include("21896")
     expect(CheckPrintQueueService.new(pay_period: period).call[:items].pluck(:key)).not_to include("non_employee_check:#{fit.id}")
     base = "/api/v1/admin/non_employee_checks"
-    post "#{base}/batch_pdf", params: { ids: [ fit.id ] }, as: :json
-    expect(response).to have_http_status(:unprocessable_entity)
-    post "#{base}/mark_all_printed", params: { ids: [ fit.id ] }, as: :json
-    expect(response.parsed_body.fetch("marked_printed")).to eq(0)
-    post "#{base}/#{fit.id}/mark_printed", params: { expected_check_number: fit.reload.check_number.to_s,
-      expected_updated_at: fit.updated_at.iso8601(3) }, as: :json
+    # A caught-up check is never in a print batch: a batch that names it is
+    # refused and nothing is printed or marked.
+    post "#{base}/batch_pdf", params: { ids: [ fit.id ], **reviewed_check_entries(fit) }, as: :json
+    expect(response).to have_http_status(:conflict)
+    post "#{base}/mark_all_printed", params: { ids: [ fit.id ], **reviewed_check_entries(fit) }, as: :json
+    expect(response).to have_http_status(:conflict)
+    expect(fit.reload.printed_at).to be_nil
+    post "#{base}/#{fit.id}/mark_printed", params: reviewed_check_params(fit), as: :json
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body.fetch("error")).to include("Historical")
     expect(fit.reload.printed_at).to be_nil
-    get "#{base}/#{fit.id}/check_pdf"
+    get "#{base}/#{fit.id}/check_pdf", params: reviewed_check_params(fit)
     expect(response).to have_http_status(:ok)
     four_up = FirstHawaiianFourUpCheckGenerator.new(company:, non_employee_checks: [ fit ], starting_slot: 4).generate
     [ response.body, four_up ].each do |bytes|
@@ -674,7 +676,7 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect(caught_up.reload).to be_caught_up
     get "/api/v1/admin/non_employee_checks/#{caught_up.id}"
     expect(response.parsed_body["non_employee_check"]).to include("caught_up" => true, "check_number" => nil)
-    get "/api/v1/admin/non_employee_checks/#{caught_up.id}/check_pdf"
+    get "/api/v1/admin/non_employee_checks/#{caught_up.id}/check_pdf", params: reviewed_check_params(caught_up)
     expect(response).to have_http_status(:ok), response.body
     four_up = FirstHawaiianFourUpCheckGenerator.new(company:, non_employee_checks: [ caught_up ], starting_slot: 1).generate
     [ response.body, four_up ].each do |bytes|
@@ -686,7 +688,7 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect(ordinary.reload).not_to be_caught_up
     get "/api/v1/admin/non_employee_checks/#{ordinary.id}"
     expect(response.parsed_body["non_employee_check"]).to include("caught_up" => false)
-    get "/api/v1/admin/non_employee_checks/#{ordinary.id}/check_pdf"
+    get "/api/v1/admin/non_employee_checks/#{ordinary.id}/check_pdf", params: reviewed_check_params(ordinary)
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body["error"]).to include("no check number, so there is no check to preview")
   end
@@ -718,7 +720,7 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     allow_any_instance_of(NonEmployeeCheckGenerator).to receive(:generate).and_wrap_original do |original|
       original.call.tap { execute(preview) }
     end
-    get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf"
+    get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf", params: reviewed_check_params(check)
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body["error"]).to include("historical")
   end

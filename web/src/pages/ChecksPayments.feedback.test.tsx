@@ -26,7 +26,7 @@ const json = (data: unknown, status = 200): Response => new Response(JSON.string
 const printed: NonEmployeeCheck = {
   id: 31, pay_period_id: null, company_id: 7, check_number: '5012', payable_to: 'Reef Supply Co', amount: 125,
   check_type: 'vendor', payment_period_type: 'month', payment_method: 'check', line_items: [], print_count: 1,
-  printed_at: '2026-12-01T00:00:00Z', voided: false, check_status: 'printed', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+  printed_at: '2026-12-01T00:00:00Z', voided: false, check_status: 'printed', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', version: '2026-12-01T00:00:00.000000Z',
 } as NonEmployeeCheck;
 const linked = { ...printed, supersession: { payroll_item_id: 8, payroll_check_number: '5012', reason: 'Same paper check', linked_at: '2026-12-02T00:00:00Z' } };
 
@@ -235,15 +235,15 @@ it('reloads the check register after a check is marked printed', async () => {
 it('marks printed only the check as reviewed, and shows the current number when it changed', async () => {
   // A fictional prepared check, reviewed as #2900; someone else saved #2901 since.
   const reviewed = { ...printed, id: 35, check_number: '2900', printed_at: undefined, print_count: 0, check_status: 'unprinted',
-    updated_at: '2026-12-10T01:02:03.456Z' } as unknown as NonEmployeeCheck;
-  const renumbered = { ...reviewed, check_number: '2901', updated_at: '2026-12-10T01:05:00.000Z' } as NonEmployeeCheck;
+    updated_at: '2026-12-10T01:02:03.456Z', version: '2026-12-10T01:02:03.456789Z' } as unknown as NonEmployeeCheck;
+  const renumbered = { ...reviewed, check_number: '2901', updated_at: '2026-12-10T01:05:00.000Z', version: '2026-12-10T01:05:00.000001Z' } as NonEmployeeCheck;
   let listCalls = 0;
   const bodies: Array<Record<string, unknown>> = [];
   routeFetch([reviewed], (url, options) => {
     if (url.endsWith('/35/mark_printed') && options?.method === 'POST') {
       bodies.push(JSON.parse(String(options.body)));
-      return json({ code: 'check_changed', error: 'This check changed after you reviewed it. Nothing was marked. Refresh and check it again.',
-        non_employee_check: renumbered }, 409);
+      return json({ code: 'check_changed', error: 'Check #2900 (now #2901) changed after you reviewed it. Nothing was done.',
+        changed: [{ id: 35, shown_number: '2900', current_number: '2901' }], non_employee_check: renumbered }, 409);
     }
     if (/\/admin\/non_employee_checks(\?|$)/.test(url)) { listCalls += 1; return json({ non_employee_checks: [listCalls === 1 ? reviewed : renumbered] }); }
     return null;
@@ -255,11 +255,41 @@ it('marks printed only the check as reviewed, and shows the current number when 
   await user.click(screen.getByRole('button', { name: 'Mark Printed' }));
 
   await waitFor(() => expect(bodies).toHaveLength(1));
-  expect(bodies[0]).toEqual({ expected_check_number: '2900', expected_updated_at: '2026-12-10T01:02:03.456Z' });
-  expect(await screen.findByText(/changed after you reviewed #2900, so nothing was marked/)).toBeTruthy();
+  // The saved version to the microsecond, not the millisecond updated_at.
+  expect(bodies[0]).toEqual({ expected_check_number: '2900', expected_version: '2026-12-10T01:02:03.456789Z' });
+  expect(await screen.findByText(/Check #2900 \(now #2901\) changed after you reviewed it, so nothing was marked printed/)).toBeTruthy();
   await waitFor(() => expect(listCalls).toBe(2));
-  expect(await screen.findByText(/#2901/)).toBeTruthy();
-  expect(screen.getByText(/check its number again before marking it printed/)).toBeTruthy();
+  // The reloaded list shows #2901 too, beside the message naming it.
+  await waitFor(() => expect(screen.getAllByText(/#2901/).length).toBeGreaterThan(1));
+  expect(screen.getByText(/The list now shows what is saved; check it again/)).toBeTruthy();
+});
+
+it('previews only the check as listed, and reloads and names it when it was renumbered since', async () => {
+  // A fictional check listed as #2900; someone renumbered it #2901 before Preview.
+  const listed = { ...printed, id: 36, check_number: '2900', printed_at: undefined, print_count: 0, check_status: 'unprinted',
+    version: '2026-12-10T01:02:03.456789Z' } as unknown as NonEmployeeCheck;
+  const renumbered = { ...listed, check_number: '2901', version: '2026-12-10T01:05:00.000001Z' } as NonEmployeeCheck;
+  let listCalls = 0;
+  const pdfUrls: string[] = [];
+  routeFetch([listed], (url) => {
+    if (url.includes('/36/check_pdf')) {
+      pdfUrls.push(url);
+      return json({ code: 'check_changed', error: 'This check changed.', changed: [{ id: 36, shown_number: '2900', current_number: '2901' }] }, 409);
+    }
+    if (/\/admin\/non_employee_checks(\?|$)/.test(url)) { listCalls += 1; return json({ non_employee_checks: [listCalls === 1 ? listed : renumbered] }); }
+    return null;
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await user.click(await screen.findByRole('button', { name: 'Preview' }));
+
+  await waitFor(() => expect(pdfUrls).toHaveLength(1));
+  const sent = new URL(pdfUrls[0], 'http://localhost').searchParams;
+  expect(sent.get('expected_check_number')).toBe('2900');
+  expect(sent.get('expected_version')).toBe('2026-12-10T01:02:03.456789Z');
+  expect(await screen.findByText(/Check #2900 \(now #2901\) changed after you reviewed it, so nothing was printed/)).toBeTruthy();
+  await waitFor(() => expect(listCalls).toBe(2));
 });
 
 it('shows the payment as it is now when deleting it is refused', async () => {

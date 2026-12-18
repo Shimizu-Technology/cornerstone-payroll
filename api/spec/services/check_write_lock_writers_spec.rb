@@ -246,7 +246,8 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
         } }, as: :json
         check_id = response.parsed_body.dig("non_employee_check", "id") || NonEmployeeCheck.where(company: company).last.id
         # Below the next check number, so the save doesn't ask to move it.
-        patch "/api/v1/admin/non_employee_checks/#{check_id}", params: { non_employee_check: { check_number: "6901" } }, as: :json
+        patch "/api/v1/admin/non_employee_checks/#{check_id}",
+          params: { **reviewed_check_params(NonEmployeeCheck.find(check_id)), non_employee_check: { check_number: "6901" } }, as: :json
         expect(response).to have_http_status(:ok), response.body
         delete "/api/v1/admin/non_employee_checks/#{check_id}"
       end

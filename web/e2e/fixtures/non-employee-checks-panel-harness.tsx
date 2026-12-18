@@ -18,6 +18,7 @@ let root: Root | null = null;
 const base = {
   pay_period_id: 8, company_id: 1, line_items: [], print_count: 0, voided: false, payment_method: 'check',
   payment_period_type: 'pay_period', edit_count: 0, created_at: '2026-12-05T00:00:00Z', updated_at: '2026-12-05T00:00:00Z',
+  version: '2026-12-05T00:00:00.000000Z',
 };
 const vendor = { ...base, id: 42, payable_to: 'Harbor Finch Supply', amount: 84.5, check_type: 'vendor', check_number: '3140', check_status: 'unprinted' };
 const fitDraft = {

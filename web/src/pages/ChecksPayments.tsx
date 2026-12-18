@@ -35,6 +35,7 @@ import { appScroller } from '@/lib/app-scroll';
 import { CheckNumberSuggestionField } from '@/components/checks/CheckNumberSuggestionField';
 import { PaymentSaveQuestionPanel } from '@/components/checks/PaymentSaveQuestionPanel';
 import { answerOptions, optionsForQuestion, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from '@/components/checks/paymentSaveQuestions';
+import { changedChecksFromError, checkChangedMessage } from '@/components/checks/checkChanged';
 import { useCheckNumberSuggestion } from '@/components/checks/useCheckNumberSuggestion';
 import { hasNoCheckToPreview, previewBlockedReason } from '@/components/checks/checkPreview';
 
@@ -469,16 +470,16 @@ export function ChecksPayments() {
     setBusyId(check.id);
     try {
       // Marks printed only the check as shown: a renumber or edit since is refused (409).
-      const response = await nonEmployeeChecksApi.markPrinted(check.id, { check_number: check.check_number, updated_at: check.updated_at });
+      const response = await nonEmployeeChecksApi.markPrinted(check);
       handleSavedCheck(response.non_employee_check);
       notify({ tone: 'success', message: 'Check marked printed.' });
       await loadLiabilities();
     } catch (err) {
-      const status = (err as { status?: unknown } | null)?.status;
-      if (status === 409) {
+      const changed = changedChecksFromError(err);
+      if (changed) {
         // Show the check as it is now, so the person reviews the current number before marking it.
         await loadChecks({ afterSave: true }).catch(() => undefined);
-        setError(`This check changed after you reviewed #${check.check_number}, so nothing was marked. The list now shows it as saved; check its number again before marking it printed.`);
+        setError(checkChangedMessage(changed, 'marked printed'));
       } else {
         setError(err instanceof Error ? err.message : 'Failed to mark printed');
       }
@@ -601,14 +602,23 @@ export function ChecksPayments() {
     setPreviewBusyId(check.id);
     try {
       const blob = voucher ? await nonEmployeeChecksApi.voucherPdf(check.id)
-        : await nonEmployeeChecksApi.checkPdf(check.id, company?.check_stock_type === 'first_hawaiian_4up' ? { startingSlot } : undefined);
+        : await nonEmployeeChecksApi.checkPdf(check, company?.check_stock_type === 'first_hawaiian_4up' ? { startingSlot } : undefined);
       if (request !== previewRequest.current || scope !== currentPreviewCompany.current) return;
       setPreview({ blob,
         filename: voucher ? `payment_voucher_${check.id}.pdf` : `ne_check_${check.check_number || check.id}.pdf`,
         title: voucher ? 'Payment voucher' : 'Check preview',
         note: `${check.payable_to} · ${formatCurrency(Number(check.amount))} · Check #${check.check_number || '-'}` });
     } catch (err) {
-      if (request === previewRequest.current && scope === currentPreviewCompany.current) setError(err instanceof Error ? err.message : 'Failed to generate PDF');
+      if (request !== previewRequest.current || scope !== currentPreviewCompany.current) return;
+      const changed = changedChecksFromError(err);
+      if (changed) {
+        // The check was renumbered or saved since the list showed it: show
+        // it as saved, so the person previews the number it has now.
+        await loadChecks({ afterSave: true }).catch(() => undefined);
+        if (request === previewRequest.current && scope === currentPreviewCompany.current) setError(checkChangedMessage(changed, 'printed'));
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to generate PDF');
+      }
     } finally {
       if (request === previewRequest.current && scope === currentPreviewCompany.current) setPreviewBusyId(null);
     }

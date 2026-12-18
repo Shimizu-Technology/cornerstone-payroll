@@ -71,7 +71,7 @@ RSpec.describe "Remittance recording", :check_write_guard, type: :request do
 
     suggested = CheckNumberSuggestion.peek(company.reload)
     patch "/api/v1/admin/non_employee_checks/#{check.id}",
-      params: { non_employee_check: { check_number: suggested }, suggested_check_number: suggested }, as: :json
+      params: { **reviewed_check_params(check), non_employee_check: { check_number: suggested }, suggested_check_number: suggested }, as: :json
     expect(response).to have_http_status(:ok), response.body
     check.reload
   end

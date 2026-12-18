@@ -3349,6 +3349,8 @@ export interface NonEmployeeCheck {
   created_by_name?: string | null;
   created_at: string;
   updated_at: string;
+  /** The saved version (updated_at to the microsecond) sent back with what the page reviewed. */
+  version: string;
 }
 
 export type PayrollLiabilityObligationStatus =

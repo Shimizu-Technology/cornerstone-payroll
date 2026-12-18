@@ -32,7 +32,7 @@ const check: NonEmployeeCheck = {
   id: 42, pay_period_id: 8, company_id: 1, payable_to: 'Synthetic vendor', amount: 100,
   check_type: 'vendor', check_number: '8101', payment_period_type: 'pay_period', payment_method: 'check',
   line_items: [], print_count: 0, voided: false, check_status: 'unprinted',
-  created_at: '2026-10-15T00:00:00Z', updated_at: '2026-10-15T00:00:00Z',
+  created_at: '2026-10-15T00:00:00Z', updated_at: '2026-10-15T00:00:00Z', version: '2026-10-15T00:00:00.000000Z',
 };
 
 function deferred<T>() {
@@ -859,7 +859,7 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
     expect(previews[1].title).toBe('');
     fireEvent.click(previews[1]);
     // The server renders it with the HISTORICAL RECORD / NOT NEGOTIABLE watermark.
-    await waitFor(() => expect(api.checkPdf).toHaveBeenCalledWith(43, undefined));
+    await waitFor(() => expect(api.checkPdf).toHaveBeenCalledWith(expect.objectContaining({ id: 43, check_number: null, version: expect.any(String) }), undefined));
   });
 
   it('says a paid FIT check without a number is paid when Generate finds one, and fills nothing in', async () => {
@@ -906,5 +906,45 @@ describe('NonEmployeeChecksPanel FIT numbers and late suggestions', () => {
 
     expect(screen.getByRole('button', { name: 'Use #3147' })).toBeTruthy();
     expect(field.value).toBe('');
+  });
+});
+
+describe('NonEmployeeChecksPanel printing the checks as reviewed', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    api.list.mockResolvedValue({ non_employee_checks: [check] });
+    api.company.mockResolvedValue({ company: { id: 1, name: 'Synthetic company' } });
+  });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+  it('turns Print off while a check number is typed but not saved', async () => {
+    render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" />);
+    const print = await screen.findByRole('button', { name: 'Print' }) as HTMLButtonElement;
+    expect(print.disabled).toBe(false);
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Check number for Synthetic vendor' }), { target: { value: '8102' } });
+
+    expect(print.disabled).toBe(true);
+    expect(print.title).toBe('Save or discard the check-number changes before printing');
+    expect((screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(api.checkPdf).not.toHaveBeenCalled();
+  });
+
+  it('sends the number and version shown, and reloads and names the check when it changed since', async () => {
+    const renumbered = { ...check, check_number: '8105', version: '2026-10-16T00:00:00.000001Z' };
+    api.list.mockResolvedValueOnce({ non_employee_checks: [check] }).mockResolvedValue({ non_employee_checks: [renumbered] });
+    api.checkPdf.mockRejectedValue(Object.assign(new Error('changed'), { status: 409, data: {
+      code: 'check_changed', error: 'This check changed.', changed: [{ id: 42, shown_number: '8101', current_number: '8105' }] } }));
+    vi.stubGlobal('open', vi.fn());
+    render(<NonEmployeeChecksPanel payPeriodId={8} companyId={1} payPeriodStatus="committed" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Print' }));
+
+    await waitFor(() => expect(api.checkPdf).toHaveBeenCalledOnce());
+    expect(api.checkPdf.mock.calls[0][0]).toEqual(expect.objectContaining({ id: 42, check_number: '8101', version: '2026-10-15T00:00:00.000000Z' }));
+    expect(await screen.findByText(/Check #8101 \(now #8105\) changed after you reviewed it, so nothing was printed/)).toBeTruthy();
+    await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect((screen.getByRole('textbox', { name: 'Check number for Synthetic vendor' }) as HTMLInputElement).value).toBe('8105'));
+    expect(window.open).not.toHaveBeenCalled();
   });
 });

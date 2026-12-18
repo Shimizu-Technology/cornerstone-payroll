@@ -3,17 +3,6 @@
 class NonEmployeeCheck < ApplicationRecord
   class PaymentStateError < ArgumentError; end
 
-  # The check changed after the person reviewed it (its number, or any saved
-  # edit), so the action they confirmed no longer describes this check.
-  # Nothing was written; the caller answers 409 and the page refreshes.
-  class ChangedSinceReviewed < StandardError
-    MESSAGE = "This check changed after you reviewed it. Nothing was marked. Refresh and check it again."
-
-    def initialize(message = MESSAGE)
-      super
-    end
-  end
-
   CHECK_TYPES = %w[
     contractor tax_deposit grt estimated_tax w1_balance swica
     child_support garnishment vendor reimbursement other
@@ -163,8 +152,9 @@ class NonEmployeeCheck < ApplicationRecord
 
   # Marks these checks printed under the check write lock and in ascending id
   # order, so bulk printing can't deadlock with a check delivery or a
-  # renumber. Returns how many.
-  def self.mark_all_printed!(checks)
+  # renumber. reviewed: id => ReviewedCheckState::Entry for every check, each
+  # checked again under its row lock. Returns how many.
+  def self.mark_all_printed!(checks, reviewed: {})
     checks = checks.sort_by(&:id)
     return 0 if checks.empty?
 
@@ -173,42 +163,48 @@ class NonEmployeeCheck < ApplicationRecord
         CheckWriteLock.lock!(company_id: company_id,
           pay_period_ids: checks.select { |check| check.company_id == company_id }.map(&:pay_period_id))
       end
-      checks.each(&:mark_printed!)
+      checks.each { |check| check.mark_printed!(reviewed: reviewed[check.id]) }
       checks.size
     end
   end
 
-  # reviewed: the check number and updated_at the person saw when they chose
-  # Mark Printed. Read under the lock, so a renumber or edit that lands first
-  # is refused instead of certifying a number they never reviewed. Internal
-  # callers that print what they just loaded pass nothing.
+  # reviewed: the ReviewedCheckState::Entry the person saw when they chose
+  # Mark Printed. Checked first, under the lock and past the query cache, so
+  # a renumber, a cleared number or an edit that lands first is refused (409)
+  # instead of certifying a number they never reviewed. Internal callers that
+  # print what they just loaded pass nothing.
   def mark_printed!(reviewed: nil)
     self.class.transaction do
-      lock_check_write!
-      with_lock do
-        raise ArgumentError, "Historical checks cannot be printed" if caught_up?
-        raise ArgumentError, "Cannot print a voided check" if voided?
-        raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
-        raise ArgumentError, "Only check payments can be printed" unless payment_method == "check"
-        raise ArgumentError, "Confirm a check number before printing this check" if check_number.blank?
-        raise ChangedSinceReviewed if reviewed && !matches_reviewed?(**reviewed)
+      ActiveRecord::Base.uncached do
+        lock_check_write!
+        with_lock do
+          ReviewedCheckState.verify_row!(self, reviewed) if reviewed
+          raise ArgumentError, "Historical checks cannot be printed" if caught_up?
+          raise ArgumentError, "Cannot print a voided check" if voided?
+          raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
+          raise ArgumentError, "Only check payments can be printed" unless payment_method == "check"
+          raise ArgumentError, "Confirm a check number before printing this check" if check_number.blank?
 
-        update!(
-          printed_at: printed_at || Time.current,
-          print_count: print_count + 1
-        )
+          update!(
+            printed_at: printed_at || Time.current,
+            print_count: print_count + 1
+          )
+        end
       end
     end
   end
 
-  # Whether this row still is the check the person reviewed: the same saved
-  # number, exactly as stored, and no save since (updated_at compared at the
-  # millisecond precision the API sends).
-  def matches_reviewed?(check_number:, updated_at:)
-    return false unless check_number.to_s == self.check_number.to_s
+  # The saved version a page reviews this check at: updated_at to the
+  # microsecond, as stored. Any save changes it.
+  def review_version
+    updated_at&.utc&.iso8601(6)
+  end
 
-    reviewed_at = updated_at.is_a?(String) ? Time.iso8601(updated_at) : updated_at
-    reviewed_at.present? && reviewed_at.to_time.floor(3) == self.updated_at.floor(3)
+  # Whether version is this row's saved version, exactly.
+  def review_version?(version)
+    return false unless version.is_a?(String) && updated_at
+
+    Time.iso8601(version).to_r == updated_at.to_r
   rescue ArgumentError
     false
   end

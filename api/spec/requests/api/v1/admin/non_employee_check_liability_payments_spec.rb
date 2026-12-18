@@ -86,6 +86,7 @@ RSpec.describe "Non-employee liability payments", type: :request do
     payment.update!(paid_at: Time.current, paid_by: admin_user)
 
     patch "/api/v1/admin/non_employee_checks/#{payment.id}", params: {
+      **reviewed_check_params(payment),
       non_employee_check: { payment_date: "2026-08-22", confirmation_number: "CHANGED" },
       reason: "Try to change issued payment"
     }, as: :json

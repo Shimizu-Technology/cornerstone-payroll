@@ -98,35 +98,38 @@ module Api
           created = false
           duplicates = []
           ActiveRecord::Base.transaction(requires_new: true) do
-            CheckWriteLock.lock!(company_id: check.company_id, pay_period_ids: [ check.pay_period_id ])
-            check.company.reload
-            if check.pay_period_id && PayPeriod.find(check.pay_period_id).voided?
-              raise ArgumentError, "Cannot create a payment for a voided payroll"
-            end
-            # A paper check saves with the number the person saw and kept, or
-            # with none (a draft that can't be printed until a number is
-            # confirmed). Nothing assigns a number they didn't see.
-            check.check_number = nil if check.payment_method != "check"
-            counter = plan_check_number!(check.company, check.check_number, excluding_non_employee_check_id: nil)
-            duplicates = refuse_unanswered_duplicate!(check)
-            counter&.confirm!
-            created = check.save
-            if created && liability_entry_ids.any?
-              PayrollLiabilityCheckAllocationService.allocate!(
-                non_employee_check: check,
-                entry_ids: liability_entry_ids
-              )
-              check.reload
-            end
-            if created
-              # These audits sit beside the payment's own creation record,
-              # not in place of it.
-              keeping_default_audit do
-                counter&.apply!(check)
-                record_duplicate_override!(check, duplicates) if duplicates.any?
+            # Read past the query cache under the lock.
+            ActiveRecord::Base.uncached do
+              CheckWriteLock.lock!(company_id: check.company_id, pay_period_ids: [ check.pay_period_id ])
+              check.company.reload
+              if check.pay_period_id && PayPeriod.find(check.pay_period_id).voided?
+                raise ArgumentError, "Cannot create a payment for a voided payroll"
               end
+              # A paper check saves with the number the person saw and kept, or
+              # with none (a draft that can't be printed until a number is
+              # confirmed). Nothing assigns a number they didn't see.
+              check.check_number = nil if check.payment_method != "check"
+              counter = plan_check_number!(check.company, check.check_number, excluding_non_employee_check_id: nil)
+              duplicates = refuse_unanswered_duplicate!(check)
+              counter&.confirm!
+              created = check.save
+              if created && liability_entry_ids.any?
+                PayrollLiabilityCheckAllocationService.allocate!(
+                  non_employee_check: check,
+                  entry_ids: liability_entry_ids
+                )
+                check.reload
+              end
+              if created
+                # These audits sit beside the payment's own creation record,
+                # not in place of it.
+                keeping_default_audit do
+                  counter&.apply!(check)
+                  record_duplicate_override!(check, duplicates) if duplicates.any?
+                end
+              end
+              raise ActiveRecord::Rollback unless created
             end
-            raise ActiveRecord::Rollback unless created
           end
 
           if created
@@ -175,6 +178,10 @@ module Api
           # Snapshot the audited fields before we touch the record so the audit
           # log can capture an accurate before/after diff.
           reason = params[:reason].presence
+          # The edit is of the check as the form showed it: its saved number
+          # and version (ReviewedCheckState). An edit of a check saved since,
+          # a renumber included, is refused instead of reverting it.
+          reviewed = ReviewedCheckState.single(params, id: @check.id)
 
           # Track success inside the transaction rather than `return`-ing out of
           # the block — non-local return inside ActiveRecord::Base.transaction
@@ -184,76 +191,81 @@ module Api
           updated = false
           changed = []
           ActiveRecord::Base.transaction do
-            # The company first, then the payment's current and target pay
-            # periods read under it, then the payment row.
-            CheckWriteLock.lock!(company_id: @check.company_id)
-            current_period_id = NonEmployeeCheck.where(id: @check.id).pick(:pay_period_id)
-            target_period_id = attrs.key?("pay_period_id") ? attrs["pay_period_id"] : current_period_id
-            CheckWriteLock.lock!(company_id: @check.company_id, pay_period_ids: [ current_period_id, target_period_id ])
-            @check.company.reload
-            @check.lock!
-            raise ArgumentError, "This software check is superseded by a payroll check" if @check.non_employee_check_supersession
-            raise ArgumentError, "Cannot update a voided check" if @check.voided?
-            if @check.paid_at.present? && locked_field_change?(attrs, PAID_LOCKED_FIELDS)
-              raise ArgumentError, "Void and recreate a paid payment to change its financial or payment details"
-            end
-            if @check.payroll_liability_check_allocations.exists? && locked_field_change?(attrs, LIABILITY_LOCKED_FIELDS)
-              raise ArgumentError, "Void and recreate a liability payment to change its recipient, amount, method, or reporting period"
-            end
-            if target_period_id && PayPeriod.find(target_period_id).voided?
-              raise ArgumentError, "Cannot attach or update a payment for a voided payroll"
-            end
-            before_snapshot = audit_snapshot(@check)
-            counter = nil
-            if attrs.key?("check_number") && check_number_value(attrs).to_s != @check.check_number.to_s
-              refuse_locked_check_number_change!(@check, check_number_value(attrs))
-              counter = plan_check_number!(@check.company, check_number_value(attrs), excluding_non_employee_check_id: @check.id)
-            elsif NextCheckNumberAdvance.confirmation_submitted?(**NextCheckNumberAdvance.confirmation_from(params))
-              NextCheckNumberAdvance.new(company: @check.company, numbers: [], **NextCheckNumberAdvance.confirmation_from(params)).verify_current!
-            end
+            # Everything below is read past the query cache: a read made
+            # before the lock must not stand in for one made under it.
+            ActiveRecord::Base.uncached do
+              # The company first, then the payment's current and target pay
+              # periods read under it, then the payment row.
+              CheckWriteLock.lock!(company_id: @check.company_id)
+              current_period_id = NonEmployeeCheck.where(id: @check.id).pick(:pay_period_id)
+              target_period_id = attrs.key?("pay_period_id") ? attrs["pay_period_id"] : current_period_id
+              CheckWriteLock.lock!(company_id: @check.company_id, pay_period_ids: [ current_period_id, target_period_id ])
+              @check.company.reload
+              @check.lock!
+              ReviewedCheckState.verify_row!(@check, reviewed)
+              raise ArgumentError, "This software check is superseded by a payroll check" if @check.non_employee_check_supersession
+              raise ArgumentError, "Cannot update a voided check" if @check.voided?
+              if @check.paid_at.present? && locked_field_change?(attrs, PAID_LOCKED_FIELDS)
+                raise ArgumentError, "Void and recreate a paid payment to change its financial or payment details"
+              end
+              if @check.payroll_liability_check_allocations.exists? && locked_field_change?(attrs, LIABILITY_LOCKED_FIELDS)
+                raise ArgumentError, "Void and recreate a liability payment to change its recipient, amount, method, or reporting period"
+              end
+              if target_period_id && PayPeriod.find(target_period_id).voided?
+                raise ArgumentError, "Cannot attach or update a payment for a voided payroll"
+              end
+              before_snapshot = audit_snapshot(@check)
+              counter = nil
+              if attrs.key?("check_number") && check_number_value(attrs).to_s != @check.check_number.to_s
+                refuse_locked_check_number_change!(@check, check_number_value(attrs))
+                counter = plan_check_number!(@check.company, check_number_value(attrs), excluding_non_employee_check_id: @check.id)
+              elsif NextCheckNumberAdvance.confirmation_submitted?(**NextCheckNumberAdvance.confirmation_from(params))
+                NextCheckNumberAdvance.new(company: @check.company, numbers: [], **NextCheckNumberAdvance.confirmation_from(params)).verify_current!
+              end
 
-            # An edit that makes this payment look like another active one
-            # asks first, like a create; one that leaves the matched fields
-            # alone doesn't.
-            @check.assign_attributes(attrs)
-            duplicates = []
-            if (@check.changed & NonEmployeeCheckDuplicateFinder::MATCH_FIELDS).any?
-              duplicates = refuse_unanswered_duplicate!(@check)
-            end
-            counter&.confirm!
+              # An edit that makes this payment look like another active one
+              # asks first, like a create; one that leaves the matched fields
+              # alone doesn't.
+              @check.assign_attributes(attrs)
+              duplicates = []
+              if (@check.changed & NonEmployeeCheckDuplicateFinder::MATCH_FIELDS).any?
+                duplicates = refuse_unanswered_duplicate!(@check)
+              end
+              counter&.confirm!
 
-            if @check.save
-              @check.line_items.reload if attrs.key?("line_items_attributes")
-              after_snapshot = audit_snapshot(@check)
-              changed = changed_fields(before_snapshot, after_snapshot)
+              if @check.save
+                @check.line_items.reload if attrs.key?("line_items_attributes")
+                after_snapshot = audit_snapshot(@check)
+                changed = changed_fields(before_snapshot, after_snapshot)
 
-              if changed.any?
-                @check.edits.create!(
-                  edited_by: current_user,
-                  before: before_snapshot.slice(*changed),
-                  after: after_snapshot.slice(*changed),
-                  changed_fields: changed,
+                if changed.any?
+                  @check.edits.create!(
+                    edited_by: current_user,
+                    before: before_snapshot.slice(*changed),
+                    after: after_snapshot.slice(*changed),
+                    changed_fields: changed,
+                    reason: reason
+                  )
+                end
+
+                if changed.include?("check_number")
+                  counter&.apply!(@check)
+                  sync_transmittal_check_number!(@check)
+                end
+
+                record_non_employee_check_audit!(
+                  check: @check,
+                  before_snapshot: before_snapshot,
+                  after_snapshot: after_snapshot,
+                  changed: changed,
                   reason: reason
-                )
+                ) if changed.any?
+                record_duplicate_override!(@check, duplicates, action: "non_employee_checks#duplicate_saved") if duplicates.any?
+
+                updated = true
+              else
+                raise ActiveRecord::Rollback
               end
-
-              if changed.include?("check_number")
-                counter&.apply!(@check)
-                sync_transmittal_check_number!(@check)
-              end
-
-              record_non_employee_check_audit!(
-                check: @check,
-                before_snapshot: before_snapshot,
-                after_snapshot: after_snapshot,
-                changed: changed,
-                reason: reason
-              ) if changed.any?
-              record_duplicate_override!(@check, duplicates, action: "non_employee_checks#duplicate_saved") if duplicates.any?
-
-              updated = true
-            else
-              raise ActiveRecord::Rollback
             end
           end
 
@@ -267,6 +279,8 @@ module Api
           # is reflected in `edit_count` without issuing a second COUNT query.
           @check.edits.reset
           render json: { non_employee_check: check_payload(@check) }
+        rescue ReviewedCheckState::Changed => e
+          render json: e.payload.merge(non_employee_check: check_payload(@check.reload)), status: :conflict
         rescue CheckNumberConflict::Error => e
           render json: e.payload, status: :unprocessable_entity
         rescue NextCheckNumberAdvance::Conflict, CheckNumberSuggestion::Changed, NonEmployeeCheckDuplicateFinder::Found => e
@@ -366,22 +380,15 @@ module Api
         end
 
         # POST /api/v1/admin/non_employee_checks/:id/mark_printed
-        # Takes the check number and updated_at the person reviewed
-        # (expected_check_number, expected_updated_at). A check renumbered or
-        # edited since is refused with 409, so a number they never saw is
-        # never certified as printed.
+        # Takes the check number and saved version the person reviewed
+        # (expected_check_number, expected_version; see ReviewedCheckState).
+        # A check renumbered, cleared or edited since is refused with 409, so
+        # a number they never saw is never certified as printed.
         def mark_printed
-          unless params.key?(:expected_check_number) && params[:expected_updated_at].present?
-            return render json: { error: ChangedWhilePreparing::REVIEW_REQUIRED_MESSAGE }, status: :unprocessable_entity
-          end
-
-          @check.mark_printed!(reviewed: {
-            check_number: params[:expected_check_number].to_s,
-            updated_at: params[:expected_updated_at].to_s
-          })
+          @check.mark_printed!(reviewed: ReviewedCheckState.single(params, id: @check.id))
           render json: { non_employee_check: check_payload(@check.reload) }
-        rescue NonEmployeeCheck::ChangedSinceReviewed => e
-          render json: { error: e.message, code: "check_changed", non_employee_check: check_payload(@check.reload) }, status: :conflict
+        rescue ReviewedCheckState::Changed => e
+          render json: e.payload.merge(non_employee_check: check_payload(@check.reload)), status: :conflict
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -436,13 +443,13 @@ module Api
         # 4-up stock this packs checks into consecutive slots, starting at the
         # operator-selected slot, so pay-period tax/vendor checks do not waste a
         # full four-check sheet per payment.
+        # reviewed: [{ id, check_number, version }] for every check in the
+        # batch (ReviewedCheckState). A batch that differs from what was
+        # reviewed is refused whole (409) before anything is rendered.
         def batch_pdf
-          checks = printable_batch_checks
+          reviewed = ReviewedCheckState.list(params[:reviewed])
+          checks = reviewed_batch!(reviewed, include_printed: true)
           return if performed?
-
-          if checks.empty?
-            return render json: { error: "No printable non-employee checks found" }, status: :unprocessable_entity
-          end
 
           rendered = rendered_faces(checks)
           render_company = render_company_for(checks.first.company)
@@ -456,13 +463,13 @@ module Api
             combine_pdfs(checks.map { |check| NonEmployeeCheckGenerator.new(check, company: render_company).generate })
           end
 
-          verify_live_checks!(rendered)
+          verify_live_checks!(rendered, reviewed:)
           send_data pdf_data,
             type: "application/pdf",
             disposition: "attachment",
             filename: non_employee_batch_filename(checks)
-        rescue ChangedWhilePreparing => e
-          render json: { error: e.message, code: "check_changed" }, status: :conflict
+        rescue ReviewedCheckState::Changed, ChangedWhilePreparing => e
+          render json: e.payload, status: :conflict
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue LoadError
@@ -472,12 +479,24 @@ module Api
         end
 
         # POST /api/v1/admin/non_employee_checks/mark_all_printed
+        # reviewed: [{ id, check_number, version }] for every unprinted check
+        # in the batch. One check that differs from what was reviewed (or a
+        # check nobody reviewed) refuses the whole batch with 409; nothing is
+        # marked.
         def mark_all_printed
-          checks = printable_batch_checks(include_printed: false)
+          reviewed = ReviewedCheckState.list(params[:reviewed])
+          marked_count = nil
+          NonEmployeeCheck.transaction do
+            checks = reviewed_batch!(reviewed, include_printed: false)
+            raise ActiveRecord::Rollback if performed?
+
+            marked_count = NonEmployeeCheck.mark_all_printed!(checks, reviewed: reviewed.index_by(&:id))
+          end
           return if performed?
-          marked_count = NonEmployeeCheck.mark_all_printed!(checks)
 
           render json: { marked_printed: marked_count }
+        rescue ReviewedCheckState::Changed => e
+          render json: e.payload, status: :conflict
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
@@ -485,7 +504,12 @@ module Api
         end
 
         # GET /api/v1/admin/non_employee_checks/:id/check_pdf
+        # Takes the number and saved version the page showed
+        # (expected_check_number, expected_version): the PDF is of that
+        # check, or nothing is rendered (409).
         def check_pdf
+          reviewed = ReviewedCheckState.single(params, id: @check.id)
+          @check = reviewed_check!(reviewed)
           if @check.non_employee_check_supersession
             return render json: { error: "This software check is superseded by a payroll check" }, status: :unprocessable_entity
           end
@@ -519,13 +543,13 @@ module Api
             filename = generator.filename
           end
 
-          verify_live_checks!(rendered, catch_up_allowed: @check.caught_up?)
+          verify_live_checks!(rendered, reviewed: [ reviewed ], catch_up_allowed: @check.caught_up?)
           send_data pdf_data,
             type: "application/pdf",
             disposition: "inline",
             filename: filename
-        rescue ChangedWhilePreparing => e
-          render json: { error: e.message, code: "check_changed" }, status: :conflict
+        rescue ReviewedCheckState::Changed, ChangedWhilePreparing => e
+          render json: e.payload, status: :conflict
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
@@ -555,18 +579,63 @@ module Api
         # Rendering can outlive a concurrent writer: a catch-up, a renumber,
         # a cleared number, a void, a supersession or an edit to what the
         # check face shows. Before the PDF leaves, read every rendered check
-        # again under the same lock as those writers and refuse (409) unless
-        # each one still is exactly what was drawn.
-        def verify_live_checks!(rendered, catch_up_allowed: false)
+        # again under the same lock as those writers, past the query cache
+        # (whose copy of the rows, their line items and their supersession is
+        # from before the render), and refuse (409) unless each one still is
+        # what was reviewed and exactly what was drawn.
+        def verify_live_checks!(rendered, reviewed:, catch_up_allowed: false)
           NonEmployeeCheck.transaction do
-            CheckWriteLock.lock!(company_id: current_company_id, pay_period_ids: rendered.values.map(&:pay_period_id))
-            live = NonEmployeeCheck.where(company_id: current_company_id, id: rendered.keys)
-              .includes(:non_employee_check_supersession, :line_items).order(:id).lock.to_a
-            if !catch_up_allowed && CheckCatchUp.current.exists?(company_id: current_company_id, non_employee_check_id: rendered.keys)
-              raise ArgumentError, "A check became historical. Refresh the preview."
+            ActiveRecord::Base.uncached do
+              CheckWriteLock.lock!(company_id: current_company_id, pay_period_ids: rendered.values.map(&:pay_period_id))
+              begin
+                ReviewedCheckState.verify_batch!(reviewed, batch_ids: rendered.keys, company_id: current_company_id)
+              rescue ReviewedCheckState::Changed => e
+                # It matched before rendering, so it changed while rendering.
+                raise ChangedWhilePreparing.new(e.changed)
+              end
+              live = NonEmployeeCheck.where(company_id: current_company_id, id: rendered.keys)
+                .includes(:non_employee_check_supersession, :line_items).order(:id).lock.to_a
+              if !catch_up_allowed && CheckCatchUp.current.exists?(company_id: current_company_id, non_employee_check_id: rendered.keys)
+                raise ArgumentError, "A check became historical. Refresh the preview."
+              end
+              changed = rendered.filter_map do |id, face|
+                check = live.find { |row| row.id == id }
+                next if check && RenderedFace.of(check) == face
+
+                { id: id, shown_number: face.check_number.presence, current_number: check&.check_number.presence }
+              end
+              raise ChangedWhilePreparing.new(changed) if changed.any?
             end
-            raise ChangedWhilePreparing unless live.size == rendered.size
-            live.each { |check| raise ChangedWhilePreparing unless RenderedFace.of(check) == rendered[check.id] }
+          end
+        end
+
+        # The check a member route acts on, read again under the check write
+        # lock and past the query cache, once it is known to still be what
+        # the person reviewed. Raises ReviewedCheckState::Changed otherwise.
+        def reviewed_check!(reviewed)
+          NonEmployeeCheck.transaction do
+            ActiveRecord::Base.uncached do
+              CheckWriteLock.lock!(company_id: current_company_id, pay_period_ids: [ @check.pay_period_id ])
+              ReviewedCheckState.verify_batch!([ reviewed ], batch_ids: [ reviewed.id ], company_id: current_company_id)
+              NonEmployeeCheck.includes(*MEMBER_INCLUDES).find_by!(id: reviewed.id, company_id: current_company_id)
+            end
+          end
+        end
+
+        # The checks a batch route acts on, read under the check write lock
+        # and past the query cache, once the batch is known to be exactly the
+        # reviewed checks, each unchanged. In print order.
+        def reviewed_batch!(reviewed, include_printed:)
+          NonEmployeeCheck.transaction do
+            ActiveRecord::Base.uncached do
+              CheckWriteLock.lock!(company_id: current_company_id)
+              checks = printable_batch_checks(include_printed:, reviewed:)
+              next [] if performed?
+
+              CheckWriteLock.lock!(company_id: current_company_id, pay_period_ids: checks.map(&:pay_period_id))
+              ReviewedCheckState.verify_batch!(reviewed, batch_ids: checks.map(&:id), company_id: current_company_id)
+              checks
+            end
           end
         end
 
@@ -586,7 +655,7 @@ module Api
           checks.to_h { |check| [ check.id, RenderedFace.of(check) ] }
         end
 
-        def printable_batch_checks(include_printed: true)
+        def printable_batch_checks(include_printed:, reviewed:)
           scope = NonEmployeeCheck
             .where(company_id: current_company_id)
             .active.without_catch_ups
@@ -598,6 +667,9 @@ module Api
 
           if params.key?(:ids)
             ids = Array(params[:ids]).map { |id| Integer(id) }
+            # Every check asked for must say what was reviewed.
+            raise ReviewedCheckState::Missing unless ids.uniq.sort == reviewed.map(&:id).sort
+
             scope = ids.empty? ? scope.none : scope.where(id: ids)
           elsif params[:pay_period_id].present?
             pay_period = resolve_pay_period(params[:pay_period_id])
@@ -638,11 +710,13 @@ module Api
           raise ArgumentError, "Failed to merge non-employee check PDFs: #{e.message}"
         end
 
+        MEMBER_INCLUDES = %i[edits line_items pay_period created_by paid_by payroll_liability_check_allocations non_employee_check_supersession].freeze
+
         def set_check
           # Preload :edits so check_payload's `edit_count: check.edits.size`
           # uses the loaded association instead of issuing a per-request COUNT.
           @check = NonEmployeeCheck
-            .includes(:edits, :line_items, :pay_period, :created_by, :paid_by, :payroll_liability_check_allocations, :non_employee_check_supersession)
+            .includes(*MEMBER_INCLUDES)
             .find_by(id: params[:id], company_id: current_company_id)
           return if @check
 
@@ -710,10 +784,16 @@ module Api
         # A check changed between reading it and releasing its PDF.
         class ChangedWhilePreparing < StandardError
           MESSAGE = "This check changed while its PDF was being prepared. Nothing was released. Refresh and try again."
-          REVIEW_REQUIRED_MESSAGE = "Refresh the page and try again: Mark Printed needs the check number you reviewed."
 
-          def initialize(message = MESSAGE)
-            super
+          attr_reader :changed
+
+          def initialize(changed = [])
+            @changed = changed
+            super(MESSAGE)
+          end
+
+          def payload
+            { error: message, code: ReviewedCheckState::Changed::CODE, changed: changed }
           end
         end
 
@@ -790,7 +870,10 @@ module Api
             created_by_id: check.created_by_id,
             created_by_name: check.created_by&.name,
             created_at: check.created_at,
-            updated_at: check.updated_at
+            updated_at: check.updated_at,
+            # The saved version a page sends back with what it reviewed
+            # (ReviewedCheckState): updated_at to the microsecond.
+            version: check.review_version
           }.tap do |payload|
             if recorded
               payload[:remittance_settlement_id] = recorded.settlement_id
@@ -944,9 +1027,11 @@ module Api
           finder = NonEmployeeCheckDuplicateFinder.new(check)
           matches = finder.matches
           return [] if matches.empty?
-          raise NonEmployeeCheckDuplicateFinder::Found.new(matches, token: finder.token(matches)) if duplicate_override_reason.blank?
+          if duplicate_override_reason.blank?
+            raise NonEmployeeCheckDuplicateFinder::Found.new(matches, token: finder.token(matches, user: current_user))
+          end
 
-          NonEmployeeCheckDuplicateFinder.verify_answer!(check, answer_token: params[:duplicate_override_token])
+          NonEmployeeCheckDuplicateFinder.verify_answer!(check, answer_token: params[:duplicate_override_token], user: current_user)
         end
 
         # Only a nonblank String counts as a reason; booleans, numbers,
