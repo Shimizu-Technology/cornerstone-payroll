@@ -4043,7 +4043,11 @@ module Timekeeping
     # The shift's mid-shift category changes in order, so the worker's own
     # history shows every category they worked, not only the clock-in one.
     # Names only: who recorded a recovery switch stays on the staff screens.
+    # Switches belong to clock rules: while timekeeping.clock_rules is off for
+    # the company, the list stays empty, whatever rows exist.
     def serialize_history_switches(shift)
+      return [] unless category_switches_visible?(shift)
+
       shift.work_category_switches.sort_by { |row| [ row.sequence_number, row.id ] }.map do |row|
         {
           "id" => row.id.to_s,
@@ -4055,6 +4059,13 @@ module Timekeeping
           "capture_channel" => row.capture_channel
         }
       end
+    end
+
+    def category_switches_visible?(shift)
+      @category_switches_visible ||= {}
+      return @category_switches_visible[shift.company_id] if @category_switches_visible.key?(shift.company_id)
+
+      @category_switches_visible[shift.company_id] = Timekeeping::ClockRules.available?(shift.company)
     end
 
     def serialize_break(brk)

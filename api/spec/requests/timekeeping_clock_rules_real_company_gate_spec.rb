@@ -180,6 +180,10 @@ RSpec.describe "Clock rules stay demo-only for a real Phone clock company", type
       # The open shift still reads as the clock-in category; the inserted switch never shows.
       expect(response.parsed_body.fetch("active_shift").to_json).to include("Desk")
       expect(response.parsed_body.fetch("active_shift").to_json).not_to include("Phones")
+      expect(response.parsed_body.dig("active_shift", "work_category_switches")).to eq([])
+      # Recent shifts (PR-D #7) never names the switch either.
+      expect(response.parsed_body.fetch("recent_shifts").map { |row| row["work_category_switches"] }).to all(eq([]))
+      expect(response.parsed_body.fetch("recent_shifts").to_json).not_to include("Phones")
 
       post "/api/v1/employee/clock/category_switches", params: { action_key: "rr-phone-switch", work_category_id: @desk.id.to_s }.to_json,
         headers: phone_headers

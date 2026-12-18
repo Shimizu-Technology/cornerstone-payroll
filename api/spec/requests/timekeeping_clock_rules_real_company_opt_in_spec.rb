@@ -378,6 +378,15 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
       end
       at(15, 12) { clock_out!("on-out") }
 
+      # The worker's own Recent shifts lists the switch while clock rules is on (PR-D #7).
+      at(15, 12, 5) do
+        get "/api/v1/employee/clock", headers: phone_headers
+        expect(response).to have_http_status(:ok), response.body
+        recent = response.parsed_body.fetch("recent_shifts").find { |row| row["id"] == shift_id.to_s }
+        expect(recent.fetch("work_category_switches").map { |row| row.slice("from_work_category_name", "to_work_category_name") })
+          .to eq([ { "from_work_category_name" => "Desk", "to_work_category_name" => "Phones" } ])
+      end
+
       at(15, 12, 5) do
         %w[admin client].each do |base|
           list = review_list(base)
@@ -405,6 +414,14 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
           expect(list.fetch("summary")).not_to have_key("hours_alert_count")
           expect(list.fetch("shifts").find { |item| item["id"] == shift_id.to_s }.keys).not_to include("hours_alert", "work_category")
         end
+      end
+      # Switched off, the same history no longer names the switch.
+      at(15, 12, 10) do
+        get "/api/v1/employee/clock", headers: phone_headers
+        expect(response).to have_http_status(:ok), response.body
+        recent = response.parsed_body.fetch("recent_shifts").find { |row| row["id"] == shift_id.to_s }
+        expect(recent.fetch("work_category_switches")).to eq([])
+        expect(response.parsed_body.fetch("recent_shifts").to_json).not_to include("Phones")
       end
       # An unscheduled day: the clock-in goes through again, and category switches are closed.
       at(16, 9) { clock_in!("after-off-in") }
