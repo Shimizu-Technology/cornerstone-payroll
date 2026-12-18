@@ -192,6 +192,9 @@ export function ChecksPayments() {
   // The check preview harness renders this page without an auth provider; no provider, no printer link.
   const canUsePrinterProfiles = useOptionalAuth()?.hasCapability('use_printer_profiles') === true;
   const [checks, setChecks] = useState<NonEmployeeCheck[]>([]);
+  // The payment link the current list was loaded for. A new link waits for
+  // its own list before landing on the payment.
+  const [checksLoadedFor, setChecksLoadedFor] = useState<number | null | undefined>(undefined);
   const [company, setCompany] = useState<CompanyDetail | null>(null);
   const [liabilityCenter, setLiabilityCenter] = useState<PayrollLiabilityCenterData | null>(null);
   const [liabilityLoading, setLiabilityLoading] = useState(true);
@@ -274,6 +277,7 @@ export function ChecksPayments() {
         ...(typeFilter !== 'all' && !focusedPaymentId ? { check_type: typeFilter } : {}),
       });
       setChecks(response.non_employee_checks);
+      setChecksLoadedFor(focusedPaymentId);
     } catch (err) {
       if (afterSave) throw err;
       setError(err instanceof Error ? err.message : 'Failed to load checks');
@@ -332,7 +336,7 @@ export function ChecksPayments() {
     );
   }, [checks, focusedPaymentId, search]);
   // A link to one payment lands on it, below the panels above the list.
-  useScrollToLinkedPayment(linkedPaymentRef, pageRef, focusedPaymentId, !loading);
+  useScrollToLinkedPayment(linkedPaymentRef, pageRef, focusedPaymentId, !loading && checksLoadedFor === focusedPaymentId);
 
   const totals = useMemo(() => {
     const active = visibleChecks.filter(check => !check.voided && !check.supersession);

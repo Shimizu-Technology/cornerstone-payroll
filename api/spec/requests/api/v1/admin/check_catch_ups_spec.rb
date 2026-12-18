@@ -130,8 +130,13 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     first = execute(save(check)).sole
     reverse(first)
     second = workflow.execute!(preview_id: save(other).id, confirmed_by: "client", note: "Client sent bank statement").sole
+    # Another company's catch-up, reversed and current, never shows here.
     foreign = create(:company)
-    create(:non_employee_check, company: foreign)
+    foreign_workflow = CheckCatchUps::Workflow.new(company: foreign, actor: create(:user, :admin, company: foreign))
+    foreign_check = create(:non_employee_check, company: foreign)
+    foreign_record = foreign_workflow.execute!(preview_id: foreign_workflow.save!(preview_id: foreign_workflow.preview!(cutoff: today).id,
+      selections: [ { id: foreign_check.id } ]).id, confirmed_by: "client", note: "Other company").sole
+    expect(CheckCatchUp.where(company: foreign).ids).to eq([ foreign_record.id ])
 
     get endpoint, as: :json
     expect(response).to have_http_status(:ok), response.body

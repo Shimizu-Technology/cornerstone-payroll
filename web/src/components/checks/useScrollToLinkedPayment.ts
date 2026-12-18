@@ -19,9 +19,11 @@ function stickyCover() {
  * Brings a linked payment into view once it has loaded, so a link from
  * another page lands on the payment and not at the top of the page.
  *
- * It lands once per payment id. Until the panels above settle, a change in
- * the page's height brings it back into view, unless the person has started
- * scrolling, typing or clicking.
+ * It lands once per payment id. Until the panels above settle (SETTLE_MS
+ * after landing), a change in the page's height brings it back into view,
+ * unless the person has started scrolling, typing or clicking. An effect
+ * cleanup (a re-render that is briefly not ready, or StrictMode's remount)
+ * only detaches; the follow-up resumes for whatever time is left.
  */
 export function useScrollToLinkedPayment(
   target: RefObject<HTMLElement | null>,
@@ -29,31 +31,44 @@ export function useScrollToLinkedPayment(
   paymentId: number | null,
   ready: boolean,
 ) {
-  const landedOn = useRef<number | null>(null);
+  // The payment landed on, when, and whether following it has ended.
+  const landing = useRef<{ id: number; at: number; settled: boolean } | null>(null);
 
   useEffect(() => {
-    if (!paymentId) landedOn.current = null;
+    if (!paymentId) landing.current = null;
   }, [paymentId]);
 
   useEffect(() => {
     const element = target.current;
-    if (!paymentId || !ready || !element || landedOn.current === paymentId) return;
-    landedOn.current = paymentId;
+    if (!paymentId || !ready || !element) return;
     const land = () => {
       element.style.scrollMarginTop = `${Math.round(stickyCover()) + 12}px`;
       if (typeof element.scrollIntoView === 'function') element.scrollIntoView({ block: 'start' });
     };
-    land();
+    if (landing.current?.id !== paymentId) {
+      landing.current = { id: paymentId, at: Date.now(), settled: false };
+      land();
+    }
+    const current = landing.current;
+    const remaining = SETTLE_MS - (Date.now() - current.at);
+    if (current.settled || remaining <= 0) {
+      current.settled = true;
+      return;
+    }
 
     const observer = typeof ResizeObserver === 'function' && page.current ? new ResizeObserver(land) : null;
     if (page.current) observer?.observe(page.current);
-    const stop = () => {
+    const detach = () => {
       observer?.disconnect();
       window.clearTimeout(timer);
-      INTERRUPTIONS.forEach(type => window.removeEventListener(type, stop, true));
+      INTERRUPTIONS.forEach(type => window.removeEventListener(type, settle, true));
     };
-    const timer = window.setTimeout(stop, SETTLE_MS);
-    INTERRUPTIONS.forEach(type => window.addEventListener(type, stop, { capture: true, passive: true }));
-    return stop;
+    const settle = () => {
+      current.settled = true;
+      detach();
+    };
+    const timer = window.setTimeout(settle, remaining);
+    INTERRUPTIONS.forEach(type => window.addEventListener(type, settle, { capture: true, passive: true }));
+    return detach;
   }, [page, paymentId, ready, target]);
 }

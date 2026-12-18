@@ -2,7 +2,7 @@
 
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router';
+import { Link, MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import type { NonEmployeeCheck } from '@/types';
@@ -399,8 +399,12 @@ it('scrolls to and highlights a linked payment once, and still accepts the older
 
     // Reloading the list after an action doesn't pull the page back.
     const count = scrolled.length;
+    const lists = () => fetchMock.mock.calls.filter(([url]) => /\/admin\/non_employee_checks(\?|$)/.test(url)).length;
+    const listed = lists();
     await user.selectOptions(screen.getByRole('combobox', { name: 'Filter payments by status' }), 'all');
-    await waitFor(() => expect(screen.getByText(/Showing one payment from a link/)).toBeTruthy());
+    await waitFor(() => expect(lists()).toBeGreaterThan(listed));
+    await waitFor(() => expect(screen.queryByText('Loading checks...')).toBeNull());
+    expect(document.querySelector('[data-linked-payment]')).toBeTruthy();
     expect(scrolled.length).toBe(count);
 
     await user.click(screen.getByRole('button', { name: 'Show all payments' }));
@@ -421,6 +425,39 @@ it('does not scroll when the page opens without a payment link', async () => {
     render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
     await screen.findByText('Reef Supply Co');
     expect(scrolled).not.toHaveBeenCalled();
+  } finally {
+    Element.prototype.scrollIntoView = original;
+  }
+});
+
+it('waits for the list of a new payment link before landing on it', async () => {
+  const landedWithRow: (string | null | undefined)[] = [];
+  const original = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function () { landedWithRow.push(document.querySelector('[data-linked-payment]')?.textContent); };
+  let answer!: (response: Response) => void;
+  let lists = 0;
+  routeFetch([printed, draft]);
+  // The first list loads at once; the next one waits until the test answers it.
+  const routed = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation((url, options) => (/\/admin\/non_employee_checks(\?|$)/.test(url) && lists++ >= 1
+    ? new Promise<Response>((resolve) => { answer = resolve; })
+    : routed(url, options)));
+  try {
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={['/checks-payments?payment=31']}><FeedbackProvider>
+      <Link to="/checks-payments?payment=32">Open the GRT draft</Link><ChecksPayments />
+    </FeedbackProvider></MemoryRouter>);
+    await screen.findByText(/Showing one payment from a link: Reef Supply Co/);
+    await waitFor(() => expect(landedWithRow).toHaveLength(1));
+    expect(landedWithRow[0]).toContain('Reef Supply Co');
+
+    await user.click(screen.getByRole('link', { name: 'Open the GRT draft' }));
+    await screen.findByText('Loading checks...');
+    expect(landedWithRow).toHaveLength(1);
+    answer(json({ non_employee_checks: [printed, draft] }));
+    await screen.findByText(/Showing one payment from a link: Treasurer of Guam/);
+    await waitFor(() => expect(landedWithRow).toHaveLength(2));
+    expect(landedWithRow[1]).toContain('Treasurer of Guam');
   } finally {
     Element.prototype.scrollIntoView = original;
   }

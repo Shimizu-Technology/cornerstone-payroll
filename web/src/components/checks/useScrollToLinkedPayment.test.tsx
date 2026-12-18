@@ -1,19 +1,21 @@
 // @vitest-environment jsdom
 import { cleanup, render } from '@testing-library/react';
-import { useRef } from 'react';
+import { StrictMode, useRef } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SETTLE_MS, useScrollToLinkedPayment } from './useScrollToLinkedPayment';
 
 let resized: (() => void) | undefined;
+let observers = 0;
 const scroll = vi.fn();
 
 beforeEach(() => {
   vi.useFakeTimers();
   scroll.mockReset();
+  observers = 0;
   Element.prototype.scrollIntoView = scroll;
   vi.stubGlobal('ResizeObserver', class {
     constructor(callback: () => void) { resized = callback; }
-    observe() {}
+    observe() { observers += 1; }
     disconnect() { resized = undefined; }
   });
 });
@@ -56,4 +58,31 @@ it('stops following the page once it has settled', () => {
   vi.advanceTimersByTime(SETTLE_MS);
   expect(resized).toBeUndefined();
   expect(scroll).toHaveBeenCalledTimes(1);
+});
+
+it('keeps following the page through a StrictMode remount, then stops when the time is up', () => {
+  render(<StrictMode><Page paymentId={32} ready /></StrictMode>);
+  expect(scroll).toHaveBeenCalledTimes(1);
+  expect(observers).toBe(2);
+  expect(resized).toBeDefined();
+  vi.advanceTimersByTime(SETTLE_MS);
+  expect(resized).toBeUndefined();
+});
+
+it('resumes only for the time left after being briefly not ready, and never after the person scrolls', () => {
+  const view = render(<Page paymentId={32} ready />);
+  vi.advanceTimersByTime(SETTLE_MS / 2);
+  view.rerender(<Page paymentId={32} ready={false} />);
+  expect(resized).toBeUndefined();
+  view.rerender(<Page paymentId={32} ready />);
+  expect(resized).toBeDefined();
+  vi.advanceTimersByTime(SETTLE_MS / 2);
+  expect(resized).toBeUndefined();
+
+  view.rerender(<Page paymentId={33} ready />);
+  window.dispatchEvent(new Event('pointerdown'));
+  view.rerender(<Page paymentId={33} ready={false} />);
+  view.rerender(<Page paymentId={33} ready />);
+  expect(resized).toBeUndefined();
+  expect(scroll).toHaveBeenCalledTimes(2);
 });
