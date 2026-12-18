@@ -11,7 +11,13 @@ module TimekeepingTeamViewsActions
 
     prepend_before_action :mark_private_no_store
     before_action :require_module_enabled!
-    before_action :forbid_impersonated_writes!, only: %i[create_staff_assisted_entry create_staff_assisted_clock_in create_staff_assisted_clock_out]
+    before_action :forbid_impersonated_writes!, only: %i[
+      create_staff_assisted_entry
+      create_staff_assisted_clock_in
+      create_staff_assisted_clock_out
+      create_staff_assisted_break_start
+      create_staff_assisted_break_end
+    ]
   end
 
   def whos_working
@@ -72,6 +78,42 @@ module TimekeepingTeamViewsActions
       shift_id: input["shift_id"],
       action_key: input["action_key"],
       clocked_out_at: input["clocked_out_at"],
+      reason: input["reason"],
+      impersonated: impersonated_session?
+    )
+  end
+
+  # A reviewer starts a live break (rest or meal) on a worker's active shift.
+  def create_staff_assisted_break_start
+    skip_default_audit_log!
+    input = request.request_parameters
+    render_result Timekeeping::StaffAssistedEntry.new(audience: timekeeping_audience).start_break!(
+      company: current_company,
+      actor: current_user,
+      employee_id: input["employee_id"],
+      shift_id: input["shift_id"],
+      action_key: input["action_key"],
+      break_type: input["break_type"],
+      started_at: input["started_at"],
+      reason: input["reason"],
+      notes: input["notes"],
+      impersonated: impersonated_session?
+    )
+  end
+
+  # A reviewer ends a worker's active break on their open shift.
+  def create_staff_assisted_break_end
+    skip_default_audit_log!
+    input = request.request_parameters
+    render_result Timekeeping::StaffAssistedEntry.new(audience: timekeeping_audience).end_break!(
+      company: current_company,
+      actor: current_user,
+      employee_id: input["employee_id"],
+      shift_id: input["shift_id"],
+      action_key: input["action_key"],
+      ended_at: input["ended_at"],
+      fully_relieved: input["fully_relieved"],
+      interrupted: input["interrupted"],
       reason: input["reason"],
       impersonated: impersonated_session?
     )

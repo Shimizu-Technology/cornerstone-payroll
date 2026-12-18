@@ -130,6 +130,9 @@ export interface NotClockedInRow {
 }
 
 export interface WhosWorking {
+  break_types?: StaffAssistedBreakType[];
+  rest_break_minutes?: number;
+  minimum_unpaid_meal_minutes?: number;
   company_id: number;
   timezone: string;
   as_of: string;
@@ -281,6 +284,30 @@ export interface StaffAssistedCategorySwitchResult {
   switch: { id: string; to_work_category_name: string; switched_at: string; reason: string | null };
 }
 
+export interface StaffAssistedBreakRecord {
+  id: string;
+  break_type: StaffAssistedBreakType;
+  status: 'active' | 'completed';
+  started_at: string;
+  ended_at: string | null;
+  duration_seconds: number | null;
+  fully_relieved: boolean | null;
+  paid: boolean;
+  qualifying_unpaid_meal: boolean;
+}
+
+/** A reviewer starts or ends a live break on a worker's active shift. */
+export interface StaffAssistedBreakResult {
+  action: 'staff_assisted_break_start' | 'staff_assisted_break_end';
+  action_key: string;
+  saved: boolean;
+  employee_id: number;
+  reason: string;
+  actor_name: string;
+  break: StaffAssistedBreakRecord;
+  shift: { id: string; status: string; clocked_in_at: string; clocked_out_at: string | null; worked_seconds: number | null };
+}
+
 export interface PresetInput {
   name: string;
   start_time_minutes: number;
@@ -360,6 +387,23 @@ const createTimekeepingScheduleApi = (base: '/admin' | '/client') => ({
     api.post<StaffAssistedPunchResult>(`${base}/timekeeping_team/staff_assisted_clock_ins`, payload),
   staffClockOut: (payload: { employee_id: number; shift_id: string; action_key: string; clocked_out_at: string; reason: string }) =>
     api.post<StaffAssistedPunchResult>(`${base}/timekeeping_team/staff_assisted_clock_outs`, payload),
+  staffStartBreak: (payload: {
+    employee_id: number;
+    shift_id: string;
+    action_key: string;
+    break_type: StaffAssistedBreakType;
+    started_at: string;
+    reason: string;
+    notes?: string;
+  }) => api.post<StaffAssistedBreakResult>(`${base}/timekeeping_team/staff_assisted_break_starts`, payload),
+  staffEndBreak: (payload: {
+    employee_id: number;
+    shift_id: string;
+    action_key: string;
+    ended_at: string;
+    reason: string;
+    fully_relieved?: boolean;
+  }) => api.post<StaffAssistedBreakResult>(`${base}/timekeeping_team/staff_assisted_break_ends`, payload),
   /** Staff only and demo-only (p3.02): the client portal has no such route. */
   staffSwitchCategory: (payload: {
     employee_id: number; shift_id: string; action_key: string; work_category_id: string; switched_at: string; reason: string;

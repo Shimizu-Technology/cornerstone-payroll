@@ -315,6 +315,207 @@ module Timekeeping
       raise ConflictError.new("switch_conflict", "This shift changed while you were switching. Refresh and try again.")
     end
 
+    # Starts a break (rest, unpaid meal, or on-duty meal) on a worker's active
+    # shift, authored by an authorized reviewer (staff or client portal manager)
+    # with a required reason and idempotent action_key.
+    def start_break!(company:, actor:, employee_id:, shift_id:, action_key:, break_type:, reason:, started_at: nil,
+      notes: nil, impersonated: false)
+      refuse_impersonation!(impersonated)
+      key = normalize_action_key!(action_key)
+      parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Choose a worker.")
+      parsed_shift_id = parse_positive_id!(shift_id, code: "invalid_shift_id", message: "Choose the open shift.")
+      normalized_break_type = break_type.is_a?(String) ? break_type.strip : ""
+      unless TimekeepingBreak::BREAK_TYPES.include?(normalized_break_type)
+        raise ValidationError.new("invalid_break_type", "Choose a valid break type: paid_rest, unpaid_meal, or on_duty_meal.")
+      end
+      parsed_started_at = blank_input?(started_at) ? nil : parse_instant!(started_at, code: "invalid_break_time", message: "Enter when the break started.")
+      normalized_reason = normalize_reason!(reason)
+      normalized_notes = notes.is_a?(String) ? notes.strip.presence : nil
+      if normalized_notes && normalized_notes.length > Timekeeping::PhoneClock::MAX_NOTES_LENGTH
+        raise ValidationError.new("invalid_notes", "Notes must be #{Timekeeping::PhoneClock::MAX_NOTES_LENGTH} characters or fewer.")
+      end
+
+      with_locked_context(company: company, actor: actor, employee_id: parsed_employee_id, clocked_in_at: nil) do |ctx|
+        shift = ctx[:subject].shifts.where(company_id: ctx[:company].id).lock("FOR UPDATE").find_by(id: parsed_shift_id)
+        unless shift
+          authorize_worker_group!(ctx[:company], ctx[:subject], ctx[:assigned_group_ids], Time.current)
+          raise NotFoundError.new("shift_not_found", "That shift wasn't found for this worker.")
+        end
+        unless Timekeeping::ShiftReview.shift_accessible_to_reviewer?(shift: shift, assigned_group_ids: ctx[:assigned_group_ids], allow_unassigned: client_manager_company_scope?, lock: "FOR SHARE")
+          raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group for that time.")
+        end
+        ctx = ctx.merge(review_group_id: Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: shift, lock: "FOR SHARE"))
+
+        fp_params = {
+          action: "break_start",
+          shift_id: shift.id,
+          break_type: normalized_break_type,
+          started_at: parsed_started_at&.iso8601(6),
+          reason: normalized_reason
+        }
+        fp_params[:notes] = normalized_notes if normalized_notes
+        fingerprint = build_fingerprint(
+          company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id, actor_user_id: ctx[:actor].id,
+          params: fp_params
+        )
+        if (replayed = replay_or_conflict!(ctx, key, "break_start", fingerprint))
+          next replayed
+        end
+
+        unless shift.active?
+          auto_closed = TimekeepingShiftAutoClosure.where(company_id: ctx[:company].id, shift_id: shift.id).exists?
+          raise ConflictError.new(
+            "shift_not_active",
+            auto_closed ? "The system already closed this shift after 12 hours. Correct its breaks in review." : "This shift is no longer active. Refresh to see it.",
+            details: { "shift_id" => shift.id.to_s, "status" => shift.status, "auto_closed" => auto_closed }
+          )
+        end
+        if shift.on_break?
+          raise ConflictError.new(
+            "already_on_break",
+            "This worker is already on a break. End the active break first.",
+            details: { "shift_id" => shift.id.to_s, "status" => shift.status }
+          )
+        end
+
+        now = Time.current.floor(6)
+        occurred_at = parsed_started_at || now
+        raise ValidationError.new("future_break_time", "A break start can't be in the future.") if occurred_at > now
+        if occurred_at < shift.clocked_in_at
+          raise ValidationError.new("invalid_break_time", "The break start must be after the worker clocked in.")
+        end
+        if occurred_at - shift.clocked_in_at > Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
+          raise ValidationError.new("invalid_break_time", "A break can't start more than 24 hours after clock-in.")
+        end
+        unless Timekeeping::PolicySettings.break_types_for(ctx[:company]).include?(normalized_break_type)
+          raise ValidationError.new("break_type_not_allowed", "This break type isn't offered for this company.")
+        end
+
+        calendar = resolve_calendar(ctx[:company].id, occurred_at)
+        Timekeeping::PeriodLocks.assert_unlocked!(company_id: ctx[:company].id, from: shift.clock_in_work_date, to: calendar[:work_date], error_class: ConflictError)
+        refuse_fenced_dates!(ctx, [ shift.clock_in_work_date, calendar[:work_date] ], kind: :open)
+
+        overlapping_break = shift.breaks.where(company_id: ctx[:company].id).not_undone
+          .overlapping_interval(occurred_at, nil).first
+        if overlapping_break
+          raise ConflictError.new("overlapping_break", "This break overlaps an existing break on this shift.")
+        end
+
+        create_break_start!(
+          ctx,
+          shift: shift,
+          key: key,
+          fingerprint: fingerprint,
+          break_type: normalized_break_type,
+          started_at: occurred_at,
+          calendar: calendar,
+          reason: normalized_reason,
+          notes: normalized_notes
+        )
+      end
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::StatementInvalid => error
+      handle_break_write_conflict!(error)
+    end
+
+    # Ends the worker's active break on their open shift, evaluating meal
+    # compensation (fully_relieved + company minimum meal duration) and the
+    # long-break pay rule, authored by the reviewer with a required reason and
+    # idempotent action_key.
+    def end_break!(company:, actor:, employee_id:, shift_id:, action_key:, reason:, ended_at: nil,
+      fully_relieved: nil, interrupted: nil, impersonated: false)
+      refuse_impersonation!(impersonated)
+      key = normalize_action_key!(action_key)
+      parsed_employee_id = parse_positive_id!(employee_id, code: "invalid_employee", message: "Choose a worker.")
+      parsed_shift_id = parse_positive_id!(shift_id, code: "invalid_shift_id", message: "Choose the open shift.")
+      parsed_ended_at = blank_input?(ended_at) ? nil : parse_instant!(ended_at, code: "invalid_break_time", message: "Enter when the break ended.")
+      normalized_reason = normalize_reason!(reason)
+      requested_relief = parse_break_relief!(fully_relieved, interrupted)
+
+      with_locked_context(company: company, actor: actor, employee_id: parsed_employee_id, clocked_in_at: nil) do |ctx|
+        shift = ctx[:subject].shifts.where(company_id: ctx[:company].id).lock("FOR UPDATE").find_by(id: parsed_shift_id)
+        unless shift
+          authorize_worker_group!(ctx[:company], ctx[:subject], ctx[:assigned_group_ids], Time.current)
+          raise NotFoundError.new("shift_not_found", "That shift wasn't found for this worker.")
+        end
+        unless Timekeeping::ShiftReview.shift_accessible_to_reviewer?(shift: shift, assigned_group_ids: ctx[:assigned_group_ids], allow_unassigned: client_manager_company_scope?, lock: "FOR SHARE")
+          raise ForbiddenError.new("review_group_unauthorized", "You are not assigned to this worker's review group for that time.")
+        end
+        ctx = ctx.merge(review_group_id: Timekeeping::ShiftReview.resolve_shift_review_group_id(shift: shift, lock: "FOR SHARE"))
+
+        fp_params = {
+          action: "break_end",
+          shift_id: shift.id,
+          ended_at: parsed_ended_at&.iso8601(6),
+          reason: normalized_reason
+        }
+        fp_params[:fully_relieved] = requested_relief unless requested_relief.nil?
+        fingerprint = build_fingerprint(
+          company_id: ctx[:company].id, clock_subject_id: ctx[:subject].id, actor_user_id: ctx[:actor].id,
+          params: fp_params
+        )
+        if (replayed = replay_or_conflict!(ctx, key, "break_end", fingerprint))
+          next replayed
+        end
+
+        unless shift.active?
+          auto_closed = TimekeepingShiftAutoClosure.where(company_id: ctx[:company].id, shift_id: shift.id).exists?
+          raise ConflictError.new(
+            "shift_not_active",
+            auto_closed ? "The system already closed this shift after 12 hours. Correct its breaks in review." : "This shift is no longer active. Refresh to see it.",
+            details: { "shift_id" => shift.id.to_s, "status" => shift.status, "auto_closed" => auto_closed }
+          )
+        end
+
+        brk = shift.breaks.where(company_id: ctx[:company].id).active.lock("FOR UPDATE").first
+        unless shift.on_break? && brk
+          raise ConflictError.new(
+            "not_on_break",
+            "This worker is not currently on a break. Refresh to see their status.",
+            details: { "shift_id" => shift.id.to_s, "status" => shift.status }
+          )
+        end
+
+        if brk.on_duty_meal? && requested_relief == true
+          raise ValidationError.new("invalid_break_relief", "An on-duty meal cannot be marked as fully relieved of duty.")
+        end
+
+        now = Time.current.floor(6)
+        occurred_at = parsed_ended_at || now
+        raise ValidationError.new("future_break_time", "A break end can't be in the future.") if occurred_at > now
+        if occurred_at < brk.started_at
+          raise ValidationError.new("invalid_break_time", "The break end must be after the break start.")
+        end
+        if occurred_at - shift.clocked_in_at > Timekeeping::PhoneClock::MAX_RECOVERY_SHIFT_SECONDS
+          raise ValidationError.new("invalid_break_time", "A break can't end more than 24 hours after clock-in.")
+        end
+
+        calendar = resolve_calendar(ctx[:company].id, occurred_at)
+        Timekeeping::PeriodLocks.assert_unlocked!(company_id: ctx[:company].id, from: shift.clock_in_work_date, to: calendar[:work_date], error_class: ConflictError)
+        refuse_fenced_dates!(ctx, [ shift.clock_in_work_date, brk.start_work_date, calendar[:work_date] ], kind: :close)
+
+        overlapping_break = shift.breaks.where(company_id: ctx[:company].id).not_undone.where.not(id: brk.id)
+          .overlapping_interval(brk.started_at, occurred_at).first
+        if overlapping_break
+          raise ConflictError.new("overlapping_break", "This break overlaps an existing break on this shift.")
+        end
+
+        complete_break_end!(
+          ctx,
+          shift: shift,
+          brk: brk,
+          key: key,
+          fingerprint: fingerprint,
+          ended_at: occurred_at,
+          calendar: calendar,
+          requested_relief: requested_relief,
+          reason: normalized_reason,
+          now: now
+        )
+      end
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::StatementInvalid => error
+      handle_break_write_conflict!(error)
+    end
+
     private
 
     def switch_payload(shift, row, ctx)
@@ -358,6 +559,178 @@ module Timekeeping
       end
 
       raise ConflictError.new("overlapping_shift", "This time overlaps a shift the worker already has. Refresh and try again.")
+    end
+
+    def handle_break_write_conflict!(error)
+      raise error unless error.is_a?(ActiveRecord::RecordNotUnique) || error.cause.is_a?(PG::ExclusionViolation)
+      if error.message.include?("action_key") || error.message.include?("scoped_start_key") || error.message.include?("scoped_end_key")
+        raise ConflictError.new("action_key_conflict", "This action key was already used. Refresh and try again.")
+      end
+      if error.message.include?("one_active_per_shift")
+        raise ConflictError.new("already_on_break", "This worker is already on a break. Refresh and try again.")
+      end
+
+      raise ConflictError.new("overlapping_break", "This break conflicts with an existing break on this shift. Refresh and try again.")
+    end
+
+    def create_break_start!(ctx, shift:, key:, fingerprint:, break_type:, started_at:, calendar:, reason:, notes:)
+      policy = Timekeeping::PolicySettings.for(ctx[:company])
+      shift.update!(status: "on_break")
+      brk = TimekeepingBreak.create!(
+        company: ctx[:company],
+        clock_subject: ctx[:subject],
+        employee: ctx[:employee],
+        shift: shift,
+        module_switch: ctx[:activation],
+        actor_user: ctx[:actor],
+        employee_account_link: nil,
+        break_type: break_type,
+        minimum_unpaid_meal_seconds: policy.minimum_unpaid_meal_seconds,
+        capture_channel: CHANNEL,
+        status: "active",
+        started_at: started_at,
+        start_work_date: calendar[:work_date],
+        workweek_started_on: calendar[:workweek_started_on],
+        timezone: calendar[:timezone],
+        fully_relieved: break_type == "on_duty_meal" ? false : nil,
+        paid: true,
+        qualifying_unpaid_meal: false,
+        notes: notes,
+        start_action_key: key,
+        metadata: { "staff_assisted" => true, "reason" => reason }
+      )
+      payload = {
+        "action" => "staff_assisted_break_start",
+        "action_key" => key,
+        "saved" => true,
+        "employee_id" => ctx[:employee].id,
+        "reason" => reason,
+        "actor_name" => ctx[:actor].name.presence || ctx[:actor].email,
+        "break" => serialize_break(brk),
+        "shift" => punch_shift_payload(shift, shift.punches.where(company_id: shift.company_id).order(:occurred_at, :id).to_a)
+      }
+      record_break_action!(
+        ctx,
+        shift: shift,
+        brk: brk,
+        action_type: "break_start",
+        key: key,
+        fingerprint: fingerprint,
+        payload: payload,
+        status: 201,
+        audit_action: "timekeeping_shift#staff_assisted_break_start",
+        audit_metadata: { break_type: brk.break_type, started_at: started_at.iso8601(6), reason: reason }
+      )
+    end
+
+    def complete_break_end!(ctx, shift:, brk:, key:, fingerprint:, ended_at:, calendar:, requested_relief:, reason:, now:)
+      policy = Timekeeping::PolicySettings.for(ctx[:company])
+      rule = Timekeeping::LongBreakRule.apply(
+        break_type: brk.break_type,
+        started_at: brk.started_at,
+        ended_at: ended_at,
+        requested_relief: requested_relief,
+        worker_answer: nil,
+        policy: policy,
+        break_id: brk.id
+      )
+      comp = TimekeepingBreak.evaluate_compensation(
+        minimum_unpaid_meal_seconds: brk.minimum_unpaid_meal_seconds,
+        break_type: brk.break_type,
+        started_at: brk.started_at,
+        ended_at: ended_at,
+        fully_relieved: rule[:fully_relieved]
+      )
+      brk.update!(
+        status: "completed",
+        ended_at: ended_at,
+        end_work_date: calendar[:work_date],
+        duration_seconds: comp[:duration_seconds],
+        fully_relieved: comp[:fully_relieved],
+        paid: comp[:paid],
+        qualifying_unpaid_meal: comp[:qualifying_unpaid_meal],
+        end_action_key: key,
+        end_capture_channel: CHANNEL
+      )
+      reviews = []
+      if rule[:long]
+        reviews << Timekeeping::LongBreakRule.record_review!(
+          brk: brk,
+          exception: rule[:exception],
+          recorded_at: now,
+          client_action_key: derived_punch_key(key, "lbr"),
+          channel: { capture_channel: CHANNEL, actor_user: ctx[:actor], employee_account_link: nil }
+        )
+      end
+
+      completed_breaks = shift.breaks.where(company_id: ctx[:company].id).completed.chronological.to_a
+      totals = Timekeeping::PolicyEvaluator.break_totals(completed_breaks)
+      shift.update!(
+        status: "working",
+        paid_break_seconds: totals.fetch("paid_break_seconds"),
+        unpaid_break_seconds: totals.fetch("unpaid_break_seconds")
+      )
+
+      payload = {
+        "action" => "staff_assisted_break_end",
+        "action_key" => key,
+        "saved" => true,
+        "employee_id" => ctx[:employee].id,
+        "reason" => reason,
+        "actor_name" => ctx[:actor].name.presence || ctx[:actor].email,
+        "break" => serialize_break(brk),
+        "shift" => punch_shift_payload(shift, shift.punches.where(company_id: shift.company_id).order(:occurred_at, :id).to_a),
+        "review_exceptions" => reviews.map { |exception| Timekeeping::ReviewExceptions.serialize_reference(exception) }
+      }
+      record_break_action!(
+        ctx,
+        shift: shift,
+        brk: brk,
+        action_type: "break_end",
+        key: key,
+        fingerprint: fingerprint,
+        payload: payload,
+        status: 200,
+        audit_action: "timekeeping_shift#staff_assisted_break_end",
+        audit_metadata: {
+          break_type: brk.break_type,
+          ended_at: ended_at.iso8601(6),
+          duration_seconds: brk.duration_seconds,
+          fully_relieved: brk.fully_relieved,
+          paid: brk.paid,
+          qualifying_unpaid_meal: brk.qualifying_unpaid_meal,
+          reason: reason
+        }
+      )
+    end
+
+    def serialize_break(brk)
+      {
+        "id" => brk.id.to_s,
+        "break_type" => brk.break_type,
+        "status" => brk.status,
+        "started_at" => format_instant(brk.started_at),
+        "ended_at" => format_instant(brk.ended_at),
+        "duration_seconds" => brk.duration_seconds,
+        "fully_relieved" => brk.fully_relieved,
+        "paid" => brk.paid,
+        "qualifying_unpaid_meal" => brk.qualifying_unpaid_meal
+      }
+    end
+
+    def record_break_action!(ctx, shift:, brk:, action_type:, key:, fingerprint:, payload:, status:, audit_action:, audit_metadata:)
+      TimekeepingClockAction.create!(
+        company: ctx[:company], clock_subject: ctx[:subject], employee: ctx[:employee], shift: shift, punch: nil, actor_user: ctx[:actor],
+        employee_account_link: nil, capture_channel: CHANNEL, action_type: action_type, action_key: key, request_fingerprint: fingerprint,
+        outcome_kind: "succeeded", response_status: status, outcome_payload: payload
+      )
+      AuditLog.record!(
+        user: ctx[:actor], organization_id: ctx[:company].organization_id, company_id: ctx[:company].id, action: audit_action,
+        record_type: "TimekeepingShift", record_id: shift.id,
+        metadata: { shift_id: shift.id, break_id: brk.id, clock_subject_id: ctx[:subject].id, employee_id: ctx[:employee].id,
+                    review_group_id: ctx[:review_group_id] }.merge(audit_metadata)
+      )
+      Result.new(status_code: status, payload: payload, replayed: false)
     end
 
     def replay_or_conflict!(ctx, key, action_type, fingerprint)

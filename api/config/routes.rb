@@ -432,6 +432,8 @@ Rails.application.routes.draw do
         post "timekeeping_team/staff_assisted_entries", to: "timekeeping_team_views#create_staff_assisted_entry"
         post "timekeeping_team/staff_assisted_clock_ins", to: "timekeeping_team_views#create_staff_assisted_clock_in"
         post "timekeeping_team/staff_assisted_clock_outs", to: "timekeeping_team_views#create_staff_assisted_clock_out"
+        post "timekeeping_team/staff_assisted_break_starts", to: "timekeeping_team_views#create_staff_assisted_break_start"
+        post "timekeeping_team/staff_assisted_break_ends", to: "timekeeping_team_views#create_staff_assisted_break_end"
         get  "timekeeping_period_locks", to: "timekeeping_period_locks#index"
         post "timekeeping_period_locks", to: "timekeeping_period_locks#create"
         post "timekeeping_period_locks/:id/unlock", to: "timekeeping_period_locks#unlock"
