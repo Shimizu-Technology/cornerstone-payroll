@@ -1,8 +1,13 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+import { twoPagePdf } from './fixtures/synthetic-pdf';
 
 // Checks & payments numbering and confirmations, against a mocked API with
 // made-up records. Set EVIDENCE_DIR to also save the screenshots.
 const evidenceDir = process.env.EVIDENCE_DIR;
+// For evidence, HISTORICAL_CHECK_PDF names a PDF the API rendered for a made-up
+// caught-up check; otherwise a synthetic PDF stands in.
+const historicalCheckPdf = process.env.HISTORICAL_CHECK_PDF;
 
 const base = {
   company_id: 1, line_items: [], voided: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
@@ -64,6 +69,7 @@ async function mockApi(page: Page, createReplies: CreateReply[], listed: unknown
       return route.fulfill({ status: reply.status, json: reply.json });
     }
     if (path.endsWith('/non_employee_checks')) return route.fulfill({ json: { non_employee_checks: listed } });
+    if (path.endsWith('/check_pdf')) return route.fulfill({ contentType: 'application/pdf', body: historicalCheckPdf ? readFileSync(historicalCheckPdf) : twoPagePdf() });
     if (path.endsWith('/check_register')) return route.fulfill({ json: { check_register: register } });
     if (path.includes('/remittance_recording')) return route.fulfill({ status: 404, json: { error: 'Not enabled' } });
     if (path.endsWith('/payroll_liability_center')) return route.fulfill({ json: { payroll_liability_center: liabilities } });
@@ -169,6 +175,33 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await expect(reservedRow.getByText('prepared', { exact: true })).toHaveCount(0);
       await page.getByText('Reserves taxes owed').scrollIntoViewIfNeeded();
       await shot(page, 'no-check-to-preview');
+    });
+
+    test('a paid check without a number recorded through the catch-up previews as a historical record', async ({ page }) => {
+      const caughtUp = { ...draft, id: 38, payable_to: 'Harbor Finch Supply', paid_at: '2026-12-02T00:00:00Z', check_status: 'paid',
+        issued_outside_app: true, caught_up: true };
+      const paidNoNumber = { ...draft, id: 36, payable_to: 'Island Freight', paid_at: '2026-12-02T00:00:00Z', check_status: 'paid' };
+      await mockApi(page, [], [caughtUp, paidNoNumber]);
+      await page.goto('/checks-payments');
+      await page.getByRole('combobox', { name: 'Filter payments by status' }).selectOption('all');
+
+      // Not caught up: still no check to preview.
+      const paidRow = page.locator('div.divide-y > div').filter({ hasText: 'Island Freight' });
+      await expect(paidRow.getByRole('button', { name: 'Preview' })).toBeDisabled();
+      const caughtUpRow = page.locator('div.divide-y > div').filter({ hasText: 'Harbor Finch Supply' });
+      await expect(caughtUpRow.getByText('No check number', { exact: true })).toBeVisible();
+      const preview = caughtUpRow.getByRole('button', { name: 'Preview' });
+      await expect(preview).toBeEnabled();
+      await expect(preview).not.toHaveAttribute('title');
+      const pdf = page.waitForRequest((request) => request.url().includes('/non_employee_checks/38/check_pdf'));
+      await preview.click();
+      await pdf;
+      const dialog = page.getByRole('dialog');
+      const pageCanvas = dialog.getByLabel('Page 1 preview');
+      await expect(pageCanvas).toHaveAttribute('aria-hidden', 'false');
+      // The check face (and its watermark) sits at the bottom of the page.
+      await pageCanvas.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+      await shot(page, 'caught-up-preview');
     });
 
     test('liability Prepare leaves the check number blank and offers the suggestion', async ({ page }) => {
