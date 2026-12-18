@@ -410,6 +410,8 @@ export interface TimekeepingReviewWorkspace {
   can_correct_locked_time?: boolean;
   /** Reversible approval batches exist only in eligible demo companies (p3.09); absent means off. */
   review_batches_available?: boolean;
+  /** True only while timekeeping.cutoff_controls is enabled for this company; false/omitted skips GET .../timekeeping_cutoff. */
+  cutoff_controls_enabled?: boolean;
   stuck_after_hours?: number;
   shifts: TimekeepingShiftReviewItem[];
   pagination?: { next_cursor: string | null };

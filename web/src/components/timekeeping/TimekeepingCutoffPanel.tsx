@@ -39,8 +39,10 @@ function errorMessage(error: unknown): string {
  * the cutoff, how many shifts in their scope still need approval, and the notice to acknowledge.
  * Operators also lock, move or reset it. Renders nothing while the company's cutoff switch is off.
  */
-export function TimekeepingCutoffPanel({ cutoffApi, refreshToken = 0 }: {
+export function TimekeepingCutoffPanel({ cutoffApi, enabled = true, refreshToken = 0 }: {
   cutoffApi: TimekeepingCutoffApi;
+  /** True only while timekeeping.cutoff_controls is enabled for this company; false skips fetching. */
+  enabled?: boolean;
   /** Changes after a saved review decision, edit or undo: reloads the card in place. */
   refreshToken?: number;
 }) {
@@ -72,11 +74,14 @@ export function TimekeepingCutoffPanel({ cutoffApi, refreshToken = 0 }: {
     loading.current = true;
     try {
       const next = await cutoffApi.get();
-      if (isMounted.current && loadSeq.current === seq) setWorkspace(next);
+      if (isMounted.current && loadSeq.current === seq) {
+        setWorkspace(next);
+        if (!silent) setError('');
+      }
     } catch (err) {
       if (!isMounted.current || loadSeq.current !== seq) return;
-      // Switched off or not visible to this viewer: show nothing.
-      if (err instanceof ApiError && (err.status === 404 || err.status === 403)) setWorkspace(null);
+      // Not visible to this viewer: show nothing.
+      if (err instanceof ApiError && err.status === 403) setWorkspace(null);
       // The review itself was saved, so a failed background refresh keeps the last card.
       else if (!silent) setError(errorMessage(err));
     } finally {
@@ -84,19 +89,33 @@ export function TimekeepingCutoffPanel({ cutoffApi, refreshToken = 0 }: {
     }
   }, [cutoffApi]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (!enabled) {
+      loadSeq.current += 1;
+      loading.current = false;
+      setWorkspace(null);
+      setError('');
+      return;
+    }
+    void load();
+  }, [enabled, load]);
 
   // An open cutoff form keeps the cutoff it was based on; the refresh runs once the form closes.
   const seenRefresh = useRef(refreshToken);
   useEffect(() => {
+    if (!enabled) {
+      seenRefresh.current = refreshToken;
+      return;
+    }
     if (action !== null || seenRefresh.current === refreshToken) return;
     seenRefresh.current = refreshToken;
     void load(true);
-  }, [action, load, refreshToken]);
+  }, [action, enabled, load, refreshToken]);
 
   // A refresh that started before a save here may carry the old notice or cutoff: ask again instead.
   const restartLoad = () => { if (loading.current) void load(true); };
 
+  if (!enabled) return null;
   if (!workspace?.enabled) return error ? <Alert tone="error">{error}</Alert> : null;
 
   const { cutoff, notice } = workspace;

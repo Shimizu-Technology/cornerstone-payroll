@@ -3419,6 +3419,10 @@ export interface PayrollLiabilityCenterPayment {
 export interface PayrollLiabilityCenter {
   company_id: number;
   as_of: string;
+  /** True only while payroll.remittance_estimates is enabled for this company; false/omitted skips GET /admin/payroll_liability_center/estimates. */
+  remittance_estimates_enabled?: boolean;
+  /** True while payroll.remittance_recording is on or unresolved proof can still be withdrawn; false/omitted skips GET /admin/remittance_recording. */
+  remittance_recording_enabled?: boolean;
   totals: {
     calculated_amount: number;
     prepared_amount: number;

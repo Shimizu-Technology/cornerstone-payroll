@@ -117,7 +117,7 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
         </div>
       </div>
 
-      {(selectedCompanyId === null || selectedCompanyId === center.company_id) && (
+      {center.remittance_estimates_enabled === true && (selectedCompanyId === null || selectedCompanyId === center.company_id) && (
         <RemittanceEstimatePanel key={center.company_id} companyId={center.company_id} revision={center} onUpdated={onUpdated} />
       )}
 

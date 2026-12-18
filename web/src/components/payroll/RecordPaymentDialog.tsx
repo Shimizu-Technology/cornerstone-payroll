@@ -81,6 +81,7 @@ export function RemittanceRecordingPanel(props: RecordingProps) {
 
 function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) {
   const companyId = center.company_id;
+  const enabled = center.remittance_recording_enabled === true;
   const [recording, setRecording] = useState<RecordingContext | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const pagination = useRef<AbortController | null>(null);
@@ -101,6 +102,11 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
 
   useEffect(() => {
     pagination.current?.abort();
+    if (!enabled) {
+      setLoadingMore(false);
+      setRecording(null);
+      return;
+    }
     const controller = new AbortController();
     void remittanceRecording.get(companyId, controller.signal).then((data) => {
       if (controller.signal.aborted) return;
@@ -109,14 +115,11 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
     }).catch((caught: unknown) => {
       if (controller.signal.aborted) return;
       setLoadingMore(false);
-      if (caught instanceof ApiError && caught.status === 404) {
-        setRecording(null);
-      } else {
-        setNotice(message(caught));
-      }
+      setRecording(null);
+      setNotice(message(caught));
     });
     return () => controller.abort();
-  }, [companyId, center, refresh]);
+  }, [companyId, enabled, center, refresh]);
 
   if (!recording) return notice ? <p role="alert" className="p-4 text-sm">{notice}</p> : null;
 
@@ -152,14 +155,17 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
 
     setEditor(null);
     setNotice(status);
-    setRefresh((value) => value + 1);
+    if (!recording.withdraw_only) setRefresh((value) => value + 1);
     refreshController.current?.abort();
     const controller = new AbortController();
     refreshController.current = controller;
     void remittanceRecording.center(companyId, controller.signal).then((response) => {
       if (!controller.signal.aborted) onUpdated(response.payroll_liability_center);
     }).catch(() => {
-      if (!controller.signal.aborted) setNotice(`${status} Refresh the Liability Center for updated balances.`);
+      if (!controller.signal.aborted) {
+        if (recording.withdraw_only) setRefresh((value) => value + 1);
+        setNotice(`${status} Refresh the Liability Center for updated balances.`);
+      }
     });
   };
 

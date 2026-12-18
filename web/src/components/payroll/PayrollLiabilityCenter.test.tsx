@@ -5,6 +5,7 @@ import path from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '@/services/api';
 import type { PayrollLiabilityCenter as PayrollLiabilityCenterData } from '@/types';
 import { getRemittanceEstimates, type RemittanceEstimates } from '@/services/remittance-estimates';
 import { getDueDateEstimate } from '@/services/remittance-queue';
@@ -25,10 +26,8 @@ vi.mock(import('@/services/api'), async importOriginal => {
   return { ...actual, payrollLiabilityCenterApi: { ...actual.payrollLiabilityCenterApi, updateDueDate: apiMocks.updateDueDate } };
 });
 
-vi.mock('@/services/remittance-recording', async () => {
-  const { ApiError } = await import('@/services/api');
-  return { remittanceRecording: { get: async () => { throw new ApiError('Recording is off', 404); } } };
-});
+const recordingMocks = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock('@/services/remittance-recording', () => ({ remittanceRecording: { get: recordingMocks.get } }));
 
 const center: PayrollLiabilityCenterData = {
   company_id: 7,
@@ -106,13 +105,15 @@ const center: PayrollLiabilityCenterData = {
 describe('PayrollLiabilityCenter', () => {
   beforeEach(() => {
     apiMocks.updateDueDate.mockReset();
-    vi.mocked(getRemittanceEstimates).mockReset().mockResolvedValue(null);
+    vi.mocked(getRemittanceEstimates).mockReset().mockResolvedValue(fixture.remittance_estimates as RemittanceEstimates);
+    recordingMocks.get.mockReset().mockResolvedValue({ withdraw_only: false, next_page: null, periods: [], reservations: [], settlements: [] });
   });
   afterEach(cleanup);
 
   it('shows the shared estimate contract in an independent collapsible panel', async () => {
+    const enabledCenter = { ...center, remittance_estimates_enabled: true };
     vi.mocked(getRemittanceEstimates).mockResolvedValue(fixture.remittance_estimates as RemittanceEstimates);
-    render(<PayrollLiabilityCenter center={center} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    render(<PayrollLiabilityCenter center={enabledCenter} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
     const summary = await screen.findByText('Due-date estimates');
     expect(summary.parentElement?.hasAttribute('open')).toBe(false);
     await userEvent.click(summary);
@@ -126,18 +127,28 @@ describe('PayrollLiabilityCenter', () => {
     expect(getRemittanceEstimates).toHaveBeenCalledWith(7, expect.any(AbortSignal), 1);
   });
 
-  it('leaves the Center working with estimates off', async () => {
-    render(<PayrollLiabilityCenter center={center} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
-    await waitFor(() => expect(getRemittanceEstimates).toHaveBeenCalledTimes(1));
+  it('skips fetching estimates and recording when their switches are off', () => {
+    render(<PayrollLiabilityCenter center={{ ...center, remittance_estimates_enabled: false, remittance_recording_enabled: false }} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    expect(getRemittanceEstimates).not.toHaveBeenCalled();
+    expect(recordingMocks.get).not.toHaveBeenCalled();
     expect(screen.queryByText('Due-date estimates')).toBeNull();
     expect(screen.getByText('United States Treasury')).toBeTruthy();
   });
 
+  it('shows an error when estimates return a real 404 while the switch is on', async () => {
+    const enabledCenter = { ...center, remittance_estimates_enabled: true };
+    vi.mocked(getRemittanceEstimates).mockRejectedValueOnce(new ApiError('Not found', 404));
+    render(<PayrollLiabilityCenter center={enabledCenter} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    expect((await screen.findByText('Due-date estimates could not be loaded.')).closest('details')?.open).toBe(true);
+    expect(getRemittanceEstimates).toHaveBeenCalledTimes(1);
+  });
+
   it('shows an initial error and retries without affecting the Center', async () => {
+    const enabledCenter = { ...center, remittance_estimates_enabled: true };
     vi.mocked(getRemittanceEstimates)
       .mockRejectedValueOnce(new Error('Synthetic failure'))
       .mockResolvedValueOnce(fixture.remittance_estimates as RemittanceEstimates);
-    render(<PayrollLiabilityCenter center={center} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    render(<PayrollLiabilityCenter center={enabledCenter} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
     expect((await screen.findByText('Due-date estimates could not be loaded.')).closest('details')?.open).toBe(true);
     expect(screen.getByText('United States Treasury')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Retry estimates' }));
@@ -145,8 +156,9 @@ describe('PayrollLiabilityCenter', () => {
   });
 
   it('removes the panel during a client change even if the previous Center response is still present', async () => {
+    const enabledCenter = { ...center, remittance_estimates_enabled: true };
     vi.mocked(getRemittanceEstimates).mockResolvedValue(fixture.remittance_estimates as RemittanceEstimates);
-    const props = { center, loading: false, error: null, onPrepare: vi.fn(), onUpdated: vi.fn() };
+    const props = { center: enabledCenter, loading: false, error: null, onPrepare: vi.fn(), onUpdated: vi.fn() };
     const { rerender } = render(<PayrollLiabilityCenter {...props} selectedCompanyId={7} />);
     expect(await screen.findByText('Due-date estimates')).toBeTruthy();
     rerender(<PayrollLiabilityCenter {...props} selectedCompanyId={19} />);

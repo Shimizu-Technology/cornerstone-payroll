@@ -32,7 +32,14 @@ export function RemittanceEstimatePanel({ companyId, revision, onUpdated }: {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const enabled = revision.remittance_estimates_enabled === true;
+
   useEffect(() => {
+    if (!enabled) {
+      setData(null);
+      setError(null);
+      return;
+    }
     const controller = new AbortController();
     void getRemittanceEstimates(companyId, controller.signal, page).then(result => {
       if (controller.signal.aborted) return;
@@ -46,7 +53,7 @@ export function RemittanceEstimatePanel({ companyId, revision, onUpdated }: {
       setError(timedOut ? 'Due-date estimates took too long to load. Try again.' : 'Due-date estimates could not be loaded.');
     });
     return () => controller.abort();
-  }, [companyId, revision, attempt, page]);
+  }, [companyId, enabled, revision, attempt, page]);
 
   const acceptDate = async (row: RemittanceEstimateRow, dueDate: string) => {
     const proposal = row.tax_deposit_date;

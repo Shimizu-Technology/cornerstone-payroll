@@ -3305,7 +3305,7 @@ describe('TimekeepingShiftReview', () => {
         const shift = buildCleanWaitingShift();
         const approved = { ...shift, current_review_status: 'approved' as const };
         const api = {
-          getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+          getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true, cutoff_controls_enabled: true }),
           getShiftDetail: vi.fn().mockResolvedValue({ shift }),
           createDecision: vi.fn().mockResolvedValue({ action: 'decide_shift', decision: { review_status: 'approved' }, shift: approved }),
           createCorrection: vi.fn().mockResolvedValue({ action: 'correct_shift', correction: { revision_number: 1 }, shift }),
@@ -3324,9 +3324,29 @@ describe('TimekeepingShiftReview', () => {
         const cutoffApi = { get: vi.fn().mockResolvedValue({ enabled: false }), acknowledge: vi.fn(), change: vi.fn() };
         render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} cutoffApi={cutoffApi} />);
         await screen.findByRole('button', { name: "Approve Ana Cruz's shift" });
-        expect(cutoffApi.get).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(cutoffApi.get).toHaveBeenCalledTimes(1));
         return { api, cutoffApi };
       }
+
+      it('does not fetch the cutoff endpoint while cutoff_controls_enabled is false', async () => {
+        const shift = buildCleanWaitingShift();
+        const api = {
+          getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), cutoff_controls_enabled: false }),
+          getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+          createDecision: vi.fn().mockResolvedValue({
+            action: 'decide_shift',
+            decision: { review_status: 'approved' },
+            shift: { ...shift, current_review_status: 'approved' as const },
+          }),
+          createCorrection: vi.fn(),
+          attestException: vi.fn(),
+        };
+        const cutoffApi = { get: vi.fn(), acknowledge: vi.fn(), change: vi.fn() };
+        render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} cutoffApi={cutoffApi} />);
+        fireEvent.click(await screen.findByRole('button', { name: "Approve Ana Cruz's shift" }));
+        await waitFor(() => expect(api.createDecision).toHaveBeenCalledTimes(1));
+        expect(cutoffApi.get).not.toHaveBeenCalled();
+      });
 
       it('recounts after a quick approval and after its Undo, but not after a refused one', async () => {
         const { api, cutoffApi } = await setup();

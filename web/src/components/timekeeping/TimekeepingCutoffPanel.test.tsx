@@ -84,7 +84,7 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     expect(screen.getByText('Moved by an admin')).toBeTruthy();
   });
 
-  it('hides controls from managers and shows nothing while the switch is off', async () => {
+  it('hides controls from managers, skips fetching while the switch is off, and shows a real 404 error when on', async () => {
     const managerView = workspace({ can_manage: false });
     managerView.cutoff = { ...managerView.cutoff!, window: undefined, history: undefined, can_change: undefined };
     render(<TimekeepingCutoffPanel cutoffApi={apiWith(managerView)} />);
@@ -93,9 +93,16 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     cleanup();
 
     const off = apiWith(new ApiError('Cutoff notices are switched off for this company.', 404));
-    const { container } = render(<TimekeepingCutoffPanel cutoffApi={off} />);
-    await waitFor(() => expect(off.get).toHaveBeenCalled());
+    const { container, rerender } = render(<TimekeepingCutoffPanel cutoffApi={off} enabled={false} refreshToken={0} />);
+    rerender(<TimekeepingCutoffPanel cutoffApi={off} enabled={false} refreshToken={1} />);
+    expect(off.get).not.toHaveBeenCalled();
     expect(container.textContent).toBe('');
+    cleanup();
+
+    const real404 = apiWith(new ApiError('Cutoff notices are switched off for this company.', 404));
+    render(<TimekeepingCutoffPanel cutoffApi={real404} enabled />);
+    expect(await screen.findByText('Cutoff notices are switched off for this company.')).toBeTruthy();
+    expect(real404.get).toHaveBeenCalledTimes(1);
   });
 
   it('counts the whole company for operators and the review scope for everyone else', async () => {
