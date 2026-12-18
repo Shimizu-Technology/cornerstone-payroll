@@ -83,6 +83,7 @@ const PayrollItemDetail = lazyPage(() => import('@/pages/payroll-items/PayrollIt
 const Reports = lazyPage(() => import('@/pages/Reports').then((module) => ({ default: module.Reports })));
 const OverridesReport = lazyPage(() => import('@/pages/OverridesReport'));
 const ClientProfitability = lazyPage(() => import('@/pages/ClientProfitability').then((module) => ({ default: module.ClientProfitability })));
+const CheckCatchUp = lazyPage(() => import('@/pages/check-catch-up/CheckCatchUp'));
 const ChecksPayments = lazyPage(() => import('@/pages/ChecksPayments').then((module) => ({ default: module.ChecksPayments })));
 import { ClientGrant, ClientSupportView } from '@/support/ClientSupportView';
 import { StartSupportView } from '@/support/StartSupportView';
@@ -532,6 +533,7 @@ function AppRoutes() {
           <Route path="year-end" element={<StaffOnlyRoute><YearEndChecklist /></StaffOnlyRoute>} />
         </Route>
         <Route path="historical-payroll" element={<HistoricalPayrollRoute><HistoricalPayroll /></HistoricalPayrollRoute>} />
+        <Route path="checks-payments/catch-up" element={<CapabilityRoute capability="catch_up_checks" requireCompany><CheckCatchUp /></CapabilityRoute>} />
         <Route path="checks-payments" element={<StaffOnlyRoute><ChecksPayments /></StaffOnlyRoute>} />
         <Route path="checks-payments/saved-payees" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><SavedPayeesTemplates /></CapabilityRoute></StaffOnlyRoute>} />
         <Route path="pay-periods/:id/form-500" element={<StaffOnlyRoute><Form500Page /></StaffOnlyRoute>} />

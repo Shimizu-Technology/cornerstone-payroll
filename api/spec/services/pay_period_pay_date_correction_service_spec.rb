@@ -45,6 +45,28 @@ RSpec.describe PayPeriodPayDateCorrectionService do
     expect(payroll_item.reload.attributes.slice(*before_values.keys)).to eq(before_values)
   end
 
+  it "moves only active unpaid checks and preserves the caught-up date and reversal digest" do
+    old_date = pay_period.pay_date
+    new_date = old_date + 1
+    attrs = { company:, pay_period:, payment_date: old_date }
+    unpaid = create(:non_employee_check, **attrs)
+    paid = create(:non_employee_check, **attrs, printed_at: Time.current, paid_at: Time.current, paid_by: actor)
+    voided = create(:non_employee_check, **attrs, voided: true)
+    caught = create(:non_employee_check, **attrs)
+    workflow = CheckCatchUps::Workflow.new(company:, actor:)
+    draft = workflow.preview!(cutoff: PayrollBusinessClock.today)
+    preview = workflow.save!(preview_id: draft.id, selections: [ { id: caught.id, assumed_date: old_date } ])
+    record = workflow.execute!(preview_id: preview.id, confirmed_by: "staff", note: "Paper log").sole
+
+    result = described_class.call(pay_period:, new_pay_date: new_date, reason: "Clerical error", actor:)
+    expect(result.non_employee_checks_updated).to eq(1)
+    expect(unpaid.reload.payment_date).to eq(new_date)
+    expect([ paid, voided, caught ].map { |check| check.reload.payment_date }).to all(eq(old_date))
+    expect(CheckCatchUps::Selection.digest(caught)).to eq(record.recorded_digest)
+    workflow.reverse!(id: record.id, reason: "Wrong check")
+    expect(caught.reload.paid_at).to be_nil
+  end
+
   it "does not touch liability history for a no-op correction" do
     PayrollLiabilityPostingService.post!(pay_period: pay_period, actor: actor)
 

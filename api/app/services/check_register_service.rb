@@ -1,13 +1,15 @@
 # frozen_string_literal: true
 
 class CheckRegisterService
+  STATUSES = (CheckReconciliationStatus::STATUSES + %w[not_reconcilable]).freeze
+
   def initialize(company:, from:, to:, status: nil)
     @company = company
     @from = Date.iso8601(from.to_s)
     @to = Date.iso8601(to.to_s)
     @status = status.to_s.presence
     raise ReportValidationError, "End date must be on or after start date" if @to < @from
-    if @status && !CheckReconciliationStatus::STATUSES.include?(@status)
+    if @status && !STATUSES.include?(@status)
       raise ReportValidationError, "Check status is invalid"
     end
   rescue Date::Error
@@ -46,14 +48,15 @@ class CheckRegisterService
       .where(company_id: company.id, payment_method: "check")
       .without_externally_paid_remittances
       .where.not(id: NonEmployeeCheckSupersession.select(:non_employee_check_id))
-      .where.not(check_number: [ nil, "" ])
+      .where("NULLIF(btrim(check_number), '') IS NOT NULL OR id IN (?)",
+        CheckCatchUp.current.where(company_id: company.id).select(:non_employee_check_id))
       .where(<<~SQL.squish, from, to)
         COALESCE(
           payment_date,
           (created_at AT TIME ZONE 'UTC' AT TIME ZONE 'Pacific/Guam')::date
         ) BETWEEN ? AND ?
       SQL
-      .includes(:pay_period, :paid_by, { check_reconciliation_events: :recorded_by })
+      .includes(:pay_period, :paid_by, :current_catch_up, { check_reconciliation_events: :recorded_by })
       .map { |check| build_non_employee_row(check) }
   end
 
@@ -86,7 +89,7 @@ class CheckRegisterService
       register_date: check.payment_date || check.pay_period&.pay_date || PayrollBusinessClock.date_for(check.created_at),
       issued_on: check.payment_date,
       issued_by: check.paid_by&.name,
-      issuance_method: "payment_confirmation",
+      issuance_method: check.caught_up? ? "catch_up" : "payment_confirmation",
       issuance_reference: check.confirmation_number,
       previous_check_numbers: []
     )
@@ -97,6 +100,7 @@ class CheckRegisterService
       .select { |event| event.check_number == source.check_number }
       .max_by { |event| [ event.created_at, event.id ] }
     payment_status = CheckReconciliationStatus.for(source)
+    payment_status = "not_reconcilable" if source.check_number.blank? && payment_status != "voided"
 
     {
       source_type: source_type,
@@ -131,6 +135,7 @@ class CheckRegisterService
   end
 
   def reconciliation_status(payment_status)
+    return "not_reconcilable" if payment_status == "not_reconcilable"
     return "reconciled" if payment_status.in?(%w[cleared voided])
     return "action_required" if payment_status == "replacement_required"
 
@@ -145,7 +150,7 @@ class CheckRegisterService
       reconciled_count: rows.count { |row| row[:reconciliation_status] == "reconciled" },
       outstanding_count: rows.count { |row| row[:reconciliation_status] == "outstanding" },
       action_required_count: rows.count { |row| row[:reconciliation_status] == "action_required" },
-      by_status: CheckReconciliationStatus::STATUSES.to_h do |key|
+      by_status: STATUSES.to_h do |key|
         values = statuses.fetch(key, [])
         [ key, { count: values.size, amount: values.sum { |row| row[:amount] } } ]
       end

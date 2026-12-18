@@ -132,6 +132,7 @@ export const STAFF_ROUTE_OBJECTS: RouteObject[] = [
   { path: '/historical-payroll' },
   { path: '/checks-payments' },
   { path: '/checks-payments/saved-payees' },
+  { path: '/checks-payments/catch-up' },
   { path: '/pay-periods/:id/form-500' },
   { path: '/payroll/run' },
   { path: '/reports' },

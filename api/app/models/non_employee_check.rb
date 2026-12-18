@@ -43,6 +43,8 @@ class NonEmployeeCheck < ApplicationRecord
   has_many :payroll_liability_check_allocations,
            inverse_of: :non_employee_check,
            dependent: :restrict_with_error
+  has_many :check_catch_ups, dependent: :restrict_with_error
+  has_one :current_catch_up, -> { current }, class_name: "CheckCatchUp"
   has_one :non_employee_check_supersession, dependent: :restrict_with_error
   has_many :check_reconciliation_events, dependent: :restrict_with_error
   has_many :remittance_settlement_applications, dependent: :restrict_with_error
@@ -87,10 +89,15 @@ class NonEmployeeCheck < ApplicationRecord
     where.not(id: RemittanceSettlementApplication.active.joins(:settlement)
       .where(remittance_settlements: { payer: %w[client other] }).select(:non_employee_check_id))
   }
+  scope :without_catch_ups, -> { where.not(id: CheckCatchUp.current.select(:non_employee_check_id)) }
   scope :printed, -> { where.not(printed_at: nil) }
   scope :unprinted, -> { where(printed_at: nil, voided: false) }
   scope :standalone, -> { where(pay_period_id: nil) }
   scope :by_type, ->(type) { where(check_type: type) }
+
+  def caught_up?
+    paid_at.present? && (issued_outside_app? || current_catch_up.present?)
+  end
 
   def printed?
     printed_at.present?
@@ -105,6 +112,9 @@ class NonEmployeeCheck < ApplicationRecord
 
     self.class.transaction do
       lock_check_write!
+      lock!
+      raise PaymentStateError, "Historical checks cannot be prepared" if caught_up?
+
       update_columns(prepared_at: Time.current, prepared_source_updated_at: updated_at)
     end
   end
@@ -140,6 +150,7 @@ class NonEmployeeCheck < ApplicationRecord
     self.class.transaction do
       lock_check_write!
       with_lock do
+        raise ArgumentError, "Historical checks cannot be printed" if caught_up?
         raise ArgumentError, "Cannot print a voided check" if voided?
         raise ArgumentError, "This software check is superseded by a payroll check" if non_employee_check_supersession
         raise ArgumentError, "Only check payments can be printed" unless payment_method == "check"
@@ -395,7 +406,7 @@ class NonEmployeeCheck < ApplicationRecord
     if paid_at.present?
       errors.add(:payment_date, "is required for a paid payment") if payment_date.blank?
       errors.add(:paid_by, "is required for a paid payment") if paid_by.blank?
-      if payment_method == "check" && printed_at.blank? && prepared_at.blank?
+      if payment_method == "check" && printed_at.blank? && prepared_at.blank? && !issued_outside_app?
         errors.add(:base, "A generated check package is required before a check can be paid")
       end
       if payment_method.in?(%w[ach eftps wire card]) && confirmation_number.to_s.strip.blank?
