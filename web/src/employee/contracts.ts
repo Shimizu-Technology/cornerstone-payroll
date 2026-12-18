@@ -1310,6 +1310,12 @@ export interface PhoneClockState {
   serverNow: string;
   /** Browser time (ms) when this response was received; pairs with `serverNow` so a cached remount still reads the right offset. */
   observedAtMs: number;
+  /**
+   * performance.now() when this response was received, when available. Time
+   * since then is measured on this monotonic clock, so changing the phone's
+   * clock mid-shift can't move a running timer.
+   */
+  observedAtMonotonicMs?: number;
   localDate: string;
   activeShift: ClockShift | null;
   recentShifts: ClockShift[];
@@ -1497,6 +1503,27 @@ export function parseClockException(value: unknown): ClockShiftException | null 
     authorizationStatus,
     effectiveEligible: bool(row.effective_eligible),
   };
+}
+
+/** performance.now(), or null where the browser has no monotonic clock. */
+export function monotonicNowMs(): number | null {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : null;
+}
+
+/**
+ * The server's "now": its timestamp from the last read plus the time elapsed
+ * since, measured on the monotonic clock so a phone clock changed mid-shift
+ * can't move it. Without a monotonic reading it falls back to the device
+ * clock's fixed offset from the server.
+ */
+export function serverNowMs(state: { serverNow: string; observedAtMs: number; observedAtMonotonicMs?: number }): number {
+  const server = Date.parse(state.serverNow);
+  if (Number.isNaN(server)) return Date.now();
+  const monotonic = monotonicNowMs();
+  if (monotonic !== null && typeof state.observedAtMonotonicMs === 'number') {
+    return server + Math.max(0, monotonic - state.observedAtMonotonicMs);
+  }
+  return server + (Date.now() - state.observedAtMs);
 }
 
 export function parseClockRecovery(value: unknown): ClockRecoveryEvent | null {
@@ -1803,6 +1830,7 @@ export function parseClockState(data: unknown): PhoneClockState | null {
     timezone: text(body.timezone) ?? 'Pacific/Guam',
     serverNow,
     observedAtMs: Date.now(),
+    ...(monotonicNowMs() !== null ? { observedAtMonotonicMs: monotonicNowMs()! } : {}),
     localDate,
     activeShift: parseClockShift(body.active_shift),
     recentShifts: list(body.recent_shifts, 'recent_shifts').flatMap((item) => parseClockShift(item) ?? []),

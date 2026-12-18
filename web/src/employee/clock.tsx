@@ -39,7 +39,7 @@ import type {
   PhoneClockActionResult,
   PhoneClockState,
 } from './contracts';
-import { isClockReviewException } from './contracts';
+import { isClockReviewException, serverNowMs } from './contracts';
 import { useReadySession } from './contexts';
 import { PhoneCutoffNoticeBlock } from './cutoffNotice';
 import { focusHeadingOnNextScreen } from './focus';
@@ -332,21 +332,21 @@ function formatDuration(seconds: number | null): string | null {
   return `${hours}h ${minutes}m`;
 }
 
-/** The browser's offset from the server clock, so a skewed phone clock never moves a timer. */
-function serverOffsetMs(serverNow: string, observedAtMs: number): number {
-  const server = Date.parse(serverNow);
-  return Number.isNaN(server) ? 0 : server - observedAtMs;
-}
+type ServerClock = Pick<PhoneClockState, 'serverNow' | 'observedAtMs' | 'observedAtMonotonicMs'>;
 
-/** Server-corrected "now", ticking every `intervalMs`. */
-function useServerNowMs(serverNow: string, observedAtMs: number, intervalMs = 15_000): number {
-  const offsetMs = useMemo(() => serverOffsetMs(serverNow, observedAtMs), [serverNow, observedAtMs]);
-  const [now, setNow] = useState(() => Date.now() + offsetMs);
+/** Server time (see serverNowMs), ticking every `intervalMs`. */
+function useServerNowMs(clock: ServerClock, intervalMs = 15_000): number {
+  const { serverNow, observedAtMs, observedAtMonotonicMs } = clock;
+  const read = useCallback(
+    () => serverNowMs({ serverNow, observedAtMs, observedAtMonotonicMs }),
+    [serverNow, observedAtMs, observedAtMonotonicMs],
+  );
+  const [now, setNow] = useState(read);
   useEffect(() => {
-    setNow(Date.now() + offsetMs);
-    const id = window.setInterval(() => setNow(Date.now() + offsetMs), intervalMs);
+    setNow(read());
+    const id = window.setInterval(() => setNow(read()), intervalMs);
     return () => window.clearInterval(id);
-  }, [offsetMs, intervalMs]);
+  }, [read, intervalMs]);
   return now;
 }
 
@@ -379,8 +379,8 @@ function shiftTimesAt(shift: ClockShift, nowMs: number): { workedSeconds: number
 }
 
 /** The prominent running total on the active clock card. */
-function WorkedTimer({ shift, serverNow, observedAtMs }: { shift: ClockShift; serverNow: string; observedAtMs: number }): ReactElement {
-  const nowMs = useServerNowMs(serverNow, observedAtMs);
+function WorkedTimer({ shift, clock }: { shift: ClockShift; clock: ServerClock }): ReactElement {
+  const nowMs = useServerNowMs(clock);
   const times = shiftTimesAt(shift, nowMs);
   const onBreak = times.breakSeconds !== null;
   return (
@@ -1361,7 +1361,7 @@ function ClockActionControls({
   // accidental-stop check), with a way to record an earlier real stop.
   const requestClockOut = (endBreakToo: boolean): void => {
     if (!active) return;
-    const times = shiftTimesAt(active, Date.now() + serverOffsetMs(data.serverNow, data.observedAtMs));
+    const times = shiftTimesAt(active, serverNowMs(data));
     if (times.workedSeconds < SHORT_SHIFT_SECONDS || times.elapsedSeconds > LONG_SHIFT_SECONDS) {
       setStopCheck({ endBreak: endBreakToo, workedSeconds: times.workedSeconds, elapsedSeconds: times.elapsedSeconds });
       return;
@@ -1399,7 +1399,7 @@ function ClockActionControls({
 
       {active ? (
         <div className="space-y-1">
-          <WorkedTimer shift={active} serverNow={data.serverNow} observedAtMs={data.observedAtMs} />
+          <WorkedTimer shift={active} clock={data} />
           <p className="font-semibold text-neutral-900">
             Started {formatClockDateTime(active.clockedInAt, active.timezone)}
           </p>
@@ -2555,7 +2555,7 @@ function ManualRecoveryCard({
       setError(completedWork ? 'Enter the date and the time you started.' : 'Enter a valid Guam clock-in date and time.');
       return;
     }
-    if (completedWork && Date.parse(outIso) > Date.now() + serverOffsetMs(data.serverNow, data.observedAtMs)) {
+    if (completedWork && Date.parse(outIso) > serverNowMs(data)) {
       setError("That end time hasn't happened yet. For work you're doing now, use Clock in.");
       return;
     }

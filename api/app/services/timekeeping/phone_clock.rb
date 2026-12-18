@@ -546,6 +546,24 @@ module Timekeeping
           )
         end
 
+        # A named break that is no longer open means the worker's screen is
+        # stale: refuse rather than clock out as if the break never mattered.
+        if ending_break && requested_break_id && !shift.on_break?
+          next record_rejected_outcome!(
+            action_type: "clock_out",
+            code: "not_on_break",
+            message: "You are not currently on a break.",
+            details: { "active_shift" => serialize_shift(shift) },
+            company: locked_company,
+            subject: subject,
+            employee: fresh_employee,
+            user: fresh_user,
+            link: fresh_link,
+            action_key: key,
+            fingerprint: fingerprint
+          )
+        end
+
         closed_break = nil
         if ending_break && shift.on_break?
           closing = close_active_break_for_clock_out!(
@@ -1267,6 +1285,10 @@ module Timekeeping
         end
         if parsed_out_at < parsed_in_at
           raise ValidationError.new("invalid_recovery_interval", "Recovered clock-out time cannot be earlier than clock-in time.")
+        end
+        # Logged work is a real stretch of work: an end equal to its start is a mistake.
+        if completed_work && parsed_out_at == parsed_in_at
+          raise ValidationError.new("invalid_recovery_interval", "The end time must be after the start time.")
         end
         if (parsed_out_at - parsed_in_at) > MAX_RECOVERY_SHIFT_SECONDS
           raise ValidationError.new("invalid_recovery_interval", "Recovered shift cannot exceed 24 hours.")

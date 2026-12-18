@@ -8,6 +8,7 @@ vi.hoisted(() => {
 });
 
 import EmployeeApp from '../EmployeeApp';
+import { serverNowMs } from './contracts';
 
 interface RouteContext {
   method: string;
@@ -391,5 +392,28 @@ describe('phone clock UX pack (AP-3)', () => {
     expect(within(rows[0]).getByText('Logged work')).toBeTruthy();
     expect(within(rows[0]).queryByText('Manual recovery')).toBeNull();
     expect(within(rows[1]).getByText('Manual recovery')).toBeTruthy();
+  });
+
+  describe('server time for the timer and checks', () => {
+    const serverNow = '2026-12-06T10:00:00+10:00';
+    const server = Date.parse(serverNow);
+    afterEach(() => vi.restoreAllMocks());
+
+    it('counts elapsed time on the monotonic clock, so a phone clock jump does not move it', () => {
+      vi.spyOn(performance, 'now').mockReturnValue(500 + 90_000);
+      // The phone clock jumped three hours forward after the read.
+      vi.spyOn(Date, 'now').mockReturnValue(1_000 + 3 * 3600 * 1000);
+      expect(serverNowMs({ serverNow, observedAtMs: 1_000, observedAtMonotonicMs: 500 })).toBe(server + 90_000);
+    });
+
+    it('never runs backwards when the monotonic reading is behind', () => {
+      vi.spyOn(performance, 'now').mockReturnValue(100);
+      expect(serverNowMs({ serverNow, observedAtMs: 1_000, observedAtMonotonicMs: 500 })).toBe(server);
+    });
+
+    it('falls back to the device clock offset without a monotonic reading', () => {
+      vi.spyOn(Date, 'now').mockReturnValue(1_000 + 60_000);
+      expect(serverNowMs({ serverNow, observedAtMs: 1_000 })).toBe(server + 60_000);
+    });
   });
 });

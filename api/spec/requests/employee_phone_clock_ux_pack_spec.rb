@@ -174,6 +174,48 @@ RSpec.describe "Employee phone clock UX pack: end break & clock out, logged comp
         expect(response.parsed_body).not_to have_key("break")
       end
     end
+
+    it "refuses a named break that already ended, and still replays a real End break & clock out" do
+      shift_id = break_id = nil
+      travel_to(guam.parse("2026-12-06 08:00:00")) do
+        post_json("/api/v1/employee/clock/in", { action_key: "ux4-in" })
+        shift_id = response.parsed_body.dig("shift", "id")
+      end
+      travel_to(guam.parse("2026-12-06 10:00:00")) do
+        post_json("/api/v1/employee/clock/breaks/start", { action_key: "ux4-rest", break_type: "paid_rest" })
+        break_id = response.parsed_body.dig("break", "id")
+      end
+      travel_to(guam.parse("2026-12-06 10:10:00")) do
+        post_json("/api/v1/employee/clock/breaks/end", { action_key: "ux4-back" })
+        expect(response).to have_http_status(:ok), response.body
+      end
+
+      travel_to(guam.parse("2026-12-06 11:00:00")) do
+        post_json("/api/v1/employee/clock/out", { action_key: "ux4-stale", end_active_break: true, break_id: break_id })
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body).to include("code" => "not_on_break", "error" => "You are not currently on a break.")
+        expect(response.parsed_body.dig("active_shift", "id")).to eq(shift_id)
+        in_tenant { expect(TimekeepingShift.find(shift_id)).to have_attributes(status: "working", clocked_out_at: nil) }
+      end
+
+      lunch_id = nil
+      travel_to(guam.parse("2026-12-06 12:00:00")) do
+        post_json("/api/v1/employee/clock/breaks/start", { action_key: "ux4-lunch", break_type: "unpaid_meal" })
+        lunch_id = response.parsed_body.dig("break", "id")
+      end
+      params = { action_key: "ux4-out", end_active_break: true, break_id: lunch_id, fully_relieved: true }
+      travel_to(guam.parse("2026-12-06 12:40:00")) do
+        post_json("/api/v1/employee/clock/out", params)
+        expect(response).to have_http_status(:ok), response.body
+      end
+      # A retry after the break and the shift have both closed replays the saved result.
+      travel_to(guam.parse("2026-12-06 12:45:00")) do
+        post_json("/api/v1/employee/clock/out", params)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        expect(response.parsed_body.dig("break", "id")).to eq(lunch_id)
+      end
+    end
   end
 
   describe "Log completed work" do
@@ -210,6 +252,21 @@ RSpec.describe "Employee phone clock UX pack: end break & clock out, logged comp
         get "/api/v1/employee/clock", headers: auth_headers
         recent = response.parsed_body["recent_shifts"].find { |row| row["id"] == shift_id }
         expect(recent.dig("recoveries", 0, "entry_kind")).to eq("completed_work")
+      end
+    end
+
+    it "refuses an end equal to the start without writing anything" do
+      travel_to(guam.parse("2026-12-06 18:00:00")) do
+        post_json("/api/v1/employee/clock/recoveries", {
+          action_key: "cw-zero", recovery_kind: "completed_work",
+          clocked_in_at: "2026-12-06T09:00:00+10:00", clocked_out_at: "2026-12-06T09:00:00+10:00"
+        })
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["code"]).to eq("invalid_recovery_interval")
+      end
+      in_tenant do
+        expect(TimekeepingShift.where(company_id: company.id).count).to eq(0)
+        expect(TimekeepingRecoveryEvent.where(company_id: company.id).count).to eq(0)
       end
     end
 
