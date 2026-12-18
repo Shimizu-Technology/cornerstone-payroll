@@ -45,7 +45,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "app/models/payroll_item.rb#record_reviewed_delivery!" => [ 1, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/models/payroll_item.rb#void!" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/services/check_catch_ups/workflow.rb#record!" => [ 1, "spec/requests/api/v1/admin/check_catch_ups_spec.rb" ],
-    "app/services/check_number_batch_correction_service.rb#call" => [ 2, "spec/requests/check_numbers_spec.rb" ],
+    "app/services/check_number_batch_correction_service.rb#apply_under_lock!" => [ 2, "spec/requests/check_numbers_spec.rb" ],
     "app/services/check_number_batch_correction_service.rb#record_change!" => [ 1, "spec/requests/check_numbers_spec.rb" ],
     "app/services/check_number_correction_service.rb#call" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/services/issue_corrective_paycheck_service.rb#create_supplemental_fit_check!" =>
