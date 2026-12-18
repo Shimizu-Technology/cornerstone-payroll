@@ -1191,6 +1191,11 @@ module Api
             return render json: proof, status: proof.key?(:error) ? :unprocessable_entity : :ok
           end
 
+          caught_up = CheckCatchUp.current.where(company_id: @pay_period.company_id, pay_period_id: @pay_period.id)
+          if existing&.paid_at || caught_up.exists?(non_employee_check_id: NonEmployeeCheck.active.select(:id))
+            return render json: { error: "FIT was already paid. Review the existing payment." }, status: :unprocessable_entity
+          end
+
           if existing
             PayrollLiabilityFitPaymentConnector.connect!(
               non_employee_check: existing,
@@ -1425,7 +1430,7 @@ module Api
           NonEmployeeCheck.transaction do
             check.lock_check_write!
             check.lock!
-            next if check.check_number.present?
+            next if check.paid_at || check.check_number.present?
 
             check.update!(check_number: check.company.next_check_number!)
             assigned = true

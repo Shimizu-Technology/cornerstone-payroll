@@ -43,6 +43,7 @@ class FirstHawaiianFourUpCheckGenerator
     :date,
     :memo,
     :voided,
+    :historical,
     keyword_init: true
   )
 
@@ -207,6 +208,7 @@ class FirstHawaiianFourUpCheckGenerator
     draw_text_field(pdf, :check_face, :amount_words, slot_bottom, NumberToWords.convert(entry.amount))
     draw_text_field(pdf, :check_face, :memo, slot_bottom, entry.memo.to_s)
 
+    HistoricalCheckWatermark.draw(pdf, x: 170, y: slot_bottom + SLOT_HEIGHT / 2, width: PAGE_WIDTH - 170) if entry.historical
     draw_text_field(pdf, :register, :date, slot_bottom, format_date(entry.date))
     draw_text_field(pdf, :register, :payee, slot_bottom, entry.payee)
     draw_text_field(pdf, :register, :memo, slot_bottom, entry.memo.to_s)
@@ -256,6 +258,7 @@ class FirstHawaiianFourUpCheckGenerator
       amount: check.amount,
       date: check.effective_payment_date,
       memo: check.memo.presence || check.description.presence || check.check_type.to_s.titleize,
+      historical: check.caught_up?,
       voided: check.voided?
     )
   end

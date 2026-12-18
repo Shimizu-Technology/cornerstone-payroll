@@ -1671,6 +1671,14 @@ Rails.application.routes.draw do
           end
         end
 
+        resources :check_catch_ups, only: [] do
+          collection do
+            post :preview
+            post :save_preview
+            post :execute
+          end
+          post :reverse, on: :member
+        end
         resources :non_employee_checks, except: [ :new, :edit ] do
           collection do
             post :batch_pdf

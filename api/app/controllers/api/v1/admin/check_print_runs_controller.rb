@@ -75,7 +75,7 @@ module Api
           unless data.bytesize == @run.byte_size && Digest::SHA256.hexdigest(data) == @run.sha256
             return render json: { error: "The generated check package failed its integrity check" }, status: :unprocessable_entity
           end
-          release_ready!(locked: true) if guarded
+          release_ready!(locked: true) if guarded || @run.manifest.any? { |entry| entry["source_type"] == "non_employee_check" }
 
           send_data data,
                     filename: @run.filename,
@@ -116,6 +116,10 @@ module Api
           ids = @run.manifest.select { |entry| entry["source_type"] == "payroll_item" }.map { |entry| entry["source_id"] }
           CheckPrintRun.transaction do
             CheckWriteLock.lock!(company_id: @run.company_id, pay_period_ids: [ @run.pay_period_id ]) if locked
+            check_ids = @run.manifest.filter_map { |entry| entry["source_id"] if entry["source_type"] == "non_employee_check" }
+            if CheckCatchUp.current.exists?(company_id: current_company_id, non_employee_check_id: check_ids)
+              raise ArgumentError, "This package contains a historical check. Generate a new package."
+            end
             PayrollSourceFreshness.fence_release!(@run.pay_period) do
               items = PayrollItem.where(id: ids, company_id: current_company_id).order(:id).to_a
               check = -> { items.each { |item| item.ensure_financial_source_payment_ready! unless item.voided? } }

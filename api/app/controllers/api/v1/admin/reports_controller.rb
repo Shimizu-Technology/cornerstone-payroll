@@ -1151,7 +1151,7 @@ module Api
           saved = pp.transmittal
           live_check_numbers = items.not_voided.where.not(check_number: nil).pluck(:check_number).map(&:to_s).sort_by { |number| [ number.match?(/\A\d+\z/) ? 0 : 1, number.to_i, number ] }
           check_numbers = saved&.payroll_check_numbers.nil? ? live_check_numbers : Array(saved&.payroll_check_numbers)
-          ne_checks = pp.non_employee_checks.active.order(:id)
+          ne_checks = pp.non_employee_checks.active.without_catch_ups.order(:id)
 
           total_fit  = items.sum { |item| item.total_income_tax_withheld }
           emp_ss     = items.sum(:social_security_tax)

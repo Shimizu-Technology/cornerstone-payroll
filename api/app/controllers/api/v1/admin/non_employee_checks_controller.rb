@@ -34,7 +34,7 @@ module Api
           # only an `id → count` map in a single grouped query, then pass
           # those counts into `check_payload` via `edit_count:`.
           checks = NonEmployeeCheck.where(company_id: current_company_id)
-            .includes(:pay_period, :created_by, :paid_by, :line_items, :payroll_liability_check_allocations, :non_employee_check_supersession, :remittance_settlement_applications)
+            .includes(:pay_period, :created_by, :paid_by, :current_catch_up, :line_items, :payroll_liability_check_allocations, :non_employee_check_supersession, :remittance_settlement_applications)
 
           checks = checks.where(pay_period_id: params[:pay_period_id]) if params[:pay_period_id].present?
           checks = checks.standalone if params[:standalone] == "true"
@@ -307,6 +307,9 @@ module Api
                 status: :unprocessable_entity
             end
 
+            if CheckCatchUp.exists?(non_employee_check_id: @check.id)
+              return render json: { error: "Keep this payment for its catch-up history" }, status: :unprocessable_entity
+            end
             if @check.paid_at.present?
               return render json: { error: "Void a paid payment instead of deleting it" }, status: :unprocessable_entity
             end
@@ -401,6 +404,7 @@ module Api
             combine_pdfs(checks.map { |check| NonEmployeeCheckGenerator.new(check, company: render_company).generate })
           end
 
+          verify_live_checks!(checks)
           send_data pdf_data,
             type: "application/pdf",
             disposition: "attachment",
@@ -449,6 +453,7 @@ module Api
             filename = generator.filename
           end
 
+          verify_live_checks!([ @check ]) unless @check.caught_up?
           send_data pdf_data,
             type: "application/pdf",
             disposition: "inline",
@@ -479,10 +484,21 @@ module Api
           ).apply_to(company)
         end
 
+        # Rendering can outlive a concurrent catch-up. Check again after
+        # rendering, under the same lock as the payment writer.
+        def verify_live_checks!(checks)
+          NonEmployeeCheck.transaction do
+            CheckWriteLock.lock!(company_id: current_company_id, pay_period_ids: checks.map(&:pay_period_id))
+            if CheckCatchUp.current.exists?(company_id: current_company_id, non_employee_check_id: checks.map(&:id))
+              raise ArgumentError, "A check became historical. Refresh the preview."
+            end
+          end
+        end
+
         def printable_batch_checks(include_printed: true)
           scope = NonEmployeeCheck
             .where(company_id: current_company_id)
-            .active
+            .active.without_catch_ups
             .where(payment_method: "check")
             .where.not(check_number: [ nil, "" ])
             .includes(:company, :pay_period, :line_items)
@@ -638,6 +654,8 @@ module Api
             effective_payment_date: check.effective_payment_date,
             confirmation_number: check.confirmation_number,
             payment_method: check.payment_method,
+            issued_outside_app: check.issued_outside_app?,
+            catch_up: check.current_catch_up&.as_json(only: %i[id confirmed_by note assumed_date original_date recorded_by_id created_at]),
             paid_at: check.paid_at,
             paid_by_id: check.paid_by_id,
             paid_by_name: check.paid_by&.name,

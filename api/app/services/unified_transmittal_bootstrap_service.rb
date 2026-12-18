@@ -71,7 +71,7 @@ class UnifiedTransmittalBootstrapService
 
   def source_specs(period)
     payroll_items = period.payroll_items.financially_reportable.reportable.includes(:employee).order(:id).to_a
-    non_employee_checks = period.non_employee_checks.active.order(:id).to_a
+    non_employee_checks = period.non_employee_checks.active.without_catch_ups.order(:id).to_a
 
     payroll_check_specs(payroll_items.reject(&:voided?)) +
       non_employee_check_specs(non_employee_checks) +

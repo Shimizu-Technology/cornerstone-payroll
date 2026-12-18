@@ -205,7 +205,11 @@ module RemittanceSettlements
       scope = NonEmployeeCheck.active.where(company_id: company.id)
         .where.not(check_type: "contractor")
         .where("LOWER(btrim(regexp_replace(payable_to, '\\s+', ' ', 'g'))) = ?", payable_to.squish.downcase)
-      legacy = scope.where(id: @instrument_check_id).where.not(paid_at: nil) if @instrument_check_id
+      legacy = if @instrument_check_id
+        scope.where(id: @instrument_check_id).where.not(paid_at: nil)
+      elsif attributes.values_at(:payer, :method) == [ "cornerstone", "check" ] && attributes[:reference].present?
+        scope.where(check_number: attributes[:reference], id: CheckCatchUp.current.select(:non_employee_check_id))
+      end
       scope = scope.where(paid_at: nil)
       reservations = scope.where(id: allocated_ids)
       fit_period_ids = @line_amounts.keys.filter_map { |period_id, category| period_id if category == FitCheckStatus::FIT_CATEGORY }
@@ -240,8 +244,13 @@ module RemittanceSettlements
         next false if @instrument_check_id && check.id.to_s != @instrument_check_id.to_s
 
         if check.payment_method == "check"
-          check.check_number.present? && check.check_number == attributes[:reference] &&
-            (check.printed? || (check.prepared? && CheckPackagePreparation.current_for?(check)))
+          if check.check_number.blank?
+            check.caught_up? && check.id == @instrument_check_id && attributes[:evidence_kind] == "independently_verified" &&
+              attributes[:verification_source].present?
+          else
+            check.check_number == attributes[:reference] &&
+              (check.caught_up? || check.printed? || (check.prepared? && CheckPackagePreparation.current_for?(check)))
+          end
         elsif check.payment_method.in?(RemittanceSettlement::ELECTRONIC_METHODS)
           if check.confirmation_number.present?
             check.confirmation_number == attributes[:reference]
