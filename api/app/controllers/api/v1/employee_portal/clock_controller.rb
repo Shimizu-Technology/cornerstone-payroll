@@ -38,7 +38,11 @@ module Api
           input = request.request_parameters
           result = phone_clock.clock_out!(
             action_key: extract_action_key!,
-            shift_id: input["shift_id"]
+            shift_id: input["shift_id"],
+            end_active_break: input["end_active_break"],
+            break_id: input["break_id"],
+            fully_relieved: input["fully_relieved"],
+            interrupted: input["interrupted"]
           )
           skip_default_audit_log!
           response.headers["X-Idempotent-Replay"] = "true" if result.replayed
