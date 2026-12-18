@@ -97,6 +97,10 @@ describe('TemplatePicker', () => {
 
   it('clears the prefill when "No template" is chosen', async () => {
     const onPrefill = vi.fn();
+    mocks.prefill.mockResolvedValueOnce({ prefill: prefill({
+      check_payment_template_id: 2, check_payee_id: 2, payable_to: 'Island Power Co', check_type: 'vendor',
+      payment_period_type: 'none', tax_year: null, tax_month: null, memo: null, period_defaulted: false,
+    }) });
     render(<TemplatePicker onPrefill={onPrefill} />);
     await waitFor(() => expect(picker().disabled).toBe(false));
     fireEvent.change(picker(), { target: { value: '2' } });
@@ -150,6 +154,32 @@ describe('TemplatePicker', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('This template is now for a different payee');
     expect(onPrefill).not.toHaveBeenCalledWith(expect.objectContaining({ payable_to: 'Treasurer of Guam' }));
     expect(screen.getByRole('button', { name: 'Refresh templates' })).toBeTruthy();
+  });
+
+  it('with no payee filter, refuses a prefill for another payee than the one the template is listed under', async () => {
+    const onPrefill = vi.fn();
+    // "GRT monthly" is listed under Treasurer of Guam; the response says Island Power Co.
+    mocks.prefill.mockResolvedValueOnce({ prefill: prefill({ check_payment_template_id: 1, check_payee_id: 2, payable_to: 'Island Power Co' }) });
+    render(<TemplatePicker onPrefill={onPrefill} />);
+    await waitFor(() => expect(picker().disabled).toBe(false));
+    fireEvent.change(picker(), { target: { value: '1' } });
+    expect((await screen.findByRole('alert')).textContent).toContain('This template is now for a different payee');
+    expect(onPrefill).not.toHaveBeenCalledWith(expect.objectContaining({ payable_to: 'Island Power Co' }));
+    expect(screen.queryByText(/Memo “November 2026 GRT”/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Refresh templates' })).toBeTruthy();
+  });
+
+  it('with no payee filter, clears a delivered prefill when a later response moves the template to another payee', async () => {
+    const onPrefill = vi.fn();
+    render(<TemplatePicker onPrefill={onPrefill} />);
+    await waitFor(() => expect(picker().disabled).toBe(false));
+    fireEvent.change(picker(), { target: { value: '1' } });
+    await waitFor(() => expect(onPrefill).toHaveBeenLastCalledWith(expect.objectContaining({ check_payee_id: 1 })));
+    mocks.prefill.mockResolvedValueOnce({ prefill: prefill({ check_payee_id: 2, payable_to: 'Island Power Co', tax_month: 10, memo: 'October 2026 GRT' }) });
+    fireEvent.change(screen.getByLabelText('Month'), { target: { value: '10' } });
+    await screen.findByRole('alert');
+    expect(onPrefill).toHaveBeenLastCalledWith(null);
+    expect(onPrefill).not.toHaveBeenCalledWith(expect.objectContaining({ payable_to: 'Island Power Co' }));
   });
 
   it('clears a delivered prefill when a later response is for a different payee', async () => {

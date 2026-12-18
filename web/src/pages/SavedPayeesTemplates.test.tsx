@@ -410,6 +410,119 @@ describe('Saved payees & templates', () => {
     expect(mocks.templates.create).not.toHaveBeenCalled();
   });
 
+  /** Opens "Add template", names it, and tries an inline add of a new payee. */
+  async function startInlineAdd() {
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.click(screen.getByRole('button', { name: /Add template/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Water bill' } });
+    const payeeField = within(dialog).getByRole('combobox', { name: 'Payee' }) as HTMLInputElement;
+    fireEvent.focus(payeeField);
+    await within(dialog).findByRole('option', { name: /Treasurer of Guam/ });
+    fireEvent.change(payeeField, { target: { value: 'Harbor Water Works' } });
+    fireEvent.click(within(dialog).getByRole('option', { name: 'Add “Harbor Water Works” as a new payee' }));
+    return { dialog, payeeField };
+  }
+
+  /** Picks an existing payee if the field still allows it, then submits the form. */
+  async function pickExistingAndSubmit(dialog: HTMLElement, payeeField: HTMLInputElement) {
+    if (!payeeField.disabled) {
+      fireEvent.focus(payeeField);
+      fireEvent.change(payeeField, { target: { value: 'Treasurer' } });
+      fireEvent.click(await within(dialog).findByRole('option', { name: /Treasurer of Guam/ }));
+    }
+    fireEvent.submit(within(dialog).getByLabelText('Template name').closest('form')!);
+    await act(async () => { await Promise.resolve(); });
+  }
+
+  it('locks the template form when "Refresh payees" says access ended while the templates request is still out', async () => {
+    mocks.payees.create.mockRejectedValue(conflict());
+    const { dialog, payeeField } = await startInlineAdd();
+    await within(dialog).findByRole('button', { name: 'Refresh payees' });
+
+    const slowTemplates = deferred<unknown>();
+    mocks.payees.list.mockResolvedValue({ check_payees: PAYEES, can_manage: false });
+    mocks.templates.list.mockReturnValue(slowTemplates.promise);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh payees' }));
+    // The save waits while the refresh is out.
+    expect((within(dialog).getByRole('button', { name: 'Add template' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(await within(dialog).findByText(/You no longer have access to change saved payees for this client/)).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Add template' })).toBeNull();
+    await pickExistingAndSubmit(dialog, payeeField);
+    expect(mocks.templates.create).not.toHaveBeenCalled();
+
+    // A late "allowed" templates answer doesn't unlock it.
+    await act(async () => { slowTemplates.resolve({ check_payment_templates: TEMPLATES, memo_placeholders: [], can_manage: true }); await slowTemplates.promise; });
+    expect(within(dialog).getByText(/You no longer have access to change saved payees for this client/)).toBeTruthy();
+    await pickExistingAndSubmit(dialog, payeeField);
+    expect(mocks.templates.create).not.toHaveBeenCalled();
+  });
+
+  it('locks the template form when "Refresh payees" says access ended and the templates request fails', async () => {
+    mocks.payees.create.mockRejectedValue(conflict());
+    const { dialog, payeeField } = await startInlineAdd();
+    await within(dialog).findByRole('button', { name: 'Refresh payees' });
+
+    mocks.payees.list.mockResolvedValue({ check_payees: PAYEES, can_manage: false });
+    mocks.templates.list.mockRejectedValue(new Error('Connection interrupted'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh payees' }));
+    expect(await within(dialog).findByText(/You no longer have access to change saved payees for this client/)).toBeTruthy();
+    expect(await within(dialog).findByText(/Refresh failed: Connection interrupted/)).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Add template' })).toBeNull();
+    await pickExistingAndSubmit(dialog, payeeField);
+    expect(mocks.templates.create).not.toHaveBeenCalled();
+  });
+
+  it('holds a template save while the form’s own Refresh is out, then allows it when both lists say so', async () => {
+    mocks.templates.update.mockRejectedValueOnce(conflict()).mockResolvedValue({ check_payment_template: TEMPLATES[0] });
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit GRT monthly' }));
+    const dialog = await screen.findByRole('dialog');
+    const form = within(dialog).getByLabelText('Template name').closest('form')!;
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await within(dialog).findByText(/Nothing was saved. Refresh, then try again./);
+    expect(mocks.templates.update).toHaveBeenCalledTimes(1);
+
+    const slowPayees = deferred<unknown>();
+    const slowTemplates = deferred<unknown>();
+    mocks.payees.list.mockReturnValue(slowPayees.promise);
+    mocks.templates.list.mockReturnValue(slowTemplates.promise);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
+    expect((within(dialog).getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(form);
+    await act(async () => { await Promise.resolve(); });
+    expect(mocks.templates.update).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      slowPayees.resolve({ check_payees: PAYEES, can_manage: true });
+      slowTemplates.resolve({ check_payment_templates: TEMPLATES, memo_placeholders: [], can_manage: true });
+      await Promise.all([slowPayees.promise, slowTemplates.promise]);
+    });
+    await waitFor(() => expect((within(dialog).getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.submit(form);
+    await waitFor(() => expect(mocks.templates.update).toHaveBeenCalledTimes(2));
+  });
+
+  it('keeps the payment type the operator chose while an inline payee add was on its way', async () => {
+    const created = deferred<unknown>();
+    mocks.payees.create.mockReturnValue(created.promise);
+    mocks.templates.create.mockResolvedValue({ check_payment_template: template(41, 'Water bill', 40, 'Harbor Water Works', { check_type: 'vendor' }) });
+    const { dialog } = await startInlineAdd();
+    // The payee is created with the type shown when the add started.
+    expect(mocks.payees.create).toHaveBeenCalledWith({ name: 'Harbor Water Works', default_check_type: 'grt' });
+    fireEvent.change(within(dialog).getByLabelText('Payment type'), { target: { value: 'vendor' } });
+    await act(async () => {
+      created.resolve({ check_payee: payee(40, 'Harbor Water Works', { default_check_type: 'grt' }), existing: false });
+      await created.promise;
+    });
+    await within(dialog).findByText('Added “Harbor Water Works” to saved payees.');
+    expect((within(dialog).getByLabelText('Payment type') as HTMLSelectElement).value).toBe('vendor');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add template' }));
+    await waitFor(() => expect(mocks.templates.create).toHaveBeenCalledWith(expect.objectContaining({ check_payee_id: 40, check_type: 'vendor' })));
+  });
+
   it('gives row actions a 44px touch target on phones', async () => {
     renderPage();
     await screen.findByText('Island Power Co', { selector: 'p' });

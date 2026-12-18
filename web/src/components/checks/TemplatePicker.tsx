@@ -68,6 +68,9 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
   // The payee chosen now, so a response that arrives later is checked against it.
   const payeeIdRef = useRef(payeeId);
   payeeIdRef.current = payeeId;
+  // The latest template list, so a response is checked against the payee its template is listed under now.
+  const templatesRef = useRef(templates);
+  templatesRef.current = templates;
 
   const deliver = useCallback((next: CheckPaymentPrefill | null) => {
     if (!next && !delivered.current) return;
@@ -138,8 +141,14 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
     try {
       const result = await checkPaymentTemplatesApi.prefill(id, nextPeriod, { signal: controller.signal });
       if (seq !== prefillSeq.current || controller.signal.aborted) return;
+      // The payee the template is listed under and any payee filter must both match the response.
+      const listed = (templatesRef.current ?? []).find((template) => template.id === id);
       const chosenPayee = payeeIdRef.current;
-      if (chosenPayee && result.prefill.check_payee_id !== chosenPayee) {
+      const wrongPayee = !listed
+        || result.prefill.check_payment_template_id !== id
+        || result.prefill.check_payee_id !== listed.check_payee_id
+        || Boolean(chosenPayee && result.prefill.check_payee_id !== chosenPayee);
+      if (wrongPayee) {
         // The template now belongs to another payee: never fill this payment in for someone else.
         setPrefill(null);
         setPrefillProblem({

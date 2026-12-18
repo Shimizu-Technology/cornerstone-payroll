@@ -200,4 +200,38 @@ describe('PayeePicker', () => {
     fireEvent.keyDown(field(), { key: 'Enter' });
     expect(screen.getByTestId('picked').textContent).toBe('1:Treasurer of Guam');
   });
+
+  it('reports each list request’s start, end and permission, even when the list fails', async () => {
+    const onListRequest = vi.fn();
+    mocks.list.mockResolvedValueOnce({ check_payees: [payee(1, 'Treasurer of Guam')], can_manage: false });
+    render(<PayeePicker value={null} onChange={vi.fn()} onListRequest={onListRequest} />);
+    fireEvent.focus(field());
+    await screen.findByRole('option', { name: /Treasurer of Guam/ });
+    expect(onListRequest.mock.calls.map(([event]) => event)).toEqual([{ phase: 'start' }, { phase: 'end', canManage: false }]);
+
+    mocks.create.mockRejectedValueOnce(new ApiError('conflict', 409, undefined, { code: 'organization_changed' }));
+    fireEvent.change(field(), { target: { value: 'Harbor Water Works' } });
+    fireEvent.click(screen.getByRole('option', { name: 'Add “Harbor Water Works” as a new payee' }));
+    mocks.list.mockRejectedValueOnce(new Error('Connection interrupted'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh payees' }));
+    await waitFor(() => expect(onListRequest).toHaveBeenCalledTimes(4));
+    expect(onListRequest.mock.calls.slice(2).map(([event]) => event)).toEqual([{ phase: 'start' }, { phase: 'end', canManage: null }]);
+  });
+
+  it('hands a pick that finishes after an add to the parent’s current handler', async () => {
+    let finish!: (value: unknown) => void;
+    mocks.create.mockReturnValueOnce(new Promise((done) => { finish = done; }));
+    const first = vi.fn();
+    const latest = vi.fn();
+    const view = render(<PayeePicker value={null} onChange={first} newPayeeCheckType="grt" />);
+    fireEvent.focus(field());
+    await screen.findByRole('option', { name: /Treasurer of Guam/ });
+    fireEvent.change(field(), { target: { value: 'Harbor Water Works' } });
+    fireEvent.click(screen.getByRole('option', { name: 'Add “Harbor Water Works” as a new payee' }));
+    view.rerender(<PayeePicker value={null} onChange={latest} newPayeeCheckType="vendor" />);
+    await act(async () => { finish({ check_payee: payee(40, 'Harbor Water Works', { default_check_type: 'grt' }), existing: false }); });
+    expect(mocks.create).toHaveBeenCalledWith({ name: 'Harbor Water Works', default_check_type: 'grt' });
+    expect(first).not.toHaveBeenCalled();
+    expect(latest).toHaveBeenCalledWith({ id: 40, name: 'Harbor Water Works', default_check_type: 'grt' });
+  });
 });

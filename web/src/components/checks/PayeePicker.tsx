@@ -30,12 +30,21 @@ export interface PayeePickerProps {
    * surrounding form reloads too and learns whether the user can still save.
    */
   onRefresh?: () => void;
+  /**
+   * Called when a saved-payee list request starts, and again when it ends
+   * (superseded, failed or not) with the response's `can_manage`, or null when
+   * there was no response. A form that saves with this picker holds its save
+   * while a request is out and stays locked once one says `can_manage: false`.
+   */
+  onListRequest?: (event: PayeeListRequestEvent) => void;
   /** Shown under the field, e.g. why a payee is required. */
   helperText?: string;
   /** An error from the surrounding form, shown under the field. */
   error?: string;
   id?: string;
 }
+
+export type PayeeListRequestEvent = { phase: 'start' } | { phase: 'end'; canManage: boolean | null };
 
 const squish = (text: string) => text.replace(/\s+/g, ' ').trim();
 const nameKey = (text: string) => squish(text).toLowerCase();
@@ -56,6 +65,7 @@ export function PayeePicker({
   newPayeeCheckType = null,
   onAdded,
   onRefresh,
+  onListRequest,
   helperText,
   error,
   id,
@@ -76,10 +86,24 @@ export function PayeePicker({
   // The value this field last asked the parent for, so a clear it caused while
   // typing isn't mistaken for a parent reset.
   const requested = useRef<{ value: PickedPayee | null } | null>(null);
+  // Async work (a list load, "Add new") reports through these, so it reaches
+  // the parent's current handlers rather than the ones from when it started.
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const onAddedRef = useRef(onAdded);
+  onAddedRef.current = onAdded;
+  const onListRequestRef = useRef(onListRequest);
+  onListRequestRef.current = onListRequest;
+  const addingRef = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const emit = (next: PickedPayee | null) => {
     requested.current = { value: next };
-    onChange(next);
+    onChangeRef.current(next);
   };
 
   // A parent that changes the chosen payee (a template, a reset) moves the text with it.
@@ -114,12 +138,18 @@ export function PayeePicker({
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     setLoadError(null);
+    onListRequestRef.current?.({ phase: 'start' });
+    // Every response's permission goes up, even one a newer load supersedes.
+    let canManage: boolean | null = null;
     try {
       const result = await checkPayeesApi.list();
+      canManage = result.can_manage;
       // Only active payees can be picked for a new payment.
       if (seq === loadSeq.current) setPayees(result.check_payees.filter((payee) => payee.active));
     } catch (err) {
       if (seq === loadSeq.current) setLoadError(savedPayeeError(err, 'Saved payees could not be loaded.').message);
+    } finally {
+      if (mounted.current) onListRequestRef.current?.({ phase: 'end', canManage });
     }
   }, []);
 
@@ -149,13 +179,15 @@ export function PayeePicker({
   };
 
   const addNew = async (name: string) => {
-    if (adding) return;
+    if (addingRef.current) return;
+    addingRef.current = true;
     setAdding(true);
     setAddError(null);
     try {
+      // The payee is saved with the type chosen when the add started.
       const result = await checkPayeesApi.create({ name, default_check_type: newPayeeCheckType ?? undefined });
       const payee = result.check_payee;
-      onAdded?.(payee, result.existing);
+      onAddedRef.current?.(payee, result.existing);
       setPayees((current) => {
         if (!current) return [payee];
         return current.some((item) => item.id === payee.id) ? current : [...current, payee].sort((a, b) => a.name.localeCompare(b.name));
@@ -168,6 +200,7 @@ export function PayeePicker({
       setAddError({ message: problem.message, needsRefresh: problem.needsRefresh });
       setOpen(false);
     } finally {
+      addingRef.current = false;
       setAdding(false);
     }
   };
