@@ -304,4 +304,92 @@ describe('phone clock UX pack (AP-3)', () => {
     expect(await within(form).findByText(/hasn't happened yet/)).toBeTruthy();
     expect(posts).toHaveLength(0);
   });
+
+  describe('the lunch answer is read when End break & clock out is sent', () => {
+    // Clocked in 08:00, lunch from 08:10, now 08:40: 10m worked, so the check opens.
+    const earlyLunch = { ...lunch, started_at: '2026-12-06T08:10:00+10:00' };
+    for (const [first, last] of [[true, false], [false, true]] as const) {
+      it(`sends fully_relieved: ${last} when the box goes from ${first} to ${last} while the check is open`, async () => {
+        const posts: Array<Record<string, unknown> | null> = [];
+        vi.stubGlobal('fetch', respond({
+          ...baseRoutes,
+          'GET /employee/clock': () => Response.json(clockState({
+            status: 'on_break',
+            server_now: '2026-12-06T08:40:00+10:00',
+            active_shift: shift({ status: 'on_break', active_break: earlyLunch, breaks: [earlyLunch] }),
+          })),
+          'POST /employee/clock/out': ({ body }) => {
+            posts.push(body);
+            return Response.json({ code: 'not_clocked_in', error: 'x' }, { status: 409 });
+          },
+        }));
+        render(<EmployeeApp />);
+        const user = userEvent.setup();
+        const relief = await screen.findByRole('checkbox', { name: /completely off duty/ });
+        if (first) await user.click(relief);
+        await user.click(screen.getByRole('button', { name: 'End break & clock out' }));
+        const check = screen.getByRole('alertdialog');
+        if (last !== first) await user.click(relief);
+        expect((relief as HTMLInputElement).checked).toBe(last);
+        await user.click(within(check).getByRole('button', { name: 'End break & clock out now' }));
+        await waitFor(() => expect(posts).toHaveLength(1));
+        expect(posts[0]).toMatchObject({ end_active_break: true, break_id: '61', fully_relieved: last });
+      });
+    }
+  });
+
+  it('closes the check when I stopped earlier opens the missed clock-out', async () => {
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({ server_now: '2026-12-06T08:20:00+10:00' })),
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Clock out' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'I stopped earlier' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(screen.getByRole('button', { name: 'Clock out' })).toBeTruthy();
+  });
+
+  it('opens the missed clock-out on the end time from the /clock?recover=missed_clock_out link', async () => {
+    window.history.pushState({}, '', '/clock?recover=missed_clock_out');
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({ server_now: '2026-12-06T21:30:00+10:00' })),
+    }));
+    render(<EmployeeApp />);
+    const recovery = (await screen.findByRole('heading', { name: 'Manual time recovery' })).closest('section')!;
+    const kind = await within(recovery).findByRole('combobox', { name: 'Recovery type' }) as HTMLSelectElement;
+    expect(kind.value).toBe('missed_clock_out');
+    const endTime = within(recovery).getByLabelText('Clock-out time (ChST)') as HTMLInputElement;
+    await waitFor(() => expect(document.activeElement).toBe(endTime));
+    expect(endTime.value).toBe('');
+  });
+
+  it('labels a shift logged after finishing as Logged work in Recent shifts', async () => {
+    const recovery = (entryKind: string, id: string): Record<string, unknown> => ({
+      id, recovery_kind: 'outage_shift', recovery_source: 'missed_punch', entry_kind: entryKind, reason: 'Lesson',
+      occurred_at: '2026-12-05T18:00:00+10:00', work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam',
+      actor_name: 'Ana Cruz', changes_summary: { summary: 'Logged completed work' },
+    });
+    const logged = shift({
+      id: '770', status: 'completed', entry_source: 'manual_recovery', clocked_out_at: '2026-12-06T10:00:00+10:00',
+      clock_out_work_date: '2026-12-06', worked_seconds: 7200, recoveries: [recovery('completed_work', '1')],
+    });
+    const recovered = shift({
+      id: '771', status: 'completed', entry_source: 'manual_recovery', clocked_in_at: '2026-12-05T08:00:00+10:00',
+      clocked_out_at: '2026-12-05T10:00:00+10:00', clock_in_work_date: '2026-12-05', clock_out_work_date: '2026-12-05',
+      worked_seconds: 7200, recoveries: [recovery('recovery', '2')],
+    });
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({ status: 'clocked_out', active_shift: null, recent_shifts: [logged, recovered] })),
+    }));
+    render(<EmployeeApp />);
+    const list = await screen.findByRole('list', { name: 'Recent shifts' });
+    const rows = within(list).getAllByRole('listitem').filter((row) => row.parentElement === list);
+    expect(within(rows[0]).getByText('Logged work')).toBeTruthy();
+    expect(within(rows[0]).queryByText('Manual recovery')).toBeNull();
+    expect(within(rows[1]).getByText('Manual recovery')).toBeTruthy();
+  });
 });

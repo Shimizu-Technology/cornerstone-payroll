@@ -1217,7 +1217,6 @@ const MAX_WORK_CHIPS = 6;
 
 interface StopCheck {
   endBreak: boolean;
-  fullyRelieved?: boolean;
   workedSeconds: number;
   elapsedSeconds: number;
 }
@@ -1362,20 +1361,32 @@ function ClockActionControls({
   // accidental-stop check), with a way to record an earlier real stop.
   const requestClockOut = (endBreakToo: boolean): void => {
     if (!active) return;
-    const fullyRelieved = endBreakToo && activeBreak?.breakType === 'unpaid_meal' ? mealFullyRelieved : undefined;
     const times = shiftTimesAt(active, Date.now() + serverOffsetMs(data.serverNow, data.observedAtMs));
     if (times.workedSeconds < SHORT_SHIFT_SECONDS || times.elapsedSeconds > LONG_SHIFT_SECONDS) {
-      setStopCheck({ endBreak: endBreakToo, fullyRelieved, workedSeconds: times.workedSeconds, elapsedSeconds: times.elapsedSeconds });
+      setStopCheck({ endBreak: endBreakToo, workedSeconds: times.workedSeconds, elapsedSeconds: times.elapsedSeconds });
       return;
     }
-    submitClockOut({ endBreak: endBreakToo, fullyRelieved });
+    submitClockOut({ endBreak: endBreakToo });
   };
-  const submitClockOut = (check: { endBreak: boolean; fullyRelieved?: boolean }): void => {
+  // The lunch relief answer is read when the clock-out is sent, never from
+  // when the check opened: the checkbox stays editable above the check.
+  const submitClockOut = (check: { endBreak: boolean }): void => {
     if (!active) return;
     setStopCheck(null);
-    if (check.endBreak) endBreakAndClockOut(active.id, activeBreak?.id, check.fullyRelieved);
-    else clockOut(active.id);
+    if (check.endBreak) {
+      const fullyRelieved = activeBreak?.breakType === 'unpaid_meal' ? mealFullyRelieved : undefined;
+      endBreakAndClockOut(active.id, activeBreak?.id, fullyRelieved);
+    } else {
+      clockOut(active.id);
+    }
   };
+  // "I stopped earlier" closes the check before opening the missed clock-out.
+  const stoppedEarlier = onStoppedEarlier
+    ? (): void => {
+      setStopCheck(null);
+      onStoppedEarlier();
+    }
+    : undefined;
 
   return (
     <div className="space-y-3">
@@ -1611,7 +1622,7 @@ function ClockActionControls({
                   headingRef={stopCheckHeadingRef}
                   onConfirm={() => submitClockOut(stopCheck)}
                   onCancel={() => setStopCheck(null)}
-                  onStoppedEarlier={onStoppedEarlier}
+                  onStoppedEarlier={stoppedEarlier}
                 />
               ) : (
                 <EmpButton variant="secondary" block disabled={submitting} onClick={() => requestClockOut(false)}>
@@ -1652,7 +1663,7 @@ function ClockActionControls({
                   headingRef={stopCheckHeadingRef}
                   onConfirm={() => submitClockOut(stopCheck)}
                   onCancel={() => setStopCheck(null)}
-                  onStoppedEarlier={onStoppedEarlier}
+                  onStoppedEarlier={stoppedEarlier}
                 />
               ) : (
                 <EmpButton variant="secondary" block disabled={submitting} onClick={() => requestClockOut(true)}>
@@ -2203,7 +2214,11 @@ function ShiftHistoryRow({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-semibold text-neutral-900">{shiftDateLabel(shift)}</span>
         <div className="flex flex-wrap items-center gap-1.5">
-          {shift.entrySource === 'manual_recovery' && <Chip tone="warn">Manual recovery</Chip>}
+          {shift.entrySource === 'manual_recovery' && (
+            shift.recoveries.length > 0 && shift.recoveries.every((rec) => rec.entryKind === 'completed_work')
+              ? <Chip tone="warn">Logged work</Chip>
+              : <Chip tone="warn">Manual recovery</Chip>
+          )}
           {shift.crossesMidnight && <Chip tone="brand">Overnight</Chip>}
           {policy?.splitShiftExceeds14Hours && (
             <Chip tone={policy.splitShiftEmergencyRecorded ? 'good' : 'warn'}>

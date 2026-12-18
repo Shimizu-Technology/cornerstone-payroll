@@ -183,6 +183,7 @@ module Timekeeping
             client_action_key: review_key,
             channel: review_channel
           )
+          shift.association(:shift_exceptions).reset
         end
       end
 
