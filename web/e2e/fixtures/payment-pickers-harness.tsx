@@ -9,7 +9,7 @@ import type { CheckPaymentPrefill } from '@/services/check-payees';
 
 let root: Root | null = null;
 
-function PaymentPickersHarness(): ReactNode {
+function PaymentPickersHarness({ templatePayeeId }: { templatePayeeId?: number }): ReactNode {
   const [payee, setPayee] = useState<PickedPayee | null>(null);
   const [prefill, setPrefill] = useState<CheckPaymentPrefill | null>(null);
   return (
@@ -17,6 +17,7 @@ function PaymentPickersHarness(): ReactNode {
       <h1 className="font-display text-2xl font-extrabold text-neutral-950">New payment (picker preview)</h1>
       <section className="space-y-4 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-6">
         <TemplatePicker
+          payeeId={templatePayeeId}
           onPrefill={(next) => {
             setPrefill(next);
             if (next) setPayee({ id: next.check_payee_id, name: next.payable_to, default_check_type: next.check_type });
@@ -33,7 +34,8 @@ function PaymentPickersHarness(): ReactNode {
   );
 }
 
-export function mountPaymentPickersHarness(): void {
+/** templatePayeeId offers only that payee's templates, as a form with a payee already chosen would. */
+export function mountPaymentPickersHarness({ templatePayeeId }: { templatePayeeId?: number } = {}): void {
   let container = document.querySelector<HTMLDivElement>('[data-testid="payment-pickers-harness-root"]');
   if (!container) {
     container = document.createElement('div');
@@ -42,5 +44,5 @@ export function mountPaymentPickersHarness(): void {
     document.body.appendChild(container);
   }
   root ||= createRoot(container);
-  root.render(<PaymentPickersHarness />);
+  root.render(<PaymentPickersHarness templatePayeeId={templatePayeeId} />);
 }
