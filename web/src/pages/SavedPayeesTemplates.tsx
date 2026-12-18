@@ -127,9 +127,10 @@ function SavedPayeesPage() {
 
   /**
    * Loads both lists. Each request reports its access to the gate on its own,
-   * and this waits for both to settle before it resolves or rejects.
+   * and this waits for both to settle before it resolves or rejects. Resolves
+   * with what came back, even when a newer load has replaced it on the page.
    */
-  const fetchLists = useCallback(async ({ signal }: { signal?: AbortSignal } = {}) => {
+  const fetchLists = useCallback(async ({ signal }: { signal?: AbortSignal } = {}): Promise<Lists> => {
     const seq = ++loadSeq.current;
     const mark = gate.mark();
     const [payees, templates] = await Promise.allSettled([
@@ -139,9 +140,11 @@ function SavedPayeesPage() {
     if (payees.status === 'rejected') throw payees.reason;
     if (templates.status === 'rejected') throw templates.reason;
     if (payees.value.can_manage && templates.value.can_manage) gate.restore(mark, dialogOpenRef.current);
-    if (seq !== loadSeq.current) return;
-    setLists({ payees: payees.value.check_payees, templates: templates.value.check_payment_templates });
+    const fetched = { payees: payees.value.check_payees, templates: templates.value.check_payment_templates };
+    if (seq !== loadSeq.current) return fetched;
+    setLists(fetched);
     setLoadError(null);
+    return fetched;
   }, [gate]);
 
   const reload = useCallback(async () => {
@@ -158,7 +161,7 @@ function SavedPayeesPage() {
   useEffect(() => { void reload(); }, [reload]);
 
   // Keeps the lists current when someone else adds or changes a payee; never while a form is open.
-  useLiveRefresh({ intervalMs: REFRESH_MS, onRefresh: (signal) => fetchLists({ signal }), enabled: lists !== null, paused: dialogOpen, resetKey: activeCompanyId });
+  useLiveRefresh({ intervalMs: REFRESH_MS, onRefresh: async (signal) => { await fetchLists({ signal }); }, enabled: lists !== null, paused: dialogOpen, resetKey: activeCompanyId });
 
   const setView = (next: View) => {
     const params = new URLSearchParams(searchParams);
@@ -606,30 +609,51 @@ type FormDialogProps = {
   gate: WriteGate;
   returnFocusRef: RefObject<HTMLElement | null>;
   onClose: () => void;
-  /** Reloads the lists; rejects when that fails, so the dialog can say so. */
-  onRefresh: () => Promise<void>;
+  /** Reloads the lists and resolves with them; rejects when that fails, so the dialog can say so. */
+  onRefresh: () => Promise<Lists>;
 };
 
-/** Refresh from inside a form: the result (or why it failed) shows in the form, not behind it. */
+/**
+ * Refresh from inside a form: the result (or why it failed) shows in the form, not behind it.
+ * `refresh` resolves with the fresh lists, null when the refresh failed, or
+ * undefined when one was already out (that one reports instead).
+ */
 function useDialogRefresh(onRefresh: FormDialogProps['onRefresh'], setProblem: (problem: SavedPayeeError | null) => void) {
   const [refreshing, setRefreshing] = useState(false);
   const refreshingRef = useRef(false);
-  const refresh = async () => {
-    if (refreshingRef.current) return;
+  const refresh = async (): Promise<Lists | null | undefined> => {
+    if (refreshingRef.current) return undefined;
     refreshingRef.current = true;
     setRefreshing(true);
     try {
-      await onRefresh();
+      const fresh = await onRefresh();
       setProblem(null);
+      return fresh;
     } catch (err) {
       const failed = savedPayeeError(err, 'The list could not be refreshed. Check your connection and try again.');
       setProblem({ message: `Refresh failed: ${failed.message}`, needsRefresh: true, validation: [] });
+      return null;
     } finally {
       refreshingRef.current = false;
       setRefreshing(false);
     }
   };
   return { refreshing, refresh };
+}
+
+/**
+ * After an edit's save got no answer, the form's starting copy may no longer
+ * be what's saved, and an edit sends only what differs from it. So the form
+ * offers no other save: its Refresh reloads the list and closes the form, and
+ * the record opened again starts from what was saved.
+ */
+function unconfirmedEditProblem(kind: 'payee' | 'template', addedPayeeName: string | null = null): SavedPayeeError {
+  const added = addedPayeeName ? `“${addedPayeeName}” was added to saved payees.` : null;
+  return {
+    message: [added, `Payroll couldn’t confirm whether the ${kind} was saved. Refresh to see what was saved, then open the ${kind} again to make more changes.`].filter(Boolean).join(' '),
+    needsRefresh: true,
+    validation: [],
+  };
 }
 
 /** The fields of `input` that differ from what the form opened with. */
@@ -683,14 +707,24 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
   const [type, setType] = useState<NonEmployeeCheckType | ''>(payee?.default_check_type ?? '');
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
+  // An edit's save got no answer: this form's starting copy may be out of date, so it can't save again.
+  const [staleEdit, setStaleEdit] = useState(false);
   const savingRef = useRef(false);
+  const { notify } = useFeedback();
   const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
+  const refreshForm = async () => {
+    const fresh = await refresh();
+    if (fresh && staleEdit) {
+      notify({ tone: 'info', message: `List refreshed. Open ${payee!.name} again to see what was saved.` });
+      onClose();
+    }
+  };
   const errors = fieldErrors(problem);
   const locked = saving || !allowed;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (savingRef.current || !gate.canWrite()) return;
+    if (savingRef.current || staleEdit || !gate.canWrite()) return;
     if (!name.trim()) { setProblem({ message: 'Name can’t be blank', needsRefresh: false, validation: ['Name can’t be blank'] }); return; }
     const input: CheckPayeeInput = { name, default_check_type: type || null };
     // An edit sends only what changed here, so a form opened on an older copy can't undo someone else's change.
@@ -708,7 +742,12 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
         onSaved(result.check_payee, result.existing);
       }
     } catch (err) {
-      setProblem(savedPayeeError(err, 'The payee could not be saved.'));
+      if (payee && saveUnconfirmed(err)) {
+        setStaleEdit(true);
+        setProblem(unconfirmedEditProblem('payee'));
+      } else {
+        setProblem(savedPayeeError(err, 'The payee could not be saved.'));
+      }
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -733,10 +772,10 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
             {PAYMENT_TYPES.map((item) => <option key={item} value={item}>{paymentTypeLabel(item)}</option>)}
           </Select>
           {!allowed && <NoLongerAllowed />}
-          <Refusal problem={problem} onRefresh={() => void refresh()} refreshing={refreshing} fieldsShown={['name', 'default_check_type']} />
+          <Refusal problem={problem} onRefresh={() => void refreshForm()} refreshing={refreshing} fieldsShown={['name', 'default_check_type']} />
           <DialogFooter className="gap-2">
             <Button type="button" variant="outline" disabled={saving} onClick={onClose}>{allowed ? 'Cancel' : 'Close'}</Button>
-            {allowed && <Button type="submit" loading={saving} disabled={checking}>{payee ? 'Save changes' : 'Add payee'}</Button>}
+            {allowed && <Button type="submit" loading={saving} disabled={checking || staleEdit}>{payee ? 'Save changes' : 'Add payee'}</Button>}
           </DialogFooter>
         </form>
       </DialogContent>
@@ -767,13 +806,26 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
   // The last save got no answer, so it may have saved.
   const [unconfirmed, setUnconfirmed] = useState(false);
-  // Bumped by the form's Refresh so the payee picker loads its list again and re-checks the chosen payee.
-  const [payeeRefreshKey, setPayeeRefreshKey] = useState(0);
+  // After an edit's save got no answer, this form's starting copy may be out of date, so it can't save again.
+  const staleEdit = unconfirmed && Boolean(template);
+  // The saved payees from the form's last successful refresh: the one list the chosen payee is checked against.
+  const [checkedPayees, setCheckedPayees] = useState<CheckPayee[] | undefined>(undefined);
+  // A refresh failed, so the chosen payee couldn't be checked: no save until one succeeds.
+  const [payeeUnchecked, setPayeeUnchecked] = useState(false);
   const savingRef = useRef(false);
+  const { notify } = useFeedback();
   const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
-  const refreshAll = () => {
-    setPayeeRefreshKey((current) => current + 1);
-    void refresh();
+  const refreshAll = async () => {
+    const fresh = await refresh();
+    if (fresh === undefined) return;
+    if (fresh === null) { setPayeeUnchecked(true); return; }
+    if (staleEdit) {
+      notify({ tone: 'info', message: `List refreshed. Open ${template!.name} again to see what was saved.` });
+      onClose();
+      return;
+    }
+    setPayeeUnchecked(false);
+    setCheckedPayees(fresh.payees);
   };
   const errors = fieldErrors(problem);
   const locked = saving || !allowed;
@@ -783,7 +835,7 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (savingRef.current || !gate.canWrite()) return;
+    if (savingRef.current || staleEdit || payeeUnchecked || !gate.canWrite()) return;
     const missing = [!name.trim() && 'Name can’t be blank', !payee && 'Check payee must be one of this client’s saved payees'].filter(Boolean) as string[];
     if (missing.length) { setProblem({ message: missing.join(' '), needsRefresh: false, validation: missing }); return; }
     const input: CheckPaymentTemplateInput = {
@@ -818,7 +870,9 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
     } catch (err) {
       const lost = saveUnconfirmed(err);
       setUnconfirmed(lost);
-      setProblem(templateNotSaved(savedPayeeError(err, 'The template could not be saved.'), addedPayee?.name ?? null, lost));
+      setProblem(lost && template
+        ? unconfirmedEditProblem('template', addedPayee?.name ?? null)
+        : templateNotSaved(savedPayeeError(err, 'The template could not be saved.'), addedPayee?.name ?? null, lost));
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -851,9 +905,9 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
             onAdded={(added, existing) => {
               if (!existing) setAddedPayee({ id: added.id, name: added.name, type: added.default_check_type ?? null });
             }}
-            refreshKey={payeeRefreshKey}
-            // A refused add asks for a refresh: the picker reloads itself; reload the page's lists too, so lost access locks this form.
-            onRefresh={() => void refresh()}
+            checkedPayees={checkedPayees}
+            // A refused add asks for a refresh: reload the page's lists, so lost access locks this form and the chosen payee is re-checked.
+            onRefresh={() => void refreshAll()}
             // Its own payee list requests hold the save too, and can lock the form.
             trackList={gate.track}
             // "Add new" is a write: it waits on the same gate as the save.
@@ -861,6 +915,12 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
             error={errors.check_payee}
             disabled={locked}
           />
+          {payeeUnchecked && allowed && (
+            <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-danger-200 bg-danger-50 px-3 py-2 text-sm text-danger-800">
+              <span className="min-w-0 flex-1">Couldn’t check the payee, so this can’t be saved yet.</span>
+              <Button type="button" variant="outline" loading={refreshing} onClick={() => void refreshAll()}>Retry</Button>
+            </div>
+          )}
           {addedPayeeTypeDiffers && (
             <p className="text-sm text-neutral-600">
               {payee!.name} keeps the default type it was added with ({addedPayee!.type ? paymentTypeLabel(addedPayee!.type) : 'none'}). Change it on the Payees tab if needed.
@@ -903,13 +963,13 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
           {!allowed && <NoLongerAllowed addedPayeeName={addedPayee?.name} unconfirmed={unconfirmed} />}
           <Refusal
             problem={problem}
-            onRefresh={refreshAll}
+            onRefresh={() => void refreshAll()}
             refreshing={refreshing}
             fieldsShown={['name', 'check_payee', 'check_type', 'payment_period_type', 'memo_pattern', 'default_description']}
           />
           <DialogFooter className="gap-2">
             <Button type="button" variant="outline" disabled={saving} onClick={onClose}>{allowed ? 'Cancel' : 'Close'}</Button>
-            {allowed && <Button type="submit" loading={saving} disabled={checking}>{template ? 'Save changes' : 'Add template'}</Button>}
+            {allowed && <Button type="submit" loading={saving} disabled={checking || staleEdit || payeeUnchecked}>{template ? 'Save changes' : 'Add template'}</Button>}
           </DialogFooter>
         </form>
       </DialogContent>

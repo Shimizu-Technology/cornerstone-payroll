@@ -31,14 +31,17 @@ export interface PayeePickerProps {
    */
   createPayee?: (input: CheckPayeeInput) => Promise<{ check_payee: CheckPayee; existing: boolean }>;
   /**
-   * Changing this drops the saved payees the picker has loaded and loads them
-   * again, e.g. when the surrounding form refreshes, and checks the chosen
-   * payee against what comes back.
+   * The saved payees from the surrounding form's latest successful refresh.
+   * Each new list replaces the one the picker shows, and the chosen payee is
+   * checked against it: the form's list is the one source for that check, so
+   * a picker request that failed can never leave a stale payee chosen.
    */
-  refreshKey?: number;
+  checkedPayees?: CheckPayee[];
   /**
    * Called when the user asks to refresh after a refused "Add new", so the
    * surrounding form reloads too and learns whether the user can still save.
+   * A form that passes this re-checks the chosen payee itself, through
+   * `checkedPayees`.
    */
   onRefresh?: () => void;
   /**
@@ -75,7 +78,7 @@ export function PayeePicker({
   newPayeeCheckType = null,
   onAdded,
   createPayee = checkPayeesApi.create,
-  refreshKey,
+  checkedPayees,
   onRefresh,
   trackList,
   canAddNew,
@@ -205,14 +208,19 @@ export function PayeePicker({
     if (open && payees === null && !loading.current) void load();
   }, [open, payees, load]);
 
-  // A refresh of the surrounding form drops what was loaded and checks the chosen payee again.
-  const lastRefreshKey = useRef(refreshKey);
+  // A refresh of the surrounding form replaces the list and checks the chosen payee against it.
+  const lastChecked = useRef(checkedPayees);
   useEffect(() => {
-    if (refreshKey === lastRefreshKey.current) return;
-    lastRefreshKey.current = refreshKey;
-    setPayees(null);
-    void load({ recheck: true });
-  }, [refreshKey, load]);
+    if (!checkedPayees || checkedPayees === lastChecked.current) return;
+    lastChecked.current = checkedPayees;
+    // Anything this picker asked for itself is older than this list.
+    loadSeq.current += 1;
+    loading.current = false;
+    setLoadError(null);
+    const active = checkedPayees.filter((payee) => payee.active);
+    setPayees(active);
+    reconcileRef.current(active);
+  }, [checkedPayees]);
 
   const options = useMemo<Option[]>(() => {
     const key = nameKey(query);
@@ -421,7 +429,7 @@ export function PayeePicker({
           {/* A refused "Add new" is newer than the form's own check and says what to do next. */}
           <span>{addError?.message ?? error}</span>
           {addError?.needsRefresh && (
-            <Button type="button" variant="ghost" size="sm" onClick={() => { setAddError(null); setPayees(null); void load({ recheck: true }); onRefresh?.(); }}>
+            <Button type="button" variant="ghost" size="sm" onClick={() => { setAddError(null); setPayees(null); void load({ recheck: !onRefresh }); onRefresh?.(); }}>
               Refresh payees
             </Button>
           )}

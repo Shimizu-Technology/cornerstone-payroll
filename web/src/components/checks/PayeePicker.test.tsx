@@ -346,15 +346,18 @@ describe('PayeePicker', () => {
     expect(latest).toHaveBeenCalledWith({ id: 40, name: 'Harbor Water Works', default_check_type: 'grt' });
   });
 
-  describe('refreshKey', () => {
+  describe('checkedPayees', () => {
+    // The list the surrounding form's next refresh hands the picker.
+    let nextChecked: ReturnType<typeof payee>[] = [];
+
     function Refreshable({ onChange }: { onChange: (value: PickedPayee | null) => void }) {
       const [value, setValue] = useState<PickedPayee | null>(null);
-      const [key, setKey] = useState(0);
+      const [checked, setChecked] = useState<ReturnType<typeof payee>[] | undefined>(undefined);
       return (
         <>
-          <PayeePicker value={value} refreshKey={key} onChange={(next) => { setValue(next); onChange(next); }} />
+          <PayeePicker value={value} checkedPayees={checked} onChange={(next) => { setValue(next); onChange(next); }} />
           <output data-testid="picked">{value ? `${value.id}:${value.name}` : 'none'}</output>
-          <button type="button" onClick={() => setKey((current) => current + 1)}>Refresh form</button>
+          <button type="button" onClick={() => setChecked([...nextChecked])}>Refresh form</button>
         </>
       );
     }
@@ -367,9 +370,9 @@ describe('PayeePicker', () => {
       return onChange;
     }
 
-    it('loads the list again and clears a chosen payee that was renamed, so its old name never picks it', async () => {
+    it('shows the form’s list and clears a chosen payee that was renamed, so its old name never picks it', async () => {
       const onChange = await pickIslandPower();
-      mocks.list.mockResolvedValue({ check_payees: [payee(2, 'Island Power (old account)'), payee(6, 'Island Power Co')], can_manage: true });
+      nextChecked = [payee(2, 'Island Power (old account)'), payee(6, 'Island Power Co')];
       fireEvent.click(screen.getByRole('button', { name: 'Refresh form' }));
       expect(await screen.findByText('“Island Power Co” was renamed to “Island Power (old account)” since you chose it. Choose the payee again.')).toBeTruthy();
       expect(onChange).toHaveBeenLastCalledWith(null);
@@ -378,12 +381,13 @@ describe('PayeePicker', () => {
       fireEvent.change(field(), { target: { value: 'Island Power Co' } });
       fireEvent.keyDown(field(), { key: 'Enter' });
       expect(screen.getByTestId('picked').textContent).toBe('6:Island Power Co');
-      expect(mocks.list).toHaveBeenCalledTimes(2);
+      // The form's list is the one source: the picker asked for nothing more.
+      expect(mocks.list).toHaveBeenCalledTimes(1);
     });
 
-    it('clears a chosen payee that is gone after a refresh', async () => {
+    it('clears a chosen payee that is gone or deactivated in the form’s list', async () => {
       await pickIslandPower();
-      mocks.list.mockResolvedValue({ check_payees: [payee(1, 'Treasurer of Guam')], can_manage: true });
+      nextChecked = [payee(1, 'Treasurer of Guam'), payee(2, 'Island Power Co', { active: false })];
       fireEvent.click(screen.getByRole('button', { name: 'Refresh form' }));
       expect(await screen.findByText('“Island Power Co” is no longer an active saved payee. Choose the payee again.')).toBeTruthy();
       expect(screen.getByTestId('picked').textContent).toBe('none');
@@ -391,7 +395,7 @@ describe('PayeePicker', () => {
 
     it('keeps a chosen payee whose name only changed in spacing or capitals, showing the new spelling', async () => {
       await pickIslandPower();
-      mocks.list.mockResolvedValue({ check_payees: [payee(2, 'Island Power CO')], can_manage: true });
+      nextChecked = [payee(2, 'Island Power CO')];
       fireEvent.click(screen.getByRole('button', { name: 'Refresh form' }));
       await waitFor(() => expect(screen.getByTestId('picked').textContent).toBe('2:Island Power CO'));
       await waitFor(() => expect((field() as HTMLInputElement).value).toBe('Island Power CO'));
