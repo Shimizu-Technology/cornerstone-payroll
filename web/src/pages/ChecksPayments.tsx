@@ -29,6 +29,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { PayrollLiabilityCenter } from '@/components/payroll/PayrollLiabilityCenter';
 import { CheckCatchUpLink } from '@/components/checks/CheckCatchUpLink';
 import { CheckRegister } from '@/components/checks/CheckRegister';
+import { useScrollToLinkedPayment } from '@/components/checks/useScrollToLinkedPayment';
+import { confirmedByLabel } from '@/pages/check-catch-up/catchUps';
 import { formatDateRange, formatGuamDate } from '@/lib/utils';
 import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
 import { appScroller } from '@/lib/app-scroll';
@@ -236,7 +238,11 @@ export function ChecksPayments() {
   const { suggested: suggestedNumber, setSuggested: setSuggestedNumber, refresh: refreshSuggestion, reset: resetSuggestion, markEdited: markNumberEdited } = useCheckNumberSuggestion();
   // A link to one payment ("Open that check") shows only that payment.
   const [searchParams, setSearchParams] = useSearchParams();
+  // An older link may also carry tab=payments; the page has no tabs and
+  // ignores it.
   const focusedPaymentId = Number(searchParams.get('payment')) || null;
+  const pageRef = useRef<HTMLDivElement>(null);
+  const linkedPaymentRef = useRef<HTMLDivElement>(null);
   const editForm = useCallback((update: (previous: FormState) => FormState) => {
     setQuestion(null);
     setForm(update);
@@ -325,6 +331,8 @@ export function ChecksPayments() {
         .some(value => String(value).toLowerCase().includes(q))
     );
   }, [checks, focusedPaymentId, search]);
+  // A link to one payment lands on it, below the panels above the list.
+  useScrollToLinkedPayment(linkedPaymentRef, pageRef, focusedPaymentId, !loading);
 
   const totals = useMemo(() => {
     const active = visibleChecks.filter(check => !check.voided && !check.supersession);
@@ -740,7 +748,7 @@ export function ChecksPayments() {
         }
       />
 
-      <div className="space-y-4 p-4 sm:p-6 lg:p-8">
+      <div ref={pageRef} className="space-y-4 p-4 sm:p-6 lg:p-8">
         {error && (
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />
         )}
@@ -990,9 +998,9 @@ export function ChecksPayments() {
         </Card>
 
         {focusedPaymentId && (
-          <div role="status" className="flex flex-col gap-2 rounded-xl border border-primary-200 bg-primary-50 px-4 py-3 text-sm text-primary-950 sm:flex-row sm:items-center sm:justify-between">
+          <div ref={linkedPaymentRef} role="status" className="flex flex-col gap-2 rounded-xl border border-primary-200 bg-primary-50 px-4 py-3 text-sm text-primary-950 sm:flex-row sm:items-center sm:justify-between">
             <span>Showing one payment from a link{visibleChecks[0] ? `: ${visibleChecks[0].payable_to}${visibleChecks[0].check_number ? ` · Check #${visibleChecks[0].check_number}` : ''}` : loading ? '' : '. It isn’t in this client’s payments.'}</span>
-            <Button size="sm" variant="outline" onClick={() => setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('payment'); return next; })}>Show all payments</Button>
+            <Button size="sm" variant="outline" onClick={() => setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('payment'); next.delete('tab'); return next; })}>Show all payments</Button>
           </div>
         )}
 
@@ -1007,7 +1015,8 @@ export function ChecksPayments() {
           ) : (
             <div className="divide-y">
               {visibleChecks.map(check => (
-                <div key={check.id} className={check.voided ? 'bg-red-50' : check.supersession ? 'bg-blue-50' : 'bg-white'}>
+                <div key={check.id} data-linked-payment={check.id === focusedPaymentId || undefined}
+                  className={`${check.voided ? 'bg-red-50' : check.supersession ? 'bg-blue-50' : 'bg-white'}${check.id === focusedPaymentId ? ' ring-2 ring-inset ring-primary-400' : ''}`}>
                   <div className="flex flex-col gap-3 p-4 xl:flex-row xl:items-center xl:justify-between">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
@@ -1026,7 +1035,11 @@ export function ChecksPayments() {
                         <span>{check.payment_method === 'check' ? check.check_number ? `Check #${check.check_number}` : isUnnumberedDraft(check) ? 'Draft · no check number yet' : 'No check number' : check.payment_method.toUpperCase()}</span>
                         <span>{periodLabel(check)}</span>
                         {check.payment_date && <span>{check.paid_at ? 'Paid' : 'Payment date'} {formatDate(check.payment_date)}</span>}
-                        {check.paid_by_name && <span>Confirmed by {check.paid_by_name}</span>}
+                        {check.catch_up ? <>
+                          {/* A catch-up records who confirmed the payment; paid_by is who recorded it. */}
+                          <span>Confirmed by {confirmedByLabel(check.catch_up.confirmed_by)}</span>
+                          {check.paid_by_name && <span>Recorded by {check.paid_by_name}</span>}
+                        </> : check.paid_by_name && <span>Confirmed by {check.paid_by_name}</span>}
                         {check.due_date && <span>Due {formatDate(check.due_date)}</span>}
                         {check.confirmation_number && <span>Confirmation {check.confirmation_number}</span>}
                         <span>Created {check.created_by_name ? `by ${check.created_by_name} ` : ''}{formatGuamDate(check.created_at)}</span>

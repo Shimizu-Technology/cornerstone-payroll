@@ -31,6 +31,9 @@ for (const width of [1280, 390]) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const writes: unknown[] = [];
     let active: typeof records = [];
+    // Catch-ups the server has, reversed ones included (newest first).
+    let history: (typeof records[number] & { reversed_at?: string; reversal_reason?: string })[] = [];
+    const before = (id: number) => (id === 51 ? fit : contractor).before;
     await page.route('**/api/v1/**', async route => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
@@ -41,7 +44,14 @@ for (const width of [1280, 390]) {
       else if (path.endsWith('/payroll_liability_center')) json = { payroll_liability_center: null };
       else if (path.endsWith('/check_register')) json = { rows: [], summary: {} };
       else if (path.endsWith('/non_employee_checks')) json = {
-        non_employee_checks: active.map(entry => ({ ...(entry.id === 90 ? fit : contractor).before, id: entry.non_employee_check_id, catch_up: entry })),
+        non_employee_checks: active.map(entry => ({
+          ...before(entry.non_employee_check_id), id: entry.non_employee_check_id, catch_up: entry, company_id: 7, payment_method: 'check',
+          payment_period_type: 'month', line_items: [], print_count: 0, voided: false, check_status: 'paid', caught_up: true,
+          payment_date: entry.assumed_date, paid_at: entry.created_at, paid_by_id: 1, paid_by_name: 'Firm admin', created_at: '2026-12-02T16:00:00Z',
+        })),
+      };
+      else if (path.endsWith('/admin/check_catch_ups')) json = {
+        check_catch_ups: [...history].reverse().map(entry => ({ ...entry, payment: before(entry.non_employee_check_id) })),
       };
       else if (path.includes('/admin/check_catch_ups/')) {
         writes.push([request.method(), path.split('/check_catch_ups/')[1], request.headers()['x-company-id'], request.postDataJSON()]);
@@ -51,10 +61,12 @@ for (const width of [1280, 390]) {
         ] };
         else if (path.endsWith('/execute')) {
           active = records;
+          history = [...records];
           json = { records };
         } else if (path.endsWith('/90/reverse')) {
           active = records.slice(1);
           json = { ...records[0], reversed_at: '2026-12-11T02:05:00Z', reversal_reason: reason };
+          history = [json as typeof history[number], records[1]];
         }
       }
       await route.fulfill({ json });
@@ -80,6 +92,12 @@ for (const width of [1280, 390]) {
         await page.setViewportSize(viewport);
       }
     };
+    // Evidence for the history, wording and deep-link fixes, as the person sees it.
+    const evidence = async (step: string) => {
+      if (process.env.PR_E_EVIDENCE) {
+        await page.screenshot({ path: `../docs/evidence/pr-e-catch-up/${step}-${width}.png`, animations: 'disabled' });
+      }
+    };
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const checkFailure = async (action: string, endpoint: string, message: string) => {
       await page.route('**/admin/check_catch_ups/' + endpoint, route =>
@@ -93,7 +111,7 @@ for (const width of [1280, 390]) {
     };
     await page.goto('/checks-payments');
     await page.getByRole('link', { name: 'Catch up past payments' }).click();
-    await expect(page.getByText('No current catch-ups.')).toBeVisible();
+    await expect(page.getByText('No catch-ups yet.')).toBeVisible();
     await page.getByLabel('Cutoff date (Guam)').fill(cutoff);
     await page.keyboard.press('Tab');
     if (process.env.CATCH_UP_EVIDENCE) {
@@ -115,6 +133,10 @@ for (const width of [1280, 390]) {
     await expect(page.getByText(/2 of 2 selected · \$821.25/)).toBeVisible();
     await expect(page.getByText('In a current print package.')).toBeVisible();
     await capture('review');
+    const wording = page.getByText(/Assumed paid dates default to the day each check was created/);
+    await expect(wording).toBeVisible();
+    await wording.scrollIntoViewIfNeeded();
+    await evidence('1-review-wording');
     await checkFailure('Save selection', 'save_preview', 'Only the proposed FIT payroll can be linked.');
     await capture('review-error');
     await button('Save selection').click();
@@ -127,8 +149,8 @@ for (const width of [1280, 390]) {
     await button('Mark as paid').click();
     await expect(page.getByRole('heading', { name: 'Recorded 2 payments as paid' })).toBeFocused();
     await expect(page.getByText(/Confirmed by Client/)).toHaveCount(2);
-    await expect(page.getByRole('link', { name: /#0081/ })).toHaveAttribute('href', '/checks-payments?tab=payments&payment=51');
-    await expect(page.getByText('No earlier catch-ups.')).toBeVisible();
+    await expect(page.getByRole('link', { name: /#0081/ })).toHaveAttribute('href', '/checks-payments?payment=51');
+    await expect(page.getByText('No earlier catch-ups yet.')).toBeVisible();
     await capture('results');
     await page.reload();
     await expect(button('Reverse catch-up')).toHaveCount(2);
@@ -146,6 +168,31 @@ for (const width of [1280, 390]) {
     await expect(page.getByText(/Reversed Dec 11, 2026/)).toBeVisible();
     await expect(button('Reverse catch-up')).toHaveCount(1);
     await capture('reversed');
+
+    // A reload keeps the reversal in the history, marked Reversed.
+    await page.reload();
+    await expect(page.getByText(/Reversed catch-ups stay listed/)).toBeVisible();
+    const reversedItem = page.getByRole('listitem').filter({ hasText: '#0081' });
+    await expect(reversedItem.getByText('Reversed', { exact: true })).toBeVisible();
+    await expect(reversedItem.getByText(`Reversed Dec 11, 2026 · ${reason}`)).toBeVisible();
+    await expect(button('Reverse catch-up')).toHaveCount(1);
+    await reversedItem.scrollIntoViewIfNeeded();
+    await evidence('2-history-after-reload');
+
+    // The payment link lands on the payment, which names the same confirmer.
+    await page.getByRole('link', { name: /#0082/ }).click();
+    await expect(page).toHaveURL(/\/checks-payments\?payment=52$/);
+    const banner = page.getByText(/Showing one payment from a link: Demo Equipment Maintenance Services/);
+    await expect(banner).toBeInViewport();
+    const row = page.locator('[data-linked-payment]');
+    await expect(row).toBeInViewport();
+    await expect(row.getByText('Confirmed by Client')).toBeVisible();
+    await expect(row.getByText('Recorded by Firm admin')).toBeVisible();
+    // It lands below the sticky bars, not under them.
+    const covered = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('[data-app-top-bar], [data-page-header]')]
+      .filter(bar => getComputedStyle(bar).position === 'sticky').map(bar => bar.getBoundingClientRect().bottom)));
+    expect((await banner.boundingBox())!.y).toBeGreaterThanOrEqual(covered);
+    await evidence('3-deep-link-lands-on-payment');
     expect(writes).toEqual([
       ['POST', 'preview', '7', { cutoff }],
       ['POST', 'save_preview', '7', { preview_id: 20, selections: [{ id: 51, ...decision, pay_period_id: 12 }, { id: 52, ...separate }] }],
