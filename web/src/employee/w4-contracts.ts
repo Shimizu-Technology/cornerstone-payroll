@@ -87,7 +87,7 @@ export interface W4Copy {
   privacy: string[];
   jobs_worksheet: W4Worksheet;
   deductions_worksheet: W4Worksheet;
-  tables: { title: string; rows: { range: string; values: number[] }[] }[];
+  tables: { title: string; rows: { range: string; values: (number | null)[] }[] }[];
 }
 
 export class W4ApiProblem extends Error {

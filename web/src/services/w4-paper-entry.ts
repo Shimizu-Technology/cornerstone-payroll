@@ -53,10 +53,14 @@ export function parseStrictNonNegativeCurrency(raw: string): number | null {
 }
 
 export function initialStaffPaperW4Value(editions?: W4EditionOption[]): StaffPaperW4Value {
-  const defaultYear = editions?.[editions.length - 1]?.year ?? DEFAULT_W4_EDITIONS[0].year;
+  const receivedOn = guamBusinessDate();
+  const receivedYear = Number(receivedOn.slice(0, 4));
+  const defaultYear = editions?.find((edition) => edition.year === receivedYear)?.year
+    ?? editions?.[editions.length - 1]?.year
+    ?? DEFAULT_W4_EDITIONS[0].year;
   return {
     active: false,
-    received_on: guamBusinessDate(),
+    received_on: receivedOn,
     w4_signed_on: '',
     w4_form_version: defaultYear,
     withholding_exempt: false,

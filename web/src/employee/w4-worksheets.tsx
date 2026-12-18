@@ -135,7 +135,8 @@ function WageTables({ tables }: { tables: W4Copy['tables'] }): ReactElement {
       <caption className="pb-2 text-left font-semibold">{table.title} ({row.range})</caption>
       <thead><tr><th scope="col">Lower Paying Job Annual Taxable Wage &amp; Salary</th><th scope="col" className="pl-2">Amount</th></tr></thead>
       <tbody>{row.values.map((value, index) => <tr key={lowerRanges[index]} className="border-t border-neutral-200">
-        <th scope="row" className="py-2 font-normal">{lowerRanges[index]}</th><td className="pl-2">{formatMoney(String(value))}</td>
+        <th scope="row" className="py-2 font-normal">{lowerRanges[index]}</th>
+        <td className="pl-2">{value === null ? 'Pending IRS amount' : formatMoney(String(value))}</td>
       </tr>)}</tbody>
     </table>
   </div>;

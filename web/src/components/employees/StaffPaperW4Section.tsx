@@ -783,7 +783,7 @@ export function StaffPaperW4Section({
               placeholder={
                 value.w4_corrects_election_id
                   ? 'Example: Corrected filing status typo from paper form'
-                  : 'Example: 2026 paper Form W-4 received from employee'
+                  : 'Example: Received a signed paper Form W-4 from the employee'
               }
               error={getFieldError('w4_change_reason')}
               required={isEditing || Boolean(value.w4_corrects_election_id)}
