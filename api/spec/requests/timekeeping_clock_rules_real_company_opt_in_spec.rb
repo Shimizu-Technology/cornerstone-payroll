@@ -529,6 +529,69 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
       expect(ModuleSwitch).to held.call.at_least(:once)
     end
 
+    # Kiosk work switches (AP-2) go through the same CategorySwitches.record!,
+    # so a real company's tablet switch also holds the open clock rules switch.
+    it "switches work on the kiosk while clock rules is on, holding the switch, and refuses once it is off" do
+      kiosk_headers = lambda do |token, session = nil|
+        { "CONTENT_TYPE" => "application/json", "X-Kiosk-Device-Token" => token }.tap { |h| h["X-Kiosk-Session-Token"] = session if session }
+      end
+      put "/api/v1/admin/timekeeping_kiosks/settings", params: { identification_mode: "pin_only" }.to_json, headers: staff_headers
+      expect(response).to have_http_status(:ok), response.body
+      post "/api/v1/admin/timekeeping_kiosks", params: { site_id: team[:site].id, name: "Front Tablet" }.to_json, headers: staff_headers
+      expect(response).to have_http_status(:created), response.body
+      post "/api/v1/kiosk/pair", params: { pairing_code: response.parsed_body.fetch("pairing_code") }.to_json,
+        headers: { "CONTENT_TYPE" => "application/json" }
+      expect(response).to have_http_status(:created), response.body
+      device = response.parsed_body.fetch("device_token")
+      post "/api/v1/admin/timekeeping_kiosks/workers/#{team[:employee].id}/pin", params: {}.to_json, headers: staff_headers
+      expect(response).to have_http_status(:ok), response.body
+      pin = response.parsed_body.fetch("pin")
+      sign_in = lambda do
+        post "/api/v1/kiosk/sessions", params: { pin: pin }.to_json, headers: kiosk_headers.call(device)
+        expect(response).to have_http_status(:created), response.body
+        response.parsed_body
+      end
+
+      schedule!("2026-12-15", 540, 660)
+      shift_id = at(15, 9) do
+        session = sign_in.call
+        post "/api/v1/kiosk/clock/in", params: { action_key: "kiosk-ap1-in", work_category_id: team[:desk].id,
+                                                  assignment_version: session.dig("worker", "assignment_version") }.to_json,
+          headers: kiosk_headers.call(device, session.fetch("session_token"))
+        expect(response).to have_http_status(:created), response.body
+        response.parsed_body.dig("shift", "id")
+      end
+
+      allow(ModuleSwitch).to receive(:with_open_or_skip).and_call_original
+      at(15, 9, 30) do
+        session = sign_in.call
+        expect(session.dig("worker", "work_switch", "current_work_category")).to eq("id" => team[:desk].id.to_s, "name" => "Desk")
+        post "/api/v1/kiosk/shifts/#{shift_id}/category_switches",
+          params: { action_key: "kiosk-ap1-switch", work_category_id: team[:phones].id }.to_json,
+          headers: kiosk_headers.call(device, session.fetch("session_token"))
+        expect(response).to have_http_status(:created), response.body
+      end
+      expect(ModuleSwitch).to have_received(:with_open_or_skip).with(having_attributes(id: company.id), key).at_least(:once)
+      TenantScope.with_company(company.id) do
+        row = TimekeepingWorkCategorySwitch.where(company_id: company.id).sole
+        expect(row).to have_attributes(capture_channel: "kiosk", actor_user_id: nil, to_work_category_id: team[:phones].id)
+      end
+
+      turn_clock_rules_off!
+      at(15, 10) do
+        session = sign_in.call
+        expect(session.dig("worker", "work_switch")).to be_nil
+        post "/api/v1/kiosk/shifts/#{shift_id}/category_switches",
+          params: { action_key: "kiosk-ap1-switch-off", work_category_id: team[:desk].id }.to_json,
+          headers: kiosk_headers.call(device, session.fetch("session_token"))
+        expect(response).to have_http_status(:not_found), response.body
+        expect(response.parsed_body["code"]).to eq("work_switch_unavailable")
+      end
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingWorkCategorySwitch.where(company_id: company.id).count).to eq(1)
+      end
+    end
+
     it "refuses the rest of a batch once clock rules is switched off part-way, and keeps the saved part undoable" do
       schedule!("2026-12-16", 540, 660)
       schedule!("2026-12-17", 540, 660)
