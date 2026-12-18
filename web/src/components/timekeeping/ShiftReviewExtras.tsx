@@ -14,11 +14,14 @@ import {
   type TimekeepingPeriodLocksWorkspace,
 } from '@/services/timekeeping-period-locks';
 import {
+  BULK_REVIEW_LIMIT,
+  bulkReviewRefusedRows,
   generateReviewActionKey,
   reviewErrorCode,
   timekeepingReviewsApi,
   type BulkDecisionItem,
   type BulkDecisionResponse,
+  type BulkReviewRefusedRow,
   type TimekeepingReviewBatchItem,
   type TimekeepingReviewsApi,
   type TimekeepingShiftHistoryEvent,
@@ -101,14 +104,17 @@ interface BulkReviewDialogProps {
   status: 'approved' | 'needs_correction';
   items: (BulkDecisionItem & { label: string })[];
   bulkDecide?: typeof timekeepingReviewsApi.bulkDecide;
+  /** Review batches are on: the batch saves every selected shift or none of them (AP-5). */
+  allOrNothing?: boolean;
   onClose: (changed: boolean) => void;
 }
 
 /** One reason for every selected shift; shows what happened to each. */
-export function BulkReviewDialog({ open, status, items, bulkDecide, onClose }: BulkReviewDialogProps) {
+export function BulkReviewDialog({ open, status, items, bulkDecide, allOrNothing = false, onClose }: BulkReviewDialogProps) {
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [refusedRows, setRefusedRows] = useState<BulkReviewRefusedRow[] | null>(null);
   const [result, setResult] = useState<BulkDecisionResponse | null>(null);
   const actionKeyRef = useRef('');
   // Kept, with its action key, when review batches were off, so a retry is the same action.
@@ -122,6 +128,7 @@ export function BulkReviewDialog({ open, status, items, bulkDecide, onClose }: B
     setRetained(false);
     setReason('');
     setError('');
+    setRefusedRows(null);
     setResult(null);
   }, [open]);
 
@@ -129,9 +136,10 @@ export function BulkReviewDialog({ open, status, items, bulkDecide, onClose }: B
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!reason.trim() || items.length === 0) return;
+    if (!reason.trim() || items.length === 0 || items.length > BULK_REVIEW_LIMIT) return;
     setSaving(true);
     setError('');
+    setRefusedRows(null);
     const payload: BulkDecidePayload = retainedPayloadRef.current ?? {
       action_key: actionKeyRef.current,
       review_status: status,
@@ -159,11 +167,13 @@ export function BulkReviewDialog({ open, status, items, bulkDecide, onClose }: B
         setRetained(false);
         actionKeyRef.current = generateReviewActionKey('bulk');
       }
+      setRefusedRows(bulkReviewRefusedRows(err));
       setError(err instanceof Error ? err.message : 'Could not save the bulk review.');
     } finally {
       setSaving(false);
     }
   };
+  const tooMany = items.length > BULK_REVIEW_LIMIT;
 
   const verb = status === 'approved' ? 'Approve' : 'Send back for a fix';
   const actionButtonLabel = status === 'approved' ? `Approve ${items.length}` : `Send back ${items.length}`;
@@ -177,7 +187,9 @@ export function BulkReviewDialog({ open, status, items, bulkDecide, onClose }: B
               : `${verb}: ${items.length} selected ${items.length === 1 ? 'shift' : 'shifts'}`}
           </DialogTitle>
           <DialogDescription>
-            Each shift gets its own decision with your note. Shifts that changed since you loaded them, or that you can&apos;t review, are skipped and listed.
+            {allOrNothing
+              ? `Each shift gets its own decision with your note, up to ${BULK_REVIEW_LIMIT} at a time. All or nothing: if any shift changed since you loaded it, or you can't review it, none are saved and those shifts are listed.`
+              : `Each shift gets its own decision with your note, up to ${BULK_REVIEW_LIMIT} at a time. Shifts that changed since you loaded them, or that you can't review, are skipped and listed.`}
           </DialogDescription>
         </DialogHeader>
         {result ? (
@@ -203,18 +215,150 @@ export function BulkReviewDialog({ open, status, items, bulkDecide, onClose }: B
         ) : (
           <form className="space-y-3" onSubmit={(event) => void submit(event)}>
             {error && <Alert tone="error">{error}</Alert>}
+            {refusedRows && refusedRows.length > 0 && (
+              <ul className="max-h-48 divide-y overflow-y-auto text-sm" aria-label="Shifts that stopped this bulk review">
+                {refusedRows.map((row) => (
+                  <li key={row.shift_id} className="py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 break-words">{labels.get(row.shift_id) ?? `Shift #${row.shift_id}`}</span>
+                      <Badge variant="danger">Can&apos;t save</Badge>
+                    </div>
+                    <p className="text-xs text-neutral-600">{row.message}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {tooMany && (
+              <Alert tone="warning">Select at most {BULK_REVIEW_LIMIT} shifts. {items.length} are selected.</Alert>
+            )}
             <label className="block space-y-1 text-sm">
               <span className="font-medium text-neutral-800">Reason (required)</span>
               <Input aria-label="Bulk review reason" value={reason} maxLength={1000} disabled={retained} onChange={(event) => setReason(event.target.value)} />
             </label>
             <DialogFooter>
               <Button type="button" variant="outline" disabled={saving} onClick={() => onClose(false)}>Cancel</Button>
-              <Button type="submit" disabled={saving || !reason.trim()}>{actionButtonLabel}</Button>
+              <Button type="submit" disabled={saving || !reason.trim() || tooMany}>{actionButtonLabel}</Button>
             </DialogFooter>
           </form>
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+interface SingleUndoNoticeProps {
+  /** The 1-shift batch a single approval was saved in. */
+  batch: TimekeepingReviewBatchItem;
+  /** Who and which day, e.g. "Ana Cruz (Thu, Dec 3)". */
+  label: string;
+  undoBatch?: TimekeepingReviewsApi['undoBatch'];
+  onDismiss: () => void;
+  onUndone: () => void;
+}
+
+/**
+ * Undo for a single approval (AP-5): open for 15 minutes after the save, with
+ * the time left. The server enforces the same window and every undo guard.
+ */
+export function SingleUndoNotice({ batch, label, undoBatch, onDismiss, onUndone }: SingleUndoNoticeProps): ReactElement | null {
+  const expiresAt = batch.undo_expires_at ? Date.parse(batch.undo_expires_at) : Number.NaN;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [confirming, setConfirming] = useState(false);
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<UndoBatchResponse | null>(null);
+  const keyRef = useRef(generateReviewActionKey(`undo-batch-${batch.id}`));
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  if (!Number.isFinite(expiresAt) || typeof undoBatch !== 'function') return null;
+  const remainingMs = expiresAt - nowMs;
+  if (remainingMs <= 0 && !result && !error) return null;
+  const minutesLeft = Math.max(1, Math.ceil(remainingMs / 60_000));
+
+  const submit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (!reason.trim()) return;
+    setSaving(true);
+    setError('');
+    try {
+      const res = await undoBatch(batch.id, { action_key: keyRef.current, reason: reason.trim() });
+      setResult(res);
+      setConfirming(false);
+      onUndone();
+    } catch (err) {
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        keyRef.current = generateReviewActionKey(`undo-batch-${batch.id}`);
+      }
+      setError(err instanceof Error ? err.message : 'Could not undo this approval.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reverted = result ? result.summary.reverted > 0 : false;
+  return (
+    <section
+      aria-label="Undo approval"
+      data-testid="single-undo-notice"
+      className="min-w-0 space-y-2 rounded-2xl border border-success-200 bg-success-50 px-3.5 py-2.5 text-sm text-success-900"
+    >
+      {result ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 break-words">
+            {reverted
+              ? `${label} is back in pending review.`
+              : (result.results[0]?.message ?? `${label} kept its newer review, so nothing was undone.`)}
+          </p>
+          <Button type="button" size="sm" variant="ghost" className="min-h-11 sm:min-h-9" onClick={onDismiss}>Dismiss</Button>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="min-w-0 break-words">
+              Approved {label}.{' '}
+              {remainingMs > 0
+                ? <>You can undo it for {minutesLeft} more {minutesLeft === 1 ? 'minute' : 'minutes'} (until {formatGuamInstant(batch.undo_expires_at as string)}).</>
+                : 'The 15-minute undo window has closed.'}
+            </p>
+            {!confirming && (
+              <div className="flex shrink-0 gap-2">
+                {remainingMs > 0 && (
+                  <Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => setConfirming(true)}>
+                    Undo
+                  </Button>
+                )}
+                <Button type="button" size="sm" variant="ghost" className="min-h-11 sm:min-h-9" onClick={onDismiss}>Dismiss</Button>
+              </div>
+            )}
+          </div>
+          {error && <Alert tone="error">{error}</Alert>}
+          {confirming && (
+            <form className="flex flex-col gap-2 sm:flex-row sm:items-center" onSubmit={(event) => void submit(event)}>
+              <Input
+                aria-label="Undo approval reason"
+                placeholder="Why are you undoing this approval?"
+                value={reason}
+                maxLength={1000}
+                onChange={(event) => setReason(event.target.value)}
+              />
+              <div className="flex shrink-0 gap-2">
+                <Button type="submit" size="sm" className="min-h-11 sm:min-h-9" disabled={saving || !reason.trim()}>
+                  {saving ? 'Undoing…' : 'Confirm undo'}
+                </Button>
+                <Button type="button" size="sm" variant="ghost" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => setConfirming(false)}>
+                  Cancel
+                </Button>
+              </div>
+            </form>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -320,9 +464,9 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Recent approval batches</CardTitle>
+        <CardTitle>Recent approvals</CardTitle>
         <p className="text-sm text-muted-foreground">
-          Undoing a batch returns untouched shifts to pending review. Any shift with a newer decision, correction, or locked period is preserved as recorded.
+          An approval can be undone for 15 minutes after it is saved. Undoing returns untouched shifts to pending review; any shift with a newer decision, correction, or locked period is preserved as recorded.
         </p>
       </CardHeader>
       <CardContent>
@@ -341,6 +485,9 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
                 <p className="text-xs text-muted-foreground">
                   Approved by {batch.actor_name} on {formatGuamInstant(batch.finalized_at ?? batch.created_at)} · Reason: {batch.reason}
                 </p>
+                {batch.reversible && batch.undo_expires_at && (
+                  <p className="text-xs text-muted-foreground">Undo available until {formatGuamInstant(batch.undo_expires_at)}</p>
+                )}
                 {batch.status === 'undone' && (
                   <p className="text-xs text-muted-foreground">
                     Undone by {batch.undone_by_name ?? 'a reviewer'}
@@ -358,7 +505,7 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
                   className="min-h-11 shrink-0 sm:min-h-9"
                   onClick={() => openUndo(batch)}
                 >
-                  Undo batch
+                  {batch.requested_count === 1 ? 'Undo' : 'Undo batch'}
                 </Button>
               )}
             </li>

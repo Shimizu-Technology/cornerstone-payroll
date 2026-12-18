@@ -616,7 +616,8 @@ export default function TimekeepingTeam({ audience = 'staff' }: { audience?: 'st
     setSwitchSaving(true);
     setSwitchError('');
     try {
-      const result = await timekeepingScheduleApi.staffSwitchCategory({
+      // Staff record under /admin, client portal managers under /client (AP-5).
+      const result = await workspaceApi.staffSwitchCategory({
         employee_id: switchTarget.employeeId, shift_id: switchTarget.shiftId, action_key: actionKeyRef.current,
         work_category_id: switchCategoryId, switched_at: at, reason: switchReason.trim(),
       });

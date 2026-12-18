@@ -340,8 +340,8 @@ RSpec.describe "Client portal Time workspace", type: :request do
 
     row = call_time(:get, "team/whos_working").fetch("working").sole
     expect(row).to include("work_category_name" => "Rules Prep")
-    # No categories to switch to: recording a switch for a worker stays staff-only until AP-5.
-    expect(row).not_to have_key("allowed_work_categories")
+    # Since AP-5 a client manager records switches too, so the row lists the categories to switch to.
+    expect(row).to have_key("allowed_work_categories")
     queue = call_time(:get, "reviews")
     expect(queue.dig("summary", "hours_alert_count")).to eq(1)
     queue_alert = queue.fetch("shifts").sole.fetch("hours_alert")
@@ -362,7 +362,8 @@ RSpec.describe "Client portal Time workspace", type: :request do
     process(:post, "/api/v1/client/timekeeping_team/staff_assisted_category_switches", headers: headers_for, as: :json,
       params: { employee_id: worker.id, shift_id: id, action_key: "client-switch", work_category_id: "1", switched_at: "2026-12-07T11:00:00+10:00",
                 reason: "Try" })
-    expect(response).to have_http_status(:not_found)
+    # The client route exists now (AP-5); a category the worker isn't assigned is refused and writes nothing.
+    expect(response.status).to eq(422), response.body
     expect(TenantScope.with_company(company.id) { TimekeepingWorkCategorySwitch.where(company_id: company.id).count }).to eq(1)
   end
 
@@ -428,7 +429,11 @@ RSpec.describe "Client portal Time workspace", type: :request do
     expect(call_time(:post, "reviews/bulk_decisions", bulk).dig("summary", "saved")).to eq(1)
 
     # The batch covers a shift with no review group; a client manager sees it and can undo it (p3.09).
-    batch_id = call_time(:get, "reviews/batches").fetch("batches").sole.fetch("id")
+    # Newest first: the bulk batch, then the 1-shift batch the single approval above saved.
+    batches = call_time(:get, "reviews/batches").fetch("batches")
+    expect(batches.pluck("requested_count")).to eq([ 1, 1 ])
+    batch_id = batches.first.fetch("id")
+    expect(batches.first.fetch("action_key")).to eq("bulk-review")
     undone = call_time(:post, "reviews/batches/#{batch_id}/undo", { action_key: "undo-bulk", reason: "Recheck" })
     expect(undone.fetch("summary")).to include("reverted" => 1, "preserved" => 0)
     expect(call_time(:get, "reviews").dig("shifts", 0, "current_review_status")).to eq("pending")
@@ -484,7 +489,7 @@ RSpec.describe "Client portal Time workspace", type: :request do
     call_time(:post, "reviews/shifts/#{id}/exceptions/attest", rev.merge(action_key: "self-attest", exception_type: "meal_waiver",
       reason: "Mutual agreement", evidence_summary: "Signed waiver"), status: 403)
     bulk = { action_key: "bulk-self", review_status: "approved", reason: "Check", items: [ rev.merge(shift_id: id) ] }
-    expect(call_time(:post, "reviews/bulk_decisions", bulk).dig("results", 0, "code")).to eq("self_review_forbidden")
+    expect(call_time(:post, "reviews/bulk_decisions", bulk, status: 409).dig("refused", 0, "code")).to eq("self_review_forbidden")
     call_time(:post, "team/staff_assisted_clock_ins", { action_key: "self-punch", clocked_in_at: "2026-12-07T09:00:00+10:00", employee_id: worker.id, reason: "Phone unavailable" }, status: 403)
   end
 

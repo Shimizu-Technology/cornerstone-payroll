@@ -182,7 +182,7 @@ module Timekeeping
       end
       parsed_auto_max = if auto_max_provided
         parse_minutes(params, "auto_approve_max_minutes", min: 1, max: TimekeepingClockRule::MAX_AUTO_APPROVE_MINUTES,
-          message: "Enter a maximum worked time above 0 and up to 24 hours.")
+          message: "Enter a maximum shift length above 0 and up to 24 hours.")
       end
       expected = parse_lock_version(params)
 
@@ -202,7 +202,7 @@ module Timekeeping
             if auto_approve && auto_max.nil?
               raise ValidationError.new(
                 "invalid_auto_approve_max_minutes",
-                "Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on."
+                "Enter a maximum shift length above 0 and up to 24 hours when auto-approval is on."
               )
             end
 
@@ -227,7 +227,7 @@ module Timekeeping
             if auto_approve && auto_max.nil?
               raise ValidationError.new(
                 "invalid_auto_approve_max_minutes",
-                "Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on."
+                "Enter a maximum shift length above 0 and up to 24 hours when auto-approval is on."
               )
             end
 
