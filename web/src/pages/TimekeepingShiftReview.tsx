@@ -277,6 +277,9 @@ function TimekeepingShiftReviewContent({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [bulkStatus, setBulkStatus] = useState<'approved' | 'needs_correction' | null>(null);
   const [batchesRefreshToken, setBatchesRefreshToken] = useState(0);
+  // Bumped after every saved decision, edit, confirmation or undo, so the cutoff card recounts.
+  const [cutoffRefreshToken, setCutoffRefreshToken] = useState(0);
+  const refreshCutoff = () => setCutoffRefreshToken((token) => token + 1);
   // The last single approval saved as an undoable 1-shift batch (AP-5), with who and which day.
   const [singleUndo, setSingleUndo] = useState<{ batch: TimekeepingReviewBatchItem; label: string } | null>(null);
   // Returns whether the notice is shown; it confirms the save itself.
@@ -743,6 +746,7 @@ function TimekeepingShiftReviewContent({
         expected_decision_number: shift.source_revision.decision_number,
         expected_revision_token: shift.source_revision.revision_token,
       });
+      refreshCutoff();
       updateShiftInWorkspace(res.shift);
       const name = workerDisplayName(res.shift);
       if (offerSingleUndo(res.review_batch, res.shift)) setFeedback('');
@@ -889,6 +893,7 @@ function TimekeepingShiftReviewContent({
         ...(corrExportRequired && corrExportConfirmed ? { export_acknowledged: true } : {}),
         ...(targetShift.period_lock && canCorrectLocked && lockAcknowledged ? { locked_period_override: true } : {}),
       });
+      refreshCutoff();
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return null;
       setStaleCorrectionDraft(null);
       setRefreshBlockedShiftId(null);
@@ -1019,6 +1024,7 @@ function TimekeepingShiftReviewContent({
         expected_revision_token: shiftForDecision.source_revision.revision_token,
         ...(isLockOverride ? { locked_period_override: true } : {}),
       });
+      refreshCutoff();
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       setStaleDecisionDraft(null);
       setRefreshBlockedShiftId(null);
@@ -1101,6 +1107,7 @@ function TimekeepingShiftReviewContent({
         work_date: attestType === 'meal_waiver' ? attestWorkDate || undefined : undefined,
         related_shift_id: attestType === 'split_shift_emergency' ? attestRelatedShiftId.trim() || undefined : undefined,
       });
+      refreshCutoff();
       const fresh = await reviewsApi.getShiftDetail(targetShift.id);
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return;
       setSelectedShift(fresh.shift);
@@ -1330,6 +1337,7 @@ function TimekeepingShiftReviewContent({
           undoBatch={reviewsApi.undoBatch}
           onDismiss={() => setSingleUndo(null)}
           onUndone={() => {
+            refreshCutoff();
             setBatchesRefreshToken((token) => token + 1);
             void loadWorkspace({ preserveSelection: true });
           }}
@@ -1441,7 +1449,7 @@ function TimekeepingShiftReviewContent({
           aria-labelledby={showReportTab ? 'timekeeping-tab-review' : undefined}
           className="space-y-5"
         >
-      {cutoffApi && <TimekeepingCutoffPanel cutoffApi={cutoffApi} />}
+      {cutoffApi && <TimekeepingCutoffPanel cutoffApi={cutoffApi} refreshToken={cutoffRefreshToken} />}
 
       {/* Page-level error/conflict alerts when drawer is closed */}
       {!drawerOpen && error && <Alert tone="error">{error}</Alert>}
@@ -1745,7 +1753,10 @@ function TimekeepingShiftReviewContent({
             enabled={workspace.review_batches_available === true}
             reviewsApi={reviewsApi}
             refreshToken={batchesRefreshToken}
-            onUndone={() => void loadWorkspace({ preserveSelection: true })}
+            onUndone={() => {
+              refreshCutoff();
+              void loadWorkspace({ preserveSelection: true });
+            }}
           />
 
           {/* Shift Queue List */}
@@ -2116,6 +2127,7 @@ function TimekeepingShiftReviewContent({
             setBulkStatus(null);
             if (changed) {
               setSelectedIds(new Set());
+              refreshCutoff();
               setBatchesRefreshToken((token) => token + 1);
               void loadWorkspace({ preserveSelection: true });
             }
