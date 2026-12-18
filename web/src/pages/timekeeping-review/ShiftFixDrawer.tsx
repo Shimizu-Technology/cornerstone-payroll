@@ -672,7 +672,7 @@ export function ShiftFixDrawer({
                         <Input
                           type="number"
                           min={0}
-                          step="any"
+                          step={1}
                           label="Unpaid meal (minutes)"
                           aria-label="Unpaid meal (minutes)"
                           error={unpaidBreakError}
@@ -692,7 +692,7 @@ export function ShiftFixDrawer({
                         <Input
                           type="number"
                           min={0}
-                          step="any"
+                          step={1}
                           label="Paid break (minutes)"
                           aria-label="Paid break (minutes)"
                           error={paidBreakError}

@@ -26,6 +26,7 @@ import {
   type TimekeepingReviewsApi,
   type TimekeepingShiftHistoryEvent,
   type UndoBatchResponse,
+  type UndoBatchResult,
 } from '@/services/timekeeping-reviews';
 
 // Stuck time, bulk review, reversible batches and period locks for Shift review (p2.09, p3.09).
@@ -369,7 +370,17 @@ interface ReviewBatchesPanelProps {
   enabled: boolean;
   reviewsApi: Partial<Pick<TimekeepingReviewsApi, 'listBatches' | 'undoBatch'>>;
   refreshToken: number;
+  /** Worker name + shift date labels keyed by shift ID for Undo Batch results. */
+  shiftLabels?: ReadonlyMap<string, string>;
   onUndone: () => void;
+}
+
+function undoRowLabel(row: UndoBatchResult, shiftLabels?: ReadonlyMap<string, string>): string {
+  const workerName = row.worker_name?.trim();
+  if (workerName) {
+    return row.work_date ? `${workerName} · ${row.work_date}` : workerName;
+  }
+  return shiftLabels?.get(String(row.shift_id)) ?? `Shift #${row.shift_id}`;
 }
 
 /** Keeps only well-formed batch rows, so one bad entry never breaks the panel. */
@@ -386,7 +397,7 @@ function validBatches(raw: unknown): TimekeepingReviewBatchItem[] {
 }
 
 /** Recent bulk approval batches in the reviewer's scope, with reversible undo (p3.09). */
-export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone }: ReviewBatchesPanelProps): ReactElement | null {
+export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, shiftLabels, onUndone }: ReviewBatchesPanelProps): ReactElement | null {
   const [batches, setBatches] = useState<TimekeepingReviewBatchItem[] | null>(null);
   const [hidden, setHidden] = useState(false);
   const [undoTarget, setUndoTarget] = useState<TimekeepingReviewBatchItem | null>(null);
@@ -534,7 +545,7 @@ export function ReviewBatchesPanel({ enabled, reviewsApi, refreshToken, onUndone
                 {undoResult.results.map((row) => (
                   <li key={row.shift_id} className="py-2">
                     <div className="flex items-center justify-between gap-2">
-                      <span>Shift #{row.shift_id}</span>
+                      <span className="min-w-0 break-words">{undoRowLabel(row, shiftLabels)}</span>
                       <Badge variant={UNDO_OUTCOME_BADGE[row.outcome]}>{UNDO_OUTCOME_LABEL[row.outcome]}</Badge>
                     </div>
                     {row.outcome === 'preserved' && row.message && (

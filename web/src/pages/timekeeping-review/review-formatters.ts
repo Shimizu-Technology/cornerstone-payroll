@@ -104,6 +104,10 @@ export function workerDisplayName(shift: TimekeepingShiftReviewItem): string {
   return shift.employee?.full_name?.trim() || `Unlinked worker (#${shift.clock_subject_id})`;
 }
 
+export function formatShiftLabel(shift: TimekeepingShiftReviewItem): string {
+  return `${workerDisplayName(shift)} · ${formatGuamWorkDate(shift.effective.clock_in_work_date)}`;
+}
+
 export function workerInitials(name: string): string {
   const parts = name
     .replace(/\([^)]*\)/g, ' ')
@@ -144,13 +148,22 @@ export function canOneClickApprove(shift: TimekeepingShiftReviewItem): boolean {
 }
 
 /**
- * Whether a shift may join a bulk review. A shift the system closed at the
- * 12-hour mark has a guessed clock-out, so it needs a reviewer's correction
- * before anyone can approve it in bulk.
+ * Whether a shift may join a bulk review (such as "Send back for a fix").
+ * A shift the system closed at the 12-hour mark has a guessed clock-out, so it
+ * needs a reviewer's correction before anyone can include it in bulk.
  */
 export function isBulkReviewEligible(shift: TimekeepingShiftReviewItem): boolean {
   const uncorrectedAutoClose = Boolean(shift.auto_closure) && !shift.effective?.corrected;
   return !shift.self_review_blocked && shift.status === 'completed' && !shift.period_lock && !uncorrectedAutoClose;
+}
+
+/**
+ * Whether a shift can be approved in bulk. Already-approved (and other
+ * non-pending) shifts are excluded because bulk Approve only accepts shifts
+ * waiting for review.
+ */
+export function isBulkApproveEligible(shift: TimekeepingShiftReviewItem): boolean {
+  return isBulkReviewEligible(shift) && shift.current_review_status === 'pending';
 }
 
 export function shiftNeedsAttention(shift: TimekeepingShiftReviewItem): boolean {
@@ -251,8 +264,8 @@ export function fromGuamLocalInput(localValue: string): string {
 }
 
 export function formatBreakMinutesInput(seconds: number): string {
-  if (seconds % 60 === 0) return String(seconds / 60);
-  return String(Number((seconds / 60).toFixed(4)));
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0';
+  return String(Math.round(seconds / 60));
 }
 
 export function parseValidBreakMinutes(raw: string): number | null {

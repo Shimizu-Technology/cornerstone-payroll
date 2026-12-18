@@ -456,6 +456,8 @@ export interface TimekeepingReviewBatchItem {
 export interface UndoBatchResult {
   shift_id: string;
   outcome: 'reverted' | 'preserved';
+  worker_name?: string | null;
+  work_date?: string | null;
   decision_id?: string | null;
   decision_number?: number | null;
   review_status?: ShiftReviewStatus | null;
@@ -531,6 +533,20 @@ export function reviewErrorCode(err: unknown): string | null {
   if (!(err instanceof ApiError) || !err.data || typeof err.data !== 'object') return null;
   const code = (err.data as Record<string, unknown>).code;
   return typeof code === 'string' ? code : null;
+}
+
+const STALE_REVIEW_CONFLICT_CODES = new Set(['stale_review_revision', 'stale_shift', 'conflict']);
+
+/**
+ * True only when an HTTP 409 means the shift changed since it loaded (stale revision).
+ * Non-stale 409 validation or business refusals (such as overlapping_shift, period_locked,
+ * shift_not_completed, self_review_forbidden, action_key_conflict, or fence blocks) return
+ * false so they render as a plain error without discarding the reviewer's draft.
+ */
+export function isStaleReviewConflict(err: unknown): err is ApiError {
+  if (!(err instanceof ApiError) || err.status !== 409) return false;
+  const code = reviewErrorCode(err);
+  return code === null || STALE_REVIEW_CONFLICT_CODES.has(code);
 }
 
 export function formatSecondsAsHours(seconds: number | null | undefined): string {

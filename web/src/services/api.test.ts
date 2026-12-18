@@ -782,6 +782,16 @@ describe('actionable API errors', () => {
   ])('preserves the accepted sign-up next step: %s', (message) => {
     expect(apiErrorMessage({ code: 'sign_up_accepted', error: message }, 409)).toBe(message);
   });
+  it('keeps non-stale shift-review 409 refusals plain without appending a reload hint', () => {
+    const overlap = 'The corrected interval overlaps another shift for this worker.';
+    expect(apiErrorMessage({ code: 'overlapping_shift', error: overlap }, 409)).toBe(overlap);
+    expect(apiErrorMessage({ code: 'period_locked', error: 'This shift is in a locked period.' }, 409)).toBe(
+      'This shift is in a locked period.',
+    );
+    expect(apiErrorMessage({ code: 'stale_review_revision', error: 'This shift was updated.' }, 409)).toContain(
+      'Reload the record',
+    );
+  });
   it('gives specific payroll next steps without treating unknown wages as zero', () => {
     expect(errorRecovery('Verify prior-year employer wages before catch-up payroll')).toContain('Do not enter zero');
     expect(errorRecovery('Review the applied historical 401(k) classification')).toContain('Yearly retirement checks');

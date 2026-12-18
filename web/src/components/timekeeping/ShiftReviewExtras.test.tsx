@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
-import { BulkReviewDialog, SingleUndoNotice } from '@/components/timekeeping/ShiftReviewExtras';
+import { BulkReviewDialog, ReviewBatchesPanel, SingleUndoNotice } from '@/components/timekeeping/ShiftReviewExtras';
 import type { BulkDecisionResponse, TimekeepingReviewBatchItem, timekeepingReviewsApi } from '@/services/timekeeping-reviews';
 
 type BulkDecide = typeof timekeepingReviewsApi.bulkDecide;
@@ -84,5 +84,69 @@ describe('SingleUndoNotice', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm undo' }));
     expect(await screen.findByText('Already undone.')).toBeTruthy();
     expect(screen.queryByText(/newer/)).toBeNull();
+  });
+});
+
+describe('ReviewBatchesPanel', () => {
+  it('shows worker name and date in Undo Batch results and falls back to Shift #ID only when unknown', async () => {
+    const batch = {
+      id: '14',
+      action_key: 'bulk-14',
+      review_status: 'approved' as const,
+      status: 'active' as const,
+      reversible: true,
+      reason: 'Approved daily roster',
+      actor_user_id: 7,
+      actor_name: 'Sam Supervisor',
+      actor_role: 'time_supervisor',
+      requested_count: 3,
+      saved_count: 3,
+      refused_count: 0,
+      review_group_ids: [3],
+      created_at: '2026-12-18T17:00:00+10:00',
+      finalized_at: '2026-12-18T17:00:01+10:00',
+      undo_expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+      undone_at: null,
+      undone_by_user_id: null,
+      undone_by_name: null,
+      undo_reason: null,
+      reverted_count: 0,
+      preserved_count: 0,
+    } as TimekeepingReviewBatchItem;
+
+    const listBatches = vi.fn().mockResolvedValue({ batches: [batch] });
+    const undoBatch = vi.fn().mockResolvedValue({
+      action: 'undo_batch',
+      already_undone: false,
+      batch: { ...batch, status: 'undone', reversible: false, reverted_count: 2, preserved_count: 1 },
+      summary: { total: 3, reverted: 2, preserved: 1 },
+      results: [
+        { shift_id: '12', outcome: 'reverted', review_status: 'pending' },
+        { shift_id: '15', outcome: 'reverted', review_status: 'pending', worker_name: 'Ben Diaz', work_date: 'Fri, Dec 18' },
+        { shift_id: '99', outcome: 'preserved', message: 'Preserved newer decision.' },
+      ],
+    });
+
+    const shiftLabels = new Map([['12', 'Ana Cruz · Fri, Dec 18']]);
+
+    render(
+      <ReviewBatchesPanel
+        enabled
+        reviewsApi={{ listBatches, undoBatch }}
+        refreshToken={0}
+        shiftLabels={shiftLabels}
+        onUndone={() => {}}
+      />,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo batch' }));
+    fireEvent.change(screen.getByLabelText('Undo batch reason'), { target: { value: 'Recheck break times' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm undo' }));
+
+    expect(await screen.findByText('2 returned to pending, 1 preserved.')).toBeTruthy();
+    expect(screen.getByText('Ana Cruz · Fri, Dec 18')).toBeTruthy();
+    expect(screen.getByText('Ben Diaz · Fri, Dec 18')).toBeTruthy();
+    expect(screen.getByText('Shift #99')).toBeTruthy();
+    expect(screen.queryByText('Shift #12')).toBeNull();
   });
 });
