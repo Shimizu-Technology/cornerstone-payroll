@@ -191,6 +191,29 @@ module Api
           end
         end
 
+        # "I stopped earlier" (AP-2b): closes the open shift, and an open
+        # break, at the times the worker states. The shift comes from the
+        # path, the worker from the session. Always waits for review.
+        def stopped_earlier
+          input = request.request_parameters
+          with_resolved_device do |company_id, device_id, device_token|
+            result = service.stopped_earlier!(
+              company_id: company_id,
+              device_id: device_id,
+              device_token: device_token,
+              session_token: session_token_header,
+              action_key: extract_action_key!,
+              shift_id: params[:shift_id],
+              clocked_out_at: input["clocked_out_at"],
+              break_id: input["break_id"],
+              break_ended_at: input["break_ended_at"],
+              fully_relieved: input["fully_relieved"]
+            )
+            response.headers["X-Idempotent-Replay"] = "true" if result.replayed
+            render json: result.payload, status: result.status_code
+          end
+        end
+
         # The countdown started (spec 8.10). Writes no timecard row.
         def record_intent
           input = request.request_parameters

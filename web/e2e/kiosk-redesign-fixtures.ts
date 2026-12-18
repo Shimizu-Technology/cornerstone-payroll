@@ -154,6 +154,30 @@ export const WORKERS = {
     active_shift: shift('2026-12-07T05:00:00+10:00'),
     work_switch: { current_work_category: { id: '41', name: 'Prep' }, segment_started_at: '2026-12-07T08:59:40+10:00', min_segment_seconds: 60 },
   },
+  // "I stopped earlier" (AP-2b): clocked in at 5:00 AM; the server's earliest stop is clock-in.
+  workingEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    stop_earlier: { earliest_stop_at: '2026-12-07T05:00:00.000000+10:00' },
+  },
+  // On a lunch since 6:00 AM: the break end comes first, then the lunch question (AP-2b).
+  mealEarly: {
+    status: 'on_break',
+    active_shift: shift('2026-12-07T05:00:00+10:00', { status: 'on_break' }),
+    active_break: { ...breakAt('unpaid_meal', '2026-12-07T06:00:00+10:00'), minimum_unpaid_meal_seconds: 1_800 },
+    stop_earlier: { earliest_stop_at: '2026-12-07T06:00:00.000000+10:00', earliest_break_end_at: '2026-12-07T06:00:00.000000+10:00' },
+  },
+  // The stale-shift and short-shift checks, each offering "I stopped earlier" (AP-2b).
+  staleEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-06T07:02:00+10:00', stale),
+    stop_earlier: { earliest_stop_at: '2026-12-06T07:02:00.000000+10:00' },
+  },
+  shortEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-07T08:48:00+10:00'),
+    stop_earlier: { earliest_stop_at: '2026-12-07T08:48:00.000000+10:00' },
+  },
   // A meal of 28:50 at sign-in: no question, so the server's 422 opens it (W3's over-30 retry).
   meal28: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: breakAt('unpaid_meal', '2026-12-07T08:31:10+10:00') },
 } satisfies Record<string, Record<string, unknown>>;
@@ -319,6 +343,22 @@ async function handle(route: Route, holder: Holder): Promise<void> {
         to_work_category_id: to.id, to_work_category_name: to.name, switched_at: NOW, capture_channel: 'kiosk',
       },
       work_switch: { current_work_category: { id: to.id, name: to.name }, segment_started_at: NOW, min_segment_seconds: 60 },
+    });
+  }
+  if (/^\/shifts\/[^/]+\/stopped_earlier$/.test(path)) {
+    const stop = typeof body?.clocked_out_at === 'string' ? body.clocked_out_at : NOW;
+    const breakEnd = typeof body?.break_ended_at === 'string' ? body.break_ended_at : null;
+    return json(200, {
+      action: 'stopped_earlier',
+      action_key: typeof body?.action_key === 'string' ? body.action_key : 'k',
+      saved: true,
+      status: 'completed',
+      timezone: TZ,
+      site: { id: '5', name: 'Kitchen Main' },
+      shift: shift('2026-12-07T05:00:00+10:00', { status: 'completed', clocked_out_at: stop }),
+      stopped_earlier: { clocked_out_at: stop, reported_at: NOW, ...(breakEnd ? { break_ended_at: breakEnd } : {}) },
+      undo_available: false,
+      review_exceptions: [{ id: '1', exception_type: 'stale_shift_review' }],
     });
   }
   if (path === '/sessions/end' || path.startsWith('/actions/')) return json(202, {});

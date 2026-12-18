@@ -358,6 +358,7 @@ Rails.application.routes.draw do
         post "breaks/start", to: "kiosks#start_break"
         post "breaks/end", to: "kiosks#end_break"
         post "shifts/:shift_id/category_switches", to: "kiosks#switch_work_category", constraints: { shift_id: /\d+/ }
+        post "shifts/:shift_id/stopped_earlier", to: "kiosks#stopped_earlier", constraints: { shift_id: /\d+/ }
         post "sessions/leaving_report", to: "kiosks#report_leaving"
         post "actions/intent", to: "kiosks#record_intent"
         post "actions/:action_key/cancel", to: "kiosks#cancel_intent", constraints: { action_key: /[A-Za-z0-9._:-]+/ }

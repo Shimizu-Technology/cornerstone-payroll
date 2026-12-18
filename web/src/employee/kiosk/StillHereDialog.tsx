@@ -23,8 +23,8 @@ export function StillHereDialog({
   now: number;
   /** At the 15-minute cap: one sentence and one OK button. */
   limit: boolean;
-  /** `saved`: over a saved work switch (AP-2), so the time limit never says nothing was changed. */
-  context: 'default' | 'meal' | 'failed' | 'saved';
+  /** `saved`: over a saved work switch (AP-2); `stopped`: over a saved earlier stop (AP-2b). Neither says nothing was changed. */
+  context: 'default' | 'meal' | 'failed' | 'saved' | 'stopped';
   /** "clock-in", for the "we don't know" body. */
   actionWord?: string;
   onYes: () => void;
@@ -58,7 +58,7 @@ export function StillHereDialog({
   };
 
   let body: ReactElement;
-  if (limit) body = <>{t(context === 'saved' ? 'stillHere.limitSaved' : 'stillHere.limit')}</>;
+  if (limit) body = <>{t(context === 'saved' ? 'stillHere.limitSaved' : context === 'stopped' ? 'stillHere.limitStopped' : 'stillHere.limit')}</>;
   else if (context === 'meal') body = <span className="k-warn-line">{t('stillHere.bodyMeal')}</span>;
   else if (context === 'failed') {
     body = <><span className="k-warn-line">{t('stillHere.bodyFailed', { action: actionWord ?? '' })}</span> {t('failed.exitSub')}.</>;

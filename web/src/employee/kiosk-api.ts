@@ -145,6 +145,33 @@ export interface KioskWorker extends KioskBreakLengths {
   pay_stub_requests?: boolean;
   /** Switch work mid-shift (AP-2): only while working with two or more categories and clock rules on. */
   work_switch?: KioskWorkSwitch | null;
+  /** "I stopped earlier" (AP-2b): the earliest times the server takes, while a shift is open. */
+  stop_earlier?: KioskStopEarlierBounds | null;
+}
+
+/** The earliest stop (clock-in, last switch, last break end, open break start) and break end, exact ISO times. */
+export interface KioskStopEarlierBounds {
+  earliest_stop_at: string;
+  earliest_break_end_at?: string;
+}
+
+/** "I stopped earlier" saved (AP-2b): a clock-out at the stated time, waiting for a supervisor. */
+export interface KioskStoppedEarlierResponse {
+  action: 'stopped_earlier';
+  action_key: string;
+  saved: true;
+  status: 'completed';
+  timezone: string;
+  site: { id: string; name: string };
+  shift: KioskShiftSummary;
+  stopped_earlier: {
+    clocked_out_at: string;
+    reported_at: string;
+    break_ended_at?: string;
+    break?: KioskBreakSummary;
+  };
+  undo_available: false;
+  review_exceptions?: KioskReviewException[];
 }
 
 /** What the tablet needs to offer "Switch work" (AP-2). */
@@ -190,6 +217,7 @@ export interface KioskUndoActionResponse {
     hours_summary?: KioskWorkerHoursSummary | null;
     /** Switch work, as in the session payload (AP-2). */
     work_switch?: KioskWorkSwitch | null;
+    stop_earlier?: KioskStopEarlierBounds | null;
   };
 }
 
@@ -475,7 +503,8 @@ export type KioskActionKeyPrefix =
   | 'kiosk-break-end'
   | 'kiosk-break-end-out'
   | 'kiosk-leaving'
-  | 'kiosk-switch';
+  | 'kiosk-switch'
+  | 'kiosk-stopped-earlier';
 
 export function generateKioskActionKey(prefix: KioskActionKeyPrefix): string {
   const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -521,6 +550,38 @@ export const kioskApi = {
       sessionToken,
       idempotencyKey: input.actionKey,
       body: { action_key: input.actionKey, work_category_id: input.workCategoryId },
+      baseUrl,
+    }),
+
+  /**
+   * "I stopped earlier" (AP-2b): closes the open shift, and an open break, at the stated times.
+   * Never auto-approved and never undone. The same key replays the saved answer.
+   */
+  stoppedEarlier: (
+    deviceToken: string,
+    sessionToken: string,
+    input: {
+      actionKey: string;
+      shiftId: string;
+      clockedOutAt: string;
+      breakId?: string | null;
+      breakEndedAt?: string | null;
+      fullyRelieved?: boolean;
+    },
+    baseUrl?: string,
+  ) =>
+    kioskRequest<KioskStoppedEarlierResponse>(`/shifts/${encodeURIComponent(input.shiftId)}/stopped_earlier`, {
+      method: 'POST',
+      deviceToken,
+      sessionToken,
+      idempotencyKey: input.actionKey,
+      body: {
+        action_key: input.actionKey,
+        clocked_out_at: input.clockedOutAt,
+        ...(input.breakId ? { break_id: input.breakId } : {}),
+        ...(input.breakEndedAt ? { break_ended_at: input.breakEndedAt } : {}),
+        ...(input.fullyRelieved === undefined ? {} : { fully_relieved: input.fullyRelieved }),
+      },
       baseUrl,
     }),
 
