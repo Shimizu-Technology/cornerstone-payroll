@@ -86,3 +86,10 @@ it('resumes only for the time left after being briefly not ready, and never afte
   expect(resized).toBeUndefined();
   expect(scroll).toHaveBeenCalledTimes(2);
 });
+
+it('lands again on an earlier link after a link that never loaded', () => {
+  const view = render(<Page paymentId={31} ready />);
+  view.rerender(<Page paymentId={32} ready={false} />);
+  view.rerender(<Page paymentId={31} ready />);
+  expect(scroll).toHaveBeenCalledTimes(2);
+});

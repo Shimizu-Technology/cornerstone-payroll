@@ -34,8 +34,10 @@ export function useScrollToLinkedPayment(
   // The payment landed on, when, and whether following it has ended.
   const landing = useRef<{ id: number; at: number; settled: boolean } | null>(null);
 
+  // A different link (or none) forgets the last landing, even when that
+  // link never loaded, so returning to an earlier link lands again.
   useEffect(() => {
-    if (!paymentId) landing.current = null;
+    if (landing.current?.id !== paymentId) landing.current = null;
   }, [paymentId]);
 
   useEffect(() => {
