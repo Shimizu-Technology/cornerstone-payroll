@@ -5167,6 +5167,10 @@ export interface CompanyListItem {
   phone_clock_on?: boolean;
   /** Staff only: cutoff notices are on, which opens leave and pay stub requests for a real client. */
   cutoff_controls_on?: boolean;
+  /** Staff only: clock rules, hours alerts and review batches are on for a real client (timekeeping.clock_rules). */
+  clock_rules_on?: boolean;
+  /** Staff only: the Workforce history workspace is open for this client (ExternalWorkforceHistory::Gate). */
+  external_workforce_history_enabled?: boolean;
   /** Staff only: this client is its organization's practice company, the only one with practice choices and Tax time history. */
   timekeeping_practice_company?: boolean;
   manage_client_timekeeping?: boolean;

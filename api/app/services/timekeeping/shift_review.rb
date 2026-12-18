@@ -1005,6 +1005,7 @@ module Timekeeping
             raise ModuleSwitch::Off, "Review batches are off for this company" unless review_batches_available?(locked_company)
 
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+              Timekeeping::ClockRules.hold_opt_in!(locked_company)
               # Match the global lock order (Employee before User) used by
               # with_locked_review_context and PhoneClock#clock_out!.
               probed_employee_ids = TimekeepingShiftReviewDecision
@@ -2509,6 +2510,8 @@ module Timekeeping
             locked_company.association(:organization).target = locked_org
 
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+              raise ModuleSwitch::Off, "Review batches are off for this company" unless review_batches_available?(locked_company)
+              Timekeeping::ClockRules.hold_opt_in!(locked_company)
               existing = TimekeepingReviewBatch.where(company_id: locked_company.id, action_key: action_key)
                 .includes(:actor_user, :undone_by_user)
                 .lock("FOR UPDATE")
@@ -2745,8 +2748,11 @@ module Timekeeping
       nil
     end
 
+    # Demo companies, and real companies opted into timekeeping.clock_rules
+    # (Timekeeping::ClockRules.opted_in?); the locked batch paths also hold
+    # that switch (Timekeeping::ClockRules.hold_opt_in!).
     def review_batches_available?(company)
-      Timekeeping::ClockRules.demo_gate?(company)
+      Timekeeping::ClockRules.opted_in?(company)
     end
 
     # A refused row can carry revision details of a shift in a group the reviewer has since lost;
@@ -3174,11 +3180,11 @@ module Timekeeping
       )[shift.id]
     end
 
-    # Hours alerts and work category switches (p3.02) are demo-only until
-    # Phase 3 acceptance (Timekeeping::ClockRules.available?), and never reach
-    # the client portal.
+    # Hours alerts and work category switches (p3.02) show wherever clock
+    # rules are available (Timekeeping::ClockRules.available?), to staff
+    # reviewers and to the company's client managers alike (AP-1).
     def clock_rules_view?(company)
-      !client_manager_company_scope? && Timekeeping::ClockRules.available?(company)
+      Timekeeping::ClockRules.available?(company)
     end
 
     # Kiosk punches of this worker that didn't save, on the shift's work dates

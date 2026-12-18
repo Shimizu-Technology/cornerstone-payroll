@@ -1,0 +1,559 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# AP-1 Phase 3 acceptance on real companies. A real, active company running
+# live payroll gets clock rules, hours alerts, work category switches,
+# ordinary-shift auto-approval and reversible review batches only once an
+# admin turns on timekeeping.clock_rules for it, on top of Phone clock and
+# cutoff notices (Timekeeping::ClockRules.opted_in?). Until then, and again
+# once it is turned off, the company runs exactly as before, whatever rule
+# rows exist. Staff reviewers and the company's own client managers see the
+# same alerts and batches; a client manager never reaches another company.
+RSpec.describe "Clock rules for a real company that opts in", type: :request do
+  include EmployeeLinkHelpers
+  include ActiveSupport::Testing::TimeHelpers
+
+  let(:guam) { Time.find_zone!("Pacific/Guam") }
+  let(:key) { ModuleSwitch::CLOCK_RULES_KEY }
+  let(:organization) { create(:organization) }
+  let!(:company) do
+    create(:company, organization: organization, name: "Acceptance Co", payroll_environment: "live", subdomain_slug: "acceptance-co")
+  end
+  let!(:neighbor) do
+    create(:company, organization: organization, name: "Neighbor Co", payroll_environment: "live", subdomain_slug: "neighbor-co")
+  end
+  # Phone clock only (Cornerstone Tax's shape), for the activation order check.
+  let!(:phone_only) do
+    create(:company, organization: organization, name: "Phone Only Co", payroll_environment: "live", subdomain_slug: "phone-only-co")
+  end
+  let!(:org_admin) { create(:user, role: :org_admin, organization: organization, company: company, clerk_id: "user_ap1_owner") }
+  let!(:manager) { create(:user, role: :manager, organization: organization, company: company, clerk_id: "user_ap1_manager") }
+  let!(:client_manager) do
+    create(:user, role: :client, client_access_level: "manager", organization: organization, company: company,
+      email: "manager@acceptance-co.example", clerk_id: "user_ap1_client").tap do |user|
+      CompanyAssignment.create!(user: user, company: company)
+    end
+  end
+  let(:session_claims) { { "sub" => "user_admin", "iat" => Time.current.to_i, "fva" => [ 0, 0 ], "two_factor_enabled" => true } }
+  let(:readiness) { ModuleSwitch::CHECKS.fetch(ModuleSwitch::PHONE_CLOCK_KEY).transform_values { "Verified fixture" } }
+
+  around do |example|
+    travel_to(guam.local(2026, 12, 15, 8, 0))
+    example.run
+  ensure
+    travel_back
+  end
+
+  before do
+    allow(EmployeeAppSwitch::Enforcement).to receive(:database_state)
+      .and_return({ phase: "enforced", enforced: true, kill_switch_bypass: false, enforced_tables: 1, protected_tables: 1 })
+    EmployeeAppSwitch::Enforcement.reset_cache!
+    CompanyAssignment.create!(user: manager, company: company, granted_by: org_admin)
+    CompanyAssignment.create!(user: manager, company: neighbor, granted_by: org_admin)
+
+    @team = {}
+    [ company, neighbor ].each do |target|
+      enable_employee_app!(target, subdomain: true)
+      go_live!(target)
+      TenantScope.with_company(target.id) do
+        ModuleSwitch.turn_on!(target, ModuleSwitch::CUTOFF_CONTROLS_KEY, actor: org_admin, expected_id: nil)
+      end
+      @team[target.id] = build_team!(target)
+    end
+    TenantSubdomainRegistry.invalidate!
+  end
+
+  def go_live!(target)
+    TenantScope.with_company(target.id) do
+      Timekeeping::PolicySettings.record_wording_approval!(company: target, actor: org_admin, note: "Client approved the wording",
+        expected_version: Timekeeping::PolicySettings.for(target).version,
+        expected_wording_revision: Timekeeping::PolicySettings::KIOSK_WORDING_REVISION)
+      CompanyWorkweek.create!(
+        company: target, starts_on_weekday: 0, starts_at_minutes: 0, timezone: "Pacific/Guam", source: "operator_confirmed",
+        confirmation_status: "confirmed", confirmed_by: org_admin, confirmed_at: Time.current,
+        notes: "Confirmed Sunday Guam workweek", effective_on: Date.new(2026, 1, 1)
+      )
+      ModuleSwitch.turn_on!(target, ModuleSwitch::PHONE_CLOCK_KEY, actor: org_admin, expected_id: nil,
+        checks: readiness, session_claims: session_claims)
+    end
+  end
+
+  # One worker on the phone clock, reviewed by the staff manager, who may
+  # work Desk or Phones.
+  def build_team!(target)
+    slug = target.subdomain_slug
+    employee = create(:employee, company: target, department: nil, first_name: "Dana", last_name: "Lim")
+    worker_user = create(:user, role: :portal_employee, organization: organization, company: target, clerk_id: "user_ap1_#{slug}_dana")
+    link = EmployeeAccountLink.create!(user: worker_user, company: target, employee: employee, status: "active")
+    TenantScope.with_company(target.id) do
+      group = TimekeepingReviewGroup.create!(company: target, name: "Front Office", status: "active", created_by_user: org_admin)
+      TimekeepingReviewGroupReviewer.create!(company: target, review_group: group, user: manager, status: "active",
+        assigned_by_user: org_admin, assigned_at: 10.days.ago)
+      assignments = Timekeeping::Assignments.new
+      auth = ->(_locked) { org_admin }
+      site = TimekeepingSite.find(assignments.create_site!(company: target, params: { name: "Front Office", code: "FO" }, authorize: auth)[:id])
+      desk = TimekeepingWorkCategory.find(assignments.create_work_category!(company: target, params: { name: "Desk", code: "DK" }, authorize: auth)[:id])
+      phones = TimekeepingWorkCategory.find(
+        assignments.create_work_category!(company: target, params: { name: "Phones", code: "PH" }, authorize: auth)[:id]
+      )
+      assignments.assign_worker!(company: target, employee_id: employee.id,
+        params: { site_ids: [ site.id ], primary_site_id: site.id, work_category_ids: [ desk.id, phones.id ], review_group_id: group.id },
+        authorize: auth)
+      EmployeeWorkProfile.create!(
+        company: target, employee: employee, effective_on: Date.new(2026, 1, 1), pay_basis: "hourly", overtime_status: "nonexempt",
+        confirmation_status: "confirmed", confirmed_by: org_admin, confirmed_at: 30.days.ago, notes: "Confirmed hourly profile",
+        standard_weekly_hours: 40
+      )
+      { employee: employee, worker_user: worker_user, link: link, site: site, desk: desk, phones: phones, group: group }
+    end
+  end
+
+  def team(target = company) = @team.fetch(target.id)
+
+  def turn_clock_rules_on!(target = company)
+    TenantScope.with_company(target.id) do
+      latest = CompanyModuleSwitch.where(company_id: target.id, key: key).order(id: :desc).pick(:id)
+      ModuleSwitch.turn_on!(target, key, actor: org_admin, expected_id: latest)
+    end
+  end
+
+  def turn_clock_rules_off!(target = company)
+    TenantScope.with_company(target.id) do
+      ModuleSwitch.turn_off!(target, key, actor: org_admin, expected_id: ModuleSwitch.open_activation_id(target, key),
+        reason: "Acceptance finished")
+    end
+  end
+
+  def staff_headers(user = org_admin, target: company)
+    bearer(user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
+      .merge("X-Company-Id" => target.id.to_s, "X-Organization-Id" => organization.id.to_s, "CONTENT_TYPE" => "application/json")
+  end
+
+  def client_headers(target: company)
+    bearer(client_manager.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true)
+      .merge("X-Company-Id" => target.id.to_s, "CONTENT_TYPE" => "application/json")
+  end
+
+  def phone_headers(target = company)
+    bearer(team(target)[:worker_user].clerk_id).merge("X-Employee-Link-Id" => team(target)[:link].id.to_s, "CONTENT_TYPE" => "application/json")
+  end
+
+  def expect_switched_off
+    expect(response).to have_http_status(:not_found), response.body
+    expect(response.parsed_body["code"]).to eq("module_switched_off")
+  end
+
+  def at(day, hour, minute = 0, &block)
+    travel_to(guam.local(2026, 12, day, hour, minute), &block)
+  end
+
+  def clock_in(action_key, target = company)
+    post "/api/v1/employee/clock/in",
+      params: { action_key: action_key, site_id: team(target)[:site].id.to_s, work_category_id: team(target)[:desk].id.to_s }.to_json,
+      headers: phone_headers(target)
+  end
+
+  def clock_in!(action_key, target = company)
+    clock_in(action_key, target)
+    expect(response).to have_http_status(:created), response.body
+    response.parsed_body.dig("shift", "id")
+  end
+
+  def clock_out!(action_key, target = company)
+    post "/api/v1/employee/clock/out", params: { action_key: action_key }.to_json, headers: phone_headers(target)
+    expect(response).to have_http_status(:ok), response.body
+  end
+
+  def switch_category(action_key, target = company)
+    post "/api/v1/employee/clock/category_switches",
+      params: { action_key: action_key, work_category_id: team(target)[:phones].id.to_s }.to_json, headers: phone_headers(target)
+  end
+
+  def schedule!(date, start_minutes, end_minutes, target: company, early: 30)
+    post "/api/v1/admin/timekeeping_schedule_board/shifts",
+      params: { employee_ids: [ team(target)[:employee].id ], work_dates: [ date ], start_time_minutes: start_minutes,
+                end_time_minutes: end_minutes, early_clock_in_minutes: early }.to_json,
+      headers: staff_headers(target: target)
+    expect(response).to have_http_status(:created), response.body
+  end
+
+  def save_rules!(**rules)
+    get "/api/v1/admin/timekeeping_clock_rules", headers: staff_headers
+    expect(response).to have_http_status(:ok), response.body
+    current = response.parsed_body
+    body = %w[early_clock_in_minutes schedule_required daily_alert_minutes weekly_alert_minutes auto_approve_ordinary_shifts
+      auto_approve_max_minutes].to_h { |field| [ field.to_sym, current[field] ] }
+    put "/api/v1/admin/timekeeping_clock_rules", params: body.merge(rules, expected_lock_version: current["lock_version"]).to_json,
+      headers: staff_headers
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body
+  end
+
+  # The review list as the staff manager ("admin") or the client manager ("client") sees it.
+  def review_list(base, target: company)
+    get "/api/v1/#{base}/timekeeping_reviews", headers: base == "client" ? client_headers(target: target) : staff_headers(manager, target: target)
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body
+  end
+
+  def review_row(base, shift_id)
+    review_list(base).fetch("shifts").find { |row| row["id"] == shift_id.to_s }
+  end
+
+  def bulk_item(base, shift_id)
+    headers = base == "client" ? client_headers : staff_headers(manager)
+    get "/api/v1/#{base}/timekeeping_reviews/shifts/#{shift_id}", headers: headers
+    expect(response).to have_http_status(:ok), response.body
+    revision = response.parsed_body.dig("shift", "source_revision")
+    { shift_id: shift_id, expected_correction_revision: revision["correction_revision"],
+      expected_decision_number: revision["decision_number"], expected_revision_token: revision["revision_token"] }
+  end
+
+  def bulk_approve(base, action_key, shift_ids)
+    post "/api/v1/#{base}/timekeeping_reviews/bulk_decisions",
+      params: { action_key: action_key, review_status: "approved", reason: "Verified", items: shift_ids.map { |id| bulk_item(base, id) } }.to_json,
+      headers: base == "client" ? client_headers : staff_headers(manager)
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body
+  end
+
+  def company_summary(target = company)
+    get "/api/v1/companies", headers: staff_headers
+    expect(response).to have_http_status(:ok), response.body
+    response.parsed_body.fetch("companies").find { |row| row["id"] == target.id }
+  end
+
+  def batch_count(target = company)
+    TenantScope.with_company(target.id) { TimekeepingReviewBatch.where(company_id: target.id).count }
+  end
+
+  # Every rule on, the strictest it can be, written straight to the database.
+  def strict_rules_row!
+    TenantScope.with_company(company.id) do
+      TimekeepingClockRule.create!(company: company, early_clock_in_minutes: 0, schedule_required: true,
+        daily_alert_minutes: 1, weekly_alert_minutes: 1, auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480,
+        updated_by_user: org_admin)
+    end
+  end
+
+  describe "with Phone clock and cutoff notices on and clock rules off (the default)" do
+    it "changes nothing for the company, its staff, its client managers or its workers, whatever rule rows exist" do
+      strict_rules_row!
+      expect(company.demo?).to be(false)
+      expect(Timekeeping::RealCompanyRollout.opted_in?(company)).to be(true)
+      expect(ModuleSwitch.on?(company, key)).to be(false)
+      expect(Timekeeping::ClockRules.opted_in?(company)).to be(false)
+      expect(Timekeeping::ClockRules.available?(company)).to be(false)
+      expect(TenantScope.with_company(company.id) { Timekeeping::ClockRules.for(company) }).to eq(Timekeeping::ClockRules::DEFAULT)
+
+      expect(company_summary).to include("phone_clock_on" => true, "cutoff_controls_on" => true, "clock_rules_on" => false)
+      # The Workforce history hint answers what ExternalWorkforceHistory::Gate does, without a query per company.
+      [ company, phone_only ].each do |target|
+        expect(company_summary(target)["external_workforce_history_enabled"]).to eq(ExternalWorkforceHistory::Gate.enabled?(target))
+      end
+      expect(company_summary["external_workforce_history_enabled"]).to be(true)
+      expect(company_summary(phone_only)).to include("phone_clock_on" => false, "external_workforce_history_enabled" => false)
+      guide = Timekeeping::RolesAccessGuide.payload(company: company, viewer: org_admin).fetch(:roles).to_json
+      expect(guide).not_to include("undo approval batches")
+
+      get "/api/v1/admin/timekeeping_clock_rules", headers: staff_headers
+      expect_switched_off
+      put "/api/v1/admin/timekeeping_clock_rules",
+        params: { early_clock_in_minutes: 5, schedule_required: false, daily_alert_minutes: nil, weekly_alert_minutes: nil,
+                  expected_lock_version: 0 }.to_json,
+        headers: staff_headers
+      expect_switched_off
+
+      get "/api/v1/employee/context", headers: phone_headers
+      expect(response.parsed_body.fetch("features")).to include("phone_clock" => true)
+      expect(response.parsed_body.fetch("features")).not_to have_key("clock_rules")
+
+      # Unscheduled, with Required schedule and a zero early window saved: the clock-in goes through as before.
+      shift_id = at(15, 9) { clock_in!("off-in") }
+      at(15, 10) do
+        switch_category("off-switch")
+        expect_switched_off
+        get "/api/v1/admin/timekeeping_team/whos_working", headers: staff_headers(manager)
+        expect(response.parsed_body.fetch("working").sole.keys).not_to include("allowed_work_categories")
+        get "/api/v1/client/timekeeping_team/whos_working", headers: client_headers
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.fetch("working").sole.keys).not_to include("allowed_work_categories")
+      end
+      # Auto-approval saved on, but the ordinary shift stays pending.
+      at(15, 13) { clock_out!("off-out") }
+
+      %w[admin client].each do |base|
+        list = review_list(base)
+        expect(list["review_batches_available"]).to be(false)
+        expect(list.fetch("summary")).not_to have_key("hours_alert_count")
+        row = list.fetch("shifts").find { |item| item["id"] == shift_id.to_s }
+        expect(row.keys).not_to include("hours_alert", "work_category")
+        expect(row["current_review_status"]).to eq("pending") if row.key?("current_review_status")
+      end
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shift_id)).to be_empty
+        expect(TimekeepingWorkCategorySwitch.where(company_id: company.id)).to be_empty
+      end
+
+      get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(manager)
+      expect_switched_off
+      get "/api/v1/client/timekeeping_reviews/batches", headers: client_headers
+      expect_switched_off
+
+      # Bulk review stays on the one-decision-per-shift path, with no batch to undo.
+      result = bulk_approve("admin", "off-bulk", [ shift_id ])
+      expect(result).not_to have_key("batch")
+      expect(result["summary"]).to include("saved" => 1)
+      expect(batch_count).to eq(0)
+    end
+
+    it "refuses to turn clock rules on before cutoff notices, or for a company that isn't active" do
+      go_live!(phone_only)
+      expect do
+        TenantScope.with_company(phone_only.id) { ModuleSwitch.turn_on!(phone_only, key, actor: org_admin, expected_id: nil) }
+      end.to raise_error(ModuleSwitch::Invalid, /Turn on Timekeeping cutoff notices & reminders first/)
+
+      expect(ModuleSwitch.clock_rules_activation_blocker(company)).to be_nil
+      company.update!(active: false)
+      expect(ModuleSwitch.clock_rules_activation_blocker(company)).to eq(ModuleSwitch::CLOCK_RULES_READINESS_BLOCKER)
+      expect { turn_clock_rules_on! }.to raise_error(ModuleSwitch::Error)
+      expect(CompanyModuleSwitch.where(key: key)).to be_empty
+    end
+  end
+
+  describe "with timekeeping.clock_rules on" do
+    before { turn_clock_rules_on! }
+
+    it "opens the clock rules page, scheduled clocking rules, category switches and hours alerts for staff and client managers" do
+      expect(Timekeeping::ClockRules.opted_in?(company)).to be(true)
+      expect(Timekeeping::ClockRules.available?(company)).to be(true)
+      expect(company_summary).to include("clock_rules_on" => true)
+      # Turning it on for one company opens nothing for the other.
+      expect(Timekeeping::ClockRules.available?(neighbor)).to be(false)
+      expect(company_summary(neighbor)).to include("clock_rules_on" => false)
+
+      saved = save_rules!(early_clock_in_minutes: 5, schedule_required: true, daily_alert_minutes: 60, weekly_alert_minutes: nil)
+      expect(saved).to include("early_clock_in_minutes" => 5, "schedule_required" => true, "daily_alert_minutes" => 60, "lock_version" => 1)
+      TenantScope.with_company(company.id) do
+        expect(AuditLog.where(company_id: company.id, action: "timekeeping_clock_rules#update").count).to eq(1)
+      end
+
+      # Required schedule: an unscheduled clock-in is refused.
+      at(15, 8, 30) do
+        clock_in("on-unscheduled")
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("schedule_required")
+      end
+      schedule!("2026-12-15", 600, 720)
+      # The company's 5-minute window replaces the shift's own 30 minutes.
+      at(15, 9, 50) do
+        clock_in("on-too-early")
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("clock_in_too_early")
+      end
+      shift_id = at(15, 9, 56) { clock_in!("on-in") }
+
+      at(15, 10, 30) do
+        switch_category("on-switch")
+        expect(response).to have_http_status(:created), response.body
+      end
+      at(15, 10, 45) do
+        get "/api/v1/admin/timekeeping_team/whos_working", headers: staff_headers(manager)
+        expect(response.parsed_body.fetch("working").sole).to include("work_category_name" => "Phones")
+        get "/api/v1/client/timekeeping_team/whos_working", headers: client_headers
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.fetch("working").sole).to include("work_category_name" => "Phones")
+        expect(response.parsed_body.fetch("working").sole.fetch("allowed_work_categories").pluck("name")).to contain_exactly("Desk", "Phones")
+      end
+      at(15, 12) { clock_out!("on-out") }
+
+      at(15, 12, 5) do
+        %w[admin client].each do |base|
+          list = review_list(base)
+          expect(list.dig("summary", "hours_alert_count")).to eq(1), base
+          row = list.fetch("shifts").find { |item| item["id"] == shift_id.to_s }
+          expect(row.dig("hours_alert", "triggered")).to be(true), base
+          expect(row.dig("hours_alert", "daily", "exceeded")).to be(true), base
+
+          get "/api/v1/#{base}/timekeeping_reviews/shifts/#{shift_id}", headers: base == "client" ? client_headers : staff_headers(manager)
+          expect(response).to have_http_status(:ok), response.body
+          expect(response.parsed_body.dig("shift", "history").pluck("kind")).to include("work_category_switch")
+        end
+      end
+
+      # Turning the switch back off closes the gate again, whatever was saved.
+      turn_clock_rules_off!
+      expect(Timekeeping::ClockRules.available?(company)).to be(false)
+      expect(TenantScope.with_company(company.id) { Timekeeping::ClockRules.for(company) }).to eq(Timekeeping::ClockRules::DEFAULT)
+      expect(company_summary).to include("clock_rules_on" => false)
+      get "/api/v1/admin/timekeeping_clock_rules", headers: staff_headers
+      expect_switched_off
+      at(15, 12, 10) do
+        %w[admin client].each do |base|
+          list = review_list(base)
+          expect(list.fetch("summary")).not_to have_key("hours_alert_count")
+          expect(list.fetch("shifts").find { |item| item["id"] == shift_id.to_s }.keys).not_to include("hours_alert", "work_category")
+        end
+      end
+      # An unscheduled day: the clock-in goes through again, and category switches are closed.
+      at(16, 9) { clock_in!("after-off-in") }
+      at(16, 10) do
+        switch_category("after-off-switch")
+        expect_switched_off
+      end
+    end
+
+    it "auto-approves ordinary shifts and runs reversible review batches for staff and client managers" do
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480)
+      schedule!("2026-12-15", 540, 660)
+      auto_id = at(15, 9) { clock_in!("auto-in") }
+      at(15, 11) { clock_out!("auto-out") }
+      TenantScope.with_company(company.id) do
+        decision = TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: auto_id).sole
+        expect(decision).to have_attributes(review_status: "approved", decision_source: "auto_approval")
+      end
+
+      save_rules!(auto_approve_ordinary_shifts: false)
+      schedule!("2026-12-16", 540, 660)
+      schedule!("2026-12-17", 540, 660)
+      first_id = at(16, 9) { clock_in!("batch-1-in") }
+      at(16, 11) { clock_out!("batch-1-out") }
+      second_id = at(17, 9) { clock_in!("batch-2-in") }
+      at(17, 11) { clock_out!("batch-2-out") }
+
+      at(17, 11, 5) do
+        %w[admin client].each do |base|
+          expect(review_list(base)["review_batches_available"]).to be(true), base
+        end
+
+        staff_batch = bulk_approve("admin", "staff-batch", [ first_id ])
+        expect(staff_batch.dig("batch", "id")).to be_present
+        get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(manager)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.fetch("batches").pluck("id")).to include(staff_batch.dig("batch", "id"))
+        post "/api/v1/admin/timekeeping_reviews/batches/#{staff_batch.dig('batch', 'id')}/undo",
+          params: { action_key: "staff-undo", reason: "Recheck" }.to_json, headers: staff_headers(manager)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["results"].sole).to include("outcome" => "reverted", "review_status" => "pending")
+
+        client_batch = bulk_approve("client", "client-batch", [ first_id, second_id ])
+        expect(client_batch["summary"]).to include("saved" => 2)
+        client_batch_id = client_batch.dig("batch", "id")
+        get "/api/v1/client/timekeeping_reviews/batches", headers: client_headers
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body.fetch("batches").pluck("id")).to include(client_batch_id)
+        post "/api/v1/client/timekeeping_reviews/batches/#{client_batch_id}/undo",
+          params: { action_key: "client-undo", reason: "Recheck" }.to_json, headers: client_headers
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["results"].pluck("outcome")).to all(eq("reverted"))
+      end
+      expect(batch_count).to eq(2)
+
+      # Off again: no batch list or undo, and bulk review is back on the legacy path.
+      turn_clock_rules_off!
+      expect(Timekeeping::RolesAccessGuide.payload(company: company, viewer: org_admin).fetch(:roles).to_json)
+        .not_to include("undo approval batches")
+      at(17, 11, 10) do
+        %w[admin client].each do |base|
+          expect(review_list(base)["review_batches_available"]).to be(false), base
+        end
+        get "/api/v1/client/timekeeping_reviews/batches", headers: client_headers
+        expect_switched_off
+        post "/api/v1/admin/timekeeping_reviews/batches/1/undo", params: { action_key: "late-undo", reason: "No" }.to_json,
+          headers: staff_headers(manager)
+        expect_switched_off
+        legacy = bulk_approve("admin", "legacy-after-off", [ first_id ])
+        expect(legacy).not_to have_key("batch")
+      end
+      expect(batch_count).to eq(2)
+    end
+
+    it "holds the open clock rules switch on every write path, so a switch-off can't land between the check and the write" do
+      allow(ModuleSwitch).to receive(:with_open_or_skip).and_call_original
+      held = -> { have_received(:with_open_or_skip).with(having_attributes(id: company.id), key) }
+
+      save_rules!(daily_alert_minutes: 60)
+      expect(ModuleSwitch).to held.call.at_least(:once)
+
+      schedule!("2026-12-15", 540, 660)
+      at(15, 9) { clock_in!("lock-in") }
+      RSpec::Mocks.space.proxy_for(ModuleSwitch).reset
+      allow(ModuleSwitch).to receive(:with_open_or_skip).and_call_original
+      at(15, 9, 30) do
+        switch_category("lock-switch")
+        expect(response).to have_http_status(:created), response.body
+      end
+      expect(ModuleSwitch).to held.call.at_least(:once)
+      shift_id = TenantScope.with_company(company.id) { TimekeepingShift.where(company_id: company.id).sole.id }
+      at(15, 11) { clock_out!("lock-out") }
+
+      RSpec::Mocks.space.proxy_for(ModuleSwitch).reset
+      allow(ModuleSwitch).to receive(:with_open_or_skip).and_call_original
+      batch_id = at(15, 11, 5) { bulk_approve("client", "lock-batch", [ shift_id ]).dig("batch", "id") }
+      expect(ModuleSwitch).to held.call.at_least(:once)
+
+      RSpec::Mocks.space.proxy_for(ModuleSwitch).reset
+      allow(ModuleSwitch).to receive(:with_open_or_skip).and_call_original
+      at(15, 11, 6) do
+        post "/api/v1/client/timekeeping_reviews/batches/#{batch_id}/undo",
+          params: { action_key: "lock-undo", reason: "Recheck" }.to_json, headers: client_headers
+        expect(response).to have_http_status(:ok), response.body
+      end
+      expect(ModuleSwitch).to held.call.at_least(:once)
+    end
+
+    it "keeps a client manager of one company out of another company that also has clock rules on" do
+      turn_clock_rules_on!(neighbor)
+      expect(Timekeeping::ClockRules.available?(neighbor)).to be(true)
+      schedule!("2026-12-15", 540, 660, target: neighbor)
+      neighbor_shift = at(15, 9) { clock_in!("nb-in", neighbor) }
+      at(15, 11) { clock_out!("nb-out", neighbor) }
+      neighbor_batch = at(15, 11, 5) do
+        get "/api/v1/admin/timekeeping_reviews/shifts/#{neighbor_shift}", headers: staff_headers(manager, target: neighbor)
+        revision = response.parsed_body.dig("shift", "source_revision")
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+          params: { action_key: "nb-batch", review_status: "approved", reason: "Verified",
+                    items: [ { shift_id: neighbor_shift, expected_correction_revision: revision["correction_revision"],
+                               expected_decision_number: revision["decision_number"],
+                               expected_revision_token: revision["revision_token"] } ] }.to_json,
+          headers: staff_headers(manager, target: neighbor)
+        expect(response).to have_http_status(:ok), response.body
+        response.parsed_body.dig("batch", "id")
+      end
+      expect(neighbor_batch).to be_present
+
+      at(15, 11, 10) do
+        [
+          [ :get, "/api/v1/client/timekeeping_reviews", nil ],
+          [ :get, "/api/v1/client/timekeeping_reviews/batches", nil ],
+          [ :get, "/api/v1/client/timekeeping_reviews/shifts/#{neighbor_shift}", nil ],
+          [ :get, "/api/v1/client/timekeeping_team/whos_working", nil ],
+          [ :post, "/api/v1/client/timekeeping_reviews/batches/#{neighbor_batch}/undo", { action_key: "x-undo", reason: "No" } ],
+          [ :post, "/api/v1/client/timekeeping_reviews/bulk_decisions",
+            { action_key: "x-bulk", review_status: "approved", reason: "No",
+              items: [ { shift_id: neighbor_shift, expected_correction_revision: 0, expected_decision_number: 1,
+                         expected_revision_token: "0" * 64 } ] } ]
+        ].each do |verb, path, params|
+          process(verb, path, params: params&.to_json, headers: client_headers(target: neighbor))
+          expect(response.status).to be_in([ 403, 404 ]), "#{verb} #{path}: #{response.status} #{response.body}"
+          expect(response.body).not_to include("Dana", "hours_alert")
+        end
+
+        # From its own company, the client manager still can't reach the neighbor's shift or batch.
+        get "/api/v1/client/timekeeping_reviews/shifts/#{neighbor_shift}", headers: client_headers
+        expect(response.status).to be_in([ 403, 404 ])
+        post "/api/v1/client/timekeeping_reviews/batches/#{neighbor_batch}/undo",
+          params: { action_key: "own-x-undo", reason: "No" }.to_json, headers: client_headers
+        expect(response.status).to be_in([ 403, 404 ])
+        expect(review_list("client").fetch("shifts")).to be_empty
+      end
+
+      TenantScope.with_company(neighbor.id) do
+        batch = TimekeepingReviewBatch.find(neighbor_batch)
+        expect(batch.undone_at).to be_nil
+        expect(TimekeepingShiftReviewDecision.where(company_id: neighbor.id, shift_id: neighbor_shift).pluck(:review_status)).to eq([ "approved" ])
+      end
+    end
+  end
+end

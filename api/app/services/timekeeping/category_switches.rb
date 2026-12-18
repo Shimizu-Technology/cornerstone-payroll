@@ -29,8 +29,12 @@ module Timekeeping
     # StaffAssistedEntry), so each surface keeps its own error shape.
     def record!(company:, subject:, shift:, employee:, work_category_id:, at:, channel:, actor:, key:, fingerprint:, errors:,
       link: nil, reason: nil)
-      # The caller's locked company row: demo-only until Phase 3 acceptance.
-      raise ModuleSwitch::Off, "Work category switches are off for this company" unless Timekeeping::ClockRules.available?(company)
+      # The caller's locked company row and open phone clock activation; a
+      # real company also holds its open clock rules switch until the write
+      # commits (Timekeeping::ClockRules.hold_opt_in?).
+      unless Timekeeping::ClockRules.available?(company) && Timekeeping::ClockRules.hold_opt_in?(company)
+        raise ModuleSwitch::Off, "Work category switches are off for this company"
+      end
       unless shift.active?
         raise errors::ConflictError.new("not_clocked_in", "This shift is no longer open. Refresh to see it.")
       end

@@ -85,7 +85,8 @@ module Api
         end
 
         # Clock rules, hours alerts and category switches (p3.02, #875) are
-        # demo-only, like leave requests. Never offered in a support view.
+        # open for demo companies and real companies with
+        # timekeeping.clock_rules on. Never offered in a support view.
         def clock_rules_open?
           return false if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
 

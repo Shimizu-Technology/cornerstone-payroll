@@ -2,9 +2,10 @@
 
 require "rails_helper"
 
-# p3.09 (#882) reversible review batches stay demo-only, like clock rules. A
-# real company that has gone live on Phone clock keeps the p2.09 bulk review
-# (one decision per shift) but gets no batch record, list or undo.
+# p3.09 (#882) reversible review batches stay off for a real company, like
+# clock rules, until timekeeping.clock_rules is on for it (AP-1). A real
+# company that has gone live on Phone clock keeps the p2.09 bulk review (one
+# decision per shift) but gets no batch record, list or undo.
 RSpec.describe "Review batches stay demo-only for a real Phone clock company", type: :request do
   include EmployeeLinkHelpers
   include ActiveSupport::Testing::TimeHelpers

@@ -146,6 +146,8 @@ module Api
           summary[:timekeeping_used] = @time_menu_company_ids[:timekeeping].include?(company.id)
           summary[:phone_clock_on] = @time_menu_company_ids[:phone_clock_on].include?(company.id)
           summary[:cutoff_controls_on] = @time_menu_company_ids[:cutoff_controls_on].include?(company.id)
+          summary[:clock_rules_on] = @time_menu_company_ids[:clock_rules_on].include?(company.id)
+          summary[:external_workforce_history_enabled] = external_workforce_history_enabled?(company)
           summary[:timekeeping_practice_company] = @time_menu_company_ids[:practice].include?(company.id)
           summary[:aire_source_active] = @time_menu_company_ids[:aire].include?(company.id)
         end
@@ -296,7 +298,9 @@ module Api
       # pages that need the clock on right now (phone_clock_on), the leave and
       # pay stub pages a real company opts into with cutoff notices
       # (cutoff_controls_on, Timekeeping::RealCompanyRollout), and time history
-      # review while an AIRE connection is active.
+      # review while an AIRE connection is active. clock_rules_on is a real
+      # company's timekeeping.clock_rules switch (Timekeeping::ClockRules);
+      # active_organizations feeds the Workforce history hint.
       def time_menu_company_ids(companies)
         return nil if current_user.client? || Current.view_as_grant
 
@@ -305,10 +309,26 @@ module Api
           timekeeping: ModuleSwitch.ever_activated_company_ids(companies, key).to_set,
           phone_clock_on: ModuleSwitch.enabled_company_ids(companies, key).to_set,
           cutoff_controls_on: ModuleSwitch.enabled_company_ids(companies, Timekeeping::RealCompanyRollout::SWITCH_KEY).to_set,
+          clock_rules_on: ModuleSwitch.enabled_company_ids(companies, ModuleSwitch::CLOCK_RULES_KEY).to_set,
+          active_organizations: Organization.active.where(id: companies.filter_map(&:organization_id).uniq).pluck(:id).to_set,
           # Client & task choices and Tax time history answer only the organization's practice company.
           practice: practice_company_ids(companies),
           aire: TimeTrackingSource.active.where(company_id: companies.map(&:id), source_type: "aire_services").distinct.pluck(:company_id).to_set
         }
+      end
+
+      # Display hint only: ExternalWorkforceHistory::Gate.enabled? answered
+      # from the preloaded time menu sets, so the index adds no query per
+      # company. The workspace and its API still check the gate itself.
+      def external_workforce_history_enabled?(company)
+        ids = @time_menu_company_ids
+        return false if company.practice_copy? || !ids[:active_organizations].include?(company.organization_id)
+
+        phone_clock_on = ids[:phone_clock_on].include?(company.id)
+        return phone_clock_on if company.demo?
+        return false unless company.active? && company.operating?
+
+        ids[:aire].include?(company.id) || (phone_clock_on && ids[:cutoff_controls_on].include?(company.id))
       end
 
       def practice_company_ids(companies)

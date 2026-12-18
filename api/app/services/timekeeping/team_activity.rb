@@ -77,9 +77,10 @@ module Timekeeping
           }
         end
 
-        # Category switches (p3.02) are demo-only and staff-only: elsewhere the
-        # row shows the clock-in category, as before.
-        switches_open = !client_manager_company_scope? && Timekeeping::ClockRules.available?(company)
+        # Category switches (p3.02) show wherever clock rules are available,
+        # to staff and client managers alike: elsewhere the row shows the
+        # clock-in category, as before.
+        switches_open = Timekeeping::ClockRules.available?(company)
         categories_by_subject = switches_open ? assigned_categories_by_subject(company, active_shifts.map(&:clock_subject_id)) : nil
         working = active_shifts.map { |shift| serialize_active_shift(shift, now, categories_by_subject, policy: policy) }
         {

@@ -66,6 +66,43 @@ describe('Time & shifts for staff', () => {
     expect(getVisibleNavigationGroups(staffContext(real)).flatMap(({ entries }) => entries.map((entry) => entry.id))).not.toContain('timekeeping-clock-rules');
   });
 
+  it('offers Clock rules to a real client only once timekeeping.clock_rules is on, with the phone clock open (AP-1)', () => {
+    const allIds = (company: NavigationCompany, overrides: Partial<NavigationContext> = {}) =>
+      getVisibleNavigationGroups({ ...staffContext(company), ...overrides }).flatMap(({ entries }) => entries.map((entry) => entry.id));
+    const optedIn = {
+      id: 9, demo: false, active: true, timekeeping_used: true, phone_clock_on: true, cutoff_controls_on: true, clock_rules_on: true,
+      aire_source_active: false,
+    };
+    expect(setupIds(optedIn)).toContain('timekeeping-clock-rules');
+    // Cutoff notices alone (the Cornerstone Tax shape plus cutoff) keep it hidden.
+    expect(allIds({ ...optedIn, clock_rules_on: false })).not.toContain('timekeeping-clock-rules');
+    expect(allIds({ ...optedIn, clock_rules_on: undefined })).not.toContain('timekeeping-clock-rules');
+    // The phone clock closed, an inactive client, a client user, or no configuration access hide it.
+    expect(allIds({ ...optedIn, phone_clock_on: false })).not.toContain('timekeeping-clock-rules');
+    expect(allIds({ ...optedIn, active: false })).not.toContain('timekeeping-clock-rules');
+    expect(allIds(optedIn, { isClient: true })).not.toContain('timekeeping-clock-rules');
+    expect(allIds(optedIn, { canManageClientConfiguration: false })).not.toContain('timekeeping-clock-rules');
+  });
+
+  it('offers Workforce history to a real client the server marks open, staff only, with the capability', () => {
+    const allIds = (company: NavigationCompany, overrides: Partial<NavigationContext> = {}) =>
+      getVisibleNavigationGroups({ ...staffContext(company), ...overrides }).flatMap(({ entries }) => entries.map((entry) => entry.id));
+    const open = {
+      id: 9, demo: false, active: true, timekeeping_used: false, phone_clock_on: false, aire_source_active: true,
+      external_workforce_history_enabled: true,
+    };
+    expect(allIds(open)).toContain('external-workforce-history');
+    expect(allIds({ ...open, external_workforce_history_enabled: false })).not.toContain('external-workforce-history');
+    expect(allIds({ ...open, external_workforce_history_enabled: undefined })).not.toContain('external-workforce-history');
+    expect(allIds(open, { isClient: true })).not.toContain('external-workforce-history');
+    expect(allIds(open, { hasCapability: (capability: string) => capability !== 'manage_external_workforce_history' }))
+      .not.toContain('external-workforce-history');
+    // A demo keeps its own rule: the phone clock on right now.
+    expect(allIds({ id: 7, demo: true, timekeeping_used: true, phone_clock_on: true })).toContain('external-workforce-history');
+    expect(allIds({ id: 7, demo: true, timekeeping_used: true, phone_clock_on: false, external_workforce_history_enabled: true }))
+      .not.toContain('external-workforce-history');
+  });
+
   it('shows a real client the timekeeping pages only once the server says the phone clock has been on', () => {
     expect(timeLabels({ id: 9, demo: false, timekeeping_used: true, aire_source_active: false }))
       .toEqual(expect.arrayContaining(['Review shifts', 'Time-clock kiosks', 'Timekeeping activity']));
@@ -102,7 +139,7 @@ describe('Time & shifts for staff', () => {
     };
     const labels = timeLabels(optedIn);
     expect(labels).toEqual(expect.arrayContaining(['Leave requests', 'Pay stub requests']));
-    // Workforce history stays demo-only.
+    // Workforce history follows the server's own hint, absent here.
     expect(labels).not.toContain('Workforce history');
     // The cutoff switch without the phone clock open right now shows neither.
     const clockOff = timeLabels({ ...optedIn, phone_clock_on: false });

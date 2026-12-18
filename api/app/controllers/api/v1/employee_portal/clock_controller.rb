@@ -182,8 +182,8 @@ module Api
           body_value.presence || header_value
         end
 
-        # Category switches (p3.02) are demo-only, even where the phone clock
-        # is open for a real company.
+        # Category switches (p3.02) need clock rules open: a demo company, or
+        # a real company with timekeeping.clock_rules on.
         def require_clock_rules_available!
           module_switched_off unless Timekeeping::ClockRules.available?(@employee_link.company)
         end

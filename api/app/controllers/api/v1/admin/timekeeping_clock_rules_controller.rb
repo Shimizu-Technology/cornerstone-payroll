@@ -4,9 +4,9 @@ module Api
   module V1
     module Admin
       # A company's scheduled clocking rules and hours alert thresholds
-      # (p3.02, #875). Demo-only (Timekeeping::ClockRules.available?) even
-      # where Phone clock is open for a real company; otherwise both actions
-      # answer 404.
+      # (p3.02, #875). Open for demo companies and for real companies with
+      # timekeeping.clock_rules on (Timekeeping::ClockRules.available?);
+      # otherwise both actions answer 404.
       class TimekeepingClockRulesController < BaseController
         include RecentVerification
 
