@@ -155,6 +155,7 @@ class Employee < ApplicationRecord
   attr_accessor :skip_initial_compensation_history, :initial_compensation_source, :initial_compensation_actor
   validate :valid_supplied_intake_dates
   before_update :retain_replaced_w4_ssn, if: :will_save_change_to_ssn_encrypted?
+  before_update :retain_replaced_contractor_tin, if: :contractor_tin_replaced?
   before_update :invalidate_intake_payroll_confirmation
   before_update :guard_compensation_mutation
   before_save :clear_verification_on_contact_change
@@ -1032,6 +1033,17 @@ class Employee < ApplicationRecord
 
   def retain_replaced_w4_ssn
     EmployeeTaxIdHistory.retain_replaced_ssn!(self)
+  end
+
+  # A taxpayer ID that was on file while this worker was a contractor is kept
+  # whenever it is replaced (1099 records). W-2 history stays W-4 based.
+  def contractor_tin_replaced?
+    employment_type_in_database == "contractor" &&
+      (will_save_change_to_ssn_encrypted? || will_save_change_to_contractor_ein?)
+  end
+
+  def retain_replaced_contractor_tin
+    EmployeeTaxIdHistory.retain_replaced_contractor_tin!(self)
   end
 
   def normalize_w4_source_reference
