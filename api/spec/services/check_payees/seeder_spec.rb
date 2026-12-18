@@ -1,0 +1,65 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+RSpec.describe CheckPayees::Seeder do
+  let(:company) { create(:company) }
+  let(:other_company) { create(:company) }
+  let(:seeder) { described_class.new(company: company) }
+
+  def payment(payable_to, check_type: "grt", company: self.company, **attrs)
+    create(:non_employee_check, { company: company, payable_to: payable_to, check_type: check_type }.merge(attrs))
+  end
+
+  it "suggests names with 2 or more active, non-contractor payments, normalizing case and whitespace" do
+    payment("Treasurer of Guam")
+    payment("TREASURER OF GUAM ", check_type: "tax_deposit", payment_period_type: "none")
+    payment("Treasurer  of Guam")
+    payment("Treasurer of Guan") # a one-off typo stays out
+    payment("Island Supply", check_type: "vendor", payment_period_type: "none")
+
+    expect(seeder.candidates.map(&:to_h)).to eq([
+      { name: "Treasurer of Guam", payments: 3, default_check_type: "grt" }
+    ])
+  end
+
+  it "counts only active payments and leaves out contractor payments" do
+    payment("Guam Power Authority", check_type: "vendor", payment_period_type: "none")
+    payment("Guam Power Authority", check_type: "vendor", payment_period_type: "none", voided: true, voided_at: Time.current)
+    superseded = payment("Guam Power Authority", check_type: "vendor", payment_period_type: "none")
+    allow(NonEmployeeCheckSupersession).to receive(:select).with(:non_employee_check_id)
+      .and_return(NonEmployeeCheck.where(id: superseded.id).select(:id))
+    2.times { payment("Pat Contractor", check_type: "contractor", payment_period_type: "none") }
+
+    expect(seeder.candidates).to be_empty
+  end
+
+  it "uses only this company's payments" do
+    2.times { payment("Treasurer of Guam", company: other_company) }
+    payment("Treasurer of Guam")
+
+    expect(seeder.candidates).to be_empty
+  end
+
+  it "previews without saving, saves with apply, and adds nothing on a rerun" do
+    2.times { payment("Treasurer of Guam") }
+    2.times { payment("Island Supply", check_type: "vendor", payment_period_type: "none") }
+
+    expect(seeder.call).to eq(created: [ "Island Supply", "Treasurer of Guam" ], existing: [])
+    expect(CheckPayee.count).to eq(0)
+
+    expect { seeder.call(apply: true) }.to change(CheckPayee, :count).by(2).and change(AuditLog.where(action: "check_payees.seeded"), :count).by(1)
+    expect(CheckPayee.find_by(name: "Treasurer of Guam")).to have_attributes(company_id: company.id, default_check_type: "grt", active: true)
+
+    expect { seeder.call(apply: true) }.not_to change(CheckPayee, :count)
+    expect(seeder.call(apply: true)).to eq(created: [], existing: [ "Island Supply", "Treasurer of Guam" ])
+  end
+
+  it "leaves a deactivated or renamed-to-match saved payee as it is" do
+    2.times { payment("Treasurer of Guam") }
+    CheckPayee.create!(company: company, name: "treasurer of guam", active: false, deactivated_at: Time.current)
+
+    expect(seeder.call(apply: true)).to eq(created: [], existing: [ "Treasurer of Guam" ])
+    expect(CheckPayee.sole).to have_attributes(name: "treasurer of guam", active: false)
+  end
+end

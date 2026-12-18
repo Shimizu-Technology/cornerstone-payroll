@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_17_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_18_150000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -743,6 +743,49 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_130000) do
     t.check_constraint "proof_kind::text = ANY (ARRAY['bank_stop_payment_confirmed'::character varying, 'bank_dishonored_and_stop_placed'::character varying, 'bank_stale_dated_non_honorable'::character varying, 'payer_destroyed_and_bank_positive_pay_voided'::character varying]::text[])", name: "cncp_proof_kind_check"
     t.check_constraint "request_digest::text ~ '^[0-9a-f]{64}$'::text", name: "cncp_request_digest_check"
     t.check_constraint "source_system::text = 'aire'::text", name: "cncp_source_system_check"
+  end
+
+  create_table "check_payees", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.string "name", null: false
+    t.string "default_check_type"
+    t.boolean "active", default: true, null: false
+    t.datetime "deactivated_at"
+    t.bigint "created_by_user_id"
+    t.bigint "updated_by_user_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, lower((name)::text)", name: "idx_check_payees_company_name", unique: true
+    t.index ["company_id", "active"], name: "idx_check_payees_company_active"
+    t.index ["id", "company_id"], name: "idx_check_payees_tenant_key", unique: true
+    t.check_constraint "active = (deactivated_at IS NULL)", name: "check_payees_active_check"
+    t.check_constraint "btrim(name::text) <> ''::text AND name::text = btrim(name::text) AND char_length(name::text) <= 255", name: "check_payees_name_check"
+    t.check_constraint "default_check_type IS NULL OR (default_check_type::text = ANY (ARRAY['contractor'::character varying, 'tax_deposit'::character varying, 'grt'::character varying, 'estimated_tax'::character varying, 'w1_balance'::character varying, 'swica'::character varying, 'child_support'::character varying, 'garnishment'::character varying, 'vendor'::character varying, 'reimbursement'::character varying, 'other'::character varying]::text[]))", name: "check_payees_default_check_type_check"
+  end
+
+  create_table "check_payment_templates", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "check_payee_id", null: false
+    t.string "name", null: false
+    t.string "check_type", null: false
+    t.string "payment_period_type", default: "none", null: false
+    t.string "memo_pattern"
+    t.text "default_description"
+    t.boolean "active", default: true, null: false
+    t.datetime "deactivated_at"
+    t.bigint "created_by_user_id"
+    t.bigint "updated_by_user_id"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "company_id, lower((name)::text)", name: "idx_check_payment_templates_company_name", unique: true
+    t.index ["check_payee_id", "company_id"], name: "idx_check_payment_templates_payee"
+    t.index ["company_id", "active"], name: "idx_check_payment_templates_company_active"
+    t.index ["id", "company_id"], name: "idx_check_payment_templates_tenant_key", unique: true
+    t.check_constraint "active = (deactivated_at IS NULL)", name: "check_payment_templates_active_check"
+    t.check_constraint "btrim(name::text) <> ''::text AND name::text = btrim(name::text) AND char_length(name::text) <= 255", name: "check_payment_templates_name_check"
+    t.check_constraint "check_type::text = ANY (ARRAY['contractor'::character varying, 'tax_deposit'::character varying, 'grt'::character varying, 'estimated_tax'::character varying, 'w1_balance'::character varying, 'swica'::character varying, 'child_support'::character varying, 'garnishment'::character varying, 'vendor'::character varying, 'reimbursement'::character varying, 'other'::character varying]::text[])", name: "check_payment_templates_check_type_check"
+    t.check_constraint "memo_pattern IS NULL OR char_length(memo_pattern::text) <= 200", name: "check_payment_templates_memo_check"
+    t.check_constraint "payment_period_type::text = ANY (ARRAY['none'::character varying, 'month'::character varying, 'quarter'::character varying, 'year'::character varying]::text[])", name: "check_payment_templates_period_check"
   end
 
   create_table "check_print_generations", force: :cascade do |t|
@@ -11790,6 +11833,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_17_130000) do
   add_foreign_key "check_non_clearing_proofs", "pay_periods", column: ["pay_period_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_cncp_pay_period_tenant", on_delete: :restrict
   add_foreign_key "check_non_clearing_proofs", "payroll_items", column: ["payroll_item_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_cncp_payroll_item_tenant", on_delete: :restrict
   add_foreign_key "check_non_clearing_proofs", "users", column: "confirmed_by_user_id", on_delete: :restrict
+  add_foreign_key "check_payees", "companies", on_delete: :restrict
+  add_foreign_key "check_payees", "users", column: "created_by_user_id", on_delete: :nullify
+  add_foreign_key "check_payees", "users", column: "updated_by_user_id", on_delete: :nullify
+  add_foreign_key "check_payment_templates", "check_payees", column: ["check_payee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_check_payment_templates_payee", on_delete: :restrict
+  add_foreign_key "check_payment_templates", "companies", on_delete: :restrict
+  add_foreign_key "check_payment_templates", "users", column: "created_by_user_id", on_delete: :nullify
+  add_foreign_key "check_payment_templates", "users", column: "updated_by_user_id", on_delete: :nullify
   add_foreign_key "check_print_generations", "check_print_runs"
   add_foreign_key "check_print_generations", "companies"
   add_foreign_key "check_print_generations", "pay_periods"
