@@ -511,7 +511,10 @@ module Timekeeping
         end,
         "summary" => {
           "total_shifts" => bounded_shifts.length,
-          "pending_count" => bounded_shifts.count { |r| r["current_review_status"] == "pending" },
+          # Waiting for review means a finished shift, as on Today and the cutoff.
+          # A shift still in progress can't be approved yet, so it counts apart.
+          "pending_count" => bounded_shifts.count { |r| r["status"] == "completed" && r["current_review_status"] == "pending" },
+          "open_count" => bounded_shifts.count { |r| %w[working on_break].include?(r["status"]) },
           "approved_count" => bounded_shifts.count { |r| r["current_review_status"] == "approved" },
           "denied_count" => bounded_shifts.count { |r| r["current_review_status"] == "denied" },
           "needs_correction_count" => bounded_shifts.count { |r| r["current_review_status"] == "needs_correction" },

@@ -42,10 +42,12 @@ module Timekeeping
 
     PENDING_LOOKBACK_DAYS = 90
     SHIFT_SCAN_LIMIT = 500
+    # A batch undo (p3.09) returns a shift to waiting with a "pending" decision,
+    # so undecided means no decision or a pending one.
     DIRECT_ACTIONABLE_SQL = <<~SQL.squish.freeze
       (
         ta_latest_dec.id IS NULL
-        OR ta_latest_dec.review_status = 'needs_correction'
+        OR ta_latest_dec.review_status IN ('pending', 'needs_correction')
         OR (ta_latest_dec.review_status = 'approved' AND ta_latest_dec.overtime_authorization_status = 'pending')
         OR ta_latest_dec.target_source_revision != COALESCE(ta_latest_corr.revision_number, 0)
         OR ta_latest_dec.shift_correction_id IS DISTINCT FROM ta_latest_corr.id

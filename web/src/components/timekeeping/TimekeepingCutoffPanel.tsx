@@ -39,7 +39,11 @@ function errorMessage(error: unknown): string {
  * the cutoff, how many shifts in their scope still need approval, and the notice to acknowledge.
  * Operators also lock, move or reset it. Renders nothing while the company's cutoff switch is off.
  */
-export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCutoffApi }) {
+export function TimekeepingCutoffPanel({ cutoffApi, refreshToken = 0 }: {
+  cutoffApi: TimekeepingCutoffApi;
+  /** Changes after a saved review decision, edit or undo: reloads the card in place. */
+  refreshToken?: number;
+}) {
   const [workspace, setWorkspace] = useState<CutoffWorkspace | null>(null);
   const [error, setError] = useState('');
   const [acknowledging, setAcknowledging] = useState(false);
@@ -62,8 +66,10 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
   // first result instead of making a second change; editing the draft or a success starts a new one.
   const requestId = useRef<string | null>(null);
 
-  const load = useCallback(async () => {
+  const loading = useRef(false);
+  const load = useCallback(async (silent = false) => {
     const seq = ++loadSeq.current;
+    loading.current = true;
     try {
       const next = await cutoffApi.get();
       if (isMounted.current && loadSeq.current === seq) setWorkspace(next);
@@ -71,11 +77,25 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
       if (!isMounted.current || loadSeq.current !== seq) return;
       // Switched off or not visible to this viewer: show nothing.
       if (err instanceof ApiError && (err.status === 404 || err.status === 403)) setWorkspace(null);
-      else setError(errorMessage(err));
+      // The review itself was saved, so a failed background refresh keeps the last card.
+      else if (!silent) setError(errorMessage(err));
+    } finally {
+      if (loadSeq.current === seq) loading.current = false;
     }
   }, [cutoffApi]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // An open cutoff form keeps the cutoff it was based on; the refresh runs once the form closes.
+  const seenRefresh = useRef(refreshToken);
+  useEffect(() => {
+    if (action !== null || seenRefresh.current === refreshToken) return;
+    seenRefresh.current = refreshToken;
+    void load(true);
+  }, [action, load, refreshToken]);
+
+  // A refresh that started before a save here may carry the old notice or cutoff: ask again instead.
+  const restartLoad = () => { if (loading.current) void load(true); };
 
   if (!workspace?.enabled) return error ? <Alert tone="error">{error}</Alert> : null;
 
@@ -95,7 +115,9 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
     setError('');
     try {
       const response = await cutoffApi.acknowledge(notice);
-      if (mounted()) setWorkspace((current) => (current ? { ...current, notice: response.notice } : current));
+      if (!mounted()) return;
+      setWorkspace((current) => (current ? { ...current, notice: response.notice } : current));
+      restartLoad();
     } catch (err) {
       if (!mounted()) return;
       if (err instanceof ApiError && err.status === 409) await load();
@@ -148,6 +170,7 @@ export function TimekeepingCutoffPanel({ cutoffApi }: { cutoffApi: TimekeepingCu
       if (!mounted()) return;
       requestId.current = null;
       setWorkspace(next);
+      restartLoad();
       setSaved(`${ACTION_LABEL[action]} saved. Workers and managers will see the new cutoff.`);
       setAction(null);
     } catch (err) {

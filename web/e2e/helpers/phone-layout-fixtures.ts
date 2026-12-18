@@ -70,7 +70,7 @@ const shift = (id: string, name: string, reviewStatus: ShiftReviewStatus): Timek
   },
 });
 
-const cleanWaitingShift: TimekeepingShiftReviewItem = {
+export const cleanWaitingShift: TimekeepingShiftReviewItem = {
   ...shift('103', 'Ben Santos', 'pending'),
   has_exceptions: false,
   location_flagged: false,

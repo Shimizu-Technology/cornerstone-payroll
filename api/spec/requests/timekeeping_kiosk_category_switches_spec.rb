@@ -211,6 +211,24 @@ RSpec.describe "Kiosk work category switch", type: :request do
     expect(switches.size).to eq(1)
   end
 
+  # AP-2b: "I stopped earlier" can't end the shift before its last work switch.
+  it "refuses an earlier stop before the last switch and offers the switch time as the earliest stop" do
+    shift_id = clock_in_at("2026-12-07 08:00")
+    expect(switch_at("2026-12-07 10:00", shift_id, @other_category)).to have_http_status(:created)
+    at("2026-12-07 15:00") do
+      token = sign_in!
+      expect(@session.dig("worker", "stop_earlier", "earliest_stop_at")).to eq(guam.parse("2026-12-07 10:00").iso8601(6))
+      kiosk_post("shifts/#{shift_id}/stopped_earlier", { action_key: "se-before-switch", clocked_out_at: iso("2026-12-07 09:59") },
+        token: token)
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["error"]).to include("last work category switch")
+      kiosk_post("shifts/#{shift_id}/stopped_earlier", { action_key: "se-after-switch", clocked_out_at: iso("2026-12-07 14:00") },
+        token: token)
+      expect(response).to have_http_status(:ok), response.body
+    end
+    in_company { expect(TimekeepingShift.find(shift_id).clocked_out_at).to eq(guam.parse("2026-12-07 14:00")) }
+  end
+
   it "waits out the first minute of each segment" do
     shift_id = clock_in_at("2026-12-07 08:00")
     switch_at("2026-12-07 08:00:59", shift_id, @other_category)

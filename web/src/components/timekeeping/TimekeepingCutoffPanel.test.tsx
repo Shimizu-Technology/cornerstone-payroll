@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
 import { TimekeepingCutoffPanel } from '@/components/timekeeping/TimekeepingCutoffPanel';
@@ -219,6 +219,68 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     );
     expect(screen.queryByText('Time for this period is locked')).toBeNull();
     expect(screen.queryByText('Locked')).toBeNull();
+  });
+
+  function withCount(pending_approval_count: number): CutoffWorkspace {
+    const next = workspace();
+    return { ...next, cutoff: { ...next.cutoff!, pending_approval_count } };
+  }
+  const pendingText = () => screen.getByTestId('cutoff-pending').textContent;
+
+  it('recounts in place when the refresh token changes, and only then', async () => {
+    const api = apiWith(withCount(3));
+    const { rerender } = render(<TimekeepingCutoffPanel cutoffApi={api} refreshToken={4} />);
+    await screen.findByText('Time cutoff');
+    expect(api.get).toHaveBeenCalledTimes(1);
+
+    api.get.mockResolvedValue(withCount(2));
+    rerender(<TimekeepingCutoffPanel cutoffApi={api} refreshToken={4} />);
+    expect(api.get).toHaveBeenCalledTimes(1);
+    rerender(<TimekeepingCutoffPanel cutoffApi={api} refreshToken={5} />);
+    expect(pendingText()).toContain('3 shifts');
+    await waitFor(() => expect(pendingText()).toContain('2 shifts'));
+    expect(api.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the card and shows no error when a background refresh fails', async () => {
+    const api = apiWith(withCount(3));
+    const { rerender } = render(<TimekeepingCutoffPanel cutoffApi={api} refreshToken={0} />);
+    await screen.findByText('Time cutoff');
+    api.get.mockRejectedValue(new Error('Network down'));
+    rerender(<TimekeepingCutoffPanel cutoffApi={api} refreshToken={1} />);
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(pendingText()).toContain('3 shifts');
+    expect(screen.queryByText('Network down')).toBeNull();
+  });
+
+  it('waits for an open cutoff form to close before it refreshes', async () => {
+    const api = apiWith(withCount(3));
+    const { rerender } = render(<TimekeepingCutoffPanel cutoffApi={api} refreshToken={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Move cutoff' }));
+    api.get.mockResolvedValue(withCount(2));
+    rerender(<TimekeepingCutoffPanel cutoffApi={api} refreshToken={1} />);
+    expect(api.get).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(pendingText()).toContain('2 shifts'));
+  });
+
+  it('does not let a refresh that started first undo an acknowledgment', async () => {
+    const api = apiWith(withCount(3));
+    const { rerender } = render(<TimekeepingCutoffPanel cutoffApi={api} refreshToken={0} />);
+    await screen.findByText('Time cutoff');
+    let finishOld: (value: CutoffWorkspace) => void = () => {};
+    const acknowledged = { ...workspace().notice!, acknowledged: true };
+    api.get.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }));
+    api.get.mockResolvedValue({ ...withCount(2), notice: acknowledged });
+    api.acknowledge.mockResolvedValue({ notice: acknowledged });
+    rerender(<TimekeepingCutoffPanel cutoffApi={api} refreshToken={1} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
+    await screen.findByText('Acknowledged on all your devices');
+    await waitFor(() => expect(pendingText()).toContain('2 shifts'));
+    await act(async () => finishOld(withCount(3)));
+    expect(screen.getByText('Acknowledged on all your devices')).toBeTruthy();
+    expect(pendingText()).toContain('2 shifts');
   });
 });
 

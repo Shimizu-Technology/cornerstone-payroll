@@ -1413,4 +1413,69 @@ RSpec.describe "Timekeeping Today attention and Who's Working (#881)", type: :re
       expect(admin_ot_trunc["details"]["projected_overtime_hours"]).to be_nil
     end
   end
+
+  describe "waiting counts agree across Today, the cutoff and Review shifts" do
+    def waiting_counts(status: nil)
+      get "/api/v1/admin/timekeeping_today", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      today = response.parsed_body["categories"].find { |row| row["category"] == "pending_time_and_overtime" }["count"]
+      get "/api/v1/admin/timekeeping_cutoff", headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      cutoff = response.parsed_body.dig("cutoff", "pending_approval_count")
+      get "/api/v1/admin/timekeeping_reviews", params: { status: status }.compact, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      @review_summary = response.parsed_body["summary"]
+      { today: today, cutoff: cutoff, review: @review_summary["pending_count"] }
+    end
+
+    before do
+      travel_to(now_guam)
+      TenantScope.with_company(company.id) do
+        @shifts = [ ana, ben ].map do |employee|
+          create_completed_shift(employee: employee, clocked_in_at: guam.local(2026, 12, 14, 8), clocked_out_at: guam.local(2026, 12, 14, 12))
+        end
+      end
+    end
+
+    it "counts shifts again after Undo batch returns them to pending" do
+      expect(waiting_counts).to eq(today: 2, cutoff: 2, review: 2)
+
+      items = @shifts.map do |shift|
+        get "/api/v1/admin/timekeeping_reviews/shifts/#{shift.id}", headers: staff_headers(org_admin)
+        revision = response.parsed_body.dig("shift", "source_revision")
+        { shift_id: shift.id, expected_correction_revision: revision["correction_revision"],
+          expected_decision_number: revision["decision_number"], expected_revision_token: revision["revision_token"] }
+      end
+      post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+        params: { action_key: "counts-bulk", review_status: "approved", reason: "Checked", items: items }.to_json,
+        headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:success), response.body
+      batch_id = response.parsed_body.dig("batch", "id")
+      expect(waiting_counts).to eq(today: 0, cutoff: 0, review: 0)
+
+      travel 1.minute
+      post "/api/v1/admin/timekeeping_reviews/batches/#{batch_id}/undo",
+        params: { action_key: "counts-undo", reason: "Check the hours again" }.to_json, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("summary", "reverted")).to eq(2)
+      expect(waiting_counts).to eq(today: 2, cutoff: 2, review: 2)
+    end
+
+    it "counts shifts still in progress apart from shifts waiting for review" do
+      { worker_ana => link_ana, worker_ben => link_ben }.each_with_index do |(worker, link), index|
+        post "/api/v1/employee/clock/in",
+          params: { action_key: "counts-in-#{index}", site_id: @site, work_category_id: @category }.to_json,
+          headers: phone_headers_for(worker, link)
+        expect(response).to have_http_status(:created), response.body
+      end
+      travel 1.minute
+      post "/api/v1/employee/clock/breaks/start", params: { action_key: "counts-break", break_type: "paid_rest" }.to_json,
+        headers: phone_headers_for(worker_ben, link_ben)
+      expect(response).to have_http_status(:created), response.body
+
+      expect(waiting_counts).to eq(today: 2, cutoff: 2, review: 2)
+      expect(@review_summary).to include("total_shifts" => 4, "open_count" => 2)
+      expect(waiting_counts(status: "pending")).to eq(today: 2, cutoff: 2, review: 2)
+    end
+  end
 end
