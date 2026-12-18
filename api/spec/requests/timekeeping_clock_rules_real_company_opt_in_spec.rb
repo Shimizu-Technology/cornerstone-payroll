@@ -566,8 +566,17 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
         TenantScope.with_company(company.id) do
           expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: second_id)).to be_empty
         end
-        # Back on: the saved part is listed and undoable, nothing stranded.
+        # Back on: an identical retry replays the batch and keeps the switch-off explanation.
         turn_clock_rules_on!
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+          params: { action_key: "mid-batch", review_status: "approved", reason: "Verified", items: items }.to_json,
+          headers: staff_headers(manager)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.headers["X-Idempotent-Replay"]).to eq("true")
+        expect(response.parsed_body["results"].find { |row| row["shift_id"] == second_id.to_s })
+          .to include("outcome" => "refused", "code" => "module_switched_off",
+            "message" => "Review batches were switched off for this company, so this shift was not saved.")
+        # The saved part is listed and undoable, nothing stranded.
         get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(manager)
         expect(response.parsed_body.fetch("batches").pluck("id")).to include(batch_id)
         post "/api/v1/admin/timekeeping_reviews/batches/#{batch_id}/undo",
@@ -640,6 +649,113 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
         expect(response).to have_http_status(:ok), response.body
         expect(response.parsed_body["results"].sole).to include("shift_id" => first_id.to_s, "outcome" => "reverted")
       end
+    end
+
+    it "shows an interrupted batch's committed decision only to a reviewer who still covers its review group" do
+      back = TenantScope.with_company(company.id) do
+        TimekeepingReviewGroup.create!(company: company, name: "Back Office", status: "active", created_by_user: org_admin).tap do |group|
+          TimekeepingReviewGroupReviewer.create!(company: company, review_group: group, user: manager, status: "active",
+            assigned_by_user: org_admin, assigned_at: 10.days.ago)
+        end
+      end
+      expect(back).to be_persisted
+      schedule!("2026-12-16", 540, 660)
+      schedule!("2026-12-17", 540, 660)
+      first_id = at(16, 9) { clock_in!("lost-1-in") }
+      at(16, 11) { clock_out!("lost-1-out") }
+      second_id = at(17, 9) { clock_in!("lost-2-in") }
+      at(17, 11) { clock_out!("lost-2-out") }
+
+      at(17, 11, 5) do
+        payload = { action_key: "lost-batch", review_status: "approved", reason: "Verified",
+                    items: [ bulk_item("admin", first_id), bulk_item("admin", second_id) ] }.to_json
+        interrupted = Class.new(StandardError)
+        rows_decided = 0
+        allow_any_instance_of(Timekeeping::ShiftReview).to receive(:decide_shift!).and_wrap_original do |original, **kwargs|
+          raise interrupted, "connection lost" if kwargs[:review_batch_id] && (rows_decided += 1) == 2
+
+          original.call(**kwargs)
+        end
+        begin
+          post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(manager)
+        rescue interrupted
+          nil
+        end
+        committed = TenantScope.with_company(company.id) do
+          TimekeepingShiftReviewDecision.find_by!(company_id: company.id, shift_id: first_id, decision_source: "bulk_batch")
+        end
+
+        # The reviewer loses the Front Office group (keeping Back Office), then retries.
+        TenantScope.with_company(company.id) do
+          TimekeepingReviewGroupReviewer.find_by!(company_id: company.id, review_group_id: team[:group].id, user_id: manager.id)
+            .update!(status: "revoked", revoked_at: Time.current, revoked_by_user: org_admin)
+        end
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: payload, headers: staff_headers(manager)
+        expect(response).to have_http_status(:ok), response.body
+        rows = response.parsed_body["results"].index_by { |row| row["shift_id"] }
+        expect(rows[first_id.to_s]).to include("outcome" => "refused", "code" => "review_group_unauthorized")
+        expect(rows[first_id.to_s].keys).not_to include("decision_id", "decision_number", "review_status")
+        expect(response.body).not_to include(%("#{committed.id}"))
+        expect(response.parsed_body["summary"]).to include("saved" => 0, "replayed" => 0, "refused" => 2)
+
+        TenantScope.with_company(company.id) do
+          batch = TimekeepingReviewBatch.find_by!(company_id: company.id, action_key: "lost-batch")
+          expect(batch).to have_attributes(saved_count: 1, refused_count: 1)
+          expect(batch.finalized_at).to be_present
+          expect(batch.results_snapshot.find { |row| row["shift_id"] == first_id.to_s })
+            .to include("outcome" => "saved", "decision_id" => committed.id.to_s)
+          expect(batch.results_snapshot.to_json).not_to include("reconciled")
+          expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: second_id)).to be_empty
+        end
+      end
+    end
+
+    it "runs both bulk review paths under one company-wide lock per action key" do
+      schedule!("2026-12-16", 540, 660)
+      shift_id = at(16, 9) { clock_in!("lockkey-in") }
+      at(16, 11) { clock_out!("lockkey-out") }
+      stub_const("Timekeeping::ShiftReview::BULK_LOCK_WAIT_SECONDS", 0.2)
+      held = Queue.new
+      release = Queue.new
+      # Another request, by anyone, owns the key; no actor is part of it.
+      holder = Thread.new do
+        DedicatedAdvisoryLock.with_lock(Timekeeping::ShiftReview.bulk_action_lock_key(company.id, "shared-key"), wait_seconds: 5) do
+          held << true
+          release.pop(timeout: 10)
+        end
+      end
+      expect(held.pop(timeout: 10)).to be(true)
+
+      at(16, 11, 5) do
+        item = bulk_item("admin", shift_id)
+        body = { action_key: "shared-key", review_status: "approved", reason: "Verified", items: [ item ] }.to_json
+        # Batch path (clock rules on), staff and client manager alike.
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: body, headers: staff_headers(manager)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("bulk_review_in_progress")
+        post "/api/v1/client/timekeeping_reviews/bulk_decisions", params: body, headers: client_headers
+        expect(response).to have_http_status(:conflict), response.body
+        # Legacy path (clock rules off) waits on the same lock instead of deciding outside it.
+        turn_clock_rules_off!
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions", params: body, headers: staff_headers(manager)
+        expect(response).to have_http_status(:conflict), response.body
+        expect(response.parsed_body["code"]).to eq("bulk_review_in_progress")
+      end
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: shift_id)).to be_empty
+        expect(TimekeepingReviewBatch.where(company_id: company.id)).to be_empty
+      end
+
+      release << true
+      holder.join(5)
+      at(16, 11, 10) do
+        result = bulk_approve("admin", "shared-key", [ shift_id ])
+        expect(result).not_to have_key("batch")
+        expect(result["summary"]).to include("saved" => 1)
+      end
+    ensure
+      release&.push(true)
+      holder&.join(2)
     end
 
     it "keeps a client manager of one company out of another company that also has clock rules on" do
