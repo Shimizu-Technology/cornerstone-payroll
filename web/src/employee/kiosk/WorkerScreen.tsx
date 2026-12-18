@@ -267,7 +267,7 @@ export function WorkerScreen({
     const cats = worker.allowed_work_categories;
     const leave = leaving ? (
       <button type="button" className="k-btn k-btn-out" data-lock="fwd" data-kiosk-action="leaving" onClick={onLeaving}>
-        <Icon name="left" />
+        <Icon name="out" />
         <span className="k-btn-col">
           {t('actions.leaving')}
           <span className="k-sr">,</span>{' '}<span className="k-sub">{t('actions.leavingSub')}</span>
@@ -312,7 +312,7 @@ export function WorkerScreen({
     actions = (
       <>
         <button type="button" className="k-btn k-btn-out" data-lock="fwd" data-kiosk-action="clockOut" onClick={onClockOut}>
-          <Icon name="left" /> {t('actions.clockOut')}
+          <Icon name="out" /> {t('actions.clockOut')}
         </button>
         {allowedBreaks.length > 0 ? (
           <div style={shortPhone && threeBreaks ? { gap: 4 } : undefined} className={allowedBreaks.length > 1 ? 'k-break-row' : 'k-break-single'} data-kiosk-break-buttons="">
@@ -352,7 +352,7 @@ export function WorkerScreen({
           </span>
         </button>
         <button type="button" className="k-btn k-btn-out" data-lock="fwd" data-kiosk-action="endBreakOut" onClick={() => onEndBreak(true)}>
-          <Icon name="left" />
+          <Icon name="out" />
           <span className="k-btn-col">
             {t('actions.endBreakOut')}
             <span className="k-sr">,</span>{' '}<span className="k-sub">{t('actions.endBreakOutSub')}</span>

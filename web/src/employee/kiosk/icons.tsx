@@ -17,6 +17,8 @@ const PATHS = {
   tablet: <><rect x="4" y="2" width="16" height="20" rx="2" /><path d="M11 18h2" /></>,
   clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
   power: <><path d="M12 2v10" /><path d="M18.4 6.6a9 9 0 1 1-12.8 0" /></>,
+  /** Clock out and other leave-work actions: out of the box, to the right. Back stays `left`. */
+  out: <><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><path d="M16 17l5-5-5-5" /><path d="M21 12H9" /></>,
   left: <path d="M19 12H5M12 19l-7-7 7-7" />,
   ruler: <><path d="M3 17L17 3l4 4L7 21z" /><path d="M7 13l2 2M10 10l2 2M13 7l2 2" /></>,
   door: <><path d="M13 4h5a1 1 0 0 1 1 1v15" /><path d="M3 20h18" /><path d="M13 4v16l-7-2V6z" /><path d="M10 12h.01" /></>,

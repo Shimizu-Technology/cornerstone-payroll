@@ -26,7 +26,11 @@ export const EXIT_MESSAGE_MS = 15_000;
 export const WRONG_PIN_MESSAGE_MS = 30_000;
 export const SLOW_NOTE_MS = 4_000;
 export const GRACE_MS = 5_000;
-export const SUCCESS_UNDO_MS = 5_000;
+/**
+ * How long a success screen with Undo stays up (walkthrough #17: 5 s closed before a worker could read it).
+ * Undo itself still ends at UNDO_OFFER_MS from the tap, inside the server's 15 s window.
+ */
+export const SUCCESS_UNDO_MS = 10_000;
 export const SUCCESS_MS = 15_000;
 export const SUCCESS_MAX_MS = 60_000;
 /** The server takes an Undo up to 15 s after the punch; the tablet stops offering it 3 s sooner, counted from the tap. */

@@ -227,7 +227,7 @@ describe('KioskScreen', () => {
     expect(startSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('shows live hours_summary totals and lets a worker Undo a just-saved punch within 5 seconds', async () => {
+  it('shows live hours_summary totals and lets a worker Undo a just-saved punch within 10 seconds', async () => {
     await renderPairedKiosk();
     vi.spyOn(kioskApi, 'startSession').mockResolvedValue(fixtureSession('Ana C.', 'kiosk_ses_ana', {
       worker: {
@@ -285,10 +285,10 @@ describe('KioskScreen', () => {
     expect(screen.getByText("You're still clocked out.")).toBeTruthy();
     expect(endSpy).not.toHaveBeenCalled();
 
-    // Clock in again and let the 5-second auto-return clear to idle and end the session.
+    // Clock in again and let the 10-second auto-return clear to idle and end the session.
     await tapForward('Clock in');
     expect(screen.getByRole('heading', { name: "You're clocked in" })).toBeTruthy();
-    await flush(5_200);
+    await flush(10_200);
     expect(endSpy).toHaveBeenCalledWith('kiosk_dev_fixture', 'kiosk_ses_ana');
     expect(screen.getByRole('heading', { name: 'Enter your worker number' })).toBeTruthy();
   });

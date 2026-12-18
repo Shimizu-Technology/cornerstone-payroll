@@ -251,7 +251,13 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-chip-code { display: inline-flex; align-items: center; gap: 12px; margin-top: 14px; font-size: var(--k-fs-meta); font-weight: 600; flex-wrap: wrap; }
 .k-msg { margin-top: 16px; width: 100%; }
 .k-renew-soon { margin: 12px 0 0; color: var(--k-ink-2); font-size: var(--k-fs-meta); }
-.k-device-switch { margin-top: 14px; align-self: center; }
+/* A manager's tool on the worker PIN screen: a quiet link, not a button a worker could take for a punch
+   (walkthrough #17). Same row and 44 px target, so nothing around it moves. */
+.k-device-switch {
+  margin-top: 14px; align-self: center; background: transparent; border-color: transparent; color: var(--k-ink-2);
+  font-weight: 500; text-decoration: underline; text-underline-offset: 3px; gap: 6px;
+}
+.k-device-switch:active:not(:disabled) { background: var(--k-slate-tint); }
 .k-device-switch-hidden { visibility: hidden; pointer-events: none; }
 @media (min-width: 600px) and (orientation: landscape) {
   .k-device-switch { align-self: flex-start; }
@@ -873,7 +879,7 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-btn.k-btn-brk { min-height: 44px; }
   .k-btn-brk .k-btn-col { flex-direction: row; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
   .k-sub { line-height: 1.2; }
-  /* A third line in Lunch makes every equal-height action grow. Reserve a
+  /* A third line in Meal break makes every equal-height action grow. Reserve a
      separate column for the rule so it can wrap beside the break name. */
   .k-btn-brk[data-kiosk-break-type="unpaid_meal"] { padding-inline: 8px; gap: 6px; }
   .k-btn-brk[data-kiosk-break-type="unpaid_meal"] .k-btn-col {
