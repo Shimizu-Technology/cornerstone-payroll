@@ -349,6 +349,28 @@ it('highlights only Contact details when visiting its route', () => {
   expect(screen.getByRole('link', { name: 'Contact details' }).getAttribute('aria-current')).toBe('page');
 });
 
+it('highlights only Saved payees, not its parent Checks & payments, on the saved payees page', () => {
+  const view = render(<MemoryRouter initialEntries={['/checks-payments/saved-payees']}><Sidebar /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'Checks & payments' }).getAttribute('aria-current')).toBeNull();
+  expect(screen.getByRole('link', { name: 'Saved payees' }).getAttribute('aria-current')).toBe('page');
+  view.unmount();
+
+  render(<MemoryRouter initialEntries={['/checks-payments']}><Sidebar /></MemoryRouter>);
+  expect(screen.getByRole('link', { name: 'Checks & payments' }).getAttribute('aria-current')).toBe('page');
+  expect(screen.getByRole('link', { name: 'Saved payees' }).getAttribute('aria-current')).toBeNull();
+});
+
+it.each([
+  ['/checks-payments', 'Checks & payments'],
+  ['/checks-payments/catch-up', 'Checks & payments'],
+  ['/checks-payments/saved-payees', 'Saved payees'],
+])('highlights exactly one Checks & payments destination on %s', (path, current) => {
+  render(<MemoryRouter initialEntries={[path]}><Sidebar /></MemoryRouter>);
+  for (const name of ['Checks & payments', 'Saved payees']) {
+    expect(screen.getByRole('link', { name }).getAttribute('aria-current')).toBe(name === current ? 'page' : null);
+  }
+});
+
 it('routes Hours exports to ?tab=report and highlights the matching Time & shifts entry on review, report, and legacy export URLs', () => {
   actor.demo = true;
   actor.delegated = true;

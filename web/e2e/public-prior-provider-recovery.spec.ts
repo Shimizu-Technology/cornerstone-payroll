@@ -36,6 +36,9 @@ async function fixture(page: Page, active = false) {
   return () => writes;
 }
 
+// The page's own save status, not navigation labels such as "Saved payees".
+const saveStatus = (page: Page) => page.getByRole('main').getByText(/^Saved/);
+
 for (const width of [1280, 390]) {
   test(`prior-provider save failure pauses and retry survives reload at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
@@ -50,12 +53,12 @@ for (const width of [1280, 390]) {
     await page.clock.fastForward(6000);
     expect(writes()).toBe(1);
     await page.getByRole('button', { name: /Retry/ }).click();
-    await expect(page.getByText(/^Saved/)).toBeVisible();
+    await expect(saveStatus(page)).toBeVisible();
     expect(writes()).toBe(2);
     await expect(page.getByText('Register notes are too long. Shorten them and retry.')).toHaveCount(0);
     await page.reload();
     await expect(provider).toHaveValue('Example previous provider');
-    await expect(page.getByText(/^Saved/)).toBeVisible();
+    await expect(saveStatus(page)).toBeVisible();
     expect(writes()).toBe(2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
