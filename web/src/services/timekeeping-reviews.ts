@@ -391,7 +391,10 @@ export interface TimekeepingReviewWorkspace {
   assigned_review_groups: TimekeepingReviewGroupSummary[];
   summary: {
     total_shifts: number;
+    /** Completed shifts waiting for review. Shifts still in progress are in open_count. */
     pending_count: number;
+    /** Shifts still clocked in or on a break. */
+    open_count?: number;
     approved_count: number;
     denied_count: number;
     needs_correction_count: number;

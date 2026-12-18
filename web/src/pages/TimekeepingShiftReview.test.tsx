@@ -3291,6 +3291,103 @@ describe('TimekeepingShiftReview', () => {
       expect(within(refused).queryByText(/Ana Cruz/)).toBeNull();
     });
 
+    describe('cutoff card refresh', () => {
+      const batch = {
+        id: '77', action_key: 'b-1', review_status: 'approved' as const, status: 'active' as const, reversible: true,
+        reason: 'Checked', actor_user_id: 7, actor_name: 'Sam Supervisor', actor_role: 'time_supervisor',
+        requested_count: 1, saved_count: 1, refused_count: 0, review_group_ids: [3],
+        created_at: '2026-12-07T09:00:00+10:00', finalized_at: '2026-12-07T09:00:00+10:00',
+        undo_expires_at: new Date(Date.now() + 15 * 60_000).toISOString(), undone_at: null, undone_by_user_id: null, undone_by_name: null,
+        undo_reason: null, reverted_count: 0, preserved_count: 0,
+      };
+
+      async function setup() {
+        const shift = buildCleanWaitingShift();
+        const approved = { ...shift, current_review_status: 'approved' as const };
+        const api = {
+          getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+          getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+          createDecision: vi.fn().mockResolvedValue({ action: 'decide_shift', decision: { review_status: 'approved' }, shift: approved }),
+          createCorrection: vi.fn().mockResolvedValue({ action: 'correct_shift', correction: { revision_number: 1 }, shift }),
+          attestException: vi.fn(),
+          bulkDecide: vi.fn().mockResolvedValue({
+            action: 'bulk_decide', action_key: 'b-1', review_status: 'approved', batch,
+            summary: { requested: 1, saved: 1, replayed: 0, refused: 0 }, results: [{ shift_id: '101', outcome: 'saved' }],
+          }),
+          listBatches: vi.fn().mockResolvedValue({ batches: [batch] }),
+          undoBatch: vi.fn().mockResolvedValue({
+            action: 'undo_batch', already_undone: false, batch: { ...batch, status: 'undone', reversible: false },
+            summary: { total: 1, reverted: 1, preserved: 0 },
+            results: [{ shift_id: '101', outcome: 'reverted', review_status: 'pending' }],
+          }),
+        };
+        const cutoffApi = { get: vi.fn().mockResolvedValue({ enabled: false }), acknowledge: vi.fn(), change: vi.fn() };
+        render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} cutoffApi={cutoffApi} />);
+        await screen.findByRole('button', { name: "Approve Ana Cruz's shift" });
+        expect(cutoffApi.get).toHaveBeenCalledTimes(1);
+        return { api, cutoffApi };
+      }
+
+      it('recounts after a quick approval and after its Undo, but not after a refused one', async () => {
+        const { api, cutoffApi } = await setup();
+        const approve = () => screen.findByRole('button', { name: "Approve Ana Cruz's shift" });
+        api.createDecision.mockRejectedValueOnce(new ApiError('Could not save.', 422));
+        fireEvent.click(await approve());
+        await screen.findByText('Could not save.');
+        expect(cutoffApi.get).toHaveBeenCalledTimes(1);
+
+        api.createDecision.mockResolvedValueOnce({
+          action: 'decide_shift', decision: { review_status: 'approved' },
+          shift: { ...buildCleanWaitingShift(), current_review_status: 'approved' },
+          review_batch: batch,
+        });
+        fireEvent.click(await approve());
+        const notice = await screen.findByTestId('single-undo-notice');
+        await waitFor(() => expect(cutoffApi.get).toHaveBeenCalledTimes(2));
+
+        fireEvent.click(within(notice).getByRole('button', { name: 'Undo' }));
+        fireEvent.change(within(notice).getByLabelText('Undo approval reason'), { target: { value: 'Wrong worker' } });
+        fireEvent.click(within(notice).getByRole('button', { name: 'Confirm undo' }));
+        await waitFor(() => expect(cutoffApi.get).toHaveBeenCalledTimes(3));
+      });
+
+      it('recounts after a bulk decision and after Undo batch', async () => {
+        const { cutoffApi } = await setup();
+        fireEvent.click(screen.getByLabelText('Select every eligible shift on this page'));
+        fireEvent.click(screen.getByRole('button', { name: 'Approve selected' }));
+        let dialog = await screen.findByRole('dialog');
+        fireEvent.change(within(dialog).getByLabelText('Bulk review reason'), { target: { value: 'Checked' } });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Approve 1' }));
+        fireEvent.click(await within(dialog).findByRole('button', { name: 'Done' }));
+        await waitFor(() => expect(cutoffApi.get).toHaveBeenCalledTimes(2));
+
+        fireEvent.click(within(await screen.findByLabelText('Recent approval batches')).getByRole('button', { name: 'Undo' }));
+        dialog = await screen.findByRole('dialog');
+        fireEvent.change(within(dialog).getByLabelText('Undo batch reason'), { target: { value: 'Check again' } });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm undo' }));
+        fireEvent.click(await within(dialog).findByRole('button', { name: 'Done' }));
+        await waitFor(() => expect(cutoffApi.get).toHaveBeenCalledTimes(3));
+      });
+
+      it('recounts after a saved time edit and after a drawer send-back', async () => {
+        const { api, cutoffApi } = await setup();
+        const dialog = await openDrawerFor('Ana Cruz');
+        fireEvent.change(within(dialog).getByLabelText('Clock out'), { target: { value: '2026-12-05T17:00:00' } });
+        fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), { target: { value: 'Left early' } });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Save time edits only' }));
+        await waitFor(() => expect(api.createCorrection).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(cutoffApi.get).toHaveBeenCalledTimes(2));
+
+        const sendBack = () => within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Needs a fix' });
+        fireEvent.click(within(dialog).getByRole('radio', { name: 'Needs a fix' }));
+        fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), { target: { value: 'Add the meal break' } });
+        await waitFor(() => expect(sendBack().disabled).toBe(false));
+        fireEvent.click(sendBack());
+        await waitFor(() => expect(api.createDecision).toHaveBeenCalledWith('101', expect.objectContaining({ review_status: 'needs_correction' })));
+        await waitFor(() => expect(cutoffApi.get).toHaveBeenCalledTimes(3));
+      });
+    });
+
     it('offers Undo for 15 minutes after a single approval saved as a 1-shift batch', async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true, now: new Date('2026-12-07T09:00:00+10:00') });
       const shift = buildCleanWaitingShift();
