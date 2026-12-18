@@ -1,0 +1,149 @@
+import { expect, test, type Page } from '@playwright/test';
+
+// Checks & payments numbering and confirmations, against a mocked API with
+// made-up records. Set EVIDENCE_DIR to also save the screenshots.
+const evidenceDir = process.env.EVIDENCE_DIR;
+
+const base = {
+  company_id: 1, line_items: [], voided: false, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+  payment_method: 'check', print_count: 0, edit_count: 0, created_by_name: 'Review Admin',
+};
+const grtNovember = {
+  ...base, id: 31, pay_period_id: null, check_number: '03145', payable_to: 'Treasurer of Guam', amount: 3156.77,
+  check_type: 'grt', payment_period_type: 'month', tax_year: 2026, tax_month: 11, payment_date: '2026-12-18',
+  check_status: 'printed', printed_at: '2026-12-18T01:00:00Z',
+};
+const draft = {
+  ...base, id: 32, pay_period_id: null, check_number: null, payable_to: 'Harbor Finch Supply', amount: 84.5,
+  check_type: 'vendor', payment_period_type: 'none', payment_date: '2026-12-18', check_status: 'pending',
+};
+const register = {
+  from: '2026-01-01', to: '2026-12-18',
+  rows: [
+    { source_type: 'non_employee_check', source_id: 31, pay_period_id: null, check_number: '03145', previous_check_numbers: [],
+      payee: 'Treasurer of Guam', amount: '3156.77', register_date: '2026-12-18', status: 'prepared', reconciliation_status: 'outstanding',
+      issue_state: 'printed', issue_state_on: '2026-12-18', issued_on: null, issued_by: null, issuance_method: 'payment_confirmation',
+      issuance_reference: null, latest_reconciliation_event: null },
+    { source_type: 'non_employee_check', source_id: 33, pay_period_id: null, check_number: '03146', previous_check_numbers: [],
+      payee: 'Harbor Finch Supply', amount: '42.00', register_date: '2026-12-19', status: 'unprepared', reconciliation_status: 'outstanding',
+      issue_state: 'planned', issue_state_on: '2026-12-19', issued_on: null, issued_by: null, issuance_method: 'payment_confirmation',
+      issuance_reference: null, latest_reconciliation_event: null },
+  ],
+  summary: { count: 2, amount: '3198.77', reconciled_count: 0, outstanding_count: 2, action_required_count: 0, by_status: {} },
+};
+const liabilities = {
+  company_id: 1, as_of: '2026-12-18',
+  totals: { calculated_amount: 412.4, prepared_amount: 0, paid_amount: 0, outstanding_amount: 412.4, unreserved_amount: 412.4, overdue_count: 0 },
+  obligations: [{
+    key: 'drt-1', pay_period_id: 5, authority: 'Guam Department of Revenue and Taxation', liability_date: '2026-12-05',
+    period_start: '2026-11-16', period_end: '2026-11-30', pay_date: '2026-12-05', due_date: '2027-01-15',
+    calculated_amount: 412.4, prepared_amount: 0, paid_amount: 0, outstanding_amount: 412.4, unreserved_amount: 412.4,
+    status: 'unpaid', entry_ids: [1], categories: [{ category: 'guam_income_tax_withheld', amount: 412.4 }],
+  }],
+  payments: [],
+};
+
+type CreateReply = { status: number; json: unknown };
+
+async function mockApi(page: Page, createReplies: CreateReply[]) {
+  const creates: unknown[] = [];
+  await page.route('**/api/v1/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/auth/me')) return route.fulfill({ json: { user: {
+      id: 1, role: 'admin', name: 'Review Admin', company_id: 1, organization_id: 1, assigned_company_ids: [1],
+      capabilities: ['payroll_operations', 'use_printer_profiles'],
+    } } });
+    if (path.endsWith('/companies')) return route.fulfill({ json: { companies: [{ id: 1, name: 'Harbor Finch Demo', active: true, client_capabilities: ['manage_client_check_settings'] }], can_switch_company: false, current_company_id: 1 } });
+    if (path.endsWith('/non_employee_checks/next_check_number')) return route.fulfill({ json: { suggested_check_number: '3147', next_check_number: 3146 } });
+    if (path.endsWith('/non_employee_checks') && request.method() === 'POST') {
+      creates.push(request.postDataJSON());
+      const reply = createReplies.shift() ?? { status: 201, json: { non_employee_check: { ...draft, id: 40 } } };
+      return route.fulfill({ status: reply.status, json: reply.json });
+    }
+    if (path.endsWith('/non_employee_checks')) return route.fulfill({ json: { non_employee_checks: [draft, grtNovember] } });
+    if (path.endsWith('/check_register')) return route.fulfill({ json: { check_register: register } });
+    if (path.includes('/remittance_recording')) return route.fulfill({ status: 404, json: { error: 'Not enabled' } });
+    if (path.endsWith('/payroll_liability_center')) return route.fulfill({ json: { payroll_liability_center: liabilities } });
+    return route.fulfill({ json: {} });
+  });
+  return creates;
+}
+
+async function shot(page: Page, name: string) {
+  const width = page.viewportSize()?.width ?? 0;
+  const sideways = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(sideways, 'no sideways scrolling').toBeLessThanOrEqual(1);
+  if (evidenceDir) await page.screenshot({ path: `${evidenceDir}/${name}-${width}.png`, fullPage: false });
+}
+
+for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+  test.describe(`at ${viewport.width}px`, () => {
+    test.use({ viewport });
+
+    test('new payment shows the suggested number, then a named conflict with a link', async ({ page }) => {
+      const conflict = 'Check number 3147 is already used by the GRT check for November 2026 (#03145). Use a different number.';
+      const creates = await mockApi(page, [{ status: 422, json: { code: 'check_number_conflict', error: conflict, conflict: {
+        number: '3147', kind: 'payment', live: true, description: 'the GRT check for November 2026 (#03145)', message: conflict,
+        link: { path: '/checks-payments?payment=31', label: 'Open that check' } } } }]);
+      await page.goto('/checks-payments');
+      await page.getByRole('button', { name: 'New Payment' }).click();
+      const number = page.getByRole('textbox', { name: 'Check number' });
+      await expect(number).toHaveValue('3147');
+      await number.scrollIntoViewIfNeeded();
+      await expect(page.getByText('Suggested next check number.')).toBeVisible();
+      await shot(page, 'suggested-number');
+
+      await page.getByRole('textbox', { name: 'Payable to' }).fill('Treasurer of Guam');
+      await page.getByPlaceholder('e.g., 256.78').fill('100');
+      await page.getByRole('button', { name: 'Create Payment' }).click();
+      await expect(page.getByText(conflict)).toBeVisible();
+      expect(creates[0]).toMatchObject({ suggested_check_number: '3147', non_employee_check: { check_number: '3147' } });
+      await page.getByRole('link', { name: 'Open that check' }).scrollIntoViewIfNeeded();
+      await shot(page, 'named-conflict');
+
+      await page.getByRole('link', { name: 'Open that check' }).click();
+      await expect(page.getByText(/Showing one payment from a link: Treasurer of Guam/)).toBeVisible();
+      await shot(page, 'opened-from-link');
+    });
+
+    test('possible duplicate asks Open it / Create anyway with a reason', async ({ page }) => {
+      const message = 'A GRT check for November 2026 for $3,156.77 already exists (#03145).';
+      const creates = await mockApi(page, [{ status: 409, json: { code: 'possible_duplicate_payment', error: message, existing: {
+        id: 31, check_number: '03145', description: 'GRT check for November 2026', amount: '3156.77',
+        link: { path: '/checks-payments?payment=31', label: 'Open it' } } } }]);
+      await page.goto('/checks-payments');
+      await page.getByRole('button', { name: 'New Payment' }).click();
+      await page.getByRole('textbox', { name: 'Payable to' }).fill('Treasurer of Guam');
+      await page.getByPlaceholder('e.g., 256.78').fill('3156.77');
+      await page.getByRole('textbox', { name: 'Check number' }).fill('');
+      await expect(page.getByRole('button', { name: 'Use #3147' })).toBeVisible();
+      await page.getByRole('button', { name: 'Create Payment' }).click();
+      await expect(page.getByText(message)).toBeVisible();
+      await page.getByLabel('Why create another one?').fill('DRT asked for an amended return payment');
+      await page.getByRole('button', { name: 'Create anyway' }).scrollIntoViewIfNeeded();
+      await shot(page, 'duplicate-warning');
+      await page.getByRole('button', { name: 'Create anyway' }).click();
+      await expect(page.getByText(/Draft check to Treasurer of Guam saved without a number/)).toBeVisible();
+      expect(creates[1]).toMatchObject({ duplicate_override_reason: 'DRT asked for an amended return payment', non_employee_check: { payable_to: 'Treasurer of Guam' } });
+    });
+
+    test('delete asks in place; register says Printed and Planned; liability card says Payday', async ({ page }) => {
+      await mockApi(page, []);
+      await page.goto('/checks-payments');
+      await expect(page.getByText('Payday Dec 5, 2026')).toBeAttached();
+      await expect(page.getByText(/liability Dec/)).toHaveCount(0);
+      await expect(page.getByText(/Printed .* · not issued yet/)).toBeVisible();
+      await expect(page.getByText(/Planned .* · not issued yet/)).toBeVisible();
+      await page.getByText(/Planned .* · not issued yet/).scrollIntoViewIfNeeded();
+      await shot(page, 'register-planned-printed');
+
+      await expect(page.getByText('Draft · no check number yet')).toBeVisible();
+      await page.getByRole('button', { name: 'Delete' }).click();
+      const question = page.getByRole('group', { name: 'Delete the payment to Harbor Finch Supply?' });
+      await expect(question).toBeVisible();
+      await question.scrollIntoViewIfNeeded();
+      await shot(page, 'delete-confirm');
+    });
+  });
+}
