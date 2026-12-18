@@ -16,18 +16,22 @@ vi.mock('@/contexts/CompanyContext', () => ({
 vi.mock('@/contexts/AuthContext', () => ({
   useOptionalAuth: () => ({ hasCapability: () => false }),
 }));
-vi.mock('@/components/checks/CheckRegister', () => ({ CheckRegister: () => null }));
+const registerVersions = vi.hoisted(() => [] as number[]);
+vi.mock('@/components/checks/CheckRegister', () => ({
+  CheckRegister: ({ refreshVersion }: { refreshVersion: number }) => { registerVersions.push(refreshVersion); return null; },
+}));
 
 const json = (data: unknown, status = 200): Response => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 // A fictional printed vendor check.
 const printed: NonEmployeeCheck = {
   id: 31, pay_period_id: null, company_id: 7, check_number: '5012', payable_to: 'Reef Supply Co', amount: 125,
   check_type: 'vendor', payment_period_type: 'month', payment_method: 'check', line_items: [], print_count: 1,
-  printed_at: '2026-12-01T00:00:00Z', voided: false, check_status: 'printed', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+  printed_at: '2026-12-01T00:00:00Z', voided: false, check_status: 'printed', created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', version: '2026-12-01T00:00:00.000000Z',
 } as NonEmployeeCheck;
 const linked = { ...printed, supersession: { payroll_item_id: 8, payroll_check_number: '5012', reason: 'Same paper check', linked_at: '2026-12-02T00:00:00Z' } };
 
 beforeEach(() => {
+  registerVersions.length = 0;
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
 });
@@ -64,4 +68,302 @@ it('clears an earlier list load error when the list reloads after linking a payr
 
   await waitFor(() => expect(screen.getByText(/Check linked to the payroll check it duplicated/)).toBeTruthy());
   expect(screen.queryByText('Checks did not load.')).toBeNull();
+});
+
+// A fictional unprinted GRT draft (no check number yet).
+const draft: NonEmployeeCheck = {
+  ...printed, id: 32, check_number: null, payable_to: 'Treasurer of Guam', check_type: 'grt', print_count: 0,
+  printed_at: undefined, check_status: 'pending',
+} as unknown as NonEmployeeCheck;
+
+function routeFetch(checks: NonEmployeeCheck[], extra?: (url: string, options?: RequestInit) => Response | null) {
+  fetchMock.mockImplementation(async (url, options) => {
+    const handled = extra?.(url, options);
+    if (handled) return handled;
+    if (url.includes('/admin/non_employee_checks/next_check_number')) return json({ suggested_check_number: '3147', next_check_number: 3146 });
+    if (url.includes('/admin/non_employee_checks')) return json({ non_employee_checks: checks });
+    if (url.endsWith('/admin/payroll_liability_center')) return json({ payroll_liability_center: { company_id: 7, obligations: [], payments: [], totals: { calculated_amount: 0, prepared_amount: 0, paid_amount: 0, outstanding_amount: 0, overdue_count: 0 } } });
+    return new Response(null, { status: 404 });
+  });
+}
+
+it('labels Delete and asks in place before deleting', async () => {
+  let deleted = false;
+  routeFetch([draft], (_url, options) => {
+    if (options?.method === 'DELETE') { deleted = true; return json({ message: 'deleted' }); }
+    return null;
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  const opener = await screen.findByRole('button', { name: 'Delete payment' });
+  expect(opener.getAttribute('title')).toBe('Delete the payment to Treasurer of Guam');
+  await user.click(opener);
+  const question = screen.getByRole('group', { name: 'Delete the payment to Treasurer of Guam?' });
+  await user.click(within(question).getByRole('button', { name: 'Keep it' }));
+  expect(deleted).toBe(false);
+
+  await user.click(screen.getByRole('button', { name: 'Delete payment' }));
+  await user.click(within(screen.getByRole('group', { name: 'Delete the payment to Treasurer of Guam?' })).getByRole('button', { name: 'Delete payment' }));
+  await waitFor(() => expect(deleted).toBe(true));
+});
+
+it('shows a numberless draft as a draft and keeps it from being previewed or printed', async () => {
+  routeFetch([draft]);
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  expect(await screen.findByText('Draft · no check number yet')).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole('button', { name: 'Mark Printed' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('fills a new paper payment with the suggested next number', async () => {
+  routeFetch([printed]);
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await screen.findByText('Reef Supply Co');
+  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  await waitFor(() => expect((screen.getByRole('textbox', { name: 'Check number' }) as HTMLInputElement).value).toBe('3147'));
+  expect(screen.getByText(/Suggested next check number/)).toBeTruthy();
+  await user.clear(screen.getByRole('textbox', { name: 'Check number' }));
+  expect(screen.getByRole('button', { name: 'Use #3147' })).toBeTruthy();
+});
+
+it('opens one payment from a link and can show all again', async () => {
+  routeFetch([printed, draft]);
+  const user = userEvent.setup();
+  render(<MemoryRouter initialEntries={['/checks-payments?payment=32']}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  expect(await screen.findByText(/Showing one payment from a link: Treasurer of Guam/)).toBeTruthy();
+  expect(screen.queryByText('Reef Supply Co')).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Show all payments' }));
+  expect(await screen.findByText('Reef Supply Co')).toBeTruthy();
+});
+
+it('keeps a number the person cleared while the suggestion was still loading', async () => {
+  let answer!: (response: Response) => void;
+  routeFetch([printed]);
+  const routed = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation((url, options) => (url.includes('/next_check_number')
+    ? new Promise<Response>((resolve) => { answer = resolve; })
+    : routed(url, options)));
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await screen.findByText('Reef Supply Co');
+  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  const field = screen.getByRole('textbox', { name: 'Check number' }) as HTMLInputElement;
+  await user.type(field, '9');
+  await user.clear(field);
+  answer(json({ suggested_check_number: '3147', next_check_number: 3146 }));
+
+  expect(await screen.findByRole('button', { name: 'Use #3147' })).toBeTruthy();
+  expect(field.value).toBe('');
+});
+
+it('shows a linked payment even when the list is filtered to another type', async () => {
+  routeFetch([printed, draft]);
+  const user = userEvent.setup();
+  render(<MemoryRouter initialEntries={['/checks-payments?payment=32']}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await screen.findByText(/Showing one payment from a link: Treasurer of Guam/);
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Filter payments by type' }), 'vendor');
+
+  await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => url.includes('/admin/non_employee_checks?') || url.endsWith('/admin/non_employee_checks')).length).toBeGreaterThan(1));
+  const listUrls = fetchMock.mock.calls.map(([url]) => url).filter((url) => /\/admin\/non_employee_checks(\?|$)/.test(url));
+  expect(listUrls.some((url) => url.includes('check_type'))).toBe(false);
+  expect(screen.getByText(/Showing one payment from a link: Treasurer of Guam/)).toBeTruthy();
+});
+
+it('never labels a paid check without a number as a draft', async () => {
+  const paid = { ...draft, id: 33, paid_at: '2026-12-02T00:00:00Z', check_status: 'paid' } as NonEmployeeCheck;
+  routeFetch([paid]);
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  expect(await screen.findByText('No check number')).toBeTruthy();
+  expect(screen.queryByText('Draft · no check number yet')).toBeNull();
+  expect(screen.queryByText('draft')).toBeNull();
+  // There is no check to preview: the server refuses a numberless check's PDF.
+  const preview = screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+  expect(preview.disabled).toBe(true);
+  expect(preview.title).toBe('Paid without a check number, so there is no check to preview');
+});
+
+it('previews a paid check without a number when it was recorded through the paper-check catch-up', async () => {
+  const caughtUp = { ...draft, id: 34, paid_at: '2026-12-02T00:00:00Z', check_status: 'paid', caught_up: true } as NonEmployeeCheck;
+  const pdfUrls: string[] = [];
+  routeFetch([caughtUp], (url) => {
+    if (!url.includes('/check_pdf')) return null;
+    pdfUrls.push(url);
+    return new Response(new Blob(['%PDF-1.4']), { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  expect(await screen.findByText('No check number')).toBeTruthy();
+  const preview = screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+  expect(preview.disabled).toBe(false);
+  expect(preview.title).toBe('');
+  await user.click(preview);
+  // The server renders it with the HISTORICAL RECORD / NOT NEGOTIABLE watermark.
+  await waitFor(() => expect(pdfUrls.some((url) => url.includes('/admin/non_employee_checks/34/check_pdf'))).toBe(true));
+});
+
+it('shows a payment that reserves taxes owed as reserving them, not as prepared for printing', async () => {
+  const reserved = { ...draft, id: 35, check_type: 'tax_deposit', liability_payment: true } as NonEmployeeCheck;
+  routeFetch([reserved]);
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  expect(await screen.findByText('Draft · no check number yet')).toBeTruthy();
+  expect(screen.getByText('draft')).toBeTruthy();
+  expect(screen.getByText('Reserves taxes owed')).toBeTruthy();
+  expect(screen.queryByText('prepared')).toBeNull();
+});
+
+it('reloads the check register after a check is marked printed', async () => {
+  const unprinted = { ...printed, id: 34, printed_at: undefined, print_count: 0, check_status: 'unprinted' } as unknown as NonEmployeeCheck;
+  routeFetch([unprinted], (url, options) => (url.endsWith('/34/mark_printed') && options?.method === 'POST'
+    ? json({ non_employee_check: { ...printed, id: 34 } }) : null));
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await user.click(await screen.findByRole('button', { name: 'Mark Printed' }));
+  await waitFor(() => expect(Math.max(...registerVersions)).toBeGreaterThan(0));
+});
+
+it('marks printed only the check as reviewed, and shows the current number when it changed', async () => {
+  // A fictional prepared check, reviewed as #2900; someone else saved #2901 since.
+  const reviewed = { ...printed, id: 35, check_number: '2900', printed_at: undefined, print_count: 0, check_status: 'unprinted',
+    updated_at: '2026-12-10T01:02:03.456Z', version: '2026-12-10T01:02:03.456789Z' } as unknown as NonEmployeeCheck;
+  const renumbered = { ...reviewed, check_number: '2901', updated_at: '2026-12-10T01:05:00.000Z', version: '2026-12-10T01:05:00.000001Z' } as NonEmployeeCheck;
+  let listCalls = 0;
+  const bodies: Array<Record<string, unknown>> = [];
+  routeFetch([reviewed], (url, options) => {
+    if (url.endsWith('/35/mark_printed') && options?.method === 'POST') {
+      bodies.push(JSON.parse(String(options.body)));
+      return json({ code: 'check_changed', error: 'Check #2900 (now #2901) changed after you reviewed it. Nothing was done.',
+        changed: [{ id: 35, shown_number: '2900', current_number: '2901' }], non_employee_check: renumbered }, 409);
+    }
+    if (/\/admin\/non_employee_checks(\?|$)/.test(url)) { listCalls += 1; return json({ non_employee_checks: [listCalls === 1 ? reviewed : renumbered] }); }
+    return null;
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  expect(await screen.findByText(/#2900/)).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Mark Printed' }));
+
+  await waitFor(() => expect(bodies).toHaveLength(1));
+  // The saved version to the microsecond, not the millisecond updated_at.
+  expect(bodies[0]).toEqual({ expected_check_number: '2900', expected_version: '2026-12-10T01:02:03.456789Z' });
+  expect(await screen.findByText(/Check #2900 \(now #2901\) changed after you reviewed it, so nothing was marked printed/)).toBeTruthy();
+  await waitFor(() => expect(listCalls).toBe(2));
+  // The reloaded list shows #2901 too, beside the message naming it.
+  await waitFor(() => expect(screen.getAllByText(/#2901/).length).toBeGreaterThan(1));
+  expect(screen.getByText(/The list now shows what is saved; check it again/)).toBeTruthy();
+});
+
+it('previews only the check as listed, and reloads and names it when it was renumbered since', async () => {
+  // A fictional check listed as #2900; someone renumbered it #2901 before Preview.
+  const listed = { ...printed, id: 36, check_number: '2900', printed_at: undefined, print_count: 0, check_status: 'unprinted',
+    version: '2026-12-10T01:02:03.456789Z' } as unknown as NonEmployeeCheck;
+  const renumbered = { ...listed, check_number: '2901', version: '2026-12-10T01:05:00.000001Z' } as NonEmployeeCheck;
+  let listCalls = 0;
+  const pdfUrls: string[] = [];
+  routeFetch([listed], (url) => {
+    if (url.includes('/36/check_pdf')) {
+      pdfUrls.push(url);
+      return json({ code: 'check_changed', error: 'This check changed.', changed: [{ id: 36, shown_number: '2900', current_number: '2901' }] }, 409);
+    }
+    if (/\/admin\/non_employee_checks(\?|$)/.test(url)) { listCalls += 1; return json({ non_employee_checks: [listCalls === 1 ? listed : renumbered] }); }
+    return null;
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await user.click(await screen.findByRole('button', { name: 'Preview' }));
+
+  await waitFor(() => expect(pdfUrls).toHaveLength(1));
+  const sent = new URL(pdfUrls[0], 'http://localhost').searchParams;
+  expect(sent.get('expected_check_number')).toBe('2900');
+  expect(sent.get('expected_version')).toBe('2026-12-10T01:02:03.456789Z');
+  expect(await screen.findByText(/Check #2900 \(now #2901\) changed after you reviewed it, so nothing was printed/)).toBeTruthy();
+  await waitFor(() => expect(listCalls).toBe(2));
+});
+
+it('shows the payment as it is now when deleting it is refused', async () => {
+  let listCalls = 0;
+  const voided = { ...draft, voided: true, check_number: '3109', check_status: 'voided' } as NonEmployeeCheck;
+  routeFetch([draft], (url, options) => {
+    if (options?.method === 'DELETE') return json({ error: 'A voided check stays in payment history so its check number can\u2019t be used again.' }, 422);
+    if (/\/admin\/non_employee_checks(\?|$)/.test(url)) { listCalls += 1; return json({ non_employee_checks: [listCalls === 1 ? draft : voided] }); }
+    return null;
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await user.click(await screen.findByRole('button', { name: 'Delete payment' }));
+  await user.click(within(screen.getByRole('group', { name: 'Delete the payment to Treasurer of Guam?' })).getByRole('button', { name: 'Delete payment' }));
+
+  expect(await screen.findByText(/stays in payment history/)).toBeTruthy();
+  await waitFor(() => expect(listCalls).toBe(2));
+  expect(screen.queryByRole('button', { name: 'Delete payment' })).toBeNull();
+});
+
+it('confirms paid only the check as the dialog showed it, and closes and names it when it was renumbered since', async () => {
+  // A fictional printed check shown as #2900 in Confirm Paid; someone renumbered it #2901 since.
+  const shown = { ...printed, id: 37, check_number: '2900', version: '2026-12-10T01:02:03.456789Z~a1' } as NonEmployeeCheck;
+  const renumbered = { ...shown, check_number: '2901', version: '2026-12-10T01:05:00.000001Z~a1' } as NonEmployeeCheck;
+  let listCalls = 0;
+  const bodies: Array<Record<string, unknown>> = [];
+  routeFetch([shown], (url, options) => {
+    if (url.endsWith('/37/mark_paid') && options?.method === 'POST') {
+      bodies.push(JSON.parse(String(options.body)));
+      return json({ code: 'check_changed', error: 'Check #2900 (now #2901) changed.', changed: [{ id: 37, shown_number: '2900', current_number: '2901' }],
+        non_employee_check: renumbered }, 409);
+    }
+    if (/\/admin\/non_employee_checks(\?|$)/.test(url)) { listCalls += 1; return json({ non_employee_checks: [listCalls === 1 ? shown : renumbered] }); }
+    return null;
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await user.click(await screen.findByRole('button', { name: 'Mark Paid' }));
+  const dialog = await screen.findByRole('dialog');
+  // The dialog names the check number being confirmed.
+  expect(within(dialog).getByText(/check #2900/)).toBeTruthy();
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm Paid' }));
+
+  await waitFor(() => expect(bodies).toHaveLength(1));
+  expect(bodies[0]).toEqual(expect.objectContaining({ expected_check_number: '2900', expected_version: '2026-12-10T01:02:03.456789Z~a1' }));
+  expect(await screen.findByText(/Check #2900 \(now #2901\) changed after you reviewed it, so nothing was marked paid/)).toBeTruthy();
+  await waitFor(() => expect(listCalls).toBe(2));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('asks for the voucher of the payment as listed, and reloads and names it when it changed since', async () => {
+  const listed = { ...printed, id: 38, check_number: '2900', version: '2026-12-10T01:02:03.456789Z~b2' } as NonEmployeeCheck;
+  const renumbered = { ...listed, check_number: '2901', version: '2026-12-10T01:05:00.000001Z~b2' } as NonEmployeeCheck;
+  let listCalls = 0;
+  const voucherUrls: string[] = [];
+  routeFetch([listed], (url) => {
+    if (url.includes('/38/voucher_pdf')) {
+      voucherUrls.push(url);
+      return json({ code: 'check_changed', error: 'This check changed.', changed: [{ id: 38, shown_number: '2900', current_number: '2901' }] }, 409);
+    }
+    if (/\/admin\/non_employee_checks(\?|$)/.test(url)) { listCalls += 1; return json({ non_employee_checks: [listCalls === 1 ? listed : renumbered] }); }
+    return null;
+  });
+  const user = userEvent.setup();
+  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+
+  await user.click(await screen.findByRole('button', { name: 'Voucher' }));
+
+  await waitFor(() => expect(voucherUrls).toHaveLength(1));
+  const sent = new URL(voucherUrls[0], 'http://localhost').searchParams;
+  expect(sent.get('expected_check_number')).toBe('2900');
+  expect(sent.get('expected_version')).toBe('2026-12-10T01:02:03.456789Z~b2');
+  expect(await screen.findByText(/Check #2900 \(now #2901\) changed after you reviewed it/)).toBeTruthy();
+  await waitFor(() => expect(listCalls).toBe(2));
 });

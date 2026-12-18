@@ -32,4 +32,39 @@ RSpec.describe GeneralTransmittalArtifactService do
 
     expect(bytes).to eq(result.pdf_bytes)
   end
+  # P2-5: the packet and its items are read again under the lock past the
+  # query cache. The copy of the items read before the lock (to find the
+  # packet's pay periods) used to stand in for that read, so a check taken
+  # off the packet meanwhile was still printed.
+  it "leaves out a check taken off the packet by another connection while it waited for the lock" do
+    kept = create(:non_employee_check, :standalone, company: company, payable_to: "Kept Vendor", check_number: "7100")
+    removed = create(:non_employee_check, :standalone, company: company, payable_to: "Removed Vendor", check_number: "7101")
+    packet = create(:general_transmittal, company: company).tap do |record|
+      record.items << GeneralTransmittalItem.from_non_employee_check(kept, position: 0)
+      record.items << GeneralTransmittalItem.from_non_employee_check(removed, position: 1)
+    end
+    removed_item = packet.items.find_by!(source_id: removed.id)
+    taken_off = false
+    allow(CheckWriteLock).to receive(:lock!).and_wrap_original do |original, **kwargs|
+      original.call(**kwargs).tap do
+        next if taken_off
+
+        taken_off = true
+        # As another connection would: committed without clearing this
+        # connection's query cache.
+        ActiveRecord::Base.uncached(dirties: false) { GeneralTransmittalItem.where(id: removed_item.id).update_all(included: false) }
+      end
+    end
+
+    # As in a request: inside the client's tenant scope, with the query
+    # cache on.
+    result = TenantScope.with_company(company.id) do
+      ActiveRecord::Base.cache do
+        described_class.new(transmittal: GeneralTransmittal.find(packet.id), actor: actor, storage: storage).generate!
+      end
+    end
+
+    expect(taken_off).to be(true)
+    expect(result.artifact.snapshot.fetch("items").map { |item| item.fetch("id") }).to eq([ packet.items.find_by!(source_id: kept.id).id ])
+  end
 end

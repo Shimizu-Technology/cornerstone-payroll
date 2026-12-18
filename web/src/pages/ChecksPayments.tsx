@@ -5,7 +5,7 @@ import { formatDate } from '@/lib/display-date';
 import { stagingCsv, stagingFilename } from '../lib/staging';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { CheckCircle2, Copy, Download, FileText, Printer, Search, Trash2 } from 'lucide-react';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
 import { Header } from '@/components/layout/Header';
@@ -16,7 +16,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { NumericInput } from '@/components/ui/numeric-input';
 import { CONTROL_HEIGHT, controlClassName, FIELD_LABEL } from '@/components/ui/field-styles';
-import { nonEmployeeChecksApi, companiesApi, payrollLiabilityCenterApi, type CompanyDetail } from '@/services/api';
+import { nonEmployeeChecksApi, companiesApi, payrollLiabilityCenterApi, type CompanyDetail, type PaymentSaveOptions } from '@/services/api';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import type { NonEmployeeCheck, NonEmployeeCheckType, OutgoingPaymentMethod, PaymentPeriodType, PayrollLiabilityCenter as PayrollLiabilityCenterData, PayrollLiabilityCenterObligation } from '@/types';
@@ -32,6 +32,12 @@ import { CheckRegister } from '@/components/checks/CheckRegister';
 import { formatDateRange, formatGuamDate } from '@/lib/utils';
 import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
 import { appScroller } from '@/lib/app-scroll';
+import { CheckNumberSuggestionField } from '@/components/checks/CheckNumberSuggestionField';
+import { PaymentSaveQuestionPanel } from '@/components/checks/PaymentSaveQuestionPanel';
+import { answerOptions, optionsForQuestion, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from '@/components/checks/paymentSaveQuestions';
+import { changedChecksFromError, checkChangedMessage } from '@/components/checks/checkChanged';
+import { useCheckNumberSuggestion } from '@/components/checks/useCheckNumberSuggestion';
+import { hasNoCheckToPreview, previewBlockedReason } from '@/components/checks/checkPreview';
 
 const CHECK_TYPE_LABELS: Record<NonEmployeeCheckType, string> = {
   contractor: 'Contractor',
@@ -70,6 +76,7 @@ const PERIOD_LABELS: Record<PaymentPeriodType, string> = {
 };
 
 const STATUS_COLORS: Record<string, string> = {
+  draft: 'bg-neutral-100 text-neutral-700',
   pending: 'bg-neutral-100 text-neutral-700',
   prepared: 'bg-primary-100 text-primary-800',
   unprinted: 'bg-warning-100 text-warning-800',
@@ -221,6 +228,32 @@ export function ChecksPayments() {
   const [checkRegisterRefreshVersion, setCheckRegisterRefreshVersion] = useState(0);
   const [paymentConfirmation, setPaymentConfirmation] = useState('');
   const [paymentDate, setPaymentDate] = useState(guamBusinessDate());
+  // What the server asked instead of saving (a used number, a stale
+  // suggestion, a possible duplicate, a counter move), with the answers
+  // the next save carries. Editing the form drops the question.
+  const [question, setQuestion] = useState<{ question: PaymentSaveQuestion; options: PaymentSaveOptions } | null>(null);
+  const [confirmingDeleteId, setConfirmingDeleteId] = useState<number | null>(null);
+  const { suggested: suggestedNumber, setSuggested: setSuggestedNumber, refresh: refreshSuggestion, reset: resetSuggestion, markEdited: markNumberEdited } = useCheckNumberSuggestion();
+  // A link to one payment ("Open that check") shows only that payment.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const focusedPaymentId = Number(searchParams.get('payment')) || null;
+  const editForm = useCallback((update: (previous: FormState) => FormState) => {
+    setQuestion(null);
+    setForm(update);
+  }, []);
+  // The form as it is now. A save's answer (a question, a replacement
+  // number) belongs to the values that were submitted: if the form changed
+  // while the save was pending, the answer is dropped.
+  const formRef = useRef(form);
+  formRef.current = form;
+  // Offer the suggested next number in an empty paper-check field, without
+  // overwriting a number the person typed or cleared while it loaded
+  // (refresh resolves to null then).
+  const offerSuggestedNumber = useCallback(async () => {
+    const offered = await refreshSuggestion();
+    if (!offered) return;
+    setForm((current) => (current.payment_method === 'check' && current.check_number === '' ? { ...current, check_number: offered } : current));
+  }, [refreshSuggestion]);
 
   // After a save, the caller reports a failed reload itself (one "saved, reload" warning),
   // so the list clears an older load error but doesn't add a second, contradictory one.
@@ -229,8 +262,10 @@ export function ChecksPayments() {
     setError(null);
     try {
       const response = await nonEmployeeChecksApi.list({
-        ...(statusFilter === 'active' ? { active: 'true' } : {}),
-        ...(typeFilter !== 'all' ? { check_type: typeFilter } : {}),
+        // A link to one payment ignores the list's filters, so the linked
+        // payment shows even when it is voided or of another type.
+        ...(statusFilter === 'active' && !focusedPaymentId ? { active: 'true' } : {}),
+        ...(typeFilter !== 'all' && !focusedPaymentId ? { check_type: typeFilter } : {}),
       });
       setChecks(response.non_employee_checks);
     } catch (err) {
@@ -239,7 +274,7 @@ export function ChecksPayments() {
     } finally {
       setLoading(false);
     }
-  }, [setError, statusFilter, typeFilter]);
+  }, [focusedPaymentId, setError, statusFilter, typeFilter]);
 
   const loadLiabilities = useCallback(async () => {
     setLiabilityLoading(true);
@@ -267,7 +302,13 @@ export function ChecksPayments() {
     companiesApi.get(activeCompanyId).then(res => setCompany(res.company)).catch(() => {});
   }, [activeCompanyId]);
 
+  useEffect(() => {
+    resetSuggestion();
+    setQuestion(null);
+  }, [activeCompanyId, resetSuggestion]);
+
   const visibleChecks = useMemo(() => {
+    if (focusedPaymentId) return checks.filter(check => check.id === focusedPaymentId);
     const q = search.trim().toLowerCase();
     if (!q) return checks;
     return checks.filter(check =>
@@ -283,7 +324,7 @@ export function ChecksPayments() {
         .filter(Boolean)
         .some(value => String(value).toLowerCase().includes(q))
     );
-  }, [checks, search]);
+  }, [checks, focusedPaymentId, search]);
 
   const totals = useMemo(() => {
     const active = visibleChecks.filter(check => !check.voided && !check.supersession);
@@ -293,7 +334,7 @@ export function ChecksPayments() {
     };
   }, [visibleChecks]);
 
-  const handleCreate = async () => {
+  const handleCreate = async (options: PaymentSaveOptions = {}) => {
     setError(null);
     if (!form.payable_to.trim() || !form.amount) {
       setError('Payable to and amount are required');
@@ -330,38 +371,80 @@ export function ChecksPayments() {
       Object.assign(payload, { line_items_attributes: lineItems });
     }
 
+    const saveOptions = { ...options, ...(form.payment_method === 'check' ? suggestionOption(form.check_number, suggestedNumber) : {}) };
+    const submitted = form;
     setCreating(true);
     try {
-      await nonEmployeeChecksApi.create(payload);
-      notify({ tone: 'success', message: `Check to ${payload.payable_to} created.` });
+      const response = await nonEmployeeChecksApi.create(payload, saveOptions);
+      const number = response.non_employee_check.check_number;
+      notify({ tone: 'success', message: form.payment_method === 'check' && !number
+        ? `Draft check to ${payload.payable_to} saved without a number. Add a number before printing it.`
+        : `Check to ${payload.payable_to} created.` });
       setShowForm(false);
+      setQuestion(null);
       setForm(initialFormState());
+      refreshRegister();
       await Promise.all([loadChecks(), loadLiabilities()]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create check');
+      const asked = paymentSaveQuestionFromError(err);
+      if (asked && formRef.current !== submitted) {
+        // The question was about values the person has since changed.
+        setQuestion(null);
+        setError('Nothing was saved. The form changed while saving; review it and save again.');
+        return;
+      }
+      const counterChanged = asked ? null : counterChangedFromError(err);
+      if (asked?.kind === 'suggestion_changed') {
+        setSuggestedNumber(asked.suggested);
+        setForm(current => ({ ...current, check_number: asked.suggested }));
+      }
+      if (asked) setQuestion({ question: asked, options: optionsForQuestion(asked, options) });
+      else if (counterChanged) {
+        setQuestion(null);
+        setError(counterChanged);
+      } else setError(err instanceof Error ? err.message : 'Failed to create check');
     } finally {
       setCreating(false);
     }
   };
 
-  const handleCloneCheck = (check: NonEmployeeCheck) => {
+  const answerQuestion = (reason?: string) => {
+    if (!question) return;
+    void handleCreate(answerOptions(question.question, question.options, reason));
+  };
+
+  // fillSuggestion false shows the suggested number beside the empty field
+  // (with "Use #N") without writing it in: liability Prepare leaves the
+  // number blank, so saving it as is makes a draft.
+  const openForm = (next: FormState, { fillSuggestion = true }: { fillSuggestion?: boolean } = {}) => {
     setError(null);
+    setQuestion(null);
     setShowForm(true);
-    setForm(cloneFormState(check));
+    setForm(next);
+    if (next.payment_method !== 'check' || next.check_number !== '') return;
+    if (fillSuggestion) void offerSuggestedNumber();
+    else void refreshSuggestion();
+  };
+
+  const handleCloneCheck = (check: NonEmployeeCheck) => {
+    openForm(cloneFormState(check));
     window.requestAnimationFrame(() => appScroller().scrollTo({ top: 0, behavior: 'smooth' }));
   };
 
+  // The register shows the same checks (numbers, printed and paid dates),
+  // so every saved change reloads it too.
+  const refreshRegister = useCallback(() => setCheckRegisterRefreshVersion(value => value + 1), []);
+
   const handleSavedCheck = (updated: NonEmployeeCheck) => {
     setChecks(prev => prev.map(check => (check.id === updated.id ? updated : check)));
+    refreshRegister();
   };
 
   const handlePrepareLiabilities = (obligations: PayrollLiabilityCenterObligation[]) => {
     const amount = obligations.reduce((sum, obligation) => sum + Math.max(obligation.unreserved_amount, 0), 0);
     const authority = obligations[0]?.authority || '';
     const payableTo = authority === 'Guam Department of Revenue and Taxation' ? 'Treasurer of Guam' : authority;
-    setError(null);
-    setShowForm(true);
-    setForm({
+    openForm({
       ...initialFormState(),
       pay_period_id: obligations.length === 1 ? obligations[0].pay_period_id : null,
       payable_to: payableTo,
@@ -379,19 +462,27 @@ export function ChecksPayments() {
         service_period: formatDateRange(obligation.period_start, obligation.period_end),
         amount: Math.max(obligation.unreserved_amount, 0).toFixed(2),
       })),
-    });
+    }, { fillSuggestion: false });
     window.requestAnimationFrame(() => appScroller().scrollTo({ top: 0, behavior: 'smooth' }));
   };
 
   const handleMarkPrinted = async (check: NonEmployeeCheck) => {
     setBusyId(check.id);
     try {
-      const response = await nonEmployeeChecksApi.markPrinted(check.id);
+      // Marks printed only the check as shown: a renumber or edit since is refused (409).
+      const response = await nonEmployeeChecksApi.markPrinted(check);
       handleSavedCheck(response.non_employee_check);
       notify({ tone: 'success', message: 'Check marked printed.' });
       await loadLiabilities();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to mark printed');
+      const changed = changedChecksFromError(err);
+      if (changed) {
+        // Show the check as it is now, so the person reviews the current number before marking it.
+        await loadChecks({ afterSave: true }).catch(() => undefined);
+        setError(checkChangedMessage(changed, 'marked printed'));
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to mark printed');
+      }
     } finally {
       setBusyId(null);
     }
@@ -402,7 +493,8 @@ export function ChecksPayments() {
     setBusyId(payingCheck.id);
     setError(null);
     try {
-      const response = await nonEmployeeChecksApi.markPaid(payingCheck.id, {
+      // Records only the payment as the dialog showed it: a renumber or edit since is refused (409).
+      const response = await nonEmployeeChecksApi.markPaid(payingCheck, {
         payment_date: paymentDate,
         confirmation_number: paymentConfirmation.trim() || undefined,
       });
@@ -412,7 +504,16 @@ export function ChecksPayments() {
       setPaymentConfirmation('');
       await loadLiabilities();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to mark payment paid');
+      const changed = changedChecksFromError(err);
+      if (changed) {
+        // Close the dialog and show the payment as saved, so the person
+        // confirms the number it has now.
+        setPayingCheck(null);
+        await loadChecks({ afterSave: true }).catch(() => undefined);
+        setError(checkChangedMessage(changed, 'marked paid'));
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to mark payment paid');
+      }
     } finally {
       setBusyId(null);
     }
@@ -446,7 +547,6 @@ export function ChecksPayments() {
       handleSavedCheck(response.non_employee_check);
       setLinkingCheck(null);
       const linked = 'Check linked to the payroll check it duplicated. It no longer counts as a separate payment.';
-      setCheckRegisterRefreshVersion(value => value + 1);
       // The link is saved; a list that fails to reload is a warning, not a failed link.
       await loadChecks({ afterSave: true }).then(() => notify({ tone: 'success', message: linked }), () => notify({ tone: 'warning', message: refreshWarning(linked) }));
     } catch (err) {
@@ -468,6 +568,7 @@ export function ChecksPayments() {
         await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim());
       }
       notify({ tone: 'success', message: 'Check voided.' });
+      refreshRegister();
       await Promise.all([loadChecks(), loadLiabilities()]);
       setVoidingId(null);
       setVoidReason('');
@@ -479,14 +580,19 @@ export function ChecksPayments() {
   };
 
   const handleDelete = async (check: NonEmployeeCheck) => {
-    if (!window.confirm(`Delete the payment to ${check.payable_to}?`)) return;
     setBusyId(check.id);
     try {
       await nonEmployeeChecksApi.delete(check.id);
       notify({ tone: 'success', message: 'Check deleted.' });
+      setConfirmingDeleteId(null);
       setChecks(prev => prev.filter(c => c.id !== check.id));
+      refreshRegister();
       await loadLiabilities();
     } catch (err) {
+      // Someone may have voided or printed it meanwhile; show it as it is
+      // now (the reload clears older errors, so this one is set after it).
+      setConfirmingDeleteId(null);
+      await loadChecks();
       setError(err instanceof Error ? err.message : 'Failed to delete check');
     } finally {
       setBusyId(null);
@@ -505,15 +611,24 @@ export function ChecksPayments() {
     const scope = currentPreviewCompany.current;
     setPreviewBusyId(check.id);
     try {
-      const blob = voucher ? await nonEmployeeChecksApi.voucherPdf(check.id)
-        : await nonEmployeeChecksApi.checkPdf(check.id, company?.check_stock_type === 'first_hawaiian_4up' ? { startingSlot } : undefined);
+      const blob = voucher ? await nonEmployeeChecksApi.voucherPdf(check)
+        : await nonEmployeeChecksApi.checkPdf(check, company?.check_stock_type === 'first_hawaiian_4up' ? { startingSlot } : undefined);
       if (request !== previewRequest.current || scope !== currentPreviewCompany.current) return;
       setPreview({ blob,
         filename: voucher ? `payment_voucher_${check.id}.pdf` : `ne_check_${check.check_number || check.id}.pdf`,
         title: voucher ? 'Payment voucher' : 'Check preview',
         note: `${check.payable_to} · ${formatCurrency(Number(check.amount))} · Check #${check.check_number || '-'}` });
     } catch (err) {
-      if (request === previewRequest.current && scope === currentPreviewCompany.current) setError(err instanceof Error ? err.message : 'Failed to generate PDF');
+      if (request !== previewRequest.current || scope !== currentPreviewCompany.current) return;
+      const changed = changedChecksFromError(err);
+      if (changed) {
+        // The check was renumbered or saved since the list showed it: show
+        // it as saved, so the person previews the number it has now.
+        await loadChecks({ afterSave: true }).catch(() => undefined);
+        if (request === previewRequest.current && scope === currentPreviewCompany.current) setError(checkChangedMessage(changed, voucher ? 'shown' : 'printed'));
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to generate PDF');
+      }
     } finally {
       if (request === previewRequest.current && scope === currentPreviewCompany.current) setPreviewBusyId(null);
     }
@@ -588,11 +703,10 @@ export function ChecksPayments() {
   };
 
   const toggleCreateForm = () => {
-    setShowForm((current) => {
-      const next = !current;
-      if (next) setForm(initialFormState());
-      return next;
-    });
+    if (showForm) {
+      setShowForm(false);
+      setQuestion(null);
+    } else openForm(initialFormState());
   };
 
   const toggleHistory = (id: number) => {
@@ -646,7 +760,7 @@ export function ChecksPayments() {
                 helperText={form.liability_entry_ids.length > 0 ? 'Set by the selected payroll liabilities.' : undefined}
                 value={form.payable_to}
                 disabled={form.liability_entry_ids.length > 0}
-                onChange={e => setForm(p => ({ ...p, payable_to: e.target.value }))}
+                onChange={e => editForm(p => ({ ...p, payable_to: e.target.value }))}
               />
               <FormField label="Amount">
                 <NumericInput
@@ -654,20 +768,24 @@ export function ChecksPayments() {
                   min={0.01}
                   fixedDecimalsOnBlur={2}
                   value={form.amount === '' ? null : Number(form.amount)}
-                  onValueChange={value => setForm(p => ({ ...p, amount: value == null ? '' : String(value) }))}
+                  onValueChange={value => editForm(p => ({ ...p, amount: value == null ? '' : String(value) }))}
                 />
               </FormField>
               <Select
                 label="Check type"
                 value={form.check_type}
-                onChange={e => setForm(p => ({ ...p, check_type: e.target.value as NonEmployeeCheckType }))}
+                onChange={e => editForm(p => ({ ...p, check_type: e.target.value as NonEmployeeCheckType }))}
               >
                 {STANDALONE_TYPES.map(type => <option key={type} value={type}>{CHECK_TYPE_LABELS[type]}</option>)}
               </Select>
               <Select
                 label="Payment method"
                 value={form.payment_method}
-                onChange={e => setForm(p => ({ ...p, payment_method: e.target.value as OutgoingPaymentMethod, check_number: e.target.value === 'check' ? p.check_number : '' }))}
+                onChange={e => {
+                  const method = e.target.value as OutgoingPaymentMethod;
+                  editForm(p => ({ ...p, payment_method: method, check_number: method === 'check' ? p.check_number || suggestedNumber || '' : '' }));
+                  if (method === 'check' && !suggestedNumber) void offerSuggestedNumber();
+                }}
               >
                 <option value="check">Paper check</option>
                 <option value="ach">ACH</option>
@@ -677,18 +795,16 @@ export function ChecksPayments() {
                 <option value="cash">Cash</option>
                 <option value="other">Other</option>
               </Select>
-              {form.payment_method === 'check' && <Input
-                  label="Check number"
-                  helperText="Optional until printed."
-                  placeholder="e.g., 1234"
+              {form.payment_method === 'check' && <CheckNumberSuggestionField
                   value={form.check_number}
-                  onChange={e => setForm(p => ({ ...p, check_number: e.target.value }))}
+                  suggested={suggestedNumber}
+                  onChange={value => { markNumberEdited(); editForm(p => ({ ...p, check_number: value })); }}
                 />}
               <Select
                 label="Tax/reporting period"
                 value={form.payment_period_type}
                 disabled={form.liability_entry_ids.length > 0 && form.pay_period_id !== null}
-                onChange={e => setForm(p => ({
+                onChange={e => editForm(p => ({
                   ...p,
                   payment_period_type: e.target.value as PaymentPeriodType,
                   pay_period_id: e.target.value === 'pay_period' ? p.pay_period_id : null,
@@ -703,14 +819,14 @@ export function ChecksPayments() {
                   placeholder="e.g., 2026"
                   inputMode="numeric"
                   value={form.tax_year}
-                  onChange={e => setForm(p => ({ ...p, tax_year: e.target.value }))}
+                  onChange={e => editForm(p => ({ ...p, tax_year: e.target.value }))}
                 />
               )}
               {form.payment_period_type === 'quarter' && (
                 <Select
                   label="Tax quarter"
                   value={form.tax_quarter}
-                  onChange={e => setForm(p => ({ ...p, tax_quarter: e.target.value }))}
+                  onChange={e => editForm(p => ({ ...p, tax_quarter: e.target.value }))}
                 >
                   {[1, 2, 3, 4].map(q => <option key={q} value={q}>Q{q}</option>)}
                 </Select>
@@ -719,7 +835,7 @@ export function ChecksPayments() {
                 <Select
                   label="Tax month"
                   value={form.tax_month}
-                  onChange={e => setForm(p => ({ ...p, tax_month: e.target.value }))}
+                  onChange={e => editForm(p => ({ ...p, tax_month: e.target.value }))}
                 >
                   {Array.from({ length: 12 }, (_, i) => i + 1).map(month => <option key={month} value={month}>{new Date(2026, month - 1, 1).toLocaleString(undefined, { month: 'long' })}</option>)}
                 </Select>
@@ -729,32 +845,32 @@ export function ChecksPayments() {
                 helperText="Planned issue date. Confirming paid is a separate step."
                 type="date"
                 value={form.payment_date}
-                onChange={e => setForm(p => ({ ...p, payment_date: e.target.value }))}
+                onChange={e => editForm(p => ({ ...p, payment_date: e.target.value }))}
               />
               <Input
                 label="Due date"
                 helperText="Deadline for the tax bill or obligation."
                 type="date"
                 value={form.due_date}
-                onChange={e => setForm(p => ({ ...p, due_date: e.target.value }))}
+                onChange={e => editForm(p => ({ ...p, due_date: e.target.value }))}
               />
               <Input
                 label="Confirmation number"
                 placeholder="e.g., GRT-2026-05"
                 value={form.confirmation_number}
-                onChange={e => setForm(p => ({ ...p, confirmation_number: e.target.value }))}
+                onChange={e => editForm(p => ({ ...p, confirmation_number: e.target.value }))}
               />
               <Input
                 label="Reference number"
                 placeholder="e.g., invoice or tax voucher #"
                 value={form.reference_number}
-                onChange={e => setForm(p => ({ ...p, reference_number: e.target.value }))}
+                onChange={e => editForm(p => ({ ...p, reference_number: e.target.value }))}
               />
               <Input
                 label="Memo"
                 placeholder="e.g., May GRT payment"
                 value={form.memo}
-                onChange={e => setForm(p => ({ ...p, memo: e.target.value }))}
+                onChange={e => editForm(p => ({ ...p, memo: e.target.value }))}
               />
             </div>
             <FormField label="Description" className="mt-4">
@@ -763,7 +879,7 @@ export function ChecksPayments() {
                 rows={2}
                 placeholder="e.g., Notes about what this payment covers or how it was calculated"
                 value={form.description}
-                onChange={e => setForm(p => ({ ...p, description: e.target.value }))}
+                onChange={e => editForm(p => ({ ...p, description: e.target.value }))}
               />
             </FormField>
             {form.check_type === 'grt' && (
@@ -788,7 +904,7 @@ export function ChecksPayments() {
             <VoucherLineItemsEditor
               items={form.line_items}
               amount={form.amount}
-              onChange={line_items => setForm(p => ({ ...p, line_items }))}
+              onChange={line_items => editForm(p => ({ ...p, line_items }))}
               className="mt-4"
             />
             {form.payment_method === 'check' && <div className="mt-4 rounded-xl border border-primary-100 bg-primary-50 p-4 text-sm text-primary-900">
@@ -800,9 +916,19 @@ export function ChecksPayments() {
                 </Link>
               )}
             </div>}
+            {question && (
+              <div className="mt-4">
+                <PaymentSaveQuestionPanel
+                  question={question.question}
+                  saving={creating}
+                  onAnswer={answerQuestion}
+                  onCancel={() => setQuestion(null)}
+                />
+              </div>
+            )}
             <div className="mt-4 grid grid-cols-1 gap-2 sm:flex">
-              <Button onClick={handleCreate} disabled={creating}>{creating ? 'Creating...' : form.liability_entry_ids.length > 0 ? 'Prepare Payment' : 'Create Payment'}</Button>
-              <Button variant="outline" onClick={() => setShowForm(false)} disabled={creating}>Cancel</Button>
+              <Button onClick={() => void handleCreate()} disabled={creating}>{creating ? 'Creating...' : form.liability_entry_ids.length > 0 ? 'Prepare Payment' : 'Create Payment'}</Button>
+              <Button variant="outline" onClick={() => { setShowForm(false); setQuestion(null); }} disabled={creating}>Cancel</Button>
             </div>
           </Card>
         )}
@@ -817,6 +943,9 @@ export function ChecksPayments() {
             if (updated.company_id !== currentPreviewCompany.current) return;
             setLiabilityCenter(updated);
             void loadChecks();
+            // Recording a payment can mark a check paid or void a reservation,
+            // which changes what the register shows.
+            refreshRegister();
           }}
         />
 
@@ -860,6 +989,13 @@ export function ChecksPayments() {
           </div>
         </Card>
 
+        {focusedPaymentId && (
+          <div role="status" className="flex flex-col gap-2 rounded-xl border border-primary-200 bg-primary-50 px-4 py-3 text-sm text-primary-950 sm:flex-row sm:items-center sm:justify-between">
+            <span>Showing one payment from a link{visibleChecks[0] ? `: ${visibleChecks[0].payable_to}${visibleChecks[0].check_number ? ` · Check #${visibleChecks[0].check_number}` : ''}` : loading ? '' : '. It isn’t in this client’s payments.'}</span>
+            <Button size="sm" variant="outline" onClick={() => setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('payment'); return next; })}>Show all payments</Button>
+          </div>
+        )}
+
         <Card className="overflow-hidden">
           <div className="border-b bg-white px-4 py-3 text-sm text-neutral-600">
             {totals.count} active payment{totals.count === 1 ? '' : 's'} · {formatCurrency(totals.amount)}
@@ -878,7 +1014,7 @@ export function ChecksPayments() {
                         <span className="font-medium text-neutral-900">{check.payable_to}</span>
                         <Badge className={STATUS_COLORS[displayCheckStatus(check)] || 'bg-neutral-100 text-neutral-700'}>{displayCheckStatus(check)}</Badge>
                         <Badge variant="outline">{CHECK_TYPE_LABELS[check.check_type]}</Badge>
-                        {check.liability_payment && <Badge variant="outline">Payroll liability</Badge>}
+                        {check.liability_payment && <Badge variant="outline">{liabilityBadgeLabel(check)}</Badge>}
                         {check.edit_count ? (
                           <button className="text-xs font-medium text-blue-700" onClick={() => toggleHistory(check.id)}>
                             {check.edit_count} edit{check.edit_count === 1 ? '' : 's'}
@@ -887,7 +1023,7 @@ export function ChecksPayments() {
                       </div>
                       <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-neutral-500">
                         <span className="font-semibold text-neutral-900">{formatCurrency(Number(check.amount))}</span>
-                        <span>{check.payment_method === 'check' ? `Check #${check.check_number || '-'}` : check.payment_method.toUpperCase()}</span>
+                        <span>{check.payment_method === 'check' ? check.check_number ? `Check #${check.check_number}` : isUnnumberedDraft(check) ? 'Draft · no check number yet' : 'No check number' : check.payment_method.toUpperCase()}</span>
                         <span>{periodLabel(check)}</span>
                         {check.payment_date && <span>{check.paid_at ? 'Paid' : 'Payment date'} {formatDate(check.payment_date)}</span>}
                         {check.paid_by_name && <span>Confirmed by {check.paid_by_name}</span>}
@@ -917,14 +1053,14 @@ export function ChecksPayments() {
                       )}
                     </div>
                     <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
-                      {check.payment_method === 'check' && !check.supersession && <Button size="sm" variant="outline" onClick={() => handlePreview(check)} disabled={busyId === check.id || previewBusyId === check.id}>
+                      {check.payment_method === 'check' && !check.supersession && <Button size="sm" variant="outline" onClick={() => handlePreview(check)} disabled={busyId === check.id || previewBusyId === check.id || hasNoCheckToPreview(check)} title={previewBlockedReason(check)}>
                         <FileText className="mr-1.5 h-3.5 w-3.5" /> Preview
                       </Button>}
                       <Button size="sm" variant="outline" onClick={() => handleVoucherPreview(check)} disabled={busyId === check.id || previewBusyId === check.id}>
                         <FileText className="mr-1.5 h-3.5 w-3.5" /> Voucher
                       </Button>
                       {!check.voided && !check.supersession && !check.pay_period_id && check.payment_method === 'check' && !check.printed_at && (
-                        <Button size="sm" variant="outline" onClick={() => handleMarkPrinted(check)} disabled={busyId === check.id}>
+                        <Button size="sm" variant="outline" onClick={() => handleMarkPrinted(check)} disabled={busyId === check.id || !check.check_number} title={!check.check_number ? 'Add a check number before printing' : undefined}>
                           <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" /> Mark Printed
                         </Button>
                       )}
@@ -967,10 +1103,20 @@ export function ChecksPayments() {
                             onClick={() => { setVoidingId(null); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>Cancel</Button>
                         </>
                       )}
-                      {!check.liability_payment && !check.printed_at && !check.prepared_at && !check.paid_at && !check.voided && (
-                        <Button size="sm" variant="ghost" className="text-red-500" onClick={() => handleDelete(check)} disabled={busyId === check.id}>
-                          <Trash2 className="h-3.5 w-3.5" />
+                      {!check.liability_payment && !check.printed_at && !check.prepared_at && !check.paid_at && !check.voided && confirmingDeleteId !== check.id && (
+                        <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => setConfirmingDeleteId(check.id)} disabled={busyId === check.id}
+                          aria-label="Delete payment" title={`Delete the payment to ${check.payable_to}`}>
+                          <Trash2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Delete
                         </Button>
+                      )}
+                      {confirmingDeleteId === check.id && (
+                        <div role="group" aria-label={`Delete the payment to ${check.payable_to}?`} className="col-span-2 flex w-full flex-col gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900 sm:w-auto sm:flex-row sm:items-center">
+                          <span>Delete this unprinted payment? It is removed, not voided.</span>
+                          <div className="grid grid-cols-2 gap-2 sm:flex">
+                            <Button size="sm" variant="outline" onClick={() => setConfirmingDeleteId(null)} disabled={busyId === check.id}>Keep it</Button>
+                            <Button size="sm" variant="destructive" onClick={() => void handleDelete(check)} loading={busyId === check.id} loadingLabel="Deleting…">Delete payment</Button>
+                          </div>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -990,7 +1136,7 @@ export function ChecksPayments() {
         {payingCheck && <DialogContent>
           <DialogHeader>
             <DialogTitle>Confirm payment was issued</DialogTitle>
-            <DialogDescription>{formatCurrency(Number(payingCheck.amount))} to {payingCheck.payable_to}. This is the moment connected payroll liabilities will count as paid.</DialogDescription>
+            <DialogDescription>{formatCurrency(Number(payingCheck.amount))} to {payingCheck.payable_to}{payingCheck.payment_method === 'check' && payingCheck.check_number ? `, check #${payingCheck.check_number}` : ''}. This is the moment connected payroll liabilities will count as paid.</DialogDescription>
           </DialogHeader>
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <Input label="Payment date" type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} />
@@ -1043,8 +1189,21 @@ function formatVoucherDate(value: string) {
   return date.toLocaleDateString();
 }
 
+// A paper check with no number that isn't voided or paid is a draft: it
+// can't be previewed or printed until a number is confirmed. A paid check is
+// never called a draft.
+function isUnnumberedDraft(check: NonEmployeeCheck) {
+  return check.payment_method === 'check' && !check.check_number && !check.voided && !check.paid_at;
+}
+
+// The check's own state. A payment that reserves taxes owed is not thereby
+// prepared for printing: that reservation is shown by its own badge.
 function displayCheckStatus(check: NonEmployeeCheck) {
-  return check.liability_payment && check.check_status === 'pending' ? 'prepared' : check.check_status;
+  return isUnnumberedDraft(check) ? 'draft' : check.check_status;
+}
+
+function liabilityBadgeLabel(check: NonEmployeeCheck) {
+  return !check.paid_at && !check.voided && check.check_status === 'pending' ? 'Reserves taxes owed' : 'Payroll liability';
 }
 
 function liabilityPaymentType(obligations: PayrollLiabilityCenterObligation[]): NonEmployeeCheckType {

@@ -717,6 +717,8 @@ class Company < ApplicationRecord
     taken += CheckNumberIdentity.identities(CheckEvent.joins(:payroll_item).where(payroll_items: { company_id: id }), :check_number, numbers)
     taken + retired_check_numbers(numbers)
   end
+  # CheckNumberSuggestion offers the same next free number this skips past.
+  public :issued_check_numbers_in_range
   def purge_test_workspace_compensation_history
     EmployeeCompensationChangeService.purge_test_workspace_history!(self)
   end

@@ -29,11 +29,11 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
       [ 1, "Builds an unsaved sample check for the test print PDF; nothing is written." ],
     "app/controllers/api/v1/admin/general_transmittals_controller.rb#assign_item_attributes!" =>
       [ 1, "Copies a check number onto a transmittal line; it writes no check row." ],
-    "app/controllers/api/v1/admin/non_employee_checks_controller.rb#create" => [ 5, "spec/services/check_write_lock_writers_spec.rb" ],
+    "app/controllers/api/v1/admin/non_employee_checks_controller.rb#create" => [ 3, "spec/services/check_write_lock_writers_spec.rb" ],
     "app/controllers/api/v1/admin/non_employee_checks_controller.rb#destroy" => [ 1, "spec/services/check_write_lock_writers_spec.rb" ],
+    # Assigns the edit, asks about a possible duplicate, then saves it.
+    "app/controllers/api/v1/admin/non_employee_checks_controller.rb#update" => [ 1, "spec/services/check_write_lock_writers_spec.rb" ],
     "app/controllers/api/v1/admin/pay_periods_controller.rb#create_fit_tax_deposit_check!" =>
-      [ 1, "spec/requests/api/v1/admin/remittance_recordings_spec.rb" ],
-    "app/controllers/api/v1/admin/pay_periods_controller.rb#assign_check_number_if_missing!" =>
       [ 1, "spec/requests/api/v1/admin/remittance_recordings_spec.rb" ],
     "app/models/company.rb#assign_check_numbers!" => [ 1, "spec/services/check_write_lock_writers_spec.rb" ],
     "app/models/non_employee_check.rb#mark_package_prepared!" => [ 1, "spec/services/check_printing_workflow_spec.rb" ],
@@ -45,7 +45,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     "app/models/payroll_item.rb#record_reviewed_delivery!" => [ 1, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/models/payroll_item.rb#void!" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/services/check_catch_ups/workflow.rb#record!" => [ 1, "spec/requests/api/v1/admin/check_catch_ups_spec.rb" ],
-    "app/services/check_number_batch_correction_service.rb#call" => [ 2, "spec/requests/check_numbers_spec.rb" ],
+    "app/services/check_number_batch_correction_service.rb#apply_under_lock!" => [ 2, "spec/requests/check_numbers_spec.rb" ],
     "app/services/check_number_batch_correction_service.rb#record_change!" => [ 1, "spec/requests/check_numbers_spec.rb" ],
     "app/services/check_number_correction_service.rb#call" => [ 2, "spec/requests/api/v1/admin/checks_spec.rb" ],
     "app/services/issue_corrective_paycheck_service.rb#create_supplemental_fit_check!" =>
@@ -77,7 +77,6 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
   dynamic_writers = {
     "app/services/check_catch_ups/workflow.rb#reverse!" => "spec/requests/api/v1/admin/check_catch_ups_spec.rb",
     "app/controllers/api/v1/admin/payroll_items_controller.rb#update" => "spec/services/check_write_lock_writers_spec.rb",
-    "app/controllers/api/v1/admin/non_employee_checks_controller.rb#update" => "spec/services/check_write_lock_writers_spec.rb",
     "app/services/year_end/one_off_payee_resolver.rb#set_link!" => "spec/requests/api/v1/admin/form_1099_year_end_spec.rb"
   }.freeze
 
@@ -134,7 +133,7 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
     it "sees a write in each form the scan covers" do
       found = CheckWriterScan.writers
       # check.save, @check.destroy! and check.check_number = are counted.
-      expect(found["app/controllers/api/v1/admin/non_employee_checks_controller.rb#create"]).to eq(5)
+      expect(found["app/controllers/api/v1/admin/non_employee_checks_controller.rb#create"]).to eq(3)
       expect(found["app/controllers/api/v1/admin/non_employee_checks_controller.rb#destroy"]).to eq(1)
       expect(found).not_to have_key("app/services/fulfillment_steps/live_signals.rb#payroll_checks")
     end
@@ -246,7 +245,9 @@ RSpec.describe "Check writers and CheckWriteLock", :check_write_guard do
           pay_period_id: period.id, payable_to: "Island Vendor", amount: 125.50, check_type: "vendor", memo: "Office supplies"
         } }, as: :json
         check_id = response.parsed_body.dig("non_employee_check", "id") || NonEmployeeCheck.where(company: company).last.id
-        patch "/api/v1/admin/non_employee_checks/#{check_id}", params: { non_employee_check: { check_number: "7301" } }, as: :json
+        # Below the next check number, so the save doesn't ask to move it.
+        patch "/api/v1/admin/non_employee_checks/#{check_id}",
+          params: { **reviewed_check_params(NonEmployeeCheck.find(check_id)), non_employee_check: { check_number: "6901" } }, as: :json
         expect(response).to have_http_status(:ok), response.body
         delete "/api/v1/admin/non_employee_checks/#{check_id}"
       end

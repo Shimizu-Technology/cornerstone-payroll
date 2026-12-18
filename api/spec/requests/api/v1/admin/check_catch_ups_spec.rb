@@ -437,8 +437,11 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
       report = Form941GuAggregator.new(company, 2026, quarter)
       [ report.generate, report.recorded_daily_liabilities(range: Date.new(2026, 7, 1)..Date.new(2026, 12, 31)) ]
     end
-    [ reports, periods.map { |p| Form500Generator.default_fields(company:, pay_period: p.reload) },
-      PayrollItem.where(company:).order(:id).map(&:attributes) ].to_json
+    # Parsed back from JSON: the same values and types on both sides, and
+    # hashes compared by content, so the order their keys were built in
+    # (an unordered grouping, say) can't fail the comparison.
+    JSON.parse([ reports, periods.map { |p| Form500Generator.default_fields(company:, pay_period: p.reload) },
+      PayrollItem.where(company:).order(:id).map(&:attributes) ].to_json)
   end
 
   it "clears each Guam balance from June 30 through November 30 without changing Treasury, payroll, 941 schedules or Form 500" do
@@ -591,16 +594,21 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect(response).to have_http_status(:unprocessable_entity)
     expect do
       CheckNumberBatchCorrectionService.new(pay_period: period, actor:, changes: [
-        { "source_type" => "non_employee_check", "source_id" => fit.id, "check_number" => "98" }
+        { "source_type" => "non_employee_check", "source_id" => fit.id, "check_number" => "98", **reviewed_worksheet_row(fit).stringify_keys }
       ]).call
     end.to raise_error(CheckNumberBatchCorrectionService::Error, /payment/)
   end
 
-  it "refuses duplicate FIT generation after linking a standalone historical check" do
+  it "refuses duplicate FIT generation after linking a standalone historical check, saying it is paid without a number" do
     period
-    execute(save(fit_check(nil)))
-    expect { post "/api/v1/admin/pay_periods/#{period.id}/generate_fit_check" }.not_to change(NonEmployeeCheck, :count)
+    historical = fit_check(nil)
+    execute(save(historical))
+    expect { post "/api/v1/admin/pay_periods/#{period.id}/generate_fit_check" }
+      .not_to change { [ NonEmployeeCheck.count, company.reload.next_check_number ] }
     expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body).to include("outcome" => "paid_without_number", "check_id" => historical.id,
+      "check_number" => nil, "created" => false, "number_assigned" => false)
+    expect(response.parsed_body.fetch("error")).to include("already paid without a check number")
   end
 
   def pdf_text(bytes)
@@ -643,19 +651,46 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect(pdf_text(TransmittalLogPdfGenerator.new(period).generate)).not_to include("21896")
     expect(CheckPrintQueueService.new(pay_period: period).call[:items].pluck(:key)).not_to include("non_employee_check:#{fit.id}")
     base = "/api/v1/admin/non_employee_checks"
-    post "#{base}/batch_pdf", params: { ids: [ fit.id ] }, as: :json
-    expect(response).to have_http_status(:unprocessable_entity)
-    post "#{base}/mark_all_printed", params: { ids: [ fit.id ] }, as: :json
-    expect(response.parsed_body.fetch("marked_printed")).to eq(0)
-    post "#{base}/#{fit.id}/mark_printed"
-    expect(response).to have_http_status(:unprocessable_entity)
+    # A caught-up check is never in a print batch: a batch that names it is
+    # refused and nothing is printed or marked.
+    post "#{base}/batch_pdf", params: { ids: [ fit.id ], **reviewed_check_entries(fit) }, as: :json
+    expect(response).to have_http_status(:conflict)
+    post "#{base}/mark_all_printed", params: { ids: [ fit.id ], **reviewed_check_entries(fit) }, as: :json
+    expect(response).to have_http_status(:conflict)
     expect(fit.reload.printed_at).to be_nil
-    get "#{base}/#{fit.id}/check_pdf"
+    post "#{base}/#{fit.id}/mark_printed", params: reviewed_check_params(fit), as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body.fetch("error")).to include("Historical")
+    expect(fit.reload.printed_at).to be_nil
+    get "#{base}/#{fit.id}/check_pdf", params: reviewed_check_params(fit)
     expect(response).to have_http_status(:ok)
     four_up = FirstHawaiianFourUpCheckGenerator.new(company:, non_employee_checks: [ fit ], starting_slot: 4).generate
     [ response.body, four_up ].each do |bytes|
       expect(pdf_text(bytes)).to include("HISTORICAL RECORD", "NOT NEGOTIABLE")
     end
+  end
+
+  it "previews a caught-up check without a number as a historical record, and refuses an ordinary paid one" do
+    caught_up = create(:non_employee_check, company:, check_number: nil)
+    execute(save(caught_up))
+    expect(caught_up.reload).to be_caught_up
+    get "/api/v1/admin/non_employee_checks/#{caught_up.id}"
+    expect(response.parsed_body["non_employee_check"]).to include("caught_up" => true, "check_number" => nil)
+    get "/api/v1/admin/non_employee_checks/#{caught_up.id}/check_pdf", params: reviewed_check_params(caught_up)
+    expect(response).to have_http_status(:ok), response.body
+    four_up = FirstHawaiianFourUpCheckGenerator.new(company:, non_employee_checks: [ caught_up ], starting_slot: 1).generate
+    [ response.body, four_up ].each do |bytes|
+      expect(pdf_text(bytes)).to include("HISTORICAL RECORD", "NOT NEGOTIABLE")
+    end
+
+    ordinary = create(:non_employee_check, company:, check_number: nil)
+    ordinary.update_columns(printed_at: Time.current, paid_at: Time.current, paid_by_id: actor.id, payment_date: today)
+    expect(ordinary.reload).not_to be_caught_up
+    get "/api/v1/admin/non_employee_checks/#{ordinary.id}"
+    expect(response.parsed_body["non_employee_check"]).to include("caught_up" => false)
+    get "/api/v1/admin/non_employee_checks/#{ordinary.id}/check_pdf", params: reviewed_check_params(ordinary)
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to include("no check number, so there is no check to preview")
   end
 
   it "prevents another admin from reusing an attestation and rejects stale decisions before saving" do
@@ -685,7 +720,7 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     allow_any_instance_of(NonEmployeeCheckGenerator).to receive(:generate).and_wrap_original do |original|
       original.call.tap { execute(preview) }
     end
-    get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf"
+    get "/api/v1/admin/non_employee_checks/#{check.id}/check_pdf", params: reviewed_check_params(check)
     expect(response).to have_http_status(:unprocessable_entity)
     expect(response.parsed_body["error"]).to include("historical")
   end

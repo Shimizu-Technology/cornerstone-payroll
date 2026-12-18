@@ -2,6 +2,19 @@
 
 class CheckNumberBatchCorrectionService
   class Error < StandardError; end
+  # A number another record uses: names that record and links to it.
+  class ConflictError < Error
+    attr_reader :conflict
+
+    def initialize(conflict)
+      @conflict = conflict
+      super(conflict.message)
+    end
+
+    def payload
+      { code: "check_number_conflict", error: message, conflict: conflict.to_h }
+    end
+  end
   # Saving would move the client's next check number forward unconfirmed,
   # or was confirmed against a next check number that has since changed.
   NextCheckNumberAdvanceConfirmationRequired = NextCheckNumberAdvance::ConfirmationRequired
@@ -32,6 +45,84 @@ class CheckNumberBatchCorrectionService
     # Nothing to write; but a confirmation that came with it is checked under the lock first.
     return { updated_count: 0 } if changes.empty? && !NextCheckNumberAdvance.confirmation_submitted?(**advance_confirmation)
 
+    # Uncached for the whole locked transaction: every read after the lock
+    # (targets, reconciliation state, number conflicts) must see what other
+    # connections committed while this one waited, not this request's cache.
+    updated_count = ActiveRecord::Base.uncached { apply_under_lock! }
+
+    { updated_count: updated_count }
+  rescue ActiveRecord::RecordNotUnique
+    raise Error, "One or more check numbers are already in use for this company"
+  end
+
+  private
+
+  attr_reader :pay_period, :company, :changes, :actor, :ip_address, :user_agent, :request_id, :reason, :advance_confirmation
+
+  # A standalone-check row also names the number the worksheet showed and
+  # the saved version it showed it at (expected_check_number,
+  # expected_version; ReviewedCheckState), so a save is of the checks as
+  # the person reviewed them. Paycheck rows don't carry them.
+  def normalize_changes(raw_changes)
+    Array(raw_changes).map do |raw|
+      change = (raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw.to_h).stringify_keys
+      normalized = {
+        source_type: change["source_type"].to_s,
+        source_id: Integer(change["source_id"]),
+        check_number: change["check_number"].to_s.strip.presence
+      }
+      if normalized[:source_type] == "non_employee_check"
+        normalized[:reviewed] = ReviewedCheckState.single(change.symbolize_keys.slice(:expected_check_number, :expected_version),
+          id: normalized[:source_id])
+      end
+      normalized
+    rescue ReviewedCheckState::Missing
+      raise
+    rescue ArgumentError, TypeError
+      raise Error, "Each check-number change must identify a valid check"
+    end
+  end
+
+  # Every standalone check in the save, read again past the query cache
+  # with its row lock (taken under the check write lock), must still have
+  # the number and saved version the worksheet showed. One that doesn't
+  # refuses the whole save (409 check_changed) before anything is written.
+  def verify_reviewed_checks!
+    entries = changes.filter_map { |change| change[:reviewed] }
+    return if entries.empty?
+
+    ActiveRecord::Base.uncached do
+      ReviewedCheckState.verify_batch!(entries, batch_ids: entries.map(&:id), company_id: company.id)
+    end
+  end
+
+  def validate_request!
+    raise Error, "User not found" unless actor
+    raise Error, "No check-number changes were provided" unless changes.is_a?(Array)
+    raise Error, "A maximum of 250 check numbers can be saved at once" if changes.length > 250
+
+    duplicate_targets = changes.group_by { |change| target_key(change) }.select { |_key, rows| rows.length > 1 }
+    raise Error, "Each check can only appear once in a save" if duplicate_targets.any?
+
+    changes.each do |change|
+      raise Error, "Unsupported check type" unless SOURCE_TYPES.include?(change.fetch(:source_type))
+      validate_number!(change.fetch(:check_number), allow_blank: change.fetch(:source_type) == "non_employee_check")
+    end
+  end
+
+  def validate_pay_period!
+    raise Error, "Check numbers can only be edited for committed pay periods" unless pay_period.committed?
+  end
+
+  def validate_number!(number, allow_blank:)
+    return if number.blank? && allow_blank
+    raise Error, "Check number is required" if number.blank?
+    raise Error, "Check numbers must use numbers only" unless number.match?(/\A\d+\z/)
+    raise Error, "Check numbers must be greater than 0" if number.to_i < 1
+    raise Error, "Check numbers cannot exceed #{MAX_CHECK_NUMBER.to_fs(:delimited)}" if number.to_i > MAX_CHECK_NUMBER
+  end
+
+  def apply_under_lock!
     updated_count = 0
     ApplicationRecord.transaction do
       CheckWriteLock.lock!(company_id: company.id, pay_period_ids: [ pay_period.id ])
@@ -50,6 +141,7 @@ class CheckNumberBatchCorrectionService
 
           Timekeeping::Retirement::DetachedInstrumentRetirementPolicy.refuse_renumbering!(targets.fetch(target_key(change)), error_class: Error)
         end
+        refuse_clearing_prepared_checks!(effective_changes, targets)
         validate_final_numbers!(effective_changes)
         # Only once the numbers are valid: moving the next check number
         # forward needs this exact change confirmed, or nothing is written.
@@ -82,61 +174,20 @@ class CheckNumberBatchCorrectionService
 
       updated_count = effective_changes.length
     end
-
-    { updated_count: updated_count }
-  rescue ActiveRecord::RecordNotUnique
-    raise Error, "One or more check numbers are already in use for this company"
-  end
-
-  private
-
-  attr_reader :pay_period, :company, :changes, :actor, :ip_address, :user_agent, :request_id, :reason, :advance_confirmation
-
-  def normalize_changes(raw_changes)
-    Array(raw_changes).map do |raw|
-      change = raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw.to_h
-      {
-        source_type: change["source_type"].to_s,
-        source_id: Integer(change["source_id"]),
-        check_number: change["check_number"].to_s.strip.presence
-      }
-    rescue ArgumentError, TypeError
-      raise Error, "Each check-number change must identify a valid check"
-    end
-  end
-
-  def validate_request!
-    raise Error, "User not found" unless actor
-    raise Error, "No check-number changes were provided" unless changes.is_a?(Array)
-    raise Error, "A maximum of 250 check numbers can be saved at once" if changes.length > 250
-
-    duplicate_targets = changes.group_by { |change| target_key(change) }.select { |_key, rows| rows.length > 1 }
-    raise Error, "Each check can only appear once in a save" if duplicate_targets.any?
-
-    changes.each do |change|
-      raise Error, "Unsupported check type" unless SOURCE_TYPES.include?(change.fetch(:source_type))
-      validate_number!(change.fetch(:check_number), allow_blank: change.fetch(:source_type) == "non_employee_check")
-    end
-  end
-
-  def validate_pay_period!
-    raise Error, "Check numbers can only be edited for committed pay periods" unless pay_period.committed?
-  end
-
-  def validate_number!(number, allow_blank:)
-    return if number.blank? && allow_blank
-    raise Error, "Check number is required" if number.blank?
-    raise Error, "Check numbers must use numbers only" unless number.match?(/\A\d+\z/)
-    raise Error, "Check numbers must be greater than 0" if number.to_i < 1
-    raise Error, "Check numbers cannot exceed #{MAX_CHECK_NUMBER.to_fs(:delimited)}" if number.to_i > MAX_CHECK_NUMBER
+    updated_count
   end
 
   def load_and_lock_targets!
     payroll_ids = changes.filter_map { |change| change[:source_id] if change[:source_type] == "payroll_item" }
     non_employee_ids = changes.filter_map { |change| change[:source_id] if change[:source_type] == "non_employee_check" }
 
+    # Read fresh: call runs this whole transaction uncached.
     payroll_items = pay_period.payroll_items.where(id: payroll_ids).includes(:employee).order(:id).lock.index_by(&:id)
     non_employee_checks = pay_period.non_employee_checks.where(id: non_employee_ids).order(:id).lock.index_by(&:id)
+    # Before any other refusal: a check changed since the worksheet showed
+    # it (voided, paid, renumbered, saved) is named as changed, and the
+    # worksheet reloads.
+    verify_reviewed_checks!
     if payroll_items.length != payroll_ids.uniq.length || non_employee_checks.length != non_employee_ids.uniq.length
       raise Error, "One or more checks no longer belong to this pay period"
     end
@@ -154,12 +205,24 @@ class CheckNumberBatchCorrectionService
     non_employee_checks.each_value do |check|
       raise Error, "Cannot change the number on a voided non-employee check" if check.voided?
       raise Error, "Only paper-check payments can have check numbers corrected" unless check.payment_method == "check"
-      if check.paid_at.present? || check.printed? || %w[issued cleared replacement_required].include?(CheckReconciliationStatus.for(check))
+      if check.paid_at.present? || check.printed? || check.check_reconciliation_events.exists? || %w[issued cleared replacement_required].include?(CheckReconciliationStatus.for(check))
         raise Error, "Other-payment check numbers cannot be changed after printing, payment, or reconciliation"
       end
       targets[[ "non_employee_check", check.id ]] = check
     end
     targets
+  end
+
+  # A prepared other-payment check keeps a number: renumbering it to match
+  # the stock is allowed, clearing it is not.
+  def refuse_clearing_prepared_checks!(effective_changes, targets)
+    cleared = effective_changes.find do |change|
+      change.fetch(:source_type) == "non_employee_check" && change.fetch(:check_number).blank? &&
+        targets.fetch(target_key(change)).prepared_at.present?
+    end
+    return unless cleared
+
+    raise Error, "A prepared check's number can't be cleared. Enter its number, or void the check if it won't be used."
   end
 
   def validate_final_numbers!(effective_changes)
@@ -171,15 +234,16 @@ class CheckNumberBatchCorrectionService
     payroll_ids = effective_changes.filter_map { |change| change[:source_id] if change[:source_type] == "payroll_item" }
     non_employee_ids = effective_changes.filter_map { |change| change[:source_id] if change[:source_type] == "non_employee_check" }
     conflicts = company.check_number_conflicts(final_numbers, excluding_payroll_item_ids: payroll_ids, excluding_non_employee_check_ids: non_employee_ids)
-    %i[retired payroll standalone].each do |reason|
-      number = final_numbers.find { |candidate| conflicts[candidate] == reason }
-      next unless number
+    number = %i[retired payroll standalone].lazy.filter_map { |reason| final_numbers.find { |candidate| conflicts[candidate] == reason } }.first
+    return unless number
 
-      raise Error, Company.retired_check_number_message(number) if reason == :retired
-      raise Error, "Check number #{number} is already used by another payroll check" if reason == :payroll
+    # The same named, linked conflict a single save gives, with this
+    # batch's renumbered checks excluded.
+    conflict = CheckNumberConflict.find(company:, number:, excluding_payroll_item_ids: payroll_ids,
+      excluding_non_employee_check_ids: non_employee_ids)
+    raise ConflictError, conflict if conflict
 
-      raise Error, "Check number #{number} is already used by another non-employee check"
-    end
+    raise Error, "Check number #{number} is already used by another check"
   end
 
   def snapshot_targets(effective_changes, targets)

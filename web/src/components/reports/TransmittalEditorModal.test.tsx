@@ -59,6 +59,21 @@ it('submits an explicitly cleared final non-employee check override', async () =
   expect(generate.mock.calls[0][0].nonEmployeeCheckNumbers).toEqual({ 8: '' });
 });
 
+it('keeps a check paid without a number blank, ignoring a saved override, with its number field turned off', async () => {
+  api.preview.mockResolvedValue({ ...preview, non_employee_checks: [{ id: 9, payable_to: 'Synthetic Vendor', amount: 14.25, check_type: 'vendor', check_number: null, paid_without_number: true }],
+    saved_transmittal: { ...preview.saved_transmittal, non_employee_check_numbers: { '9': '9999' } } });
+  const generate = vi.fn();
+  render(<TransmittalEditorModal open onClose={vi.fn()} onGenerate={generate} targetLabel="Transmittal Log" payPeriodId={2} onOpenForm500={vi.fn()} />);
+  await screen.findByDisplayValue('Saved preparer');
+  const number = screen.getByRole('textbox', { name: 'Check number for Synthetic Vendor' }) as HTMLInputElement;
+  expect(number.value).toBe('');
+  expect(number.disabled).toBe(true);
+  expect(screen.getByText('Paid without a check number, so it stays blank.')).toBeTruthy();
+  expect(screen.queryByDisplayValue('9999')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Generate Transmittal Log' }));
+  expect(generate.mock.calls[0][0].nonEmployeeCheckNumbers?.[9] ?? '').toBe('');
+});
+
 it('gives the package editor the shared modal focus contract and restores its trigger', async () => {
   api.preview.mockResolvedValue(preview);
   vi.spyOn(HTMLElement.prototype, 'offsetParent', 'get').mockImplementation(function (this: HTMLElement) { return this.parentElement; });

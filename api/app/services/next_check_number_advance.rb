@@ -131,7 +131,7 @@ class NextCheckNumberAdvance
   end
 
   # Moves the counter to the confirmed number and audits the change.
-  def apply!(actor:, pay_period_id: nil, reason: nil, ip_address: nil, user_agent: nil, request_id: nil)
+  def apply!(actor:, pay_period_id: nil, reason: nil, ip_address: nil, user_agent: nil, request_id: nil, non_employee_check_id: nil)
     confirm!
     target = proposed
     return unless target
@@ -148,6 +148,7 @@ class NextCheckNumberAdvance
       subject_name: company.name,
       metadata: {
         pay_period_id: pay_period_id,
+        non_employee_check_id: non_employee_check_id,
         changed_fields: [ "next_check_number" ],
         before_values: { "next_check_number" => before },
         after_values: { "next_check_number" => target },

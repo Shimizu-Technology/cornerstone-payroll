@@ -25,8 +25,12 @@ module Api
           }
         rescue ActiveRecord::RecordNotFound
           render json: { error: "Pay period not found" }, status: :not_found
-        rescue NextCheckNumberAdvance::Conflict => e
+        rescue NextCheckNumberAdvance::Conflict, ReviewedCheckState::Changed => e
           render json: e.payload, status: :conflict
+        rescue ReviewedCheckState::Missing => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        rescue CheckNumberBatchCorrectionService::ConflictError => e
+          render json: e.payload, status: :unprocessable_entity
         rescue CheckNumberBatchCorrectionService::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordNotUnique

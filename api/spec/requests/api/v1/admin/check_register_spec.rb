@@ -125,6 +125,102 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
     expect(response.parsed_body.dig("check_register", "rows").map { |row| row.fetch("check_number") }).not_to include(foreign_item.check_number)
   end
 
+  it "shows an unpaid payment as planned, or printed, and only a paid one as issued" do
+    planned = create(:non_employee_check, company:, pay_period: nil, payment_period_type: "none",
+      payment_method: "check", check_number: "8202", payment_date: Date.new(2026, 8, 22), payable_to: "Planned Vendor")
+    printed = create(:non_employee_check, company:, pay_period: nil, payment_period_type: "none",
+      payment_method: "check", check_number: "8203", payment_date: Date.new(2026, 8, 23), payable_to: "Printed Vendor")
+    printed.mark_printed!
+    printed.update_column(:printed_at, Time.utc(2026, 8, 21, 20, 0))
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    rows = response.parsed_body.dig("check_register", "rows").index_by { |row| row.fetch("check_number") }
+    expect(rows.fetch("8202")).to include("issue_state" => "planned", "issue_state_on" => "2026-08-22", "issued_on" => nil)
+    expect(rows.fetch("8203")).to include("issue_state" => "printed", "issue_state_on" => "2026-08-22", "issued_on" => nil)
+    expect(rows.fetch("8201")).to include("issue_state" => "issued", "issue_state_on" => "2026-08-20", "issued_on" => "2026-08-20")
+    expect(rows.fetch("8200")).to include("issue_state" => "issued")
+
+    get "/api/v1/admin/check_register/export", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    csv = CSV.parse(response.body, headers: true).index_by { |row| row["Check Number"] }
+    expect(csv.fetch("8202")["Issue Status"]).to eq("Planned 2026-08-22")
+    expect(csv.fetch("8202")["Issued On"]).to be_nil
+    expect(csv.fetch("8203")["Issue Status"]).to eq("Printed 2026-08-22")
+    expect(csv.fetch("8201")["Issue Status"]).to eq("Issued 2026-08-20")
+  end
+
+  it "shows a printed, undelivered paycheck as printed in the register and its CSV" do
+    printed_item = create(:payroll_item, :with_check, company:, pay_period: period,
+      employee: create(:employee, company:, first_name: "Printed", last_name: "Example"), check_number: "8210", net_pay: 900)
+    printed_item.mark_printed!(user: actor)
+    printed_item.update_column(:check_printed_at, Time.utc(2026, 8, 18, 20, 0))
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    row = response.parsed_body.dig("check_register", "rows").find { |candidate| candidate.fetch("check_number") == "8210" }
+    expect(row).to include("issue_state" => "printed", "issue_state_on" => "2026-08-19", "issued_on" => nil)
+
+    get "/api/v1/admin/check_register/export", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    csv = CSV.parse(response.body, headers: true).index_by { |csv_row| csv_row["Check Number"] }
+    expect(csv.fetch("8210")["Issue Status"]).to eq("Printed 2026-08-19")
+  end
+
+  it "doesn't call a paycheck printed under its new number when only its old number was printed" do
+    item = create(:payroll_item, :with_check, company:, pay_period: period,
+      employee: create(:employee, company:, first_name: "Renumbered", last_name: "Example"), check_number: "8220", net_pay: 900)
+    item.mark_printed!(user: actor)
+    item.update_column(:check_printed_at, Time.utc(2026, 8, 18, 20, 0))
+    # A correction to match the stock keeps check_printed_at from #8220.
+    item.update_column(:check_number, "8221")
+    item.check_events.create!(user: actor, event_type: "renumbered", check_number: "8221", reason: "Matched the check stock")
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    row = response.parsed_body.dig("check_register", "rows").find { |candidate| candidate.fetch("check_number") == "8221" }
+    expect(row).to include("issue_state" => "planned", "issued_on" => nil)
+    expect(row.fetch("previous_check_numbers")).to include("8220")
+
+    get "/api/v1/admin/check_register/export", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    csv = CSV.parse(response.body, headers: true).index_by { |csv_row| csv_row["Check Number"] }
+    expect(csv.fetch("8221")["Issue Status"]).to start_with("Planned")
+
+    # Printed again, under the new number.
+    item.check_events.create!(user: actor, event_type: "printed", check_number: "8221", created_at: Time.utc(2026, 8, 19, 22, 0))
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    row = response.parsed_body.dig("check_register", "rows").find { |candidate| candidate.fetch("check_number") == "8221" }
+    expect(row).to include("issue_state" => "printed", "issue_state_on" => "2026-08-20")
+  end
+
+  it "doesn't call a legacy paycheck printed after it was renumbered, until its new number is printed" do
+    legacy = create(:payroll_item, :with_check, company:, pay_period: period,
+      employee: create(:employee, company:, first_name: "Legacy", last_name: "Renumber"), check_number: "1800", net_pay: 900)
+    untouched = create(:payroll_item, :with_check, company:, pay_period: period,
+      employee: create(:employee, company:, first_name: "Legacy", last_name: "Kept"), check_number: "1810", net_pay: 900)
+    # Printed before print events were recorded: only check_printed_at.
+    [ legacy, untouched ].each { |item| item.update_column(:check_printed_at, Time.utc(2026, 8, 18, 20, 0)) }
+    expect(legacy.check_events.where(event_type: "printed")).to be_empty
+    legacy.update_column(:check_number, "1900")
+    legacy.check_events.create!(user: actor, event_type: "renumbered", check_number: "1900", reason: "Matched the check stock")
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    rows = response.parsed_body.dig("check_register", "rows").index_by { |row| row.fetch("check_number") }
+    expect(rows.fetch("1900")).to include("issue_state" => "planned", "issued_on" => nil)
+    expect(rows.fetch("1810")).to include("issue_state" => "printed", "issue_state_on" => "2026-08-19")
+
+    legacy.check_events.create!(user: actor, event_type: "printed", check_number: "1900", created_at: Time.utc(2026, 8, 19, 22, 0))
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    row = response.parsed_body.dig("check_register", "rows").find { |candidate| candidate.fetch("check_number") == "1900" }
+    expect(row).to include("issue_state" => "printed", "issue_state_on" => "2026-08-20")
+  end
+
   it "rejects client users" do
     client = create(:user, company:, organization: company.organization, role: "client")
     get "/api/v1/admin/check_register", headers: headers.merge("X-E2E-User-Email" => client.email),

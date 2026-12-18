@@ -33,6 +33,7 @@ RSpec.describe TransmittalLogPdfGenerator do
       pay_period: pay_period,
       payable_to: "Treasurer of Guam",
       amount: 50.52,
+      check_number: "1008",
       memo: "FIT Withholding - PPE 04/14/2026 - Form 500")
   end
 
@@ -50,6 +51,45 @@ RSpec.describe TransmittalLogPdfGenerator do
 
     expect(text).to include("Date: 04/20/2026")
     expect(text).to include("Pay Day: 04/16/2026")
+  end
+
+  it "leaves unnumbered paper drafts off the log but keeps electronic payments" do
+    create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Draft Vendor",
+      payment_method: "check", check_number: nil, amount: 12)
+    create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Electronic Vendor",
+      payment_method: "eftps", check_number: nil, amount: 13)
+
+    text = PDF::Reader.new(StringIO.new(described_class.new(pay_period).generate)).pages.map(&:text).join(" ")
+
+    expect(text).not_to include("Draft Vendor")
+    expect(text).to include("Electronic Vendor")
+    expect(text).to include("Check for Treasurer of Guam")
+  end
+
+  it "keeps a paid paper check with no number on the log, with a blank number and its amount" do
+    paid = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Paid Vendor",
+      payment_method: "check", check_number: nil, amount: 14.25, payment_date: Date.new(2026, 4, 15))
+    # Paid before this release, when a number could still be cleared.
+    paid.update_columns(printed_at: 2.days.ago, paid_at: 1.day.ago,
+      paid_by_id: create(:user, company:, organization: company.organization, role: "admin").id)
+
+    text = PDF::Reader.new(StringIO.new(described_class.new(pay_period).generate)).pages.map(&:text).join(" ")
+
+    expect(text).to include("Check for Paid Vendor")
+    expect(text).to match(/Check #:\s+____\s+Payable to:\s+Paid Vendor\s+Amount:\s+\$14\.25/)
+  end
+
+  it "ignores a cover number override for a paid paper check with no number, keeping it blank" do
+    paid = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Paid Vendor",
+      payment_method: "check", check_number: nil, amount: 14.25, payment_date: Date.new(2026, 4, 15))
+    paid.update_columns(printed_at: 2.days.ago, paid_at: 1.day.ago,
+      paid_by_id: create(:user, company:, organization: company.organization, role: "admin").id)
+
+    pdf = described_class.new(pay_period, non_employee_check_numbers: { paid.id => "9999" }).generate
+    text = PDF::Reader.new(StringIO.new(pdf)).pages.map(&:text).join(" ")
+
+    expect(text).not_to include("9999")
+    expect(text).to match(/Check #:\s+____\s+Payable to:\s+Paid Vendor\s+Amount:\s+\$14\.25/)
   end
 
   it "prints non-employee GRT check type in all caps" do

@@ -72,6 +72,8 @@ class CheckRegisterService
       payee: item.employee.legal_name,
       amount: item.net_pay,
       register_date: item.pay_period.pay_date,
+      planned_on: item.pay_period.pay_date,
+      printed_on: (printed_at = printed_at_for_current_number(item)) && PayrollBusinessClock.date_for(printed_at),
       issued_on: issued_event&.effective_on,
       issued_by: issued_event&.user&.name,
       issuance_method: issued_event&.evidence_type,
@@ -80,22 +82,55 @@ class CheckRegisterService
     )
   end
 
+  # When this paycheck was printed under its current number. A correction can
+  # renumber a printed, unissued paycheck to match the stock, and
+  # check_printed_at stays from the old number; only a print event recorded
+  # for the current number makes the register say Printed. A paycheck with no
+  # print events at all (recorded before they existed) keeps check_printed_at
+  # only while its history shows no other number: once it was renumbered (a
+  # check event, such as the correction's "renumbered" event, recorded a
+  # different number), that timestamp belongs to an earlier number.
+  def printed_at_for_current_number(item)
+    prints = item.check_events.select { |event| event.event_type == "printed" }
+    return (item.check_printed_at unless renumbered?(item)) if prints.empty?
+
+    current = prints.select { |event| event.check_number.to_s == item.check_number.to_s }
+    return if current.empty?
+    # Every print was of this number, so check_printed_at is its first print
+    # (unless it was set under an earlier, unevented number).
+    return item.check_printed_at if current.size == prints.size && !renumbered?(item)
+
+    current.map(&:created_at).min
+  end
+
+  def renumbered?(item)
+    item.check_events.any? do |event|
+      event.event_type == "renumbered" || (event.check_number.present? && event.check_number.to_s != item.check_number.to_s)
+    end
+  end
+
+  # A non-paycheck payment is issued when it is marked paid; until then its
+  # payment date is only the planned date, so it shows as planned (or
+  # printed, once printed), never as issued.
   def build_non_employee_row(check)
+    paid = check.paid_at.present?
     build_row(
       source: check,
       source_type: "non_employee_check",
       payee: check.payable_to,
       amount: check.amount,
       register_date: check.payment_date || check.pay_period&.pay_date || PayrollBusinessClock.date_for(check.created_at),
-      issued_on: check.payment_date,
+      planned_on: check.payment_date || check.pay_period&.pay_date || PayrollBusinessClock.date_for(check.created_at),
+      printed_on: check.printed_at && PayrollBusinessClock.date_for(check.printed_at),
+      issued_on: paid ? check.payment_date : nil,
       issued_by: check.paid_by&.name,
       issuance_method: check.caught_up? ? "catch_up" : "payment_confirmation",
-      issuance_reference: check.confirmation_number,
+      issuance_reference: paid ? check.confirmation_number : nil,
       previous_check_numbers: []
     )
   end
 
-  def build_row(source:, source_type:, payee:, amount:, register_date:, issued_on:, issued_by:, issuance_method:, issuance_reference:, previous_check_numbers:)
+  def build_row(source:, source_type:, payee:, amount:, register_date:, planned_on:, printed_on:, issued_on:, issued_by:, issuance_method:, issuance_reference:, previous_check_numbers:)
     reconciliation_event = source.check_reconciliation_events
       .select { |event| event.check_number == source.check_number }
       .max_by { |event| [ event.created_at, event.id ] }
@@ -113,12 +148,22 @@ class CheckRegisterService
       register_date: register_date,
       status: payment_status,
       reconciliation_status: reconciliation_status(payment_status),
+      **issue_state(issued_on, printed_on, planned_on),
       issued_on: issued_on,
       issued_by: issued_by,
       issuance_method: issuance_method,
       issuance_reference: issuance_reference,
       latest_reconciliation_event: reconciliation_event && event_payload(reconciliation_event)
     }
+  end
+
+  # "Issued <date>" only once the check is issued; before that "Printed
+  # <date>" for a printed check, else "Planned <date>".
+  def issue_state(issued_on, printed_on, planned_on)
+    if issued_on then { issue_state: "issued", issue_state_on: issued_on }
+    elsif printed_on then { issue_state: "printed", issue_state_on: printed_on }
+    else { issue_state: "planned", issue_state_on: planned_on }
+    end
   end
 
   def event_payload(event)

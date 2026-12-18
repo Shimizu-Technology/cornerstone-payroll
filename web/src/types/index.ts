@@ -2789,6 +2789,8 @@ export interface CheckPrintQueueItem {
   prepared_at: string | null;
   eligible: boolean;
   disabled_reason: string | null;
+  /** A standalone check's saved version, sent back with a check-number save. */
+  version?: string;
 }
 
 export interface CheckPrintQueueResponse {
@@ -2888,6 +2890,24 @@ export interface CheckSettings {
   active_printer_profile_id: number | null;
   active_printer_profile_name: string | null;
   active_printer_profile_lock_version: number | null;
+  /** Where the next check number came from: the highest number in use and the last recorded change. */
+  next_check_number_source?: NextCheckNumberSource;
+}
+
+export interface NextCheckNumberSource {
+  highest_used_check_number: string | null;
+  highest_used_description: string | null;
+  highest_used_link: { path: string; label: string } | null;
+  last_change: {
+    at: string;
+    /** Only for staff who may read audit history. */
+    by?: string | null;
+    before: number | null;
+    after: number | null;
+    how: 'set_in_check_printing_setup' | 'confirmed_while_saving_a_check';
+    /** Only for staff who may read audit history. */
+    reason?: string | null;
+  } | null;
 }
 
 /** Confirms that saving check numbers may move the next check number from expected to confirmed. */
@@ -2922,6 +2942,9 @@ export interface CheckRegisterRow {
   register_date: string;
   status: CheckPaymentStatus;
   reconciliation_status: 'reconciled' | 'outstanding' | 'action_required';
+  /** Planned until the check is issued; printed once printed but not yet issued. */
+  issue_state: 'planned' | 'printed' | 'issued';
+  issue_state_on: string | null;
   issued_on: string | null;
   issued_by: string | null;
   issuance_method: string | null;
@@ -3309,6 +3332,8 @@ export interface NonEmployeeCheck {
   confirmation_number?: string | null;
   payment_method: OutgoingPaymentMethod;
   paid_at?: string | null;
+  // Recorded through the paper-check catch-up: previews as a HISTORICAL RECORD.
+  caught_up?: boolean;
   paid_by_id?: number | null;
   paid_by_name?: string | null;
   liability_payment?: boolean;
@@ -3326,7 +3351,18 @@ export interface NonEmployeeCheck {
   created_by_name?: string | null;
   created_at: string;
   updated_at: string;
+  /** The saved version (updated_at to the microsecond) sent back with what the page reviewed. */
+  version: string;
 }
+
+/**
+ * What a page shows for a standalone check it acts on: the number and the
+ * saved version. Print, check PDFs, vouchers, Mark Printed, Confirm Paid and
+ * edits send it back, and the server refuses (409 check_changed) if either
+ * moved since. Kept here, not in components/checks/checkChanged.ts, so the
+ * API client doesn't pull a checks component into the employee app.
+ */
+export type ReviewedCheck = Pick<NonEmployeeCheck, 'id' | 'check_number' | 'version'>;
 
 export type PayrollLiabilityObligationStatus =
   | 'unpaid'
