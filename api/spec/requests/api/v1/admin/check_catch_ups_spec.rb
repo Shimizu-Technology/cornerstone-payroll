@@ -125,6 +125,38 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect(run.destroy).to be(false)
   end
 
+  it "lists every catch-up newest first, keeping reversed ones with their reason, and only this company's" do
+    other = create(:non_employee_check, company:, check_number: "7001", payable_to: "Harbor Tools", amount: 42.5)
+    first = execute(save(check)).sole
+    reverse(first)
+    second = workflow.execute!(preview_id: save(other).id, confirmed_by: "client", note: "Client sent bank statement").sole
+    # Another company's catch-up, reversed and current, never shows here.
+    foreign = create(:company)
+    foreign_workflow = CheckCatchUps::Workflow.new(company: foreign, actor: create(:user, :admin, company: foreign))
+    foreign_check = create(:non_employee_check, company: foreign)
+    foreign_record = foreign_workflow.execute!(preview_id: foreign_workflow.save!(preview_id: foreign_workflow.preview!(cutoff: today).id,
+      selections: [ { id: foreign_check.id } ]).id, confirmed_by: "client", note: "Other company").sole
+    expect(CheckCatchUp.where(company: foreign).ids).to eq([ foreign_record.id ])
+
+    get endpoint, as: :json
+    expect(response).to have_http_status(:ok), response.body
+    rows = response.parsed_body["check_catch_ups"]
+    expect(rows.pluck("id")).to eq([ second.id, first.id ])
+    expect(rows.first).to include("non_employee_check_id" => other.id, "confirmed_by" => "client", "reversed_at" => nil,
+      "payment" => { "check_number" => "7001", "payable_to" => "Harbor Tools", "amount" => "42.5" })
+    expect(rows.second).to include("non_employee_check_id" => check.id, "confirmed_by" => "staff", "reversal_reason" => "Incorrect assumption")
+    expect(rows.second["reversed_at"]).to be_present
+  end
+
+  it "keeps who confirmed (the catch-up's choice) apart from who recorded it (paid_by) on the payment" do
+    workflow.execute!(preview_id: save(check).id, confirmed_by: "client", note: "Client sent bank statement")
+    get "/api/v1/admin/non_employee_checks", as: :json
+    expect(response).to have_http_status(:ok), response.body
+    payment = response.parsed_body["non_employee_checks"].find { |row| row["id"] == check.id }
+    expect(payment["catch_up"]).to include("confirmed_by" => "client")
+    expect(payment).to include("paid_by_id" => actor.id, "paid_by_name" => actor.name)
+  end
+
   it "uses the Guam creation date when the client sends a null assumed date" do
     expect(save(check, assumed_date: nil).rows.sole.dig("decision", "assumed_date")).to eq(today.iso8601)
   end
@@ -146,6 +178,8 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
         post "#{endpoint}/#{action}", params: { cutoff: today }, as: :json
         expect(response).to have_http_status(:forbidden)
       end
+      get endpoint, as: :json
+      expect(response).to have_http_status(:forbidden)
       expect { CheckCatchUps::Workflow.new(company:, actor: user).preview!(cutoff: today) }.to raise_error(CheckCatchUps::Workflow::Error)
     end
   end

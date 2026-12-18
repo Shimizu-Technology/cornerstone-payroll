@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter, useLocation, useNavigate } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import TimekeepingShiftReview from '@/pages/TimekeepingShiftReview';
 import type { TimekeepingWorkforceExportsApi, WorkforceHoursPreview } from '@/services/timekeeping-workforce-exports';
 import {
@@ -3251,6 +3252,159 @@ describe('TimekeepingShiftReview', () => {
       expect(supervisorApi.undoBatch).toHaveBeenCalledWith('42', expect.objectContaining({ reason: 'Need to recheck meal breaks' }));
     });
 
+    it('saves nothing when one selected shift is refused in an all-or-nothing batch, and lists that shift', async () => {
+      const shift = buildShift();
+      const other = buildShift({ id: '102', employee: { id: 11, full_name: 'Ben Diaz', status: 'active' } });
+      const api = {
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift, other]), review_batches_available: true }),
+        getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+        createDecision: vi.fn(),
+        createCorrection: vi.fn(),
+        attestException: vi.fn(),
+        bulkDecide: vi.fn().mockRejectedValue(new ApiError(
+          "Nothing was saved. 1 of 2 selected shifts can't be approved right now. Refresh, then fix or unselect it and try again.",
+          409,
+          undefined,
+          {
+            code: 'bulk_review_refused', requested: 2, saved: 0,
+            refused: [{ shift_id: '102', code: 'stale_review_revision', message: 'This shift or its review evidence was updated.' }],
+          },
+        )),
+        listBatches: vi.fn().mockResolvedValue({ batches: [] }),
+        undoBatch: vi.fn(),
+      };
+
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} />);
+      const bulkBar = await screen.findByTestId('bulk-review-bar');
+      expect(within(bulkBar).getByText('Up to 100 at a time · all or nothing')).toBeTruthy();
+      fireEvent.click(within(bulkBar).getByLabelText('Select every eligible shift on this page'));
+      fireEvent.click(within(bulkBar).getByRole('button', { name: 'Approve selected' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText(/All or nothing/)).toBeTruthy();
+      fireEvent.change(within(dialog).getByLabelText('Bulk review reason'), { target: { value: 'Verified' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Approve 2' }));
+
+      expect(await within(dialog).findByText(/Nothing was saved\. 1 of 2 selected shifts/)).toBeTruthy();
+      const refused = within(dialog).getByRole('list', { name: 'Shifts that stopped this bulk review' });
+      expect(within(refused).getByText(/Ben Diaz/)).toBeTruthy();
+      expect(within(refused).getByText('This shift or its review evidence was updated.')).toBeTruthy();
+      expect(within(refused).queryByText(/Ana Cruz/)).toBeNull();
+    });
+
+    it('offers Undo for 15 minutes after a single approval saved as a 1-shift batch', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true, now: new Date('2026-12-07T09:00:00+10:00') });
+      const shift = buildCleanWaitingShift();
+      const approved = { ...shift, current_review_status: 'approved' as const };
+      const singleBatch = {
+        id: '77', action_key: 'single-abc', review_status: 'approved' as const, status: 'active' as const, reversible: true,
+        reason: 'Approved one shift in review.', actor_user_id: 7, actor_name: 'Sam Supervisor', actor_role: 'time_supervisor',
+        requested_count: 1, saved_count: 1, refused_count: 0, review_group_ids: [3],
+        created_at: '2026-12-07T09:00:00+10:00', finalized_at: '2026-12-07T09:00:00+10:00',
+        undo_expires_at: '2026-12-07T09:15:00+10:00', undone_at: null, undone_by_user_id: null, undone_by_name: null,
+        undo_reason: null, reverted_count: 0, preserved_count: 0,
+      };
+      const api = {
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+        getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+        createDecision: vi.fn().mockResolvedValue({
+          action: 'decide_shift', decision: { review_status: 'approved' }, shift: approved, review_batch: singleBatch,
+        }),
+        createCorrection: vi.fn(),
+        attestException: vi.fn(),
+        bulkDecide: vi.fn(),
+        listBatches: vi.fn().mockResolvedValue({ batches: [] }),
+        undoBatch: vi.fn().mockResolvedValue({
+          action: 'undo_batch', already_undone: false, batch: { ...singleBatch, status: 'undone', reversible: false },
+          summary: { total: 1, reverted: 1, preserved: 0 },
+          results: [{ shift_id: '101', outcome: 'reverted', review_status: 'pending' }],
+        }),
+      };
+
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} />);
+      fireEvent.click(await screen.findByRole('button', { name: "Approve Ana Cruz's shift" }));
+      const notice = await screen.findByTestId('single-undo-notice');
+      expect(within(notice).getByText(/You can undo it for 15 more minutes/)).toBeTruthy();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(10 * 60_000); });
+      expect(within(notice).getByText(/You can undo it for 5 more minutes/)).toBeTruthy();
+
+      fireEvent.click(within(notice).getByRole('button', { name: 'Undo' }));
+      fireEvent.change(within(notice).getByLabelText('Undo approval reason'), { target: { value: 'Wrong worker' } });
+      fireEvent.click(within(notice).getByRole('button', { name: 'Confirm undo' }));
+      await waitFor(() => expect(api.undoBatch).toHaveBeenCalledWith('77', expect.objectContaining({ reason: 'Wrong worker' })));
+      expect(await within(notice).findByText(/is back in pending review/)).toBeTruthy();
+    });
+
+    it('shows the undo notice or the saved toast, never both', async () => {
+      const shift = buildCleanWaitingShift();
+      const other = { ...buildCleanWaitingShift(), id: '102', employee: { id: 11, full_name: 'Ben Diaz', status: 'active' } };
+      const third = { ...buildCleanWaitingShift(), id: '103', employee: { id: 12, full_name: 'Cara Lee', status: 'active' } };
+      const all = [shift, other, third];
+      const api = {
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace(all), review_batches_available: true }),
+        getShiftDetail: vi.fn(),
+        // Shift 102 is approved without a batch, as where clock rules are off.
+        createDecision: vi.fn().mockImplementation(async (id: string) => ({
+          action: 'decide_shift', decision: { review_status: 'approved' },
+          shift: { ...all.find((item) => item.id === id), current_review_status: 'approved' },
+          ...(id === '102' ? {} : {
+            review_batch: {
+              id: `batch-${id}`, review_status: 'approved', status: 'active', reversible: true, requested_count: 1, saved_count: 1,
+              undo_expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+            },
+          }),
+        })),
+        createCorrection: vi.fn(),
+        attestException: vi.fn(),
+        bulkDecide: vi.fn(),
+        listBatches: vi.fn().mockResolvedValue({ batches: [] }),
+        undoBatch: vi.fn(),
+      };
+      render(<FeedbackProvider><TimekeepingShiftReview audience="supervisor" reviewsApi={api} /></FeedbackProvider>);
+      const toasts = () => screen.getByRole('region', { name: 'Notifications' }).textContent;
+
+      fireEvent.click(await screen.findByRole('button', { name: "Approve Ana Cruz's shift" }));
+      expect((await screen.findByTestId('single-undo-notice')).textContent).toContain("Approved Ana Cruz's shift");
+      expect(toasts()).toBe('');
+
+      fireEvent.click(await screen.findByRole('button', { name: "Approve Ben Diaz's shift" }));
+      await waitFor(() => expect(toasts()).toContain("Approved Ben Diaz's shift"));
+      expect(screen.queryByTestId('single-undo-notice')).toBeNull();
+
+      // The next undoable approval also takes down the toast that is still up.
+      fireEvent.click(await screen.findByRole('button', { name: "Approve Cara Lee's shift" }));
+      expect((await screen.findByTestId('single-undo-notice')).textContent).toContain("Approved Cara Lee's shift");
+      // The toast is withdrawn in an effect, one commit after the notice appears.
+      await waitFor(() => expect(toasts()).toBe(''));
+    });
+
+    it('closes the single-shift Undo once its 15 minutes are up', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true, now: new Date('2026-12-07T09:00:00+10:00') });
+      const shift = buildCleanWaitingShift();
+      const api = {
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), review_batches_available: true }),
+        getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+        createDecision: vi.fn().mockResolvedValue({
+          action: 'decide_shift', decision: { review_status: 'approved' }, shift: { ...shift, current_review_status: 'approved' },
+          review_batch: {
+            id: '78', review_status: 'approved', status: 'active', reversible: true, requested_count: 1, saved_count: 1,
+            created_at: '2026-12-07T09:00:00+10:00', finalized_at: '2026-12-07T09:00:00+10:00', undo_expires_at: '2026-12-07T09:15:00+10:00',
+          },
+        }),
+        createCorrection: vi.fn(),
+        attestException: vi.fn(),
+        bulkDecide: vi.fn(),
+        listBatches: vi.fn().mockResolvedValue({ batches: [] }),
+        undoBatch: vi.fn(),
+      };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} />);
+      fireEvent.click(await screen.findByRole('button', { name: "Approve Ana Cruz's shift" }));
+      expect(await screen.findByTestId('single-undo-notice')).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000); });
+      expect(screen.queryByTestId('single-undo-notice')).toBeNull();
+      expect(api.undoBatch).not.toHaveBeenCalled();
+    });
+
     it('never fetches batches unless the queue says they are available, and never lets a bad reply break the page', async () => {
       const shift = buildShift();
       const base = {
@@ -3267,7 +3421,7 @@ describe('TimekeepingShiftReview', () => {
       render(<TimekeepingShiftReview audience="supervisor" reviewsApi={off} />);
       expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
       expect(off.listBatches).not.toHaveBeenCalled();
-      expect(screen.queryByText('Recent approval batches')).toBeNull();
+      expect(screen.queryByText('Recent approvals')).toBeNull();
       cleanup();
 
       // Available, but the server answers 404 module_switched_off: the queue still renders.
@@ -3279,7 +3433,7 @@ describe('TimekeepingShiftReview', () => {
       render(<TimekeepingShiftReview audience="supervisor" reviewsApi={gone} />);
       expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
       await waitFor(() => expect(gone.listBatches).toHaveBeenCalled());
-      expect(screen.queryByText('Recent approval batches')).toBeNull();
+      expect(screen.queryByText('Recent approvals')).toBeNull();
       cleanup();
 
       // Available, but the reply has the wrong shape: still no crash.
@@ -3291,7 +3445,7 @@ describe('TimekeepingShiftReview', () => {
       render(<TimekeepingShiftReview audience="supervisor" reviewsApi={odd as never} />);
       expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
       await waitFor(() => expect(odd.listBatches).toHaveBeenCalled());
-      expect(screen.queryByText('Recent approval batches')).toBeNull();
+      expect(screen.queryByText('Recent approvals')).toBeNull();
       cleanup();
 
       // A list with a null entry (and a good one) renders the good one and never throws.
@@ -3315,7 +3469,7 @@ describe('TimekeepingShiftReview', () => {
       render(<TimekeepingShiftReview audience="supervisor" reviewsApi={onlyNull as never} />);
       expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
       await waitFor(() => expect(onlyNull.listBatches).toHaveBeenCalled());
-      expect(screen.queryByText('Recent approval batches')).toBeNull();
+      expect(screen.queryByText('Recent approvals')).toBeNull();
     });
 
     it('reloads the batch list whenever the queue refreshes, and shows batches without Undo when the API cannot undo', async () => {

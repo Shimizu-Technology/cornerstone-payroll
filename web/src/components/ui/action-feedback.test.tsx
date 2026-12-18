@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useState, type ReactElement } from 'react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router';
-import { ActionFeedback, FeedbackProvider, useFeedback, useFeedbackState } from './action-feedback';
+import { ActionFeedback, FeedbackProvider, pageHeaderClearance, useFeedback, useFeedbackState } from './action-feedback';
 import { Dialog, DialogContent, DialogTitle } from './dialog';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
@@ -287,5 +287,54 @@ describe('shared action feedback', () => {
     unmount();
     render(<ActionFeedback tone="error" message="Could not save">Source detail</ActionFeedback>);
     expect(screen.getByRole('alert').textContent).toBe('Source detail');
+  });
+
+  describe('placement below the page header', () => {
+    const headerAt = (header: HTMLElement, bottom: number, height = 120) => {
+      vi.spyOn(header, 'getBoundingClientRect').mockReturnValue({ top: bottom - height, bottom, height, left: 0, right: 1280, width: 1280, x: 0, y: bottom - height, toJSON: () => ({}) });
+    };
+    const clearance = () => (document.querySelector('[data-feedback-portal]') as HTMLElement).style.getPropertyValue('--feedback-header-clearance');
+
+    it('opens toasts below the header that is on screen, and follows it as it scrolls away', () => {
+      vi.useFakeTimers();
+      render(<FeedbackProvider><div data-page-header><h1>Saved payees &amp; templates</h1><button>Add payee</button></div><NotifyButton tone="success" /></FeedbackProvider>);
+      const header = document.querySelector<HTMLElement>('[data-page-header]')!;
+      headerAt(header, 164);
+      fireEvent.click(screen.getByRole('button', { name: 'Notify' }));
+      expect(clearance()).toBe('164px');
+      // Scrolled partly off screen.
+      headerAt(header, 40);
+      fireEvent.scroll(window);
+      // Measured once per frame.
+      act(() => { vi.advanceTimersToNextFrame(); });
+      expect(clearance()).toBe('40px');
+      // A new page's header, which no event announces.
+      headerAt(header, 210);
+      act(() => { vi.advanceTimersByTime(300); });
+      expect(clearance()).toBe('210px');
+    });
+
+    it('keeps the usual place with no header, or one reaching past half the screen', () => {
+      expect(pageHeaderClearance()).toBe(0);
+      const header = document.createElement('div');
+      header.setAttribute('data-page-header', '');
+      document.body.append(header);
+      headerAt(header, window.innerHeight * 0.75);
+      expect(pageHeaderClearance()).toBe(0);
+      headerAt(header, 0);
+      expect(pageHeaderClearance()).toBe(0);
+      headerAt(header, 99.2);
+      expect(pageHeaderClearance()).toBe(100);
+      header.remove();
+    });
+
+    it('stops checking once no toast is showing', () => {
+      vi.useFakeTimers();
+      const clear = vi.spyOn(window, 'clearInterval');
+      render(<FeedbackProvider><NotifyButton tone="success" /></FeedbackProvider>);
+      fireEvent.click(screen.getByRole('button', { name: 'Notify' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }));
+      expect(clear).toHaveBeenCalled();
+    });
   });
 });

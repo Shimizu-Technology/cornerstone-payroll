@@ -17,6 +17,7 @@ module TimekeepingTeamViewsActions
       create_staff_assisted_clock_out
       create_staff_assisted_break_start
       create_staff_assisted_break_end
+      create_staff_assisted_category_switch
     ]
   end
 
@@ -114,6 +115,26 @@ module TimekeepingTeamViewsActions
       ended_at: input["ended_at"],
       fully_relieved: input["fully_relieved"],
       interrupted: input["interrupted"],
+      reason: input["reason"],
+      impersonated: impersonated_session?
+    )
+  end
+
+  # A reviewer records the work category switch a worker missed on their open
+  # shift, now or when they actually changed work (p3.02, #875). Staff under
+  # /admin and client portal managers under /client (AP-5), where clock rules
+  # are open (Timekeeping::ClockRules.available?).
+  def create_staff_assisted_category_switch
+    skip_default_audit_log!
+    input = request.request_parameters
+    render_result Timekeeping::StaffAssistedEntry.new(audience: timekeeping_audience).switch_work_category!(
+      company: current_company,
+      actor: current_user,
+      employee_id: input["employee_id"],
+      shift_id: input["shift_id"],
+      action_key: input["action_key"],
+      work_category_id: input["work_category_id"],
+      switched_at: input["switched_at"],
       reason: input["reason"],
       impersonated: impersonated_session?
     )

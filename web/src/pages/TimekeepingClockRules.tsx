@@ -75,11 +75,11 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
     const autoMaxInvalid = autoMaxMinutes === 'invalid' || (autoMaxMinutes !== null && autoMaxMinutes > maxAutoMinutes);
     // Turning auto-approval off never needs a valid maximum; the last saved one is kept.
     if (autoApprove && autoMaxInvalid) {
-      setError('Enter a maximum worked time above 0 and up to 24 hours.');
+      setError('Enter a maximum shift length above 0 and up to 24 hours.');
       return;
     }
     if (autoApprove && autoMaxMinutes === null) {
-      setError('Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on.');
+      setError('Enter a maximum shift length above 0 and up to 24 hours when auto-approval is on.');
       return;
     }
     const autoMaxToSave = autoMaxInvalid ? rules.auto_approve_max_minutes : autoMaxMinutes;
@@ -168,7 +168,7 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
           Automatically approve ordinary shifts
         </label>
         <label className="block max-w-xs font-medium text-neutral-800">
-          Maximum worked hours
+          Maximum shift length (hours)
           <input
             className={controlClassName('mt-1')}
             inputMode="decimal"
@@ -179,7 +179,7 @@ function RulesForm({ rules, onSaved, onConflict }: { rules: TimekeepingClockRule
           />
         </label>
         <p className="text-neutral-600">
-          Off by default. When on, ordinary shifts up to this worked time, excluding unpaid meal breaks, are approved automatically at clock-out.
+          Off by default. When on, ordinary shifts no longer than this from clock-in to clock-out, counting every break (paid or unpaid), are approved automatically at clock-out.
           Exceptions, overtime, hours alerts, schedule or meal issues, missing required work details, locked periods, and shifts needing a different reviewer remain in review.
         </p>
       </section>

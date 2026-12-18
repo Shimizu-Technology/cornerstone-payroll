@@ -16,6 +16,7 @@ import {
   PAYMENT_TYPES,
   PERIOD_KINDS,
   PERIOD_KIND_LABELS,
+  MEMO_TOKENS,
   defaultTemplatePeriod,
   memoPatternProblem,
   paymentTypeLabel,
@@ -45,6 +46,10 @@ type View = (typeof VIEWS)[number];
 type Lists = { payees: CheckPayee[]; templates: CheckPaymentTemplate[] };
 
 const REFRESH_MS = 30_000;
+/** Matches the menu entry, so the page someone opens has the name they chose. */
+const PAGE_TITLE = 'Saved payees & templates';
+const MEMO_MAX = 200;
+const templateCountText = (count: number) => (count === 1 ? '1 template' : `${count} templates`);
 const nameKey = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
 
 /** Which form field a server validation message belongs to, from its leading words. */
@@ -120,6 +125,8 @@ function SavedPayeesPage() {
   const loadSeq = useRef(0);
   // The control that opened a form dialog; focus goes back to it when the dialog closes.
   const returnFocus = useRef<HTMLElement | null>(null);
+  // Where focus goes when the deactivate confirmation closes: its opener, unless "Show the template" chose the Templates tab.
+  const confirmReturnFocus = useRef<HTMLElement | null>(null);
   const [gate, gateState] = useWriteGate();
   const dialogOpen = Boolean(payeeDialog || templateDialog || confirming);
   const dialogOpenRef = useRef(dialogOpen);
@@ -311,6 +318,8 @@ function SavedPayeesPage() {
     setLists((current) => (current ? { ...current, templates: upsert(current.templates, template) } : current));
     // An edit can move a template to another payee.
     clearPayeeProblems();
+    // A payee filter that would hide what was just saved (from a template count link, say) shows all payees again.
+    setPayeeFilter((current) => (current && current !== template.check_payee_id ? null : current));
     notify({ tone: 'success', message: `Saved template ${template.name}.` });
     await reload();
     flash(`template-${template.id}`);
@@ -339,7 +348,7 @@ function SavedPayeesPage() {
           </Button>
         )}
         {target.record.active ? (
-          <Button type="button" variant="ghost" aria-label={`Deactivate ${target.record.name}`} loading={busy} onClick={() => setConfirming(target)}>
+          <Button type="button" variant="ghost" aria-label={`Deactivate ${target.record.name}`} loading={busy} onClick={(event) => { confirmReturnFocus.current = event.currentTarget; setConfirming(target); }}>
             Deactivate
           </Button>
         ) : (
@@ -352,6 +361,16 @@ function SavedPayeesPage() {
   };
 
   const confirmingBusy = Boolean(confirming && pendingRows.has(`${confirming.kind}-${confirming.record.id}`));
+  // A payee its active templates still use can't be deactivated; the server refuses it, so the dialog never offers it.
+  const confirmingInUse = confirming?.kind === 'payee' ? confirming.record.active_template_count ?? 0 : 0;
+  const inUseReasonId = useId();
+
+  /** The Templates tab, showing only this payee's templates. */
+  const showTemplatesFor = (payee: CheckPayee) => {
+    setPayeeFilter(payee.id);
+    setView('templates');
+    tabRefs.current.templates?.focus();
+  };
 
   const rowShell = (rowKey: string, inactive: boolean, children: ReactNode) => (
     <li
@@ -371,7 +390,7 @@ function SavedPayeesPage() {
   return (
     <>
       <Header
-        title="Saved payees & templates"
+        title={PAGE_TITLE}
         description="Names you pay often, and starting points for payments you make every month, quarter or year. Renaming or deactivating one never changes a past payment."
         actions={canManage ? (
           view === 'payees'
@@ -483,7 +502,16 @@ function SavedPayeesPage() {
                         <p className="break-words font-semibold text-neutral-950">{payee.name}</p>
                         <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-600">
                           <Badge variant={payee.default_check_type ? 'info' : 'default'}>{paymentTypeLabel(payee.default_check_type)}</Badge>
-                          <span>{payee.active_template_count === 1 ? '1 template' : `${payee.active_template_count ?? 0} templates`}</span>
+                          {(payee.active_template_count ?? 0) > 0 ? (
+                            <button
+                              type="button"
+                              aria-label={`Show ${templateCountText(payee.active_template_count ?? 0)} for ${payee.name}`}
+                              onClick={() => showTemplatesFor(payee)}
+                              className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline underline-offset-2 hover:text-primary-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-0"
+                            >
+                              {templateCountText(payee.active_template_count ?? 0)}
+                            </button>
+                          ) : <span>0 templates</span>}
                           {!payee.active && <Badge variant="warning">Deactivated {payee.deactivated_at ? formatGuamDate(payee.deactivated_at) : ''}</Badge>}
                         </div>
                       </div>
@@ -573,9 +601,10 @@ function SavedPayeesPage() {
           onRefresh={refreshFromDialog}
         />
       )}
-      <Dialog open={Boolean(confirming)} onOpenChange={(open) => { if (!open && !confirmingBusy) setConfirming(null); }}>
+      <Dialog open={Boolean(confirming)} onOpenChange={(open) => { if (!open && !confirmingBusy) setConfirming(null); }} returnFocusRef={confirmReturnFocus}>
         {confirming && (
-          <DialogContent className="w-full sm:max-w-md">
+          // A blocked payee's reason is read with the dialog, since focus starts on the link below it.
+          <DialogContent className="w-full sm:max-w-md" aria-describedby={confirmingInUse > 0 ? inUseReasonId : undefined}>
             <DialogHeader>
               <DialogTitle>Deactivate {confirming.record.name}?</DialogTitle>
               <DialogDescription>
@@ -584,14 +613,39 @@ function SavedPayeesPage() {
                   : 'It stops appearing when someone starts a payment from a template. Past payments are not changed. You can reactivate it later.'}
               </DialogDescription>
             </DialogHeader>
-            {confirming.kind === 'payee' && (confirming.record.active_template_count ?? 0) > 0 && (
-              <p className="mt-3 rounded-xl bg-warning-50 px-3 py-2 text-sm text-warning-900">
-                {confirming.record.active_template_count === 1 ? '1 active template uses' : `${confirming.record.active_template_count} active templates use`} this payee. Deactivate {confirming.record.active_template_count === 1 ? 'it' : 'them'} first.
-              </p>
+            {confirming.kind === 'payee' && confirmingInUse > 0 && (
+              <div className="mt-3 space-y-2 rounded-xl bg-warning-50 px-3 py-2 text-sm text-warning-900">
+                <p id={inUseReasonId}>
+                  You can’t deactivate this payee yet. {confirmingInUse === 1 ? '1 active template uses' : `${confirmingInUse} active templates use`} it.
+                  Deactivate {confirmingInUse === 1 ? 'that template' : 'those templates'} first, then come back to deactivate the payee.
+                </p>
+                <button
+                  type="button"
+                  className="inline-flex min-h-11 items-center font-semibold text-warning-950 underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning-400 sm:min-h-0"
+                  onClick={() => {
+                    const payee = confirming.record;
+                    // The dialog hands focus back once the page is no longer inert; the Payees row it came from is gone by then.
+                    confirmReturnFocus.current = tabRefs.current.templates ?? null;
+                    setConfirming(null);
+                    showTemplatesFor(payee);
+                  }}
+                >
+                  Show {confirmingInUse === 1 ? 'the template' : `the ${confirmingInUse} templates`}
+                </button>
+              </div>
             )}
             <DialogFooter className="gap-2">
-              <Button type="button" variant="outline" disabled={confirmingBusy} onClick={() => setConfirming(null)}>Keep it</Button>
-              <Button type="button" variant="danger" loading={confirmingBusy} disabled={checking} onClick={() => void toggleActive(confirming)}>Deactivate</Button>
+              <Button type="button" variant="outline" disabled={confirmingBusy} onClick={() => setConfirming(null)}>{confirmingInUse > 0 ? 'Close' : 'Keep it'}</Button>
+              <Button
+                type="button"
+                variant="danger"
+                loading={confirmingBusy}
+                disabled={checking || confirmingInUse > 0}
+                aria-describedby={confirmingInUse > 0 ? inUseReasonId : undefined}
+                onClick={() => { if (confirmingInUse === 0) void toggleActive(confirming); }}
+              >
+                Deactivate
+              </Button>
             </DialogFooter>
           </DialogContent>
         )}
@@ -799,8 +853,41 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
   // A refresh failed, so the chosen payee couldn't be checked: no save until one succeeds.
   const [payeeUnchecked, setPayeeUnchecked] = useState(false);
   const savingRef = useRef(false);
+  const memoRef = useRef<HTMLInputElement>(null);
+  // Where the cursor was when the memo field last lost focus; null until someone has been in it.
+  const memoCaret = useRef<{ start: number; end: number } | null>(null);
   const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
   const close = () => onClose(unconfirmed);
+  // The placeholders this period fills, in the order people write them.
+  const memoTokens = Object.keys(MEMO_TOKENS).filter((token) => MEMO_TOKENS[token].includes(kind));
+  /**
+   * Puts a placeholder where the cursor is, or was when the field lost focus,
+   * then puts the cursor after it. Before anyone has been in the field, or when
+   * all of it is selected (tabbing in selects it), it goes at the end.
+   */
+  const insertToken = (token: string) => {
+    const field = memoRef.current;
+    const live = field && document.activeElement === field && field.selectionStart !== null && field.selectionEnd !== null
+      ? { start: field.selectionStart, end: field.selectionEnd }
+      : memoCaret.current;
+    const usable = live && live.end <= memo.length && !(live.start === 0 && live.end === memo.length && memo.length > 0);
+    const start = usable ? live.start : memo.length;
+    const end = usable ? live.end : memo.length;
+    const before = memo.slice(0, start);
+    const after = memo.slice(end);
+    // A space on each side unless one is already there, so "GRT" + {Month} reads "GRT {Month}"; without them when only that fits.
+    const padded = `${before && !/\s$/.test(before) ? ' ' : ''}${token}${after && !/^\s/.test(after) ? ' ' : ''}`;
+    const text = (before + padded + after).length <= MEMO_MAX ? padded : token;
+    const next = before + text + after;
+    if (next.length > MEMO_MAX) return;
+    setMemo(next);
+    const caret = before.length + text.length;
+    memoCaret.current = { start: caret, end: caret };
+    window.requestAnimationFrame(() => {
+      memoRef.current?.focus();
+      memoRef.current?.setSelectionRange(caret, caret);
+    });
+  };
   const refreshAll = async () => {
     const fresh = await refresh();
     if (fresh === undefined) return;
@@ -905,17 +992,39 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
             </Select>
           </div>
           <Input
+            ref={memoRef}
             label="Memo pattern"
             value={memo}
-            maxLength={200}
+            maxLength={MEMO_MAX}
             placeholder={kind === 'month' ? '{Month} {Year} GRT' : kind === 'quarter' ? '{Quarter} {Year} estimated tax' : kind === 'year' ? '{Year} annual filing' : 'Monthly service'}
             onChange={(event) => setMemo(event.target.value)}
+            onBlur={(event) => {
+              const { selectionStart, selectionEnd } = event.currentTarget;
+              if (selectionStart !== null && selectionEnd !== null) memoCaret.current = { start: selectionStart, end: selectionEnd };
+            }}
             error={errors.memo_pattern ?? memoHint ?? undefined}
             helperText={example
               ? `Example for ${kind === 'month' ? `${MONTH_NAMES[(defaultTemplatePeriod(kind, today).tax_month ?? 1) - 1]}` : 'the last full period'}: ${example}`
               : `Placeholders: ${kind === 'month' ? '{Month}, {Year}' : kind === 'quarter' ? '{Quarter}, {Year}' : kind === 'year' ? '{Year}' : 'none for a no-period template'}. Optional.`}
             disabled={locked}
           />
+          {memoTokens.length > 0 && (
+            <div role="group" aria-label="Insert a placeholder in the memo" className="-mt-2 flex flex-wrap items-center gap-2">
+              <span aria-hidden="true" className="text-sm text-neutral-600">Insert:</span>
+              {memoTokens.map((token) => (
+                <button
+                  key={token}
+                  type="button"
+                  aria-label={`Insert ${token}`}
+                  disabled={locked || memo.length + token.length > MEMO_MAX}
+                  onClick={() => insertToken(token)}
+                  className="inline-flex min-h-11 items-center rounded-full border border-neutral-300 bg-white px-3 font-mono text-[0.8125rem] text-neutral-800 transition-colors hover:border-primary-400 hover:bg-primary-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-9"
+                >
+                  {token}
+                </button>
+              ))}
+            </div>
+          )}
           <div className="space-y-1.5">
             <label htmlFor={descriptionId} className={FIELD_LABEL}>Default description</label>
             <Textarea

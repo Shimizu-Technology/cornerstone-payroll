@@ -1636,7 +1636,7 @@ describe('Site kiosks admin (kiosk spec A1)', () => {
       expect(region.hasAttribute('data-feedback-portal')).toBe(true);
       expect(region.parentElement).toBe(document.body);
       expect(region.className).toContain('fixed');
-      expect(region.className).toContain('top-[');
+      expect(region.className).toContain('top-(--feedback-top)');
       expect(region.className).not.toContain('bottom-');
       expect(region.textContent).toBe('');
     });

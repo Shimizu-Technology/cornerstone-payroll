@@ -27,7 +27,7 @@ const posts = () => request.mock.calls.filter(([, options]) => options.method ==
   .map(([url, options]) => [new URL(url).pathname.split('/check_catch_ups/')[1], JSON.parse(String(options.body))]);
 
 beforeEach(() => {
-  request.mockReset().mockImplementation(async () => json({ non_employee_checks: [] }));
+  request.mockReset().mockImplementation(async () => json({ check_catch_ups: [] }));
   vi.stubGlobal('fetch', request);
 });
 afterEach(() => {
@@ -52,7 +52,7 @@ const change = (label: string | RegExp, value: string) => fireEvent.change(scree
 
 async function openPreview(preview: unknown = draft) {
   const view = render(page());
-  await screen.findByText('No current catch-ups.');
+  await screen.findByText('No catch-ups yet.');
   request.mockResolvedValueOnce(json(preview, 201));
   change(/Cutoff date/, draft.cutoff);
   click('Build preview');
@@ -85,7 +85,7 @@ it('defaults to Guam today, refuses invalid cutoffs and shows an empty preview',
   company.demo = false;
   company.final_pay_rehearsal_enabled = false;
   render(page());
-  await screen.findByText('No current catch-ups.');
+  await screen.findByText('No catch-ups yet.');
   expect(screen.getByLabelText<HTMLInputElement>(/Cutoff date/).value).toBe(guamBusinessDate());
   for (const date of ['', '1999-12-31', '2999-01-01']) {
     change(/Cutoff date/, date);
@@ -170,7 +170,7 @@ it('moves focus to each new step heading, including when going back and changing
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: /2 of 3/ }));
   click('Change cutoff');
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: /1 of 3/ }));
-  await screen.findByText('No current catch-ups.');
+  await screen.findByText('No catch-ups yet.');
 });
 
 it('uses the saved id and date, requires confirmation and a note and links each executed payment', async () => {
@@ -183,13 +183,13 @@ it('uses the saved id and date, requires confirmation and a note and links each 
   change(/Confirmation note/, ' Paper log ');
   request.mockResolvedValueOnce(json({ records: [record] }, 201));
   click('Mark as paid');
-  expect((await screen.findByRole('link', { name: /#005/ })).getAttribute('href')).toBe('/checks-payments?tab=payments&payment=1');
+  expect((await screen.findByRole('link', { name: /#005/ })).getAttribute('href')).toBe('/checks-payments?payment=1');
   const result = screen.getByRole('heading', { level: 2, name: 'Recorded 1 payment as paid' });
   expect(document.activeElement).toBe(result);
   expect(screen.getByRole('status', { name: 'Catch-up result' }).textContent).toContain('Recorded 1 payment as paid');
   click('Start another catch-up');
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: /1 of 3/ }));
-  await screen.findByText('No current catch-ups.');
+  await screen.findByText('No catch-ups yet.');
   expect(posts()[0]).toEqual(['preview', { cutoff: draft.cutoff }]);
   expect(posts()[2]).toEqual(['execute', { preview_id: 21, confirmed_by: 'staff', note: 'Paper log' }]);
   for (const [, options] of request.mock.calls) expect(new Headers(options.headers).get('X-Company-Id')).toBe('7');
@@ -206,7 +206,7 @@ it('keeps edits on back but resets the workflow when the company changes', async
   expect(screen.getByLabelText<HTMLInputElement>(/date for #005/).value).toBe('2025-01-02');
   company.id = 9;
   view.rerender(page());
-  await screen.findByText('No current catch-ups.');
+  await screen.findByText('No catch-ups yet.');
   expect(screen.queryByText('Demo vendor')).toBeNull();
 });
 
@@ -240,7 +240,7 @@ it.each(['save', 'execute'])('blocks stale %s and rebuilds with no previous sele
 
 it('offers refresh instead of rebuilding after an organization transfer', async () => {
   render(page());
-  await screen.findByText('No current catch-ups.');
+  await screen.findByText('No catch-ups yet.');
   request.mockResolvedValueOnce(json({ code: 'organization_changed', error: 'Refresh and retry' }, 409));
   click('Build preview');
   await screen.findByRole('button', { name: 'Refresh and retry' });
@@ -249,7 +249,7 @@ it('offers refresh instead of rebuilding after an organization transfer', async 
 });
 
 it('loads current history and keeps a refused reversal open until a valid reversal succeeds', async () => {
-  request.mockResolvedValueOnce(json({ non_employee_checks: [{ ...before, id: 1, catch_up: record }, { id: 2, catch_up: null }] }));
+  request.mockResolvedValueOnce(json({ check_catch_ups: [{ ...record, payment: before }] }));
   render(page());
   await screen.findByText('Reverse catch-up');
   click('Reverse catch-up');
@@ -269,4 +269,29 @@ it('loads current history and keeps a refused reversal open until a valid revers
   await waitFor(() => expect(screen.getAllByRole('status').some(node => node.textContent?.includes('Reversed Jan 3, 2025 · Wrong check'))).toBe(true));
   expect(posts().at(-1)).toEqual(['42/reverse', { reason: 'Wrong check' }]);
   expect(screen.queryByText('Reverse catch-up')).toBeNull();
+});
+
+it('keeps a reversed catch-up in the history after a reload, marked Reversed', async () => {
+  const reversed = { ...record, id: 41, reversed_at: '2025-01-04T00:00:00Z', reversal_reason: 'Wrong check', payment: before };
+  request.mockResolvedValueOnce(json({ check_catch_ups: [{ ...record, payment: before }, reversed] }));
+  render(page());
+  await screen.findAllByText('Reversed');
+  const [historyRequest] = request.mock.calls[0];
+  expect(new URL(historyRequest).pathname).toMatch(/\/admin\/check_catch_ups$/);
+  const items = screen.getAllByRole('listitem');
+  expect(items).toHaveLength(2);
+  // The current one can still be reversed; the reversed one is marked and can't.
+  expect(items[0].textContent).not.toContain('Reversed');
+  expect(items[0].querySelector('button')?.textContent).toBe('Reverse catch-up');
+  expect(items[1].textContent).toContain('Reversed Jan 4, 2025 · Wrong check');
+  expect(items[1].querySelector('button')).toBeNull();
+  expect(screen.getByText(/Reversed catch-ups stay listed/)).toBeTruthy();
+  expect(screen.queryByText(/until you change steps or reload/)).toBeNull();
+  for (const link of screen.getAllByRole('link', { name: /#005/ })) expect(link.getAttribute('href')).toBe('/checks-payments?payment=1');
+});
+
+it('says assumed paid dates default to the creation day, not that they cannot go earlier', async () => {
+  await openPreview();
+  expect(screen.getByText(/Assumed paid dates default to the day each check was created/)).toBeTruthy();
+  expect(screen.queryByText(/start on the day/)).toBeNull();
 });

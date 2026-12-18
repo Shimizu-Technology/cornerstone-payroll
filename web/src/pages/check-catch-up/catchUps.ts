@@ -58,6 +58,17 @@ export interface CatchUp {
 
 export type Receipt = CatchUp & { non_employee_check_id: number; payment: Payment };
 
+// Who confirmed a catch-up is the choice made when recording it, not the
+// staff member who recorded it. Every screen shows this one value.
+export function confirmedByLabel(confirmedBy: Confirmation) {
+  return confirmedBy === 'client' ? 'Client' : 'Staff';
+}
+
+// A link to one payment on Checks & payments.
+export function paymentLink(paymentId: number) {
+  return '/checks-payments?payment=' + paymentId;
+}
+
 const path = '/admin/check_catch_ups';
 
 export const catchUps = {
@@ -70,14 +81,10 @@ export const catchUps = {
       path + '/execute', { preview_id, confirmed_by, note }, { companyId }),
   reverse: (companyId: number, id: number, reason: string) =>
     apiClient.post<CatchUp>(path + '/' + id + '/reverse', { reason }, { companyId }),
-  async current(companyId: number, signal: AbortSignal): Promise<Receipt[]> {
-    // The payment index embeds only the active catch-up for each payment.
-    const { non_employee_checks } = await apiClient.get<{
-      non_employee_checks: (Payment & { id: number; catch_up: CatchUp | null })[];
-    }>('/admin/non_employee_checks', {}, { companyId, signal });
-    return non_employee_checks.flatMap(payment => payment.catch_up
-      ? [{ ...payment.catch_up, non_employee_check_id: payment.id, payment }] : [])
-      .sort((a, b) => b.id - a.id);
+  // Every catch-up for the company, newest first, reversed ones included.
+  async history(companyId: number, signal: AbortSignal): Promise<Receipt[]> {
+    const { check_catch_ups } = await apiClient.get<{ check_catch_ups: Receipt[] }>(path, {}, { companyId, signal });
+    return check_catch_ups;
   },
 };
 

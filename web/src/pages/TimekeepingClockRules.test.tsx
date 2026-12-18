@@ -60,7 +60,7 @@ describe('TimekeepingClockRules', () => {
     await user.type(screen.getByLabelText('Daily alert (hours)'), '8');
     await user.type(screen.getByLabelText('Weekly alert (hours)'), '37.5');
     await user.click(screen.getByLabelText('Automatically approve ordinary shifts'));
-    expect((screen.getByLabelText('Maximum worked hours') as HTMLInputElement).value).toBe('8');
+    expect((screen.getByLabelText('Maximum shift length (hours)') as HTMLInputElement).value).toBe('8');
     await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
 
     await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
@@ -85,15 +85,15 @@ describe('TimekeepingClockRules', () => {
 
     render(<TimekeepingClockRules />);
     await user.click(await screen.findByLabelText('Automatically approve ordinary shifts'));
-    const maxInput = screen.getByLabelText('Maximum worked hours');
+    const maxInput = screen.getByLabelText('Maximum shift length (hours)');
     await user.clear(maxInput);
     await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
-    expect(await screen.findByText(/Enter a maximum worked time above 0 and up to 24 hours/)).toBeTruthy();
+    expect(await screen.findByText(/Enter a maximum shift length above 0 and up to 24 hours/)).toBeTruthy();
     expect(update).not.toHaveBeenCalled();
 
     await user.type(maxInput, '25');
     await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
-    expect(await screen.findByText(/Enter a maximum worked time above 0 and up to 24 hours/)).toBeTruthy();
+    expect(await screen.findByText(/Enter a maximum shift length above 0 and up to 24 hours/)).toBeTruthy();
     expect(update).not.toHaveBeenCalled();
   });
 
@@ -105,7 +105,7 @@ describe('TimekeepingClockRules', () => {
 
     render(<TimekeepingClockRules />);
     await user.click(await screen.findByLabelText('Automatically approve ordinary shifts'));
-    const maxInput = screen.getByLabelText('Maximum worked hours');
+    const maxInput = screen.getByLabelText('Maximum shift length (hours)');
     await user.clear(maxInput);
     await user.type(maxInput, '99');
     await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
@@ -123,10 +123,10 @@ describe('TimekeepingClockRules', () => {
     await user.click(await screen.findByLabelText('Automatically approve ordinary shifts'));
     await user.click(screen.getByRole('button', { name: 'Save clock rules' }));
     expect((screen.getByLabelText('Automatically approve ordinary shifts') as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByLabelText('Maximum worked hours') as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText('Maximum shift length (hours)') as HTMLInputElement).disabled).toBe(true);
 
     fail(new ApiError('Could not save', 500));
-    await waitFor(() => expect((screen.getByLabelText('Maximum worked hours') as HTMLInputElement).disabled).toBe(false));
+    await waitFor(() => expect((screen.getByLabelText('Maximum shift length (hours)') as HTMLInputElement).disabled).toBe(false));
     expect((screen.getByLabelText('Automatically approve ordinary shifts') as HTMLInputElement).disabled).toBe(false);
   });
 

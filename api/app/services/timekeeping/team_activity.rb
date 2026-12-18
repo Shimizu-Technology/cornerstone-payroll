@@ -80,11 +80,10 @@ module Timekeeping
         # Category switches (p3.02): wherever clock rules are available, the
         # row shows the worker's current category, to staff and client
         # managers alike; elsewhere it shows the clock-in category, as before.
-        # Only staff get the categories to switch to, because recording a
-        # switch for a worker is a staff action (the client portal's arrives
-        # in AP-5).
+        # Staff and client portal managers (AP-5) get the categories to switch
+        # to wherever clock rules are available.
         switches_open = Timekeeping::ClockRules.available?(company)
-        categories_by_subject = if switches_open && !client_manager_company_scope?
+        categories_by_subject = if switches_open
           assigned_categories_by_subject(company, active_shifts.map(&:clock_subject_id))
         end
         working = active_shifts.map do |shift|

@@ -48,11 +48,13 @@ export function PhoneCutoffNoticeBlock({ available = false }: { available?: bool
     <section className="mt-4 rounded-xl border border-neutral-200 bg-neutral-50 p-3" aria-label="Time cutoff" data-cutoff-notice={notice.stage}>
       <p className="text-sm font-semibold text-neutral-900">{cutoffNoticeTitle(notice)}</p>
       <p className="mt-1 text-sm text-neutral-700">
-        {notice.stage === 'locked' ? 'Tell your manager about any missed punch.' : 'Tell your manager now about any missed punch.'}
+        {notice.stage === 'locked'
+          ? 'You can still clock in and out. Tell your manager about any missed punch.'
+          : 'Tell your manager now about any missed punch.'}
       </p>
       <div className="mt-2 flex min-h-11 items-center">
         {notice.acknowledged ? (
-          <p className="text-sm text-neutral-700" role="status">Thanks. You saw this.</p>
+          <p className="text-sm text-neutral-700" role="status">Marked as read.</p>
         ) : (
           <EmpButton variant="secondary" className="emp-btn-small" disabled={saving || isViewOnly} onClick={acknowledge}>
             Got it

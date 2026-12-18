@@ -404,7 +404,7 @@ const createTimekeepingScheduleApi = (base: '/admin' | '/client') => ({
     reason: string;
     fully_relieved?: boolean;
   }) => api.post<StaffAssistedBreakResult>(`${base}/timekeeping_team/staff_assisted_break_ends`, payload),
-  /** Staff only and demo-only (p3.02): the client portal has no such route. */
+  /** Where clock rules are available (p3.02): staff under /admin, client portal managers under /client (AP-5). */
   staffSwitchCategory: (payload: {
     employee_id: number; shift_id: string; action_key: string; work_category_id: string; switched_at: string; reason: string;
   }) => api.post<StaffAssistedCategorySwitchResult>(`${base}/timekeeping_team/staff_assisted_category_switches`, payload),

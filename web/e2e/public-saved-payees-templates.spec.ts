@@ -133,10 +133,28 @@ test('staff manage saved payees and templates', async ({ page }) => {
   await expect(page.getByText('“Treasurer of Guam” is already a saved payee, so nothing new was added.', { exact: false })).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 
-  // A payee its templates still use can't be deactivated; the row says why.
+  // A payee its templates still use can't be deactivated: the dialog says why, offers no Deactivate, and links to them.
   await page.getByRole('button', { name: 'Deactivate Treasurer of Guam' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Deactivate' }).click();
-  await expect(list.getByText('Deactivate the templates that use this payee first: GRT monthly')).toBeVisible();
+  const inUse = page.getByRole('dialog');
+  await expect(inUse.getByText('You can’t deactivate this payee yet. 1 active template uses it.', { exact: false })).toBeVisible();
+  await expect(inUse.getByRole('button', { name: 'Deactivate' })).toBeDisabled();
+  await inUse.getByRole('button', { name: 'Close' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(calls.filter((call) => call.path.endsWith('/deactivate'))).toHaveLength(0);
+  // Its link goes to that payee's templates, and focus lands on the Templates tab.
+  await page.getByRole('button', { name: 'Deactivate Treasurer of Guam' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Show the template' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: /Templates/ })).toBeFocused();
+  await expect(page.getByRole('combobox', { name: /^Payee/ })).toHaveValue('1');
+  await page.getByRole('combobox', { name: /^Payee/ }).selectOption('');
+  await page.getByRole('tab', { name: /Payees/ }).click();
+  // The template count goes to that payee's templates.
+  await list.getByRole('button', { name: 'Show 1 template for Treasurer of Guam' }).click();
+  await expect(page).toHaveURL(/view=templates/);
+  await expect(page.getByRole('combobox', { name: /^Payee/ })).toHaveValue('1');
+  await expect(page.getByText('GRT monthly')).toBeVisible();
+  await page.getByRole('tab', { name: /Payees/ }).click();
 
   // Deactivated payees show on request and can come back.
   await page.getByRole('button', { name: 'Show deactivated' }).click();
@@ -158,7 +176,12 @@ test('staff manage saved payees and templates', async ({ page }) => {
   // The payee keeps the type it was added with; the form says so instead of changing it.
   await expect(dialog.getByText('Harbor Water Works keeps the default type it was added with (GRT). Change it on the Payees tab if needed.')).toBeVisible();
   await dialog.getByLabel('Period').selectOption('month');
-  await dialog.getByLabel('Memo pattern').fill('{Month} {Year} water');
+  // Placeholders go in with the Insert chips; the rest is typed.
+  await dialog.getByRole('button', { name: 'Insert {Month}' }).click();
+  await dialog.getByRole('button', { name: 'Insert {Year}' }).click();
+  await expect(dialog.getByLabel('Memo pattern')).toBeFocused();
+  await page.keyboard.type(' water');
+  await expect(dialog.getByLabel('Memo pattern')).toHaveValue('{Month} {Year} water');
   await expect(dialog.getByText('Example for November: November 2026 water')).toBeVisible();
   await dialog.getByRole('button', { name: 'Add template' }).click();
   await expect(page.getByText('Saved template Water bill.')).toBeVisible();
@@ -209,8 +232,8 @@ test('the sidebar marks only Saved payees as the current page', async ({ page })
   await mockApi(page);
   await page.goto('/checks-payments/saved-payees');
   await expect(page.getByRole('heading', { name: 'Saved payees & templates' })).toBeVisible();
-  const sidebar = page.getByRole('navigation').filter({ has: page.getByRole('link', { name: 'Saved payees' }) }).first();
-  await expect(sidebar.getByRole('link', { name: 'Saved payees' })).toHaveAttribute('aria-current', 'page');
+  const sidebar = page.getByRole('navigation').filter({ has: page.getByRole('link', { name: 'Saved payees & templates' }) }).first();
+  await expect(sidebar.getByRole('link', { name: 'Saved payees & templates' })).toHaveAttribute('aria-current', 'page');
   await expect(sidebar.getByRole('link', { name: 'Checks & payments', exact: true })).not.toHaveAttribute('aria-current', 'page');
 });
 

@@ -54,10 +54,10 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     render(<TimekeepingCutoffPanel cutoffApi={api} />);
 
     expect(await screen.findByText('Time cutoff')).toBeTruthy();
-    expect(screen.getByText(/Dec 1–15 locks/)).toBeTruthy();
+    expect(screen.getByText(/Dec 1–15 cutoff is/)).toBeTruthy();
     expect(screen.getByText('Thu, Dec 17, 5:00 PM')).toBeTruthy();
     expect(screen.getByTestId('cutoff-pending').textContent).toBe('3 shifts in your review scope still need approval.');
-    expect(screen.getByText('Less than a day left')).toBeTruthy();
+    expect(screen.getByText('Cutoff is coming up — less than a day left')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
     await screen.findByText('Acknowledged on all your devices');
@@ -144,7 +144,7 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     const api = apiWith(workspace());
     api.change.mockRejectedValue(new ApiError('Someone else changed this cutoff.', 500));
     const form = await openMove(api);
-    const buttons = screen.getByRole('button', { name: 'Lock now' }).parentElement!;
+    const buttons = screen.getByRole('button', { name: 'End cutoff now' }).parentElement!;
     const status = screen.getByTestId('cutoff-status');
     expect(status.className).toContain('min-h-');
     expect(buttons.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -203,6 +203,22 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     resolveLate(late);
     await Promise.resolve();
     expect(error).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes soft cutoff passed from a hard period lock', async () => {
+    const passed = workspace();
+    passed.cutoff = { ...passed.cutoff!, state: 'locked', stage: 'locked', can_lock_now: false, can_change: false, can_reset: false };
+    passed.notice = { ...passed.notice!, stage: 'locked' };
+    render(<TimekeepingCutoffPanel cutoffApi={apiWith(passed)} />);
+
+    expect(await screen.findByText('Cutoff passed')).toBeTruthy();
+    expect(screen.getByText(/Dec 1–15 cutoff passed/)).toBeTruthy();
+    expect(screen.getByText('Cutoff passed — payroll review in progress')).toBeTruthy();
+    expect(screen.getByTestId('cutoff-review-note').textContent).toBe(
+      'Supervisors can still review, edit, and approve shifts until payroll locks this period.'
+    );
+    expect(screen.queryByText('Time for this period is locked')).toBeNull();
+    expect(screen.queryByText('Locked')).toBeNull();
   });
 });
 
