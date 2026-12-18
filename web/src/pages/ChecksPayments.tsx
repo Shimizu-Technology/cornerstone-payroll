@@ -40,6 +40,11 @@ import { answerOptions, optionsForQuestion, counterChangedFromError, paymentSave
 import { changedChecksFromError, checkChangedMessage } from '@/components/checks/checkChanged';
 import { useCheckNumberSuggestion } from '@/components/checks/useCheckNumberSuggestion';
 import { hasNoCheckToPreview, previewBlockedReason } from '@/components/checks/checkPreview';
+import { SavedPaymentPicker } from '@/components/checks/SavedPaymentPicker';
+import {
+  applyPick, clearPick, editedSincePick, fieldList, followTemplateMemo, pickFields, typedFieldsOverwritten,
+  type AppliedPick, type PrefillField, type SavedPick,
+} from '@/components/checks/savedPaymentPrefill';
 
 const CHECK_TYPE_LABELS: Record<NonEmployeeCheckType, string> = {
   contractor: 'Contractor',
@@ -246,9 +251,20 @@ export function ChecksPayments() {
   const focusedPaymentId = Number(searchParams.get('payment')) || null;
   const pageRef = useRef<HTMLDivElement>(null);
   const linkedPaymentRef = useRef<HTMLDivElement>(null);
+  // A saved payee or template the form was filled in from, and the form as it
+  // opened, so a pick can tell what the person typed from what was already there.
+  const [savedPick, setSavedPick] = useState<AppliedPick | null>(null);
+  const savedPickRef = useRef(savedPick);
+  savedPickRef.current = savedPick;
+  const formBaseline = useRef<FormState>(form);
+  // A pick or a clear that would lose what the person typed waits for their answer.
+  const [savedConfirm, setSavedConfirm] = useState<
+    { kind: 'replace'; pick: SavedPick; label: string; fields: PrefillField[] } | { kind: 'clear'; label: string; fields: PrefillField[] } | null
+  >(null);
   const editForm = useCallback((update: (previous: FormState) => FormState) => {
     setQuestion(null);
-    setForm(update);
+    // A template's memo follows a period change until the memo is edited.
+    setForm((previous) => followTemplateMemo(previous, update(previous), savedPickRef.current));
   }, []);
   // The form as it is now. A save's answer (a question, a replacement
   // number) belongs to the values that were submitted: if the form changed
@@ -315,6 +331,9 @@ export function ChecksPayments() {
   useEffect(() => {
     resetSuggestion();
     setQuestion(null);
+    // A pick belongs to the client it was made for.
+    setSavedPick(null);
+    setSavedConfirm(null);
   }, [activeCompanyId, resetSuggestion]);
 
   const visibleChecks = useMemo(() => {
@@ -395,6 +414,8 @@ export function ChecksPayments() {
       setShowForm(false);
       setQuestion(null);
       setForm(initialFormState());
+      setSavedPick(null);
+      setSavedConfirm(null);
       refreshRegister();
       await Promise.all([loadChecks(), loadLiabilities()]);
     } catch (err) {
@@ -433,9 +454,42 @@ export function ChecksPayments() {
     setQuestion(null);
     setShowForm(true);
     setForm(next);
+    formBaseline.current = next;
+    setSavedPick(null);
+    setSavedConfirm(null);
     if (next.payment_method !== 'check' || next.check_number !== '') return;
     if (fillSuggestion) void offerSuggestedNumber();
     else void refreshSuggestion();
+  };
+
+  // Fills the form in from a saved payee or template. Saving it is the same
+  // create request as a payment typed by hand; the pick is not sent.
+  const applySavedPick = (pick: SavedPick, { force = false }: { force?: boolean } = {}) => {
+    const { source, fields } = pickFields(pick);
+    const typed = typedFieldsOverwritten(form, formBaseline.current, savedPick, fields);
+    if (typed.length > 0 && !force) {
+      setSavedConfirm({ kind: 'replace', pick, label: source.name, fields: typed });
+      return;
+    }
+    const { next, applied } = applyPick(form, savedPick, source, fields);
+    setQuestion(null);
+    setSavedConfirm(null);
+    setForm(next);
+    setSavedPick(applied);
+  };
+
+  // Puts back what the form held before the pick. Changes made since are lost, so it asks first.
+  const clearSavedPick = ({ force = false }: { force?: boolean } = {}) => {
+    if (!savedPick) return;
+    const edited = editedSincePick(form, savedPick);
+    if (edited.length > 0 && !force) {
+      setSavedConfirm({ kind: 'clear', label: savedPick.source.name, fields: edited });
+      return;
+    }
+    setQuestion(null);
+    setSavedConfirm(null);
+    setForm(clearPick(form, savedPick));
+    setSavedPick(null);
   };
 
   const handleCloneCheck = (check: NonEmployeeCheck) => {
@@ -763,6 +817,19 @@ export function ChecksPayments() {
               <div className="mb-4 rounded-xl border border-primary-200 bg-primary-50 p-4 text-sm text-primary-900">
                 <p className="font-semibold">Connected to committed payroll</p>
                 <p className="mt-2 leading-5">This payment reserves the selected liability journal entries. It will not count as paid until you explicitly confirm it below.</p>
+              </div>
+            )}
+            {form.liability_entry_ids.length === 0 && activeCompanyId && (
+              <div className="mb-4">
+                <SavedPaymentPicker
+                  key={activeCompanyId}
+                  companyId={activeCompanyId}
+                  disabled={creating}
+                  applied={savedPick ? { kind: savedPick.source.kind, id: savedPick.source.id, label: savedPick.source.name } : null}
+                  onPick={(pick) => applySavedPick(pick)}
+                  onClear={() => clearSavedPick()}
+                  note={savedPick && <SavedPickNote pick={savedPick} />}
+                />
               </div>
             )}
             <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
@@ -1149,6 +1216,31 @@ export function ChecksPayments() {
         </Card>
       </div>
 
+      <Dialog open={savedConfirm !== null} onOpenChange={(open) => { if (!open) setSavedConfirm(null); }}>
+        {savedConfirm && <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{savedConfirm.kind === 'replace' ? 'Replace what you typed?' : `Clear “${savedConfirm.label}”?`}</DialogTitle>
+            <DialogDescription>
+              {savedConfirm.kind === 'replace'
+                ? `“${savedConfirm.label}” fills in ${fieldList(savedConfirm.fields)}, which you already typed. Replacing loses what you typed there.`
+                : `Clearing puts back what the form had before you chose it. Your changes to ${fieldList(savedConfirm.fields)} would be lost.`}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="mt-4">
+            <Button type="button" variant="outline" onClick={() => setSavedConfirm(null)}>
+              {savedConfirm.kind === 'replace' ? 'Keep what I typed' : 'Keep my changes'}
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              onClick={() => (savedConfirm.kind === 'replace' ? applySavedPick(savedConfirm.pick, { force: true }) : clearSavedPick({ force: true }))}
+            >
+              {savedConfirm.kind === 'replace' ? 'Replace' : 'Clear and lose changes'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>}
+      </Dialog>
+
       <Dialog open={payingCheck !== null} onOpenChange={(open) => { if (!open && busyId === null) setPayingCheck(null); }}>
         {payingCheck && <DialogContent>
           <DialogHeader>
@@ -1194,6 +1286,22 @@ export function ChecksPayments() {
 
       <PdfPreview artifact={preview} onClose={closePreview} />
     </div>
+  );
+}
+
+/** What a pick filled in, and what is still the person's to enter. */
+function SavedPickNote({ pick }: { pick: AppliedPick }) {
+  const { source } = pick;
+  const filled = fieldList(Object.keys(pick.wrote) as PrefillField[], { collapsePeriod: true });
+  const periodWord = source.kind === 'template' ? { month: 'month', quarter: 'quarter', year: 'year', none: '' }[source.periodKind] : '';
+  return (
+    <p>
+      Filled in {filled} from {source.kind === 'template' ? 'the template' : 'the saved payee'} “{source.name}”.
+      {source.kind === 'template' && source.periodDefaulted && source.periodText && (
+        <> The period is {source.periodText}, the last full {periodWord}; change it if this payment is for another one.</>
+      )}
+      {' '}Enter the amount and payment method yourself.
+    </p>
   );
 }
 
