@@ -166,7 +166,8 @@ module Api
         end
 
         def audit!(payee, action, **metadata)
-          AuditLog.record!(company_id: current_company_id, action: action, record_type: "CheckPayee",
+          AuditLog.record!(organization_id: current_company.organization_id, company_id: current_company_id,
+            action: action, record_type: "CheckPayee",
             record_id: payee.id, subject_name: payee.name, metadata: metadata)
         end
       end

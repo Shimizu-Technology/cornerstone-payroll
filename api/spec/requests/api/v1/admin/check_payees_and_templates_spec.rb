@@ -33,6 +33,26 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
     response.parsed_body["errors"].to_a.join(" ") + response.parsed_body["error"].to_s
   end
 
+  describe "audit attribution" do
+    let(:outside_org) { create(:organization) }
+    let(:outside_company) { create(:company, organization: outside_org) }
+    let(:acting_user) do
+      create(:user, company: outside_company, organization: outside_org, role: :super_admin, view_as_allowed: true)
+    end
+
+    it "records payee and template audits under the client's organization, not the actor's" do
+      post "/api/v1/admin/check_payees", params: { check_payee: { name: "Guam Power Authority", default_check_type: "vendor" } }, as: :json
+      expect(response).to have_http_status(:created)
+      post "/api/v1/admin/check_payment_templates",
+        params: { check_payment_template: { check_payee_id: payee.id, name: "GRT quarterly", check_type: "grt", payment_period_type: "quarter" } }, as: :json
+      expect(response).to have_http_status(:created)
+
+      logs = AuditLog.where("action LIKE 'check_payees.%' OR action LIKE 'check_payment_templates.%'")
+      expect(logs.pluck(:action)).to include("check_payees.created", "check_payment_templates.created")
+      expect(logs.pluck(:organization_id).uniq).to eq([ company.organization_id ])
+    end
+  end
+
   describe "saved payees" do
     it "lists only this company's active payees, with search and inactive on request" do
       inactive = CheckPayee.create!(company: company, name: "Old Vendor", active: false, deactivated_at: Time.current)

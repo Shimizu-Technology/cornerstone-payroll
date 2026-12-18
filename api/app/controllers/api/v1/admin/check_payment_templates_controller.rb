@@ -189,7 +189,8 @@ module Api
         end
 
         def audit!(template, action, **metadata)
-          AuditLog.record!(company_id: current_company_id, action: action, record_type: "CheckPaymentTemplate",
+          AuditLog.record!(organization_id: current_company.organization_id, company_id: current_company_id,
+            action: action, record_type: "CheckPaymentTemplate",
             record_id: template.id, subject_name: template.name, metadata: metadata)
         end
       end

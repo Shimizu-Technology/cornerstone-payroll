@@ -88,6 +88,7 @@ module CheckPayees
     def record_audit!(result)
       AuditLog.record!(
         actor: AuditActor.system_job("Saved payee seeding"),
+        organization_id: @company.organization_id,
         company_id: @company.id,
         action: "check_payees.seeded",
         record_type: "Company",
