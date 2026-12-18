@@ -361,10 +361,13 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
       at(15, 10, 45) do
         get "/api/v1/admin/timekeeping_team/whos_working", headers: staff_headers(manager)
         expect(response.parsed_body.fetch("working").sole).to include("work_category_name" => "Phones")
+        expect(response.parsed_body.fetch("working").sole.fetch("allowed_work_categories").pluck("name")).to contain_exactly("Desk", "Phones")
         get "/api/v1/client/timekeeping_team/whos_working", headers: client_headers
         expect(response).to have_http_status(:ok), response.body
-        expect(response.parsed_body.fetch("working").sole).to include("work_category_name" => "Phones")
-        expect(response.parsed_body.fetch("working").sole.fetch("allowed_work_categories").pluck("name")).to contain_exactly("Desk", "Phones")
+        client_row = response.parsed_body.fetch("working").sole
+        expect(client_row).to include("work_category_name" => "Phones")
+        # The client manager sees the live category, but gets no switcher until AP-5.
+        expect(client_row).not_to have_key("allowed_work_categories")
       end
       at(15, 12) { clock_out!("on-out") }
 
@@ -469,38 +472,101 @@ RSpec.describe "Clock rules for a real company that opts in", type: :request do
       expect(batch_count).to eq(2)
     end
 
+    # Each write holds the open switch (ModuleSwitch.with_open_or_skip on
+    # timekeeping.clock_rules, FOR SHARE until its transaction commits). That
+    # a switch-off on another connection really waits for such a hold is
+    # spec/services/timekeeping/clock_rules_switch_off_concurrency_spec.rb.
     it "holds the open clock rules switch on every write path, so a switch-off can't land between the check and the write" do
-      allow(ModuleSwitch).to receive(:with_open_or_skip).and_call_original
       held = -> { have_received(:with_open_or_skip).with(having_attributes(id: company.id), key) }
+      spy_on_switch = lambda do
+        RSpec::Mocks.space.proxy_for(ModuleSwitch).reset
+        allow(ModuleSwitch).to receive(:with_open_or_skip).and_call_original
+      end
 
-      save_rules!(daily_alert_minutes: 60)
+      spy_on_switch.call
+      save_rules!(auto_approve_ordinary_shifts: true, auto_approve_max_minutes: 480)
       expect(ModuleSwitch).to held.call.at_least(:once)
 
+      # Auto-approval at clock-out holds the switch, and approves the ordinary shift.
       schedule!("2026-12-15", 540, 660)
-      at(15, 9) { clock_in!("lock-in") }
-      RSpec::Mocks.space.proxy_for(ModuleSwitch).reset
-      allow(ModuleSwitch).to receive(:with_open_or_skip).and_call_original
-      at(15, 9, 30) do
+      at(15, 9) { clock_in!("lock-auto-in") }
+      spy_on_switch.call
+      at(15, 11) { clock_out!("lock-auto-out") }
+      expect(ModuleSwitch).to held.call.at_least(:once)
+      TenantScope.with_company(company.id) do
+        expect(TimekeepingShiftReviewDecision.where(company_id: company.id, decision_source: "auto_approval").count).to eq(1)
+      end
+
+      save_rules!(auto_approve_ordinary_shifts: false)
+      schedule!("2026-12-16", 540, 660)
+      shift_id = at(16, 9) { clock_in!("lock-in") }
+      spy_on_switch.call
+      at(16, 9, 30) do
         switch_category("lock-switch")
         expect(response).to have_http_status(:created), response.body
       end
       expect(ModuleSwitch).to held.call.at_least(:once)
-      shift_id = TenantScope.with_company(company.id) { TimekeepingShift.where(company_id: company.id).sole.id }
-      at(15, 11) { clock_out!("lock-out") }
+      at(16, 11) { clock_out!("lock-out") }
 
-      RSpec::Mocks.space.proxy_for(ModuleSwitch).reset
-      allow(ModuleSwitch).to receive(:with_open_or_skip).and_call_original
-      batch_id = at(15, 11, 5) { bulk_approve("client", "lock-batch", [ shift_id ]).dig("batch", "id") }
-      expect(ModuleSwitch).to held.call.at_least(:once)
+      # The batch holds it on creation, on every row's decision, and at finalization.
+      spy_on_switch.call
+      batch_id = at(16, 11, 5) { bulk_approve("client", "lock-batch", [ shift_id ]).dig("batch", "id") }
+      expect(ModuleSwitch).to held.call.at_least(3).times
 
-      RSpec::Mocks.space.proxy_for(ModuleSwitch).reset
-      allow(ModuleSwitch).to receive(:with_open_or_skip).and_call_original
-      at(15, 11, 6) do
+      spy_on_switch.call
+      at(16, 11, 6) do
         post "/api/v1/client/timekeeping_reviews/batches/#{batch_id}/undo",
           params: { action_key: "lock-undo", reason: "Recheck" }.to_json, headers: client_headers
         expect(response).to have_http_status(:ok), response.body
       end
       expect(ModuleSwitch).to held.call.at_least(:once)
+    end
+
+    it "refuses the rest of a batch once clock rules is switched off part-way, and keeps the saved part undoable" do
+      schedule!("2026-12-16", 540, 660)
+      schedule!("2026-12-17", 540, 660)
+      first_id = at(16, 9) { clock_in!("mid-1-in") }
+      at(16, 11) { clock_out!("mid-1-out") }
+      second_id = at(17, 9) { clock_in!("mid-2-in") }
+      at(17, 11) { clock_out!("mid-2-out") }
+
+      at(17, 11, 5) do
+        items = [ bulk_item("admin", first_id), bulk_item("admin", second_id) ]
+        # An admin switches clock rules off after the first row's decision committed.
+        rows_decided = 0
+        allow_any_instance_of(Timekeeping::ShiftReview).to receive(:decide_shift!).and_wrap_original do |original, **kwargs|
+          turn_clock_rules_off! if kwargs[:review_batch_id] && (rows_decided += 1) == 2
+          original.call(**kwargs)
+        end
+        post "/api/v1/admin/timekeeping_reviews/bulk_decisions",
+          params: { action_key: "mid-batch", review_status: "approved", reason: "Verified", items: items }.to_json,
+          headers: staff_headers(manager)
+        expect(response).to have_http_status(:ok), response.body
+        body = response.parsed_body
+        expect(body["summary"]).to include("requested" => 2, "saved" => 1, "refused" => 1)
+        expect(body["results"].find { |row| row["shift_id"] == second_id.to_s })
+          .to include("outcome" => "refused", "code" => "module_switched_off")
+        batch_id = body.dig("batch", "id")
+
+        TenantScope.with_company(company.id) do
+          batch = TimekeepingReviewBatch.find(batch_id)
+          expect(batch.finalized_at).to be_present
+          expect(batch.saved_count).to eq(1)
+          expect(TimekeepingShiftReviewDecision.where(company_id: company.id, shift_id: second_id)).to be_empty
+          expect(TimekeepingShiftReviewDecision.where(company_id: company.id, review_batch_id: batch_id).pluck(:shift_id)).to eq([ first_id.to_i ])
+        end
+
+        # Off: no batch list or undo. Back on: the saved part is listed and undoable, nothing stranded.
+        get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(manager)
+        expect_switched_off
+        turn_clock_rules_on!
+        get "/api/v1/admin/timekeeping_reviews/batches", headers: staff_headers(manager)
+        expect(response.parsed_body.fetch("batches").pluck("id")).to include(batch_id)
+        post "/api/v1/admin/timekeeping_reviews/batches/#{batch_id}/undo",
+          params: { action_key: "mid-undo", reason: "Recheck" }.to_json, headers: staff_headers(manager)
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body["results"].sole).to include("shift_id" => first_id.to_s, "outcome" => "reverted")
+      end
     end
 
     it "keeps a client manager of one company out of another company that also has clock rules on" do

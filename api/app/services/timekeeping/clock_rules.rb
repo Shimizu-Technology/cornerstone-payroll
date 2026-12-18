@@ -190,69 +190,73 @@ module Timekeeping
         CompanyFeatures.without_cache do
           locked_company = Timekeeping::TimeOnly.lock_company!(company)
           require_phone_clock!(locked_company)
-          hold_opt_in!(locked_company)
-          fresh_actor = authorize.call(locked_company)
+          # Phone clock FOR SHARE, then (for a real company) clock rules:
+          # parent before child, as ModuleSwitch.with_open_family does.
+          ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do
+            hold_opt_in!(locked_company)
+            fresh_actor = authorize.call(locked_company)
 
-          existing = TimekeepingClockRule.find_by(company_id: locked_company.id)
-          auto_approve = auto_approve_provided ? parsed_auto_approve : (existing&.auto_approve_ordinary_shifts || DEFAULT.auto_approve_ordinary_shifts)
-          auto_max = auto_max_provided ? parsed_auto_max : existing&.auto_approve_max_minutes
-          if auto_approve && auto_max.nil?
-            raise ValidationError.new(
-              "invalid_auto_approve_max_minutes",
-              "Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on."
+            existing = TimekeepingClockRule.find_by(company_id: locked_company.id)
+            auto_approve = auto_approve_provided ? parsed_auto_approve : (existing&.auto_approve_ordinary_shifts || DEFAULT.auto_approve_ordinary_shifts)
+            auto_max = auto_max_provided ? parsed_auto_max : existing&.auto_approve_max_minutes
+            if auto_approve && auto_max.nil?
+              raise ValidationError.new(
+                "invalid_auto_approve_max_minutes",
+                "Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on."
+              )
+            end
+
+            # Saving the defaults on a company that never saved anything changes
+            # nothing, so it leaves no row behind.
+            if expected.zero? && existing.nil? &&
+                early == DEFAULT.early_clock_in_minutes && required == DEFAULT.schedule_required &&
+                daily == DEFAULT.daily_alert_minutes && weekly == DEFAULT.weekly_alert_minutes &&
+                auto_approve == DEFAULT.auto_approve_ordinary_shifts && auto_max == DEFAULT.auto_approve_max_minutes
+              next payload(DEFAULT)
+            end
+
+            row = lock_row!(locked_company)
+            if row.lock_version != expected
+              raise ConflictError.new("clock_rules_changed", "Someone else changed these rules. Reload to see their changes, then save again.",
+                details: { "current_lock_version" => row.lock_version })
+            end
+
+            # Re-evaluate against the locked row in case another commit raced before lock_row!.
+            auto_approve = auto_approve_provided ? parsed_auto_approve : row.auto_approve_ordinary_shifts
+            auto_max = auto_max_provided ? parsed_auto_max : row.auto_approve_max_minutes
+            if auto_approve && auto_max.nil?
+              raise ValidationError.new(
+                "invalid_auto_approve_max_minutes",
+                "Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on."
+              )
+            end
+
+            before = snapshot(row)
+            row.assign_attributes(
+              early_clock_in_minutes: early,
+              schedule_required: required,
+              daily_alert_minutes: daily,
+              weekly_alert_minutes: weekly,
+              auto_approve_ordinary_shifts: auto_approve,
+              auto_approve_max_minutes: auto_max,
+              updated_by_user: fresh_actor
             )
+            after = snapshot(row)
+            if before != after
+              # lock_version is Rails' optimistic lock column, so save! bumps it.
+              row.save!
+              AuditLog.record!(
+                user: fresh_actor,
+                organization_id: locked_company.organization_id,
+                company_id: locked_company.id,
+                action: "timekeeping_clock_rules#update",
+                record_type: "TimekeepingClockRule",
+                record_id: row.id,
+                metadata: { before: before, after: after, lock_version: row.lock_version }
+              )
+            end
+            payload(value_of(row.reload))
           end
-
-          # Saving the defaults on a company that never saved anything changes
-          # nothing, so it leaves no row behind.
-          if expected.zero? && existing.nil? &&
-              early == DEFAULT.early_clock_in_minutes && required == DEFAULT.schedule_required &&
-              daily == DEFAULT.daily_alert_minutes && weekly == DEFAULT.weekly_alert_minutes &&
-              auto_approve == DEFAULT.auto_approve_ordinary_shifts && auto_max == DEFAULT.auto_approve_max_minutes
-            next payload(DEFAULT)
-          end
-
-          row = lock_row!(locked_company)
-          if row.lock_version != expected
-            raise ConflictError.new("clock_rules_changed", "Someone else changed these rules. Reload to see their changes, then save again.",
-              details: { "current_lock_version" => row.lock_version })
-          end
-
-          # Re-evaluate against the locked row in case another commit raced before lock_row!.
-          auto_approve = auto_approve_provided ? parsed_auto_approve : row.auto_approve_ordinary_shifts
-          auto_max = auto_max_provided ? parsed_auto_max : row.auto_approve_max_minutes
-          if auto_approve && auto_max.nil?
-            raise ValidationError.new(
-              "invalid_auto_approve_max_minutes",
-              "Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on."
-            )
-          end
-
-          before = snapshot(row)
-          row.assign_attributes(
-            early_clock_in_minutes: early,
-            schedule_required: required,
-            daily_alert_minutes: daily,
-            weekly_alert_minutes: weekly,
-            auto_approve_ordinary_shifts: auto_approve,
-            auto_approve_max_minutes: auto_max,
-            updated_by_user: fresh_actor
-          )
-          after = snapshot(row)
-          if before != after
-            # lock_version is Rails' optimistic lock column, so save! bumps it.
-            row.save!
-            AuditLog.record!(
-              user: fresh_actor,
-              organization_id: locked_company.organization_id,
-              company_id: locked_company.id,
-              action: "timekeeping_clock_rules#update",
-              record_type: "TimekeepingClockRule",
-              record_id: row.id,
-              metadata: { before: before, after: after, lock_version: row.lock_version }
-            )
-          end
-          payload(value_of(row.reload))
         end
       end
     end

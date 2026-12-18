@@ -340,12 +340,20 @@ RSpec.describe "Client portal Time workspace", type: :request do
 
     row = call_time(:get, "team/whos_working").fetch("working").sole
     expect(row).to include("work_category_name" => "Rules Prep")
-    expect(row.keys).to include("allowed_work_categories")
+    # No categories to switch to: recording a switch for a worker stays staff-only until AP-5.
+    expect(row).not_to have_key("allowed_work_categories")
     queue = call_time(:get, "reviews")
     expect(queue.dig("summary", "hours_alert_count")).to eq(1)
-    expect(queue.fetch("shifts").sole.dig("hours_alert", "triggered")).to be(true)
+    queue_alert = queue.fetch("shifts").sole.fetch("hours_alert")
+    expect(queue_alert["triggered"]).to be(true)
     detail = call_time(:get, "reviews/shifts/#{id}").fetch("shift")
     expect(detail.dig("hours_alert", "triggered")).to be(true)
+    # The worker has no review group; the client manager reviews the whole company, so the hours are all of them.
+    [ queue_alert, detail.fetch("hours_alert") ].each do |alert|
+      expect(alert.dig("daily", "worked_seconds")).to be > 0
+      expect(alert.dig("weekly", "worked_seconds")).to be > 0
+      expect([ alert.dig("daily", "scope"), alert.dig("weekly", "scope") ]).not_to include(Timekeeping::ReviewVisibility::SCOPE_REVIEW_GROUPS)
+    end
     expect(detail.fetch("history").pluck("kind")).to include("work_category_switch")
     expect(response.body).not_to match(/pay_rate|pay_type/)
 

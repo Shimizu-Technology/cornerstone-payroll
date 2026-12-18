@@ -431,7 +431,7 @@ module Timekeeping
       hours_alerts = if clock_rules_view
         Timekeeping::HoursAlerts.for_shifts(
           company: company, shifts: page_candidates, now: now,
-          assigned_group_ids: assigned_group_ids, historical_assignments_by_subject: historical_assignments_by_subject
+          assigned_group_ids: hours_alert_group_ids(assigned_group_ids), historical_assignments_by_subject: historical_assignments_by_subject
         )
       else
         {}
@@ -645,7 +645,8 @@ module Timekeeping
         actor: actor,
         shift_id: parsed_shift_id,
         request_method: "POST",
-        action_name: "create_decision"
+        action_name: "create_decision",
+        hold_clock_rules: review_batch_id.present?
       ) do |ctx|
         locked_company = ctx[:company]
         fresh_actor = ctx[:actor]
@@ -2315,7 +2316,11 @@ module Timekeeping
       group
     end
 
-    def with_locked_review_context(company:, actor:, shift_id:, request_method:, action_name:)
+    # hold_clock_rules: a review batch row (p3.09) also holds the company's
+    # open clock rules switch, after the phone clock activation (parent
+    # before child) and before any worker or shift lock, so no batch decision
+    # is written once timekeeping.clock_rules is switched off.
+    def with_locked_review_context(company:, actor:, shift_id:, request_method:, action_name:, hold_clock_rules: false)
       raise ForbiddenError unless company.is_a?(Company) && actor.is_a?(User)
 
       TimekeepingShift.transaction do
@@ -2330,6 +2335,7 @@ module Timekeeping
             locked_company.association(:organization).target = locked_organization
 
             ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do |activation|
+              Timekeeping::ClockRules.hold_opt_in!(locked_company) if hold_clock_rules
               shift_probe = TimekeepingShift.not_undone.where(company_id: locked_company.id)
                 .joins(:clock_subject)
                 .where(id: shift_id)
@@ -2679,8 +2685,13 @@ module Timekeeping
         { "shift_id" => row[:shift_id].to_s, "outcome" => "refused", "code" => error.code, "message" => error.message,
           "details" => error.details, "review_group_id" => refused_row_group_id(company, row[:shift_id]) }
       rescue ModuleSwitch::Off
+        message = if ModuleSwitch.on?(company, SWITCH_KEY)
+          "Review batches were switched off for this company, so this shift was not approved."
+        else
+          "Phone clock is switched off for this company."
+        end
         { "shift_id" => row[:shift_id].to_s, "outcome" => "refused", "code" => "module_switched_off",
-          "message" => "Phone clock is switched off for this company.", "details" => {} }
+          "message" => message, "details" => {} }
       end
 
       finalized_batch, already_finalized = finalize_review_batch!(
@@ -2785,8 +2796,17 @@ module Timekeeping
       )
     end
 
+    # Finalizes under the canonical lock order (Organization -> Company ->
+    # phone clock -> clock rules -> batch), holding whichever switches are
+    # still open, so a switch-off waits for it. It always finalizes: a row
+    # that ran after a switch-off was refused (module_switched_off) and saved
+    # nothing, and decisions saved before it stay in a batch that can be
+    # undone once the switch is back on.
     def finalize_review_batch!(company:, actor:, batch_id:, action_key:, review_status:, reason:, requested_count:, results:)
       TimekeepingReviewBatch.transaction do
+        OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
+        locked_company = Company.lock("FOR SHARE").find(company.id)
+        ModuleSwitch.with_open_or_skip(locked_company, SWITCH_KEY) { Timekeeping::ClockRules.hold_opt_in?(locked_company) }
         batch = TimekeepingReviewBatch.where(company_id: company.id)
           .includes(:actor_user, :undone_by_user)
           .lock("FOR UPDATE")
@@ -3176,8 +3196,15 @@ module Timekeeping
 
       Timekeeping::HoursAlerts.for_shifts(
         company: company, shifts: [ shift ], now: now,
-        assigned_group_ids: assigned_group_ids, historical_assignments_by_subject: historical_assignments_by_subject
+        assigned_group_ids: hours_alert_group_ids(assigned_group_ids), historical_assignments_by_subject: historical_assignments_by_subject
       )[shift.id]
+    end
+
+    # A client manager reviews the whole company, shifts with no review group
+    # included, so their hours alerts count all of the worker's time (nil: no
+    # group limit). Staff reviewers see hours limited to their groups.
+    def hours_alert_group_ids(assigned_group_ids)
+      client_manager_company_scope? ? nil : assigned_group_ids
     end
 
     # Hours alerts and work category switches (p3.02) show wherever clock
