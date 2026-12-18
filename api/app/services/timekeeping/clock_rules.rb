@@ -18,9 +18,11 @@ module Timekeeping
   #   informational. It never changes pay or overtime.
   #
   # The kiosk follows the scheduled clocking rules once either is set.
-  # Everything here is demo-only (available?) until Phase 3 acceptance, even
-  # where Phone clock is open for a real company: there, no rule is enforced
-  # and no alert or category switch is shown, whatever rows exist.
+  # A demo company has all of this with Phone clock. A real company has it
+  # only once an admin turns on timekeeping.clock_rules for it (opted_in?);
+  # until then, even with Phone clock and cutoff notices open, no rule is
+  # enforced and no alert, category switch or review batch is shown, whatever
+  # rows exist.
   module ClockRules
     SWITCH_KEY = Timekeeping::PhoneClock::SWITCH_KEY
 
@@ -52,14 +54,50 @@ module Timekeeping
 
     module_function
 
-    # Dark gate (#875), like Timekeeping::LeaveRequests.available?: a live
-    # demo company, not a practice copy, with the phone clock switch open.
+    OPT_IN_KEY = ModuleSwitch::CLOCK_RULES_KEY
+
+    # Gate (#875, AP-1): an opted-in company (opted_in?) with the phone clock
+    # switch open.
     def available?(company)
-      demo_gate?(company) && ModuleSwitch.on?(company, SWITCH_KEY)
+      opted_in?(company) && ModuleSwitch.on?(company, SWITCH_KEY)
     end
 
-    # The demo-only half of the gate, for features (like reversible review
-    # batches, p3.09) that read the switch through their own locked path.
+    # A live demo company (demo_gate?), or an active real company running
+    # live payroll, not a practice copy, with timekeeping.clock_rules on. A
+    # real company with only Phone clock (or Phone clock and cutoff notices)
+    # on gets none of it. activations: the company's
+    # ModuleSwitch.open_activations when the caller already read them.
+    def opted_in?(company, activations: nil)
+      return false unless company.is_a?(Company)
+      return true if demo_gate?(company)
+      return false if company.demo?
+      return false unless company.active? && company.operating? && !company.practice_copy?
+
+      activations ? ModuleSwitch.on_among?(company, OPT_IN_KEY, activations) : ModuleSwitch.on?(company, OPT_IN_KEY)
+    end
+
+    # Under the caller's transaction and Company lock: a real company also
+    # holds its open timekeeping.clock_rules activation FOR SHARE until the
+    # transaction ends (after the phone clock activation, parent before
+    # child, as ModuleSwitch.with_open_family does), so a switch-off waits
+    # for the write and the write never lands after it. Raises
+    # ModuleSwitch::Off when the company isn't opted in.
+    def hold_opt_in!(locked_company)
+      raise ModuleSwitch::Off, "Clock rules are off for this company" unless hold_opt_in?(locked_company)
+    end
+
+    # The same lock, answering false instead of raising, for paths (like
+    # auto-approval at clock-out) that skip quietly when the gate is closed.
+    def hold_opt_in?(locked_company)
+      return false unless opted_in?(locked_company)
+      return true if demo_gate?(locked_company)
+
+      held = false
+      ModuleSwitch.with_open_or_skip(locked_company, OPT_IN_KEY) { held = true }
+      held
+    end
+
+    # The demo half of opted_in?.
     # A legacy demo that runs as a migration rehearsal stays on the default rules and legacy bulk review.
     def demo_gate?(company)
       company.is_a?(Company) && company.demo? && company.payroll_environment == "live" &&
@@ -152,68 +190,73 @@ module Timekeeping
         CompanyFeatures.without_cache do
           locked_company = Timekeeping::TimeOnly.lock_company!(company)
           require_phone_clock!(locked_company)
-          fresh_actor = authorize.call(locked_company)
+          # Phone clock FOR SHARE, then (for a real company) clock rules:
+          # parent before child, as ModuleSwitch.with_open_family does.
+          ModuleSwitch.with_open!(locked_company, SWITCH_KEY) do
+            hold_opt_in!(locked_company)
+            fresh_actor = authorize.call(locked_company)
 
-          existing = TimekeepingClockRule.find_by(company_id: locked_company.id)
-          auto_approve = auto_approve_provided ? parsed_auto_approve : (existing&.auto_approve_ordinary_shifts || DEFAULT.auto_approve_ordinary_shifts)
-          auto_max = auto_max_provided ? parsed_auto_max : existing&.auto_approve_max_minutes
-          if auto_approve && auto_max.nil?
-            raise ValidationError.new(
-              "invalid_auto_approve_max_minutes",
-              "Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on."
+            existing = TimekeepingClockRule.find_by(company_id: locked_company.id)
+            auto_approve = auto_approve_provided ? parsed_auto_approve : (existing&.auto_approve_ordinary_shifts || DEFAULT.auto_approve_ordinary_shifts)
+            auto_max = auto_max_provided ? parsed_auto_max : existing&.auto_approve_max_minutes
+            if auto_approve && auto_max.nil?
+              raise ValidationError.new(
+                "invalid_auto_approve_max_minutes",
+                "Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on."
+              )
+            end
+
+            # Saving the defaults on a company that never saved anything changes
+            # nothing, so it leaves no row behind.
+            if expected.zero? && existing.nil? &&
+                early == DEFAULT.early_clock_in_minutes && required == DEFAULT.schedule_required &&
+                daily == DEFAULT.daily_alert_minutes && weekly == DEFAULT.weekly_alert_minutes &&
+                auto_approve == DEFAULT.auto_approve_ordinary_shifts && auto_max == DEFAULT.auto_approve_max_minutes
+              next payload(DEFAULT)
+            end
+
+            row = lock_row!(locked_company)
+            if row.lock_version != expected
+              raise ConflictError.new("clock_rules_changed", "Someone else changed these rules. Reload to see their changes, then save again.",
+                details: { "current_lock_version" => row.lock_version })
+            end
+
+            # Re-evaluate against the locked row in case another commit raced before lock_row!.
+            auto_approve = auto_approve_provided ? parsed_auto_approve : row.auto_approve_ordinary_shifts
+            auto_max = auto_max_provided ? parsed_auto_max : row.auto_approve_max_minutes
+            if auto_approve && auto_max.nil?
+              raise ValidationError.new(
+                "invalid_auto_approve_max_minutes",
+                "Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on."
+              )
+            end
+
+            before = snapshot(row)
+            row.assign_attributes(
+              early_clock_in_minutes: early,
+              schedule_required: required,
+              daily_alert_minutes: daily,
+              weekly_alert_minutes: weekly,
+              auto_approve_ordinary_shifts: auto_approve,
+              auto_approve_max_minutes: auto_max,
+              updated_by_user: fresh_actor
             )
+            after = snapshot(row)
+            if before != after
+              # lock_version is Rails' optimistic lock column, so save! bumps it.
+              row.save!
+              AuditLog.record!(
+                user: fresh_actor,
+                organization_id: locked_company.organization_id,
+                company_id: locked_company.id,
+                action: "timekeeping_clock_rules#update",
+                record_type: "TimekeepingClockRule",
+                record_id: row.id,
+                metadata: { before: before, after: after, lock_version: row.lock_version }
+              )
+            end
+            payload(value_of(row.reload))
           end
-
-          # Saving the defaults on a company that never saved anything changes
-          # nothing, so it leaves no row behind.
-          if expected.zero? && existing.nil? &&
-              early == DEFAULT.early_clock_in_minutes && required == DEFAULT.schedule_required &&
-              daily == DEFAULT.daily_alert_minutes && weekly == DEFAULT.weekly_alert_minutes &&
-              auto_approve == DEFAULT.auto_approve_ordinary_shifts && auto_max == DEFAULT.auto_approve_max_minutes
-            next payload(DEFAULT)
-          end
-
-          row = lock_row!(locked_company)
-          if row.lock_version != expected
-            raise ConflictError.new("clock_rules_changed", "Someone else changed these rules. Reload to see their changes, then save again.",
-              details: { "current_lock_version" => row.lock_version })
-          end
-
-          # Re-evaluate against the locked row in case another commit raced before lock_row!.
-          auto_approve = auto_approve_provided ? parsed_auto_approve : row.auto_approve_ordinary_shifts
-          auto_max = auto_max_provided ? parsed_auto_max : row.auto_approve_max_minutes
-          if auto_approve && auto_max.nil?
-            raise ValidationError.new(
-              "invalid_auto_approve_max_minutes",
-              "Enter a maximum worked time above 0 and up to 24 hours when auto-approval is on."
-            )
-          end
-
-          before = snapshot(row)
-          row.assign_attributes(
-            early_clock_in_minutes: early,
-            schedule_required: required,
-            daily_alert_minutes: daily,
-            weekly_alert_minutes: weekly,
-            auto_approve_ordinary_shifts: auto_approve,
-            auto_approve_max_minutes: auto_max,
-            updated_by_user: fresh_actor
-          )
-          after = snapshot(row)
-          if before != after
-            # lock_version is Rails' optimistic lock column, so save! bumps it.
-            row.save!
-            AuditLog.record!(
-              user: fresh_actor,
-              organization_id: locked_company.organization_id,
-              company_id: locked_company.id,
-              action: "timekeeping_clock_rules#update",
-              record_type: "TimekeepingClockRule",
-              record_id: row.id,
-              metadata: { before: before, after: after, lock_version: row.lock_version }
-            )
-          end
-          payload(value_of(row.reload))
         end
       end
     end

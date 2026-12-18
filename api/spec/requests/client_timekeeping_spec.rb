@@ -317,7 +317,10 @@ RSpec.describe "Client portal Time workspace", type: :request do
     expect(call_time(:get, "team/activity").fetch("recordable_workers")).to include(include("employee_id" => worker.id))
   end
 
-  it "never sends clock rules, hours alerts or category switches to the client portal, even on a demo company (p3.02)" do
+  # AP-1: a client manager sees hours alerts and category switches wherever
+  # clock rules are open, like staff reviewers. The clock rules page and the
+  # client staff-assisted category switch stay staff-only.
+  it "shows hours alerts and category switches to the client manager where clock rules are open, never the rules page (p3.02, AP-1)" do
     id = call_time(:post, "team/staff_assisted_clock_ins",
       { employee_id: worker.id, reason: "Phone unavailable", action_key: "rules-in", clocked_in_at: "2026-12-07T09:00:00+10:00" },
       status: 201).dig("shift", "id")
@@ -336,14 +339,23 @@ RSpec.describe "Client portal Time workspace", type: :request do
     end
 
     row = call_time(:get, "team/whos_working").fetch("working").sole
-    expect(row.keys).not_to include("work_category_id", "allowed_work_categories")
+    expect(row).to include("work_category_name" => "Rules Prep")
+    # No categories to switch to: recording a switch for a worker stays staff-only until AP-5.
+    expect(row).not_to have_key("allowed_work_categories")
     queue = call_time(:get, "reviews")
-    expect(queue.fetch("summary")).not_to have_key("hours_alert_count")
-    expect(queue.fetch("shifts").sole.keys).not_to include("hours_alert", "work_category")
+    expect(queue.dig("summary", "hours_alert_count")).to eq(1)
+    queue_alert = queue.fetch("shifts").sole.fetch("hours_alert")
+    expect(queue_alert["triggered"]).to be(true)
     detail = call_time(:get, "reviews/shifts/#{id}").fetch("shift")
-    expect(detail.keys).not_to include("hours_alert", "work_category")
-    expect(detail.fetch("history").pluck("kind")).not_to include("work_category_switch")
-    expect(response.body).not_to match(/Rules Prep|Inserted for the client check|threshold_minutes|pay_rate/)
+    expect(detail.dig("hours_alert", "triggered")).to be(true)
+    # The worker has no review group; the client manager reviews the whole company, so the hours are all of them.
+    [ queue_alert, detail.fetch("hours_alert") ].each do |alert|
+      expect(alert.dig("daily", "worked_seconds")).to be > 0
+      expect(alert.dig("weekly", "worked_seconds")).to be > 0
+      expect([ alert.dig("daily", "scope"), alert.dig("weekly", "scope") ]).not_to include(Timekeeping::ReviewVisibility::SCOPE_REVIEW_GROUPS)
+    end
+    expect(detail.fetch("history").pluck("kind")).to include("work_category_switch")
+    expect(response.body).not_to match(/pay_rate|pay_type/)
 
     process(:get, "/api/v1/client/timekeeping_clock_rules", headers: headers_for)
     expect(response).to have_http_status(:not_found)

@@ -2,11 +2,13 @@
 
 require "rails_helper"
 
-# p3.02 (#875) stays demo-only after Phone clock went GA (#1308): a real
-# company that has gone live on Phone clock gets no clock rules page, no
-# category switches, no hours alerts and no clock rule enforcement on the
-# phone or the kiosk, even when clock rule and switch rows exist in its
-# database (Timekeeping::ClockRules.available?).
+# p3.02 (#875) stays off for a real company after Phone clock went GA
+# (#1308) until an admin turns on timekeeping.clock_rules for it (AP-1, see
+# timekeeping_clock_rules_real_company_opt_in_spec.rb): a real company that
+# has gone live on Phone clock gets no clock rules page, no category
+# switches, no hours alerts and no clock rule enforcement on the phone or the
+# kiosk, even when clock rule and switch rows exist in its database
+# (Timekeeping::ClockRules.available?).
 RSpec.describe "Clock rules stay demo-only for a real Phone clock company", type: :request do
   include EmployeeLinkHelpers
   include ActiveSupport::Testing::TimeHelpers

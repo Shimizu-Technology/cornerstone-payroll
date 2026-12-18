@@ -15,6 +15,7 @@ import {
 } from '@/services/timekeeping-period-locks';
 import {
   generateReviewActionKey,
+  reviewErrorCode,
   timekeepingReviewsApi,
   type BulkDecisionItem,
   type BulkDecisionResponse,
@@ -93,6 +94,8 @@ export function ShiftHistory({
   );
 }
 
+type BulkDecidePayload = Parameters<typeof timekeepingReviewsApi.bulkDecide>[0];
+
 interface BulkReviewDialogProps {
   open: boolean;
   status: 'approved' | 'needs_correction';
@@ -108,10 +111,15 @@ export function BulkReviewDialog({ open, status, items, bulkDecide, onClose }: B
   const [error, setError] = useState('');
   const [result, setResult] = useState<BulkDecisionResponse | null>(null);
   const actionKeyRef = useRef('');
+  // Kept, with its action key, when review batches were off, so a retry is the same action.
+  const retainedPayloadRef = useRef<BulkDecidePayload | null>(null);
+  const [retained, setRetained] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     actionKeyRef.current = generateReviewActionKey('bulk');
+    retainedPayloadRef.current = null;
+    setRetained(false);
     setReason('');
     setError('');
     setResult(null);
@@ -124,22 +132,33 @@ export function BulkReviewDialog({ open, status, items, bulkDecide, onClose }: B
     if (!reason.trim() || items.length === 0) return;
     setSaving(true);
     setError('');
+    const payload: BulkDecidePayload = retainedPayloadRef.current ?? {
+      action_key: actionKeyRef.current,
+      review_status: status,
+      reason: reason.trim(),
+      items: items.map((item) => ({
+        shift_id: item.shift_id,
+        expected_correction_revision: item.expected_correction_revision,
+        expected_decision_number: item.expected_decision_number,
+        expected_revision_token: item.expected_revision_token,
+      })),
+    };
     try {
       const executeBulkDecide = bulkDecide ?? timekeepingReviewsApi.bulkDecide;
-      const response = await executeBulkDecide({
-        action_key: actionKeyRef.current,
-        review_status: status,
-        reason: reason.trim(),
-        items: items.map((item) => ({
-          shift_id: item.shift_id,
-          expected_correction_revision: item.expected_correction_revision,
-          expected_decision_number: item.expected_decision_number,
-          expected_revision_token: item.expected_revision_token,
-        })),
-      });
+      const response = await executeBulkDecide(payload);
+      retainedPayloadRef.current = null;
+      setRetained(false);
       setResult(response);
     } catch (err) {
-      if (err instanceof ApiError && err.status >= 400 && err.status < 500) actionKeyRef.current = generateReviewActionKey('bulk');
+      // Review batches off while Phone clock is on: the same action can be retried once they are back.
+      if (reviewErrorCode(err) === 'review_batches_switched_off') {
+        retainedPayloadRef.current = payload;
+        setRetained(true);
+      } else if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        retainedPayloadRef.current = null;
+        setRetained(false);
+        actionKeyRef.current = generateReviewActionKey('bulk');
+      }
       setError(err instanceof Error ? err.message : 'Could not save the bulk review.');
     } finally {
       setSaving(false);
@@ -186,7 +205,7 @@ export function BulkReviewDialog({ open, status, items, bulkDecide, onClose }: B
             {error && <Alert tone="error">{error}</Alert>}
             <label className="block space-y-1 text-sm">
               <span className="font-medium text-neutral-800">Reason (required)</span>
-              <Input aria-label="Bulk review reason" value={reason} maxLength={1000} onChange={(event) => setReason(event.target.value)} />
+              <Input aria-label="Bulk review reason" value={reason} maxLength={1000} disabled={retained} onChange={(event) => setReason(event.target.value)} />
             </label>
             <DialogFooter>
               <Button type="button" variant="outline" disabled={saving} onClick={() => onClose(false)}>Cancel</Button>

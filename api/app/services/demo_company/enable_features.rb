@@ -32,7 +32,9 @@ module DemoCompany
       ModuleSwitch::REGISTER_IMPORT_KEY => "Register import stays off on Harbor Finch; DemoCompany::MultiYearHistory enables it on its own demo company.",
       ModuleSwitch::WEBSITE_PUBLISHING_KEY => "Company website publishing stays off by default until explicitly enabled for a website demo.",
       ModuleSwitch::CERTIFIED_PAYROLL_KEY => "Certified payroll is turned on per demo company for its demo script, not by demo setup.",
-      "timekeeping.cutoff_controls" => "Cutoff notices and approver reminders stay off until explicitly enabled for a test fixture company."
+      "timekeeping.cutoff_controls" => "Cutoff notices and approver reminders stay off until explicitly enabled for a test fixture company.",
+      ModuleSwitch::CLOCK_RULES_KEY => "Demo companies already have clock rules with Phone clock (Timekeeping::ClockRules.demo_gate?); " \
+        "the switch is for real companies."
     }.freeze
 
     HARBOR_FINCH_FIXTURE_KEYS = [ Roster::KITCHEN, Roster::CATERING, Roster::MARKET ].freeze

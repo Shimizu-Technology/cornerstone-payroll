@@ -77,11 +77,19 @@ module Timekeeping
           }
         end
 
-        # Category switches (p3.02) are demo-only and staff-only: elsewhere the
-        # row shows the clock-in category, as before.
-        switches_open = !client_manager_company_scope? && Timekeeping::ClockRules.available?(company)
-        categories_by_subject = switches_open ? assigned_categories_by_subject(company, active_shifts.map(&:clock_subject_id)) : nil
-        working = active_shifts.map { |shift| serialize_active_shift(shift, now, categories_by_subject, policy: policy) }
+        # Category switches (p3.02): wherever clock rules are available, the
+        # row shows the worker's current category, to staff and client
+        # managers alike; elsewhere it shows the clock-in category, as before.
+        # Only staff get the categories to switch to, because recording a
+        # switch for a worker is a staff action (the client portal's arrives
+        # in AP-5).
+        switches_open = Timekeeping::ClockRules.available?(company)
+        categories_by_subject = if switches_open && !client_manager_company_scope?
+          assigned_categories_by_subject(company, active_shifts.map(&:clock_subject_id))
+        end
+        working = active_shifts.map do |shift|
+          serialize_active_shift(shift, now, categories_by_subject, policy: policy, switches_open: switches_open)
+        end
         {
           **policy.break_configuration(Timekeeping::PolicySettings.break_types_for(company)),
           "company_id" => company.id,
@@ -465,8 +473,10 @@ module Timekeeping
       }
     end
 
-    # `categories_by_subject` is nil where category switches are closed.
-    def serialize_active_shift(shift, now, categories_by_subject = nil, policy: nil)
+    # `switches_open`: category switches are open, so the row shows the
+    # current category. `categories_by_subject`: the categories a staff
+    # reviewer can switch the worker to, nil when not offered.
+    def serialize_active_shift(shift, now, categories_by_subject = nil, policy: nil, switches_open: !categories_by_subject.nil?)
       active_break = shift.breaks.find(&:active?)
       employee = shift.clock_subject.employee
       worked = Timekeeping::PolicyEvaluator.effective_worked_seconds(shift, now: now, breaks: shift.breaks.to_a)
@@ -484,7 +494,7 @@ module Timekeeping
         "on_break_since" => active_break&.started_at&.in_time_zone(shift.timezone)&.iso8601,
         "break_elapsed_seconds" => break_elapsed_seconds,
         "break_type" => active_break&.break_type,
-        **work_category_fields(shift, categories_by_subject),
+        **work_category_fields(shift, categories_by_subject, switches_open),
         "site_name" => shift.work_choice_record&.site_name_snapshot,
         "stale" => stale_flag,
         "stale_reason" => stale_reason,
@@ -510,15 +520,13 @@ module Timekeeping
       [ false, nil ]
     end
 
-    def work_category_fields(shift, categories_by_subject)
-      return { "work_category_name" => shift.work_choice_record&.work_category_name_snapshot } if categories_by_subject.nil?
+    def work_category_fields(shift, categories_by_subject, switches_open)
+      return { "work_category_name" => shift.work_choice_record&.work_category_name_snapshot } unless switches_open
 
       current_category_id, current_category_name = Timekeeping::CategorySwitches.current_category(shift)
-      {
-        "work_category_id" => current_category_id&.to_s,
-        "work_category_name" => current_category_name,
-        "allowed_work_categories" => categories_by_subject.fetch(shift.clock_subject_id, [])
-      }
+      fields = { "work_category_id" => current_category_id&.to_s, "work_category_name" => current_category_name }
+      fields["allowed_work_categories"] = categories_by_subject.fetch(shift.clock_subject_id, []) if categories_by_subject
+      fields
     end
   end
 end

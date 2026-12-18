@@ -128,7 +128,7 @@ module Timekeeping
       leave = company.demo? || Timekeeping::LeaveRequests.available?(company)
       roles = leave ? ROLES : ROLES.map { |role| without_leave_role(role) }
       # Undoing an approval batch exists only where review batches do (p3.09); elsewhere bulk approval is plain.
-      roles = roles.map { |role| without_batch_wording(role) } unless Timekeeping::ClockRules.demo_gate?(company)
+      roles = roles.map { |role| without_batch_wording(role) } unless Timekeeping::ClockRules.opted_in?(company)
       {
         company: { id: company.id, name: company.name },
         self_review: leave ? SELF_REVIEW_RULE : without_leave_rule(SELF_REVIEW_RULE),
