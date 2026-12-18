@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
+import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { ApiError } from '@/services/api';
@@ -9,13 +10,14 @@ import { SavedPayeesTemplates } from './SavedPayeesTemplates';
 const mocks = vi.hoisted(() => ({
   payees: { list: vi.fn(), create: vi.fn(), update: vi.fn(), deactivate: vi.fn(), reactivate: vi.fn() },
   templates: { list: vi.fn(), create: vi.fn(), update: vi.fn(), deactivate: vi.fn(), reactivate: vi.fn(), prefill: vi.fn() },
+  company: { id: 6 },
 }));
 vi.mock('@/services/check-payees', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/services/check-payees')>()),
   checkPayeesApi: mocks.payees,
   checkPaymentTemplatesApi: mocks.templates,
 }));
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 6, activeCompany: { id: 6, name: 'Example Client' } }) }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: mocks.company.id, activeCompany: { id: mocks.company.id, name: 'Example Client' } }) }));
 vi.mock('@/components/layout/Header', () => ({
   Header: ({ title, actions }: { title: string; actions?: React.ReactNode }) => <div><h1>{title}</h1>{actions}</div>,
 }));
@@ -61,7 +63,19 @@ const payeeRow = (name: string) => screen.getByText(name, { selector: 'p' }).clo
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.company.id = 6;
   setLists();
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+const conflict = () => new ApiError('conflict', 409, undefined, {
+  error: 'This company\'s organization changed while your request was being processed. Refresh and retry.',
+  code: 'organization_changed',
 });
 afterEach(cleanup);
 
@@ -239,5 +253,163 @@ describe('Saved payees & templates', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('Connection interrupted');
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await screen.findByText('Treasurer of Guam', { selector: 'p' });
+  });
+
+  it('locks an open form when a refresh after a 409 says the user can no longer make changes', async () => {
+    mocks.payees.update.mockRejectedValue(conflict());
+    renderPage();
+    await screen.findByText('Island Power Co', { selector: 'p' });
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Island Power Co' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await within(dialog).findByText(/Nothing was saved. Refresh, then try again./);
+
+    setLists({ canManage: false });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
+    expect(await within(dialog).findByText(/You no longer have access to change saved payees for this client/)).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'Save changes' })).toBeNull();
+    expect((within(dialog).getByLabelText('Name') as HTMLInputElement).disabled).toBe(true);
+    fireEvent.submit(within(dialog).getByLabelText('Name').closest('form')!);
+    expect(mocks.payees.update).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('shows a failed refresh inside the dialog that asked for it', async () => {
+    mocks.templates.update.mockRejectedValue(conflict());
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit GRT monthly' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+    await within(dialog).findByText(/Nothing was saved. Refresh, then try again./);
+
+    mocks.payees.list.mockRejectedValueOnce(new Error('Connection interrupted'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('Refresh failed: Connection interrupted');
+    expect(within(dialog).getByRole('button', { name: 'Refresh' })).toBeTruthy();
+  });
+
+  it('keeps each row’s action pending on its own, so a second row never re-enables the first', async () => {
+    setLists({ payees: [...PAYEES, payee(4, 'Old Supplier', { active: false, deactivated_at: '2026-11-03T00:00:00Z' })] });
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    mocks.payees.reactivate.mockImplementation((id: number) => (id === 3 ? first.promise : second.promise));
+    renderPage();
+    await screen.findByText('Treasurer of Guam', { selector: 'p' });
+    fireEvent.click(screen.getByRole('button', { name: 'Show deactivated' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reactivate Old Vendor' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reactivate Old Supplier' }));
+    expect((screen.getByRole('button', { name: 'Reactivate Old Vendor' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Reactivate Old Supplier' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Reactivate Old Vendor' }));
+    expect(mocks.payees.reactivate.mock.calls.map(([id]) => id)).toEqual([3, 4]);
+    await act(async () => { first.resolve({}); second.resolve({}); await Promise.all([first.promise, second.promise]); });
+  });
+
+  it('drops a filter on a deactivated payee when deactivated payees are hidden again', async () => {
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.click(screen.getByRole('button', { name: 'Show deactivated' }));
+    fireEvent.change(screen.getByLabelText('Payee'), { target: { value: '3' } });
+    expect(screen.queryByText('GRT monthly')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show deactivated' }));
+    expect((screen.getByLabelText('Payee') as HTMLSelectElement).value).toBe('');
+    expect(screen.getByText('GRT monthly')).toBeTruthy();
+    expect(screen.getByText('Power bill')).toBeTruthy();
+    // Showing them again doesn't bring the hidden filter back.
+    fireEvent.click(screen.getByRole('button', { name: 'Show deactivated' }));
+    expect(screen.getByText('GRT monthly')).toBeTruthy();
+  });
+
+  it('returns focus to the button that opened a form when it is cancelled', async () => {
+    renderPage();
+    await screen.findByText('Island Power Co', { selector: 'p' });
+    const add = screen.getByRole('button', { name: /Add payee/ });
+    add.focus();
+    fireEvent.click(add);
+    const dialog = await screen.findByRole('dialog');
+    expect(document.activeElement).toBe(within(dialog).getByLabelText('Name'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(add));
+
+    const edit = screen.getByRole('button', { name: 'Edit Island Power Co' });
+    edit.focus();
+    fireEvent.click(edit);
+    fireEvent.keyDown(within(await screen.findByRole('dialog')).getByLabelText('Name'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(edit));
+  });
+
+  it('gives a payee added from the template form the template’s type, chosen after it was added', async () => {
+    mocks.payees.create.mockResolvedValue({ check_payee: payee(40, 'Harbor Water Works'), existing: false });
+    mocks.payees.update.mockResolvedValue({ check_payee: payee(40, 'Harbor Water Works', { default_check_type: 'vendor' }) });
+    mocks.templates.create.mockResolvedValue({ check_payment_template: template(41, 'Water bill', 40, 'Harbor Water Works', { check_type: 'vendor' }) });
+    renderPage('/checks-payments/saved-payees?view=templates');
+    await screen.findByText('GRT monthly');
+    fireEvent.click(screen.getByRole('button', { name: /Add template/ }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Water bill' } });
+    const payeeField = within(dialog).getByRole('combobox', { name: 'Payee' });
+    fireEvent.focus(payeeField);
+    await within(dialog).findByRole('option', { name: /Treasurer of Guam/ });
+    fireEvent.change(payeeField, { target: { value: 'Harbor Water Works' } });
+    fireEvent.click(within(dialog).getByRole('option', { name: 'Add “Harbor Water Works” as a new payee' }));
+    // The type isn't chosen yet, so the payee isn't saved as GRT.
+    await waitFor(() => expect(mocks.payees.create).toHaveBeenCalledWith({ name: 'Harbor Water Works', default_check_type: undefined }));
+    await within(dialog).findByText('Added “Harbor Water Works” to saved payees.');
+
+    fireEvent.change(within(dialog).getByLabelText('Payment type'), { target: { value: 'vendor' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Add template' }));
+    await waitFor(() => expect(mocks.templates.create).toHaveBeenCalledWith(expect.objectContaining({ check_payee_id: 40, check_type: 'vendor' })));
+    expect(mocks.payees.update).toHaveBeenCalledWith(40, { name: 'Harbor Water Works', default_check_type: 'vendor' });
+  });
+
+  it('gives row actions a 44px touch target on phones', async () => {
+    renderPage();
+    await screen.findByText('Island Power Co', { selector: 'p' });
+    for (const name of ['Edit Island Power Co', 'Deactivate Island Power Co']) {
+      const className = screen.getByRole('button', { name }).className;
+      expect(className).toContain('min-h-11');
+      expect(className).not.toContain('min-h-9');
+    }
+  });
+
+  it('closes an open form when the selected client changes', async () => {
+    const view = renderPage();
+    await screen.findByText('Island Power Co', { selector: 'p' });
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Island Power Co' }));
+    await screen.findByRole('dialog');
+    mocks.company.id = 7;
+    view.rerender(
+      <FeedbackProvider>
+        <MemoryRouter initialEntries={['/checks-payments/saved-payees']}>
+          <SavedPayeesTemplates />
+        </MemoryRouter>
+      </FeedbackProvider>,
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('clears a payee’s "deactivate its templates first" refusal once a template changes', async () => {
+    mocks.payees.deactivate.mockRejectedValue(new ApiError('refused', 422, undefined, {
+      errors: ['Deactivate the templates that use this payee first: GRT monthly'],
+    }));
+    mocks.templates.deactivate.mockResolvedValue({ check_payment_template: { ...TEMPLATES[0], active: false } });
+    renderPage();
+    await screen.findByText('Treasurer of Guam', { selector: 'p' });
+    fireEvent.click(screen.getByRole('button', { name: 'Deactivate Treasurer of Guam' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Deactivate' }));
+    await screen.findByText(/Deactivate the templates that use this payee first/);
+
+    fireEvent.click(screen.getByRole('tab', { name: /Templates/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Deactivate GRT monthly' }));
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Deactivate' }));
+    await waitFor(() => expect(mocks.templates.deactivate).toHaveBeenCalledWith(10));
+    await screen.findByText('GRT monthly deactivated. Past payments keep it.');
+    fireEvent.click(screen.getByRole('tab', { name: /Payees/ }));
+    await screen.findByText('Treasurer of Guam', { selector: 'p' });
+    expect(screen.queryByText(/Deactivate the templates that use this payee first/)).toBeNull();
   });
 });

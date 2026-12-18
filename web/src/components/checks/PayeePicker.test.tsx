@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { useState } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/services/api';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { PayeePicker, type PickedPayee } from './PayeePicker';
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn() }));
@@ -16,12 +17,13 @@ const payee = (id: number, name: string, extra: Record<string, unknown> = {}) =>
   created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', ...extra,
 });
 
-function Harness({ onChange = vi.fn() }: { onChange?: (value: PickedPayee | null) => void }) {
+function Harness({ onChange = vi.fn(), error }: { onChange?: (value: PickedPayee | null) => void; error?: string }) {
   const [value, setValue] = useState<PickedPayee | null>(null);
   return (
     <>
-      <PayeePicker value={value} onChange={(next) => { setValue(next); onChange(next); }} newPayeeCheckType="vendor" />
+      <PayeePicker value={value} onChange={(next) => { setValue(next); onChange(next); }} newPayeeCheckType="vendor" error={error} />
       <output data-testid="picked">{value ? `${value.id}:${value.name}` : 'none'}</output>
+      <button type="button" onClick={() => setValue(null)}>Reset form</button>
     </>
   );
 }
@@ -124,6 +126,75 @@ describe('PayeePicker', () => {
     fireEvent.change(field(), { target: { value: 'treasurer of guam' } });
     expect(screen.queryByRole('option', { name: /Add “/ })).toBeNull();
     fireEvent.blur(field());
+    expect(screen.getByTestId('picked').textContent).toBe('1:Treasurer of Guam');
+  });
+
+  it('shows a newer 409 and its Refresh over the form’s earlier required-field error', async () => {
+    mocks.create.mockRejectedValue(new ApiError('conflict', 409, undefined, {
+      error: 'This company\'s organization changed while your request was being processed. Refresh and retry.',
+      code: 'organization_changed',
+    }));
+    render(<Harness error="Check payee must be one of this client’s saved payees" />);
+    expect(screen.getByRole('alert').textContent).toContain('Check payee must be one of');
+    fireEvent.focus(field());
+    await screen.findByRole('option', { name: /Treasurer of Guam/ });
+    fireEvent.change(field(), { target: { value: 'New Vendor' } });
+    fireEvent.click(screen.getByRole('option', { name: /Add “New Vendor”/ }));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Nothing was saved. Refresh, then try again.'));
+    expect(screen.getByRole('button', { name: 'Refresh payees' })).toBeTruthy();
+  });
+
+  it('closes the open list on the first Escape inside a dialog and keeps the draft', async () => {
+    const onOpenChange = vi.fn();
+    render(
+      <Dialog open onOpenChange={onOpenChange}>
+        <DialogContent>
+          <DialogTitle>Add a template</DialogTitle>
+          <Harness />
+        </DialogContent>
+      </Dialog>,
+    );
+    fireEvent.focus(field());
+    await screen.findByRole('option', { name: /Treasurer of Guam/ });
+    fireEvent.change(field(), { target: { value: 'Harbor' } });
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    fireEvent.keyDown(field(), { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect((field() as HTMLInputElement).value).toBe('Harbor');
+    // With the list closed, Escape is the dialog's again.
+    fireEvent.keyDown(field(), { key: 'Escape' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('empties the field when the parent resets the choice, but keeps text the user typed', async () => {
+    render(<Harness />);
+    fireEvent.focus(field());
+    fireEvent.click(await screen.findByRole('option', { name: /Treasurer of Guam/ }));
+    expect((field() as HTMLInputElement).value).toBe('Treasurer of Guam');
+    fireEvent.change(field(), { target: { value: 'Treasurer of G' } });
+    expect(screen.getByTestId('picked').textContent).toBe('none');
+    expect((field() as HTMLInputElement).value).toBe('Treasurer of G');
+
+    fireEvent.click(screen.getByRole('option', { name: /Treasurer of Guam/ }));
+    expect(screen.getByTestId('picked').textContent).toBe('1:Treasurer of Guam');
+    fireEvent.click(screen.getByRole('button', { name: 'Reset form' }));
+    expect(screen.getByTestId('picked').textContent).toBe('none');
+    expect((field() as HTMLInputElement).value).toBe('');
+  });
+
+  it('keeps the active option at the first result when ArrowDown is pressed while payees load', async () => {
+    let finish!: (value: unknown) => void;
+    mocks.list.mockReturnValueOnce(new Promise((done) => { finish = done; }));
+    render(<Harness />);
+    fireEvent.focus(field());
+    fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    await act(async () => {
+      finish({ check_payees: [payee(1, 'Treasurer of Guam'), payee(2, 'Island Power Co')], can_manage: true });
+    });
+    await screen.findByRole('option', { name: /Treasurer of Guam/ });
+    fireEvent.keyDown(field(), { key: 'Enter' });
     expect(screen.getByTestId('picked').textContent).toBe('1:Treasurer of Guam');
   });
 });

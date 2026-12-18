@@ -12,8 +12,11 @@ type Template = {
 };
 
 const stamp = '2026-12-01T00:00:00Z';
+// The template form's memo example uses today's Guam date: pin it so "the last full month" is always November 2026.
+const GUAM_NOW = new Date('2026-12-18T09:00:00+10:00');
 
 async function mockApi(page: Page, { canManage = true } = {}) {
+  await page.clock.setFixedTime(GUAM_NOW);
   await serveFonts(page);
   const payees: Payee[] = [
     { id: 1, name: 'Treasurer of Guam', default_check_type: 'grt', active: true, deactivated_at: null, created_at: stamp, updated_at: stamp },
@@ -68,6 +71,12 @@ async function mockApi(page: Page, { canManage = true } = {}) {
       const created = { id: 100 + payees.length, name, default_check_type: (body as { check_payee: { default_check_type: string | null } }).check_payee.default_check_type, active: true, deactivated_at: null, created_at: stamp, updated_at: stamp };
       payees.push(created);
       return route.fulfill({ status: 201, json: { check_payee: payeePayload(created), existing: false } });
+    }
+    const payeeUpdate = path.match(/^\/admin\/check_payees\/(\d+)$/);
+    if (payeeUpdate && method === 'PATCH') {
+      const payee = payees.find((item) => item.id === Number(payeeUpdate[1]))!;
+      Object.assign(payee, (body as { check_payee: Partial<Payee> }).check_payee);
+      return route.fulfill({ json: { check_payee: payeePayload(payee) } });
     }
     const payeeAction = path.match(/^\/admin\/check_payees\/(\d+)\/(deactivate|reactivate)$/);
     if (payeeAction) {
@@ -155,6 +164,11 @@ test('staff manage saved payees and templates', async ({ page }) => {
 
   const created = calls.find((call) => call.method === 'POST' && call.path === '/admin/check_payment_templates');
   expect(created?.body).toMatchObject({ check_payment_template: { name: 'Water bill', check_type: 'vendor', payment_period_type: 'month', memo_pattern: '{Month} {Year} water' } });
+  // The payee added from the form had no type yet; saving the template gave it the template's type.
+  const addedPayee = calls.find((call) => call.method === 'POST' && call.path === '/admin/check_payees' && JSON.stringify(call.body).includes('Harbor Water Works'));
+  expect(addedPayee?.body).toEqual({ check_payee: { name: 'Harbor Water Works' } });
+  const typed = calls.find((call) => call.method === 'PATCH' && call.path.startsWith('/admin/check_payees/'));
+  expect(typed?.body).toEqual({ check_payee: { name: 'Harbor Water Works', default_check_type: 'vendor' } });
 });
 
 test('read-only staff see the lists without write controls', async ({ page }) => {
@@ -180,6 +194,35 @@ test('the phone layout fits 390px with the filters on one scrolling line', async
   await expect(page.getByRole('dialog')).toBeVisible();
   const dialogOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(dialogOverflow).toBeLessThanOrEqual(0);
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  // Row actions are 44px touch targets on a phone.
+  for (const name of ['Edit GRT monthly', 'Deactivate GRT monthly']) {
+    const box = await page.getByRole('button', { name }).boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+  }
+});
+
+test('the sidebar marks only Saved payees as the current page', async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/checks-payments/saved-payees');
+  await expect(page.getByRole('heading', { name: 'Saved payees & templates' })).toBeVisible();
+  const sidebar = page.getByRole('navigation').filter({ has: page.getByRole('link', { name: 'Saved payees' }) }).first();
+  await expect(sidebar.getByRole('link', { name: 'Saved payees' })).toHaveAttribute('aria-current', 'page');
+  await expect(sidebar.getByRole('link', { name: 'Checks & payments', exact: true })).not.toHaveAttribute('aria-current', 'page');
+});
+
+test('a keyboard user gets focus back on the button that opened a form', async ({ page }) => {
+  await mockApi(page);
+  await page.goto('/checks-payments/saved-payees');
+  const add = page.getByRole('button', { name: 'Add payee' });
+  await add.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog').getByLabel('Name')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(add).toBeFocused();
 });
 
 test('the payment pickers fill in from a template and add a payee inline', async ({ page }) => {

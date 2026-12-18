@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ArrowLeft, Plus, Search } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -62,7 +62,12 @@ function fieldErrors(problem: SavedPayeeError | null): Record<string, string> {
 }
 
 /** A refusal shown in place: the message, and a refresh button when the list is out of date. */
-function Refusal({ problem, onRefresh, fieldsShown = [] }: { problem: SavedPayeeError | null; onRefresh: () => void; fieldsShown?: string[] }) {
+function Refusal({ problem, onRefresh, refreshing = false, fieldsShown = [] }: {
+  problem: SavedPayeeError | null;
+  onRefresh: () => void;
+  refreshing?: boolean;
+  fieldsShown?: string[];
+}) {
   if (!problem) return null;
   const leftover = problem.validation.length
     ? problem.validation.filter((message) => !fieldsShown.includes(fieldFor(message)))
@@ -72,7 +77,7 @@ function Refusal({ problem, onRefresh, fieldsShown = [] }: { problem: SavedPayee
     <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-danger-200 bg-danger-50 px-3 py-2 text-sm text-danger-800">
       <span className="min-w-0 flex-1">{leftover.join(' ')}</span>
       {problem.needsRefresh && (
-        <Button type="button" variant="outline" size="sm" onClick={onRefresh}>Refresh</Button>
+        <Button type="button" variant="outline" loading={refreshing} onClick={onRefresh}>Refresh</Button>
       )}
     </div>
   );
@@ -88,13 +93,17 @@ export function SavedPayeesTemplates() {
   const [lists, setLists] = useState<Lists | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [rowProblems, setRowProblems] = useState<Record<string, SavedPayeeError>>({});
-  const [busyRow, setBusyRow] = useState<string | null>(null);
+  // Rows with a deactivate or reactivate in flight. Each row tracks its own, so a second row's action never re-enables the first.
+  const [pendingRows, setPendingRows] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingRef = useRef(new Set<string>());
   const [payeeDialog, setPayeeDialog] = useState<CheckPayee | 'new' | null>(null);
   const [templateDialog, setTemplateDialog] = useState<CheckPaymentTemplate | 'new' | null>(null);
   const [confirming, setConfirming] = useState<{ kind: 'payee'; record: CheckPayee } | { kind: 'template'; record: CheckPaymentTemplate } | null>(null);
   const [highlight, setHighlight] = useState<string | null>(null);
   const { notify } = useFeedback();
   const loadSeq = useRef(0);
+  // The control that opened a form dialog; focus goes back to it when the dialog closes.
+  const returnFocus = useRef<HTMLElement | null>(null);
 
   const fetchLists = useCallback(async (signal?: AbortSignal) => {
     const seq = ++loadSeq.current;
@@ -119,11 +128,20 @@ export function SavedPayeesTemplates() {
     }
   }, [fetchLists]);
 
+  /** For a dialog's Refresh: the dialog shows a failure itself, so this throws instead of setting the page error. */
+  const refreshFromDialog = useCallback(async () => {
+    await fetchLists();
+  }, [fetchLists]);
+
   useEffect(() => {
     setLists(null);
     setLoadError(null);
     setRowProblems({});
     setPayeeFilter(null);
+    // A form opened for the previous client must not save to the new one.
+    setPayeeDialog(null);
+    setTemplateDialog(null);
+    setConfirming(null);
     void reload();
   }, [activeCompanyId, reload]);
 
@@ -142,11 +160,14 @@ export function SavedPayeesTemplates() {
   const payees = useMemo(() => (lists?.payees ?? [])
     .filter((payee) => showInactive || payee.active)
     .filter((payee) => !key || nameKey(payee.name).includes(key)), [lists, showInactive, key]);
+  // The payee filter only applies while its payee is one of the choices shown; otherwise it reads "All payees".
+  const payeeFilterOptions = useMemo(() => (lists?.payees ?? []).filter((payee) => showInactive || payee.active), [lists, showInactive]);
+  const activePayeeFilter = payeeFilter && payeeFilterOptions.some((payee) => payee.id === payeeFilter) ? payeeFilter : null;
   const templates = useMemo(() => (lists?.templates ?? [])
     .filter((template) => showInactive || template.active)
-    .filter((template) => !payeeFilter || template.check_payee_id === payeeFilter)
+    .filter((template) => !activePayeeFilter || template.check_payee_id === activePayeeFilter)
     .filter((template) => !key || [template.name, template.payee_name, template.memo_pattern ?? '', template.default_description ?? '']
-      .some((text) => nameKey(text).includes(key))), [lists, showInactive, payeeFilter, key]);
+      .some((text) => nameKey(text).includes(key))), [lists, showInactive, activePayeeFilter, key]);
   const templateGroups = useMemo(() => {
     const groups = new Map<number, { name: string; active: boolean; items: CheckPaymentTemplate[] }>();
     for (const template of templates) {
@@ -160,11 +181,21 @@ export function SavedPayeesTemplates() {
   const activeTemplateCount = (lists?.templates ?? []).filter((template) => template.active).length;
   const canManage = Boolean(lists?.canManage);
 
+  // Access can end under an open confirmation (a refresh after a 409); a write it no longer allows must not stay one tap away.
+  useEffect(() => {
+    if (lists && !lists.canManage) setConfirming(null);
+  }, [lists]);
+
   const clearRowProblem = (rowKey: string) => setRowProblems((current) => {
     const next = { ...current };
     delete next[rowKey];
     return next;
   });
+
+  // A payee refusal such as "deactivate its templates first" is about templates; once one changes, it may no longer be true.
+  const clearPayeeProblems = () => setRowProblems((current) => Object.fromEntries(
+    Object.entries(current).filter(([rowKey]) => !rowKey.startsWith('payee-')),
+  ));
 
   const flash = (rowKey: string) => {
     setHighlight(rowKey);
@@ -173,8 +204,10 @@ export function SavedPayeesTemplates() {
 
   const toggleActive = async (target: { kind: 'payee'; record: CheckPayee } | { kind: 'template'; record: CheckPaymentTemplate }) => {
     const rowKey = `${target.kind}-${target.record.id}`;
+    if (pendingRef.current.has(rowKey)) return;
     const deactivating = target.record.active;
-    setBusyRow(rowKey);
+    pendingRef.current.add(rowKey);
+    setPendingRows(new Set(pendingRef.current));
     clearRowProblem(rowKey);
     try {
       if (target.kind === 'payee') {
@@ -184,6 +217,7 @@ export function SavedPayeesTemplates() {
       }
       notify({ tone: 'success', message: `${target.record.name} ${deactivating ? 'deactivated. Past payments keep it.' : 'reactivated.'}` });
       setConfirming(null);
+      if (target.kind === 'template') clearPayeeProblems();
       await reload();
       flash(rowKey);
     } catch (err) {
@@ -191,7 +225,8 @@ export function SavedPayeesTemplates() {
       setRowProblems((current) => ({ ...current, [rowKey]: problem }));
       setConfirming(null);
     } finally {
-      setBusyRow(null);
+      pendingRef.current.delete(rowKey);
+      setPendingRows(new Set(pendingRef.current));
     }
   };
 
@@ -208,6 +243,8 @@ export function SavedPayeesTemplates() {
 
   const savedTemplate = async (template: CheckPaymentTemplate) => {
     setTemplateDialog(null);
+    // An edit can move a template to another payee.
+    clearPayeeProblems();
     notify({ tone: 'success', message: `Saved template ${template.name}.` });
     await reload();
     flash(`template-${template.id}`);
@@ -216,33 +253,39 @@ export function SavedPayeesTemplates() {
   const rowActions = (target: { kind: 'payee'; record: CheckPayee } | { kind: 'template'; record: CheckPaymentTemplate }) => {
     if (!canManage) return null;
     const rowKey = `${target.kind}-${target.record.id}`;
-    const busy = busyRow === rowKey;
+    const busy = pendingRows.has(rowKey);
+    // Default-size buttons: 44px tall on phones and touch screens.
     return (
       <div className="flex shrink-0 flex-wrap gap-2">
         {target.record.active && (
           <Button
             type="button"
             variant="outline"
-            size="sm"
             aria-label={`Edit ${target.record.name}`}
             disabled={busy}
-            onClick={() => (target.kind === 'payee' ? setPayeeDialog(target.record) : setTemplateDialog(target.record))}
+            onClick={(event) => {
+              returnFocus.current = event.currentTarget;
+              if (target.kind === 'payee') setPayeeDialog(target.record);
+              else setTemplateDialog(target.record);
+            }}
           >
             Edit
           </Button>
         )}
         {target.record.active ? (
-          <Button type="button" variant="ghost" size="sm" aria-label={`Deactivate ${target.record.name}`} disabled={busy} onClick={() => setConfirming(target)}>
+          <Button type="button" variant="ghost" aria-label={`Deactivate ${target.record.name}`} loading={busy} onClick={() => setConfirming(target)}>
             Deactivate
           </Button>
         ) : (
-          <Button type="button" variant="outline" size="sm" aria-label={`Reactivate ${target.record.name}`} loading={busy} onClick={() => void toggleActive(target)}>
+          <Button type="button" variant="outline" aria-label={`Reactivate ${target.record.name}`} loading={busy} onClick={() => void toggleActive(target)}>
             Reactivate
           </Button>
         )}
       </div>
     );
   };
+
+  const confirmingBusy = Boolean(confirming && pendingRows.has(`${confirming.kind}-${confirming.record.id}`));
 
   const rowShell = (rowKey: string, inactive: boolean, children: ReactNode) => (
     <li
@@ -266,8 +309,8 @@ export function SavedPayeesTemplates() {
         description="Names you pay often, and starting points for payments you make every month, quarter or year. Renaming or deactivating one never changes a past payment."
         actions={canManage ? (
           view === 'payees'
-            ? <Button type="button" onClick={() => setPayeeDialog('new')}><Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />Add payee</Button>
-            : <Button type="button" onClick={() => setTemplateDialog('new')}><Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />Add template</Button>
+            ? <Button type="button" onClick={(event) => { returnFocus.current = event.currentTarget; setPayeeDialog('new'); }}><Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />Add payee</Button>
+            : <Button type="button" onClick={(event) => { returnFocus.current = event.currentTarget; setTemplateDialog('new'); }}><Plus aria-hidden="true" className="mr-1.5 h-4 w-4" />Add template</Button>
         ) : undefined}
       />
       <div className="mx-auto min-w-0 max-w-5xl space-y-4 p-4 sm:p-6 lg:p-8">
@@ -310,12 +353,12 @@ export function SavedPayeesTemplates() {
             <label className="block w-56 snap-start">
               <span className="sr-only">Payee</span>
               <select
-                value={payeeFilter ?? ''}
+                value={activePayeeFilter ?? ''}
                 onChange={(event) => setPayeeFilter(Number(event.target.value) || null)}
                 className="h-11 w-full rounded-xl border border-neutral-300 bg-white px-3 text-base text-neutral-900 shadow-sm focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:h-10 sm:text-sm"
               >
                 <option value="">All payees</option>
-                {(lists?.payees ?? []).filter((payee) => showInactive || payee.active).map((payee) => (
+                {payeeFilterOptions.map((payee) => (
                   <option key={payee.id} value={payee.id}>{payee.name}{payee.active ? '' : ' (deactivated)'}</option>
                 ))}
               </select>
@@ -324,7 +367,11 @@ export function SavedPayeesTemplates() {
           <button
             type="button"
             aria-pressed={showInactive}
-            onClick={() => setShowInactive((current) => !current)}
+            onClick={() => {
+              // Hiding deactivated payees drops a filter set to one of them, so the list and the filter agree.
+              if (showInactive && payeeFilter && !lists?.payees.find((payee) => payee.id === payeeFilter)?.active) setPayeeFilter(null);
+              setShowInactive(!showInactive);
+            }}
             className={cn(
               'inline-flex min-h-11 snap-start items-center gap-2 rounded-full border px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:min-h-10',
               showInactive ? 'border-primary-300 bg-primary-50 text-primary-800' : 'border-neutral-300 bg-white text-neutral-700 hover:border-neutral-400',
@@ -431,20 +478,24 @@ export function SavedPayeesTemplates() {
       {payeeDialog && (
         <PayeeFormDialog
           payee={payeeDialog === 'new' ? null : payeeDialog}
+          canManage={canManage}
+          returnFocusRef={returnFocus}
           onClose={() => setPayeeDialog(null)}
           onSaved={(payee, existing) => void savedPayee(payee, existing)}
-          onRefresh={() => void reload()}
+          onRefresh={refreshFromDialog}
         />
       )}
       {templateDialog && (
         <TemplateFormDialog
           template={templateDialog === 'new' ? null : templateDialog}
+          canManage={canManage}
+          returnFocusRef={returnFocus}
           onClose={() => setTemplateDialog(null)}
           onSaved={(template) => void savedTemplate(template)}
-          onRefresh={() => void reload()}
+          onRefresh={refreshFromDialog}
         />
       )}
-      <Dialog open={Boolean(confirming)} onOpenChange={(open) => { if (!open && !busyRow) setConfirming(null); }}>
+      <Dialog open={Boolean(confirming)} onOpenChange={(open) => { if (!open && !confirmingBusy) setConfirming(null); }}>
         {confirming && (
           <DialogContent className="w-full sm:max-w-md">
             <DialogHeader>
@@ -461,8 +512,8 @@ export function SavedPayeesTemplates() {
               </p>
             )}
             <DialogFooter className="gap-2">
-              <Button type="button" variant="outline" disabled={Boolean(busyRow)} onClick={() => setConfirming(null)}>Keep it</Button>
-              <Button type="button" variant="danger" loading={Boolean(busyRow)} onClick={() => void toggleActive(confirming)}>Deactivate</Button>
+              <Button type="button" variant="outline" disabled={confirmingBusy} onClick={() => setConfirming(null)}>Keep it</Button>
+              <Button type="button" variant="danger" loading={confirmingBusy} onClick={() => void toggleActive(confirming)}>Deactivate</Button>
             </DialogFooter>
           </DialogContent>
         )}
@@ -471,21 +522,57 @@ export function SavedPayeesTemplates() {
   );
 }
 
-function PayeeFormDialog({ payee, onClose, onSaved, onRefresh }: {
-  payee: CheckPayee | null;
+type FormDialogProps = {
+  /** From the latest list response; access can end while the dialog is open. */
+  canManage: boolean;
+  returnFocusRef: RefObject<HTMLElement | null>;
   onClose: () => void;
+  /** Reloads the lists; rejects when that fails, so the dialog can say so. */
+  onRefresh: () => Promise<void>;
+};
+
+/** Refresh from inside a form: the result (or why it failed) shows in the form, not behind it. */
+function useDialogRefresh(onRefresh: () => Promise<void>, setProblem: (problem: SavedPayeeError | null) => void) {
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await onRefresh();
+      setProblem(null);
+    } catch (err) {
+      const failed = savedPayeeError(err, 'The list could not be refreshed. Check your connection and try again.');
+      setProblem({ message: `Refresh failed: ${failed.message}`, needsRefresh: true, validation: [] });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+  return { refreshing, refresh };
+}
+
+function NoLongerAllowed() {
+  return (
+    <p role="alert" className="rounded-xl border border-warning-200 bg-warning-50 px-3 py-2 text-sm text-warning-900">
+      You no longer have access to change saved payees for this client, so this form can’t be saved. Nothing was saved.
+    </p>
+  );
+}
+
+function PayeeFormDialog({ payee, canManage, returnFocusRef, onClose, onSaved, onRefresh }: FormDialogProps & {
+  payee: CheckPayee | null;
   onSaved: (payee: CheckPayee, existing: boolean) => void;
-  onRefresh: () => void;
 }) {
   const [name, setName] = useState(payee?.name ?? '');
   const [type, setType] = useState<NonEmployeeCheckType | ''>(payee?.default_check_type ?? '');
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
+  const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
   const errors = fieldErrors(problem);
+  const locked = saving || !canManage;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (saving) return;
+    if (saving || !canManage) return;
     if (!name.trim()) { setProblem({ message: 'Name can’t be blank', needsRefresh: false, validation: ['Name can’t be blank'] }); return; }
     setSaving(true);
     setProblem(null);
@@ -506,7 +593,7 @@ function PayeeFormDialog({ payee, onClose, onSaved, onRefresh }: {
   };
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }} returnFocusRef={returnFocusRef}>
       <DialogContent className="w-full sm:max-w-lg">
         <form onSubmit={(event) => void submit(event)} className="space-y-4" noValidate>
           <DialogHeader>
@@ -517,15 +604,16 @@ function PayeeFormDialog({ payee, onClose, onSaved, onRefresh }: {
                 : 'Staff can pick this name in “Payable to” on new payments.'}
             </DialogDescription>
           </DialogHeader>
-          <Input label="Name" value={name} maxLength={255} autoFocus onChange={(event) => setName(event.target.value)} error={errors.name} disabled={saving} />
-          <Select label="Default payment type" value={type} onChange={(event) => setType(event.target.value as NonEmployeeCheckType | '')} error={errors.default_check_type} disabled={saving}>
+          <Input label="Name" value={name} maxLength={255} autoFocus onChange={(event) => setName(event.target.value)} error={errors.name} disabled={locked} />
+          <Select label="Default payment type" value={type} onChange={(event) => setType(event.target.value as NonEmployeeCheckType | '')} error={errors.default_check_type} disabled={locked}>
             <option value="">No default</option>
             {PAYMENT_TYPES.map((item) => <option key={item} value={item}>{paymentTypeLabel(item)}</option>)}
           </Select>
-          <Refusal problem={problem} onRefresh={() => { setProblem(null); onRefresh(); }} fieldsShown={['name', 'default_check_type']} />
+          {!canManage && <NoLongerAllowed />}
+          <Refusal problem={problem} onRefresh={() => void refresh()} refreshing={refreshing} fieldsShown={['name', 'default_check_type']} />
           <DialogFooter className="gap-2">
-            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
-            <Button type="submit" loading={saving}>{payee ? 'Save changes' : 'Add payee'}</Button>
+            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>{canManage ? 'Cancel' : 'Close'}</Button>
+            {canManage && <Button type="submit" loading={saving}>{payee ? 'Save changes' : 'Add payee'}</Button>}
           </DialogFooter>
         </form>
       </DialogContent>
@@ -533,11 +621,9 @@ function PayeeFormDialog({ payee, onClose, onSaved, onRefresh }: {
   );
 }
 
-function TemplateFormDialog({ template, onClose, onSaved, onRefresh }: {
+function TemplateFormDialog({ template, canManage, returnFocusRef, onClose, onSaved, onRefresh }: FormDialogProps & {
   template: CheckPaymentTemplate | null;
-  onClose: () => void;
   onSaved: (template: CheckPaymentTemplate) => void;
-  onRefresh: () => void;
 }) {
   const today = useGuamToday();
   const descriptionId = useId();
@@ -548,20 +634,29 @@ function TemplateFormDialog({ template, onClose, onSaved, onRefresh }: {
   const [kind, setKind] = useState<TemplatePeriodKind>(template?.payment_period_type ?? 'month');
   const [memo, setMemo] = useState(template?.memo_pattern ?? '');
   const [description, setDescription] = useState(template?.default_description ?? '');
+  // A payee added from this form, with the type it was saved with, so saving the template can give it the template's type.
+  const [addedPayee, setAddedPayee] = useState<{ id: number; name: string; type: NonEmployeeCheckType | null } | null>(null);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
+  const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
   const errors = fieldErrors(problem);
+  const locked = saving || !canManage;
   const memoHint = memo.trim() ? memoPatternProblem(memo, kind) : null;
   const example = memo.trim() && !memoHint ? renderMemoPattern(memo, defaultTemplatePeriod(kind, today)) : null;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (saving) return;
+    if (saving || !canManage) return;
     const missing = [!name.trim() && 'Name can’t be blank', !payee && 'Check payee must be one of this client’s saved payees'].filter(Boolean) as string[];
     if (missing.length) { setProblem({ message: missing.join(' '), needsRefresh: false, validation: missing }); return; }
     setSaving(true);
     setProblem(null);
     try {
+      if (addedPayee && addedPayee.id === payee!.id && addedPayee.type !== type) {
+        // It was added here before the type was settled: it takes this template's type.
+        await checkPayeesApi.update(addedPayee.id, { name: addedPayee.name, default_check_type: type });
+        setAddedPayee({ ...addedPayee, type });
+      }
       const input = {
         name,
         check_payee_id: payee!.id,
@@ -582,7 +677,7 @@ function TemplateFormDialog({ template, onClose, onSaved, onRefresh }: {
   };
 
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }} returnFocusRef={returnFocusRef}>
       <DialogContent className="w-full sm:max-w-xl">
         <form onSubmit={(event) => void submit(event)} className="space-y-4" noValidate>
           <DialogHeader>
@@ -591,7 +686,7 @@ function TemplateFormDialog({ template, onClose, onSaved, onRefresh }: {
               Choosing this template on a new payment fills in the payee, type, period and memo. Staff still type the date and amount and confirm the check number.
             </DialogDescription>
           </DialogHeader>
-          <Input label="Template name" value={name} maxLength={255} placeholder="GRT monthly" onChange={(event) => setName(event.target.value)} error={errors.name} disabled={saving} />
+          <Input label="Template name" value={name} maxLength={255} placeholder="GRT monthly" onChange={(event) => setName(event.target.value)} error={errors.name} disabled={locked} />
           <PayeePicker
             label="Payee"
             value={payee}
@@ -599,15 +694,19 @@ function TemplateFormDialog({ template, onClose, onSaved, onRefresh }: {
               setPayee(next);
               if (next?.default_check_type && !typeTouched) setType(next.default_check_type);
             }}
-            newPayeeCheckType={type}
+            // Until the type is chosen, a payee added here gets none; saving gives it the template's type.
+            newPayeeCheckType={typeTouched ? type : null}
+            onAdded={(added, existing) => {
+              if (!existing) setAddedPayee({ id: added.id, name: added.name, type: added.default_check_type ?? null });
+            }}
             error={errors.check_payee}
-            disabled={saving}
+            disabled={locked}
           />
           <div className="grid gap-4 sm:grid-cols-2">
-            <Select label="Payment type" value={type} error={errors.check_type} disabled={saving} onChange={(event) => { setType(event.target.value as NonEmployeeCheckType); setTypeTouched(true); }}>
+            <Select label="Payment type" value={type} error={errors.check_type} disabled={locked} onChange={(event) => { setType(event.target.value as NonEmployeeCheckType); setTypeTouched(true); }}>
               {PAYMENT_TYPES.map((item) => <option key={item} value={item}>{paymentTypeLabel(item)}</option>)}
             </Select>
-            <Select label="Period" value={kind} error={errors.payment_period_type} disabled={saving} onChange={(event) => setKind(event.target.value as TemplatePeriodKind)}>
+            <Select label="Period" value={kind} error={errors.payment_period_type} disabled={locked} onChange={(event) => setKind(event.target.value as TemplatePeriodKind)}>
               {PERIOD_KINDS.map((item) => <option key={item} value={item}>{PERIOD_KIND_LABELS[item]}</option>)}
             </Select>
           </div>
@@ -621,7 +720,7 @@ function TemplateFormDialog({ template, onClose, onSaved, onRefresh }: {
             helperText={example
               ? `Example for ${kind === 'month' ? `${MONTH_NAMES[(defaultTemplatePeriod(kind, today).tax_month ?? 1) - 1]}` : 'the last full period'}: ${example}`
               : `Placeholders: ${kind === 'month' ? '{Month}, {Year}' : kind === 'quarter' ? '{Quarter}, {Year}' : kind === 'year' ? '{Year}' : 'none for a no-period template'}. Optional.`}
-            disabled={saving}
+            disabled={locked}
           />
           <div className="space-y-1.5">
             <label htmlFor={descriptionId} className={FIELD_LABEL}>Default description</label>
@@ -633,18 +732,20 @@ function TemplateFormDialog({ template, onClose, onSaved, onRefresh }: {
               onChange={(event) => setDescription(event.target.value)}
               aria-invalid={errors.default_description ? 'true' : 'false'}
               aria-describedby={errors.default_description ? `${descriptionId}-error` : undefined}
-              disabled={saving}
+              disabled={locked}
             />
             {errors.default_description && <p id={`${descriptionId}-error`} className="text-sm text-danger-600">{errors.default_description}</p>}
           </div>
+          {!canManage && <NoLongerAllowed />}
           <Refusal
             problem={problem}
-            onRefresh={() => { setProblem(null); onRefresh(); }}
+            onRefresh={() => void refresh()}
+            refreshing={refreshing}
             fieldsShown={['name', 'check_payee', 'check_type', 'payment_period_type', 'memo_pattern', 'default_description']}
           />
           <DialogFooter className="gap-2">
-            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
-            <Button type="submit" loading={saving}>{template ? 'Save changes' : 'Add template'}</Button>
+            <Button type="button" variant="outline" disabled={saving} onClick={onClose}>{canManage ? 'Cancel' : 'Close'}</Button>
+            {canManage && <Button type="submit" loading={saving}>{template ? 'Save changes' : 'Add template'}</Button>}
           </DialogFooter>
         </form>
       </DialogContent>

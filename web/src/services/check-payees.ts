@@ -106,12 +106,12 @@ export const checkPaymentTemplatesApi = {
   deactivate: (id: number) => api.post<{ check_payment_template: CheckPaymentTemplate }>(`${TEMPLATES}/${id}/deactivate`),
   reactivate: (id: number) => api.post<{ check_payment_template: CheckPaymentTemplate }>(`${TEMPLATES}/${id}/reactivate`),
   /** Reads only: creates no payment and reserves no check number. */
-  prefill: (id: number, period: PrefillPeriod = {}) =>
+  prefill: (id: number, period: PrefillPeriod = {}, options: { signal?: AbortSignal } = {}) =>
     api.get<{ prefill: CheckPaymentPrefill }>(`${TEMPLATES}/${id}/prefill`, {
       tax_year: period.tax_year,
       tax_month: period.tax_month,
       tax_quarter: period.tax_quarter,
-    }),
+    }, { signal: options.signal }),
 };
 
 export const ORGANIZATION_CHANGED_MESSAGE =

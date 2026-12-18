@@ -23,6 +23,8 @@ export interface PayeePickerProps {
   allowAddNew?: boolean;
   /** The type a payee added here defaults to. */
   newPayeeCheckType?: NonEmployeeCheckType | null;
+  /** Called after "Add new" saves (or finds) a payee, before onChange picks it. */
+  onAdded?: (payee: CheckPayee, existing: boolean) => void;
   /** Shown under the field, e.g. why a payee is required. */
   helperText?: string;
   /** An error from the surrounding form, shown under the field. */
@@ -47,6 +49,7 @@ export function PayeePicker({
   disabled = false,
   allowAddNew = true,
   newPayeeCheckType = null,
+  onAdded,
   helperText,
   error,
   id,
@@ -63,13 +66,44 @@ export function PayeePicker({
   const [addError, setAddError] = useState<{ message: string; needsRefresh: boolean } | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const loadSeq = useRef(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  // The value this field last asked the parent for, so a clear it caused while
+  // typing isn't mistaken for a parent reset.
+  const requested = useRef<{ value: PickedPayee | null } | null>(null);
+
+  const emit = (next: PickedPayee | null) => {
+    requested.current = { value: next };
+    onChange(next);
+  };
 
   // A parent that changes the chosen payee (a template, a reset) moves the text with it.
   const valueId = value?.id;
   const valueName = value?.name;
   useEffect(() => {
-    if (valueName !== undefined) setQuery(valueName);
+    const asked = requested.current;
+    requested.current = null;
+    if (valueName !== undefined) { setQuery(valueName); return; }
+    // Cleared because the typed name moved away from the payee: keep the typing.
+    if (asked && asked.value === null) return;
+    // Cleared by the parent (a reset): the old name must not stay in the field.
+    setQuery('');
+    setNote(null);
+    setAddError(null);
   }, [valueId, valueName]);
+
+  // Escape closes the open list first and keeps the draft; an enclosing dialog
+  // listens on the document while capturing, so this has to run before it.
+  useEffect(() => {
+    if (!open) return undefined;
+    const onEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.target !== inputRef.current) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    };
+    window.addEventListener('keydown', onEscape, true);
+    return () => window.removeEventListener('keydown', onEscape, true);
+  }, [open]);
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
@@ -105,7 +139,7 @@ export function PayeePicker({
     setOpen(false);
     setAddError(null);
     setNote(message);
-    onChange({ id: payee.id, name: payee.name, default_check_type: payee.default_check_type ?? null });
+    emit({ id: payee.id, name: payee.name, default_check_type: payee.default_check_type ?? null });
   };
 
   const addNew = async (name: string) => {
@@ -115,6 +149,7 @@ export function PayeePicker({
     try {
       const result = await checkPayeesApi.create({ name, default_check_type: newPayeeCheckType ?? undefined });
       const payee = result.check_payee;
+      onAdded?.(payee, result.existing);
       setPayees((current) => {
         if (!current) return [payee];
         return current.some((item) => item.id === payee.id) ? current : [...current, payee].sort((a, b) => a.name.localeCompare(b.name));
@@ -141,13 +176,14 @@ export function PayeePicker({
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       if (!open) setOpen(true);
-      else setActive((current) => Math.min(current + 1, options.length - 1));
+      // Never below zero: while the list is loading there are no options yet.
+      else setActive((current) => Math.max(0, Math.min(current + 1, options.length - 1)));
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       setActive((current) => Math.max(current - 1, 0));
     } else if (event.key === 'Enter' && open && options.length > 0) {
       event.preventDefault();
-      pick(options[active]);
+      pick(options[Math.min(Math.max(active, 0), options.length - 1)]);
     } else if (event.key === 'Escape' && open) {
       event.preventDefault();
       setOpen(false);
@@ -166,6 +202,7 @@ export function PayeePicker({
       <label htmlFor={inputId} className={FIELD_LABEL}>{label}</label>
       <div className="relative">
         <input
+          ref={inputRef}
           id={inputId}
           type="text"
           role="combobox"
@@ -196,7 +233,7 @@ export function PayeePicker({
             setActive(0);
             setNote(null);
             setAddError(null);
-            if (value && nameKey(next) !== nameKey(value.name)) onChange(null);
+            if (value && nameKey(next) !== nameKey(value.name)) emit(null);
           }}
         />
         {value && (
@@ -253,8 +290,9 @@ export function PayeePicker({
       )}
       {(error || addError) && (
         <div id={`${inputId}-error`} role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-danger-700">
-          <span>{error ?? addError?.message}</span>
-          {!error && addError?.needsRefresh && (
+          {/* A refused "Add new" is newer than the form's own check and says what to do next. */}
+          <span>{addError?.message ?? error}</span>
+          {addError?.needsRefresh && (
             <Button type="button" variant="ghost" size="sm" onClick={() => { setAddError(null); setPayees(null); void load(); }}>
               Refresh payees
             </Button>

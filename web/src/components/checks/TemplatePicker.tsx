@@ -9,11 +9,16 @@ import {
   type CheckPaymentPrefill,
   type CheckPaymentTemplate,
   type PrefillPeriod,
+  type TemplatePeriodKind,
 } from '@/services/check-payees';
 import { MONTH_NAMES, PERIOD_KIND_LABELS, paymentTypeLabel, periodLabel } from './savedPayeeLabels';
 
 export interface TemplatePickerProps {
-  /** Called with the fields a new payment starts with, or null when the template is cleared. */
+  /**
+   * Called with the fields a new payment starts with, or null when they no
+   * longer apply: the template is cleared, the payee changes to one the
+   * template isn't for, the period is incomplete, or the template is refused.
+   */
   onPrefill: (prefill: CheckPaymentPrefill | null) => void;
   /** Only offer this payee's templates. */
   payeeId?: number | null;
@@ -23,24 +28,58 @@ export interface TemplatePickerProps {
 
 type Problem = { message: string; needsRefresh: boolean };
 
+const isAbort = (err: unknown) => err instanceof Error && err.name === 'AbortError';
+
+/** A period the server can fill in: a 4-digit year, plus the month or quarter the template needs. */
+function periodComplete(kind: TemplatePeriodKind | null, period: PrefillPeriod): boolean {
+  if (!kind || kind === 'none') return true;
+  const yearOk = Boolean(period.tax_year && period.tax_year >= 2000 && period.tax_year <= 2100);
+  if (!yearOk) return false;
+  if (kind === 'month') return Boolean(period.tax_month);
+  if (kind === 'quarter') return Boolean(period.tax_quarter);
+  return true;
+}
+
 /**
  * "Start from a template": choose one of the client's active templates and
  * the server fills in the payee, type, period and memo. Changing the period
  * asks again, so the memo follows it. Nothing is saved and no check number is
  * reserved; the user still types the date and amount and confirms the number.
+ *
+ * Only the latest request can fill anything in: a new choice, a payee change
+ * or an incomplete period cancels the one in flight.
  */
 export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, label = 'Start from a template' }: TemplatePickerProps) {
   const selectId = useId();
   const [templates, setTemplates] = useState<CheckPaymentTemplate[] | null>(null);
   const [loadProblem, setLoadProblem] = useState<Problem | null>(null);
   const [templateId, setTemplateId] = useState<number | null>(null);
+  const [kind, setKind] = useState<TemplatePeriodKind | null>(null);
   const [prefill, setPrefill] = useState<CheckPaymentPrefill | null>(null);
   const [period, setPeriod] = useState<PrefillPeriod>({});
   const [loadingPrefill, setLoadingPrefill] = useState(false);
   const [prefillProblem, setPrefillProblem] = useState<Problem | null>(null);
   const prefillSeq = useRef(0);
+  const inFlight = useRef<AbortController | null>(null);
+  // Whether the parent is holding a prefill from us, so a clear is only sent when it changes something.
+  const delivered = useRef(false);
   const onPrefillRef = useRef(onPrefill);
   onPrefillRef.current = onPrefill;
+
+  const deliver = useCallback((next: CheckPaymentPrefill | null) => {
+    if (!next && !delivered.current) return;
+    delivered.current = Boolean(next);
+    onPrefillRef.current(next);
+  }, []);
+
+  const cancelPending = useCallback(() => {
+    prefillSeq.current += 1;
+    inFlight.current?.abort();
+    inFlight.current = null;
+    setLoadingPrefill(false);
+  }, []);
+
+  useEffect(() => () => inFlight.current?.abort(), []);
 
   const load = useCallback(async () => {
     setLoadProblem(null);
@@ -65,55 +104,84 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
     return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [offered]);
 
+  const resetSelection = useCallback(() => {
+    cancelPending();
+    setTemplateId(null);
+    setKind(null);
+    setPrefill(null);
+    setPeriod({});
+    setPrefillProblem(null);
+    deliver(null);
+  }, [cancelPending, deliver]);
+
+  // A payee change (or a refresh that drops the template) makes the chosen template no longer apply.
+  useEffect(() => {
+    if (!templateId || templates === null) return;
+    if (!offered.some((template) => template.id === templateId)) resetSelection();
+  }, [offered, templateId, templates, resetSelection]);
+
   const requestPrefill = useCallback(async (id: number, nextPeriod: PrefillPeriod) => {
-    const seq = ++prefillSeq.current;
+    cancelPending();
+    const seq = prefillSeq.current;
+    const controller = new AbortController();
+    inFlight.current = controller;
     setLoadingPrefill(true);
     setPrefillProblem(null);
     try {
-      const result = await checkPaymentTemplatesApi.prefill(id, nextPeriod);
+      const result = await checkPaymentTemplatesApi.prefill(id, nextPeriod, { signal: controller.signal });
       if (seq !== prefillSeq.current) return;
       setPrefill(result.prefill);
+      setKind(result.prefill.payment_period_type);
       setPeriod({
         tax_year: result.prefill.tax_year ?? undefined,
         tax_month: result.prefill.tax_month ?? undefined,
         tax_quarter: result.prefill.tax_quarter ?? undefined,
       });
-      onPrefillRef.current(result.prefill);
+      deliver(result.prefill);
     } catch (err) {
-      if (seq !== prefillSeq.current) return;
+      if (seq !== prefillSeq.current || isAbort(err)) return;
       const problem = savedPayeeError(err, 'The template could not be applied.');
+      setPrefill(null);
       setPrefillProblem({ message: problem.message, needsRefresh: problem.needsRefresh });
+      deliver(null);
     } finally {
-      if (seq === prefillSeq.current) setLoadingPrefill(false);
+      if (seq === prefillSeq.current) {
+        setLoadingPrefill(false);
+        inFlight.current = null;
+      }
     }
-  }, []);
+  }, [cancelPending, deliver]);
 
   const chooseTemplate = (value: string) => {
     const id = Number(value) || null;
+    if (!id) { resetSelection(); return; }
+    cancelPending();
     setTemplateId(id);
+    setKind((templates ?? []).find((template) => template.id === id)?.payment_period_type ?? null);
     setPrefill(null);
     setPeriod({});
     setPrefillProblem(null);
-    if (id) void requestPrefill(id, {});
-    else {
-      prefillSeq.current += 1;
-      setLoadingPrefill(false);
-      onPrefillRef.current(null);
-    }
+    // The previous template's fields no longer apply.
+    deliver(null);
+    void requestPrefill(id, {});
   };
 
   const changePeriod = (next: PrefillPeriod) => {
     setPeriod(next);
     if (!templateId) return;
-    const yearOk = Boolean(next.tax_year && next.tax_year >= 2000 && next.tax_year <= 2100);
-    const complete = yearOk && (prefill?.payment_period_type !== 'month' || next.tax_month)
-      && (prefill?.payment_period_type !== 'quarter' || next.tax_quarter);
-    if (complete) void requestPrefill(templateId, next);
+    if (periodComplete(kind, next)) {
+      void requestPrefill(templateId, next);
+      return;
+    }
+    // Half-typed year: nothing in flight may land, and the old period's memo no longer applies.
+    cancelPending();
+    setPrefill(null);
+    setPrefillProblem(null);
+    deliver(null);
   };
 
-  const kind = prefill?.payment_period_type ?? 'none';
-  const chosen = offered.find((template) => template.id === templateId)
-    ?? (templates ?? []).find((template) => template.id === templateId);
+  const shownKind = kind ?? 'none';
+  const waitingForPeriod = Boolean(templateId) && shownKind !== 'none' && !loadingPrefill && !prefill && !prefillProblem;
 
   if (templates !== null && offered.length === 0 && !templateId) {
     return (
@@ -149,10 +217,10 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
         </div>
       )}
 
-      {templateId && kind !== 'none' && prefill && (
+      {templateId && shownKind !== 'none' && (
         <fieldset disabled={disabled} className="grid min-w-0 gap-3 sm:grid-cols-2">
           <legend className={`${FIELD_LABEL} mb-1.5`}>Period this payment is for</legend>
-          {kind === 'month' && (
+          {shownKind === 'month' && (
             <Select
               label="Month"
               value={period.tax_month ? String(period.tax_month) : ''}
@@ -161,7 +229,7 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
               {MONTH_NAMES.map((name, index) => <option key={name} value={index + 1}>{name}</option>)}
             </Select>
           )}
-          {kind === 'quarter' && (
+          {shownKind === 'quarter' && (
             <Select
               label="Quarter"
               value={period.tax_quarter ? String(period.tax_quarter) : ''}
@@ -189,13 +257,18 @@ export function TemplatePicker({ onPrefill, payeeId = null, disabled = false, la
           <span role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-danger-700">
             <span>{prefillProblem.message}</span>
             {prefillProblem.needsRefresh && (
-              <Button type="button" variant="ghost" size="sm" onClick={() => { setTemplateId(null); onPrefillRef.current(null); void load(); }}>
+              <Button type="button" variant="ghost" size="sm" onClick={() => { resetSelection(); void load(); }}>
                 Refresh templates
               </Button>
             )}
           </span>
         )}
-        {!loadingPrefill && !prefillProblem && prefill && chosen && (
+        {waitingForPeriod && (
+          <span className="text-neutral-600">
+            Enter {shownKind === 'month' ? 'the month and ' : shownKind === 'quarter' ? 'the quarter and ' : ''}a 4-digit year to fill in the memo.
+          </span>
+        )}
+        {!loadingPrefill && !prefillProblem && prefill && (
           <span className="text-neutral-700">
             {paymentTypeLabel(prefill.check_type)} to {prefill.payable_to}
             {prefill.payment_period_type !== 'none' && <> for {periodLabel(prefill)}</>}
