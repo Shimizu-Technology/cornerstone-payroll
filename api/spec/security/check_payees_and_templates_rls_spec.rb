@@ -90,7 +90,7 @@ RSpec.describe "Saved payees and payment templates RLS isolation", :rls, type: :
     end
     TenantScope.with_company(company_a.id) do
       2.times { NonEmployeeCheck.create!(company: company_a, payable_to: "Island Supply", amount: 10, check_type: "vendor") }
-      expect(CheckPayees::Seeder.new(company: company_a).call(apply: true)).to eq(created: [ "Island Supply" ], existing: [], invalid: [])
+      expect(CheckPayees::Seeder.new(company: company_a).call(apply: true).except(:candidates)).to eq(created: [ "Island Supply" ], existing: [], invalid: [])
       expect(CheckPayee.pluck(:name)).to contain_exactly("Treasurer of Guam", "Island Supply")
     end
     TenantScope.with_company(company_b.id) do

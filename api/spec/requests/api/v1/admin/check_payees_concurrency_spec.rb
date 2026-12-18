@@ -3,10 +3,12 @@
 require "rails_helper"
 require "timeout"
 
-# Saved-payee writes and the seeder all lock the company row first, so two of
-# them for one company never interleave. These specs hold that lock (or pause
-# a seeder that holds it) on one connection and prove the other write waits,
-# then sees the committed result instead of failing on the unique name.
+# Saved-payee writes and the seeder all take the check write lock
+# (organization, then company) first, so two of them for one company never
+# interleave and none deadlocks with an organization transfer. These specs
+# hold the lock (or pause a seeder that holds it) on one connection and prove
+# the other write waits, then sees the committed result instead of failing on
+# the unique name or deadlocking.
 RSpec.describe "Saved payee writes running at the same time", :postgres_concurrency, type: :request do
   self.use_transactional_tests = false
 
@@ -84,7 +86,7 @@ RSpec.describe "Saved payee writes running at the same time", :postgres_concurre
     expect(rename_thread).to be_alive
 
     release_seeder << true
-    expect(Timeout.timeout(10) { seeder_thread.value }).to eq(created: [ "Island Supply" ], existing: [], invalid: [])
+    expect(Timeout.timeout(10) { seeder_thread.value }.except(:candidates)).to eq(created: [ "Island Supply" ], existing: [], invalid: [])
 
     rename = Timeout.timeout(10) { rename_thread.value }
     expect(rename[:response]).to have_http_status(:unprocessable_entity)
@@ -94,6 +96,63 @@ RSpec.describe "Saved payee writes running at the same time", :postgres_concurre
     release_seeder&.push(true)
     seeder_thread&.join(10)
     rename_thread&.join(10)
+  end
+
+  # An organization transfer locks the organization FOR UPDATE and then the
+  # company. A saved-payee write takes the same order (organization FOR KEY
+  # SHARE, then the company), so it waits at the organization instead of
+  # holding the company while its audit row waits on the organization.
+  it "waits behind a transfer that holds the organization, then saves, without a deadlock" do
+    request_thread = nil
+    ApplicationRecord.transaction do
+      # Long enough to cover deadlock detection; a wait on the request's
+      # company lock would fail here instead of hanging.
+      ApplicationRecord.connection.execute("SET LOCAL lock_timeout = '5s'")
+      OrganizationLock.acquire!(company.organization_id, mode: "FOR UPDATE")
+      request_thread = start_request(:post, "/api/v1/admin/check_payees",
+        check_payee: { name: "Island Supply", default_check_type: "vendor" })
+      wait_until_blocked_by(ApplicationRecord.connection.raw_connection.backend_pid, request_thread)
+      expect(request_thread).to be_alive
+
+      # The transfer's next step: the company row, still free.
+      Company.lock.find(company.id)
+    end
+
+    response = Timeout.timeout(10) { request_thread.value }[:response]
+    expect(response).to have_http_status(:created), response.body
+    payee = CheckPayee.where(company: company).sole
+    expect(payee).to have_attributes(name: "Island Supply", default_check_type: "vendor")
+    expect(AuditLog.where(company: company, action: "check_payees.created", record_id: payee.id).count).to eq(1)
+  ensure
+    request_thread&.join(10)
+  end
+
+  it "makes a seeding run wait behind a transfer that holds the organization, then save, without a deadlock" do
+    2.times do
+      create(:non_employee_check, company: company, payable_to: "Island Supply", check_type: "vendor", payment_period_type: "none")
+    end
+    seeder_thread = nil
+    ApplicationRecord.transaction do
+      ApplicationRecord.connection.execute("SET LOCAL lock_timeout = '5s'")
+      OrganizationLock.acquire!(company.organization_id, mode: "FOR UPDATE")
+      seeder_pid = Queue.new
+      seeder_thread = Thread.new do
+        ApplicationRecord.connection_pool.with_connection do |connection|
+          seeder_pid << connection.raw_connection.backend_pid
+          CheckPayees::Seeder.new(company: company).call(apply: true)
+        end
+      end
+      seeder_thread.instance_variable_set(:@backend_pid, Timeout.timeout(10) { seeder_pid.pop })
+      wait_until_blocked_by(ApplicationRecord.connection.raw_connection.backend_pid, seeder_thread)
+      expect(seeder_thread).to be_alive
+
+      Company.lock.find(company.id)
+    end
+
+    expect(Timeout.timeout(10) { seeder_thread.value }.except(:candidates)).to eq(created: [ "Island Supply" ], existing: [], invalid: [])
+    expect(CheckPayee.where(company: company).pluck(:name)).to eq([ "Island Supply" ])
+  ensure
+    seeder_thread&.join(10)
   end
 
   # Runs the request on its own connection while this connection holds the

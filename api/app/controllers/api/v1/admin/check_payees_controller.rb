@@ -12,6 +12,13 @@ module Api
       class CheckPayeesController < BaseController
         before_action :set_payee, only: %i[update deactivate reactivate]
 
+        # The client moved to another organization between reading it and
+        # locking it. Nothing was saved; the next try locks the new one.
+        rescue_from CheckWriteLock::Error do
+          render json: { errors: [ "This client moved to another organization while you were saving. Nothing was saved. Try again." ] },
+            status: :conflict
+        end
+
         # GET /api/v1/admin/check_payees
         def index
           payees = CheckPayee.where(company_id: current_company_id).ordered
@@ -117,12 +124,18 @@ module Api
           params.require(:check_payee).permit(:name, :default_check_type)
         end
 
-        # Lock and reload the company first, so a workspace sealed, archived
-        # or otherwise changed after the request's first authorization is
-        # seen here. Company before payee or template, the same order the
-        # seeder uses.
+        # The check write lock first (organization FOR KEY SHARE, then the
+        # company), the order every check writer and an organization transfer
+        # use, so an audited write here can't deadlock with a transfer that
+        # holds the organization. Then reload the company and revalidate, so
+        # a workspace sealed, archived or otherwise changed after the
+        # request's first authorization is seen here. Company before payee or
+        # template, the same order the seeder uses.
         def lock_company_and_revalidate_write_access!
-          current_company&.lock!
+          raise CompanyWriteAccessChanged unless current_company
+
+          CheckWriteLock.lock!(company_id: current_company.id)
+          current_company.reload
           revalidate_current_company_write_access!
         end
 

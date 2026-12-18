@@ -304,6 +304,22 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
       expect(saved_state).to eq(before_state)
     end
 
+    # A transfer moved the client to another organization between the lock's
+    # read and its lock: every write stops with nothing saved.
+    it "refuses every write with a conflict when the client moves organization while it is saved" do
+      template.update!(active: false, deactivated_at: Time.current)
+      allow(CheckWriteLock).to receive(:lock!).and_raise(CheckWriteLock::Error, "moved")
+
+      before_state = saved_state
+      mutations.each do |label, request|
+        request.call
+        expect(response).to have_http_status(:conflict), "#{label}: expected 409, got #{response.status} #{response.body}"
+        expect(errors).to include("moved to another organization")
+      end
+      expect(saved_state).to eq(before_state)
+      expect(CheckWriteLock).to have_received(:lock!).with(company_id: company.id).exactly(mutations.size).times
+    end
+
     # The workspace is editable when the request is first authorized, then
     # sealed or archived before the write: the locked, reloaded company must
     # refuse it.
@@ -311,9 +327,9 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
       it "refuses every write when the practice copy turns read-only (#{column}) after the first authorization" do
         make_practice_copy!
         template.update!(active: false, deactivated_at: Time.current) # so "deactivate a payee" would otherwise succeed
-        allow_any_instance_of(Company).to receive(:lock!).and_wrap_original do |original, *args|
-          Company.where(id: company.id).update_all(column => Time.current) if original.receiver.id == company.id
-          original.call(*args)
+        allow(CheckWriteLock).to receive(:lock!).and_wrap_original do |original, **kwargs|
+          Company.where(id: company.id).update_all(column => Time.current) if kwargs[:company_id] == company.id
+          original.call(**kwargs)
         end
 
         before_state = saved_state

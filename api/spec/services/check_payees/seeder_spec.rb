@@ -45,21 +45,21 @@ RSpec.describe CheckPayees::Seeder do
     2.times { payment("Treasurer of Guam") }
     2.times { payment("Island Supply", check_type: "vendor", payment_period_type: "none") }
 
-    expect(seeder.call).to eq(created: [ "Island Supply", "Treasurer of Guam" ], existing: [], invalid: [])
+    expect(seeder.call.except(:candidates)).to eq(created: [ "Island Supply", "Treasurer of Guam" ], existing: [], invalid: [])
     expect(CheckPayee.count).to eq(0)
 
     expect { seeder.call(apply: true) }.to change(CheckPayee, :count).by(2).and change(AuditLog.where(action: "check_payees.seeded"), :count).by(1)
     expect(CheckPayee.find_by(name: "Treasurer of Guam")).to have_attributes(company_id: company.id, default_check_type: "grt", active: true)
 
     expect { seeder.call(apply: true) }.not_to change(CheckPayee, :count)
-    expect(seeder.call(apply: true)).to eq(created: [], existing: [ "Island Supply", "Treasurer of Guam" ], invalid: [])
+    expect(seeder.call(apply: true).except(:candidates)).to eq(created: [], existing: [ "Island Supply", "Treasurer of Guam" ], invalid: [])
   end
 
   it "leaves a deactivated or renamed-to-match saved payee as it is" do
     2.times { payment("Treasurer of Guam") }
     CheckPayee.create!(company: company, name: "treasurer of guam", active: false, deactivated_at: Time.current)
 
-    expect(seeder.call(apply: true)).to eq(created: [], existing: [ "Treasurer of Guam" ], invalid: [])
+    expect(seeder.call(apply: true).except(:candidates)).to eq(created: [], existing: [ "Treasurer of Guam" ], invalid: [])
     expect(CheckPayee.sole).to have_attributes(name: "treasurer of guam", active: false)
   end
 
@@ -70,14 +70,35 @@ RSpec.describe CheckPayees::Seeder do
     2.times { payment("Treasurer of Guam") }
     invalid = [ { name: long_name, payments: 2, errors: [ "Name is too long (maximum is 255 characters)" ] } ]
 
-    expect(seeder.call).to eq(created: [ "Treasurer of Guam" ], existing: [], invalid: invalid)
+    expect(seeder.call.except(:candidates)).to eq(created: [ "Treasurer of Guam" ], existing: [], invalid: invalid)
     expect(CheckPayee.count).to eq(0)
 
-    expect { expect(seeder.call(apply: true)).to eq(created: [ "Treasurer of Guam" ], existing: [], invalid: invalid) }
+    expect { expect(seeder.call(apply: true).except(:candidates)).to eq(created: [ "Treasurer of Guam" ], existing: [], invalid: invalid) }
       .to change(CheckPayee, :count).by(1)
     expect(CheckPayee.pluck(:name)).to eq([ "Treasurer of Guam" ])
     expect(AuditLog.where(action: "check_payees.seeded").sole.metadata).to include(
       "created" => [ "Treasurer of Guam" ], "invalid" => [ include("name" => long_name, "payments" => 2) ]
     )
+  end
+
+  it "returns the candidates it read under the lock, reading them once" do
+    2.times { payment("Treasurer of Guam") }
+    3.times { payment("Island Supply", check_type: "vendor", payment_period_type: "none") }
+    expect(seeder).to receive(:candidates).once.and_call_original
+
+    result = seeder.call(apply: true)
+
+    expect(result[:candidates].map(&:to_h)).to eq([
+      { name: "Island Supply", payments: 3, default_check_type: "vendor" },
+      { name: "Treasurer of Guam", payments: 2, default_check_type: "grt" }
+    ])
+    expect(AuditLog.where(action: "check_payees.seeded").sole.metadata.keys).to contain_exactly("created", "existing", "invalid")
+  end
+
+  it "takes the check write lock: organization before company" do
+    2.times { payment("Treasurer of Guam") }
+    expect(CheckWriteLock).to receive(:lock!).with(company_id: company.id).and_call_original
+
+    seeder.call
   end
 end

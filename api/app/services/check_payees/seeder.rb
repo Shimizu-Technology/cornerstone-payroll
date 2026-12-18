@@ -31,15 +31,20 @@ module CheckPayees
       end.sort_by { |candidate| [ -candidate.payments, candidate.name.downcase ] }
     end
 
-    # Returns { created: [names], existing: [names], invalid: [{ name:, payments:, errors: }] }.
-    # Without apply, :created lists the names that would be saved.
+    # Returns { created: [names], existing: [names], invalid: [{ name:, payments:, errors: }],
+    # candidates: [Candidate] }. Without apply, :created lists the names that
+    # would be saved. :candidates is the list read inside the same transaction
+    # (under the lock), so a report built from it matches what was saved.
     def call(apply: false)
-      result = { created: [], existing: [], invalid: [] }
+      result = { created: [], existing: [], invalid: [], candidates: [] }
       CheckPayee.transaction do
-        # Serialize seeding with saved-payee writes for this company.
-        Company.where(id: @company.id).lock.pick(:id)
+        # Serialize seeding with saved-payee writes for this company, in the
+        # check write lock order (organization, then company) so seeding
+        # can't deadlock with an organization transfer.
+        CheckWriteLock.lock!(company_id: @company.id)
         known = CheckPayee.where(company_id: @company.id).pluck(:name).to_set { |name| CheckPayee.name_key(name) }
-        candidates.each do |candidate|
+        result[:candidates] = candidates
+        result[:candidates].each do |candidate|
           if known.include?(CheckPayee.name_key(candidate.name))
             result[:existing] << candidate.name
             next
@@ -88,7 +93,7 @@ module CheckPayees
         record_type: "Company",
         record_id: @company.id,
         subject_name: @company.name,
-        metadata: { created: result[:created], existing: result[:existing], invalid: result[:invalid] }
+        metadata: result.slice(:created, :existing, :invalid)
       )
     end
   end
