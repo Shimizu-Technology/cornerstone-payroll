@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label';
 import { NumericInput } from '@/components/ui/numeric-input';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Select } from '@/components/ui/select';
 import { CheckLayoutEditor } from '@/components/checks/CheckLayoutEditor';
 import { checksApi, printerProfilesApi } from '@/services/api';
@@ -186,6 +187,9 @@ export function CheckSettingsPage() {
   const [autoCreateFitCheck, setAutoCreateFitCheck] = useState(false);
   const [nextCheckNumber, setNextCheckNumber] = useState('');
   const [nextCheckNumberSaving, setNextCheckNumberSaving] = useState(false);
+  // The change waiting on the in-app confirmation: the number typed and the one it replaces, as they were when asked.
+  const [nextCheckNumberConfirm, setNextCheckNumberConfirm] = useState<{ num: number; current: number | undefined; question: string } | null>(null);
+  const updateNextCheckNumberRef = useRef<HTMLButtonElement>(null);
   // Shown in the Check numbers card, next to the number it is about.
   // invalid: the message is about what is typed in the field.
   const [nextCheckNumberFeedback, setNextCheckNumberFeedback] = useState<{ tone: 'success' | 'error'; message: string; invalid?: boolean } | null>(null);
@@ -478,7 +482,12 @@ export function CheckSettingsPage() {
     }
   };
 
-  const handleUpdateNextCheckNumber = async () => {
+  // Access that ends under the confirmation drops the change, so it never comes back if access returns.
+  useEffect(() => {
+    if (!canManageClientCheckSettings) setNextCheckNumberConfirm(null);
+  }, [canManageClientCheckSettings]);
+
+  const handleUpdateNextCheckNumber = () => {
     if (!canManageClientCheckSettings) {
       setError('Changing the client check-number sequence requires permission for the selected client.');
       return;
@@ -497,7 +506,11 @@ export function CheckSettingsPage() {
     const question = current != null && num < current
       ? `Set the next check number back down from ${current} to ${num}? Future checks will start at ${num}.`
       : `Set the next check number to ${num}? Future checks will start at ${num}.`;
-    if (!window.confirm(question)) return;
+    setNextCheckNumberConfirm({ num, current, question });
+  };
+
+  const saveNextCheckNumber = async ({ num, current }: { num: number; current: number | undefined }) => {
+    setNextCheckNumberConfirm(null);
     setNextCheckNumberSaving(true);
     setNextCheckNumberFeedback(null);
     setError(null);
@@ -1500,6 +1513,7 @@ export function CheckSettingsPage() {
                 />
               </div>
               <Button
+                ref={updateNextCheckNumberRef}
                 variant="outline"
                 onClick={handleUpdateNextCheckNumber}
                 disabled={nextCheckNumberSaving}
@@ -1548,6 +1562,27 @@ export function CheckSettingsPage() {
       </div>
 
       <PdfPreview artifact={checkPreview} onClose={() => setCheckPreview(null)} />
+
+      <Dialog
+        open={Boolean(nextCheckNumberConfirm && canManageClientCheckSettings)}
+        onOpenChange={(open) => { if (!open) setNextCheckNumberConfirm(null); }}
+        returnFocusRef={updateNextCheckNumberRef}
+      >
+        {nextCheckNumberConfirm && (
+          <DialogContent className="w-full sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>Change the next check number?</DialogTitle>
+              <DialogDescription>{nextCheckNumberConfirm.question}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" onClick={() => setNextCheckNumberConfirm(null)}>Cancel</Button>
+              <Button type="button" onClick={() => void saveNextCheckNumber(nextCheckNumberConfirm)}>
+                Set to {nextCheckNumberConfirm.num}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        )}
+      </Dialog>
     </div>
   );
 }

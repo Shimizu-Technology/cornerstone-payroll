@@ -500,7 +500,7 @@ export const NAVIGATION_ENTRIES: readonly NavigationEntry[] = [
   },
   {
     id: 'saved-payees',
-    label: 'Saved payees',
+    label: 'Saved payees & templates',
     hint: 'Payees and payment templates',
     description: 'Names you pay often and templates for payments you make every month, quarter or year.',
     group: 'payroll',

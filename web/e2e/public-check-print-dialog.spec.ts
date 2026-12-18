@@ -508,12 +508,12 @@ test('Check printing setup sets the next check number back down, on desktop and 
     if (path.endsWith('/printer_profiles')) return route.fulfill({ json: { printer_profiles: [printerProfile], selections: [], active_printer_profile_id: 8 } });
     return route.fulfill({ json: {} });
   });
-  const questions: string[] = [];
-  page.on('dialog', (dialog) => { questions.push(dialog.message()); void dialog.accept(); });
+  // The change is confirmed in the app's own dialog, never a browser one.
+  const browserDialogs: string[] = [];
+  page.on('dialog', (dialog) => { browserDialogs.push(dialog.message()); void dialog.dismiss(); });
 
   for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
     nextNumber = 5005;
-    questions.length = 0;
     await page.setViewportSize(viewport);
     await page.goto('/check-settings');
     const card = page.locator('#check-numbers');
@@ -525,16 +525,20 @@ test('Check printing setup sets the next check number back down, on desktop and 
     await card.getByRole('button', { name: 'Update Next Number' }).click();
     await expect(card.getByRole('alert')).toHaveText('Use a whole number for the next check number, like 1041, with no decimals.');
     await expect(field).toHaveValue('1041.5');
-    expect(questions).toHaveLength(0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
 
     await field.fill('1041');
     await card.getByRole('button', { name: 'Update Next Number' }).click();
+    const confirm = page.getByRole('dialog', { name: 'Change the next check number?' });
+    await expect(confirm).toContainText('Set the next check number back down from 5005 to 1041? Future checks will start at 1041.');
+    await confirm.getByRole('button', { name: 'Set to 1041' }).click();
+    await expect(confirm).toHaveCount(0);
 
     await expect(card.getByRole('status')).toHaveText('Next check number changed from 5005 to 1041.');
-    expect(questions).toEqual(['Set the next check number back down from 5005 to 1041? Future checks will start at 1041.']);
     await expect(card.getByText('Current next number:')).toContainText('1041');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
+  expect(browserDialogs).toEqual([]);
   expect(requests).toEqual([
     { next_check_number: 1041, expected_next_check_number: 5005 },
     { next_check_number: 1041, expected_next_check_number: 5005 },
