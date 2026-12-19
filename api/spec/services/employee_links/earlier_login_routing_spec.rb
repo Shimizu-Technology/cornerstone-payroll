@@ -152,6 +152,21 @@ RSpec.describe "Employee app invites for a person with an earlier login", type: 
       expect(routing_audits("invite_refused_earlier_login").count).to eq(2)
     end
 
+    it "leaves a login from another organization out of the refusal audit" do
+      login = earlier_login!(role: :portal_employee)
+      elsewhere = create(:company)
+      create(:user, role: :client, company: elsewhere, name: "Drew Lopez", email: "drew.elsewhere@example.net",
+        clerk_id: "user_drew_elsewhere", invitation_status: "accepted")
+      employee.update_columns(email: "drew.elsewhere@example.net")
+
+      expect { invite!(employee, actor: manager, confirm_same_person_email: true) }
+        .to raise_error(EmployeeLinks::Invite::EarlierLoginRefused)
+
+      refusal = routing_audits("invite_refused_earlier_login").sole
+      expect(refusal.metadata).to include("earlier_login_ids" => [ login.id ])
+      expect(refusal.metadata).not_to have_key("matched_login_id")
+    end
+
     it "never lets staff confirm their own login onto a person who had another" do
       earlier_login!(role: :portal_employee)
       staff.update_columns(name: "Drew Lopez")

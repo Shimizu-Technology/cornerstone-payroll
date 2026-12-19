@@ -40,6 +40,8 @@ module EmployeeLinks
     EARLIER_LOGIN_CLOSED = "This employee's earlier employee app login was deactivated by an admin. " \
       "Reactivate it under Users first, then invite."
     EARLIER_LOGIN_CLOSED_CLIENT = "This employee's earlier employee app login was deactivated. Ask Cornerstone to invite them."
+    PHONE_LOGIN_REPLACED_CLIENT = "This employee's phone login was replaced by Cornerstone. Ask Cornerstone to invite them."
+    PHONE_LOGIN_REPLACED = "phone_login_replaced"
 
     def self.call(...)
       new(...).call
@@ -123,8 +125,9 @@ module EmployeeLinks
       earlier = earlier_logins
       return (check_email! if @delivery == "email") || current if earlier.empty?
 
-      if current && usable_login?(current) && (earlier.include?(current) || staff_confirmed_route?(current))
-        return audit_route!(current, "invite_kept_earlier_login", earlier)
+      if current && usable_login?(current)
+        return audit_route!(current, "invite_kept_earlier_login", earlier) if earlier.include?(current)
+        return audit_route!(current, "invite_routed_to_staff_confirmed_login", earlier) if staff_confirmed_route?(current)
       end
 
       if @delivery == "email"
@@ -148,10 +151,11 @@ module EmployeeLinks
       login = earlier.find { |candidate| usable_login?(candidate) }
       return audit_route!(login, "invite_kept_earlier_login", earlier) if login
 
-      # Every earlier login was deactivated by an admin. An employee-only one
-      # is reactivated under Users first; a client or staff login carries
-      # other access, so staff may start a new sign-up instead.
-      if staff_actor? && earlier.none?(&:portal_employee?)
+      # No earlier login can be used: each is a client or staff login an
+      # admin deactivated (it carries other access, so it isn't brought
+      # back), or a phone login Cornerstone replaced. Only staff start a new
+      # sign-up from here.
+      if staff_actor?
         audit_route!(nil, "invite_new_sign_up_by_staff", earlier)
         return
       end
@@ -185,15 +189,22 @@ module EmployeeLinks
 
     # Every login, in any role (employee-only, client, supervisor or staff),
     # that had a link to this employee record or a record it replaced: one
-    # the link was activated for, or an accepted one bound to it. The most
-    # recently linked first.
+    # the link was activated for, or an accepted one bound to it, and a
+    # phone login Cornerstone replaced (it keeps no Clerk account, but the
+    # person still had a login). The most recently linked first.
     def earlier_logins
       links = EmployeeAccountLink.where(company_id: @employee.company_id, employee_id: record_chain_ids,
         status: %w[active former revoked]).where.not(user_id: nil)
-      logins = User.where(id: links.where.not(activated_at: nil).select(:user_id))
-        .or(User.where(id: links.select(:user_id), invitation_status: "accepted"))
-        .where.not(clerk_id: nil).index_by(&:id)
+      used = links.where.not(activated_at: nil).select(:user_id)
+      logins = User.where(id: used).or(User.where(id: links.select(:user_id), invitation_status: "accepted"))
+        .where.not(clerk_id: nil)
+        .or(User.where(id: used, clerk_id: nil, deactivation_reason: PHONE_LOGIN_REPLACED))
+        .index_by(&:id)
       links.order(id: :desc).pluck(:user_id).uniq.filter_map { |id| logins[id] }
+    end
+
+    def replaced_phone_login?(login)
+      login.clerk_id.nil? && login.deactivation_reason == PHONE_LOGIN_REPLACED
     end
 
     # The login that uses the email on file, if any: one with a Clerk
@@ -253,14 +264,20 @@ module EmployeeLinks
     # Every earlier employee-only login is unusable: the case that was
     # always refused, with its message.
     def employee_only_logins_closed?(earlier)
-      employee_only = earlier.select(&:portal_employee?)
+      employee_only = earlier.select { |login| login.portal_employee? && !replaced_phone_login?(login) }
       employee_only.any? && employee_only.none? { |login| usable_login?(login) }
     end
 
     # The earlier rule's message wherever it applied; a client manager sees
-    # the other only for an earlier client or staff login.
+    # another only for the cases that were never refused before.
     def refuse_closed!(earlier)
-      message = staff_actor? || employee_only_logins_closed?(earlier) ? EARLIER_LOGIN_CLOSED : EARLIER_LOGIN_CLOSED_CLIENT
+      message = if staff_actor? || employee_only_logins_closed?(earlier)
+        EARLIER_LOGIN_CLOSED
+      elsif earlier.any? { |login| replaced_phone_login?(login) }
+        PHONE_LOGIN_REPLACED_CLIENT
+      else
+        EARLIER_LOGIN_CLOSED_CLIENT
+      end
       refuse!(message, "earlier_login_deactivated", earlier, nil)
     end
 
@@ -285,8 +302,14 @@ module EmployeeLinks
     end
 
     def refuse!(message, reason, earlier, matched)
-      audit = routing_audit("invite_refused_earlier_login", earlier, nil, reason: reason, matched_login_id: matched&.id)
+      audit = routing_audit("invite_refused_earlier_login", earlier, nil, reason: reason, matched_login_id: own_org_id(matched))
       raise EarlierLoginRefused.new(message, audit: audit)
+    end
+
+    # Audits name only logins in the company's own organization; another
+    # organization's login is never identified here.
+    def own_org_id(login)
+      login.id if login && login.organization_id == @employee.company.organization_id
     end
 
     def routing_audit(action, earlier, login, **extra)
@@ -295,7 +318,8 @@ module EmployeeLinks
         user: (@actor if @actor.is_a?(User)), organization_id: company.organization_id, company_id: company.id,
         action: "employee_links##{action}", record_type: "employees", record_id: @employee.id,
         subject_name: @employee.display_name, event_category: "security",
-        metadata: { delivery: @delivery, earlier_login_ids: earlier.map(&:id), routed_login_id: login&.id, **extra }.compact,
+        metadata: { delivery: @delivery, earlier_login_ids: earlier.filter_map { |earlier_login| own_org_id(earlier_login) },
+                    routed_login_id: own_org_id(login), **extra }.compact,
         ip_address: @request&.remote_ip || Current.ip_address, user_agent: @request&.user_agent || Current.user_agent,
         request_id: @request&.request_id || Current.request_id
       }
