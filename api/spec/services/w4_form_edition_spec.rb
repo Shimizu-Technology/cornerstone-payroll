@@ -66,22 +66,21 @@ RSpec.describe W4FormEdition do
       a_string_including("will vary depending on individual circumstances."))
   end
 
-  it "keeps the draft candidate out of the runtime registry and paper edition options" do
-    expect(described_class.for(2027)).to be_nil
-    expect { described_class.fetch(2027) }.to raise_error(KeyError)
-    expect(described_class.offered_on(Date.new(2026, 12, 2)).map(&:year)).to eq([ 2026 ])
-    expect(described_class.offered_on(Date.new(2027, 1, 4))).to be_empty
-    expect(W4PaperEntryService.editions_payload(as_of: Date.new(2027, 1, 4)).pluck(:year)).to eq([ 2026 ])
-  end
+  it "offers the final 2027 edition on paper from the IRS release date and electronically from January 1" do
+    expect(described_class.years).to eq([ 2026, 2027 ])
+    expect(described_class.for(2028)).to be_nil
+    expect { described_class.fetch(2028) }.to raise_error(KeyError)
 
-  it "offers the registered 2027 edition on paper in December and electronically from January 1" do
-    register_2027_w4_edition!
-    expect(W4PaperEntryService.editions_payload(as_of: Date.new(2026, 11, 30)).pluck(:year)).to eq([ 2026 ])
-    december_editions = W4PaperEntryService.editions_payload(as_of: Date.new(2026, 12, 1))
+    expect(W4PaperEntryService.editions_payload(as_of: Date.new(2026, 12, 18)).pluck(:year)).to eq([ 2026 ])
+    december_editions = W4PaperEntryService.editions_payload(as_of: Date.new(2026, 12, 19))
     expect(december_editions.pluck(:year)).to eq([ 2026, 2027 ])
-    expect(december_editions.last).to include(available_on: "2026-12-01", step3_child_amount: 2_300)
+    expect(december_editions.last).to include(available_on: "2026-12-19", step3_child_amount: 2_300)
+
+    expect(described_class.offered_on(Date.new(2026, 12, 19)).map(&:year)).to eq([ 2026 ])
     expect(described_class.offered_on(Date.new(2026, 12, 31)).map(&:year)).to eq([ 2026 ])
     expect(described_class.offered_on(Date.new(2027, 1, 1)).map(&:year)).to eq([ 2027 ])
+    expect(described_class.offered_on(Date.new(2027, 12, 31)).map(&:year)).to eq([ 2027 ])
+    expect(described_class.offered_on(Date.new(2028, 1, 3))).to be_empty
     editions = W4PaperEntryService.editions_payload(as_of: Date.new(2027, 1, 1))
     expect(editions.pluck(:year)).to eq([ 2026, 2027 ])
     expect(editions.last).to include(step3_child_amount: 2_300, exempt_renewal_deadline: "2028-02-15")
@@ -106,35 +105,121 @@ RSpec.describe W4FormEdition do
     end
   end
 
-  it "binds the 2027 employee text and metadata to the measured PDF" do
-    edition = register_2027_w4_edition!
-    pages = PDF::Reader.new(edition.template_path.to_s).pages
-    expect(edition).to have_attributes(year: 2027, available_on: Date.new(2027, 1, 1),
-      exempt_renewal_deadline: Date.new(2028, 2, 15), step3_child_amount: 2_300, page_count: pages.size)
-    expect(Digest::SHA256.file(edition.template_path).hexdigest).to eq(edition.template_sha256)
-    expect(edition.employee_text).to be_frozen
+  describe "2027 edition" do
+    let(:edition) { described_class.fetch(2027) }
+    let(:pages) { PDF::Reader.new(edition.template_path.to_s).pages }
 
-    copy = edition.employee_text
-    expect(text_in_box(pages.first, [ 94, 110, 576, 125 ])).to eq(edition.jurat)
-    expect(text_in_box(pages.first, [ 100, 128, 560, 145 ]).squish).to include(copy.fetch("exempt"))
-    left_instructions = text_in_box(pages[1], [ 35, 31, 305, 746 ]).squish
-    right_instructions = text_in_box(pages[1], [ 315, 31, 576, 746 ]).squish
-    exemption = copy.fetch("instructions").find { |paragraph| paragraph.start_with?("Exemption from withholding.") }
-    step3 = copy.fetch("instructions").find { |paragraph| paragraph.start_with?("Step 3.") }
-    expect(left_instructions).to include(exemption)
-    expect(right_instructions).to include(step3)
-    expect(exemption).to include("February 15, 2028")
-    expect(text_in_box(pages.first, [ 120, 299, 395, 330 ]).gsub(/(?: \.)+/, "").squish)
-      .to include(copy.fetch("credits").fetch("step3_children_credit"))
-    expect(pages[2].text.squish).to include(copy.fetch("jobs_worksheet").fetch("title"))
-    expect(pages[3].text.squish).to include(copy.fetch("deductions_worksheet").fetch("title"))
-    state_and_local_taxes = copy.fetch("deductions_worksheet").fetch("lines").find { |line| line.fetch("line") == "6b" }
-    expect(pdf_rows(pages[3]).join(" ").squish).to include(state_and_local_taxes.fetch("text"))
-    expect(copy.fetch("tables").map { |table| table.fetch("rows").length }).to eq([ 15, 14, 14 ])
+    # The 2027 form prints in columns, so text is read column by column, line by
+    # line, then unwrapped. Leader dots and the amount-column markers ("3(a) $",
+    # "1a $", "16 $") are print-only and are dropped, as in the electronic copy,
+    # as are the caution glyphs and page 1's short left-margin step labels.
+    def reading_text(page, columns: [ 0..612 ], above: nil, below: nil, margin_labels: false)
+      runs = page.runs(merge: true).select { |run| (above.nil? || run.y > above) && (below.nil? || run.y < below) }
+        .reject { |run| run.text.in?(%w[! ▲ CAUTION]) || (margin_labels && run.x < 90 && run.text.length < 20) }
+      lines = columns.flat_map do |range|
+        runs.select { |run| range.cover?(run.x) }.group_by { |run| run.y.round }.sort_by { |y, _| -y }
+          .map { |_, row| row.sort_by(&:x).map(&:text).join(" ").squish }
+      end
+      lines.filter_map do |line|
+        line = line.gsub(/(?: \.){2,}/, " ¶").sub(/ +¶(?: +(?:\d+[a-m]?|\d\([a-c]\)))?(?: +\$)*\z/, "")
+          .sub(/ +(?:\d+[a-m]?|\d\([a-c]\))(?: +\$)+\z/, "").delete("¶").squish
+        line unless line.match?(/\A(?:\d+[a-m]?|\d\([a-c]\))?(?: *\$)*\z|\A[{}]\z/)
+      end.reduce("") { |text, line| text.end_with?("-") ? text + line : "#{text} #{line}" }.squish
+    end
+
+    def y_of(page, text)
+      page.runs(merge: true).find { |run| run.text.include?(text) }.y
+    end
+
+    it "records the final form: Feb 15, 2028 exempt renewal, $2,300 per child, eight pages" do
+      expect(edition).to have_attributes(
+        available_on: Date.new(2027, 1, 1), paper_available_on: Date.new(2026, 12, 19), exempt_renewal_deadline: Date.new(2028, 2, 15),
+        step3_child_amount: 2_300, page_count: 8, source_url: "https://www.irs.gov/pub/irs-pdf/fw4.pdf",
+        template_sha256: "46313fcddfb5c3f0d842c79f9a511e1aa61f5c561f02f7f29ed8e55aa43c269f",
+        field_map: described_class::FIELDS_2027, jurat: described_class.fetch(2026).jurat)
+      expect(edition.exempt_renewal_deadline).to be_tuesday
+      expect(edition.exemption_expired_on?(Date.new(2028, 2, 15))).to be(false)
+      expect(edition.exemption_expired_on?(Date.new(2028, 2, 16))).to be(true)
+    end
+
+    it "is the registered final PDF, not a draft" do
+      expect(Digest::SHA256.file(edition.template_path).hexdigest).to eq(edition.template_sha256)
+      expect(pages.size).to eq(edition.page_count)
+      first = pages.first.text.squish
+      expect(first).to include("Form W-4 (2027) Created 12/17/26", "Cat. No. 10220Q", "OMB No. 1545-0074")
+      expect(first).not_to match(/draft/i)
+      expect(pages[1].text.squish).to eq("This page has been intentionally left blank.")
+      expect(pages[2].text).to include("You will need to\nsubmit a new Form W-4 by February 15, 2028.").or include("submit a new Form W-4 by February 15, 2028.")
+    end
+
+    it "matches the field map to the form's own widget rectangles" do
+      reader = PDF::Reader.new(edition.template_path.to_s)
+      rects = Array(reader.objects.deref(reader.pages.first.attributes[:Annots])).filter_map do |ref|
+        widget = reader.objects.deref(ref)
+        reader.objects.deref(widget[:Rect]).map { |value| value.round(3) } if widget[:Subtype] == :Widget
+      end
+      fields = described_class::FIELDS_2027.except(:signature, :signed_on, :nra_notation)
+      expect(rects).to match_array(fields.values.map { |rect| rect.map { |value| value.to_f.round(3) } })
+    end
+
+    it "binds every first-page string verbatim to the PDF, with the 2027 Step 3 and 4(a) wording" do
+      copy = edition.employee_text
+      expect(copy.keys).to eq(described_class.fetch(2026).employee_text.keys.insert(-4, "credits_worksheet"))
+      pdf_form = reading_text(pages.first, margin_labels: true)
+      strings = [ *copy.fetch("filing").fetch("options").values, copy.dig("filing", "caution"), copy.dig("filing", "tip"),
+        copy.dig("filing", "skip"), *copy.fetch("jobs").values_at("intro", "a", "b", "end"), *copy.fetch("credits").values,
+        *copy.fetch("adjustments").values, copy.fetch("exempt"), edition.jurat ]
+      strings.each { |text| expect(pdf_form).to include(text) }
+      expect(copy.dig("credits", "step3_children_credit")).to eq("(a) Multiply the number of qualifying children under age 17 by $2,300")
+      expect(copy.dig("credits", "w4_dependent_credit")).to eq(
+        "If you do not expect to claim any other credits, add the amounts from Steps 3(a) and 3(b) and enter the total here. " \
+        "Otherwise, use the Credits Worksheet on pages 5 and 6")
+      expect(copy.dig("adjustments", "w4_step4a_other_income")).to include(
+        "enter the total expected amount of other income here. This may include self-employment, interest, dividends, and retirement income")
+      expect(copy.dig("adjustments", "w4_step4b_deductions")).to include("Deductions Worksheet on page 7")
+      expect(copy.fetch("exempt")).to eq(
+        "I claim exemption from withholding for 2027, and I certify that I meet both of the conditions for exemption for 2027. " \
+        "See Exemption from withholding on page 3. I understand I will need to submit a new Form W-4 for 2028")
+    end
+
+    it "keeps instructions, worksheets, privacy and tables verbatim on their pages" do
+      copy = edition.employee_text
+      split = 300
+      title_y = y_of(pages[3], "Multiple Jobs Worksheet (Keep")
+      instructions = [ reading_text(pages[2], columns: [ 0...split, split..612 ], below: y_of(pages[2], "Keep for your records") - 1),
+        reading_text(pages[3], columns: [ 0...split, split..612 ], above: title_y, below: y_of(pages[3], "Form W-4 (2027)") - 1) ]
+        .join(" ").sub("Specific Instructions (continued) ", "")
+      (copy.fetch("instructions") - [ "CAUTION" ]).each { |paragraph| expect(instructions).to include(paragraph) }
+      expect(copy.fetch("instructions")).to include(a_string_ending_with("submit a new Form W-4 by February 15, 2028."),
+        a_string_including("use the Credits Worksheet on pages 5 and 6. Enter in Step 3 the amount from the Credits Worksheet, line 16."))
+
+      privacy_y = y_of(pages[6], "Privacy Act and Paperwork")
+      { "jobs_worksheet" => [ [ pages[3], { below: title_y + 1 } ] ],
+        "credits_worksheet" => [ [ pages[4], {} ], [ pages[5], {} ] ],
+        "deductions_worksheet" => [ [ pages[6], { above: privacy_y + 1 } ] ] }.each do |key, parts|
+        worksheet = copy.fetch(key)
+        prose = parts.map { |page, bounds| reading_text(page, **bounds) }.join(" ")
+        expect(prose).to include(worksheet.fetch("title"), *worksheet.fetch("instructions"))
+        worksheet.fetch("lines").each do |line|
+          line.fetch("text").split("\n").each do |part|
+            expect(prose).to include(part), "#{key} line #{line['line']} differs from the PDF: #{part.inspect}"
+          end
+        end
+      end
+      expect(copy.dig("credits_worksheet", "lines").pluck("line").last).to eq("16")
+      expect(copy.dig("deductions_worksheet", "lines").find { |line| line["line"] == "9" }.fetch("text").count("•")).to eq(4)
+      expect(copy.dig("jobs_worksheet", "lines").first.fetch("text")).to include("table on page 8")
+
+      privacy = reading_text(pages[6], columns: [ 0...306, 306..612 ], below: privacy_y + 1)
+      copy.fetch("privacy").each { |paragraph| expect(privacy).to include(paragraph) }
+      expect(copy.fetch("privacy").size).to eq(4)
+      expect(copy.fetch("tables").map { |table| table.fetch("rows").length }).to eq([ 15, 14, 14 ])
+      expect(copy.dig("tables", 0, "rows", 0)).to eq("range" => "$0 - 9,999", "values" => [ 0, 0, 380, 850, 850, 1010, 1020, 1020, 1020, 1020, 1020, 1020 ])
+    end
   end
 
   it "prints 2027 entries inside the measured first-page fields and retains the IRS instructions" do
-    edition = register_2027_w4_edition!
+    edition = W4FormEdition.fetch(2027)
     source = PDF::Reader.new(edition.template_path.to_s)
     source_page = source.pages.first
     widget_rects = source_page.objects.deref(source_page.attributes.fetch(:Annots)).filter_map do |ref|
@@ -144,7 +229,8 @@ RSpec.describe W4FormEdition do
     widget_fields = %i[first_names last_name address locality ssn single married head_of_household multiple_jobs
       step3_children_credit step3_other_dependents_credit w4_dependent_credit w4_step4a_other_income
       w4_step4b_deductions additional_withholding exempt employer hire_date ein]
-    expect(edition.field_map.values_at(*widget_fields)).to eq(widget_rects)
+    expect(edition.field_map.values_at(*widget_fields).map { |rect| rect.map { |value| value.to_f.round(3) } })
+      .to eq(widget_rects.map { |rect| rect.map { |value| value.round(3) } })
 
     entries = {
       first_name: "Avery", middle_initial: "J", last_name: "Sample", address_line1: "46 Example Lane",
@@ -157,7 +243,7 @@ RSpec.describe W4FormEdition do
       typed_name: "Avery J Sample").generate
     pdf = PDF::Reader.new(StringIO.new(bytes))
 
-    expect(pdf.page_count).to eq(5)
+    expect(pdf.page_count).to eq(8)
     expect(pdf.pages.map { |page| page.attributes[:Annots] }).to all(be_nil)
     expect(pdf.pages.first.text).to match(/Form\s*W-4\s+\(2027\)/)
     expect(pdf.pages.drop(1).map(&:text)).to eq(source.pages.drop(1).map(&:text))

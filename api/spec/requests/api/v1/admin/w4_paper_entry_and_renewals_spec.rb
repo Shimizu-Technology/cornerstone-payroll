@@ -446,7 +446,8 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
     end
 
     context "with a 2027 paper form received in December" do
-      let(:received_on) { Date.new(2026, 12, 18) }
+      # The final 2027 form went up on irs.gov on December 19, 2026 (Guam).
+      let(:received_on) { Date.new(2026, 12, 19) }
       let(:effective_on) { Date.new(2027, 1, 1) }
       let(:entry) do
         {
@@ -466,11 +467,10 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       end
 
       around do |example|
-        travel_to(Time.utc(2026, 12, 18, 2)) { example.run }
+        travel_to(Time.utc(2026, 12, 19, 2)) { example.run }
       end
 
       it "offers the 2027 amount and applies the election from the first 2027 paycheck" do
-        register_2027_w4_edition!
         prior = employee.w4_election_on(december_payroll.pay_date)
         january_pay_date = january_payroll.pay_date
 
@@ -513,7 +513,6 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
       end
 
       it "counts a December exempt claim as a timely renewal in February" do
-        register_2027_w4_edition!
         prior = employee.employee_w4_elections.create!(
           company: company, source: "paper", receipt_method: "paper", received_on: Date.new(2026, 2, 1),
           effective_on: Date.new(2026, 2, 1), w4_signed_on: Date.new(2026, 2, 1), w4_form_version: 2026,
@@ -542,7 +541,6 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
     end
 
     it "keeps an exempt election in force across February 16 when staff record a timely paper renewal" do
-      register_2027_w4_edition!
       deadline = Date.new(2027, 2, 16)
       prior = employee.employee_w4_elections.create!(
         company: company, source: "paper", receipt_method: "paper", received_on: Date.new(2026, 2, 1),
@@ -574,7 +572,6 @@ RSpec.describe "Staff paper W-4 entry and exempt renewal list", type: :request d
     end
 
     it "lapses an unrenewed 2026 exempt claim at Guam midnight after February 16, not at UTC midnight" do
-      register_2027_w4_edition!
       employee.employee_w4_elections.create!(
         company: company, source: "paper", receipt_method: "paper", received_on: Date.new(2026, 2, 1),
         effective_on: Date.new(2026, 2, 1), w4_signed_on: Date.new(2026, 2, 1), w4_form_version: 2026,

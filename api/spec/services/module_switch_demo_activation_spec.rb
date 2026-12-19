@@ -214,7 +214,7 @@ RSpec.describe "ModuleSwitch demo activation", type: :request do
     end
 
     it "keeps both Harbor Finch signing gates ready when Guam rolls into the 2027 edition" do
-      edition = register_2027_w4_edition!
+      edition = W4FormEdition.fetch(2027)
       allow(ENV).to receive(:[]).and_call_original
       allow(ENV).to receive(:[]).with(AssistedW4ProxyIp::SECRET_ENV).and_return("test-proxy-secret")
 

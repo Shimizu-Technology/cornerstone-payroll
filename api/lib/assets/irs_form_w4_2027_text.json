@@ -5,29 +5,29 @@
       "married": "Married filing jointly or Qualifying surviving spouse",
       "head_of_household": "Head of household (Check only if you’re unmarried and pay more than half the costs of keeping up a home for yourself and a qualifying individual.)"
     },
-    "caution": "Caution: To claim certain credits or deductions on your tax return, you (and/or your spouse if married filing jointly) are required to have a social security number valid for employment. See page 2 for more information.",
+    "caution": "Caution: To claim certain credits or deductions on your tax return, you (and/or your spouse if married filing jointly) are required to have a social security number valid for employment. See pages 3 and 4 for more information.",
     "tip": "TIP: Consider using the estimator at www.irs.gov/W4App to determine the most accurate withholding for the rest of the year if you: are completing this form after the beginning of the year; expect to work only part of the year; or have changes during the year in your marital status, number of jobs for you (and/or your spouse if married filing jointly), dependents, other income (not from jobs), deductions, or credits. Have your most recent pay stub(s) from this year available when using the estimator. At the beginning of next year, use the estimator again to recheck your withholding.",
-    "skip": "Complete Steps 2–4 ONLY if they apply to you; otherwise, skip to Step 5. See page 2 for more information on each step, who can claim exemption from withholding, and when to use the estimator at www.irs.gov/W4App."
+    "skip": "Complete Steps 2–4 ONLY if they apply to you; otherwise, skip to Step 5. See pages 3 and 4 for more information on each step, who can claim exemption from withholding, and when to use the estimator at www.irs.gov/W4App."
   },
   "jobs": {
     "intro": "Complete this step if you (1) hold more than one job at a time, or (2) are married filing jointly and your spouse also works. The correct amount of withholding depends on income earned from all of these jobs. Do only one of the following.",
     "a": "(a) Use the estimator at www.irs.gov/W4App for the most accurate withholding for this step (and Steps 3–4). If you or your spouse have self-employment income, use this option; or",
-    "b": "(b) Use the Multiple Jobs Worksheet on page 3 and enter the result in Step 4(c) below; or",
+    "b": "(b) Use the Multiple Jobs Worksheet on page 4 and enter the result in Step 4(c) below; or",
     "c": "(c) If there are only two jobs total, you may check this box. Do the same on Form W-4 for the other job. This option is generally more accurate than Step 2(b) if pay at the lower paying job is more than half of the pay at the higher paying job. Otherwise, Step 2(b) is more accurate.",
     "end": "Complete Steps 3–4(b) on Form W-4 for only ONE of these jobs. Leave those steps blank for the other jobs. (Your withholding will be most accurate if you complete Steps 3–4(b) on the Form W-4 for the highest paying job.)"
   },
   "credits": {
     "intro": "If your total income will be $200,000 or less ($400,000 or less if married filing jointly):",
-    "step3_children_credit": "(a) Multiply the number of qualifying children under age 17 by $X,XXX",
+    "step3_children_credit": "(a) Multiply the number of qualifying children under age 17 by $2,300",
     "step3_other_dependents_credit": "(b) Multiply the number of other dependents by $500",
-    "w4_dependent_credit": "Add the amounts from Steps 3(a) and 3(b), plus the amount for other credits. Enter the total here"
+    "w4_dependent_credit": "If you do not expect to claim any other credits, add the amounts from Steps 3(a) and 3(b) and enter the total here. Otherwise, use the Credits Worksheet on pages 5 and 6"
   },
   "adjustments": {
-    "w4_step4a_other_income": "(a) Other income (not from jobs). If you want tax withheld for other income you expect this year that won’t have withholding, enter the amount of other income here. This may include interest, dividends, and retirement income.",
-    "w4_step4b_deductions": "(b) Deductions. Use the Deductions Worksheet on page 4 to determine the amount of deductions you may claim, which will reduce your withholding. (If you skip this line, your withholding will be based on the standard deduction.) Enter the result here",
+    "w4_step4a_other_income": "(a) Other income (not from jobs). If you want tax withheld for other income you expect this year that won’t have withholding, enter the total expected amount of other income here. This may include self-employment, interest, dividends, and retirement income",
+    "w4_step4b_deductions": "(b) Deductions. Use the Deductions Worksheet on page 7 to determine the amount of deductions you may claim, which will reduce your withholding. (If you skip this line, your withholding will be based on the standard deduction.) Enter the result here",
     "additional_withholding": "(c) Extra withholding. Enter any additional tax you want withheld each pay period"
   },
-  "exempt": "I claim exemption from withholding for 2027, and I certify that I meet both of the conditions for exemption for 2027. See Exemption from withholding on page 2. I understand I will need to submit a new Form W-4 for 2028",
+  "exempt": "I claim exemption from withholding for 2027, and I certify that I meet both of the conditions for exemption for 2027. See Exemption from withholding on page 3. I understand I will need to submit a new Form W-4 for 2028",
   "instructions": [
     "General Instructions",
     "Section references are to the Internal Revenue Code unless otherwise noted.",
@@ -44,17 +44,19 @@
     "4. Receive dividends, capital gains, social security, bonuses, or business income, or are subject to the Additional Medicare Tax or Net Investment Income Tax; or",
     "5. Prefer the most accurate withholding for multiple job situations.",
     "TIP: Have your most recent pay stub(s) from this year available when using the estimator to account for federal income tax that has already been withheld this year. At the beginning of next year, use the estimator again to recheck your withholding.",
-    "Self-employment. Generally, you will owe both income and self-employment taxes on any self-employment income you receive separate from the wages you receive as an employee. If you want to pay these taxes through withholding from your wages, use the estimator at www.irs.gov/W4App to figure the amount to have withheld.",
+    "Self-employment. Generally, you will owe both income and self-employment taxes on any self-employment income you receive separate from the wages you receive as an employee. If you want to pay these taxes through withholding from your wages, using the estimator at www.irs.gov/W4App is the most accurate way to figure the amount to have withheld.",
+    "If you do not want to use the estimator, you can instead add your self-employment income to Step 4(a). Then, use the Self-Employment Tax and Deduction Worksheet in Form 1040-ES to estimate your self-employment tax. The most recent version is available at www.irs.gov/pub/irs-pdf/f1040es.pdf. Use the worksheet for 2027 once it becomes available. Divide the amount on line 10 of that worksheet by the number of pay periods per year for the job for which you are completing this Form W-4. (For example, if you are paid every other week, divide the amount on line 10 of that worksheet by 26.) Add the result to the amount you enter in Step 4(c) of this Form W-4. Also, add the amount on line 11 of the Self-Employment Tax and Deduction Worksheet to the amount you enter on line 5 of the Step 4(b) Deductions Worksheet.",
     "Nonresident alien. If you’re a nonresident alien, see Notice 1392, Supplemental Form W-4 Instructions for Nonresident Aliens, before completing this form.",
     "Specific Instructions",
-    "Step 1(c). Check your anticipated filing status. This will determine the standard deduction and tax rates used to compute your withholding.",
+    "Step 1(c). Check your anticipated filing status. This will determine the standard deduction and tax rates used to compute your withholding. For more information, see Pub. 501, Dependents, Standard Deduction, and Filing Information.",
     "Step 2. Use this step if you (1) have more than one job at the same time, or (2) are married filing jointly and you and your spouse both work. Submit a separate Form W-4 for each job. Option (a) most accurately calculates the additional tax you need to have withheld, while option (b) does so with a little less accuracy.",
     "Instead, if you (and your spouse) have a total of only two jobs, you may check the box in option (c). The box must also be checked on the Form W-4 for the other job. If the box is checked, the standard deduction and tax brackets will be cut in half for each job to calculate withholding. This option is accurate for jobs with similar pay; otherwise, more tax than necessary may be withheld, and this extra amount of tax withheld will be larger the greater the difference in pay is between the two jobs.",
     "CAUTION",
     "Multiple jobs. Complete Steps 3 through 4(b) on only one Form W-4. Withholding will be most accurate if you do this on the Form W-4 for the highest paying job.",
-    "Step 3. This step provides instructions for determining the amount of the child tax credit and the credit for other dependents that you may be able to claim when you file your tax return. To qualify for the child tax credit, the child must be under age 17 as of December 31, must be your dependent who generally lives with you for more than half the year, and must have the required social security number. You (and/or your spouse if married filing jointly) must have the required social security number to claim certain credits. You may be able to claim a credit for other dependents for whom a child tax credit can’t be claimed, such as an older child or a qualifying relative. For additional eligibility requirements for these credits, see Pub. 501, Dependents, Standard Deduction, and Filing Information. You can also include other tax credits for which you are eligible in this step, such as the foreign tax credit, the education tax credits, and the federal scholarship tax credit. To do so, add an estimate of the amount for the year to your credits for dependents and enter the total amount in Step 3. Including these credits will increase your paycheck and reduce the amount of any refund you may receive when you file your tax return.",
+    "Step 3. Steps 3(a) and 3(b) provide instructions for determining the amount of the child tax credit and the credit for other dependents that you may be able to claim when you file your tax return. To qualify for the child tax credit, the child must be under age 17 as of December 31, must be your dependent who generally lives with you for more than half the year, and must have the required social security number. You (and/or your spouse if married filing jointly) must have the required social security number to claim certain credits. You may be able to claim a credit for other dependents for whom a child tax credit can’t be claimed, such as an older child or a qualifying relative. For additional eligibility requirements for these credits, see Pub. 501. If you do not expect to claim other tax credits this year, add the amounts from Steps 3(a) and 3(b) and enter the total in Step 3.",
+    "If you expect to claim other tax credits this year, such as the foreign tax credit, education tax credits, or the federal scholarship tax credit for certain contributions to scholarship-granting organizations, use the Credits Worksheet on pages 5 and 6. Enter in Step 3 the amount from the Credits Worksheet, line 16. Including credits will increase your paycheck and reduce the amount of any refund you may receive when you file your tax return. For more information, see Pub. 505.",
     "Step 4.",
-    "Step 4(a). Enter in this step the total of your other estimated income for the year, if any. You shouldn’t include income from any jobs or self-employment. If you complete Step 4(a), you likely won’t have to make estimated tax payments for that income. If you prefer to pay estimated tax rather than having tax on other income withheld from your paycheck, see Form 1040-ES, Estimated Tax for Individuals.",
+    "Step 4(a). Enter in this step the total of your other estimated income for the year, if any. You shouldn’t include income from any jobs as an employee, but you may include self-employment income. If you complete Step 4(a), you likely won’t have to make estimated tax payments for that income. If you prefer to pay estimated tax rather than having tax on other income withheld from your paycheck, see Form 1040-ES, Estimated Tax for Individuals.",
     "Step 4(b). Enter in this step the amount from the Deductions Worksheet, line 15, if you expect to claim deductions other than the basic standard deduction on your 2027 tax return and want to reduce your withholding to account for these deductions. This includes both itemized deductions and other deductions such as for qualified tips, overtime compensation, and passenger vehicle loan interest; student loan interest; IRAs; and seniors. You (and/or your spouse if married filing jointly) must have the required social security number to claim certain deductions. For additional eligibility requirements, see Pub. 501.",
     "Step 4(c). Enter in this step any additional tax you want withheld from your pay each pay period, including any amounts from the Multiple Jobs Worksheet, line 4. Entering an amount here will reduce your paycheck and will either increase your refund or reduce any amount of tax that you owe when you file your tax return."
   ],
@@ -67,7 +69,7 @@
     "lines": [
       {
         "line": "1",
-        "text": "Two jobs. If you have two jobs or you’re married filing jointly and you and your spouse each have one job, find the amount from the appropriate table on page 5. Using the “Higher Paying Job” row and the “Lower Paying Job” column, find the value at the intersection of the two household salaries and enter that value on line 1. Then, skip to line 3",
+        "text": "Two jobs. If you have two jobs or you’re married filing jointly and you and your spouse each have one job, find the amount from the appropriate table on page 8. Using the “Higher Paying Job” row and the “Lower Paying Job” column, find the value at the intersection of the two household salaries and enter that value on line 1. Then, skip to line 3",
         "input": true
       },
       {
@@ -77,22 +79,22 @@
       },
       {
         "line": "2a",
-        "text": "Find the amount from the appropriate table on page 5 using the annual wages from the highest paying job in the “Higher Paying Job” row and the annual wages for your next highest paying job in the “Lower Paying Job” column. Find the value at the intersection of the two household salaries and enter that value on line 2a",
+        "text": "Find the amount from the appropriate table on page 8 using the annual wages from the highest paying job in the “Higher Paying Job” row and the annual wages for your next highest paying job in the “Lower Paying Job” column. Find the value at the intersection of the two household salaries and enter that value on line 2a",
         "input": true
       },
       {
         "line": "2b",
-        "text": "Add the annual wages of the two highest paying jobs from line 2a together and use the total as the wages in the “Higher Paying Job” row and use the annual wages for your third job in the “Lower Paying Job” column to find the amount from the appropriate table on page 5 and enter this amount on line 2b",
+        "text": "Add the annual wages of the two highest paying jobs from line 2a together and use the total as the wages in the “Higher Paying Job” row and use the annual wages for your third job in the “Lower Paying Job” column to find the amount from the appropriate table on page 8 and enter this amount on line 2b",
         "input": true
       },
       {
         "line": "2c",
-        "text": "Add the amounts from lines 2a and 2b and enter the result on line 2c",
+        "text": "Add lines 2a and 2b and enter the result on line 2c",
         "input": false
       },
       {
         "line": "3",
-        "text": "Enter the number of pay periods per year for the highest paying job. For example, if that job pays weekly, enter 52; if it pays every other week, enter 26; if it pays monthly, enter 12, etc",
+        "text": "Enter the number of pay periods per year for the highest paying job. For example, if that job pays weekly, enter 52; if it pays every other week, enter 26; if it pays monthly, enter 12, etc.",
         "input": true
       },
       {
@@ -102,10 +104,268 @@
       }
     ]
   },
+  "credits_worksheet": {
+    "title": "Step 3—Credits Worksheet (Keep for your records.)",
+    "instructions": [
+      "If you are married filing separately, you may not be eligible for certain credits. For more information about who qualifies for each credit, see the publication, instructions, or webpage listed for that credit."
+    ],
+    "lines": [
+      {
+        "line": "1",
+        "text": "Child tax credit and credit for other dependents (See Pub. 501.)",
+        "input": false
+      },
+      {
+        "line": "1a",
+        "text": "Child tax credit. Enter the amount you would have entered in Step 3(a) of Form W-4",
+        "input": true
+      },
+      {
+        "line": "1b",
+        "text": "Credit for other dependents. Enter the amount you would have entered in Step 3(b) of Form W-4",
+        "input": true
+      },
+      {
+        "line": "2",
+        "text": "Add lines 1a and 1b. Enter the result here",
+        "input": false
+      },
+      {
+        "line": "3",
+        "text": "Earned income credit (See Pub. 596.)\nReminder: You cannot claim the earned income credit if you have more than $12,600 of investment income from sources such as interest, dividends, capital gains, or rents and royalties not from your trade or business.",
+        "input": false
+      },
+      {
+        "line": "3a",
+        "text": "Enter your estimated total earned income for the year. If married filing jointly, include your spouse’s estimated total earned income",
+        "input": true
+      },
+      {
+        "line": "3b",
+        "text": "Enter:\n• $8,960 if you have no qualifying children\n• $13,450 if you have one qualifying child\n• $18,880 if you have two qualifying children\n• $18,880 if you have three or more qualifying children",
+        "input": true
+      },
+      {
+        "line": "3c",
+        "text": "Enter the smaller of lines 3a and 3b",
+        "input": false
+      },
+      {
+        "line": "3d",
+        "text": "Enter:\n• 7.65% (0.0765) if you have no qualifying children\n• 34% (0.34) if you have one qualifying child\n• 40% (0.40) if you have two qualifying children\n• 45% (0.45) if you have three or more qualifying children",
+        "input": true
+      },
+      {
+        "line": "3e",
+        "text": "Multiply line 3c by line 3d. Enter the result here",
+        "input": false
+      },
+      {
+        "line": "3f",
+        "text": "Enter:\n• $11,210 if you have no qualifying children and are not married filing jointly\n• $18,730 if you have no qualifying children and are married filing jointly\n• $24,660 if you have one or more qualifying children and are not married filing jointly\n• $32,170 if you have one or more qualifying children and are married filing jointly",
+        "input": true
+      },
+      {
+        "line": "3g",
+        "text": "Enter your estimated total income for the year. If married filing jointly, include your spouse’s estimated total income",
+        "input": true
+      },
+      {
+        "line": "3h",
+        "text": "Enter the larger of line 3a or line 3g",
+        "input": false
+      },
+      {
+        "line": "3i",
+        "text": "If line 3h is equal to or less than line 3f, skip to line 4 and enter the amount from line 3e on line 4. Otherwise, go to line 3j",
+        "input": false
+      },
+      {
+        "line": "3j",
+        "text": "Subtract line 3f from line 3h",
+        "input": false
+      },
+      {
+        "line": "3k",
+        "text": "Enter:\n• 7.65% (0.0765) if you have no qualifying children\n• 15.98% (0.1598) if you have one qualifying child\n• 21.06% (0.2106) if you have two or more qualifying children",
+        "input": true
+      },
+      {
+        "line": "3l",
+        "text": "Multiply line 3j by line 3k. Enter the result here",
+        "input": false
+      },
+      {
+        "line": "3m",
+        "text": "Subtract line 3l from line 3e. If less than zero, enter -0-. Enter the result here and on line 4",
+        "input": false
+      },
+      {
+        "line": "4",
+        "text": "This is an estimate of your earned income credit. If less than zero, enter -0-",
+        "input": false
+      },
+      {
+        "line": "5",
+        "text": "Federal scholarship tax credit (See www.irs.gov/FSTC.)",
+        "input": false
+      },
+      {
+        "line": "5a",
+        "text": "If you are a U.S. citizen or resident, enter the amount you expect to donate to a scholarship-granting organization this year. Do not include any amount you expect to use to claim a state tax credit for the contribution",
+        "input": true
+      },
+      {
+        "line": "5b",
+        "text": "Enter the smaller of line 5a or $1,700",
+        "input": false
+      },
+      {
+        "line": "5c",
+        "text": "If you are married filing jointly and your spouse is a U.S. citizen or resident, enter the amount your spouse expects to donate to a scholarship-granting organization this year. Do not include any amount your spouse expects to use to claim a state tax credit for the contribution",
+        "input": true
+      },
+      {
+        "line": "5d",
+        "text": "Enter the smaller of line 5c or $1,700",
+        "input": false
+      },
+      {
+        "line": "6",
+        "text": "Add lines 5b and 5d. Enter the result here",
+        "input": false
+      },
+      {
+        "line": "7",
+        "text": "Foreign tax credit. Enter an estimate of the foreign tax credit that you plan to claim. (See Pub. 514.)",
+        "input": true
+      },
+      {
+        "line": "8",
+        "text": "American opportunity credit (See Pub. 970.)\nReminder: You cannot claim the American opportunity credit and the lifetime learning credit for the same student in the same tax year. If you are claiming the American opportunity credit for more than two students, repeat lines 8a through 8f separately for each additional student. Add lines 8f for all of the students. Enter the total on line 9.",
+        "input": false
+      },
+      {
+        "line": "8a",
+        "text": "If your total income for the year will be less than $80,000 ($160,000 if married filing jointly), enter the adjusted qualified education expenses you expect to use to claim the American opportunity credit",
+        "input": true
+      },
+      {
+        "line": "8b",
+        "text": "Enter the smaller of line 8a or $2,000",
+        "input": false
+      },
+      {
+        "line": "8c",
+        "text": "Enter the smaller of line 8a or $4,000",
+        "input": false
+      },
+      {
+        "line": "8d",
+        "text": "Subtract $2,000 from line 8c. If zero or less, enter -0-",
+        "input": false
+      },
+      {
+        "line": "8e",
+        "text": "Multiply line 8d by 25% (0.25). Enter the result here",
+        "input": false
+      },
+      {
+        "line": "8f",
+        "text": "Add lines 8b and 8e. Enter the result here",
+        "input": false
+      },
+      {
+        "line": "9",
+        "text": "Add line 8f for Student 1 and Student 2. Enter the result here",
+        "input": false
+      },
+      {
+        "line": "10",
+        "text": "Lifetime learning credit (See Pub. 970.)\nReminder: You cannot claim the American opportunity credit and the lifetime learning credit for the same student in the same tax year.",
+        "input": false
+      },
+      {
+        "line": "10a",
+        "text": "If your total income for the year will be less than $80,000 ($160,000 if married filing jointly), enter the adjusted qualified education expenses you expect to use to claim the lifetime learning credit",
+        "input": true
+      },
+      {
+        "line": "10b",
+        "text": "Enter the smaller of line 10a or $10,000",
+        "input": false
+      },
+      {
+        "line": "11",
+        "text": "Multiply line 10b by 20% (0.20). Enter the result here",
+        "input": false
+      },
+      {
+        "line": "12",
+        "text": "Credit for child and dependent care expenses (See Pub. 503.)",
+        "input": false
+      },
+      {
+        "line": "12a",
+        "text": "Enter your estimated qualified expenses for the year for the care of your qualifying child(ren) or dependent(s). Do not include expenses paid by your employer or your spouse’s employer. If you are self-employed or a partner, do not include amounts you receive from your sole proprietorship or partnership under a dependent care assistance program",
+        "input": true
+      },
+      {
+        "line": "12b",
+        "text": "Enter $3,000 if you have one qualifying child or dependent. Enter $6,000 if you have two or more qualifying children or dependents",
+        "input": true
+      },
+      {
+        "line": "12c",
+        "text": "Enter your dependent care expenses your employer (or your spouse’s employer, if married filing jointly) paid under a dependent care assistance program, including amounts paid through salary reduction (pre-tax deductions from your wages or your spouse’s wages)",
+        "input": true
+      },
+      {
+        "line": "12d",
+        "text": "Subtract line 12c from line 12b. If zero or less, enter -0-",
+        "input": false
+      },
+      {
+        "line": "12e",
+        "text": "Enter an estimate of your total earned income for the year",
+        "input": true
+      },
+      {
+        "line": "12f",
+        "text": "If married filing jointly, enter an estimate of your spouse’s total earned income for the year. Otherwise, enter the amount from line 12e",
+        "input": true
+      },
+      {
+        "line": "12g",
+        "text": "Enter the smallest of lines 12a, 12d, 12e, and 12f",
+        "input": false
+      },
+      {
+        "line": "13",
+        "text": "Multiply line 12g by 20% (0.20). Enter the result here",
+        "input": false
+      },
+      {
+        "line": "14",
+        "text": "Adoption credit. If your total income is less than $273,680, enter your qualified adoption expenses, up to $18,250 per eligible child. (See the Instructions for Form 8839.)",
+        "input": true
+      },
+      {
+        "line": "15",
+        "text": "Other credits. Enter an estimate for any other tax credits that you plan to claim this year. (See Table 1-2 in Pub. 505.)",
+        "input": true
+      },
+      {
+        "line": "16",
+        "text": "Add lines 2, 4, 6, 7, 9, 11, 13, 14, and 15. Enter the result here and in Step 3 of Form W-4",
+        "input": false
+      }
+    ]
+  },
   "deductions_worksheet": {
     "title": "Step 4(b)—Deductions Worksheet (Keep for your records.)",
     "instructions": [
-      "See the Instructions for Schedule 1-A (Form 1040) for more information about whether you qualify for the deductions on lines 1a, 1b, 1c, 3a, and 3b."
+      "See the Instructions for Schedule 1-A (Form 1040) to find out if you qualify for the deductions on lines 1a, 1b, 1c, 3a, and 3b. If you are married filing separately, enter -0- on lines 1a, 1b, 3a, and 3b."
     ],
     "lines": [
       {
@@ -190,7 +450,7 @@
       },
       {
         "line": "7",
-        "text": "Add lines 6a, 6b, 6c, 6d, and 6e. Enter the result here",
+        "text": "Add lines 6a through 6e. Enter the result here. If the result is zero, skip lines 8 and 9 and enter -0- on line 10",
         "input": false
       },
       {
@@ -210,7 +470,7 @@
       },
       {
         "line": "9",
-        "text": "Enter:\n• $XXX,XXX if you’re married filing jointly or a qualifying surviving spouse\n• $XXX,XXX if you’re single or head of household\n• $XXX,XXX if you’re married filing separately",
+        "text": "Enter:\n• $793,650 if you’re married filing jointly or a qualifying surviving spouse\n• $661,375 if you’re single\n• $661,350 if you’re head of household\n• $396,825 if you’re married filing separately",
         "input": true
       },
       {
@@ -220,12 +480,12 @@
       },
       {
         "line": "11",
-        "text": "Standard deduction.\nEnter:\n• $XX,XXX if you’re married filing jointly or a qualifying surviving spouse\n• $XX,XXX if you’re head of household\n• $XX,XXX if you’re single or married filing separately",
+        "text": "Standard deduction.\nEnter:\n• $33,200 if you’re married filing jointly or a qualifying surviving spouse\n• $24,925 if you’re head of household\n• $16,600 if you’re single or married filing separately",
         "input": true
       },
       {
         "line": "12",
-        "text": "Cash gifts to charities. If you take the standard deduction, enter cash contributions up to $1,000 ($2,000 if married filing jointly)",
+        "text": "Cash gifts to charities. If you take the standard deduction, enter your cash contributions to charities up to $1,000 ($2,000 if married filing jointly)",
         "input": true
       },
       {
@@ -257,63 +517,258 @@
       "rows": [
         {
           "range": "$0 - 9,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            0,
+            0,
+            380,
+            850,
+            850,
+            1010,
+            1020,
+            1020,
+            1020,
+            1020,
+            1020,
+            1020
+          ]
         },
         {
           "range": "$10,000 - 19,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            0,
+            380,
+            1380,
+            1850,
+            2010,
+            2210,
+            2220,
+            2220,
+            2220,
+            2220,
+            2220,
+            2220
+          ]
         },
         {
           "range": "$20,000 - 29,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            380,
+            1380,
+            2380,
+            3010,
+            3210,
+            3410,
+            3420,
+            3420,
+            3420,
+            3420,
+            3420,
+            4390
+          ]
         },
         {
           "range": "$30,000 - 39,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            850,
+            1850,
+            3010,
+            3680,
+            3880,
+            4080,
+            4090,
+            4090,
+            4090,
+            4090,
+            5060,
+            6060
+          ]
         },
         {
           "range": "$40,000 - 49,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            850,
+            2010,
+            3210,
+            3880,
+            4080,
+            4280,
+            4290,
+            4290,
+            4290,
+            5260,
+            6260,
+            7260
+          ]
         },
         {
           "range": "$50,000 - 59,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1010,
+            2210,
+            3410,
+            4080,
+            4280,
+            4480,
+            4490,
+            4490,
+            5460,
+            6460,
+            7460,
+            8460
+          ]
         },
         {
           "range": "$60,000 - 69,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1020,
+            2220,
+            3420,
+            4090,
+            4290,
+            4490,
+            4500,
+            5470,
+            6470,
+            7470,
+            8470,
+            9470
+          ]
         },
         {
           "range": "$70,000 - 79,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1020,
+            2220,
+            3420,
+            4090,
+            4290,
+            4490,
+            5470,
+            6470,
+            7470,
+            8470,
+            9470,
+            10470
+          ]
         },
         {
           "range": "$80,000 - 99,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1020,
+            2220,
+            3420,
+            4090,
+            5110,
+            6310,
+            7320,
+            8320,
+            9320,
+            10320,
+            11320,
+            12320
+          ]
         },
         {
           "range": "$100,000 - 149,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1870,
+            4070,
+            6270,
+            7940,
+            9140,
+            10340,
+            11350,
+            12350,
+            13350,
+            14350,
+            15350,
+            16540
+          ]
         },
         {
           "range": "$150,000 - 239,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1870,
+            4070,
+            6340,
+            8210,
+            9610,
+            11010,
+            12220,
+            13420,
+            14620,
+            15820,
+            17020,
+            18220
+          ]
         },
         {
           "range": "$240,000 - 319,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            2040,
+            4440,
+            6840,
+            8710,
+            10110,
+            11510,
+            12720,
+            13920,
+            15120,
+            16320,
+            17520,
+            18720
+          ]
         },
         {
           "range": "$320,000 - 364,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            2040,
+            4440,
+            6840,
+            8710,
+            10110,
+            11510,
+            12720,
+            13920,
+            15120,
+            16870,
+            18870,
+            20870
+          ]
         },
         {
           "range": "$365,000 - 524,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            2720,
+            5920,
+            9120,
+            11830,
+            14330,
+            16830,
+            19130,
+            21430,
+            23730,
+            26030,
+            28330,
+            30630
+          ]
         },
         {
           "range": "$525,000 and over",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            3140,
+            6840,
+            10540,
+            13710,
+            16410,
+            19110,
+            21620,
+            24120,
+            26620,
+            29120,
+            31620,
+            34120
+          ]
         }
       ]
     },
@@ -322,59 +777,241 @@
       "rows": [
         {
           "range": "$0 - 9,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            40,
+            850,
+            1000,
+            1020,
+            1020,
+            1020,
+            1860,
+            1870,
+            1870,
+            1870,
+            1870,
+            1900
+          ]
         },
         {
           "range": "$10,000 - 19,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            850,
+            1810,
+            2010,
+            2030,
+            2030,
+            2870,
+            3870,
+            3880,
+            3880,
+            3880,
+            3910,
+            4110
+          ]
         },
         {
           "range": "$20,000 - 29,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1000,
+            2010,
+            2210,
+            2230,
+            3070,
+            4070,
+            5070,
+            5080,
+            5080,
+            5110,
+            5310,
+            5510
+          ]
         },
         {
           "range": "$30,000 - 39,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1020,
+            2030,
+            2230,
+            3090,
+            4090,
+            5090,
+            6090,
+            6100,
+            6120,
+            6320,
+            6520,
+            6720
+          ]
         },
         {
           "range": "$40,000 - 59,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1020,
+            2720,
+            3920,
+            4940,
+            5940,
+            6940,
+            7940,
+            8140,
+            8340,
+            8540,
+            8740,
+            8940
+          ]
         },
         {
           "range": "$60,000 - 79,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1870,
+            3880,
+            5080,
+            6100,
+            7100,
+            8290,
+            9490,
+            9710,
+            9910,
+            10110,
+            10310,
+            10510
+          ]
         },
         {
           "range": "$80,000 - 99,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1870,
+            3880,
+            5080,
+            6290,
+            7490,
+            8690,
+            9890,
+            10110,
+            10310,
+            10510,
+            10710,
+            10910
+          ]
         },
         {
           "range": "$100,000 - 124,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1950,
+            4160,
+            5560,
+            6780,
+            7980,
+            9180,
+            10380,
+            10590,
+            10790,
+            10990,
+            11580,
+            12580
+          ]
         },
         {
           "range": "$125,000 - 149,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            2040,
+            4250,
+            5650,
+            6870,
+            8070,
+            9270,
+            10470,
+            10680,
+            11670,
+            12670,
+            13670,
+            14670
+          ]
         },
         {
           "range": "$150,000 - 174,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            2040,
+            4250,
+            5650,
+            6870,
+            8070,
+            9650,
+            11650,
+            12670,
+            13670,
+            14670,
+            15670,
+            16920
+          ]
         },
         {
           "range": "$175,000 - 199,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            2040,
+            4250,
+            5650,
+            7650,
+            9650,
+            11650,
+            13650,
+            14670,
+            15770,
+            17070,
+            18370,
+            19670
+          ]
         },
         {
           "range": "$200,000 - 249,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            2720,
+            5730,
+            7930,
+            9950,
+            12240,
+            14540,
+            16840,
+            18160,
+            19460,
+            20760,
+            22060,
+            23360
+          ]
         },
         {
           "range": "$250,000 - 449,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            2970,
+            6280,
+            8780,
+            11100,
+            13400,
+            15700,
+            18000,
+            19320,
+            20620,
+            21920,
+            23220,
+            24520
+          ]
         },
         {
           "range": "$450,000 and over",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            3140,
+            6650,
+            9350,
+            11870,
+            14370,
+            16870,
+            19370,
+            20890,
+            22390,
+            23890,
+            25390,
+            26890
+          ]
         }
       ]
     },
@@ -383,59 +1020,241 @@
       "rows": [
         {
           "range": "$0 - 9,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            0,
+            210,
+            850,
+            930,
+            1020,
+            1020,
+            1020,
+            1020,
+            1260,
+            1870,
+            1870,
+            1870
+          ]
         },
         {
           "range": "$10,000 - 19,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            210,
+            1210,
+            1930,
+            2130,
+            2220,
+            2220,
+            2220,
+            2460,
+            3460,
+            4070,
+            4070,
+            4130
+          ]
         },
         {
           "range": "$20,000 - 29,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            850,
+            1930,
+            2770,
+            2970,
+            3060,
+            3060,
+            3300,
+            4300,
+            5300,
+            5910,
+            5970,
+            6170
+          ]
         },
         {
           "range": "$30,000 - 39,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            930,
+            2130,
+            2970,
+            3170,
+            3260,
+            3500,
+            4500,
+            5500,
+            6500,
+            7170,
+            7370,
+            7570
+          ]
         },
         {
           "range": "$40,000 - 59,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1020,
+            2220,
+            3060,
+            3350,
+            4450,
+            5450,
+            6450,
+            7480,
+            8680,
+            9490,
+            9690,
+            9890
+          ]
         },
         {
           "range": "$60,000 - 79,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1020,
+            2310,
+            4150,
+            5350,
+            6450,
+            7480,
+            8680,
+            9880,
+            11080,
+            11890,
+            12090,
+            12290
+          ]
         },
         {
           "range": "$80,000 - 99,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1870,
+            4070,
+            5910,
+            7140,
+            8440,
+            9640,
+            10840,
+            12040,
+            13240,
+            14040,
+            14240,
+            14440
+          ]
         },
         {
           "range": "$100,000 - 124,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            1870,
+            4180,
+            6230,
+            7630,
+            8920,
+            10120,
+            11320,
+            12520,
+            13720,
+            14530,
+            14730,
+            15450
+          ]
         },
         {
           "range": "$125,000 - 149,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            2040,
+            4440,
+            6480,
+            7880,
+            9180,
+            10380,
+            11580,
+            12780,
+            14100,
+            15710,
+            16710,
+            17710
+          ]
         },
         {
           "range": "$150,000 - 174,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            2040,
+            4440,
+            6480,
+            7880,
+            9180,
+            10380,
+            12100,
+            14100,
+            16100,
+            17710,
+            18710,
+            19710
+          ]
         },
         {
           "range": "$175,000 - 199,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            2040,
+            4440,
+            6480,
+            8000,
+            10100,
+            12100,
+            14100,
+            16100,
+            18100,
+            19860,
+            21160,
+            22460
+          ]
         },
         {
           "range": "$200,000 - 249,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            2720,
+            5920,
+            8760,
+            10960,
+            13100,
+            15400,
+            17700,
+            20000,
+            22300,
+            24210,
+            25510,
+            26810
+          ]
         },
         {
           "range": "$250,000 - 449,999",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            2970,
+            6470,
+            9620,
+            12120,
+            14510,
+            16810,
+            19110,
+            21410,
+            23710,
+            25620,
+            26920,
+            28220
+          ]
         },
         {
           "range": "$450,000 and over",
-          "values": [null, null, null, null, null, null, null, null, null, null, null, null]
+          "values": [
+            3140,
+            6840,
+            10190,
+            12890,
+            15480,
+            17980,
+            20480,
+            22980,
+            25480,
+            27590,
+            29090,
+            30590
+          ]
         }
       ]
     }

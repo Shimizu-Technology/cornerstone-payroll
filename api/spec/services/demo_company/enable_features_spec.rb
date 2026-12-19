@@ -567,7 +567,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         expect(as_2026.version).to eq("assisted-in-person-2026-demo-draft-v1")
         expect(as_2026.text).to include(W4CeremonyVersion::DEMO_DRAFT_LABEL)
 
-        edition_2027 = register_2027_w4_edition!
+        edition_2027 = W4FormEdition.fetch(2027)
         allow(PayrollBusinessClock).to receive(:today).and_return(Date.new(2027, 1, 1))
         result_2027 = described_class.new(company: demo, actor: admin).call
         expect(result_2027.w4_ceremonies_created.pluck(:version)).to contain_exactly(

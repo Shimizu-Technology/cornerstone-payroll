@@ -8,7 +8,7 @@ import { Card, EmpButton, EmpButtonLink, Field, FormMessage, Page, SkeletonRows 
 import { isSessionError } from './useEmployeeData';
 import { WITHHOLDING_PATH, W4Download, W4Selections } from './withholding';
 import {
-  W4ApiProblem, W4_STEPS, w4AmountInCents, type W4Confirmation, type W4Copy, type W4Draft,
+  W4ApiProblem, W4_STEPS, w4AmountInCents, w4CreditsHeading, w4PageLayout, type W4Confirmation, type W4Copy, type W4Draft,
   type W4DraftState, type W4Entries, type W4Receipt, type W4Step,
 } from './w4-contracts';
 import { IrsText, W4References } from './w4-worksheets';
@@ -95,13 +95,14 @@ function YesNo({ field, label, value, onChange }: {
   </fieldset>;
 }
 
-function W4AnswerFields({ screen, copy, entries, setEntry }: {
-  screen: 'filing' | 'jobs' | 'credits' | 'adjustments' | 'exempt'; copy: W4Copy;
+function W4AnswerFields({ screen, year, copy, entries, setEntry }: {
+  screen: 'filing' | 'jobs' | 'credits' | 'adjustments' | 'exempt'; year: number; copy: W4Copy;
   entries: W4Entries; setEntry: (key: string, value: string | boolean) => void;
 }): ReactElement {
   const nra = entries.nonresident_alien === true;
   const exempt = entries.exempt_intent === true;
-  const official = (text: string): ReactElement => <IrsText text={text} nra={nra} />;
+  const pages = w4PageLayout(year);
+  const official = (text: string): ReactElement => <IrsText text={text} nra={nra} pages={pages} />;
 
   if (screen === 'exempt') return <>
     <p>{official(copy.exempt)}</p>
@@ -273,6 +274,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   }
 
   const index = W4_STEPS.indexOf(screen as W4Step);
+  const heading = screen === 'credits' ? w4CreditsHeading(edition?.year) : headings[screen];
   const referenceStep = screen === 'filing' || screen === 'jobs' || screen === 'credits' || screen === 'adjustments' || screen === 'exempt' ? screen : null;
   const before = <EmpButtonLink to={WITHHOLDING_PATH} variant="quiet" onClick={focusHeadingOnNextScreen}>Back to Withholding</EmpButtonLink>;
 
@@ -285,7 +287,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
   </Page>;
 
   return (
-    <Page title={headings[screen]} key={screen} before={before}>
+    <Page title={heading} key={screen} before={before}>
       <div className="space-y-1">
         <p className="emp-lead">{state.link.companyName} · {edition.year} Form W-4</p>
         {index >= 0 && <p className="text-sm text-neutral-700">Page {index + 1} of {W4_STEPS.length}</p>}
@@ -298,7 +300,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
         <W4Download id={receipt.id} year={receipt.year} receivedOn={receipt.received_on} />
       </div></Card>}
       {screen !== 'receipt' && <Card>
-        <form aria-label={headings[screen]} className="space-y-5" autoComplete="off" data-ph-no-autocapture onSubmit={submit} aria-busy={busy}>
+        <form aria-label={heading} className="space-y-5" autoComplete="off" data-ph-no-autocapture onSubmit={submit} aria-busy={busy}>
           {error !== null && <FormMessage tone="bad">{error instanceof Error && error.message === 'Confirm your identity again to sign.' ? error.message : w4Message(error)}</FormMessage>}
           {draftChanged && <EmpButton variant="secondary" onClick={reopen}>Reload draft</EmpButton>}
           <fieldset disabled={busy} className="min-w-0 space-y-5">
@@ -328,7 +330,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
                 I plan to claim exemption from withholding. Form W-4 allows this only if you had no federal income tax liability last year and expect none this year; the “Exempt from withholding” step shows the full conditions.
               </label>}
             </>}
-            {referenceStep && <W4AnswerFields screen={referenceStep} copy={edition.text} entries={entries} setEntry={setEntry} />}
+            {referenceStep && <W4AnswerFields screen={referenceStep} year={edition.year} copy={edition.text} entries={entries} setEntry={setEntry} />}
             {screen === 'review' && <>
               <W4Selections entries={preview?.entries ?? entries} ssnLast4={preview?.ssn_last4} />
               <p>Next, we’ll save your selections and ask you to confirm your identity.</p>
@@ -352,7 +354,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
           </fieldset>
         </form>
       </Card>}
-      {referenceStep && <W4References active={referenceStep} copy={edition.text} nra={nra} disabled={entries.exempt_intent === true || busy}
+      {referenceStep && <W4References active={referenceStep} year={edition.year} copy={edition.text} nra={nra} disabled={entries.exempt_intent === true || busy}
         onUseJobs={(value) => setEntries((old) => ({ ...old, additional_withholding: value, w4_step2_multiple_jobs: false }))}
         onUseDeductions={(value) => setEntry('w4_step4b_deductions', value)} />}
     </Page>

@@ -531,26 +531,27 @@ RSpec.describe EmployeeW4SummaryBuilder do
 
     it "keeps the 2026 summary identical after registering the 2027 edition" do
       pay_date = Date.new(2026, 12, 23)
+      registered = W4FormEdition::EDITIONS
       travel_to(Time.utc(2026, 12, 23, 2)) do
         add_zero_fit_paycheck(pay_date)
+        stub_const("W4FormEdition::EDITIONS", registered.except(2027).freeze)
         before_registration = summary_at(pay_date)
         expect(before_registration[:exempt_renewal]).to include(possible_exempt: true, exempt_year: 2026)
 
-        register_2027_w4_edition!
-
+        stub_const("W4FormEdition::EDITIONS", registered)
         expect(summary_at(pay_date).to_json).to eq(before_registration.to_json)
       end
     end
 
     it "flags a 2027 paycheck without an exemption only when the 2027 edition is registered" do
-      stub_const("W4FormEdition::EDITIONS", W4FormEdition::EDITIONS.except(2027).freeze)
+      registered = W4FormEdition::EDITIONS
+      stub_const("W4FormEdition::EDITIONS", registered.except(2027).freeze)
       pay_date = Date.new(2027, 2, 19)
       add_zero_fit_paycheck(pay_date)
       expect(summary_at(pay_date)[:exempt_renewal]).to include(possible_exempt: false, status: "none")
       add_zero_fit_paycheck(Date.new(2026, 12, 23)).update!(withholding_tax_override: 0)
 
-      register_2027_w4_edition!
-
+      stub_const("W4FormEdition::EDITIONS", registered)
       renewal = summary_at(pay_date).fetch(:exempt_renewal)
       expect(renewal).to include(possible_exempt: true, status: "possible_exempt",
         exempt_year: 2027, renewal_year: 2028, renewal_due_on: "2028-02-15")
@@ -558,7 +559,6 @@ RSpec.describe EmployeeW4SummaryBuilder do
     end
 
     it "keeps a recorded 2025 claim ahead of the 2026 paycheck signal" do
-      register_2027_w4_edition!
       election = add_exempt_paper_election(year: 2025, effective_on: Date.new(2025, 7, 1))
       pay_date = Date.new(2026, 12, 23)
       add_zero_fit_paycheck(pay_date)
@@ -568,7 +568,6 @@ RSpec.describe EmployeeW4SummaryBuilder do
     end
 
     it "does not flag a 2027 paycheck covered by a valid 2027 exemption" do
-      register_2027_w4_edition!
       election = add_exempt_paper_election(year: 2027, effective_on: Date.new(2027, 1, 1))
       pay_date = Date.new(2027, 2, 19)
       add_zero_fit_paycheck(pay_date)
@@ -578,7 +577,6 @@ RSpec.describe EmployeeW4SummaryBuilder do
     end
 
     it "flags zero 2027 withholding after the prior exemption lapses" do
-      register_2027_w4_edition!
       prior = add_exempt_paper_election(year: 2026, effective_on: Date.new(2026, 2, 1))
       deadline = Date.new(2027, 2, 16)
       add_zero_fit_paycheck(deadline)
@@ -666,7 +664,6 @@ RSpec.describe EmployeeW4SummaryBuilder do
   end
 
   it "applies Step 3 $500 checks for 2020–2025 and uses the registered 2026 and 2027 child amounts" do
-    register_2027_w4_edition!
     employee.employee_w4_elections.create!(
       company: company,
       effective_on: Date.new(2025, 1, 15),

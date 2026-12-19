@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactElement } from 'react';
 import { formatMoney } from './format';
 import { EmpButton } from './ui';
-import { w4AmountInCents, type W4Copy, type W4Worksheet } from './w4-contracts';
+import { w4AmountInCents, w4PageLayout, type W4Copy, type W4PageLayout, type W4Worksheet } from './w4-contracts';
 
 type WorksheetValues = Record<string, string>;
 type Result = Partial<Record<string, number>>;
@@ -36,12 +36,17 @@ function deductionsAmounts(values: WorksheetValues): { totals: Result; missingLi
   return { totals: { ...totals, '10': line10, '14': line14, '15': line2 + line4 + amount('5') + line14 } };
 }
 
-export function IrsText({ text, nra }: { text: string; nra: boolean }): ReactElement {
-  const parts = text.split(/(page [2-5]|www\.irs\.gov\/W4App|Notice 1392)/g);
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function IrsText({ text, nra, pages = w4PageLayout(undefined) }: { text: string; nra: boolean; pages?: W4PageLayout }): ReactElement {
+  const pageLinks = Object.keys(pages.links).sort((a, b) => b.length - a.length).map(escapeRegExp);
+  const parts = text.split(new RegExp(`(${[...pageLinks, 'www\\.irs\\.gov/W4App', 'Notice 1392'].join('|')})`, 'g'));
   return <>{parts.map((part, index) => {
-    const page = /^page ([2-5])$/.exec(part)?.[1];
-    if (page) return <a key={index} className="emp-link-inline" href={`#w4-irs-page-${page}`} onClick={(event) => {
-      const summary = document.getElementById(`w4-irs-page-${page}`);
+    const target = pages.links[part];
+    if (target) return <a key={index} className="emp-link-inline" href={`#${target}`} onClick={(event) => {
+      const summary = document.getElementById(target);
       if (summary?.parentElement instanceof HTMLDetailsElement) {
         event.preventDefault();
         summary.parentElement.hidden = false;
@@ -56,12 +61,24 @@ export function IrsText({ text, nra }: { text: string; nra: boolean }): ReactEle
   })}</>;
 }
 
-function IrsParagraphs({ paragraphs, nra }: { paragraphs: string[]; nra: boolean }): ReactElement {
-  return <div className="space-y-3">{paragraphs.map((text) => <p key={text}><IrsText text={text} nra={nra} /></p>)}</div>;
+function IrsParagraphs({ paragraphs, nra, pages }: { paragraphs: string[]; nra: boolean; pages: W4PageLayout }): ReactElement {
+  return <div className="space-y-3">{paragraphs.map((text) => <p key={text}><IrsText text={text} nra={nra} pages={pages} /></p>)}</div>;
 }
 
-function Worksheet({ form, kind, nra, disabled, onUse }: {
-  form: W4Worksheet; kind: 'jobs' | 'deductions'; nra: boolean; disabled: boolean; onUse?: (value: string) => void;
+// The 2027 Credits Worksheet, shown as the IRS prints it. The employee works it
+// out and enters line 16 as the Step 3 total.
+function ReferenceWorksheet({ form, nra, pages }: { form: W4Worksheet; nra: boolean; pages: W4PageLayout }): ReactElement {
+  return <section className="space-y-4" aria-label={form.title}>
+    <h3 className="font-bold">{form.title}</h3>
+    <IrsParagraphs paragraphs={form.instructions} nra={nra} pages={pages} />
+    <ol className="space-y-3">{form.lines.map(({ line, text }) => <li key={line} className="whitespace-pre-line border-t border-neutral-200 pt-3">
+      {line}. <IrsText text={text} nra={nra} pages={pages} />
+    </li>)}</ol>
+  </section>;
+}
+
+function Worksheet({ form, kind, nra, pages, disabled, onUse }: {
+  form: W4Worksheet; kind: 'jobs' | 'deductions'; nra: boolean; pages: W4PageLayout; disabled: boolean; onUse?: (value: string) => void;
 }): ReactElement {
   const [values, setValues] = useState<WorksheetValues>({});
   const [applied, setApplied] = useState(false);
@@ -74,7 +91,7 @@ function Worksheet({ form, kind, nra, disabled, onUse }: {
   return (
     <section className="space-y-4" aria-label={form.title}>
       <h3 className="font-bold">{form.title}</h3>
-      <IrsParagraphs paragraphs={form.instructions} nra={nra} />
+      <IrsParagraphs paragraphs={form.instructions} nra={nra} pages={pages} />
       <fieldset disabled={disabled} ref={inputs} className="space-y-4">
         <legend className="sr-only">{form.title} entries</legend>
         {form.lines.map(({ line, text, input }) => {
@@ -82,7 +99,7 @@ function Worksheet({ form, kind, nra, disabled, onUse }: {
           const total = totals[line];
           return <div key={line} className="space-y-2 border-t border-neutral-200 pt-3">
             {input ? <>
-              <label className="block whitespace-pre-line font-semibold" htmlFor={id}>{line}. <IrsText text={text} nra={nra} /></label>
+              <label className="block whitespace-pre-line font-semibold" htmlFor={id}>{line}. <IrsText text={text} nra={nra} pages={pages} /></label>
               <input id={id} className="emp-input" value={values[line] ?? ''} inputMode={jobs && line === '3' ? 'numeric' : 'decimal'}
                 autoComplete="off" maxLength={11} pattern={jobs && line === '3' ? '[1-9][0-9]{0,2}' : '[0-9]{1,8}(\\.[0-9]{1,2})?'}
                 onChange={(event) => {
@@ -91,7 +108,7 @@ function Worksheet({ form, kind, nra, disabled, onUse }: {
                 }} />
               {line === '11' && missingLine === 'standardDeduction' && <p role="status">Enter the standard deduction on line 11.</p>}
             </> : <>
-              <p id={id} className="whitespace-pre-line">{line}. <IrsText text={text} nra={nra} /></p>
+              <p id={id} className="whitespace-pre-line">{line}. <IrsText text={text} nra={nra} pages={pages} /></p>
               {total !== undefined && <output className="block font-semibold" aria-labelledby={id}>{formatMoney(String(total / 100))}</output>}
               {line === '10' && missingLine === 'income' && <p role="status">Enter your total income on line 8a and the amount for your filing status on line 9.</p>}
             </>}
@@ -142,30 +159,35 @@ function WageTables({ tables }: { tables: W4Copy['tables'] }): ReactElement {
   </div>;
 }
 
-export function W4References({ copy, active, nra, disabled, onUseJobs, onUseDeductions }: {
-  copy: W4Copy; active: 'filing' | 'jobs' | 'credits' | 'adjustments' | 'exempt'; nra: boolean; disabled: boolean;
+export function W4References({ copy, year, active, nra, disabled, onUseJobs, onUseDeductions }: {
+  copy: W4Copy; year?: number; active: 'filing' | 'jobs' | 'credits' | 'adjustments' | 'exempt'; nra: boolean; disabled: boolean;
   onUseJobs: (value: string) => void; onUseDeductions: (value: string) => void;
 }): ReactElement {
+  const pages = w4PageLayout(year);
   // Each reference has an in-screen anchor. Instructions stay in the reading
   // order, and the worksheet for the current step starts expanded.
   return <div className="space-y-3" data-ph-no-autocapture>
     <details open hidden={active === 'jobs' || active === 'adjustments'} className="w4-reference">
-      <summary id="w4-irs-page-2">Form W-4 instructions (page 2)</summary>
-      <IrsParagraphs paragraphs={copy.instructions} nra={nra} />
+      <summary id={pages.instructions.id}>{pages.instructions.label}</summary>
+      <IrsParagraphs paragraphs={copy.instructions} nra={nra} pages={pages} />
     </details>
     <details open hidden={active !== 'jobs'} className="w4-reference">
-      <summary id="w4-irs-page-3">Multiple Jobs Worksheet (page 3)</summary>
-      <Worksheet form={copy.jobs_worksheet} kind="jobs" nra={nra} disabled={disabled || active !== 'jobs'}
+      <summary id={pages.jobs.id}>{pages.jobs.label}</summary>
+      <Worksheet form={copy.jobs_worksheet} kind="jobs" nra={nra} pages={pages} disabled={disabled || active !== 'jobs'}
         onUse={active === 'jobs' ? onUseJobs : undefined} />
     </details>
+    {pages.credits && copy.credits_worksheet && <details open hidden={active !== 'credits'} className="w4-reference">
+      <summary id={pages.credits.id}>{pages.credits.label}</summary>
+      <ReferenceWorksheet form={copy.credits_worksheet} nra={nra} pages={pages} />
+    </details>}
     <details open hidden={active !== 'adjustments'} className="w4-reference">
-      <summary id="w4-irs-page-4">Deductions Worksheet and privacy notice (page 4)</summary>
-      <Worksheet form={copy.deductions_worksheet} kind="deductions" nra={nra} disabled={disabled || active !== 'adjustments'}
+      <summary id={pages.deductions.id}>{pages.deductions.label}</summary>
+      <Worksheet form={copy.deductions_worksheet} kind="deductions" nra={nra} pages={pages} disabled={disabled || active !== 'adjustments'}
         onUse={active === 'adjustments' ? onUseDeductions : undefined} />
-      <IrsParagraphs paragraphs={copy.privacy} nra={nra} />
+      <IrsParagraphs paragraphs={copy.privacy} nra={nra} pages={pages} />
     </details>
     <details open hidden={active !== 'jobs'} className="w4-reference">
-      <summary id="w4-irs-page-5">Multiple Jobs Worksheet tables (page 5)</summary>
+      <summary id={pages.tables.id}>{pages.tables.label}</summary>
       <WageTables tables={copy.tables} />
     </details>
   </div>;
