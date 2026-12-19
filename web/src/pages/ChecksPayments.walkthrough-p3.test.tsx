@@ -189,3 +189,96 @@ it('reads the payment linked now, not the one linked when a refused change start
   expect(within(pinned).getAllByText('Reef Repairs Demo').length).toBeGreaterThan(0);
   expect(screen.queryAllByText('Coral Office Supply Demo')).toHaveLength(0);
 });
+
+async function createPayment(user: ReturnType<typeof userEvent.setup>, payee: string) {
+  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  await user.type(screen.getByRole('textbox', { name: 'Payable to' }), payee);
+  await user.type(screen.getByRole('textbox', { name: 'Amount' }), '127');
+  await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+}
+
+it('waits for the list before saying a new payment isn’t on this page, so one on page 1 never flashes that banner', async () => {
+  const created = payment(77, 'Lagoon Paper Demo');
+  const reload = deferred();
+  let posted = false;
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/admin/non_employee_checks') && options?.method === 'POST') {
+      posted = true;
+      return json({ non_employee_check: created }, 201);
+    }
+    // The reload after the create is slow, and has the new payment on page 1.
+    if (isList(url)) return posted ? reload.promise : json(listBody([payment(1, 'Harbor Supply Demo')]));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage();
+  await screen.findByText('Harbor Supply Demo');
+  await createPayment(user, 'Lagoon Paper Demo');
+  await waitFor(() => expect(posted).toBe(true));
+  expect(screen.queryByRole('region', { name: 'Payment from a link' })).toBeNull();
+  expect(screen.queryByText(/Your new payment/)).toBeNull();
+
+  await act(async () => { reload.resolve(json(listBody([created, payment(1, 'Harbor Supply Demo')]))); });
+  const row = await waitFor(() => {
+    const found = document.querySelector('[data-linked-payment]');
+    expect(found).not.toBeNull();
+    return found as HTMLElement;
+  });
+  expect(row.getAttribute('data-payment-id')).toBe('77');
+  expect(screen.queryByRole('region', { name: 'Payment from a link' })).toBeNull();
+});
+
+it('reads neither the payment linked before nor the new one after Create Payment, and keeps the new one’s card', async () => {
+  const created = payment(77, 'Lagoon Paper Demo');
+  const reads: number[] = [];
+  let posted = false;
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/admin/non_employee_checks') && options?.method === 'POST') {
+      posted = true;
+      return json({ non_employee_check: created }, 201);
+    }
+    const one = url.pathname.match(/\/non_employee_checks\/(\d+)$/);
+    if (one) {
+      reads.push(Number(one[1]));
+      // A read of the new payment would fail: it must not wipe the card.
+      return Number(one[1]) === 9 ? json({ non_employee_check: payment(9, 'Coral Office Supply Demo') }) : json({ error: 'Service unavailable' }, 503);
+    }
+    if (isList(url)) return json(listBody([payment(1, 'Harbor Supply Demo')], { totalPages: 2, count: 26 }));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments?tab=payments&payment=9');
+  await screen.findByRole('region', { name: 'Payment from a link' });
+  const before = reads.length;
+  await createPayment(user, 'Lagoon Paper Demo');
+  await waitFor(() => expect(posted).toBe(true));
+  const pinned = await screen.findByText(/Your new payment\. It isn’t on this page of the list\./);
+  // Let any reads the create could start come and go.
+  await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
+  expect(reads.slice(before)).toEqual([]);
+  expect(pinned).toBeTruthy();
+  expect(within(screen.getByRole('region', { name: 'Payment from a link' })).getAllByText('Lagoon Paper Demo').length).toBeGreaterThan(0);
+  expect(screen.queryByText(/couldn’t be loaded/)).toBeNull();
+});
+
+it('says "Opened from a link" when the new payment is opened again from a link after Close', async () => {
+  const created = payment(77, 'Lagoon Paper Demo');
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/admin/non_employee_checks') && options?.method === 'POST') return json({ non_employee_check: created }, 201);
+    if (url.pathname.endsWith('/non_employee_checks/77')) return json({ non_employee_check: created });
+    if (isList(url)) return json(listBody([payment(1, 'Harbor Supply Demo')], { totalPages: 2, count: 26 }));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments', <Link to="/checks-payments?tab=payments&payment=77">Open the new payment</Link>);
+  await screen.findByText('Harbor Supply Demo');
+  await createPayment(user, 'Lagoon Paper Demo');
+  const pinned = await screen.findByRole('region', { name: 'Payment from a link' });
+  await user.click(within(pinned).getByRole('button', { name: 'Close' }));
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Payment from a link' })).toBeNull());
+
+  await user.click(screen.getByRole('link', { name: 'Open the new payment' }));
+  const reopened = await screen.findByRole('region', { name: 'Payment from a link' });
+  expect(within(reopened).getByText('Opened from a link. It isn’t on this page of the list.')).toBeTruthy();
+  expect(within(reopened).queryByText(/Your new payment/)).toBeNull();
+});

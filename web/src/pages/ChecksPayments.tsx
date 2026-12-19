@@ -372,9 +372,15 @@ export function ChecksPayments() {
     }
   }, [focusedPaymentId]);
 
+  // A payment just created is already on its card from the create answer:
+  // the link to it needs no read of its own, which could only repeat that
+  // answer, or wipe the card if it failed.
+  const seededLinkedId = useRef<number | null>(null);
   useEffect(() => {
+    if (focusedPaymentId !== null && seededLinkedId.current === focusedPaymentId) return;
+    seededLinkedId.current = null;
     void loadLinked();
-  }, [loadLinked]);
+  }, [focusedPaymentId, loadLinked]);
 
   // Only the latest list request may change the rows, totals, pages,
   // errors or loading state: an older search answering late is dropped.
@@ -435,9 +441,9 @@ export function ChecksPayments() {
     (options?: { afterSave?: boolean }) => Promise.all([reloadChecks(options).catch(() => undefined), reloadLinked()]),
     [reloadChecks, reloadLinked],
   );
-  const refreshAfterChange = useCallback(async () => {
+  const refreshAfterChange = useCallback(async ({ linked = true }: { linked?: boolean } = {}) => {
     try {
-      await Promise.all([reloadChecks({ afterSave: true }), reloadLinked()]);
+      await Promise.all([reloadChecks({ afterSave: true }), linked ? reloadLinked() : undefined]);
     } catch {
       setListWarning('The change was saved, but the list and totals didn’t refresh, so they may be out of date.');
     }
@@ -498,7 +504,10 @@ export function ChecksPayments() {
   // The linked payment shows in its place in the list when this page has
   // it, and above the list otherwise.
   const linkedInList = focusedPaymentId !== null && checks.some(check => check.id === focusedPaymentId);
-  const pinnedCheck = focusedPaymentId && !linkedInList && linkedCheck?.id === focusedPaymentId ? linkedCheck : null;
+  // A payment just created waits for the list that reloads with it: it may be
+  // on this page, and must not flash as "not on this page" first.
+  const awaitingCreatedList = loading && createdPaymentId !== null && createdPaymentId === focusedPaymentId;
+  const pinnedCheck = focusedPaymentId && !linkedInList && !awaitingCreatedList && linkedCheck?.id === focusedPaymentId ? linkedCheck : null;
   // A link to one payment lands on it.
   useScrollToLinkedPayment(linkedPaymentRef, pageRef, tab === 'payments' ? focusedPaymentId : null,
     !loading && (linkedInList || linkedLoadedFor === focusedPaymentId));
@@ -562,13 +571,17 @@ export function ChecksPayments() {
       setLinkedProblem(null);
       setLinkedLoadedFor(created.id);
       setCreatedPaymentId(created.id);
+      // The link changes on the next render; the refs know it now, so nothing
+      // reads the payment linked before, and the new one isn't read again.
+      focusedPaymentIdRef.current = created.id;
+      seededLinkedId.current = created.id;
       setSearchParams(previous => {
         const params = new URLSearchParams(previous);
         params.set('payment', String(created.id));
         return params;
       }, { replace: true });
       refreshRegister();
-      await Promise.all([refreshAfterChange(), loadLiabilities()]);
+      await Promise.all([refreshAfterChange({ linked: false }), loadLiabilities()]);
     } catch (err) {
       const asked = paymentSaveQuestionFromError(err);
       if (asked && formRef.current !== submitted) {
@@ -670,7 +683,6 @@ export function ChecksPayments() {
   // edited amount changes the total.
   const handleSavedCheck = (updated: NonEmployeeCheck, { refresh = true }: { refresh?: boolean } = {}) => {
     setChecks(prev => prev.map(check => (check.id === updated.id ? updated : check)));
-    setLinkedCheck(previous => (previous?.id === updated.id ? updated : previous));
     showLinkedCopy(updated);
     refreshRegister();
     if (refresh) void refreshAfterChange();
@@ -1052,7 +1064,11 @@ export function ChecksPayments() {
   };
 
   const filtering = statusFilter !== 'active' || typeFilter !== 'all' || Boolean(query) || Boolean(fromDate) || Boolean(toDate);
-  const closeLink = () => setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('payment'); return next; });
+  const closeLink = () => {
+    // A later link to the same payment is a link, not "your new payment".
+    setCreatedPaymentId(null);
+    setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('payment'); return next; });
+  };
   const activeTab = TABS.find(item => item.id === tab) ?? TABS[0];
   const onTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const at = TABS.findIndex(item => item.id === tab);

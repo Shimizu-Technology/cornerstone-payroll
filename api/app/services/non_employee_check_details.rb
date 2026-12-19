@@ -46,7 +46,7 @@ class NonEmployeeCheckDetails
   attr_reader :company_id, :checks
 
   def catch_up_ids
-    @catch_up_ids ||= CheckCatchUp.where(non_employee_check_id: checks.map(&:id)).distinct.pluck(:non_employee_check_id).to_set
+    @catch_up_ids ||= CheckCatchUp.where(company_id:, non_employee_check_id: checks.map(&:id)).distinct.pluck(:non_employee_check_id).to_set
   end
 
   def statuses

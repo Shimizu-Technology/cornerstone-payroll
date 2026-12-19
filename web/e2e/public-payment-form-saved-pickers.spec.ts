@@ -37,6 +37,7 @@ const register = { from: '2026-01-01', to: '2026-12-19', rows: [], summary: { co
 
 async function mockApi(page: Page) {
   const creates: unknown[] = [];
+  let lastCreated = created;
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
@@ -47,10 +48,13 @@ async function mockApi(page: Page) {
     if (path.endsWith('/companies')) return route.fulfill({ json: { companies: [{ id: 1, name: 'Harbor Finch Demo', active: true, client_capabilities: ['manage_client_check_settings'] }], can_switch_company: false, current_company_id: 1 } });
     if (path.endsWith('/non_employee_checks/next_check_number')) return route.fulfill({ json: { suggested_check_number: '3147', next_check_number: 3146 } });
     if (path.endsWith('/non_employee_checks') && request.method() === 'POST') {
-      creates.push(request.postDataJSON());
-      return route.fulfill({ status: 201, json: { non_employee_check: created } });
+      const body = request.postDataJSON() as { non_employee_check?: { payable_to?: string } };
+      creates.push(body);
+      // The saved payment carries the payee as sent.
+      lastCreated = { ...created, payable_to: body.non_employee_check?.payable_to ?? created.payable_to };
+      return route.fulfill({ status: 201, json: { non_employee_check: lastCreated } });
     }
-    if (path.endsWith('/non_employee_checks/40')) return route.fulfill({ json: { non_employee_check: created } });
+    if (path.endsWith('/non_employee_checks/40')) return route.fulfill({ json: { non_employee_check: lastCreated } });
     if (path.endsWith('/non_employee_checks')) return route.fulfill({ json: { non_employee_checks: [] } });
     if (path.endsWith('/check_payment_templates/1/prefill')) return route.fulfill({ json: { prefill } });
     if (path.endsWith('/check_payment_templates')) return route.fulfill({ json: { check_payment_templates: templates, memo_placeholders: ['{Month}', '{Quarter}', '{Year}'], can_manage: true } });
@@ -154,13 +158,41 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await expect(memo).toHaveValue('GRT October 2026');
       // The payee's name fits its field, and the memo that changed is on screen.
       const payee = page.getByRole('textbox', { name: 'Payable to' });
-      await payee.fill('Treasurer of Guam - Department of Revenue');
-      expect(await payee.evaluate((input) => input.scrollWidth <= input.clientWidth)).toBe(true);
+      const fits = () => payee.evaluate((input) => input.scrollWidth <= input.clientWidth);
+      // The common payee always fits, at every width.
+      await payee.fill('Treasurer of Guam');
+      expect(await fits()).toBe(true);
+      if (viewport.width >= 1024) {
+        // At laptop width (where it was cut off) Payable to has two columns, so a long name fits too.
+        await payee.fill('Treasurer of Guam - Department of Revenue');
+        expect(await fits()).toBe(true);
+      } else {
+        // A phone stacks the fields: Payable to already takes the card's full
+        // width. Its 16px text (smaller makes iOS zoom the page) fits about
+        // 35-40 characters, depending on the system font, so a longer name
+        // scrolls inside the field, like any phone text field. The saved
+        // payment's card then shows the whole name, wrapped.
+        const [field, grid] = await payee.evaluate((input) => [
+          input.getBoundingClientRect().width,
+          input.closest('.grid')!.getBoundingClientRect().width,
+        ]);
+        expect(Math.abs(field - grid)).toBeLessThanOrEqual(1);
+        await payee.fill('Treasurer of Guam - Department of Revenue');
+        await expect(payee).toHaveValue('Treasurer of Guam - Department of Revenue');
+      }
       await page.getByText(/You changed the period/).scrollIntoViewIfNeeded();
       // At laptop width the memo sits beside the payee, in view with the note.
       // A phone stacks every field, so there it is a short scroll down.
       if (viewport.width >= 1024) await expect(memo).toBeInViewport();
       await shot(page, '06-template-month-changed');
+
+      // Once saved, the payment's card shows the whole name, wrapped if it must, at every width.
+      await page.getByPlaceholder('e.g., 256.78').fill('3156.77');
+      await page.getByRole('button', { name: 'Create Payment' }).click();
+      const card = page.getByRole('region', { name: 'Payment from a link' });
+      const name = card.locator('[data-linked-payment]').getByText('Treasurer of Guam - Department of Revenue', { exact: true }).first();
+      await expect(name).toBeVisible();
+      expect(await name.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
     });
 
     test('keeps the saved list closed after Replace, so it never covers the filled fields', async ({ page }) => {
