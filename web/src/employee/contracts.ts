@@ -1273,6 +1273,14 @@ export interface ClockPracticeChoice {
   workDate: string;
 }
 
+/** One mid-shift work category change on a shift in the worker's history. */
+export interface ClockShiftCategorySwitch {
+  id: string;
+  fromWorkCategoryName: string;
+  toWorkCategoryName: string;
+  switchedAt: string;
+}
+
 export interface ClockShift {
   id: string;
   status: ClockShiftStatus;
@@ -1290,6 +1298,8 @@ export interface ClockShift {
   breakTotals: ClockBreakTotals;
   activeBreak: ClockBreak | null;
   workChoice?: ClockWorkChoice | null;
+  /** Mid-shift work category changes, oldest first (the clock-in category is workChoice). */
+  workCategorySwitches?: ClockShiftCategorySwitch[];
   practiceChoice?: ClockPracticeChoice | null;
   punches: ClockPunch[];
   breaks: ClockBreak[];
@@ -1770,6 +1780,20 @@ function parseClockAvailableWorkChoices(value: unknown): ClockAvailableWorkChoic
   };
 }
 
+function parseShiftCategorySwitch(value: unknown): ClockShiftCategorySwitch | null {
+  const row = record(value);
+  const switchId = id(row?.id);
+  const toWorkCategoryName = text(row?.to_work_category_name);
+  const switchedAt = isoInstant(row?.switched_at);
+  if (!row || !switchId || !toWorkCategoryName || !switchedAt) return null;
+  return {
+    id: switchId,
+    fromWorkCategoryName: text(row.from_work_category_name) ?? 'No work category',
+    toWorkCategoryName,
+    switchedAt,
+  };
+}
+
 export function parseClockShift(value: unknown): ClockShift | null {
   const row = record(value);
   const shiftId = id(row?.id);
@@ -1802,6 +1826,7 @@ export function parseClockShift(value: unknown): ClockShift | null {
     breakTotals: parseClockBreakTotals(row.break_totals, paidBreakSeconds, unpaidBreakSeconds),
     activeBreak: parseClockBreak(row.active_break) ?? breaks.find((item) => item.status === 'active') ?? null,
     workChoice: parseClockWorkChoice(row.work_choice),
+    workCategorySwitches: list(row.work_category_switches, 'work_category_switches').flatMap((item) => parseShiftCategorySwitch(item) ?? []),
     practiceChoice: parseClockPracticeChoice(row.practice_choice),
     punches,
     breaks,

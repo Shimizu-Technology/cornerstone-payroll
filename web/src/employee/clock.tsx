@@ -501,7 +501,7 @@ function conflictMessage(error: EmployeeApiError): string {
     case 'too_many_switches':
       return 'This shift has reached the most work category switches allowed. Ask your manager for help.';
     case 'exception_already_recorded':
-      return 'That exception is already recorded for this shift.';
+      return 'You already saved that note for this shift.';
     case 'meal_waiver_ineligible_duration':
       return 'A mutual meal waiver is only eligible for a workday of 6 hours or less.';
     case 'work_date_required':
@@ -621,11 +621,11 @@ function confirmationText(result: PhoneClockActionResult): string {
   }
   if (result.action === 'record_exception' && result.exception) {
     const label = result.exception.exceptionType === 'meal_waiver'
-      ? 'Mutual meal waiver'
-      : 'Extraordinary-emergency split-shift exception';
+      ? 'Skipped-meal note'
+      : 'Emergency long-day note';
     return result.replayed
-      ? `${label} already recorded.`
-      : `${label} recorded with evidence.`;
+      ? `${label} already saved.`
+      : `${label} saved. Your manager will review it.`;
   }
   if (result.action === 'manual_recovery' && result.recovery?.entryKind === 'completed_work') {
     const duration = formatDuration(result.shift.workedSeconds);
@@ -1161,6 +1161,27 @@ function lastUsedWorkChoice(
   return siteOk && categoryOk ? { siteId: latest.siteId, workCategoryId: latest.workCategoryId } : null;
 }
 
+/**
+ * Where a worker with no usable last job starts: their only site, or else
+ * their primary one, and their only work category when there is just one.
+ * A worker whose latest shift was clocked in with no job chose that, so they
+ * keep starting blank.
+ */
+function defaultWorkStart(
+  recentShifts: ClockShift[] | undefined,
+  choices: { allowedSites: Array<{ id: string; isPrimary?: boolean }>; allowedWorkCategories: Array<{ id: string }> },
+): { siteId: string | null; workCategoryId: string | null } {
+  const latest = [...(recentShifts ?? [])].sort((a, b) => Date.parse(b.clockedInAt) - Date.parse(a.clockedInAt))[0];
+  if (latest && !latest.workChoice) return { siteId: null, workCategoryId: null };
+  const sites = choices.allowedSites;
+  const site = sites.length === 1 ? sites[0] : sites.find((candidate) => candidate.isPrimary);
+  const categories = choices.allowedWorkCategories;
+  return {
+    siteId: site?.id ?? null,
+    workCategoryId: site && categories.length === 1 ? categories[0].id : null,
+  };
+}
+
 function StopCheckPanel({
   check,
   headingRef,
@@ -1175,19 +1196,27 @@ function StopCheckPanel({
   onStoppedEarlier?: () => void;
 }): ReactElement {
   const long = check.elapsedSeconds > LONG_SHIFT_SECONDS;
+  const short = !long && check.workedSeconds < SHORT_SHIFT_SECONDS;
   const headline = long
     ? `This shift has been open ${formatTimer(check.elapsedSeconds)}.`
-    : `You've worked ${formatTimer(check.workedSeconds)} on this shift.`;
+    : short
+      ? `You've worked ${formatTimer(check.workedSeconds)} on this shift.`
+      : check.endBreak ? 'End your break and clock out now?' : 'Clock out now?';
   const detail = long
     ? 'If you stopped earlier, record the time you actually stopped.'
-    : 'That is under an hour. Clock out now only if you meant to.';
+    : short
+      ? 'That is under an hour. Clock out now only if you meant to.'
+      : `You've worked ${formatTimer(check.workedSeconds)} on this shift.`;
+  // Only an unusual length is a warning; the everyday check stays calm.
+  const tone = long || short ? 'border-amber-300 bg-amber-50' : 'border-neutral-200 bg-neutral-50';
   return (
     <div
       role="alertdialog"
       aria-labelledby="clock-stop-check-heading"
       aria-describedby="clock-stop-check-detail"
-      className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3"
+      className={`space-y-2 rounded-lg border p-3 ${tone}`}
       data-testid="clock-stop-check"
+      data-check-kind={long ? 'long' : short ? 'short' : 'normal'}
     >
       <p id="clock-stop-check-heading" ref={headingRef} tabIndex={-1} className="font-semibold text-neutral-900 outline-none">
         {headline}
@@ -1320,14 +1349,18 @@ function ClockActionControls({
       setSeededJob(false);
       return;
     }
-    if (seededJobRef.current || !hasChoices) return;
+    if (seededJobRef.current || !hasChoices || !readyWorkChoices) return;
     seededJobRef.current = true;
     if (lastUsedJob) {
       setSelectedSiteId(lastUsedJob.siteId);
       setSelectedWorkCategoryId(lastUsedJob.workCategoryId);
       setSeededJob(true);
+      return;
     }
-  }, [clockStatus, hasChoices, lastUsedJob]);
+    const start = defaultWorkStart(recentShifts, readyWorkChoices);
+    if (start.siteId) setSelectedSiteId(start.siteId);
+    if (start.workCategoryId) setSelectedWorkCategoryId(start.workCategoryId);
+  }, [clockStatus, hasChoices, lastUsedJob, recentShifts, readyWorkChoices]);
 
   if (state.status === 'loading') return <SkeletonRows rows={2} label="Loading your time clock" />;
   if (state.status === 'error') return <LoadProblem kind={state.kind} onRetry={reload} what="your time clock" />;
@@ -1360,16 +1393,13 @@ function ClockActionControls({
     }
   };
 
-  // Very short or very long shifts ask once before clocking out (AIRE's
-  // accidental-stop check), with a way to record an earlier real stop.
+  // Every clock-out asks once (the phone has no Undo), so a stray tap never
+  // ends a shift. Very short or very long shifts word it as a warning (AIRE's
+  // accidental-stop check); each offers a way to record an earlier real stop.
   const requestClockOut = (endBreakToo: boolean): void => {
     if (!active) return;
     const times = shiftTimesAt(active, serverNowMs(data));
-    if (times.workedSeconds < SHORT_SHIFT_SECONDS || times.elapsedSeconds > LONG_SHIFT_SECONDS) {
-      setStopCheck({ endBreak: endBreakToo, workedSeconds: times.workedSeconds, elapsedSeconds: times.elapsedSeconds });
-      return;
-    }
-    submitClockOut({ endBreak: endBreakToo });
+    setStopCheck({ endBreak: endBreakToo, workedSeconds: times.workedSeconds, elapsedSeconds: times.elapsedSeconds });
   };
   // The lunch relief answer is read when the clock-out is sent, never from
   // when the check opened: the checkbox stays editable above the check.
@@ -1494,7 +1524,9 @@ function ClockActionControls({
             <p className="emp-hint" data-testid="clock-last-used-job">Your last job is picked. Tap another to change it.</p>
           )}
           {partialChoice && (
-            <p className="emp-hint">Choose both a site and a work category, or leave both blank.</p>
+            <p className="emp-hint" data-testid="clock-partial-choice">
+              {selectedSiteId ? 'Pick a work category too, or set Site to No site selected to clock in without one.' : 'Choose both a site and a work category, or leave both blank.'}
+            </p>
           )}
         </div>
       )}
@@ -1985,9 +2017,9 @@ function exceptionStatusChip(exc: ClockShiftException): { label: string; tone: '
 function exceptionLabel(exc: ClockShiftException): string {
   switch (exc.exceptionType) {
     case 'meal_waiver':
-      return `Mutual meal waiver (${shortDate(exc.workDate)})`;
+      return `Skipped meal break (${shortDate(exc.workDate)})`;
     case 'split_shift_emergency':
-      return 'Extraordinary-emergency split-shift exception';
+      return 'Emergency long day (split shift over 14 hours)';
     case 'long_break_review':
       return 'Long break';
     case 'stale_shift_review':
@@ -2100,28 +2132,28 @@ function ShiftExceptionForm({
     if (result.ok) {
       onCancel();
     } else {
-      setError(result.error ?? 'Could not save exception.');
+      setError(result.error ?? 'Could not save your note.');
     }
   };
 
   return (
-    <form onSubmit={handleSubmit} className="mt-3 space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
+    <form onSubmit={handleSubmit} aria-labelledby={`shift-note-heading-${shift.id}`} className="mt-3 space-y-2.5 rounded-lg border border-neutral-200 bg-neutral-50 p-3">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-semibold text-neutral-900">Document shift exception</span>
+        <span className="text-sm font-semibold text-neutral-900" id={`shift-note-heading-${shift.id}`}>Skipped meal or long-day note</span>
         <button type="button" className="text-xs font-medium text-neutral-600 underline" onClick={onCancel}>
           Cancel
         </button>
       </div>
 
       <label className="block text-xs font-medium text-neutral-700">
-        Exception type
+        What is this about?
         <select
           className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
           value={exceptionType}
           onChange={(e) => setExceptionType(e.target.value as ClockExceptionType)}
         >
-          <option value="meal_waiver">Mutual meal waiver (workday up to 6 hours)</option>
-          <option value="split_shift_emergency">14-hour split-shift extraordinary emergency</option>
+          <option value="meal_waiver">Skipped meal break (6-hour day or less)</option>
+          <option value="split_shift_emergency">Emergency long day (over 14 hours)</option>
         </select>
       </label>
 
@@ -2141,10 +2173,10 @@ function ShiftExceptionForm({
           )}
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={workerConsented} onChange={(e) => setWorkerConsented(e.target.checked)} />
-            <span>Worker explicitly agrees to waive the 30-minute meal period</span>
+            <span>I agree to skip my 30-minute meal break for this workday</span>
           </label>
           <p className="text-xs text-neutral-600">
-            Employer attestation is recorded separately by an authorized reviewer before this waiver takes effect.
+            Your manager also has to agree before this counts.
           </p>
         </div>
       ) : (
@@ -2155,33 +2187,33 @@ function ShiftExceptionForm({
               checked={extraordinaryEmergency}
               onChange={(e) => setExtraordinaryEmergency(e.target.checked)}
             />
-            <span>Report extraordinary emergency requiring a split shift over 14 hours</span>
+            <span>An emergency needed me to work a split shift longer than 14 hours</span>
           </label>
           <p className="text-xs text-neutral-600">
-            Your report is saved as evidence; employer approval is recorded separately.
+            We save your note. Your manager reviews it and approves it separately.
           </p>
         </div>
       )}
 
       <label className="block text-xs font-medium text-neutral-700">
-        Reason
+        What happened
         <input
           type="text"
           required
           className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
-          placeholder={exceptionType === 'meal_waiver' ? 'Short 5.5h shift, both parties agreed' : 'Emergency power/facility response'}
+          placeholder={exceptionType === 'meal_waiver' ? 'Short 5.5-hour day, my manager and I agreed' : 'Power outage, stayed to help'}
           value={reason}
           onChange={(e) => setReason(e.target.value)}
         />
       </label>
 
       <label className="block text-xs font-medium text-neutral-700">
-        Supporting documentation
+        Who agreed, or a reference
         <input
           type="text"
           required
           className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-2.5 py-2 text-sm"
-          placeholder="Signed waiver note or incident reference"
+          placeholder="Manager's name or a signed note"
           value={evidenceSummary}
           onChange={(e) => setEvidenceSummary(e.target.value)}
         />
@@ -2191,9 +2223,33 @@ function ShiftExceptionForm({
 
       <EmpButton type="submit" className="emp-btn-small" disabled={submitting || pending}>
         <FileCheck2 aria-hidden="true" className="size-4" />
-        {submitting ? 'Saving…' : 'Save exception'}
+        {submitting ? 'Saving…' : 'Save note'}
       </EmpButton>
     </form>
+  );
+}
+
+/** "1:30 PM", "1:30 PM and 3:05 PM", "9:00 AM, 1:30 PM and 3:05 PM". */
+function joinTimes(times: string[]): string {
+  return times.length <= 1 ? (times[0] ?? '') : `${times.slice(0, -1).join(', ')} and ${times[times.length - 1]}`;
+}
+
+/** The site and every work category the shift ran under, in order: "Main Hangar · Prep line → Dish station". */
+function ShiftWorkLine({ shift }: { shift: ClockShift }): ReactElement | null {
+  const switches = shift.workCategorySwitches ?? [];
+  if (!shift.workChoice && switches.length === 0) return null;
+  const first = shift.workChoice?.workCategoryName ?? switches[0]?.fromWorkCategoryName;
+  const categories = [first, ...switches.map((entry) => entry.toWorkCategoryName)].filter((name): name is string => Boolean(name));
+  const work = categories.join(' → ');
+  return (
+    <div className="mt-1 text-xs text-neutral-600" data-testid="shift-work-line">
+      <p className="break-words">{shift.workChoice ? `${shift.workChoice.siteName} · ${work}` : work}</p>
+      {switches.length > 0 && (
+        <p className="text-neutral-500">
+          Changed work at {joinTimes(switches.map((entry) => formatClockTime(entry.switchedAt, shift.timezone)))}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -2246,11 +2302,7 @@ function ShiftHistoryRow({
         {shift.clockedOutAt ? formatClockTime(shift.clockedOutAt, shift.timezone) : 'In progress'}
         {duration ? ` · ${duration}` : ''}
       </p>
-      {shift.workChoice && (
-        <p className="mt-1 text-xs text-neutral-600">
-          {shift.workChoice.siteName} · {shift.workChoice.workCategoryName}
-        </p>
-      )}
+      <ShiftWorkLine shift={shift} />
       {shift.practiceChoice && <PracticeChoiceLine choice={shift.practiceChoice} />}
 
       <BreakTotalsLine shift={shift} />
@@ -2269,7 +2321,7 @@ function ShiftHistoryRow({
             onClick={() => setShowExceptionForm(true)}
           >
             <ShieldAlert aria-hidden="true" className="size-3.5" />
-            Document waiver or split-shift exception
+            Add a skipped-meal or long-day note
           </button>
         </div>
       )}
@@ -3284,7 +3336,7 @@ export function ClockScreen(): ReactElement {
             <>
               <p className="text-sm text-neutral-700">Confirm whether your previous request saved. Retrying sends the same request.</p>
               <EmpButton variant="secondary" className="emp-btn-small mt-2" disabled={clock.recordSubmitting} onClick={() => void clock.retryRecord()}>
-                {clock.recordSubmitting ? 'Saving…' : `Retry ${clock.pendingRecord.action}`}
+                {clock.recordSubmitting ? 'Saving…' : `Retry ${clock.pendingRecord.action === 'exception' ? 'note' : clock.pendingRecord.action}`}
               </EmpButton>
             </>
           ) : null}

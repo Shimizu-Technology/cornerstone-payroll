@@ -172,6 +172,11 @@ describe('employee phone clock UI', () => {
     expect(within(clockCard).getByTestId('clock-status-chip').textContent).toBe('Clocked in');
 
     await userEvent.click(within(clockCard).getByRole('button', { name: 'Clock out' }));
+    // A normal-length shift asks once before it ends (the phone has no Undo).
+    const confirm = within(clockCard).getByRole('alertdialog');
+    expect(confirm.getAttribute('data-check-kind')).toBe('normal');
+    expect(confirm.textContent).toContain('Clock out now?');
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Clock out now' }));
     expect(await within(clockCard).findByText(/Clocked out — saved at.*7h 45m \(overnight shift\)/)).toBeTruthy();
 
     await userEvent.click(within(clockCard).getByRole('link', { name: 'View time history' }));
@@ -327,6 +332,7 @@ describe('employee phone clock UI', () => {
     serverShift = active;
     await userEvent.click(screen.getByRole('link', { name: 'View time history' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Clock out' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Clock out now' }));
     expect(statusRequests).toBe(2);
     expect(await screen.findByRole('button', { name: 'Retry clock out' })).toBeTruthy();
     expect(clockOutKeys[0]).not.toBe(homeKey);
@@ -539,9 +545,10 @@ describe('employee phone clock UI', () => {
 
     render(<EmployeeApp />);
     const user = userEvent.setup();
-    await user.selectOptions(await screen.findByRole('combobox', { name: 'Site' }), '41');
+    // The only site and the only category start picked (PR-D #14).
+    await waitFor(() => expect((screen.getByRole('combobox', { name: 'Site' }) as HTMLSelectElement).value).toBe('41'));
     // One or a few categories are quick-tap chips (AP-3) rather than a list.
-    await user.click(screen.getByRole('button', { name: 'Receiving' }));
+    expect(screen.getByRole('button', { name: 'Receiving' }).getAttribute('aria-pressed')).toBe('true');
     await user.click(screen.getByRole('button', { name: 'Clock in' }));
     expect(attempts[0]).toMatchObject({ site_id: '41', work_category_id: '42', assignment_version: 1 });
 
@@ -1990,18 +1997,20 @@ describe('employee phone clock UI', () => {
 
     const app = render(<EmployeeApp />);
     const user = userEvent.setup();
-    const waiverButton = await screen.findByRole('button', { name: /Document waiver or split-shift exception/ });
+    expect(screen.queryByText(/Document waiver|split-shift exception/)).toBeNull();
+    const waiverButton = await screen.findByRole('button', { name: 'Add a skipped-meal or long-day note' });
     expect(waiverButton.className).toContain('min-h-[44px]'); // phone touch target (audit SF-4)
     await user.click(waiverButton);
     await user.selectOptions(screen.getByLabelText(/Guam workday/), '2026-12-06');
-    await user.click(screen.getByRole('checkbox', { name: /Worker explicitly agrees/ }));
-    await user.type(screen.getByLabelText('Reason'), 'Mutual waiver');
-    await user.type(screen.getByLabelText('Supporting documentation'), 'Signed evidence');
-    await user.click(screen.getByRole('button', { name: 'Save exception' }));
-    await screen.findByRole('button', { name: 'Retry exception' });
+    const noteForm = screen.getByRole('form', { name: 'Skipped meal or long-day note' });
+    await user.click(within(noteForm).getByRole('checkbox', { name: /I agree to skip my 30-minute meal break/ }));
+    await user.type(within(noteForm).getByLabelText('What happened'), 'Mutual waiver');
+    await user.type(within(noteForm).getByLabelText('Who agreed, or a reference'), 'Signed evidence');
+    await user.click(within(noteForm).getByRole('button', { name: 'Save note' }));
+    await screen.findByRole('button', { name: 'Retry note' });
     app.unmount();
     render(<EmployeeApp />);
-    await user.click(await screen.findByRole('button', { name: 'Retry exception' }));
+    await user.click(await screen.findByRole('button', { name: 'Retry note' }));
     await waitFor(() => expect(sendException).toHaveBeenCalledTimes(2));
     expect(sendException.mock.calls[0][0].body).toEqual(expect.objectContaining({ work_date: '2026-12-06' }));
     expect(sendException.mock.calls[1][0].body).toEqual(sendException.mock.calls[0][0].body);
