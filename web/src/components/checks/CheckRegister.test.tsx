@@ -388,7 +388,8 @@ describe('CheckRegister voided row', () => {
       check_number: '1207',
       payee: 'Harbor Supply Co.',
       status: 'voided' as const,
-      reconciliation_status: 'not_reconcilable' as const,
+      // Voided checks count as reconciled (check_register_service.rb).
+      reconciliation_status: 'reconciled' as const,
       issue_state: 'planned' as const,
       issue_state_on: '2026-12-20',
       issued_on: null,
@@ -403,6 +404,8 @@ describe('CheckRegister voided row', () => {
     expect(screen.getAllByText('Voided').length).toBeGreaterThan(0);
     expect(screen.queryByText(/· not issued yet/)).toBeNull();
     expect(screen.queryByText(/^Planned/)).toBeNull();
+    // Nothing for the middle column: hidden on a phone, kept for alignment on a wide screen.
+    expect(screen.getByTestId('register-row-no-details').className).toContain('hidden lg:block');
   });
 });
 

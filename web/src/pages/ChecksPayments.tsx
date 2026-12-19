@@ -5,7 +5,7 @@ import { formatDate } from '@/lib/display-date';
 import { stagingFilename } from '../lib/staging';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, FileText, Printer, Search, Trash2 } from 'lucide-react';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
 import { Header } from '@/components/layout/Header';
@@ -284,6 +284,7 @@ export function ChecksPayments() {
   // tab with the payment open (?tab=payments&payment=<id>). An older link
   // with only ?payment=<id> opens Payments.
   const [searchParams, setSearchParams] = useSearchParams();
+  const { key: locationKey } = useLocation();
   const focusedPaymentId = Number(searchParams.get('payment')) || null;
   const tab = pageTab(searchParams.get('tab'));
   const tabRef = useRef(tab);
@@ -425,8 +426,15 @@ export function ChecksPayments() {
   // Through a ref, like reloadChecks: a handler that finishes after the link
   // changed reads the payment linked now, never the one linked when it started,
   // even before the new link has rendered (Create Payment sets the ref first).
+  // React Router sets the URL in a transition, so an urgent render (the form
+  // closing, the list loading) can run with the old link after Create Payment
+  // or Delete already moved the ref. Only a committed navigation moves the ref
+  // here, so such a render never puts the old link back; Back/Forward, a link,
+  // or the handler's own URL change still do, once they commit.
   const focusedPaymentIdRef = useRef(focusedPaymentId);
-  focusedPaymentIdRef.current = focusedPaymentId;
+  useLayoutEffect(() => {
+    focusedPaymentIdRef.current = focusedPaymentId;
+  }, [focusedPaymentId, locationKey]);
   const reloadLinked = useCallback(async () => {
     const id = focusedPaymentIdRef.current;
     if (id) await loadLinked(id);

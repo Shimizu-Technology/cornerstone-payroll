@@ -232,7 +232,13 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
           <div className="rounded-xl border border-dashed border-neutral-300 py-8 text-center text-sm text-neutral-500">{query || status || source ? 'No checks match these filters.' : 'No paper checks fall in this date range.'}</div>
         ) : (
           <div className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
-            {rows.map((row) => (
+            {rows.map((row) => {
+              const issue = issueLine(row);
+              // A voided check that never went out has nothing for the middle
+              // column: on a phone, an empty cell would double the gap; on a
+              // wide screen it keeps the columns lined up.
+              const hasDetails = Boolean(issue || row.issuance_reference || row.latest_reconciliation_event);
+              return (
               <div key={`${row.source_type}-${row.source_id}`} className="grid gap-4 p-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto] lg:items-center">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
@@ -252,8 +258,8 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
                     {row.previous_check_numbers.length > 0 ? ` · Replaces ${row.previous_check_numbers.map((number) => `#${number}`).join(', ')}` : ''}
                   </p>
                 </div>
-                <div className="text-sm leading-6 text-neutral-600">
-                  {issueLine(row) && <p>{issueLine(row)}</p>}
+                <div className={`text-sm leading-6 text-neutral-600${hasDetails ? '' : ' hidden lg:block'}`} data-testid={hasDetails ? undefined : 'register-row-no-details'}>
+                  {issue && <p>{issue}</p>}
                   {row.issuance_reference && <p>Issue reference: {row.issuance_reference}</p>}
                   {row.latest_reconciliation_event && (
                     <p>
@@ -279,7 +285,8 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
         {pagination && pagination.total_pages > 1 && (

@@ -37,8 +37,9 @@ const register = {
 const voidedRegister = {
   ...register,
   rows: [{ ...row(payments[1]), source_id: 73, check_number: '1037', payee: 'Coral Bay Rentals Demo', amount: '212.00',
-    register_date: '2026-12-20', status: 'voided', reconciliation_status: 'not_reconcilable', issue_state_on: '2026-12-20' }, ...register.rows],
-  summary: { ...register.summary, count: 3, amount: '614.9', voided_count: 1,
+    // Voided checks count as reconciled (check_register_service.rb), dated inside the register's range.
+    register_date: '2026-12-16', status: 'voided', reconciliation_status: 'reconciled', issue_state_on: '2026-12-16' }, ...register.rows],
+  summary: { ...register.summary, count: 3, amount: '614.9', voided_count: 1, reconciled_count: 1,
     by_status: { ...register.summary.by_status, voided: { count: 1, amount: '212.0' } } },
   pagination: { ...register.pagination, total_count: 3 },
 };
@@ -133,6 +134,8 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await expect(voidedRow.getByText('Voided', { exact: true })).toBeVisible();
       await expect(voidedRow.getByText(/not issued yet/)).toHaveCount(0);
       await expect(voidedRow.getByText(/^Planned/)).toHaveCount(0);
+      // No empty middle cell on a phone: it would double the gap.
+      if (viewport.width < 1024) await expect(voidedRow.getByTestId('register-row-no-details')).toBeHidden();
       // A check still to go out keeps its planned line.
       const plannedRow = page.getByText('Island Freight Demo').locator('xpath=ancestor::div[contains(@class, "grid")][1]');
       await expect(plannedRow.getByText(/Planned .* · not issued yet/)).toBeVisible();
