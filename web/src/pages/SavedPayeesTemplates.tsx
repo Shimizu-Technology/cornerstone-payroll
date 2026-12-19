@@ -178,8 +178,25 @@ function SavedPayeesPage() {
     setLists((current) => {
       const mergedTemplates = mergeByVersion(fetched.templates, current?.templates);
       const mergedPayees = mergeByVersion(fetched.payees, current?.payees);
-      const preservedNewerTemplate = mergedTemplates.some((item, index) => item !== fetched.templates[index]);
-      const nextPayees = preservedNewerTemplate
+      if (current) {
+        const prevPayees = new Map(current.payees.map((item) => [item.id, item.lock_version]));
+        for (const item of mergedPayees) {
+          const prevVersion = prevPayees.get(item.id);
+          if (prevVersion !== undefined && item.lock_version > prevVersion) {
+            unconfirmedRowsRef.current.delete(`payee-${item.id}`);
+          }
+        }
+        const prevTemplates = new Map(current.templates.map((item) => [item.id, item.lock_version]));
+        for (const item of mergedTemplates) {
+          const prevVersion = prevTemplates.get(item.id);
+          if (prevVersion !== undefined && item.lock_version > prevVersion) {
+            unconfirmedRowsRef.current.delete(`template-${item.id}`);
+          }
+        }
+      }
+      // On reloads, recalculate active_template_count from mergedTemplates so a kept
+      // newer payee or template never leaves counts out of sync with the template list.
+      const nextPayees = current
         ? (() => {
           const counts = new Map<number, number>();
           for (const item of mergedTemplates) {
@@ -365,6 +382,7 @@ function SavedPayeesPage() {
           },
         }));
       } else if (latestPayee) {
+        if (latestPayee.lock_version > target.record.lock_version) unconfirmedRowsRef.current.delete(rowKey);
         updatePayeeInList(latestPayee);
         if (!latestPayee.active) setShowInactive(true);
         const searchKey = nameKey(queryRef.current);
@@ -381,6 +399,7 @@ function SavedPayeesPage() {
           },
         }));
       } else if (latestTemplate) {
+        if (latestTemplate.lock_version > target.record.lock_version) unconfirmedRowsRef.current.delete(rowKey);
         updateTemplateInList(latestTemplate);
         if (!latestTemplate.active) setShowInactive(true);
         setPayeeFilter((current) => (current && current !== latestTemplate.check_payee_id ? null : current));
@@ -418,6 +437,7 @@ function SavedPayeesPage() {
   };
 
   const savedPayee = async (payee: CheckPayee, existing: boolean) => {
+    unconfirmedRowsRef.current.delete(`payee-${payee.id}`);
     setPayeeDialog(null);
     // A form opened again before the reload returns starts from what was saved.
     // (A save response has no template count, so the row keeps the one it showed.)
@@ -452,6 +472,7 @@ function SavedPayeesPage() {
   }, [updatePayeeInList]);
 
   const savedTemplate = async (template: CheckPaymentTemplate) => {
+    unconfirmedRowsRef.current.delete(`template-${template.id}`);
     setTemplateDialog(null);
     // A form opened again before the reload returns starts from what was saved.
     updateTemplateInList(template);
@@ -743,7 +764,11 @@ function SavedPayeesPage() {
           checking={checking}
           gate={gate}
           returnFocusRef={returnFocus}
-          onClose={(unconfirmed) => { setPayeeDialog(null); if (unconfirmed) void reload(); }}
+          onClose={(unconfirmed) => {
+            if (unconfirmed && payeeDialog !== 'new') unconfirmedRowsRef.current.add(`payee-${payeeDialog.id}`);
+            setPayeeDialog(null);
+            if (unconfirmed) void reload();
+          }}
           onSaved={(payee, existing) => void savedPayee(payee, existing)}
           onLatest={(latest) => {
             updatePayeeInList(latest);
@@ -760,7 +785,11 @@ function SavedPayeesPage() {
           checking={checking}
           gate={gate}
           returnFocusRef={returnFocus}
-          onClose={(unconfirmed) => { setTemplateDialog(null); if (unconfirmed) void reload(); }}
+          onClose={(unconfirmed) => {
+            if (unconfirmed && templateDialog !== 'new') unconfirmedRowsRef.current.add(`template-${templateDialog.id}`);
+            setTemplateDialog(null);
+            if (unconfirmed) void reload();
+          }}
           onSaved={(template) => void savedTemplate(template)}
           onLatest={(latest) => {
             updateTemplateInList(latest);

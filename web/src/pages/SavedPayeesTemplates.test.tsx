@@ -2111,5 +2111,193 @@ describe('Saved payees & templates', () => {
       expect(tStatus.textContent).toContain('“Water bill” is already saved in Templates.');
       expect(tStatus.textContent).toContain('No saved template named “Power bill 2” was found.');
     });
+
+    it('recalculates active_template_count from mergedTemplates on reload even when a kept newer payee holds an old count', async () => {
+      const harborPayee = payee(4, 'Harbor Supply', { active: false, deactivated_at: '2026-11-03T00:00:00Z', active_template_count: 0, lock_version: 0 });
+      setLists({ payees: [...PAYEES, harborPayee] });
+      const pendingStale = deferred<unknown>();
+      mocks.payees.reactivate.mockImplementation((id: number) => {
+        if (id === 3) return Promise.resolve({ check_payee: { ...PAYEES[2], active: true, deactivated_at: null, lock_version: 1 } });
+        return pendingStale.promise;
+      });
+
+      renderPage();
+      await screen.findByText('Treasurer of Guam', { selector: 'p' });
+      fireEvent.click(screen.getByRole('button', { name: 'Show deactivated' }));
+
+      // Start row 4's reactivate, then reactivate row 3 to trigger a reload carrying a new template for row 4.
+      fireEvent.click(screen.getByRole('button', { name: 'Reactivate Harbor Supply' }));
+      const slowPayees = deferred<unknown>();
+      const slowTemplates = deferred<unknown>();
+      mocks.payees.list.mockReturnValueOnce(slowPayees.promise);
+      mocks.templates.list.mockReturnValueOnce(slowTemplates.promise);
+      fireEvent.click(screen.getByRole('button', { name: 'Reactivate Old Vendor' }));
+      await screen.findByText('Old Vendor reactivated.');
+
+      // Row 4 recovers to lock_version 1 with an old active_template_count of 0 while the reload is in flight.
+      await act(async () => {
+        pendingStale.reject(stalePayeeConflict(payee(4, 'Harbor Supply (Updated)', { active: true, deactivated_at: null, active_template_count: 0, lock_version: 1 })));
+        await pendingStale.promise.catch(() => {});
+      });
+      await screen.findByText('Harbor Supply (Updated)', { selector: 'p' });
+      expect(within(payeeRow('Harbor Supply (Updated)')).getByText('0 templates')).toBeTruthy();
+
+      // Reload resolves with row 4 at older lock_version 0 (so the kept v1 payee wins) and a new active template for row 4 (no template preserved from current).
+      const harborTemplate = template(40, 'Harbor monthly', 4, 'Harbor Supply (Updated)', { check_type: 'vendor', lock_version: 0 });
+      await act(async () => {
+        slowPayees.resolve({
+          check_payees: [PAYEES[0], PAYEES[1], { ...PAYEES[2], active: true, deactivated_at: null, lock_version: 1 }, harborPayee],
+          can_manage: true,
+        });
+        slowTemplates.resolve({
+          check_payment_templates: [...TEMPLATES, harborTemplate],
+          memo_placeholders: [],
+          can_manage: true,
+        });
+        await Promise.all([slowPayees.promise, slowTemplates.promise]);
+      });
+
+      // The kept v1 payee keeps its newer name AND updates its active_template_count from mergedTemplates.
+      expect(within(payeeRow('Harbor Supply (Updated)')).getByText('1 template')).toBeTruthy();
+    });
+
+    it('keeps the template create dialog open and asks to refresh if "Show in list" targets a template not in the published list snapshot', async () => {
+      const created = template(70, 'Harbor water bill', 2, 'Island Power Co', { check_type: 'vendor' });
+      const pendingReactivate = deferred<unknown>();
+      mocks.templates.reactivate.mockReturnValueOnce(pendingReactivate.promise);
+      mocks.templates.create.mockRejectedValueOnce(lostConnection());
+
+      renderPage('/checks-payments/saved-payees?view=templates');
+      await screen.findByText('GRT monthly');
+      fireEvent.click(screen.getByRole('button', { name: 'Show deactivated' }));
+
+      // 1. Start a template row reactivation that stays pending while the user opens Add template.
+      fireEvent.click(screen.getByRole('button', { name: 'Reactivate GRT quarterly (old)' }));
+
+      // 2. Open the template create dialog, submit an unconfirmed create, and start Refresh.
+      fireEvent.click(screen.getByRole('button', { name: /Add template/ }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText('Template name'), { target: { value: 'Harbor water bill' } });
+      const payeeField = within(dialog).getByRole('combobox', { name: 'Payee' });
+      fireEvent.focus(payeeField);
+      fireEvent.click(await within(dialog).findByRole('option', { name: /Island Power Co/ }));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Add template' }));
+      await within(dialog).findByRole('button', { name: 'Refresh' });
+
+      const dialogPayees = deferred<unknown>();
+      const dialogTemplates = deferred<unknown>();
+      mocks.payees.list
+        .mockReturnValueOnce(dialogPayees.promise)
+        .mockRejectedValueOnce(lostConnection());
+      mocks.templates.list
+        .mockReturnValueOnce(dialogTemplates.promise)
+        .mockRejectedValueOnce(lostConnection());
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh' }));
+
+      // 3. The earlier reactivation resolves and starts a newer reload that supersedes the dialog's request and then fails.
+      await act(async () => {
+        pendingReactivate.resolve({ check_payment_template: { ...TEMPLATES[2], active: true, deactivated_at: null, lock_version: 1 } });
+        await pendingReactivate.promise;
+      });
+      await screen.findByText('GRT quarterly (old) reactivated.');
+
+      // 4. The dialog's earlier refresh resolves with the created template, but its snapshot was never committed.
+      await act(async () => {
+        dialogPayees.resolve({ check_payees: PAYEES, can_manage: true });
+        dialogTemplates.resolve({ check_payment_templates: [...TEMPLATES, created], memo_placeholders: [], can_manage: true });
+        await Promise.all([dialogPayees.promise, dialogTemplates.promise]);
+      });
+
+      const status = await within(dialog).findByRole('status');
+      fireEvent.click(within(status).getByRole('button', { name: 'Show in list' }));
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      expect((await within(dialog).findByRole('alert')).textContent).toContain('The list could not be updated with this record. Refresh again before showing it in the list.');
+    });
+
+    it('clears the template search when a stale row action renames a template out of view, and keeps search when it still matches', async () => {
+      const stillMatches = template(10, 'GRT monthly (revised)', 1, 'Treasurer of Guam', { lock_version: 1 });
+      const renamedAway = template(10, 'Utilities monthly', 2, 'Island Power Co', {
+        check_type: 'vendor',
+        payment_period_type: 'none',
+        memo_pattern: 'Monthly utilities',
+        memo_example: 'Monthly utilities',
+        default_description: 'Utilities',
+        lock_version: 2,
+      });
+      mocks.templates.deactivate
+        .mockRejectedValueOnce(staleTemplateConflict(stillMatches))
+        .mockRejectedValueOnce(staleTemplateConflict(renamedAway));
+
+      renderPage('/checks-payments/saved-payees?view=templates');
+      await screen.findByText('GRT monthly');
+      const search = screen.getByLabelText('Search templates') as HTMLInputElement;
+      fireEvent.change(search, { target: { value: 'GRT' } });
+
+      // Still matches "GRT" -> search stays intact and row warning is visible.
+      fireEvent.click(screen.getByRole('button', { name: 'Deactivate GRT monthly' }));
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Deactivate' }));
+      const row1 = await screen.findByText('GRT monthly (revised)', { selector: 'p' }).then((el) => el.closest('li') as HTMLElement);
+      expect(search.value).toBe('GRT');
+      expect(within(row1).getByRole('alert')).toBeTruthy();
+
+      // Renamed and moved so it no longer matches "GRT" -> search clears so the row and its warning remain visible.
+      fireEvent.click(screen.getByRole('button', { name: 'Deactivate GRT monthly (revised)' }));
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Deactivate' }));
+      const row2 = await screen.findByText('Utilities monthly', { selector: 'p' }).then((el) => el.closest('li') as HTMLElement);
+      expect(search.value).toBe('');
+      expect(within(row2).getByRole('alert').textContent).toContain('This attempt was not applied.');
+    });
+
+    it('keeps unconfirmed wording instead of blaming someone else when a row-toggle 409 follows an unconfirmed edit-form save', async () => {
+      const editedPayee = payee(2, 'Island Power Co (edited)', { default_check_type: 'vendor', lock_version: 1 });
+      mocks.payees.update.mockRejectedValueOnce(lostConnection());
+      mocks.payees.deactivate.mockRejectedValueOnce(stalePayeeConflict(editedPayee));
+
+      renderPage();
+      await screen.findByText('Island Power Co', { selector: 'p' });
+      fireEvent.click(screen.getByRole('button', { name: 'Edit Island Power Co' }));
+      const payeeDlg = await screen.findByRole('dialog');
+      fireEvent.click(within(payeeDlg).getByRole('button', { name: 'Save changes' }));
+      await within(payeeDlg).findByText(/couldn’t confirm whether the payee was saved/);
+
+      // Cancel triggers reload, which fails so the row stays on lock_version 0.
+      mocks.payees.list.mockRejectedValueOnce(lostConnection());
+      mocks.templates.list.mockRejectedValueOnce(lostConnection());
+      fireEvent.click(within(payeeDlg).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      // Row toggle hits 409 stale_object (caused by the user's own earlier unconfirmed edit).
+      fireEvent.click(screen.getByRole('button', { name: 'Deactivate Island Power Co' }));
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Deactivate' }));
+      const pRow = await screen.findByText('Island Power Co (edited)', { selector: 'p' }).then((el) => el.closest('li') as HTMLElement);
+      const pAlert = within(pRow).getByRole('alert').textContent ?? '';
+      expect(pAlert).toContain('Payroll couldn’t confirm whether the earlier change to this saved payee was saved');
+      expect(pAlert).not.toContain('Someone else changed');
+
+      // Same rule for templates.
+      const editedTemplate = template(10, 'GRT monthly (edited)', 1, 'Treasurer of Guam', { lock_version: 1 });
+      mocks.templates.update.mockRejectedValueOnce(lostConnection());
+      mocks.templates.deactivate.mockRejectedValueOnce(staleTemplateConflict(editedTemplate));
+
+      fireEvent.click(screen.getByRole('tab', { name: /Templates/ }));
+      await screen.findByText('GRT monthly');
+      fireEvent.click(screen.getByRole('button', { name: 'Edit GRT monthly' }));
+      const tplDlg = await screen.findByRole('dialog');
+      fireEvent.click(within(tplDlg).getByRole('button', { name: 'Save changes' }));
+      await within(tplDlg).findByText(/couldn’t confirm whether the template was saved/);
+
+      mocks.payees.list.mockRejectedValueOnce(lostConnection());
+      mocks.templates.list.mockRejectedValueOnce(lostConnection());
+      fireEvent.click(within(tplDlg).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+      fireEvent.click(screen.getByRole('button', { name: 'Deactivate GRT monthly' }));
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Deactivate' }));
+      const tRow = await screen.findByText('GRT monthly (edited)', { selector: 'p' }).then((el) => el.closest('li') as HTMLElement);
+      const tAlert = within(tRow).getByRole('alert').textContent ?? '';
+      expect(tAlert).toContain('Payroll couldn’t confirm whether the earlier change to this payment template was saved');
+      expect(tAlert).not.toContain('Someone else changed');
+    });
   });
 });
