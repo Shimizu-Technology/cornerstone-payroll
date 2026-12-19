@@ -20,6 +20,8 @@ export interface TimekeepingShiftPunch {
   work_date: string;
   timezone: string;
   notes: string | null;
+  /** Who typed in a punch that wasn't clocked live: the worker in their own app, or a manager for them. */
+  entered_by?: 'worker' | 'staff' | null;
   /** Set when the worker entered this clock-out time themselves ("I stopped earlier"): when they entered it. */
   worker_entered_at?: string | null;
   location_check?: TimekeepingLocationCheck | null;

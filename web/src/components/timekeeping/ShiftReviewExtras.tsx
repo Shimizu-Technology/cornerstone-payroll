@@ -45,7 +45,8 @@ const CHANNEL_LABEL: Record<string, string> = {
   worker: 'Worker',
   phone: 'Phone',
   kiosk: 'Kiosk',
-  manual_recovery: 'Worker recovery',
+  // Imported history only: worker and manager entries arrive as worker and staff_assisted.
+  manual_recovery: 'Manual entry',
 };
 
 /** Everything that happened to a shift, oldest first, with who and why. */

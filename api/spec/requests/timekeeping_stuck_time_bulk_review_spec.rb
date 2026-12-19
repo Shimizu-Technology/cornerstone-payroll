@@ -239,6 +239,68 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
     end
   end
 
+  describe "who entered a typed-in shift" do
+    def provenance(shift)
+      [ shift["entry_source"], shift["punches"].map { |punch| [ punch["punch_type"], punch["capture_channel"], punch["entered_by"] ] } ]
+    end
+
+    def log_work!(user, link, body)
+      json_post("/api/v1/employee/clock/recoveries", { action_key: "log-#{SecureRandom.hex(6)}" }.merge(body), worker_headers(user, link))
+      expect(response.status).to be_in([ 200, 201 ]), response.body
+      response.parsed_body.dig("shift", "id")
+    end
+
+    it "tells a worker's own entry from a manager's by the entry channel, even when the same person makes both" do
+      set_up_groups!
+      ana_user, ana_link = make_worker(ana, "user_p209_ana")
+      rae_link = TenantScope.with_company(demo_company.id) { EmployeeAccountLink.find_by!(company_id: demo_company.id, employee_id: rae.id) }
+      travel_to(guam.local(2026, 12, 7, 18, 0, 0))
+
+      logged = log_work!(ana_user, ana_link, recovery_kind: "completed_work", reason: "", clocked_in_at: iso(7, 8), clocked_out_at: iso(7, 11))
+      recovered = log_work!(ana_user, ana_link, recovery_kind: "outage_shift", recovery_source: "outage", reason: "Phone had no signal",
+        clocked_in_at: iso(7, 12), clocked_out_at: iso(7, 14))
+      # Rita is a manager and an employee (Rae): her own logged work is a worker entry,
+      # and the shift she records for Ana is a manager entry.
+      own = log_work!(reviewer, rae_link, recovery_kind: "completed_work", reason: "", clocked_in_at: iso(7, 8), clocked_out_at: iso(7, 11))
+      staff = staff_entry!(ana, 7, 15, 17)
+
+      rows = review_index(user: org_admin)["shifts"].index_by { |row| row["id"] }
+      worker_entry = [ "manual_recovery", [ [ "clock_in", "manual_recovery", "worker" ], [ "clock_out", "manual_recovery", "worker" ] ] ]
+      [ logged, recovered, own ].each { |id| expect(provenance(rows.fetch(id))).to eq(worker_entry) }
+      expect(provenance(rows.fetch(staff))).to eq(
+        [ "manual_recovery", [ [ "clock_in", "manual_recovery", "staff" ], [ "clock_out", "manual_recovery", "staff" ] ] ]
+      )
+
+      history = shift_detail(logged)["shift"]["history"].map { |event| [ event["kind"], event["channel"], event["summary"] ] }
+      expect(history).to contain_exactly(
+        [ "clock_in", "worker", "Worker-entered clock-in" ], [ "clock_out", "worker", "Worker-entered clock-out" ],
+        [ "recovery", "worker", "Logged completed work" ]
+      )
+      staff_history = shift_detail(staff)["shift"]["history"]
+      expect(staff_history.map { |event| event["channel"] }.uniq).to eq([ "staff_assisted" ])
+    end
+
+    it "keeps a live phone clock-in as a phone shift when the worker enters the missed clock-out later" do
+      set_up_groups!
+      ana_user, ana_link = make_worker(ana, "user_p209_ana")
+      json_post("/api/v1/employee/clock/in", { action_key: "ana-live-in" }, worker_headers(ana_user, ana_link))
+      expect(response).to have_http_status(:created), response.body
+      shift_id = response.parsed_body.dig("shift", "id")
+      travel_to(guam.local(2026, 12, 7, 18, 0, 0))
+      log_work!(ana_user, ana_link, recovery_kind: "missed_clock_out", recovery_source: "missed_punch", reason: "Forgot to clock out",
+        shift_id: shift_id, clocked_out_at: iso(7, 16))
+
+      shift = shift_detail(shift_id)["shift"]
+      expect(provenance(shift)).to eq(
+        [ "phone", [ [ "clock_in", "phone", nil ], [ "clock_out", "manual_recovery", "worker" ] ] ]
+      )
+      expect(shift["punches"].last["worker_entered_at"]).to eq(iso(7, 18))
+      expect(shift["history"].map { |event| [ event["kind"], event["channel"], event["summary"] ] }).to include(
+        [ "clock_in", "phone", "Clock-in" ], [ "clock_out", "worker", "Worker-entered clock-out (recorded at 6:00 PM)" ]
+      )
+    end
+  end
+
   describe "stuck time" do
     it "shows a stuck shift, closes it after 12 hours into pending review as the system, and refuses the late clock-out" do
       set_up_groups!
