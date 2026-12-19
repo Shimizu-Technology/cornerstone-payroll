@@ -179,6 +179,13 @@ RSpec.describe "Kiosk I stopped earlier", type: :request do
     end
 
     it "tells the reviewer the worker entered the stop time, and when, and leaves a live clock-out as a kiosk punch" do
+      in_company do
+        group = TimekeepingReviewGroup.create!(company: company, name: "Front desk", status: "active", created_by_user: admin)
+        TimekeepingReviewGroupReviewer.create!(company: company, review_group: group, user: admin, status: "active",
+          assigned_by_user: admin, assigned_at: Time.current)
+        Timekeeping::Assignments.new.assign_worker!(company: company, employee_id: employee.id,
+          params: { site_ids: [ @site ], primary_site_id: @site, review_group_id: group.id }, authorize: auth)
+      end
       shift_id = clock_in_at("2026-12-07 08:00")
       at("2026-12-07 18:05") { stopped_earlier(shift_id, { action_key: "se-review", clocked_out_at: iso("2026-12-07 16:30") }) }
       live_id = clock_in_at("2026-12-08 08:00")
