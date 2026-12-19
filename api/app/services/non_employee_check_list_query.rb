@@ -18,6 +18,7 @@ class NonEmployeeCheckListQuery
   STATUSES = %w[draft prepared printed paid cleared replacement_needed superseded voided].freeze
   DEFAULT_PER_PAGE = 25
   MAX_PER_PAGE = 100
+  SEARCH_COLUMNS = %i[payable_to check_number memo description reference_number confirmation_number].freeze
 
   TYPE_LABELS = {
     "contractor" => "Contractor",
@@ -141,15 +142,21 @@ class NonEmployeeCheckListQuery
 
     like = "%#{ActiveRecord::Base.sanitize_sql_like(term.downcase)}%"
     types = TYPE_LABELS.select { |type, label| label.downcase.include?(term.downcase) || type.include?(term.downcase) }.keys
-    columns = %w[payable_to check_number memo description reference_number confirmation_number]
-    clause = columns.map { |column| "LOWER(COALESCE(non_employee_checks.#{column}, '')) LIKE :like" }.join(" OR ")
-    clause += " OR non_employee_checks.check_type IN (:types)" if types.any?
+    # Built with Arel, so no SQL string is assembled: LOWER(COALESCE(col, '')) LIKE :like.
+    table = NonEmployeeCheck.arel_table
+    condition = SEARCH_COLUMNS.map { |column| lowered(table[column]).matches(like, nil, true) }.reduce(:or)
+    condition = condition.or(table[:check_type].in(types)) if types.any?
     # A number typed without its leading zeros (3145) finds #03145.
     digits = term.delete_prefix("#")
     if digits.match?(/\A\d+\z/)
-      clause += " OR LTRIM(non_employee_checks.check_number, '0') = :digits"
+      trimmed = Arel::Nodes::NamedFunction.new("LTRIM", [ table[:check_number], Arel::Nodes.build_quoted("0") ])
+      condition = condition.or(trimmed.eq(digits.sub(/\A0+(?=\d)/, "")))
     end
-    checks.where(clause, like:, types:, digits: digits.sub(/\A0+(?=\d)/, ""))
+    checks.where(condition)
+  end
+
+  def lowered(attribute)
+    Arel::Nodes::NamedFunction.new("LOWER", [ Arel::Nodes::NamedFunction.new("COALESCE", [ attribute, Arel::Nodes.build_quoted("") ]) ])
   end
 
   def date_param(name)
