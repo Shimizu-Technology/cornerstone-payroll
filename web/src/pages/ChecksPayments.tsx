@@ -286,6 +286,8 @@ export function ChecksPayments() {
   const [searchParams, setSearchParams] = useSearchParams();
   const focusedPaymentId = Number(searchParams.get('payment')) || null;
   const tab = pageTab(searchParams.get('tab'));
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
   const setTab = useCallback((next: PageTab) => {
     setSearchParams(previous => {
       const params = new URLSearchParams(previous);
@@ -551,9 +553,12 @@ export function ChecksPayments() {
 
     const saveOptions = { ...options, ...(form.payment_method === 'check' ? suggestionOption(form.check_number, suggestedNumber) : {}) };
     const submitted = form;
+    const view = createView.current;
     setCreating(true);
     try {
       const response = await nonEmployeeChecksApi.create(payload, saveOptions);
+      // Still the client and the Payments view the create was started in.
+      const landHere = view === createView.current && tabRef.current === 'payments';
       const created = response.non_employee_check;
       const number = created.check_number;
       notify({ tone: 'success', message: form.payment_method === 'check' && !number
@@ -566,22 +571,24 @@ export function ChecksPayments() {
       setSavedConfirm(null);
       // Land on the new payment, outlined, as a payment link does: it may be
       // far down the list or on another page of it.
-      linkedRequest.current += 1;
-      setLinkedCheck(created);
-      setLinkedProblem(null);
-      setLinkedLoadedFor(created.id);
-      setCreatedPaymentId(created.id);
-      // The link changes on the next render; the refs know it now, so nothing
-      // reads the payment linked before, and the new one isn't read again.
-      focusedPaymentIdRef.current = created.id;
-      seededLinkedId.current = created.id;
-      setSearchParams(previous => {
-        const params = new URLSearchParams(previous);
-        params.set('payment', String(created.id));
-        return params;
-      }, { replace: true });
+      if (landHere) {
+        linkedRequest.current += 1;
+        setLinkedCheck(created);
+        setLinkedProblem(null);
+        setLinkedLoadedFor(created.id);
+        setCreatedPaymentId(created.id);
+        // The link changes on the next render; the refs know it now, so nothing
+        // reads the payment linked before, and the new one isn't read again.
+        focusedPaymentIdRef.current = created.id;
+        seededLinkedId.current = created.id;
+        setSearchParams(previous => {
+          const params = new URLSearchParams(previous);
+          params.set('payment', String(created.id));
+          return params;
+        }, { replace: true });
+      }
       refreshRegister();
-      await Promise.all([refreshAfterChange({ linked: false }), loadLiabilities()]);
+      await Promise.all([refreshAfterChange({ linked: !landHere }), loadLiabilities()]);
     } catch (err) {
       const asked = paymentSaveQuestionFromError(err);
       if (asked && formRef.current !== submitted) {
@@ -863,6 +870,15 @@ export function ChecksPayments() {
   // Switching away and back to the same client doesn't revive it.
   const exportRequest = useRef(0);
   useEffect(() => () => { exportRequest.current++; }, []);
+  // The view a create was started in: a client switch or leaving the page
+  // ends it, so a create answering after that never moves the page (or the
+  // next client's page) to the payment it made.
+  const createView = useRef(0);
+  useEffect(() => () => { createView.current++; }, []);
+  useEffect(() => {
+    void activeCompanyId;
+    createView.current++;
+  }, [activeCompanyId]);
   useEffect(() => {
     void activeCompanyId;
     exportRequest.current++;

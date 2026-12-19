@@ -1,6 +1,6 @@
 import { apiClient, ApiError } from '@/services/api';
 import { parseDay } from '@/lib/display-date';
-import { formatCurrency } from '@/lib/utils';
+import { formatCurrency, formatDate } from '@/lib/utils';
 
 export interface Payment {
   check_number: string | null;
@@ -54,6 +54,21 @@ export interface CatchUp {
   created_at: string;
   reversed_at?: string | null;
   reversal_reason?: string | null;
+  /** The date the catch-up offered by default: the day the check was created in Guam. */
+  default_date?: string | null;
+}
+
+/**
+ * A caught-up payment's date, in words. Nothing records whether a date was
+ * checked: one still equal to the default (the day the check was created) may
+ * have been left as it was, so it says so. Any other date was entered by a
+ * person. Without the default to compare, it is only the date recorded.
+ */
+export function paidDateWords(date: string, defaultDate: string | null | undefined): string {
+  if (!defaultDate) return 'Date recorded ' + formatDate(date);
+  return date === defaultDate
+    ? `Paid ${formatDate(date)} (assumed: the day the check was created)`
+    : 'Paid ' + formatDate(date);
 }
 
 export type Receipt = CatchUp & { non_employee_check_id: number; payment: Payment };

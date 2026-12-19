@@ -47,7 +47,10 @@ module Api
         def history_payload(record)
           check = record.non_employee_check
           record.as_json(only: %i[id non_employee_check_id confirmed_by note assumed_date original_date created_at reversed_at reversal_reason])
-            .merge("payment" => { "check_number" => check.check_number, "payable_to" => check.payable_to, "amount" => check.amount })
+            .merge("payment" => { "check_number" => check.check_number, "payable_to" => check.payable_to, "amount" => check.amount },
+              # The date the catch-up offered by default (Selection#row): a
+              # recorded date still equal to it may never have been checked.
+              "default_date" => PayrollBusinessClock.date_for(check.created_at).iso8601)
         end
 
         SCALAR_FIELDS = %w[id assumed_date approve_1099 separate_instrument separate_reason pay_period_id].freeze

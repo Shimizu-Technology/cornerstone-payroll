@@ -344,7 +344,7 @@ test('a paused pay run hides the printer and numbering controls, and focus start
   }
 });
 
-test('Check printing setup names the pay run tab Checks & payments', async ({ page }): Promise<void> => {
+test('Check printing setup names the pay run tab at every size, and says a too-low number before asking', async ({ page }): Promise<void> => {
   await page.route('**/api/v1/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/auth/me')) return route.fulfill({ json: { user: {
@@ -356,6 +356,7 @@ test('Check printing setup names the pay run tab Checks & payments', async ({ pa
       check_stock_type: 'bottom_check', check_offset_x: 0, check_offset_y: 0, bank_name: 'Sample Bank', bank_address: '', check_layout_config: {},
       check_memo_template: '', auto_create_fit_check: false, require_distinct_check_print_confirmer: false, next_check_number: 1044,
       active_printer_profile_id: 8, active_printer_profile_name: printerProfile.name, active_printer_profile_lock_version: 3,
+      next_check_number_source: { highest_used_check_number: '1041', highest_blocked_check_number: '1043', highest_used_description: null, highest_used_link: null, last_change: null },
     } } });
     if (path.endsWith('/check_layout')) return route.fulfill({ json: { check_layout: null } });
     if (path.endsWith('/printer_profiles')) return route.fulfill({ json: { printer_profiles: [printerProfile], selections: [], active_printer_profile_id: 8 } });
@@ -365,13 +366,24 @@ test('Check printing setup names the pay run tab Checks & payments', async ({ pa
     await page.setViewportSize(viewport);
     await page.goto('/check-settings');
     const howItWorks = page.locator('#how-check-printing-works');
-    await expect(howItWorks).toContainText('Open the pay run and go to its Checks & payments tab.');
-    await expect(howItWorks).toContainText("choose Record Issued for it on the pay run's Checks & payments tab.");
+    await expect(howItWorks).toContainText('Open the pay run and go to its Checks & payments tab (Checks on a phone).');
+    await expect(howItWorks).toContainText("choose Record Issued for it on the pay run's Checks & payments tab (Checks on a phone).");
     await expect(page.locator('main')).not.toContainText(/Checks tab|Checks section/);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     if (process.env.EVIDENCE_DIR) {
       await howItWorks.scrollIntoViewIfNeeded();
       await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/check-setup-tab-name-${viewport.width}.png`, animations: 'disabled' });
+    }
+
+    // A number at or below a used or retired one is refused before any confirmation.
+    const card = page.locator('#check-numbers');
+    await card.getByLabel('Next Check Number').fill('1043');
+    await card.getByRole('button', { name: 'Update Next Number' }).click();
+    await expect(card.getByRole('alert')).toHaveText('Next check number must be higher than the highest issued, used, or retired check number (1043). Enter 1044 or higher.');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    if (process.env.EVIDENCE_DIR) {
+      await card.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/check-number-too-low-${viewport.width}.png`, animations: 'disabled' });
     }
   }
 });

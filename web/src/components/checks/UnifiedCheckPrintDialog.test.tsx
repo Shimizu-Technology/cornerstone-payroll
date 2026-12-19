@@ -351,6 +351,34 @@ describe('UnifiedCheckPrintDialog', () => {
       expect(screen.queryByText(/Printing is paused, so there is no printer to choose yet/)).toBeNull();
     });
 
+    it('keeps a failed printer switch’s Try again and Keep the saved printer when a hold arrives with the reload', async () => {
+      const user = userEvent.setup();
+      apiMocks.listPrinterProfiles.mockResolvedValue({ printer_profiles: [printerProfile, officePrinter], selections: [], active_printer_profile_id: 8 });
+      renderDialog();
+      const choose = await screen.findByRole('combobox', { name: 'Printer profile' });
+      // The reload after the switch brings a hold, and still the old printer.
+      apiMocks.printQueue.mockResolvedValue(heldQueue(UNSEALED));
+      await user.selectOptions(choose, '9');
+
+      const printer = await screen.findByRole('region', { name: 'Printer' });
+      const failed = await within(printer).findByRole('alert');
+      expect(failed.textContent).toContain("Couldn't switch the printer. Try again.");
+      expect(within(failed).getByRole('button', { name: 'Try again' })).toBeTruthy();
+      expect(within(failed).getByRole('button', { name: 'Keep the saved printer' })).toBeTruthy();
+      // The note above the checks sends people "Under Printing on" to these buttons.
+      expect(screen.getByText(/The printer switch didn't finish/)).toBeTruthy();
+      expect(within(printer).getByText('Printing on')).toBeTruthy();
+      // The ordinary printer choice stays hidden while printing is paused.
+      expect(within(printer).getByText(/Printing is paused, so there is no printer to choose yet/)).toBeTruthy();
+      expect(within(printer).queryByRole('combobox', { name: 'Printer profile' })).toBeNull();
+      expect(within(printer).queryByRole('button', { name: /Choose a printer|Change printer/ })).toBeNull();
+
+      await user.click(within(failed).getByRole('button', { name: 'Keep the saved printer' }));
+      await waitFor(() => expect(within(printer).queryByRole('alert')).toBeNull());
+      expect(within(printer).getByText(/Printing is paused, so there is no printer to choose yet/)).toBeTruthy();
+      expect(within(printer).queryByRole('combobox', { name: 'Printer profile' })).toBeNull();
+    });
+
     it('says 1 paycheck for a single held paycheck', async () => {
       apiMocks.printQueue.mockResolvedValue(queueOf([paycheck(7, UNSEALED)]));
       renderDialog();

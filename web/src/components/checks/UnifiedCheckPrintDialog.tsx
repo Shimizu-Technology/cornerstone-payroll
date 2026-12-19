@@ -1103,6 +1103,29 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     window.open(previewUrl, '_blank', 'noopener,noreferrer');
   };
 
+  // The printer switch's progress, and its recovery when it fails: shown
+  // with the printer choice, and also while a hold pauses printing.
+  const printerSwitchStatus = (
+    <>
+      {printerWorking && (
+        <p className="mt-3 flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-950">
+          <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin" />
+          {printerSwitch?.status === 'checking' ? printerSwitch.text : `Switching printer to ${printerSwitch?.label}…`}
+        </p>
+      )}
+      {printerSwitch?.status === 'failed' && (
+        <div role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-3 text-sm text-red-950">
+          <p className="font-semibold">Couldn't switch the printer. Try again.</p>
+          <p className="mt-1 text-xs leading-5">{printerSwitch.message} The checks will be lined up for {printerName ?? 'no printer'} until the switch works.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button ref={printerRetryRef} size="sm" onClick={() => void runPrinterSwitch(printerSwitch.request)}>Try again</Button>
+            <Button size="sm" variant="outline" onClick={() => void keepSavedPrinter()}>Keep the saved printer</Button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
   return (
     <>
       <Dialog open={open} onOpenChange={(nextOpen) => nextOpen ? onOpenChange(true) : requestClose()} dismissOnEscape={!savingNumbers}>
@@ -1296,9 +1319,14 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                   {generation && <OperationStatusPanel generation={generation} showLongRunningHint={showLongRunningHint} onRetry={() => void generate()} retryBlockedReason={generateBlockedReason} />}
 
                   <section ref={printerRegionRef} tabIndex={-1} aria-label="Printer" aria-busy={printerWorking} className={`focus:outline-none ${`rounded-2xl border bg-white p-4 ${printingPaused ? 'border-neutral-200' : !run && !printerName ? 'border-amber-300' : run ? 'border-neutral-200' : 'border-blue-300 ring-1 ring-blue-100'}`}`}>
-                    <div className="flex items-center gap-2 text-sm font-semibold text-neutral-900"><Printer aria-hidden="true" className="h-4 w-4" />{run ? 'Printer saved in this package' : printingPaused ? 'Printer' : 'Printing on'}</div>
+                    <div className="flex items-center gap-2 text-sm font-semibold text-neutral-900"><Printer aria-hidden="true" className="h-4 w-4" />{run ? 'Printer saved in this package' : printingPaused && !printerSwitch ? 'Printer' : 'Printing on'}</div>
                     {printingPaused ? (
-                      <p className="mt-2 text-sm leading-6 text-neutral-700" data-testid="printer-paused">Printing is paused, so there is no printer to choose yet. Choose one after the hold is cleared.</p>
+                      <>
+                        <p className="mt-2 text-sm leading-6 text-neutral-700" data-testid="printer-paused">Printing is paused, so there is no printer to choose yet. Choose one after the hold is cleared.</p>
+                        {/* A printer switch that was under way when the hold arrived keeps its
+                            progress and its way out (the note above the checks points here). */}
+                        {printerSwitchStatus}
+                      </>
                     ) : run ? (
                       <div className="mt-2"><p className="font-semibold text-neutral-950">{run.printer_profile_name || 'Legacy company calibration'}</p><p className="mt-1 text-xs leading-5 text-neutral-500">Package snapshot{run.printer_profile_lock_version !== null ? ` · profile version ${run.printer_profile_lock_version}` : ''}. Later profile edits do not change this PDF.</p></div>
                     ) : (
@@ -1308,22 +1336,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                         <select ref={printerSelectRef} aria-label="Printer profile" className={controlClassName('mt-3 font-medium')} value={queue?.meta.printer_profile?.id ?? ''} onChange={(event) => { const profile = compatibleProfiles.find((candidate) => candidate.id === Number(event.target.value)); if (profile) void runPrinterSwitch({ kind: 'select', profile }); }} disabled={!queue || editingLocked || printerWorking || savingNumbers || queueLoading}>
                           <option value="" disabled>Select a calibrated printer…</option>{compatibleProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
                         </select>
-                        {printerWorking && (
-                          <p className="mt-3 flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-950">
-                            <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin" />
-                            {printerSwitch?.status === 'checking' ? printerSwitch.text : `Switching printer to ${printerSwitch?.label}…`}
-                          </p>
-                        )}
-                        {printerSwitch?.status === 'failed' && (
-                          <div role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-3 text-sm text-red-950">
-                            <p className="font-semibold">Couldn't switch the printer. Try again.</p>
-                            <p className="mt-1 text-xs leading-5">{printerSwitch.message} The checks will be lined up for {printerName ?? 'no printer'} until the switch works.</p>
-                            <div className="mt-3 flex flex-wrap gap-2">
-                              <Button ref={printerRetryRef} size="sm" onClick={() => void runPrinterSwitch(printerSwitch.request)}>Try again</Button>
-                              <Button size="sm" variant="outline" onClick={() => void keepSavedPrinter()}>Keep the saved printer</Button>
-                            </div>
-                          </div>
-                        )}
+                        {printerSwitchStatus}
                         <p className="mt-2 text-xs leading-5 text-neutral-500">Printers are shared by your organization. Your choice applies only to you.</p>
                         <Button variant="outline" className="mt-3 w-full gap-1.5" onClick={() => setProfileManagerOpen(true)} disabled={!queue || generationInProgress || savingNumbers}><Settings2 className="h-4 w-4" />{printerName ? 'Change printer' : 'Choose a printer'}</Button>
                         {profileLoadError && <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900"><p>{profileLoadError}</p><Button className="mt-2" size="sm" variant="outline" loading={retryingProfiles} loadingLabel="Retrying…" onClick={() => { const workspaceToken = workspaceRequestRef.current; setRetryingProfiles(true); void loadPrinterProfiles().catch(() => undefined).finally(() => { if (workspaceToken === workspaceRequestRef.current) setRetryingProfiles(false); }); }}>Retry printer profiles</Button></div>}

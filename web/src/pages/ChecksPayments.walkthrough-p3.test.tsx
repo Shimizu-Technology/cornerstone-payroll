@@ -282,3 +282,41 @@ it('says "Opened from a link" when the new payment is opened again from a link a
   expect(within(reopened).getByText('Opened from a link. It isn’t on this page of the list.')).toBeTruthy();
   expect(within(reopened).queryByText(/Your new payment/)).toBeNull();
 });
+
+it('never moves the next client’s page, or another tab, to a payment created for the client before', async () => {
+  for (const leave of ['client', 'tab'] as const) {
+    const answer = deferred();
+    const reads: string[] = [];
+    handler = (url, options) => {
+      if (url.pathname.endsWith('/admin/non_employee_checks') && options?.method === 'POST') return answer.promise;
+      if (/\/non_employee_checks\/\d+$/.test(url.pathname)) reads.push(url.pathname);
+      if (isList(url)) return json(listBody([payment(1, 'Harbor Supply Demo')], { totalPages: 2, count: 26 }));
+      return undefined;
+    };
+    const user = userEvent.setup();
+    // The same tree as renderPage, so the page stays mounted across the switch.
+    const page = () => <MemoryRouter initialEntries={['/checks-payments?tab=payments&payment=5']}><FeedbackProvider><ChecksPayments /><Location /></FeedbackProvider></MemoryRouter>;
+    const view = render(page());
+    await screen.findByText('Harbor Supply Demo');
+    await createPayment(user, 'Lagoon Paper Demo');
+    await waitFor(() => expect(calls.some(({ method }) => method === 'POST')).toBe(true));
+
+    if (leave === 'client') {
+      companyState.id = 8;
+      view.rerender(page());
+    } else {
+      await user.click(screen.getByRole('tab', { name: 'Taxes owed' }));
+    }
+    const before = screen.getByTestId('location').textContent;
+    const readsBefore = reads.length;
+    await act(async () => { answer.resolve(json({ non_employee_check: payment(77, 'Lagoon Paper Demo') }, 201)); });
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+
+    expect(screen.getByTestId('location').textContent).toBe(before);
+    expect(screen.getByTestId('location').textContent).not.toContain('payment=77');
+    expect(reads.slice(readsBefore).some((path) => path.endsWith('/77'))).toBe(false);
+    expect(screen.queryByText(/Your new payment/)).toBeNull();
+    cleanup();
+    companyState.id = 7;
+  }
+});

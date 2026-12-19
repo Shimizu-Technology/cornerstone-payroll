@@ -146,6 +146,10 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
       "payment" => { "check_number" => "7001", "payable_to" => "Harbor Tools", "amount" => "42.5" })
     expect(rows.second).to include("non_employee_check_id" => check.id, "confirmed_by" => "staff", "reversal_reason" => "Incorrect assumption")
     expect(rows.second["reversed_at"]).to be_present
+    # The date the catch-up offered by default, so the page can tell a date
+    # left on it from one a person entered.
+    expect(rows.first["default_date"]).to eq(PayrollBusinessClock.date_for(other.created_at).iso8601)
+    expect(rows.second["default_date"]).to eq(PayrollBusinessClock.date_for(check.created_at).iso8601)
   end
 
   it "flags a payment with catch-up history, reversed included, so the page offers Void instead of Delete" do

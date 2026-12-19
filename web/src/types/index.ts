@@ -2896,6 +2896,8 @@ export interface CheckSettings {
 
 export interface NextCheckNumberSource {
   highest_used_check_number: string | null;
+  /** The number the next check number must stay above: issued, used or retired (voided, reissued, replaced). */
+  highest_blocked_check_number?: string | null;
   highest_used_description: string | null;
   highest_used_link: { path: string; label: string } | null;
   last_change: {

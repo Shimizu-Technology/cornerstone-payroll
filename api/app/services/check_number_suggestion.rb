@@ -56,6 +56,9 @@ class CheckNumberSuggestion
       highest_used_check_number: highest&.to_s,
       highest_used_description: conflict&.description,
       highest_used_link: conflict&.link_path && { path: conflict.link_path, label: conflict.link_label },
+      # The number the next check number must stay above (issued, used or
+      # retired), as UpdateCompanyNextCheckNumberService enforces it.
+      highest_blocked_check_number: UpdateCompanyNextCheckNumberService.highest_blocked_number(company)&.to_s,
       last_change: change && {
         at: change.created_at,
         before: change.metadata&.dig("before_values", "next_check_number"),

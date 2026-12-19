@@ -504,6 +504,17 @@ export function CheckSettingsPage() {
       setNextCheckNumberFeedback({ tone: 'success', message: `The next check number is already ${num}.` });
       return;
     }
+    // The server refuses a number at or below every issued, used or retired
+    // one: say so now, rather than ask to confirm a number it will refuse.
+    const floor = Number(settings?.next_check_number_source?.highest_blocked_check_number);
+    if (Number.isSafeInteger(floor) && floor > 0 && num <= floor) {
+      setNextCheckNumberFeedback({
+        tone: 'error',
+        message: `Next check number must be higher than the highest issued, used, or retired check number (${floor}). Enter ${floor + 1} or higher.`,
+        invalid: true,
+      });
+      return;
+    }
     const question = current != null && num < current
       ? `Set the next check number back down from ${current} to ${num}? Future checks will start at ${num}.`
       : `Set the next check number to ${num}? Future checks will start at ${num}.`;
@@ -977,7 +988,7 @@ export function CheckSettingsPage() {
 
         <nav aria-label="Start here" className="rounded-2xl border border-blue-100 bg-blue-50 p-4 text-blue-950">
           <p className="font-semibold">Start here</p>
-          <p className="mt-1 text-sm">Do these once for each printer. After that, print checks from the pay run&apos;s <strong>Checks &amp; payments</strong> tab.</p>
+          <p className="mt-1 text-sm">Do these once for each printer. After that, print checks from the pay run&apos;s <PayRunChecksTab />.</p>
           <ol className="mt-3 grid gap-2 sm:grid-cols-3">
             <li><a href="#printer-profiles" className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">1</span>Add or choose your printer</a></li>
             <li><a href="#line-up-checks" className="flex min-h-11 items-center gap-2 rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm font-semibold hover:border-blue-400"><span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-700 text-xs text-white">2</span>Print a test page and line it up</a></li>
@@ -1553,10 +1564,10 @@ export function CheckSettingsPage() {
             <ol className="text-sm text-gray-700 space-y-2 list-decimal list-inside">
               <li>Add your printer here once, under <strong>Your printers</strong>, and print a test page to line it up. <strong>Print checks</strong> only lets you choose from the printers added here.</li>
               <li>Run and commit a payroll — check numbers are automatically assigned.</li>
-              <li>Open the pay run and go to its <strong>Checks &amp; payments</strong> tab.</li>
+              <li>Open the pay run and go to its <PayRunChecksTab />.</li>
               <li>Select <strong>Print checks</strong>, check the numbers against your paper (use <strong>Number checks starting from</strong> to fill them in order), and save a package. The checks are then marked prepared.</li>
               <li>Load your check paper, open the saved PDF, print it at actual size, and look over the checks.</li>
-              <li>After each check is handed over, choose <strong>Record Issued</strong> for it on the pay run&apos;s <strong>Checks &amp; payments</strong> tab.</li>
+              <li>After each check is handed over, choose <strong>Record Issued</strong> for it on the pay run&apos;s <PayRunChecksTab />.</li>
               <li>If you need another copy, open <strong>Print checks</strong>, choose <strong>Create another package</strong>, then <strong>Select all checks</strong>, and save the new package.</li>
               <li>If a check is damaged, use <strong>Reissue</strong> to preserve the old record and assign a new number.</li>
               <li>If a check must be cancelled, use <strong>Void</strong> with a written reason.</li>
@@ -1617,4 +1628,10 @@ function NextNumberSource({ source }: { source?: NextCheckNumberSource }) {
       )}
     </>
   );
+}
+
+// The pay run's tab for checks, named as it shows at every size: the pay run
+// shortens it to "Checks" on a phone (PayRunWorkspace mobileLabel).
+function PayRunChecksTab() {
+  return <><strong>Checks &amp; payments</strong> tab (<strong>Checks</strong> on a phone)</>;
 }
