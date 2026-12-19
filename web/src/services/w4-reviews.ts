@@ -98,9 +98,15 @@ export function w4ReviewsApiFor(audience: FormReviewAudience) {
       api.post<{ data: W4ReviewDetail }>(`${root}/${id}/invalid`, { reason, note }, { companyId }),
     maskedCopy: (companyId: number, id: number) =>
       api.getBlobWithParams(`${root}/${id}/masked_copy`, undefined, { companyId }),
-    /** A client manager must give a reason; it is kept in the audit log. */
-    agencyCopy: (companyId: number, id: number, reason?: string) =>
-      api.postBlob(`${root}/${id}/agency_copy`, reason ? { reason } : {}, { companyId }),
+    /**
+     * The full copy's request, for useStepUpDownload: it needs the person's own
+     * fresh second factor. A client manager must give a reason; it is kept in
+     * the audit log.
+     */
+    agencyCopyRequest: (id: number, reason?: string) => ({
+      path: `${root}/${id}/agency_copy`,
+      request: { method: 'POST' as const, body: reason ? { reason } : {} },
+    }),
   };
 }
 

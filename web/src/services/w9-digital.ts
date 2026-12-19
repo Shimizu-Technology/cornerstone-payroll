@@ -314,9 +314,15 @@ export function w9ReviewsApiFor(audience: FormReviewAudience) {
       api.post<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}/invalid`, { reason, note }, { companyId }),
     maskedCopy: (companyId: number, id: number) =>
       api.getBlobWithParams(`${reviewsRoot}/${id}/masked_copy`, undefined, { companyId }),
-    /** A client manager must give a reason; it is kept in the audit log. */
-    agencyCopy: (companyId: number, id: number, reason?: string) =>
-      api.postBlob(`${reviewsRoot}/${id}/agency_copy`, reason ? { reason } : {}, { companyId }),
+    /**
+     * The full copy's request, for useStepUpDownload: it needs the person's own
+     * fresh second factor. A client manager must give a reason; it is kept in
+     * the audit log.
+     */
+    agencyCopyRequest: (id: number, reason?: string) => ({
+      path: `${reviewsRoot}/${id}/agency_copy`,
+      request: { method: 'POST' as const, body: reason ? { reason } : {} },
+    }),
   };
 }
 

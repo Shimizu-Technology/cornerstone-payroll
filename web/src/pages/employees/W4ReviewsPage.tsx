@@ -16,7 +16,7 @@ import { saveBlob } from '@/lib/save-blob';
 import { formatCurrency } from '@/lib/utils';
 import { formatW4RunSummary, w4ReviewFlags } from '@/lib/w4-display';
 import { ApiError } from '@/services/api';
-import { signedFormUploadsApi } from '@/services/signed-form-uploads';
+import { useScanDownload, useStepUpDownload } from '@/lib/useStepUpDownload';
 import { w4ReviewsApiFor, type FormReviewAudience, type W4ReviewDetail, type W4ReviewRow, type W4ReviewTarget } from '@/services/w4-reviews';
 
 const modeLabels = { paper: 'Paper', self_service: 'Self-service', assisted_in_person: 'Assisted in person' };
@@ -99,6 +99,8 @@ function Flags({ row, locked }: { row: W4ReviewRow; locked?: boolean }) {
 
 function Review({ audience, companyId, id }: { audience: FormReviewAudience; companyId: number; id: number }) {
   const reviewsApi = w4ReviewsApiFor(audience);
+  const stepUpDownload = useStepUpDownload();
+  const scans = useScanDownload(audience === 'client' ? 'client' : 'staff', companyId);
   const [review, setReview] = useState<W4ReviewDetail>();
   const [askingCopyReason, setAskingCopyReason] = useState(false);
   const [selectedKey, setSelectedKey] = useState('');
@@ -161,12 +163,11 @@ function Review({ audience, companyId, id }: { audience: FormReviewAudience; com
     setCopyBusy(true);
     try {
       if (uploadId) {
-        const result = await signedFormUploadsApi.download({
-          companyId, employeeId: review.employee_id, uploadId, audience: audience === 'client' ? 'client' : 'admin',
-        });
-        saveBlob(result.blob, result.filename || 'signed-form-w4');
+        const result = await scans.download(review.employee_id, uploadId);
+        if (result) saveBlob(result.blob, result.filename || 'signed-form-w4');
       } else if (copy === 'agency') {
-        const result = await reviewsApi.agencyCopy(companyId, id, copyReason);
+        const { path, request } = reviewsApi.agencyCopyRequest(id, copyReason);
+        const result = await stepUpDownload(companyId, path, request);
         saveBlob(result.blob, result.filename || 'form-w4-tax-agency.pdf');
         setAskingCopyReason(false);
       } else {
@@ -233,6 +234,7 @@ function Review({ audience, companyId, id }: { audience: FormReviewAudience; com
                 </Button>
               )}
             </div>
+            {scans.reasonPrompt && <div className="mt-4">{scans.reasonPrompt}</div>}
             {askingCopyReason && (
               <div className="mt-4">
                 <FullCopyReasonForm busy={copyBusy} onCancel={() => setAskingCopyReason(false)} onSubmit={(copyReason) => void openCopy('agency', undefined, copyReason)} />

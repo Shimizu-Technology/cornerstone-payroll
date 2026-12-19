@@ -84,12 +84,19 @@ class ClientManagerPolicy
     # copy: the full_form_copy action, which refuses View As, Sign in as,
     # viewers and a client whose full-copy setting is off.
     def scan_copy_denial(actor, company)
-      ActiveRecord::Base.uncached do
-        CompanyFeatures.without_cache do
-          next unless company.is_a?(Company) && gate_open?(company, "full_form_copy")
+      return unless scan_copy_gate_open?(company)
 
-          evaluate(actor, "full_form_copy", company)
-        end
+      ActiveRecord::Base.uncached do
+        CompanyFeatures.without_cache { evaluate(actor, "full_form_copy", company) }
+      end
+    end
+
+    # Whether a client's raw W-4 or W-9 scan counts as a full copy, read fresh.
+    def scan_copy_gate_open?(company)
+      return false unless company.is_a?(Company)
+
+      ActiveRecord::Base.uncached do
+        CompanyFeatures.without_cache { gate_open?(company, "full_form_copy") }
       end
     end
 

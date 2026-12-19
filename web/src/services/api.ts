@@ -175,7 +175,7 @@ export interface BlobDownload {
   skippedCount?: number;
 }
 
-function parseContentDispositionFilename(header: string | null): string | undefined {
+export function parseContentDispositionFilename(header: string | null): string | undefined {
   if (!header) return undefined;
   // RFC 5987: filename*=UTF-8''encoded_name
   const rfc5987 = header.match(/filename\*\s*=\s*(?:UTF-8|utf-8)''(.+?)(?:;|$)/i);
@@ -249,7 +249,7 @@ async function fetchWithFeedback(input: RequestInfo | URL, init?: RequestInit): 
   }
 }
 
-async function readApiError(response: Response, options?: { readOnly?: boolean; notifyMaintenance?: boolean; notifyMfa?: boolean }): Promise<ApiError> {
+export async function readApiError(response: Response, options?: { readOnly?: boolean; notifyMaintenance?: boolean; notifyMfa?: boolean }): Promise<ApiError> {
   const data: unknown = await response.json().catch(() => ({}));
   const payload = record(data);
   const headerSeconds = Number(response.headers.get('Retry-After'));

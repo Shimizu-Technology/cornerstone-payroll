@@ -9,7 +9,10 @@ require "digest"
 # name lines and name control the e-file prints; the amounts and withholding;
 # which one-off checks are linked to which contractor; every unlinked one-off
 # contractor check (below the threshold too); and which one-off payees were
-# recorded as owing no 1099. The transmitter (the practice's filing submitter
+# recorded as owing no 1099; and which payees have a recorded IRS TIN
+# mismatch for their current name and TIN (TinMatchStatus), so recording one
+# expires a sign-off. The flag is present only for a mismatch, so "not
+# checked" turning into "match" leaves the sign-off current. The transmitter (the practice's filing submitter
 # profile) is not a client input and is checked when the file is made.
 # Activity timestamps are left out, so reloading a report or reprinting a
 # check doesn't expire it.
@@ -36,6 +39,7 @@ class Form1099InputsFingerprint
     check_ids = (payee_rows + one_off_rows).flat_map { |row| Array(row[:non_employee_check_ids]) }
     checks = NonEmployeeCheck.where(company_id: company.id, id: check_ids).order(:id).pluck(:id, :amount, :payee_employee_id)
     codes = one_off_rows.map { |row| YearEnd::OneOffPayees.code_for(row[:payee_key]) }
+    mismatched_ids = tin_mismatch_ids(employees.values)
 
     snapshot = {
       rule_version: RULE_VERSION,
@@ -51,6 +55,7 @@ class Form1099InputsFingerprint
           payroll_payment_count: row[:payroll_payment_count],
           non_employee_check_ids: Array(row[:non_employee_check_ids]).sort,
           filing_reason: row[:filing_reason],
+          **(mismatched_ids.include?(row[:employee_id]) ? { tin_mismatch: true } : {}),
           # The full TIN matters even when its last four digits are unchanged.
           # It goes in keyed (TaxIdDigest): this fingerprint reaches the browser
           # next to the last four digits, so an unkeyed hash could be reversed.
@@ -79,6 +84,15 @@ class Form1099InputsFingerprint
   private
 
   attr_reader :company, :year
+
+  # Payees whose newest IRS TIN Matching result for their current name and TIN
+  # is a mismatch. Skips the work when the company has no results at all.
+  def tin_mismatch_ids(employees)
+    return Set.new if employees.empty?
+    return Set.new unless EmployeeTinMatchResult.where(company_id: company.id, employee_id: employees.map(&:id)).exists?
+
+    employees.select { |employee| TinMatchStatus.for(employee) == "mismatch" }.to_set(&:id)
+  end
 
   def tin_component(tin)
     tin && { "type" => tin[:type], "digest" => TaxIdDigest.call(tin[:digits]) }

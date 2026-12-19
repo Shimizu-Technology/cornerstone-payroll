@@ -414,15 +414,35 @@ RSpec.describe "Client manager form reviews", type: :request do
       expect(response).to have_http_status(:ok), response.body
     end
 
-    it "treats a scan as a full copy once the gate opens" do
+    it "treats a scan as a full copy once the gate opens: reason, fresh second factor, audited" do
       open_gates!
       review = upload_paper_w9!
 
       get scan_download_path(review), headers: headers(manager)
-      expect(response).to have_http_status(:ok), response.body
-      get scan_download_path(review), headers: headers(manager, act: { "sub" => "user_staff_impersonator" })
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "full_copy_reason_required")
+
+      get scan_download_path(review), params: { reason: "Agency asked for #{W9SpecHelpers::SYNTHETIC_SSN}" }, headers: headers(manager)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "full_copy_reason_invalid")
+      expect(response.body).not_to include(W9SpecHelpers::SYNTHETIC_SSN)
+
+      get scan_download_path(review), params: { reason: "Agency asked for a copy" },
+        headers: headers(manager, fva: [ 0, -1 ], two_factor_enabled: false)
+      expect(response).to have_http_status(:forbidden)
+
+      get scan_download_path(review), params: { reason: "Agency asked for a copy" },
+        headers: headers(manager, act: { "sub" => "user_staff_impersonator" })
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body).to include("code" => "client_manager_impersonated")
+
+      expect {
+        get scan_download_path(review), params: { reason: "Agency asked for a copy" }, headers: headers(manager)
+      }.to change { TenantScope.with_company(company.id) { AuditLog.where(action: "signed_form_upload#download").count } }.by(1)
+      expect(response).to have_http_status(:ok), response.body
+      audit = TenantScope.with_company(company.id) { AuditLog.where(action: "signed_form_upload#download").last }
+      expect(audit).to have_attributes(user_id: manager.id)
+      expect(audit.metadata).to include("full_copy_reason" => "Agency asked for a copy", "audience" => "client")
     end
 
     it "refuses the scan, and Apply of a paper W-9, when the full-copy setting is off" do
@@ -456,13 +476,13 @@ RSpec.describe "Client manager form reviews", type: :request do
         result
       end
 
-      get scan_download_path(review), headers: headers(manager)
+      get scan_download_path(review), params: { reason: "Agency asked for a copy" }, headers: headers(manager)
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body).to include("code" => "client_manager_setting_off")
     end
   end
 
-  describe "client form writes from before slice 3: paper W-9 upload, W-9 invite, paper W-4 entry" do
+  describe "client form writes from before slice 3: paper W-9 upload, W-9 invite, paper W-4 entry, W-4 scan upload" do
     let(:paper_w4) do
       { filing_status: "married", w4_form_version: 2026, w4_signed_on: "2026-01-08", received_on: "2026-01-09",
         w4_original_holder: "client_office", w4_original_location: "Synthetic filing room" }
@@ -490,20 +510,60 @@ RSpec.describe "Client manager form reviews", type: :request do
         },
         "paper W-4 entry" => lambda { |session|
           post "/api/v1/client/employees/#{worker.id}/w4_paper_entry", params: { w4_paper_entry: paper_w4 }, headers: session
+        },
+        "W-4 scan upload" => lambda { |session|
+          post "/api/v1/client/employees/#{worker.id}/signed_form_uploads",
+            params: { form_kind: "w4", file: synthetic_pdf_upload(filename: "signed-w4.pdf"), received_on: "2026-01-21",
+                      legibility_confirmed: "true", employee_w4_election_id: paper_election.id },
+            headers: session
         }
       }
     end
 
+    let(:paper_election) do
+      TenantScope.with_company(company.id) do
+        worker.employee_w4_elections.create!(company: company, effective_on: Date.new(2026, 2, 1), filing_status: "single",
+          w4_form_version: 2026, w4_signed_on: Date.new(2026, 1, 20), received_on: Date.new(2026, 1, 21),
+          receipt_method: "paper", source: "paper", reason: "Paper W-4", created_by: admin)
+      end
+    end
+
+    # A client W-4 scan upload also needs the client view of HR forms, so
+    # without it Sign in as would stop at "module off" and prove nothing.
+    def client_view_on!(checklists: true)
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_on!(company, "hr.checklists", actor: admin, expected_id: nil) if checklists
+        ModuleSwitch.turn_on!(company, "hr.checklists.client_view", actor: admin, expected_id: nil,
+          checks: { "staff_script" => "Synthetic walkthrough passed" })
+      end
+    end
+
     before do
-      # The release gate stays closed: these writes predate slice 3 and the
-      # refusal doesn't depend on it.
+      # These writes predate slice 3; the refusal doesn't depend on the gate.
       client_portal!
       form_modules_on!
       create_approved_w9_ceremony!
       allow(W9Notifications::InviteEmail).to receive(:deliver_invite).and_return(:captured)
+      paper_election
+    end
+
+    it "refuses Clerk Sign in as on every one with the release gate on too" do
+      form_requests_on!
+      client_view_on!(checklists: false)
+      sign_in_as = headers(manager, act: { "sub" => "user_staff_impersonator" })
+      form_writes.each do |name, write|
+        write.call(sign_in_as)
+        expect(response).to have_http_status(:forbidden), "gate on, #{name}: #{response.status} #{response.body}"
+        expect(response.parsed_body).to include("code" => "client_manager_impersonated"), "gate on, #{name}"
+      end
+      TenantScope.with_company(company.id) do
+        expect(EmployeeSignedFormUpload.where(company_id: company.id).count).to eq(0)
+        expect(EmployeeW9Invite.where(company_id: company.id).count).to eq(0)
+      end
     end
 
     it "refuses View As and Clerk Sign in as on every one, and writes nothing" do
+      client_view_on!
       # View As writes stop at the app-wide read-only guard first; Sign in as
       # reaches the action and gets the policy's answer.
       sessions = {
@@ -526,6 +586,7 @@ RSpec.describe "Client manager form reviews", type: :request do
     end
 
     it "still lets a real client manager do each one" do
+      client_view_on!
       form_writes.each do |name, write|
         write.call(headers(manager))
         expect(response).to have_http_status(:created), "#{name}: #{response.status} #{response.body}"
@@ -533,6 +594,7 @@ RSpec.describe "Client manager form reviews", type: :request do
 
       TenantScope.with_company(company.id) do
         expect(EmployeeSignedFormUpload.where(company_id: company.id, form_kind: "w9").count).to eq(1)
+        expect(EmployeeSignedFormUpload.where(company_id: company.id, form_kind: "w4").count).to eq(1)
         expect(EmployeeW9Invite.where(company_id: company.id, employee_id: contractor.id).count).to eq(1)
         expect(EmployeeChangeRequest.w4.where(company_id: company.id, employee_id: worker.id).count).to eq(1)
       end
@@ -584,6 +646,75 @@ RSpec.describe "Client manager form reviews", type: :request do
       audit = TenantScope.with_company(company.id) { AuditLog.where(action: "employee_w4#agency_copy").last }
       expect(audit).to have_attributes(user_id: manager.id)
       expect(audit.metadata).to include("reason" => "Agency asked for a copy")
+    end
+
+    it "covers the client W-9 full copy: reason, fresh second factor, setting, Sign in as, audit" do
+      open_gates!
+      review = TenantScope.with_company(company.id) do
+        ceremony = W9CeremonyVersion.where(status: "approved").first || create_approved_w9_ceremony!
+        invite = W9InviteService.create!(company: company, employee: contractor, actor: admin,
+          recipient_email: contractor.email, email_binding_confirmed: true).invite
+        verified = verify_w9_code!(invite, send_w9_code!(invite))
+        args = {
+          company: company, employee: contractor, entries: synthetic_w9_entries("line1_name" => "Casey Synthetic"),
+          ceremony_version_id: ceremony.id, invite: verified.invite, auth_method: "invite_email_otp",
+          session_ref_sha256: verified.invite.otp_session_digest, ip_address: "127.0.0.1", user_agent: "RSpec"
+        }
+        preview = W9SigningService.new(**args).preview!
+        W9SigningService.new(**args, payload_sha256: preview.fetch(:payload_sha256), preview_token: preview.fetch(:preview_token),
+          typed_name: "Casey Synthetic").call!.review_request
+      end
+      path = "#{w9_endpoint}/#{review.id}/agency_copy"
+
+      post path, headers: headers(manager)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to eq("Give a reason for opening the full copy.")
+
+      post path, params: { reason: "Agency asked for #{W9SpecHelpers::SYNTHETIC_SSN}" }, headers: headers(manager)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.body).not_to include(W9SpecHelpers::SYNTHETIC_SSN)
+
+      post path, params: { reason: "Agency asked for a copy" }, headers: headers(manager, fva: [ 0, -1 ], two_factor_enabled: false)
+      expect(response).to have_http_status(:forbidden)
+
+      post path, params: { reason: "Agency asked for a copy" }, headers: headers(manager, act: { "sub" => "user_staff_impersonator" })
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "client_manager_impersonated")
+
+      post path, params: { reason: "Agency asked for a copy" }, headers: headers(manager)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.headers["Cache-Control"]).to include("no-store")
+      expect(response.media_type).to eq("application/pdf")
+      audit = TenantScope.with_company(company.id) { AuditLog.where(user_id: manager.id).where("action LIKE ?", "%agency_copy%").last }
+      expect(audit).to be_present
+      expect(audit.metadata.to_json).to include("Agency asked for a copy")
+
+      TenantScope.with_company(company.id) do
+        profile = company.client_operating_profiles.order(:effective_on).last
+        options = profile.options.deep_dup
+        options["client_portal"]["manager_actions"] = { "full_form_copy" => false }
+        profile.update_columns(options: options)
+      end
+      post path, params: { reason: "Agency asked for a copy" }, headers: headers(manager)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "client_manager_setting_off")
+    end
+
+    it "validates a staff full-copy reason too when one is given" do
+      open_gates!
+      request = signed_w4_request!
+      staff_headers = headers(admin)
+
+      post "/api/v1/admin/w4_reviews/#{request.id}/agency_copy", params: { reason: "Agency asked for 900-43-1010" },
+        headers: staff_headers
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.body).not_to include("900-43-1010")
+
+      post "/api/v1/admin/w4_reviews/#{request.id}/agency_copy", params: { reason: "x" * 501 }, headers: staff_headers
+      expect(response).to have_http_status(:unprocessable_content)
+
+      post "/api/v1/admin/w4_reviews/#{request.id}/agency_copy", headers: staff_headers
+      expect(response).to have_http_status(:ok), response.body
     end
 
     it "lets another manager open the review list only while the review setting is on" do

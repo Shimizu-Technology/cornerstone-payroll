@@ -14,7 +14,7 @@ import { formatDate } from '@/lib/display-date';
 import { employeesPath, w9ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
 import { statusLabels } from '@/lib/w9-status-labels';
-import { signedFormUploadsApi } from '@/services/signed-form-uploads';
+import { useScanDownload, useStepUpDownload } from '@/lib/useStepUpDownload';
 import type { FormReviewAudience } from '@/services/w4-reviews';
 import { w9ReviewsApiFor, type W9NameFields, type W9ReviewDetail, type W9ReviewRow } from '@/services/w9-digital';
 
@@ -145,6 +145,8 @@ function ReviewQueue({ audience, companyId }: { audience: FormReviewAudience; co
 
 function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudience; companyId: number; id: number }) {
   const reviewsApi = w9ReviewsApiFor(audience);
+  const stepUpDownload = useStepUpDownload();
+  const scans = useScanDownload(audience === 'client' ? 'client' : 'staff', companyId);
   const [review, setReview] = useState<W9ReviewDetail>();
   const [replaceConfirmed, setReplaceConfirmed] = useState(false);
   const [replaceReason, setReplaceReason] = useState('');
@@ -212,12 +214,8 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
     setError('');
     try {
       if (review.source === 'paper_upload' && review.signed_form_upload_id) {
-        const download = await signedFormUploadsApi.download({
-          companyId,
-          employeeId: review.employee_id,
-          uploadId: review.signed_form_upload_id,
-          audience: audience === 'client' ? 'client' : 'admin',
-        });
+        const download = await scans.download(review.employee_id, review.signed_form_upload_id);
+        if (!download) return;
         setPaperScan({
           blob: download.blob,
           filename: download.filename || `signed-w9-paper-${review.id}`,
@@ -243,7 +241,8 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
     setCopyBusy(true);
     setError('');
     try {
-      const download = await reviewsApi.agencyCopy(companyId, id, copyReason);
+      const { path, request } = reviewsApi.agencyCopyRequest(id, copyReason);
+      const download = await stepUpDownload(companyId, path, request);
       saveBlob(download.blob, download.filename || `form-w9-agency-${review.id}.pdf`);
       setAskingCopyReason(false);
     } catch (err) {
@@ -345,6 +344,7 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
                   </Button>
                 )}
               </div>
+              {scans.reasonPrompt}
               {askingCopyReason && (
                 <FullCopyReasonForm busy={copyBusy} onCancel={() => setAskingCopyReason(false)} onSubmit={(copyReason) => void downloadAgencyCopy(copyReason)} />
               )}

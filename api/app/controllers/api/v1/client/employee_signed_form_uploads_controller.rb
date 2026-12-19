@@ -5,6 +5,7 @@ module Api
     module Client
       class EmployeeSignedFormUploadsController < BaseController
         include SignedFormUploadActions
+        include RecentVerification
 
         private
 

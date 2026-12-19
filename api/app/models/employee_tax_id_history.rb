@@ -149,8 +149,11 @@ class EmployeeTaxIdHistory < ApplicationRecord
 
   def self.full_copy_reason!(actor, reason, invalid)
     reason = reason.to_s.strip
-    return reason.presence unless actor.client?
-    raise invalid, "Give a reason for opening the full copy." if reason.blank?
+    if reason.blank?
+      raise invalid, "Give a reason for opening the full copy." if actor.client?
+
+      return nil
+    end
     raise invalid, "The reason must be #{FULL_COPY_REASON_MAX} characters or fewer." if reason.length > FULL_COPY_REASON_MAX
     raise invalid, "Remove taxpayer IDs from the reason." if W9Digital.full_tin?(reason)
 

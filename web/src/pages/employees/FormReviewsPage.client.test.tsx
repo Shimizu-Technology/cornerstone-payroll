@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { W4ReviewsPage } from './W4ReviewsPage';
 import { W9ReviewsPage } from './W9ReviewsPage';
 import api from '@/services/api';
+import { sendDownloadRequest } from '@/services/step-up-download';
 import type { W4ReviewDetail } from '@/services/w4-reviews';
 import type { W9ReviewDetail } from '@/services/w9-digital';
 
@@ -18,6 +19,12 @@ vi.mock('@/services/api', async (importOriginal) => {
 });
 
 vi.mock('@/lib/save-blob', () => ({ saveBlob: vi.fn() }));
+vi.mock('@/services/step-up-download', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/services/step-up-download')>(),
+  sendDownloadRequest: vi.fn(),
+}));
+
+const pdf = () => new Response('%PDF', { status: 200, headers: { 'Content-Disposition': 'attachment; filename="copy.pdf"' } });
 
 const w9: W9ReviewDetail = {
   id: 31, employee_id: 5, employee_name: 'Casey Synthetic', company_name: 'Harbor Synthetic Co', status: 'pending',
@@ -94,17 +101,18 @@ describe('client manager form reviews', () => {
 
   it('asks a client manager for a reason before a full copy, and sends it', async () => {
     vi.mocked(api.get).mockResolvedValue({ data: w4 });
-    vi.mocked(api.postBlob).mockResolvedValue({ blob: new Blob(['%PDF']), filename: 'form-w4-full.pdf' });
+    vi.mocked(sendDownloadRequest).mockImplementation(() => Promise.resolve(pdf()));
     renderAt('/companies/7/employees/w4-reviews/41', <W4ReviewsPage audience="client" />, '/companies/:companyId/employees/w4-reviews/:reviewId?');
 
     await userEvent.click(await screen.findByRole('button', { name: 'Copy for tax agency' }));
-    expect(api.postBlob).not.toHaveBeenCalled();
+    expect(sendDownloadRequest).not.toHaveBeenCalled();
     const submit = screen.getByRole('button', { name: 'Download full copy' });
     expect((submit as HTMLButtonElement).disabled).toBe(true);
     await userEvent.type(screen.getByLabelText('Why do you need the full copy?'), 'Tax agency asked for it');
     await userEvent.click(submit);
 
-    await waitFor(() => expect(api.postBlob).toHaveBeenCalledWith('/client/w4_reviews/41/agency_copy', { reason: 'Tax agency asked for it' }, { companyId: 7 }));
+    await waitFor(() => expect(sendDownloadRequest).toHaveBeenCalledWith(expect.any(String), 7, '/client/w4_reviews/41/agency_copy',
+      { method: 'POST', body: { reason: 'Tax agency asked for it' } }));
   });
 
   it('hides the signed scans when the client may not download them', async () => {
@@ -122,11 +130,12 @@ describe('client manager form reviews', () => {
 
   it('keeps the staff full copy one click, through the admin API', async () => {
     vi.mocked(api.get).mockResolvedValue({ data: { ...w4, can_apply: true, apply_blocked_reason: null } });
-    vi.mocked(api.postBlob).mockResolvedValue({ blob: new Blob(['%PDF']), filename: 'form-w4-full.pdf' });
+    vi.mocked(sendDownloadRequest).mockImplementation(() => Promise.resolve(pdf()));
     renderAt('/companies/7/employees/w4-reviews/41', <W4ReviewsPage />, '/companies/:companyId/employees/w4-reviews/:reviewId?');
 
     await userEvent.click(await screen.findByRole('button', { name: 'Copy for tax agency' }));
-    await waitFor(() => expect(api.postBlob).toHaveBeenCalledWith('/admin/w4_reviews/41/agency_copy', {}, { companyId: 7 }));
+    await waitFor(() => expect(sendDownloadRequest).toHaveBeenCalledWith(expect.any(String), 7, '/admin/w4_reviews/41/agency_copy',
+      { method: 'POST', body: {} }));
     expect(screen.getByRole('button', { name: /^Apply starting/ })).toBeTruthy();
   });
 });

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { formatDate, formatGuamDateTime } from '@/lib/utils';
+import { useScanDownload } from '@/lib/useStepUpDownload';
 import { ApiError } from '@/services/api';
 import {
   formatFileSize,
@@ -52,6 +53,10 @@ export function SignedW4UploadsSection({
     [elections],
   );
 
+  const { download: downloadScan, reasonPrompt: scanReasonPrompt } = useScanDownload(
+    audience === 'client' ? 'client' : 'staff',
+    companyId,
+  );
   const [uploads, setUploads] = useState<SignedFormUpload[]>([]);
   const [meta, setMeta] = useState<SignedFormUploadListMeta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -235,12 +240,8 @@ export function SignedW4UploadsSection({
       setDownloadingId(upload.id);
       setDownloadError(null);
       try {
-        const result = await signedFormUploadsApi.download({
-          employeeId,
-          uploadId: upload.id,
-          audience,
-          companyId,
-        });
+        const result = await downloadScan(employeeId, upload.id);
+        if (!result) return;
         const url = URL.createObjectURL(result.blob);
         const anchor = window.document.createElement('a');
         anchor.href = url;
@@ -257,7 +258,7 @@ export function SignedW4UploadsSection({
         setDownloadingId(null);
       }
     },
-    [audience, companyId, employeeId],
+    [downloadScan, employeeId],
   );
 
   const canUpload = meta?.can_upload === true;
@@ -318,6 +319,7 @@ export function SignedW4UploadsSection({
               {downloadError}
             </Alert>
           )}
+          {scanReasonPrompt}
 
           {uploads.length > 0 ? (
             <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">

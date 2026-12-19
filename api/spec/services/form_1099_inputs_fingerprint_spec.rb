@@ -24,6 +24,38 @@ RSpec.describe Form1099InputsFingerprint do
     described_class.new(company: company, year: 2026).call
   end
 
+  describe "IRS TIN Matching results" do
+    let(:staff) { create(:user, role: :org_admin, company: company, organization: company.organization) }
+
+    before do
+      allow(Rails.application.credentials).to receive(:[]).and_call_original
+      allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1)
+        .and_return("synthetic-fingerprint-spec-key")
+    end
+
+    def record!(result)
+      TinMatchStatus.record!(employee: contractor, actor: staff, result: result, source: "irs_interactive",
+        checked_on: Date.new(2026, 12, 10).iso8601)
+    end
+
+    it "keeps a sign-off current when a payee goes from not checked to match" do
+      before = fingerprint
+      record!("match")
+      expect(fingerprint).to eq(before)
+    end
+
+    it "expires a sign-off, and its final copies, when a mismatch is recorded for a payee" do
+      before = fingerprint
+      readiness = Form1099FilingReadiness.new(ready_fingerprint: before)
+      expect(readiness.current?(fingerprint)).to be(true)
+
+      record!("mismatch")
+      expect(fingerprint).not_to eq(before)
+      expect(readiness.current?(fingerprint)).to be(false)
+      expect(described_class.new(company: company, year: 2026).call).to eq(fingerprint)
+    end
+  end
+
   it "changes when the payee's full TIN changes, even with the same last four digits" do
     before = fingerprint
     contractor.update!(ssn_encrypted: "456-12-7890")
