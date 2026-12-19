@@ -1,0 +1,277 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# Onboarding slice 2 (spec v5 §3.1, §8.2, §8.3, §10.2): pre-engagement
+# contractors, W-9 requests and Engage. Fictional people and numbers only.
+RSpec.describe "Pre-engagement contractors and W-9 requests" do
+  include W9SpecHelpers
+  include OnboardingSlice2Helpers
+
+  let(:company) { create(:company) }
+  let(:admin) { create(:user, role: :org_admin, company: company, organization: company.organization) }
+  let(:manager) do
+    create(:user, :with_client_assignment, role: :client, client_access_level: "manager", company: company,
+      organization: company.organization, name: "Manager One")
+  end
+  let(:viewer) do
+    create(:user, :with_client_assignment, role: :client, client_access_level: "viewer", company: company,
+      organization: company.organization)
+  end
+
+  before { stub_w9_fingerprint_key! }
+
+  def in_company(&block)
+    TenantScope.with_company(company.id, &block)
+  end
+
+  describe "the gate" do
+    it "refuses every action while hr.form_requests is off, for staff and managers alike" do
+      slice2_client_portal!(company)
+      slice2_w9_digital_on!(company, admin)
+
+      [ admin, manager ].each do |actor|
+        expect { slice2_intake!(company, actor) }.to raise_error(OnboardingFormAccess::GateOff)
+      end
+      expect(in_company { Employee.where(company_id: company.id).w9_intake.count }).to eq(0)
+    end
+  end
+
+  describe "Add pre-engagement contractor" do
+    before { slice2_gates_on!(company, admin) }
+
+    it "creates an inert contractor with no change request, requirements, readiness gate or checklist task" do
+      employee = slice2_intake!(company, manager)
+
+      in_company do
+        employee.reload
+        expect(employee).to have_attributes(w9_intake_pending: true, employment_type: "contractor", status: "inactive",
+          pay_rate: 0, portal_pending_approval: false, readiness_gate_enforced: false, intake_exception: {},
+          document_readiness_required: false, w9_intake_created_by_id: manager.id, contact_source: "client")
+        expect(EmployeeChangeRequest.where(employee_id: employee.id)).to be_empty
+        expect(EmployeeDocumentRequirement.where(employee_id: employee.id)).to be_empty
+        expect(employee.employee_compensation_changes.pluck(:source)).to eq([ "w9_intake" ])
+        expect(Employee.where(company_id: company.id).intake_incomplete).not_to include(employee)
+        expect(Employee.where(company_id: company.id).active).not_to include(employee)
+        today = PayrollBusinessClock.today
+        expect(Employee.where(company_id: company.id).eligible_for_period(today - 13, today)).not_to include(employee)
+        expect(HrTaskSources.source_scopes(company.id).fetch("employee_created")).not_to include(employee)
+        expect(AuditLog.where(action: "w9_intake#created", record_id: employee.id)).to exist
+      end
+    end
+
+    it "needs the business name for a business, and never looks up logins for the email" do
+      expect do
+        slice2_intake!(company, admin, contractor_type: "business", business_name: nil)
+      end.to raise_error(W9IntakeContractors::Error, /business name/)
+
+      expect_any_instance_of(EmployeeContactValidator).not_to receive(:check_login_email)
+      employee = slice2_intake!(company, admin, contractor_type: "business", business_name: "Fictional Supply LLC")
+      expect(employee.business_name).to eq("Fictional Supply LLC")
+    end
+
+    it "refuses a client viewer and a View As session" do
+      expect { slice2_intake!(company, viewer) }.to raise_error(OnboardingFormAccess::Denied)
+      grant = instance_double(ViewAsGrant, company_id: company.id)
+      allow(Current).to receive(:view_as_grant).and_return(grant)
+      expect { slice2_intake!(company, admin) }.to raise_error(ActiveRecord::ReadOnlyError)
+    end
+
+    it "keeps the row out of staff and client counts and out of JSON for other workers" do
+      worker = create(:employee, company: company)
+      intake = slice2_intake!(company, admin)
+
+      expect(worker.as_json.keys).not_to include("w9_intake_pending", "w9_intake_created_by_id", "w9_intake_closed_at")
+      expect(intake.as_json).to include("w9_intake_pending" => true)
+      expect(Employee.where(company_id: company.id).not_w9_intake.pluck(:id)).to eq([ worker.id ])
+    end
+  end
+
+  describe "W-9 requests" do
+    before { slice2_gates_on!(company, admin) }
+
+    it "opens one request when the link is sent, updates it on resend, and closes it when the form is signed" do
+      employee = slice2_intake!(company, manager)
+      in_company do
+        create_approved_w9_ceremony!
+        first = W9InviteService.create!(company: company, employee: employee, actor: manager,
+          recipient_email: employee.email, email_binding_confirmed: true).invite
+        request = OnboardingFormRequest.find_by!(employee_id: employee.id)
+        expect(request).to have_attributes(status: "open", form_kind: "w9", channel: "w9_link",
+          employee_w9_invite_id: first.id, requested_by_id: manager.id)
+        expect(request.due_on).to be > PayrollBusinessClock.today
+
+        second = W9InviteService.create!(company: company, employee: employee, actor: manager,
+          recipient_email: employee.email, email_binding_confirmed: true).invite
+        expect(OnboardingFormRequest.where(employee_id: employee.id).count).to eq(1)
+        expect(request.reload.employee_w9_invite_id).to eq(second.id)
+        expect(first.reload).to have_attributes(status: "revoked", revoke_reason: "reissued")
+
+        slice2_sign_via_invite!(company, employee, manager)
+        expect(request.reload).to have_attributes(status: "closed", close_reason: "signed")
+        expect(request.closed_at).to be_present
+      end
+    end
+
+    it "records nothing while the gate is off, so a company that hasn't opened it sees no change" do
+      other = create(:company, organization: company.organization)
+      other_admin = create(:user, role: :org_admin, company: other, organization: other.organization)
+      contractor = create(:employee, company: other, employment_type: "contractor", contractor_type: "individual",
+        email: "pat.fictional@example.test", ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN)
+      TenantScope.with_company(other.id) do
+        enable_w9_digital!(other, other_admin)
+        create_approved_w9_ceremony!
+        W9InviteService.create!(company: other, employee: contractor, actor: other_admin,
+          recipient_email: contractor.email, email_binding_confirmed: true)
+        expect(OnboardingFormRequest.where(company_id: other.id)).to be_empty
+      end
+    end
+
+    it "is cancelled with its link by the sender, and a second cancel is a conflict" do
+      employee = slice2_intake!(company, manager)
+      in_company do
+        create_approved_w9_ceremony!
+        invite = W9InviteService.create!(company: company, employee: employee, actor: manager,
+          recipient_email: employee.email, email_binding_confirmed: true).invite
+        request = OnboardingFormRequest.find_by!(employee_id: employee.id)
+
+        OnboardingFormRequests.cancel!(request: request, actor: manager)
+        expect(request.reload).to have_attributes(status: "cancelled", cancel_reason: "sender_cancelled", closed_by_id: manager.id)
+        expect(invite.reload).to have_attributes(status: "revoked", revoke_reason: "cancelled")
+        expect { OnboardingFormRequests.cancel!(request: request, actor: manager) }
+          .to raise_error(OnboardingFormRequests::Conflict)
+      end
+    end
+
+    it "closes intake: link revoked, request cancelled as intake_closed, row kept, no new link" do
+      employee = slice2_intake!(company, manager)
+      in_company do
+        create_approved_w9_ceremony!
+        invite = W9InviteService.create!(company: company, employee: employee, actor: manager,
+          recipient_email: employee.email, email_binding_confirmed: true).invite
+
+        W9IntakeContractors::Close.call!(company: company, actor: manager, employee: employee)
+        expect(employee.reload.w9_intake_closed_at).to be_present
+        expect(invite.reload.status).to eq("revoked")
+        expect(OnboardingFormRequest.find_by!(employee_id: employee.id))
+          .to have_attributes(status: "cancelled", cancel_reason: "intake_closed")
+        expect do
+          W9InviteService.create!(company: company, employee: employee, actor: manager,
+            recipient_email: employee.email, email_binding_confirmed: true)
+        end.to raise_error(W9InviteService::Error, /closed/)
+      end
+    end
+  end
+
+  describe "Engage" do
+    before { slice2_gates_on!(company, admin) }
+
+    def unverified_at_commit(employee)
+      in_company do
+        today = PayrollBusinessClock.today
+        period = create(:pay_period, company: company, start_date: today - 13, end_date: today, pay_date: today + 5)
+        create(:payroll_item, company: company, pay_period: period, employee: employee)
+        PayPeriodUnverifiedChanges.new(period).relation.where(employee_id: employee.id).pluck(:event_kind)
+      end
+    end
+
+    it "engages after an applied W-9: active, paid through the compensation history, with a status event" do
+      employee = slice2_intake!(company, admin, first_name: "Jordan", last_name: "Synthetic", email: "jordan@example.test")
+      in_company do
+        create_approved_w9_ceremony!
+        result = slice2_sign_via_invite!(company, employee, admin)
+        W9ReviewDecision.new(review_request: result.review_request, actor: admin).apply!
+      end
+
+      engaged = in_company do
+        W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: employee,
+          attrs: slice2_engage_attrs(pay_rate: "750.00", pay_frequency: "semimonthly")).employee
+      end
+
+      in_company do
+        expect(engaged).to have_attributes(w9_intake_pending: false, status: "active", pay_rate: 750,
+          pay_frequency: "semimonthly", contractor_pay_type: "flat_fee", hire_date: PayrollBusinessClock.today)
+        expect(engaged.compensation_on(PayrollBusinessClock.today)).to have_attributes(pay_rate: 750, employment_type: "contractor")
+        expect(engaged.employee_status_events.pluck(:event_type, :previous_status, :resulting_status))
+          .to eq([ [ "reactivated", "inactive", "active" ] ])
+        expect(AuditLog.where(action: "w9_intake#engaged", record_id: engaged.id).sole.metadata)
+          .to include("w9_applied" => true, "tin_entered_without_w9" => false)
+      end
+      # Staff's Engage asks nobody to check staff's own work (§8.1).
+      expect(unverified_at_commit(engaged)).to be_empty
+    end
+
+    it "needs a TIN and a reason without an applied W-9, runs full filing validation, and refuses a shared TIN" do
+      employee = slice2_intake!(company, admin)
+      in_company do
+        expect do
+          W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: employee, attrs: slice2_engage_attrs)
+        end.to raise_error(W9IntakeContractors::Error, /No applied W-9/)
+
+        # A saved row would otherwise skip the filing checks (new_filing_profile?).
+        expect do
+          W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: employee,
+            attrs: slice2_engage_attrs(tin: "900-55-1234", override_reason: "Paper W-9 on file at the client office"))
+        end.to raise_error(ActiveRecord::RecordInvalid, /Address line1 can't be blank/)
+        expect(employee.reload.w9_intake_pending).to be(true)
+
+        create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+          first_name: "Other", last_name: "Contractor", ssn_encrypted: "900-55-1234")
+        expect do
+          W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: employee,
+            attrs: slice2_engage_attrs(tin: "900-55-1234", override_reason: "Paper W-9 at the office",
+              address_line1: "1 Fictional Way", city: "Hagatna", state: "GU", zip: "96910"))
+        end.to raise_error(W9IntakeContractors::Error, /Other Contractor already has this taxpayer ID/)
+
+        engaged = W9IntakeContractors::Engage.call!(company: company, actor: admin, employee: employee,
+          attrs: slice2_engage_attrs(tin: "900-55-4321", override_reason: "Paper W-9 at the office",
+            address_line1: "1 Fictional Way", city: "Hagatna", state: "GU", zip: "96910")).employee
+        expect(engaged).to have_attributes(status: "active", w9_on_file: false, ssn_digits: "900554321")
+        audit = AuditLog.where(action: "w9_intake#engaged", record_id: engaged.id).sole
+        expect(audit.metadata).to include("tin_entered_without_w9" => true, "override_reason" => "Paper W-9 at the office")
+        expect(audit.metadata.to_json).not_to include("900554321", "900-55-4321")
+      end
+    end
+
+    it "records a new_hire verification item for a client manager's Engage, seen at payroll commit" do
+      employee = slice2_intake!(company, manager)
+      engaged = in_company do
+        W9IntakeContractors::Engage.call!(company: company, actor: manager, employee: employee,
+          attrs: slice2_engage_attrs(tin: "900-55-6789", override_reason: "Signed paper W-9 kept on site",
+            address_line1: "1 Fictional Way", city: "Hagatna", state: "GU", zip: "96910")).employee
+      end
+
+      expect(unverified_at_commit(engaged)).to include("new_hire")
+    end
+
+    it "refuses a manager when the company turned engage_contractor off, and a viewer always" do
+      employee = slice2_intake!(company, admin)
+      in_company do
+        ClientOperatingProfile.where(company_id: company.id).find_each do |profile|
+          options = profile.options.deep_dup
+          options["client_portal"]["manager_actions"] = { "engage_contractor" => false }
+          profile.update_columns(options: options)
+        end
+      end
+
+      [ manager, viewer ].each do |actor|
+        expect do
+          in_company do
+            W9IntakeContractors::Engage.call!(company: company, actor: actor, employee: employee,
+              attrs: slice2_engage_attrs(tin: "900-55-1111", override_reason: "Paper W-9"))
+          end
+        end.to raise_error(OnboardingFormAccess::Denied)
+      end
+    end
+
+    it "keeps status and classification changes for Engage and Close only" do
+      employee = slice2_intake!(company, admin)
+      in_company do
+        expect do
+          EmployeeStatusTransitionService.reactivate!(employee: employee, actor: admin,
+            attributes: { effective_date: PayrollBusinessClock.today.iso8601 })
+        end.to raise_error(EmployeeStatusTransitionService::Error, /Engage this contractor first/)
+      end
+    end
+  end
+end

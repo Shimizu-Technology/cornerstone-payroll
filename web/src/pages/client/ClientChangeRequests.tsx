@@ -20,6 +20,7 @@ import { ViewOnlyNotice } from '@/components/client-portal/ViewOnlyNotice';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
 import { formatDate } from '@/lib/display-date';
 import { W4RequestScanUpload } from '@/components/employees/W4RequestScanUpload';
+import { RequestW9FirstAction } from '@/components/employees/RequestW9FirstAction';
 import type { BoundedListMeta, EmployeeChangeRequest } from '@/services/api';
 
 export function ClientChangeRequests() {
@@ -307,6 +308,14 @@ export function ClientChangeRequests() {
                       <Button onClick={() => { setReviewNotes(''); setDecision('approve'); }}>Approve</Button>
                       <Button variant="outline" onClick={() => { setReviewNotes(''); setDecision('reject'); }}>Reject</Button>
                     </div>
+                  )}
+                  {!viewOnly && selected.request_kind === 'create' && selected.status === 'pending' && selected.company_id && (
+                    <RequestW9FirstAction key={selected.id} companyId={selected.company_id} employeeId={selected.employee_id}
+                      audience="client" onDone={() => {
+                        setNotice('This hire is now a contractor waiting on a W-9. Send the W-9 from their page.');
+                        setSelected(null);
+                        void load();
+                      }} />
                   )}
                   {viewOnly && selected.status === 'pending' && <ViewOnlyNotice />}
                   {!viewOnly && profileRequestsEnabled && selected.profile_address && selected.status === 'pending' && selected.can_review === false && (

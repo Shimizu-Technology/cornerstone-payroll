@@ -237,7 +237,9 @@ class W9SigningService
           refusal = invite_refusal(now)
           yield @invite, now, @invite.otp_verified_at unless refusal
         else
-          raise MissingPortalAccess, "Contractor not found." if !@employee.contractor? || @employee.status == "terminated"
+          if !@employee.contractor? || @employee.status == "terminated" || @employee.w9_intake_closed?
+            raise MissingPortalAccess, "Contractor not found."
+          end
 
           locked_link, now, verified_at = lock_portal!
           yield locked_link, now, verified_at

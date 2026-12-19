@@ -6,6 +6,9 @@ module HrTaskSources
 
   def enqueue(source, source_type)
     return if Current.view_as_grant || source.company.practice_copy?
+    # A pre-engagement contractor gets no checklist until Engage (onboarding
+    # spec v5 §10.2), which enqueues employee_created again.
+    return if source.is_a?(Employee) && source.w9_intake_pending?
 
     scoped(source.company_id) do
       switches = CompanyModuleSwitch.open
@@ -85,7 +88,7 @@ module HrTaskSources
   def source_scopes(company_id)
     status_events = EmployeeStatusEvent.where(company_id: company_id)
     {
-      "employee_created" => Employee.where(company_id: company_id),
+      "employee_created" => Employee.where(company_id: company_id).not_w9_intake,
       "status_event" => status_events.where(event_type: "terminated")
         .or(status_events.where(event_type: "reactivated", previous_status: "terminated"))
     }

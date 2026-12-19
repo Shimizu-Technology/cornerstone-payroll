@@ -62,7 +62,7 @@ module Api
         def dashboard
           render json: {
             stats: {
-              total_employees: Employee.where(company_id: current_company_id).count,
+              total_employees: Employee.where(company_id: current_company_id).not_w9_intake.count,
               active_employees: Employee.active.where(company_id: current_company_id).count,
               current_pay_period: current_pay_period_summary,
               ytd_totals: ytd_company_totals,

@@ -41,6 +41,18 @@ module Api
           render json: { error: error.message }, status: :service_unavailable
         end
 
+        rescue_from OnboardingFormAccess::GateOff do |error|
+          render json: { error: error.message, code: "module_switched_off" }, status: :not_found
+        end
+
+        rescue_from OnboardingFormAccess::Denied do |error|
+          render json: { error: error.message, code: error.code }, status: :forbidden
+        end
+
+        rescue_from W9Quarantine::Conflict do |error|
+          render json: { error: error.message }, status: :conflict
+        end
+
         def index
           scope = case params[:status].to_s.strip
           when "applied_for_pending_tin" then reviews.applied_for_follow_up
@@ -74,6 +86,15 @@ module Api
           render json: { data: review_detail }
         end
 
+        # "This reached the wrong person" (onboarding spec v5 §8.4). Afterwards
+        # the manager sees only that, the date, and Fix address and resend, on
+        # the contractor's W-9 section; the review leaves this screen.
+        def quarantine
+          W9Quarantine.quarantine!(review: @review, actor: current_user) { revalidate_client_company_write_access! }
+          skip_default_audit_log!
+          render json: { data: { id: @review.id, employee_id: @review.employee_id, status: EmployeeW9ReviewRequest::QUARANTINED } }
+        end
+
         def masked_copy
           bytes = W9EvidenceCopy.new(review_request: @review, actor: current_user).masked!
           skip_default_audit_log!
@@ -92,8 +113,9 @@ module Api
 
         def form_switch_key = W9Digital::KEY
 
+        # Quarantined W-9s never appear here, in a list or by id (spec v5 §8.4).
         def reviews
-          EmployeeW9ReviewRequest.where(company_id: current_company.id)
+          EmployeeW9ReviewRequest.where(company_id: current_company.id).not_quarantined
             .includes(:company, :employee, :reviewed_by, submission: :employee_account_link)
         end
 
@@ -103,7 +125,11 @@ module Api
         end
 
         def review_detail
-          W9ReviewDetails.new(reviews.find(@review.id), actor: current_user).detail
+          review = reviews.find(@review.id)
+          W9ReviewDetails.new(review, actor: current_user).detail.merge(
+            can_quarantine: review.pending? && OnboardingFormAccess.allowed?(current_user, current_company, :quarantine) &&
+              !review.same_person_reviewer?(current_user)
+          )
         end
 
         def send_w9(bytes, label)

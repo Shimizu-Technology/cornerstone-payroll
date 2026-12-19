@@ -7,6 +7,10 @@ class Employee < ApplicationRecord
   include SsaFilingAddress
 
   belongs_to :created_by, class_name: "User", optional: true
+  # A pre-engagement contractor (onboarding spec v5 §3.1, §8.3): created so a
+  # W-9 can be requested before the contractor is engaged. Only Engage clears
+  # w9_intake_pending (W9IntakeContractors).
+  belongs_to :w9_intake_created_by, class_name: "User", optional: true
   include PayrollAdjustable
   attr_accessor :ssn_confirmation, :require_ssn_confirmation, :allow_tax_classification_change
 
@@ -121,6 +125,7 @@ class Employee < ApplicationRecord
   has_many :employee_w9_invites, dependent: :restrict_with_error
   has_many :employee_w9_submissions, dependent: :restrict_with_error
   has_many :employee_w9_review_requests, dependent: :restrict_with_error
+  has_many :onboarding_form_requests, dependent: :restrict_with_error
   has_many :signed_form_uploads, class_name: "EmployeeSignedFormUpload", dependent: :restrict_with_error
   has_many :employee_retirement_elections, dependent: :restrict_with_error
   has_many :employee_retirement_year_inputs, dependent: :restrict_with_error
@@ -210,6 +215,7 @@ class Employee < ApplicationRecord
   validate :tax_classification_cannot_change_in_place, on: :update
   validate :previous_employee_transition_is_valid
   validate :portal_pending_employee_is_inactive
+  validate :w9_intake_row_is_inert, if: :w9_intake_pending?
   validate :test_workspace_source_employee_is_valid
 
   # W-2 employee validations (not applicable to contractors)
@@ -466,6 +472,8 @@ class Employee < ApplicationRecord
   }
 
   scope :active, -> { where(status: "active") }
+  scope :not_w9_intake, -> { where(w9_intake_pending: false) }
+  scope :w9_intake, -> { where(w9_intake_pending: true) }
 
   def contact_revision
     updated_at&.iso8601(6)
@@ -713,6 +721,21 @@ class Employee < ApplicationRecord
     end
 
     [ address_line1, address_line2, city_state_zip_line ].compact_blank.join("\n")
+  end
+
+  W9_INTAKE_ATTRIBUTES = %w[w9_intake_pending w9_intake_created_by_id w9_intake_closed_at].freeze
+
+  # Pre-engagement contractor fields appear in JSON only on such a row, so
+  # every other employee response is unchanged while the onboarding gate is
+  # off (onboarding spec v5 §12, test 20).
+  def serializable_hash(options = nil)
+    hash = super
+    W9_INTAKE_ATTRIBUTES.each { |key| hash.delete(key) } unless w9_intake_pending?
+    hash
+  end
+
+  def w9_intake_closed?
+    w9_intake_pending? && w9_intake_closed_at.present?
   end
 
   def active?
@@ -1091,8 +1114,15 @@ class Employee < ApplicationRecord
     end
   end
 
+  # Engaging a pre-engagement contractor validates the profile as new: its
+  # blank hire date, address and TIN were never filled in, so the usual "only
+  # fields that were already set" rule would let it through.
   def new_filing_profile?
-    new_record? && !intake_original_employee&.persisted?
+    (new_record? && !intake_original_employee&.persisted?) || engaging_w9_intake?
+  end
+
+  def engaging_w9_intake?
+    persisted? && w9_intake_pending_in_database && !w9_intake_pending?
   end
 
   def filing_field_presence_required?(field)
@@ -1128,6 +1158,7 @@ class Employee < ApplicationRecord
 
   def filing_data_validation_required?
     return false if portal_pending_approval?
+    return false if w9_intake_pending?
     return true if new_record?
 
     (changes_to_save.keys - %w[status termination_date updated_at]).any?
@@ -1191,6 +1222,17 @@ class Employee < ApplicationRecord
 
       Array(item["fields"]).include?(field.to_s)
     end
+  end
+
+  # Mirrors employees_w9_intake_pending_check, so a write that would break it
+  # gets a clean message instead of a database error.
+  def w9_intake_row_is_inert
+    errors.add(:employment_type, "must be contractor until this contractor is engaged") unless contractor?
+    errors.add(:status, "must stay inactive until this contractor is engaged") unless status == "inactive"
+    errors.add(:pay_rate, "must stay zero until this contractor is engaged") unless pay_rate.to_d.zero?
+    errors.add(:portal_pending_approval, "must be off for a pre-engagement contractor") if portal_pending_approval?
+    errors.add(:readiness_gate_enforced, "must be off for a pre-engagement contractor") if readiness_gate_enforced?
+    errors.add(:intake_exception, "must be empty for a pre-engagement contractor") if intake_exception.present?
   end
 
   def portal_pending_employee_is_inactive

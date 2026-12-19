@@ -67,7 +67,7 @@ RSpec.describe W9Routes do
     expect(audit.metadata).to include("reason" => "signed_elsewhere", "invite_ids" => [ second.id ], "cleared_app_previews" => 1)
   end
 
-  it "locks invites and then app links, each in id order" do
+  it "locks invites, then app links, then open W-9 requests, each in id order" do
     live_invite!
     app_link.update!(w9_signing_preview: { "v" => 1 })
     locks = []
@@ -78,7 +78,7 @@ RSpec.describe W9Routes do
         described_class.close_others!(employee: contractor, reason: "cancelled", actor: admin)
       end
     end
-    expect(locks.map { |sql| sql[/FROM "([^"]+)"/, 1] }).to eq(%w[employees employee_w9_invites employee_account_links])
+    expect(locks.map { |sql| sql[/FROM "([^"]+)"/, 1] }).to eq(%w[employees employee_w9_invites employee_account_links onboarding_form_requests])
     expect(locks.drop(1)).to all(match(/ORDER BY "[a-z0-9_]+"."id" ASC FOR UPDATE( SKIP LOCKED)?\z/))
   end
 

@@ -43,6 +43,9 @@ module W9Digital
     "other" => "Other"
   }.freeze
 
+  # Set by quarantine only (W9Quarantine), never offered as an invalid reason.
+  QUARANTINE_REASON = "misdirected_recipient"
+
   def self.full_tin?(text)
     FULL_TIN_PATTERN.match?(text.to_s.unicode_normalize(:nfkc))
   end

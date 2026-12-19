@@ -859,6 +859,8 @@ export const employeesApi = {
     group_by?: string;
     /** "contact" returns contact-only records for the Contact details page. */
     view?: 'contact';
+    /** Pre-engagement contractors are hidden unless asked for (onboarding slice 2). */
+    w9_intake?: 'only' | 'include';
   }, signal?: AbortSignal): Promise<{ data: Employee[]; meta: PaginationMeta }> =>
     api.get<{ data: Employee[]; meta: PaginationMeta }>('/admin/employees', params, { signal }),
   get: (id: number, companyId?: number, statusEffectiveDate?: string, options: { maskTaxIds?: boolean } = {}): Promise<{ data: Employee & { ssn_last_four?: string; department?: { id: number; name: string } } }> =>
@@ -1107,6 +1109,8 @@ export const clientEmployeesApi = {
     group_by?: string;
     /** "contact" returns contact-only records for the Contact details page. */
     view?: 'contact';
+    /** Pre-engagement contractors are hidden unless asked for (onboarding slice 2). */
+    w9_intake?: 'only' | 'include';
     /**
      * Resolve compensation and saved wage rates as of the end date of a
      * currently open payroll submission period (YYYY-MM-DD). Not a general
