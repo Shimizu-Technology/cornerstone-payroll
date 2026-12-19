@@ -5,7 +5,7 @@ require "timeout"
 
 # AP-8: a final pay rehearsal write takes Organization -> Company -> both open
 # switches (FOR SHARE) before it writes, and ModuleSwitch.turn_off! takes
-# Organization -> Company -> the switch. So one always waits for the other
+# Organization -> Company -> the switch, then its open children. So one always waits for the other
 # without a deadlock, and no write lands after a committed switch-off.
 RSpec.describe "Final pay rehearsal switch-off against a write in flight", :postgres_concurrency do
   include FinalPayRealCompanyHelpers
@@ -30,7 +30,7 @@ RSpec.describe "Final pay rehearsal switch-off against a write in flight", :post
 
   before do
     turn_real_phone_clock_on!(company, admin)
-    turn_module_on!(company, admin)
+    turn_final_pay_on!(company, admin)
     rehearsal
   end
 
@@ -67,6 +67,13 @@ RSpec.describe "Final pay rehearsal switch-off against a write in flight", :post
     end
   end
 
+  # Ends both threads before the after hook deletes the fixtures, so a failed
+  # example never leaves a thread holding a lock on them.
+  def finish_threads!(release, *threads)
+    release&.push(true)
+    threads.compact.each { |thread| thread.join(15) || thread.kill.join(5) }
+  end
+
   def wait_for_lock_wait(pid)
     200.times do
       waiting = ActiveRecord::Base.uncached do
@@ -81,9 +88,10 @@ RSpec.describe "Final pay rehearsal switch-off against a write in flight", :post
     raise "backend #{pid} never waited on a lock"
   end
 
-  def turn_off!
+  def turn_off!(closing_key)
     fresh = Company.find(company.id)
-    ModuleSwitch.turn_off!(fresh, key, actor: User.find(admin.id), expected_id: ModuleSwitch.open_activation_id(fresh, key), reason: "Switch-off race")
+    ModuleSwitch.turn_off!(fresh, closing_key, actor: User.find(admin.id), expected_id: ModuleSwitch.open_activation_id(fresh, closing_key),
+      reason: "Switch-off race")
   end
 
   def deliver!(revalidate: nil)
@@ -98,57 +106,74 @@ RSpec.describe "Final pay rehearsal switch-off against a write in flight", :post
     end
   end
 
-  it "makes the switch-off wait for a write in flight, then refuses the next write and keeps the evidence" do
-    held = Queue.new
-    release = Queue.new
-    # The gate calls revalidate with the Company and both switches locked.
-    writer = in_thread { deliver!(revalidate: ->(_company) { held << true; Timeout.timeout(15) { release.pop } }) }
-    Timeout.timeout(10) { held.pop }
-
-    pid_queue = Queue.new
-    turn_off = in_thread(pid_queue) { turn_off! }
-    wait_for_lock_wait(Timeout.timeout(10) { pid_queue.pop })
-    expect(turn_off).to be_alive
-
-    release << true
-    expect(Timeout.timeout(15) { writer.value }[:error]).to be_nil
-    expect(Timeout.timeout(15) { turn_off.value }[:error]).to be_nil
-    expect(ModuleSwitch.on?(Company.find(company.id), key)).to be(false)
-    expect(stored).to eq([ "delivered", [ "delivery_recorded" ] ])
-
-    TenantScope.with_company(company.id) do
-      expect { deliver! }.to raise_error(Timekeeping::FinalPayRehearsal::Error) { |error| expect(error.code).to eq("module_switched_off") }
-    end
-    expect(stored).to eq([ "delivered", [ "delivery_recorded" ] ])
-  ensure
-    release&.push(true)
+  # Whether Final pay rehearsal and, when a parent was closed, every switch above it are off.
+  def closed_switches
+    keys = [ key ]
+    keys << ModuleSwitch::PARENTS.fetch(keys.last) until keys.last == closing_key
+    keys.map { |name| !ModuleSwitch.on?(Company.find(company.id), name) }.uniq
   end
 
-  it "makes a write wait for a switch-off in flight, then refuses it under the lock" do
-    held = Queue.new
-    release = Queue.new
-    turn_off = in_thread do
-      ActiveRecord::Base.transaction do
-        turn_off!
-        held << true
-        Timeout.timeout(15) { release.pop }
+  {
+    "its own switch" => ModuleSwitch::FINAL_PAY_REHEARSAL_KEY,
+    "Phone clock, which closes cutoff notices and Final pay rehearsal with it" => ModuleSwitch::PHONE_CLOCK_KEY
+  }.each do |label, closed_key|
+    context "turning off #{label}" do
+      let(:closing_key) { closed_key }
+
+      it "makes the switch-off wait for a write in flight, then refuses the next write and keeps the evidence" do
+        held = Queue.new
+        release = Queue.new
+        # The gate calls revalidate with the Company and both switches locked.
+        writer = in_thread { deliver!(revalidate: ->(_company) { held << true; Timeout.timeout(15) { release.pop } }) }
+        Timeout.timeout(10) { held.pop }
+
+        pid_queue = Queue.new
+        turn_off = in_thread(pid_queue) { turn_off!(closing_key) }
+        wait_for_lock_wait(Timeout.timeout(10) { pid_queue.pop })
+        expect(turn_off).to be_alive
+
+        release << true
+        expect(Timeout.timeout(15) { writer.value }[:error]).to be_nil
+        expect(Timeout.timeout(15) { turn_off.value }[:error]).to be_nil
+        expect(closed_switches).to eq([ true ])
+        expect(stored).to eq([ "delivered", [ "delivery_recorded" ] ])
+
+        TenantScope.with_company(company.id) do
+          expect { deliver! }.to raise_error(Timekeeping::FinalPayRehearsal::Error) { |error| expect(error.code).to eq("module_switched_off") }
+        end
+        expect(stored).to eq([ "delivered", [ "delivery_recorded" ] ])
+      ensure
+        finish_threads!(release, writer, turn_off)
+      end
+
+      it "makes a write wait for a switch-off in flight, then refuses it under the lock" do
+        held = Queue.new
+        release = Queue.new
+        turn_off = in_thread do
+          ActiveRecord::Base.transaction do
+            turn_off!(closing_key)
+            held << true
+            Timeout.timeout(15) { release.pop }
+          end
+        end
+        Timeout.timeout(10) { held.pop }
+
+        # The write passes the first, unlocked check (the switch-off isn't committed yet) and waits.
+        pid_queue = Queue.new
+        writer = in_thread(pid_queue) { deliver! }
+        wait_for_lock_wait(Timeout.timeout(10) { pid_queue.pop })
+        expect(writer).to be_alive
+
+        release << true
+        expect(Timeout.timeout(15) { turn_off.value }[:error]).to be_nil
+        error = Timeout.timeout(15) { writer.value }[:error]
+        expect(error).to be_a(Timekeeping::FinalPayRehearsal::Error)
+        expect([ error.code, error.status ]).to eq([ "module_switched_off", :not_found ])
+        expect(closed_switches).to eq([ true ])
+        expect(stored).to eq([ "calculated", [] ])
+      ensure
+        finish_threads!(release, writer, turn_off)
       end
     end
-    Timeout.timeout(10) { held.pop }
-
-    # The write passes the first, unlocked check (the switch-off isn't committed yet) and waits.
-    pid_queue = Queue.new
-    writer = in_thread(pid_queue) { deliver! }
-    wait_for_lock_wait(Timeout.timeout(10) { pid_queue.pop })
-    expect(writer).to be_alive
-
-    release << true
-    expect(Timeout.timeout(15) { turn_off.value }[:error]).to be_nil
-    error = Timeout.timeout(15) { writer.value }[:error]
-    expect(error).to be_a(Timekeeping::FinalPayRehearsal::Error)
-    expect([ error.code, error.status ]).to eq([ "module_switched_off", :not_found ])
-    expect(stored).to eq([ "calculated", [] ])
-  ensure
-    release&.push(true)
   end
 end

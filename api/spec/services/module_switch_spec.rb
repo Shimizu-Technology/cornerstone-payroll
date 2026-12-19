@@ -66,6 +66,12 @@ RSpec.describe ModuleSwitch do
     expect(described_class.on?(company, child.key)).to be(false)
   end
 
+  it "keeps Final pay rehearsal under cutoff notices, like clock rules, so Phone clock closes it too" do
+    expect(described_class::PARENTS.values_at("timekeeping.final_pay_rehearsal", "timekeeping.clock_rules", "timekeeping.cutoff_controls"))
+      .to eq(%w[timekeeping.cutoff_controls timekeeping.cutoff_controls timekeeping.phone_clock])
+    expect(described_class.family_root_key("timekeeping.final_pay_rehearsal")).to eq("timekeeping.phone_clock")
+  end
+
   it "rejects missing checks and opening a child without its parent" do
     expect { turn_on(key: "hr.credentials") }.to raise_error(described_class::Invalid, /Turn on Staff checklists first/)
     turn_on

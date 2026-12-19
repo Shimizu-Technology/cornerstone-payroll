@@ -85,7 +85,7 @@ RSpec.describe "Final pay rehearsal RLS isolation (p3.11)", :rls, type: :model d
     end
 
     expect { insert.call(real) }.to raise_error(ActiveRecord::CheckViolation, /only for a demo company, or an active live company/)
-    turn_module_on!(real, admin_a)
+    turn_final_pay_on!(real, admin_a)
     # Another company's context can't see the switches, so the guard refuses before the policy does.
     expect { insert.call(company_b) }.to raise_error(ActiveRecord::StatementInvalid)
     expect { insert.call(real) }.not_to raise_error

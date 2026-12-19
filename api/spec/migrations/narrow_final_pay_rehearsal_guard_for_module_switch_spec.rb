@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require "rails_helper"
-require Rails.root.join("db/migrate/20261219040000_narrow_final_pay_rehearsal_guard_for_module_switch")
+require Rails.root.join("db/migrate/20261219110000_narrow_final_pay_rehearsal_guard_for_module_switch")
 
 RSpec.describe NarrowFinalPayRehearsalGuardForModuleSwitch do
   include NativeTimePayFixture
@@ -19,6 +19,10 @@ RSpec.describe NarrowFinalPayRehearsalGuardForModuleSwitch do
       SELECT pg_get_constraintdef(oid) AS definition, convalidated FROM pg_constraint
       WHERE conrelid = 'company_module_switches'::regclass AND conname = 'company_module_switches_key_check'
     SQL
+  end
+
+  def function_config(name)
+    connection.select_value("SELECT array_to_string(proconfig, ';') FROM pg_proc WHERE proname = #{connection.quote(name)} AND pronamespace = current_schema()::regnamespace")
   end
 
   def function_body(name)
@@ -56,11 +60,13 @@ RSpec.describe NarrowFinalPayRehearsalGuardForModuleSwitch do
       expect(key_check["convalidated"]).to be(true)
       expect(function_body("guard_final_pay_rehearsal_insert")).to include("demo = true", "during Phase 3")
       expect(function_body("guard_final_pay_rehearsal_insert")).not_to include("company_module_switches")
+      expect(function_config("guard_final_pay_rehearsal_insert")).to eq("search_path=pg_catalog, public, pg_temp")
 
       2.times { migration.suppress_messages { migration.up } }
       expect(key_check["definition"].scan(key).size).to eq(1)
       expect(key_check["convalidated"]).to be(true)
       expect(function_body("guard_final_pay_rehearsal_insert")).to eq(narrowed)
+      expect(function_config("guard_final_pay_rehearsal_insert")).to eq("search_path=pg_catalog, public")
       expect(evidence_guards).to eq(evidence_guards.keys.to_h { |name| [ name, function_body(name) ] })
       # The same body a schema load installs.
       expect(DatabaseIntegrity.verify!(connection)).to be(true)
@@ -74,7 +80,7 @@ RSpec.describe NarrowFinalPayRehearsalGuardForModuleSwitch do
 
   it "refuses to roll back while any switch history exists, even closed" do
     turn_real_phone_clock_on!(company, admin)
-    turn_module_on!(company, admin)
+    turn_final_pay_on!(company, admin)
     turn_module_off!(company, admin)
     expect { down! }.to raise_error(ActiveRecord::IrreversibleMigration, /module history must be retained/)
     expect(key_check["definition"]).to include(key)
@@ -90,7 +96,7 @@ RSpec.describe NarrowFinalPayRehearsalGuardForModuleSwitch do
     end
 
     turn_real_phone_clock_on!(company, admin)
-    turn_module_on!(company, admin)
+    turn_final_pay_on!(company, admin)
     raw_insert!(raw_final_pay_rehearsal_attributes(company, admin))
     bypassing_switch_history_guard { CompanyModuleSwitch.where(key: key).delete_all }
     expect { down! }.to raise_error(ActiveRecord::IrreversibleMigration, /real companies must be retained/)
@@ -106,7 +112,7 @@ RSpec.describe NarrowFinalPayRehearsalGuardForModuleSwitch do
       [ ModuleSwitch::CUTOFF_CONTROLS_KEY, ModuleSwitch::CLOCK_RULES_KEY ].each { |sibling| turn_module_on!(company, admin, sibling) }
       expect_refused(attributes)
 
-      turn_module_on!(company, admin)
+      turn_final_pay_on!(company, admin)
       company.update_columns(active: false)
       expect_refused(attributes)
       company.update_columns(active: true)
@@ -118,14 +124,43 @@ RSpec.describe NarrowFinalPayRehearsalGuardForModuleSwitch do
 
       turn_module_off!(company, admin)
       expect_refused(attributes)
-      turn_module_on!(company, admin)
+      turn_final_pay_on!(company, admin)
       turn_module_off!(company, admin, ModuleSwitch::PHONE_CLOCK_KEY)
       expect_refused(attributes)
     end
 
+    # A session may create temporary tables, and Postgres looks there first for an unqualified name.
+    it "can't be opened by temporary tables named companies and company_module_switches, before or after a rollback" do
+      attributes = raw_final_pay_rehearsal_attributes(company, admin)
+      checks = ModuleSwitch::CHECKS.fetch(ModuleSwitch::PHONE_CLOCK_KEY).map { |name, _label| { "key" => name, "result" => "Verified" } }
+      try_with_shadow_tables = lambda do |demo, message|
+        ApplicationRecord.transaction(requires_new: true) do
+          connection.execute(<<~SQL)
+            CREATE TEMP TABLE companies (id bigint, demo boolean, active boolean, payroll_environment text);
+            INSERT INTO companies VALUES (#{company.id}, #{demo}, TRUE, 'live');
+            CREATE TEMP TABLE company_module_switches (company_id bigint, key text, turned_off_at timestamptz, checks jsonb);
+            INSERT INTO company_module_switches VALUES (#{company.id}, '#{key}', NULL, '[]'),
+              (#{company.id}, '#{ModuleSwitch::PHONE_CLOCK_KEY}', NULL, #{connection.quote(checks.to_json)});
+          SQL
+          # The shadow is real: outside the guard these names now mean the temporary tables.
+          expect(connection.select_value("SELECT relpersistence FROM pg_class WHERE oid = 'companies'::regclass")).to eq("t")
+          expect(connection.select_value("SELECT count(*) FROM company_module_switches")).to eq(2)
+          expect { raw_insert!(attributes) }.to raise_error(ActiveRecord::CheckViolation, message)
+          raise ActiveRecord::Rollback
+        end
+      end
+
+      [ true, false ].each { |demo| try_with_shadow_tables.call(demo, /or an active live company/) }
+      ApplicationRecord.transaction(requires_new: true) do
+        down!
+        try_with_shadow_tables.call(true, /during Phase 3/)
+        raise ActiveRecord::Rollback
+      end
+    end
+
     it "counts an open Phone clock row exactly when ModuleSwitch does" do
       turn_real_phone_clock_on!(company, admin)
-      turn_module_on!(company, admin)
+      turn_final_pay_on!(company, admin)
       attributes = raw_final_pay_rehearsal_attributes(company, admin)
       phone_clock = CompanyModuleSwitch.open.find_by!(company_id: company.id, key: ModuleSwitch::PHONE_CLOCK_KEY)
       ready = phone_clock.checks
@@ -172,7 +207,7 @@ RSpec.describe NarrowFinalPayRehearsalGuardForModuleSwitch do
 
     it "keeps a real company's rehearsal as evidence" do
       turn_real_phone_clock_on!(company, admin)
-      turn_module_on!(company, admin)
+      turn_final_pay_on!(company, admin)
       raw_insert!(raw_final_pay_rehearsal_attributes(company, admin))
       [ "DELETE FROM timekeeping_final_pay_rehearsals WHERE company_id = #{company.id}",
         "UPDATE timekeeping_final_pay_rehearsals SET earned_gross_cents = 1 WHERE company_id = #{company.id}" ].each do |sql|

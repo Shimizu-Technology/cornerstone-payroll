@@ -51,8 +51,9 @@ module ModuleSwitch
     "Clock rules can be turned on only for an active company that runs live payroll."
   # Final pay rehearsals and separation previews
   # (Timekeeping::FinalPayRehearsal). Demo companies have them with Phone
-  # clock; a real company only after an admin turns this on for it. The
-  # database guard on timekeeping_final_pay_rehearsals checks this key too.
+  # clock; a real company only after an admin turns this on for it, on top of
+  # cutoff notices, which it needs before Payroll time can fill the final
+  # payroll a rehearsal reads (Timekeeping::NativePayOwnership). The database guard on timekeeping_final_pay_rehearsals checks this key too.
   FINAL_PAY_REHEARSAL_KEY = "timekeeping.final_pay_rehearsal"
   FINAL_PAY_REHEARSAL_READINESS_BLOCKER =
     "Final pay rehearsal can be turned on only for an active company that runs live payroll."
@@ -117,7 +118,7 @@ module ModuleSwitch
     "payroll.remittance_queue" => "payroll.remittance_estimates",
     "timekeeping.cutoff_controls" => "timekeeping.phone_clock",
     "timekeeping.clock_rules" => "timekeeping.cutoff_controls",
-    "timekeeping.final_pay_rehearsal" => "timekeeping.phone_clock"
+    "timekeeping.final_pay_rehearsal" => "timekeeping.cutoff_controls"
   }.freeze
 
   LABELS = KEYS.zip([
@@ -640,8 +641,8 @@ module ModuleSwitch
       CLOCK_RULES_READINESS_BLOCKER unless company.active? && company.operating? && !company.practice_copy?
     end
 
-    # The same readiness rule as cutoff notices; Phone clock being open is the
-    # parent check.
+    # The same readiness rule as cutoff notices, with the same parent chain as
+    # clock rules.
     def final_pay_rehearsal_activation_blocker(company)
       return if company.demo?
 

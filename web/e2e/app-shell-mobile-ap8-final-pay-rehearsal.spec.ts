@@ -80,7 +80,7 @@ const period = {
 };
 
 const moduleRow = (extra: Partial<CompanyModule>): CompanyModule => ({
-  key: KEY, label: 'Final pay rehearsal', on: false, latest_id: null, parent_label: 'Phone clock', parent_on: true, required_checks: {},
+  key: KEY, label: 'Final pay rehearsal', on: false, latest_id: null, parent_label: 'Timekeeping cutoff notices & reminders', parent_on: true, required_checks: {},
   activation_blocker: null, missed_notifications: 0, history: [], ...extra,
 });
 
@@ -154,6 +154,9 @@ for (const viewport of VIEWPORTS) {
       const writes: unknown[] = [];
       let row = moduleRow({});
       const phoneClock = moduleRow({ key: 'timekeeping.phone_clock', label: 'Phone clock', on: true, latest_id: 4, parent_label: null });
+      const cutoffNotices = moduleRow({
+        key: 'timekeeping.cutoff_controls', label: 'Timekeeping cutoff notices & reminders', on: true, latest_id: 5, parent_label: 'Phone clock',
+      });
       await page.route('**/api/v1/admin/companies/1/operating_profile', (route) => route.fulfill({ json: {
         as_of: '2026-12-19', client_name: 'Sample Client Co', lock_version: 0, available_effective_dates: [],
         effective: { effective_on: '2026-12-19', options: {}, persisted: false }, history: [], catalog: [], editable_keys: [], locked_keys: [],
@@ -165,7 +168,7 @@ for (const viewport of VIEWPORTS) {
           writes.push({ key: input.key, on: input.on });
           row = moduleRow({ on: true, latest_id: 10, history: [{ id: 10, on: true, at: '2026-12-19T01:00:00Z', by: 'Example Administrator' }] });
         }
-        return route.fulfill({ json: { guam_today: '2026-12-19', practice_copy: false, modules: [phoneClock, row] } });
+        return route.fulfill({ json: { guam_today: '2026-12-19', practice_copy: false, modules: [phoneClock, cutoffNotices, row] } });
       });
 
       await page.goto('/companies/1/operating-profile');
@@ -174,6 +177,7 @@ for (const viewport of VIEWPORTS) {
       await page.getByRole('button', { name: 'Confirm turn on' }).click();
       await expect(page.getByText('Final pay rehearsal turned on.')).toBeVisible();
       expect(writes).toEqual([{ key: KEY, on: true }]);
+      await expect(page.getByText('Requires Timekeeping cutoff notices & reminders')).toBeVisible();
       await expectNoSidewaysScroll(page);
       // The toast repeats the saved message; let it leave before the picture.
       await expect(page.getByText('Completed', { exact: true })).toHaveCount(0, { timeout: 15_000 });

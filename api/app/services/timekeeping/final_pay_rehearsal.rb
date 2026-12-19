@@ -16,7 +16,8 @@ module Timekeeping
   #
   # Gate: a demo company with the phone clock on, or an active real company
   # running live payroll with both the phone clock and
-  # timekeeping.final_pay_rehearsal on (opted_in?). A rehearsal records
+  # timekeeping.final_pay_rehearsal on (opted_in?). That switch sits under
+  # cutoff notices, so turning either parent off closes it. A rehearsal records
   # evidence and never pays or disburses anything, and turning the switch off
   # hides the recorded evidence without deleting it.
   #

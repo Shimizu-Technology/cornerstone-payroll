@@ -30,6 +30,13 @@ module FinalPayRealCompanyHelpers
     end
   end
 
+  # Final pay rehearsal with its parent, cutoff notices. Phone clock must be on.
+  def turn_final_pay_on!(company, actor)
+    cutoff_on = TenantScope.with_company(company.id) { ModuleSwitch.on?(company, ModuleSwitch::CUTOFF_CONTROLS_KEY) }
+    turn_module_on!(company, actor, ModuleSwitch::CUTOFF_CONTROLS_KEY) unless cutoff_on
+    turn_module_on!(company, actor)
+  end
+
   def turn_module_off!(company, actor, key = FINAL_PAY_KEY)
     TenantScope.with_company(company.id) do
       ModuleSwitch.turn_off!(company, key, actor: actor, expected_id: ModuleSwitch.open_activation_id(company, key), reason: "Rehearsal finished")

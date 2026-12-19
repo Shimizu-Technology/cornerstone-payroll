@@ -4,7 +4,7 @@ require "rails_helper"
 
 # AP-8: a real, active company running live payroll gets separation previews
 # and final pay rehearsals only while timekeeping.final_pay_rehearsal is on for
-# it, on top of Phone clock. Off (the default) every endpoint is a 404, and
+# it, on top of Phone clock and cutoff notices. Off (the default) every endpoint is a 404, and
 # turning it off again hides the recorded evidence without deleting it.
 RSpec.describe "Final pay rehearsal for a real company that opts in", type: :request do
   include EmployeeLinkHelpers
@@ -59,9 +59,18 @@ RSpec.describe "Final pay rehearsal for a real company that opts in", type: :req
     }
   end
 
-  def call!(request, **options)
+  def call!(request, with: headers)
     verb, path, params = request
-    verb == :get ? get(path, params: params, headers: headers(**options)) : post(path, params: params.to_json, headers: headers(**options))
+    verb == :get ? get(path, params: params, headers: with) : post(path, params: params.to_json, headers: with)
+  end
+
+  # Every endpoint refused, with no pay figure in the answer.
+  def expect_all_refused(requests, with:, status: :forbidden)
+    requests.each do |name, request|
+      call!(request, with: with)
+      expect(response).to have_http_status(status), "#{name}: #{response.status} #{response.body}"
+      expect(response.body).not_to match(/gross|_cents|pay_rate|earned_time/i), name
+    end
   end
 
   def expect_all_switched_off(requests)
@@ -124,11 +133,11 @@ RSpec.describe "Final pay rehearsal for a real company that opts in", type: :req
     expect(body.dig("final_pay_rehearsal", "events").size).to eq(6)
   end
 
-  it "turns on and off from the module switches screen, audited, and closes with Phone clock" do
+  it "turns on and off from the module switches screen, audited, and closes with Phone clock through cutoff notices" do
     path = "/api/v1/admin/companies/#{company.id}/module_switches"
     get path, headers: headers
     row = body.fetch("modules").find { |item| item["key"] == key }
-    expect(row).to include("label" => "Final pay rehearsal", "on" => false, "parent_label" => "Phone clock", "parent_on" => true,
+    expect(row).to include("label" => "Final pay rehearsal", "on" => false, "parent_label" => "Timekeeping cutoff notices & reminders", "parent_on" => true,
       "activation_blocker" => nil, "owning_module" => "company.timekeeping")
 
     turn_module_on!(company, admin)
@@ -140,9 +149,16 @@ RSpec.describe "Final pay rehearsal for a real company that opts in", type: :req
     expect(AuditLog.where(company_id: company.id, action: "module_switch#turned_off").map { |log| log.metadata["key"] }).to include(key)
   end
 
-  it "can be turned on only for an active live company with Phone clock on" do
+  it "can be turned on only for an active live company with cutoff notices on, and closes with them" do
+    first = "Turn on Timekeeping cutoff notices & reminders first"
     no_clock = real_final_pay_company!(organization: organization, name: "No Clock Co")
-    expect { turn_module_on!(no_clock, User.find(admin.id)) }.to raise_error(ModuleSwitch::Invalid, "Turn on Phone clock first")
+    expect { turn_module_on!(no_clock, User.find(admin.id)) }.to raise_error(ModuleSwitch::Invalid, first)
+
+    turn_module_on!(company, admin)
+    turn_module_off!(company, admin, ModuleSwitch::CUTOFF_CONTROLS_KEY)
+    expect([ key, ModuleSwitch::PHONE_CLOCK_KEY ].map { |name| ModuleSwitch.on?(company, name) }).to eq([ false, true ])
+    expect(Timekeeping::FinalPayRehearsal.enabled_for?(company)).to be(false)
+    expect { turn_module_on!(company, admin) }.to raise_error(ModuleSwitch::Invalid, first)
 
     company.update!(active: false)
     expect { turn_module_on!(company, admin) }.to raise_error(ModuleSwitch::Invalid, ModuleSwitch::FINAL_PAY_REHEARSAL_READINESS_BLOCKER)
@@ -150,6 +166,64 @@ RSpec.describe "Final pay rehearsal for a real company that opts in", type: :req
     expect(response).to have_http_status(:ok), response.body
     row = body.fetch("modules").find { |item| item["key"] == key }
     expect(row["activation_blocker"]).to eq(ModuleSwitch::FINAL_PAY_REHEARSAL_READINESS_BLOCKER)
+  end
+
+  describe "who can use it while the company is opted in" do
+    let(:requests) { endpoints(@worker, @run.id, @rehearsal_id) }
+
+    before do
+      (@worker,), @run = separated_workers_on_final_run!(company, admin, %w[Ana])
+      turn_module_on!(company, admin)
+      call!(endpoints(@worker, @run.id, 0)["create"])
+      expect(response).to have_http_status(:created), response.body
+      @rehearsal_id = body.dig("final_pay_rehearsal", "id")
+      @before = evidence
+    end
+
+    after { expect(evidence).to eq(@before) }
+
+    it "refuses a time supervisor, a client and a worker login on every endpoint" do
+      supervisor = create(:user, role: :time_supervisor, organization: organization, company: company, clerk_id: "user_ap8_supervisor")
+      CompanyAssignment.create!(user: supervisor, company: company)
+      client = create(:user, :with_client_assignment, role: :client, organization: organization, company: company, clerk_id: "user_ap8_client")
+      worker_login = create(:user, role: :portal_employee, organization: organization, company: company, clerk_id: "user_ap8_worker")
+      [ supervisor, client, worker_login ].each { |user| expect_all_refused(requests, with: headers(user)) }
+    end
+
+    it "refuses a Sign in as session and a View As grant on every endpoint" do
+      acting = headers.merge(bearer(admin.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true, act: { "sub" => "user_impersonator" }))
+      expect_all_refused(requests, with: acting)
+
+      allow(Current).to receive(:view_as_grant).and_return(instance_double(ViewAsGrant, company_id: company.id, company: company))
+      expect_all_refused(requests, with: headers)
+    end
+
+    it "keeps an opted-in company's rehearsal out of every other company, its own firm's and another firm's" do
+      index = requests.slice("index").values.sole
+      others = requests.except("index")
+
+      # The same administrator, on a sibling company that also opted in.
+      sibling = real_final_pay_company!(organization: organization, name: "Sibling Client")
+      turn_real_phone_clock_on!(sibling, User.find(admin.id))
+      turn_final_pay_on!(sibling, User.find(admin.id))
+      expect_all_refused(others, with: headers(target: sibling), status: :not_found)
+      call!(index, with: headers(target: sibling))
+      expect(body).to eq("final_pay_rehearsals" => [])
+
+      # Another firm's administrator, opted in at their own company.
+      other_organization = create(:organization)
+      other = real_final_pay_company!(organization: other_organization, name: "Other Firm Client")
+      other_admin = create(:user, role: :org_admin, organization: other_organization, company: other, clerk_id: "user_ap8_other")
+      turn_real_phone_clock_on!(other, other_admin)
+      turn_final_pay_on!(other, other_admin)
+      own = headers(other_admin, target: other).merge("X-Organization-Id" => other_organization.id.to_s)
+      expect_all_refused(others, with: own, status: :not_found)
+      requests.each do |name, request|
+        call!(request, with: own.merge("X-Company-Id" => company.id.to_s))
+        expect(response.status).to be_in([ 403, 404 ]), "#{name}: #{response.status} #{response.body}"
+        expect(response.body).not_to match(/gross|_cents|pay_rate|earned_time/i), name
+      end
+    end
   end
 
   describe ".opted_in? and .enabled_for?" do
