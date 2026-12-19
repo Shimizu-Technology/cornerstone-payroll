@@ -115,3 +115,44 @@ for (const size of SIZES) {
     });
   });
 }
+
+// Three breaks split band A into two columns here, and Switch work has the bottom row's left half.
+for (const [width, height] of [[667, 375], [667, 325], [844, 390]] as const) {
+  test.describe(`Time clock P3 polish sideways ${width}x${height} @kiosk-phone`, () => {
+    useKioskContext({ width, height });
+
+    test('Clock out and I stopped earlier take the whole first row above three breaks', async ({ page }) => {
+      const errors = collectErrors(page);
+      await openKiosk(page, { worker: 'switchThreeBreaksEarly' });
+      await signIn(page);
+      await screenIs(page, 'worker');
+      await page.evaluate(() => document.fonts.ready);
+      await expect(page.locator('[data-band="B"] [data-kiosk-action="switchWork"]')).toBeVisible();
+
+      const band = await box(page, '[data-band="A"]');
+      const pair = await box(page, '.k-out-pair');
+      expect(Math.abs(pair.x - band.x), 'pair starts with band A').toBeLessThanOrEqual(1);
+      expect(Math.abs(pair.width - band.width), 'pair is as wide as band A').toBeLessThanOrEqual(1);
+
+      const buttons = await page.locator('main button:visible').evaluateAll((nodes) => nodes.map((el) => {
+        const { x, y, width: w, height: h } = el.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(el);
+        const inner = text.getBoundingClientRect();
+        const clipped = inner.x < x || inner.right > x + w || inner.y < y || inner.bottom > y + h;
+        return { name: el.textContent ?? '', x, y, w, h, clipped };
+      }));
+      expect(buttons).toHaveLength(7);
+      for (const [i, a] of buttons.entries()) {
+        expect(a.clipped, `${a.name} is cut off`).toBe(false);
+        expect(a.h, `${a.name} height`).toBeGreaterThanOrEqual(44);
+        expect(a.y + a.h, `${a.name} is on screen`).toBeLessThanOrEqual(height);
+        for (const b of buttons.slice(i + 1)) {
+          const apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+          expect(apart, `${a.name} and ${b.name} overlap`).toBe(true);
+        }
+      }
+      expect(errors).toEqual([]);
+    });
+  });
+}

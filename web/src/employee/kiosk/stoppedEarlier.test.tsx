@@ -3,7 +3,7 @@
 // enters the earlier time they stopped (and when the break ended, with the lunch question when it
 // applies), confirms, and is clocked out at that time for a manager to check. After a save, Done,
 // a time-out and "This isn't me" never say nothing was changed.
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KioskScreen } from '../kiosk';
 import {
@@ -28,6 +28,7 @@ import {
 } from './stopEarlier';
 import { INPUT_LOCK_MS } from './tapGuard';
 import { stoppedEarlierNotice } from './useKioskController';
+import { useStopEarlierOffered } from './view';
 
 const FAKE_TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] };
 const TZ = 'Pacific/Guam';
@@ -544,6 +545,18 @@ describe('I stopped earlier (AP-2b)', () => {
     expect(canStopEarlier(at('2026-12-07T08:59:05+10:00'), now)).toBe(false);
     expect(canStopEarlier(at('2026-12-07T08:58:05+10:00'), now)).toBe(true);
     expect(canStopEarlier(worker, null)).toBe(false);
+  });
+
+  it('answers again when the earliest break end changes, but not on a tick', () => {
+    const { worker } = onLunch();
+    const breakEnd = (iso: string): KioskWorker => ({ ...worker, stop_earlier: { ...worker.stop_earlier!, earliest_break_end_at: iso } });
+    const now = Date.parse(NOW);
+    const { result, rerender } = renderHook(({ w, at }) => useStopEarlierOffered(w, at), { initialProps: { w: breakEnd(NOW), at: now } });
+    expect(result.current).toBe(false);
+    rerender({ w: breakEnd(NOW), at: now + 5 * 60_000 });
+    expect(result.current).toBe(false);
+    rerender({ w: breakEnd('2026-12-07T12:00:00+10:00'), at: now });
+    expect(result.current).toBe(true);
   });
 
   it('is left off the actions right after a job change', async () => {

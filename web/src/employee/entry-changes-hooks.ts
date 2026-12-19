@@ -17,6 +17,7 @@ export function useEntryChanges(enabled: boolean): {
     { refreshOnEntry: true },
   );
   // Only the newest read counts, and none once the screen closes or the employer changes.
+  // `update` also cancels the ordinary load if that is still running.
   const seqRef = useRef(0);
   useEffect(() => () => { seqRef.current += 1; }, [linkId, enabled]);
   const refresh = useCallback(async (): Promise<void> => {

@@ -191,6 +191,14 @@ export const WORKERS = {
     break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'],
     stop_earlier: { earliest_stop_at: '2026-12-07T05:00:00.000000+10:00' },
   },
+  // The busiest band A: three breaks, and Switch work in the bottom row on a sideways phone.
+  switchThreeBreaksEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'],
+    work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T05:00:00+10:00', min_segment_seconds: 60 },
+    stop_earlier: { earliest_stop_at: '2026-12-07T05:00:00.000000+10:00' },
+  },
   // Dec 19 QA: clocked in at 7:29 AM, a 31-minute unpaid meal already ended, back at work at 9:00 AM.
   // 1 h 31 min on the clock, 1 h 0 min paid; Switch work and "I stopped earlier" offered as in Video 04.
   workingAfterMeal: {

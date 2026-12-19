@@ -907,7 +907,7 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-sub { line-height: 1.2; }
   /* A third line in Meal break makes every equal-height action grow. Reserve a
      separate column for the rule so it can wrap beside the break name. */
-  .k-btn-brk[data-kiosk-break-type="unpaid_meal"] { padding-inline: 8px; gap: 6px; }
+  .k-btn-brk[data-kiosk-break-type="unpaid_meal"], .k-btn-brk[data-kiosk-break-type="on_duty_meal"] { padding-inline: 8px; gap: 6px; }
   .k-btn-brk[data-kiosk-break-type="unpaid_meal"] .k-btn-col {
     display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center;
   }
@@ -1035,8 +1035,9 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-status-row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; column-gap: 12px; row-gap: 8px; }
 .k-status-row > .k-early-open { flex: 0 0 auto; }
 /* On Clock out's own row, smaller and outlined, so it reads as that button's second choice. Sharing
-   the row keeps band A's height, so nothing under it moves and the landing map holds (4.22). */
-.k-out-pair { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; min-width: 0; }
+   the row keeps band A's height, so nothing under it moves and the landing map holds (4.22). It takes
+   the whole row where a sideways phone with three breaks splits band A into two columns. */
+.k-out-pair { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; min-width: 0; }
 .k-out-pair > .k-btn { width: 100%; }
 .k-out-pair > .k-early-open { padding-inline: 8px; }
 @media (max-width: 599px), (max-height: 600px) { .k-out-pair > .k-early-open > svg.k-i { display: none; } }

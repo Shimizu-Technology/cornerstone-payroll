@@ -2904,7 +2904,7 @@ function ManualRecoveryCard({
     });
     if (result.ok) return;
     setSubmitting(false);
-    setError(result.error ?? (completedWork ? 'Could not save this work.' : 'Could not save manual recovery.'));
+    setError(result.error ?? (completedWork ? 'Could not save this work.' : 'Could not save missed time.'));
   };
 
   const recoveryWorkChoices = (

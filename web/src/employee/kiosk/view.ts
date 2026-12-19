@@ -19,7 +19,7 @@ function isoMs(iso: string | null | undefined): number | null {
  * and job, not on every tick, so the button never appears under a finger and moves the rest (UI-07).
  */
 export function useStopEarlierOffered(worker: KioskWorker, serverNow: number | null): boolean {
-  const key = [worker.status, worker.active_shift?.id, worker.active_break?.id, worker.stop_earlier?.earliest_stop_at, serverNow === null].join('|');
+  const key = [worker.status, worker.active_shift?.id, worker.active_break?.id, worker.stop_earlier?.earliest_stop_at, worker.stop_earlier?.earliest_break_end_at, serverNow === null].join('|');
   const [answer, setAnswer] = useState(() => ({ key, offered: canStopEarlier(worker, serverNow) }));
   if (answer.key === key) return answer.offered;
   const next = { key, offered: canStopEarlier(worker, serverNow) };
