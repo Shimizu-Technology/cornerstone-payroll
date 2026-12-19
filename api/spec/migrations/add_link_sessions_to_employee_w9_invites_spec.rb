@@ -32,12 +32,15 @@ RSpec.describe AddLinkSessionsToEmployeeW9Invites do
     expect { write(exchange_session_digest: "a" * 64, exchange_session_expires_at: Time.current) }.not_to raise_error
   end
 
-  it "accepts a known reason on a revoked link, and a revoked link without one until slice 1b" do
+  # A revoked link without a reason is refused from slice 1b on
+  # (require_revoke_reason_on_employee_w9_invites_spec.rb).
+  it "accepts only a known reason, and only on a revoked link" do
     expect { write(revoke_reason: "reissued") }.to raise_error(ActiveRecord::StatementInvalid, /revoke_reason_check/)
     expect { write(status: "revoked", revoked_at: Time.current, revoke_reason: "because") }
       .to raise_error(ActiveRecord::StatementInvalid, /revoke_reason_check/)
-    expect { write(status: "revoked", revoked_at: Time.current) }.not_to raise_error
-    EmployeeW9Invite::REVOKE_REASONS.each { |reason| expect { write(revoke_reason: reason) }.not_to raise_error }
+    EmployeeW9Invite::REVOKE_REASONS.each do |reason|
+      expect { write(status: "revoked", revoked_at: Time.current, revoke_reason: reason) }.not_to raise_error
+    end
     expect(described_class::REASONS).to eq(EmployeeW9Invite::REVOKE_REASONS)
   end
 
@@ -58,7 +61,7 @@ RSpec.describe AddLinkSessionsToEmployeeW9Invites do
 
   it "keeps the user who closed a link" do
     closer = create(:user, role: :org_admin, company: company, organization: company.organization)
-    write(status: "revoked", revoked_at: Time.current, revoked_by_id: closer.id)
+    write(status: "revoked", revoked_at: Time.current, revoke_reason: "cancelled", revoked_by_id: closer.id)
     expect { EmployeeW9Invite.transaction(requires_new: true) { User.where(id: closer.id).delete_all } }
       .to raise_error(ActiveRecord::InvalidForeignKey)
   end

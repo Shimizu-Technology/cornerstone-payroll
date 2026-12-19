@@ -158,7 +158,7 @@ RSpec.describe "Public W-9 link", type: :request do
       "malformed" => -> { },
       "expired" => -> { invite.update!(expires_at: 1.second.ago) },
       "marked expired" => -> { invite.update!(status: "expired") },
-      "revoked" => -> { invite.update!(status: "revoked", revoked_at: Time.current) },
+      "revoked" => -> { invite.update!(status: "revoked", revoked_at: Time.current, revoke_reason: "cancelled") },
       "completed" => -> { invite.update!(status: "completed", completed_at: Time.current) },
       "locked" => -> { invite.update!(otp_attempts: W9Digital::OTP_MAX_ATTEMPTS) },
       "email changed" => -> { contractor.update_columns(email: "moved@example.test") },

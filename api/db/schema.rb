@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_19_100000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_19_150000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -3022,6 +3022,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_100000) do
     t.check_constraint "otp_digest IS NULL OR otp_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_otp_digest_check"
     t.check_constraint "otp_session_digest IS NULL OR otp_session_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_session_digest_check"
     t.check_constraint "revoke_reason IS NULL OR status::text = 'revoked'::text AND (revoke_reason::text = ANY (ARRAY['reissued'::character varying::text, 'cancelled'::character varying::text, 'email_changed'::character varying::text, 'signed_elsewhere'::character varying::text, 'paper_received'::character varying::text, 'deactivated'::character varying::text, 'terminated'::character varying::text, 'reclassified'::character varying::text, 'recipient_reported'::character varying::text]))", name: "w9_invites_revoke_reason_check"
+    t.check_constraint "status::text <> 'revoked'::text OR revoke_reason IS NOT NULL", name: "w9_invites_revoked_reason_required_check"
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'completed'::character varying::text, 'revoked'::character varying::text, 'expired'::character varying::text])", name: "w9_invites_status_check"
     t.check_constraint "token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_token_digest_check"
   end

@@ -29,6 +29,7 @@ class EmployeeW9Invite < ApplicationRecord
   validates :otp_session_digest, uniqueness: true, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
   validates :exchange_session_digest, uniqueness: true, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
   validates :revoke_reason, inclusion: { in: REVOKE_REASONS }, allow_nil: true
+  validates :revoke_reason, presence: true, if: -> { status == "revoked" }
   validates :otp_attempts, numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than_or_equal_to: W9Digital::OTP_MAX_ATTEMPTS }
   validate :company_matches_employee
   validate :employee_must_be_contractor
