@@ -41,30 +41,51 @@ RSpec.describe "Employee app invites for a person with an earlier login", type: 
   end
 
   describe "routing a new invite" do
-    it "sends an invite to a fresh address back to the earlier employee-only login, and audits it" do
+    it "refuses an emailed invite to a fresh address the earlier employee-only login couldn't finish, and routes a staff code to it" do
       login = earlier_login!(role: :portal_employee)
       employee.update!(email: "new.address@example.net")
 
-      invite = invite!(employee, actor: manager)
+      expect { invite!(employee, actor: manager) }
+        .to raise_error(EmployeeLinks::Invite::EarlierLoginRefused, EmployeeLinks::Invite::EMAIL_CANT_FINISH_CLIENT)
+      expect(EmployeeAccountLink.where(employee: employee, status: "invited")).to be_empty
+      expect(routing_audits("invite_refused_earlier_login").sole).to have_attributes(user_id: manager.id, event_category: "security")
+      expect(routing_audits("invite_refused_earlier_login").sole.metadata)
+        .to include("reason" => "email_cant_finish", "earlier_login_ids" => [ login.id ], "delivery" => "email")
+
+      invite = invite!(employee.reload, actor: staff, delivery: "code")
 
       expect(invite).to have_attributes(path: "reactivate")
       expect(invite.link.claim_user_id).to eq(login.id)
-      expect(routing_audits("invite_kept_earlier_login").sole).to have_attributes(user_id: manager.id, event_category: "security")
+      expect(routing_audits("invite_kept_earlier_login").sole).to have_attributes(user_id: staff.id, event_category: "security")
       expect(routing_audits("invite_kept_earlier_login").sole.metadata)
-        .to include("routed_login_id" => login.id, "earlier_login_ids" => [ login.id ], "delivery" => "email")
+        .to include("routed_login_id" => login.id, "earlier_login_ids" => [ login.id ], "delivery" => "code")
     end
 
     %i[client time_supervisor accountant].each do |role|
-      it "sends a new invite back to an earlier #{role} login instead of opening a new sign-up" do
+      it "keeps a new invite on an earlier #{role} login instead of opening a new sign-up" do
         login = earlier_login!(role: role)
         employee.update!(email: "new.address@example.net")
 
-        invite = invite!(employee, actor: manager)
+        expect { invite!(employee, actor: manager) }
+          .to raise_error(EmployeeLinks::Invite::EarlierLoginRefused, EmployeeLinks::Invite::EMAIL_CANT_FINISH_CLIENT)
+        expect { invite!(employee.reload, actor: staff) }
+          .to raise_error(EmployeeLinks::Invite::EarlierLoginRefused, EmployeeLinks::Invite::EMAIL_CANT_FINISH_STAFF)
+        invite = invite!(employee.reload, actor: staff, delivery: "code")
 
         expect(invite).to have_attributes(path: "claim")
         expect(invite.link.claim_user_id).to eq(login.id)
         expect(routing_audits("invite_kept_earlier_login").sole.metadata).to include("routed_login_id" => login.id)
       end
+    end
+
+    it "refuses an emailed invite routed to an earlier phone login, which takes a staff code" do
+      login = earlier_login!(role: :portal_employee, email: "drew.phone@example.net")
+      login.update_columns(email: nil, sign_in_phone_e164: "+16715550123")
+      employee.update!(email: "new.address@example.net")
+
+      expect { invite!(employee, actor: staff) }
+        .to raise_error(EmployeeLinks::Invite::EarlierLoginRefused, EmployeeLinks::Invite::EMAIL_CANT_FINISH_STAFF)
+      expect(invite!(employee.reload, actor: staff, delivery: "code").link.claim_user_id).to eq(login.id)
     end
 
     it "routes a printed code to the earlier login too" do
@@ -204,7 +225,7 @@ RSpec.describe "Employee app invites for a person with an earlier login", type: 
       newer = earlier_login!(role: :client, email: "drew.work@example.net")
       employee.update!(email: "new.address@example.net")
 
-      invite = invite!(employee, actor: manager)
+      invite = invite!(employee, actor: staff, delivery: "code")
 
       expect(invite.link.claim_user_id).to eq(newer.id)
       expect(routing_audits("invite_kept_earlier_login").sole.metadata["earlier_login_ids"]).to eq([ newer.id, older.id ])
@@ -226,7 +247,9 @@ RSpec.describe "Employee app invites for a person with an earlier login", type: 
         .to raise_error(EmployeeLinks::Invite::EarlierLoginRefused)
       # A fresh read, as the next request would make.
       employee.reload.update!(email: "new.address@example.net")
-      invite = invite!(employee, actor: manager)
+      expect { invite!(employee, actor: manager) }
+        .to raise_error(EmployeeLinks::Invite::EarlierLoginRefused, EmployeeLinks::Invite::EMAIL_CANT_FINISH_CLIENT)
+      invite = invite!(employee.reload, actor: staff, delivery: "code")
       expect(invite).to have_attributes(path: "reactivate")
       expect(invite.link.claim_user_id).to eq(login.id)
       expect(EmployeeLinks::Reactivate.eligible_login?(login, employee)).to be(true)
@@ -367,7 +390,7 @@ RSpec.describe "Employee app invites for a person with an earlier login", type: 
       employee.update!(email: "new.address@example.net")
 
       expect(notices.pluck(:recipient_email)).to eq(%w[drew@example.net drew.login@example.net])
-      expect(invite!(employee.reload, actor: manager).link.claim_user_id).to eq(login.id)
+      expect(invite!(employee.reload, actor: staff, delivery: "code").link.claim_user_id).to eq(login.id)
     end
 
     it "tells an open invite's previous address, as before" do

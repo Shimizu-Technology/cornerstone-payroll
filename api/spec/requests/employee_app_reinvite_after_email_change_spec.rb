@@ -94,17 +94,24 @@ RSpec.describe "Employee app re-invite after an email change", type: :request do
       expect(manager.reload.employee_account_links).to be_empty
     end
 
-    it "sends a re-invite to a fresh address back to the same login, so no new account can start" do
+    it "refuses an emailed re-invite to a fresh address its login couldn't finish; a staff code goes back to that login" do
       link, worker_login = signed_up_worker!
       revoke(manager, link)
       edit_employee(manager, email: "someone.new@example.net")
       expect(notices.pluck(:recipient_email)).to eq([ "riley.own@example.net" ])
 
-      reinvite = invite!(employee.reload, actor: manager)
+      app_action(manager, "invite", delivery: "email")
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq(EmployeeLinks::Invite::EMAIL_CANT_FINISH_CLIENT)
+      expect(employee.employee_account_links.where(status: "invited")).to be_empty
+      expect(AuditLog.where(action: "employee_links#invite_refused_earlier_login", record_id: employee.id).sole.metadata)
+        .to include("reason" => "email_cant_finish", "earlier_login_ids" => [ worker_login.id ])
+
+      reinvite = invite!(employee.reload, actor: staff, delivery: "code")
       expect(reinvite).to have_attributes(path: "reactivate")
       expect(reinvite.link.claim_user_id).to eq(worker_login.id)
 
-      post_activation(activation_params(employee, token: reinvite.token, email: "someone.new@example.net"))
+      post_activation(activation_params(employee, code: reinvite.code, email: "someone.new@example.net"))
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["next"]).to eq("sign_in")
       expect(User.where(email: "someone.new@example.net")).to be_empty
@@ -126,28 +133,84 @@ RSpec.describe "Employee app re-invite after an email change", type: :request do
       invite.link.reload
     end
 
-    it "sends a re-invite back to that login, so a fresh address can't start a new sign-up" do
+    it "refuses an emailed re-invite to a fresh address, and the same login finishes a staff-printed code" do
       link = claimed_link!
       revoke(manager, link)
       edit_employee(manager, email: "someone.new@example.net")
       expect(notices.pluck(:recipient_email)).to eq([ "riley.own@example.net" ])
 
       app_action(manager, "invite", delivery: "email")
-      expect(response).to have_http_status(:ok), response.body
-      reinvite_link = employee.employee_account_links.find_by!(status: "invited")
-      expect(reinvite_link.claim_user_id).to eq(worker_login.id)
-      expect(AuditLog.where(action: "employee_links#invite_kept_earlier_login", record_id: employee.id).sole)
-        .to have_attributes(user_id: manager.id)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["error"]).to eq(EmployeeLinks::Invite::EMAIL_CANT_FINISH_CLIENT)
+      expect(employee.employee_account_links.where(status: "invited")).to be_empty
+      expect { invite!(employee.reload, actor: staff) }
+        .to raise_error(EmployeeLinks::Invite::EarlierLoginRefused, EmployeeLinks::Invite::EMAIL_CANT_FINISH_STAFF)
 
-      # The emailed token isn't returned to the manager; a resend through the
-      # service hands one to this spec.
-      resent = as_staff_in(company) { EmployeeLinks::Resend.call(link: reinvite_link, actor: manager, delivery: "email") }
-      expect(resent.path).to eq("claim")
-      post_activation(activation_params(employee.reload, token: resent.token, email: "someone.new@example.net"))
+      reinvite = invite!(employee.reload, actor: staff, delivery: "code")
+      expect(reinvite).to have_attributes(path: "claim")
+      expect(reinvite.link.claim_user_id).to eq(worker_login.id)
+      expect(AuditLog.where(action: "employee_links#invite_kept_earlier_login", record_id: employee.id).sole)
+        .to have_attributes(user_id: staff.id)
+
+      # A fresh address can't start a new sign-up with it.
+      post_activation(activation_params(employee, code: reinvite.code, email: "someone.new@example.net"))
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["next"]).to eq("sign_in")
       expect(User.where(email: "someone.new@example.net")).to be_empty
-      expect(reinvite_link.reload).to have_attributes(status: "invited", user_id: nil)
+
+      # The same login finishes it, though its own email is still the old one.
+      claim("user_riley_client", activation_params(employee, code: reinvite.code), **fresh_second_factor)
+      expect(response).to have_http_status(:created), response.body
+      expect(reinvite.link.reload).to have_attributes(status: "active", user_id: worker_login.id)
+    end
+
+    it "finishes an emailed re-invite at that login's own address" do
+      link = claimed_link!
+      revoke(manager, link)
+
+      reinvite = invite!(employee.reload, actor: staff, confirm_same_person_email: true)
+      expect(reinvite).to have_attributes(path: "claim")
+      expect(reinvite.link.claim_user_id).to eq(worker_login.id)
+
+      claim("user_riley_client", activation_params(employee, token: reinvite.token), **fresh_second_factor)
+      expect(response).to have_http_status(:created), response.body
+      expect(reinvite.link.reload).to have_attributes(status: "active", user_id: worker_login.id)
+    end
+  end
+
+  describe "a refused resend" do
+    it "leaves the earlier sign-up and its Clerk invitation as they were" do
+      invite = invite!(employee, actor: staff)
+      post_activation(activation_params(employee, token: invite.token))
+      expect_sign_up_started
+      pending_login = invite.link.reload.user
+      expect(pending_login).to have_attributes(clerk_invitation_id: "inv_1")
+      nonce = pending_login.invite_nonce_digest
+      # The person also had another login on this record, which uses another address.
+      other = create(:user, role: :client, company: company, name: "Riley Santos", email: "riley.work@example.net",
+        clerk_id: "user_riley_work", invitation_status: "accepted")
+      as_staff_in(company) do
+        EmployeeAccountLink.create!(employee: employee, company: company, user: other, status: "revoked", activated_at: 1.month.ago)
+      end
+      allow(clerk).to receive(:revoke_invitation)
+      allow(clerk).to receive(:users_with_email)
+      allow(clerk).to receive(:delete_user)
+
+      expect { as_staff_in(company) { EmployeeLinks::Resend.call(link: invite.link.reload, actor: manager, delivery: "email") } }
+        .to raise_error(EmployeeLinks::Invite::EarlierLoginRefused, EmployeeLinks::Invite::EMAIL_CANT_FINISH_CLIENT)
+
+      expect do
+        as_staff_in(company) do
+          EmployeeLinks::ResetSignUp.call(link: invite.link.reload, actor: staff, reason: "Signed up on a shared phone",
+            delivery: "email")
+        end
+      end.to raise_error(EmployeeLinks::Invite::EarlierLoginRefused, EmployeeLinks::Invite::EMAIL_CANT_FINISH_STAFF)
+
+      expect(clerk).not_to have_received(:revoke_invitation)
+      expect(clerk).not_to have_received(:users_with_email)
+      expect(clerk).not_to have_received(:delete_user)
+      expect(pending_login.reload).to have_attributes(clerk_invitation_id: "inv_1", invite_nonce_digest: nonce)
+      expect(invite.link.reload).to have_attributes(invite_generation: 1, sign_up_reset_requested_at: nil, status: "invited")
     end
   end
 

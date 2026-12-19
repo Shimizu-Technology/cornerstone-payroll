@@ -42,9 +42,15 @@ RSpec.describe "Employee app re-invite after a phone login was replaced", type: 
     allow(clerk).to receive(:revoke_user_sessions).and_return(success: true, revoked: 1)
   end
 
-  # A worker signed up with a printed code and a phone, then Cornerstone
-  # replaced that phone login; returns the fresh printed-code link.
-  def replaced_phone_login!
+  def replace!(link)
+    as_staff_in(company) do
+      EmployeeLinks::ReplacePhoneLogin.call(link: link.reload, actor: org_admin, reason: "New number",
+        identity_check_method: "in_person")
+    end
+  end
+
+  # A worker signed up with a printed code and a phone; returns the active link.
+  def phone_worker!
     invite = invite!(employee, actor: staff, delivery: "code")
     post_activation(activation_params(employee, code: invite.code, phone: "671-555-0123", password: "Fictional-Pass-2026",
       email: nil).compact)
@@ -58,12 +64,15 @@ RSpec.describe "Employee app re-invite after a phone login was replaced", type: 
     )
     get "/api/v1/auth/me", headers: bearer("user_phone_1", fva: [ 0, 0 ], two_factor_enabled: true)
     expect(invite.link.reload).to be_active
-    replaced = invite.link.user
+    invite.link
+  end
 
-    result = as_staff_in(company) do
-      EmployeeLinks::ReplacePhoneLogin.call(link: invite.link.reload, actor: org_admin, reason: "New number",
-        identity_check_method: "in_person")
-    end
+  # The same worker after Cornerstone replaced that phone login; returns the
+  # fresh printed-code link.
+  def replaced_phone_login!
+    link = phone_worker!
+    replaced = link.user
+    result = replace!(link)
     expect(result).to have_attributes(path: "sign_up")
     expect(replaced.reload).to have_attributes(clerk_id: nil, deactivation_reason: "phone_login_replaced")
     [ result.link.reload, replaced ]
@@ -114,6 +123,25 @@ RSpec.describe "Employee app re-invite after a phone login was replaced", type: 
     expect(response.parsed_body["error"]).to eq(EmployeeLinks::Invite::PHONE_LOGIN_REPLACED_CLIENT)
     expect(link.reload).to have_attributes(invite_email: nil, claim_user_id: nil)
     expect(refusals.sole.metadata).to include("reason" => "earlier_login_deactivated")
+  end
+
+  it "refuses to replace a phone login when the worker has another earlier login, and changes nothing" do
+    link = phone_worker!
+    phone_login = link.user
+    other = create(:user, role: :client, company: company, name: "Riley Santos", email: "riley.work@example.net",
+      clerk_id: "user_riley_work", invitation_status: "accepted")
+    as_staff_in(company) do
+      EmployeeAccountLink.create!(employee: employee, company: company, user: other, status: "revoked", activated_at: 1.month.ago)
+    end
+    allow(clerk).to receive(:delete_user)
+
+    expect { replace!(link) }.to raise_error(EmployeeLinks::Error, EmployeeLinks::ReplacePhoneLogin::OTHER_LOGIN)
+
+    expect(link.reload).to have_attributes(status: "active", user_id: phone_login.id)
+    expect(phone_login.reload).to have_attributes(active: true, clerk_id: "user_phone_1", deactivation_reason: nil)
+    expect(employee.employee_account_links.where(status: "invited")).to be_empty
+    expect(clerk).not_to have_received(:revoke_user_sessions)
+    expect(clerk).not_to have_received(:delete_user)
   end
 
   it "still lets Cornerstone staff send the new sign-up to the address on file" do

@@ -42,6 +42,11 @@ module EmployeeLinks
     EARLIER_LOGIN_CLOSED_CLIENT = "This employee's earlier employee app login was deactivated. Ask Cornerstone to invite them."
     PHONE_LOGIN_REPLACED_CLIENT = "This employee's phone login was replaced by Cornerstone. Ask Cornerstone to invite them."
     PHONE_LOGIN_REPLACED = "phone_login_replaced"
+    EMAIL_CANT_FINISH = "This employee already has an employee app login with a different email, " \
+      "so an emailed invite to this address can't be finished."
+    EMAIL_CANT_FINISH_STAFF = "#{EMAIL_CANT_FINISH} Print a sign-up code for them instead, " \
+      "or change the email on file to the one their login uses."
+    EMAIL_CANT_FINISH_CLIENT = "#{EMAIL_CANT_FINISH} Ask Cornerstone to print a sign-up code for them."
 
     def self.call(...)
       new(...).call
@@ -149,7 +154,15 @@ module EmployeeLinks
       refuse_closed!(earlier) if employee_only_logins_closed?(earlier)
 
       login = earlier.find { |candidate| usable_login?(candidate) }
-      return audit_route!(login, "invite_kept_earlier_login", earlier) if login
+      if login
+        # An emailed invite here would go to an address no earlier login
+        # uses (one that does was routed above), and a login finishes it
+        # only by signing in with the email on file
+        # (EmployeeLinks.claim_email_refusal). It is refused before
+        # anything is sent; a staff-printed code finishes with any login.
+        refuse!(staff_actor? ? EMAIL_CANT_FINISH_STAFF : EMAIL_CANT_FINISH_CLIENT, "email_cant_finish", earlier, nil) unless completable?(login)
+        return audit_route!(login, "invite_kept_earlier_login", earlier)
+      end
 
       # No earlier login can be used: each is a client or staff login an
       # admin deactivated (it carries other access, so it isn't brought
@@ -286,6 +299,16 @@ module EmployeeLinks
     # invite.
     def usable_login?(login)
       Reactivate.eligible_login?(login, @employee) || login.payroll_access_allowed?
+    end
+
+    # Whether the routed login can finish this invite: a staff-printed code
+    # always can (codes are staff-only); an emailed one only by a login
+    # with the email on file that isn't a phone login (phone logins take a
+    # staff-printed code).
+    def completable?(login)
+      return true if @delivery == "code"
+
+      !login.phone_sign_in? && EmployeeLinks.same_email?(login.email, @employee.email)
     end
 
     def record_chain_ids

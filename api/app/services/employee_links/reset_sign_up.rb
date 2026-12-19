@@ -44,6 +44,10 @@ module EmployeeLinks
 
       EmployeeLinks.require_staff!(@actor, @link.company)
       AppUrl.require_live_address!(@link.company)
+      # The new invite's routing is checked before the old sign-up closes
+      # or anything is removed from Clerk, so a refused reset changes
+      # nothing.
+      check_routing!(@link.employee)
       pending_id = close_old_sign_up!
       closed = remove_from_clerk!(pending_id)
       result = issue_new_invite!(closed)

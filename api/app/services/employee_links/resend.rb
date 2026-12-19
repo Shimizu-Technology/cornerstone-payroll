@@ -44,6 +44,7 @@ module EmployeeLinks
       AppUrl.require_live_address!(@link.company)
 
       employee = @link.employee
+      check_before_clerk!(employee)
       # Clerk first, outside the transaction; the locked block re-checks that
       # the login and its invitation are still the ones Clerk closed.
       closed = prepare_clerk!(current_pending_login)
@@ -84,6 +85,24 @@ module EmployeeLinks
     end
 
     private
+
+    # Every refusal that doesn't depend on Clerk, before Clerk's invitation
+    # or phone sign-up is closed: a refused resend leaves both as they
+    # were. The routing runs here unlocked and its writes roll back; the
+    # locked run is the one that counts.
+    def check_before_clerk!(employee)
+      raise Error, "Only an open invite can be resent" unless @link.invited?
+      raise Error, "Only active employees can be invited" unless employee.active?
+
+      check_routing!(employee)
+    end
+
+    def check_routing!(employee)
+      ApplicationRecord.transaction(requires_new: true) do
+        route_login(employee)
+        raise ActiveRecord::Rollback
+      end
+    end
 
     def current_pending_login
       user = User.find_by(id: EmployeeAccountLink.where(id: @link.id).pick(:user_id))

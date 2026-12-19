@@ -27,6 +27,8 @@ module EmployeeLinks
     NOT_PHONE = "Only an active login that signs in with a phone number can be replaced."
     OTHER_ACCESS = "This login also opens the app for another employer. Ask Shimizu to replace it."
     NO_ADDRESS = "The employee app address isn't set up for this company."
+    OTHER_LOGIN = "This employee also has another employee app login, so a new phone sign-up can't be started for them. " \
+      "Invite them to that login instead."
 
     def self.call(...)
       new(...).call
@@ -84,6 +86,11 @@ module EmployeeLinks
         Close.revoke!(@link, reason: "Phone login replaced: #{@reason}", actor: @actor, request: @request)
         audit!(login, subject, phone_last4)
         result = Invite.call(employee: @link.employee, actor: @actor, delivery: "code", request: @request)
+        # The new code must start a phone sign-up. One routed to another
+        # earlier login would only sign in with it, so the person couldn't
+        # enroll the new number: refused, and the whole transaction rolls
+        # back (nothing is retired, and Clerk is never called).
+        raise Error, OTHER_LOGIN if result.link.claim_user_id
         Current.domain_audit_recorded = true
         [ subject, result ]
       end
