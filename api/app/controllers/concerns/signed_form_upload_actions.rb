@@ -145,6 +145,10 @@ module SignedFormUploadActions
     unless ModuleSwitch.on?(current_company, EmployeeSignedFormUpload::SWITCH_KEY) && form_switch_open?(upload.form_kind)
       return render_module_off
     end
+    if client_audience? && (denial = client_scan_copy_denial(upload))
+      return render json: { error: ClientManagerPolicy.refusal_message(denial), code: "client_manager_#{denial}" },
+        status: :forbidden
+    end
 
     AuditLog.record!(
       user: current_user,
@@ -246,8 +250,14 @@ module SignedFormUploadActions
     }, status: :forbidden
   end
 
+  # W-4 and W-9 scans. A client login also needs the full-copy rules once the
+  # form gate is open (ClientManagerPolicy.scan_copy_denial).
   def can_download_w4?
-    !(client_audience? && current_user.client_viewer?)
+    return true unless client_audience?
+    return false if current_user.client_viewer?
+    return @client_scan_copy_allowed if defined?(@client_scan_copy_allowed)
+
+    @client_scan_copy_allowed = ClientManagerPolicy.scan_copy_denial(current_user, current_company).nil?
   end
 
   def serialize_upload(upload, replaced_by_id:)

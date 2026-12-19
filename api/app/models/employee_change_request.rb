@@ -307,11 +307,20 @@ class EmployeeChangeRequest < ApplicationRecord
     locked_company
   end
 
+  # Every read here is fresh (no query cache, no profile cache), so the locked
+  # actor's organization, assignments and identity checks come from the rows
+  # as they stand now, not from earlier in the request.
   def authorized_review_actor!(actor, approve: false)
-    actor = User.lock.find_by(id: actor&.id)
-    company.company_assignments.where(user_id: actor&.id).lock.load
-    return actor if (approve && w4?) ? w4_approvable_by?(actor) : reviewable_by?(actor)
-    if w4? && approve && reviewable_by?(actor)
+    actor, allowed, reviewable = ActiveRecord::Base.uncached do
+      CompanyFeatures.without_cache do
+        locked_actor = User.lock.find_by(id: actor&.id)
+        company.company_assignments.where(user_id: locked_actor&.id).lock.load
+        reviewable = reviewable_by?(locked_actor)
+        [ locked_actor, (approve && w4?) ? reviewable && w4_approvable_by?(locked_actor) : reviewable, reviewable ]
+      end
+    end
+    return actor if allowed
+    if w4? && approve && reviewable
       raise W4ReviewDecision::AccessDenied, W4ReviewDecision::STAFF_REVIEW_ONLY
     end
     raise W4ReviewDecision::AccessDenied, "You cannot review this W-4." if w4?

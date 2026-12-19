@@ -436,6 +436,29 @@ RSpec.describe "Client manager form reviews", type: :request do
       get "#{w9_endpoint}/#{review.id}", headers: headers(manager)
       expect(response.parsed_body.fetch("data")).to include("can_download_scan" => false, "can_apply" => false,
         "apply_blocked_reason" => W9ReviewDecision::STAFF_REVIEW_ONLY)
+
+      get "/api/v1/client/employees/#{contractor.id}/signed_form_uploads", params: { form_kind: "w9" }, headers: headers(manager)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("data").map { |upload| upload.fetch("can_download") }).to all(be(false))
+    end
+
+    it "refuses the scan if the full-copy setting turns off while the file is being fetched" do
+      open_gates!
+      review = upload_paper_w9!
+      allow_any_instance_of(SignedFormUploadDownloadService).to receive(:fetch_verified_bytes!).and_wrap_original do |original|
+        result = original.call
+        TenantScope.with_company(company.id) do
+          profile = company.client_operating_profiles.order(:effective_on).last
+          options = profile.options.deep_dup
+          options["client_portal"]["manager_actions"] = { "full_form_copy" => false }
+          profile.update_columns(options: options)
+        end
+        result
+      end
+
+      get scan_download_path(review), headers: headers(manager)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "client_manager_setting_off")
     end
   end
 

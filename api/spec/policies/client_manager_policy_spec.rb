@@ -109,6 +109,17 @@ RSpec.describe ClientManagerPolicy do
     end
   end
 
+  it "reads the scan gate fresh too, so a cached closed gate can't let a scan through" do
+    profile!(client_portal: { "manager_actions" => { "full_form_copy" => false } })
+    CompanyFeatures.with_cache do
+      ActiveRecord::Base.cache do
+        expect(described_class.scan_copy_denial(manager, company)).to be_nil
+        form_requests_on!
+        expect(described_class.scan_copy_denial(manager, company)).to eq(:setting_off)
+      end
+    end
+  end
+
   it "keeps every gate closed on a practice copy" do
     profile!(client_portal: { "manager_app_access" => true })
     form_requests_on!

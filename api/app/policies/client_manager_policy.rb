@@ -84,9 +84,13 @@ class ClientManagerPolicy
     # copy: the full_form_copy action, which refuses View As, Sign in as,
     # viewers and a client whose full-copy setting is off.
     def scan_copy_denial(actor, company)
-      return unless company.is_a?(Company) && gate_open?(company, "full_form_copy")
+      ActiveRecord::Base.uncached do
+        CompanyFeatures.without_cache do
+          next unless company.is_a?(Company) && gate_open?(company, "full_form_copy")
 
-      denial_reason(actor, :full_form_copy, company: company)
+          evaluate(actor, "full_form_copy", company)
+        end
+      end
     end
 
     # Which actions the actor may take at this company, for showing or hiding

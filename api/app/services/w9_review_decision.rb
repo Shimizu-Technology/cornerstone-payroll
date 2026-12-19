@@ -25,7 +25,7 @@ class W9ReviewDecision
     EmployeeW9ReviewRequest.transaction(requires_new: true) do
       company = lock_company!(company)
       employee = Employee.where(company_id: company.id).lock.find(@review_request.employee_id)
-      review = locked_review(company)
+      review = locked_review(company, employee)
       raise Conflict, "This W-9 review has already been decided." unless review.pending?
       revalidate_actor!(company, review, approve: true, &revalidate_write_access)
 
@@ -64,8 +64,8 @@ class W9ReviewDecision
     now = Time.current
     EmployeeW9ReviewRequest.transaction(requires_new: true) do
       company = lock_company!(company)
-      Employee.where(company_id: company.id).lock.find(@review_request.employee_id)
-      review = locked_review(company)
+      employee = Employee.where(company_id: company.id).lock.find(@review_request.employee_id)
+      review = locked_review(company, employee)
       raise Conflict, "This W-9 review has already been decided." unless review.pending?
       revalidate_actor!(company, review, &revalidate_write_access)
 
@@ -199,27 +199,38 @@ class W9ReviewDecision
     locked
   end
 
-  # The review row, locked, bound to the locked company so every check after
-  # this reads the company it locked.
-  def locked_review(company)
+  # The review row, locked, bound to the locked company and employee so every
+  # check after this reads the rows it locked.
+  def locked_review(company, employee)
     review = EmployeeW9ReviewRequest.where(company_id: company.id).lock.find(@review_request.id)
     review.association(:company).target = company
+    review.association(:employee).target = employee
     review
   end
 
   # Asked again under the company, employee and review locks. Marking a W-9
   # invalid needs a reviewer; applying one also needs evidence a client manager
   # can rely on (EmployeeW9ReviewRequest#approvable_by?).
+  #
+  # Every read here is fresh (no query cache, no profile cache), so the locked
+  # actor's organization, assignments and identity checks come from the rows
+  # as they stand now, not from earlier in the request.
   def revalidate_actor!(company, review, approve: false)
-    @actor = if block_given?
-      yield
-    else
-      actor = User.lock.find_by(id: @actor&.id)
-      company.company_assignments.where(user_id: actor&.id).lock.load
-      actor
+    allowed, reviewable = ActiveRecord::Base.uncached do
+      CompanyFeatures.without_cache do
+        @actor = if block_given?
+          yield
+        else
+          actor = User.lock.find_by(id: @actor&.id)
+          company.company_assignments.where(user_id: actor&.id).lock.load
+          actor
+        end
+        reviewable = review.reviewable_by?(@actor)
+        [ approve ? reviewable && review.approvable_by?(@actor) : reviewable, reviewable ]
+      end
     end
-    return if approve ? review.approvable_by?(@actor) : review.reviewable_by?(@actor)
-    raise AccessDenied, STAFF_REVIEW_ONLY if approve && review.reviewable_by?(@actor)
+    return if allowed
+    raise AccessDenied, STAFF_REVIEW_ONLY if approve && reviewable
 
     raise AccessDenied, "Client configuration access required to decide Form W-9 reviews."
   end
