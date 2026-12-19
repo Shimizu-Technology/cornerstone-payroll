@@ -2266,7 +2266,7 @@ function ShiftHistoryRow({
   recordPending: boolean;
   onRecordException: ReturnType<typeof usePhoneClock>['recordException'];
   entryChanges?: ShiftEntryChanges;
-  onEntryChanged: () => void;
+  onEntryChanged: (shiftId: string, kind: 'withdraw' | 'change') => void;
 }): ReactElement {
   const [showExceptionForm, setShowExceptionForm] = useState(false);
   const duration = formatDuration(shift.workedSeconds);
@@ -2311,7 +2311,7 @@ function ShiftHistoryRow({
       <ExceptionEvidenceList exceptions={shift.exceptions} />
       <RecoveryEvidenceList recoveries={shift.recoveries} />
 
-      <ShiftEntryChangeControls info={entryChanges} canEdit={canEdit} onChanged={onEntryChanged} />
+      <ShiftEntryChangeControls info={entryChanges} canEdit={canEdit} onChanged={(kind) => onEntryChanged(shift.id, kind)} />
 
       {canEdit && !showExceptionForm && (
         <div className="mt-2.5">
@@ -3272,10 +3272,35 @@ export function ClockScreen(): ReactElement {
     firstSavedKey.current = clock.savedRecordKey;
     reloadEntryChanges();
   }, [clock.savedRecordKey, reloadEntryChanges]);
-  const onEntryChanged = useCallback(() => {
+  // After a withdrawal or change request saves, both lists reload and the
+  // shift rows remount, so the screen (not the closed form) moves focus to the
+  // result once fresh data is on screen: the new request's status, or the
+  // entry in Withdrawn entries.
+  const entryFocusRef = useRef<{ shiftId: string; kind: 'withdraw' | 'change'; staleClock: unknown; staleChanges: unknown } | null>(null);
+  const onEntryChanged = useCallback((shiftId: string, kind: 'withdraw' | 'change') => {
+    entryFocusRef.current = { shiftId, kind, staleClock: clock.state, staleChanges: entryChanges.state };
     reloadEntryChanges();
     reloadClock();
-  }, [reloadEntryChanges, reloadClock]);
+  }, [reloadEntryChanges, reloadClock, clock.state, entryChanges.state]);
+  useEffect(() => {
+    const request = entryFocusRef.current;
+    if (!request) return;
+    if (clock.state.status === 'error' || entryChanges.state.status === 'error') {
+      entryFocusRef.current = null;
+      return;
+    }
+    if (clock.state.status !== 'ready' || entryChanges.state.status !== 'ready') return;
+    if (clock.state === request.staleClock || entryChanges.state === request.staleChanges) return;
+    entryFocusRef.current = null;
+    const controls = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="entry-changes-"]'))
+      .find((element) => element.dataset.testid === `entry-changes-${request.shiftId}`);
+    const target = request.kind === 'withdraw'
+      ? Array.from(document.querySelectorAll<HTMLElement>('[data-withdrawn-shift]'))
+        .find((element) => element.dataset.withdrawnShift === request.shiftId)
+      : controls?.querySelector<HTMLElement>('[data-testid="entry-change-status"]');
+    // If the result is not listed, the shift's own next action is the closest place.
+    (target ?? controls?.querySelector<HTMLElement>('button'))?.focus();
+  }, [clock.state, entryChanges.state]);
   const entryChangesByShift = entryChanges.state.status === 'ready' ? entryChanges.state.data.shifts : {};
   const [searchParams] = useSearchParams();
   // The location preset belongs to the saved-record count it was asked at, so

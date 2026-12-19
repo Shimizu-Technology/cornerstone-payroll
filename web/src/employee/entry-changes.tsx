@@ -1,7 +1,7 @@
 // AP-6: on the clock page's recent shifts, a worker can withdraw their own
 // pending logged entry or ask a reviewer to change a pending shift. Withdrawn
 // entries stay listed, read-only, so nothing they recorded disappears.
-import { useCallback, useState, type FormEvent, type ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { PencilLine, Undo2 } from 'lucide-react';
 import { EmployeeApiError } from './api';
 import { useReadySession } from './contexts';
@@ -43,7 +43,8 @@ function errorText(error: unknown, fallback: string): string {
 function ChangeRequestSummary({ request }: { request: EntryChangeRequest }): ReactElement {
   const chip = changeRequestChip(request);
   return (
-    <div className="mt-2.5 rounded-lg border border-neutral-200 bg-neutral-50 p-2.5 text-xs text-neutral-700" data-testid="entry-change-status">
+    // tabIndex -1: the clock screen moves focus here after a request is sent.
+    <div tabIndex={-1} className="mt-2.5 rounded-lg border border-neutral-200 bg-neutral-50 p-2.5 text-xs text-neutral-700" data-testid="entry-change-status">
       <div className="flex flex-wrap items-center gap-1.5">
         <Chip tone={chip.tone}>{chip.label}</Chip>
         {request.requestedClockedInAt && request.requestedClockedOutAt && (
@@ -65,6 +66,8 @@ function WithdrawForm({ shiftId, onDone, onCancel }: { shiftId: string; onDone: 
   const [actionKey, setActionKey] = useState(() => newActionKey('withdraw'));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const reasonRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { reasonRef.current?.focus(); }, []);
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
@@ -96,6 +99,7 @@ function WithdrawForm({ shiftId, onDone, onCancel }: { shiftId: string; onDone: 
       <label className="block text-xs font-medium text-neutral-700">
         Reason
         <input
+          ref={reasonRef}
           type="text"
           required
           maxLength={1000}
@@ -130,6 +134,8 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
   const [actionKey, setActionKey] = useState(() => newActionKey('change'));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const startDateRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { startDateRef.current?.focus(); }, []);
   // A changed request is a new request, so it gets a new key.
   const edit = (set: (value: string) => void, value: string): void => {
     set(value);
@@ -180,7 +186,7 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
       <div className="grid grid-cols-2 gap-2">
         <label className="block text-xs font-medium text-neutral-700">
           Start date
-          <input type="date" required className={inputClass} value={startDate} onChange={(event) => edit(setStartDate, event.target.value)} />
+          <input ref={startDateRef} type="date" required className={inputClass} value={startDate} onChange={(event) => edit(setStartDate, event.target.value)} />
         </label>
         <label className="block text-xs font-medium text-neutral-700">
           Start time
@@ -239,14 +245,28 @@ export function ShiftEntryChangeControls({
 }: {
   info: ShiftEntryChanges | undefined;
   canEdit: boolean;
-  onChanged: () => void;
+  /** Called after a withdrawal or change request saves; the screen reloads and moves focus to the result. */
+  onChanged: (kind: 'withdraw' | 'change') => void;
 }): ReactElement | null {
   const [open, setOpen] = useState<'withdraw' | 'change' | null>(null);
-  const close = useCallback(() => setOpen(null), []);
-  const done = useCallback(() => {
+  // Cancel hands focus back to the button that opened the form.
+  const returnFocusTo = useRef<'withdraw' | 'change' | null>(null);
+  const changeButtonRef = useRef<HTMLButtonElement>(null);
+  const withdrawButtonRef = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => {
+    returnFocusTo.current = open;
     setOpen(null);
-    onChanged();
-  }, [onChanged]);
+  }, [open]);
+  const done = useCallback(() => {
+    const kind = open;
+    setOpen(null);
+    if (kind) onChanged(kind);
+  }, [onChanged, open]);
+  useEffect(() => {
+    if (open !== null || returnFocusTo.current === null) return;
+    (returnFocusTo.current === 'change' ? changeButtonRef : withdrawButtonRef).current?.focus();
+    returnFocusTo.current = null;
+  }, [open]);
   if (!info) return null;
 
   const showButtons = canEdit && open === null && (info.canWithdraw || info.canRequestChange);
@@ -256,13 +276,13 @@ export function ShiftEntryChangeControls({
       {showButtons && (
         <div className="mt-2.5 flex flex-wrap gap-2">
           {info.canRequestChange && (
-            <EmpButton variant="secondary" className="min-h-[44px]" onClick={() => setOpen('change')}>
+            <EmpButton ref={changeButtonRef} variant="secondary" className="min-h-[44px]" onClick={() => setOpen('change')}>
               <PencilLine aria-hidden="true" className="size-4" />
               Request change
             </EmpButton>
           )}
           {info.canWithdraw && (
-            <EmpButton variant="quiet" className="min-h-[44px]" onClick={() => setOpen('withdraw')}>
+            <EmpButton ref={withdrawButtonRef} variant="quiet" className="min-h-[44px]" onClick={() => setOpen('withdraw')}>
               <Undo2 aria-hidden="true" className="size-4" />
               Withdraw
             </EmpButton>
@@ -293,7 +313,8 @@ export function WithdrawnEntriesList({ entries }: { entries: WithdrawnEntry[] })
         {entries.map((entry) => {
           const duration = withdrawnDuration(entry);
           return (
-            <li key={entry.shiftId} className="rounded-xl border border-dashed border-neutral-300 bg-neutral-50 p-3 text-sm text-neutral-700">
+            // tabIndex -1: the clock screen moves focus here after a withdrawal.
+            <li key={entry.shiftId} tabIndex={-1} data-withdrawn-shift={entry.shiftId} className="rounded-xl border border-dashed border-neutral-300 bg-neutral-50 p-3 text-sm text-neutral-700">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-neutral-800">{shortDate(entry.clockInWorkDate)}</span>
                 <Chip tone="neutral">Withdrawn</Chip>

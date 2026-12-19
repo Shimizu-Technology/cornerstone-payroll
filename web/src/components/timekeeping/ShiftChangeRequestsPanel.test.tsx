@@ -111,4 +111,40 @@ describe('ShiftChangeRequestsPanel (AP-6)', () => {
     await waitFor(() => expect(api.listChangeRequests).toHaveBeenCalled());
     expect(container.textContent).toBe('');
   });
+
+  describe('keyboard focus on the inline decision form', () => {
+    it('moves focus into the reject form, and Cancel returns it to Reject', async () => {
+      const api = mockApi(true);
+      render(<ShiftChangeRequestsPanel reviewsApi={asApi(api)} onDecided={() => undefined} />);
+      const user = userEvent.setup();
+      const row = await screen.findByTestId('change-request-55');
+      await user.click(within(row).getByRole('button', { name: 'Reject' }));
+      expect(document.activeElement).toBe(within(row).getByRole('textbox', { name: /Why is the change not approved/ }));
+      await user.click(within(row).getByRole('button', { name: 'Cancel' }));
+      expect(document.activeElement).toBe(within(row).getByRole('button', { name: 'Reject' }));
+    });
+
+    it('moves focus into the approve form, and Cancel returns it to Approve change', async () => {
+      const api = mockApi(true);
+      render(<ShiftChangeRequestsPanel reviewsApi={asApi(api)} onDecided={() => undefined} />);
+      const user = userEvent.setup();
+      const row = await screen.findByTestId('change-request-55');
+      await user.click(within(row).getByRole('button', { name: 'Approve change' }));
+      expect(document.activeElement).toBe(within(row).getByRole('textbox', { name: /Note for the record/ }));
+      await user.click(within(row).getByRole('button', { name: 'Cancel' }));
+      expect(document.activeElement).toBe(within(row).getByRole('button', { name: 'Approve change' }));
+    });
+
+    it('after a rejection, focus lands on the outcome notice, not the page body', async () => {
+      const api = mockApi(true);
+      render(<ShiftChangeRequestsPanel reviewsApi={asApi(api)} onDecided={() => undefined} />);
+      const user = userEvent.setup();
+      const row = await screen.findByTestId('change-request-55');
+      await user.click(within(row).getByRole('button', { name: 'Reject' }));
+      await user.keyboard('Badge log shows 12:00{Enter}');
+      const notice = await screen.findByText('Change not approved. The shift stays as recorded.');
+      await waitFor(() => expect(document.activeElement).toBe(notice));
+      expect(document.activeElement).not.toBe(document.body);
+    });
+  });
 });
