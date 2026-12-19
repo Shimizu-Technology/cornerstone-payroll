@@ -232,6 +232,34 @@ describe('CheckRegister', () => {
     expect(createObjectURL).not.toHaveBeenCalled();
   });
 
+  it('frees Export on a client switch mid-export, and never saves an export abandoned by switching away and back', async () => {
+    const user = userEvent.setup();
+    const answers: Array<(value: { blob: Blob; filename: string }) => void> = [];
+    apiMocks.exportCsv.mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    const createObjectURL = vi.fn(() => 'blob:x');
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: () => undefined }));
+    const view = render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    await screen.findByText('Mo Shimizu');
+    await user.click(screen.getByRole('button', { name: /Export CSV/ }));
+    await waitFor(() => expect(apiMocks.exportCsv).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: /Exporting/ })).toBeTruthy();
+
+    // Client B: its Export isn't stuck behind client A's unfinished file.
+    view.rerender(<MemoryRouter><CheckRegister companyId={8} /></MemoryRouter>);
+    await waitFor(() => expect((screen.getByRole('button', { name: /Export CSV/ }) as HTMLButtonElement).disabled).toBe(false));
+
+    // Back to client A: the file asked for before the switch is still not saved.
+    view.rerender(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    await act(async () => { answers[0]({ blob: new Blob(['x']), filename: 'register.csv' }); });
+    expect(createObjectURL).not.toHaveBeenCalled();
+
+    // A new export for client A downloads.
+    await user.click(screen.getByRole('button', { name: /Export CSV/ }));
+    await waitFor(() => expect(apiMocks.exportCsv).toHaveBeenCalledTimes(2));
+    await act(async () => { answers[1]({ blob: new Blob(['x']), filename: 'register.csv' }); });
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+  });
+
   it('shows a paid catch-up check with no number as paid and not reconcilable', async () => {
     apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [{ ...register.rows[0], source_type: 'non_employee_check', source_id: 50,
       check_number: null as unknown as string, payee: 'Treasurer of Guam', status: 'not_reconcilable', reconciliation_status: 'not_reconcilable',

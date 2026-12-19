@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Link, MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -341,8 +341,122 @@ it('drops a payments CSV that answers after the client changed', async () => {
   await waitFor(() => expect(calls.some(({ url }) => url.pathname.endsWith('/non_employee_checks/export'))).toBe(true));
 
   companyState.id = 8;
-  view.rerender(<MemoryRouter initialEntries={['/checks-payments']}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+  // The same tree as renderPage, so the page stays mounted across the switch.
+  view.rerender(<MemoryRouter initialEntries={['/checks-payments']}><FeedbackProvider><ChecksPayments />{null}</FeedbackProvider></MemoryRouter>);
   await act(async () => { exported.resolve(new Response('a,b\n', { status: 200, headers: { 'Content-Type': 'text/csv' } })); });
+  await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+  expect(createObjectURL).not.toHaveBeenCalled();
+});
+
+it('refreshes the payment a link opened after it is voided, so its card never shows it as still paid', async () => {
+  let voided = false;
+  const slowLookup = deferred();
+  const paid = payment(3, 'Harbor Supply Demo', { check_status: 'paid', list_status: 'paid', printed_at: '2026-12-10T01:00:00Z', paid_at: '2026-12-11T01:00:00Z', payment_date: '2026-12-11' });
+  const afterVoid = { ...paid, voided: true, voided_at: '2026-12-19T01:00:00Z', void_reason: 'Spoiled', check_status: 'voided', list_status: 'voided' };
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/non_employee_checks/3/void_check') && options?.method === 'POST') {
+      voided = true;
+      return json({ non_employee_check: afterVoid });
+    }
+    // The lookup after the void is slow: the card mustn't show the paid copy meanwhile.
+    if (url.pathname.endsWith('/non_employee_checks/3')) return voided ? slowLookup.promise : json({ non_employee_check: paid });
+    // Under the Active filter the voided payment leaves the list.
+    if (isList(url)) return json(listBody(voided ? [] : [paid]));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments?tab=payments&payment=3');
+  await user.click(await screen.findByRole('button', { name: 'Void' }));
+  await user.type(screen.getByPlaceholderText('Void reason'), 'Spoiled');
+  await user.click(screen.getByRole('button', { name: 'Confirm' }));
+
+  const pinned = await screen.findByRole('region', { name: 'Payment from a link' });
+  await waitFor(() => expect(within(pinned).queryByRole('button', { name: 'Void' })).toBeNull());
+  expect(within(pinned).queryByRole('button', { name: 'Edit' })).toBeNull();
+  expect(within(pinned).getAllByText(/Voided/i).length).toBeGreaterThan(0);
+  // The void form closes with the void, not after the reload.
+  expect(screen.queryByPlaceholderText('Void reason')).toBeNull();
+  await act(async () => { slowLookup.resolve(json({ non_employee_check: afterVoid })); });
+  expect(within(screen.getByRole('region', { name: 'Payment from a link' })).queryByRole('button', { name: 'Void' })).toBeNull();
+});
+
+it('reads the linked payment again when Mark Printed is refused because the payment changed', async () => {
+  let renumbered = false;
+  const draft = payment(3, 'Harbor Supply Demo');
+  const lookups: string[] = [];
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/non_employee_checks/3/mark_printed') && options?.method === 'POST') {
+      renumbered = true;
+      return json({ code: 'check_changed', error: 'Check #4003 (now #4010) changed.', changed: [{ id: 3, shown_number: '4003', current_number: '4010' }] }, 409);
+    }
+    if (url.pathname.endsWith('/non_employee_checks/3')) {
+      lookups.push(renumbered ? 'after' : 'before');
+      return json({ non_employee_check: renumbered ? { ...draft, check_number: '4010' } : draft });
+    }
+    // The list's page no longer holds the linked payment.
+    if (isList(url)) return json(listBody(renumbered ? [] : [draft]));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments?tab=payments&payment=3');
+  await user.click(await screen.findByRole('button', { name: 'Mark Printed' }));
+  await waitFor(() => expect(lookups).toContain('after'));
+  const pinned = await screen.findByRole('region', { name: 'Payment from a link' });
+  expect(within(pinned).getAllByText(/4010/).length).toBeGreaterThan(0);
+});
+
+it('moves focus into the Mark Paid dialog as it opens, and back to Mark Paid when it closes', async () => {
+  const printed = payment(3, 'Harbor Supply Demo', { printed_at: '2026-12-10T01:00:00Z', check_status: 'printed', list_status: 'printed' });
+  handler = (url) => (isList(url) ? json(listBody([printed])) : undefined);
+  renderPage();
+  const trigger = await screen.findByRole('button', { name: 'Mark Paid' });
+  // A scripted click: the button never takes focus, and no animation frame
+  // runs before focus is checked (a background tab may never run one).
+  const frames = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 0);
+  try {
+    act(() => { fireEvent.click(trigger); });
+    const dialog = screen.getByRole('dialog', { name: 'Confirm payment was issued' });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(within(dialog).getByLabelText('Payment date'));
+  } finally {
+    frames.mockRestore();
+  }
+  act(() => { fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' })); });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Mark Paid' })));
+});
+
+it('frees Export on a client switch mid-export, and never saves a payments CSV abandoned by switching away and back', async () => {
+  const exports: Array<ReturnType<typeof deferred>> = [];
+  handler = (url) => {
+    if (url.pathname.endsWith('/non_employee_checks/export')) {
+      const pending = deferred();
+      exports.push(pending);
+      return pending.promise;
+    }
+    if (isList(url)) return json(listBody([payment(1, 'Harbor Supply Demo')]));
+    return undefined;
+  };
+  const createObjectURL = vi.fn(() => 'blob:x');
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: () => undefined }));
+  const user = userEvent.setup();
+  // The same tree as renderPage, so the page stays mounted across the switch.
+  const page = () => <MemoryRouter initialEntries={['/checks-payments']}><FeedbackProvider><ChecksPayments />{null}</FeedbackProvider></MemoryRouter>;
+  const view = renderPage();
+  await screen.findByText('Harbor Supply Demo');
+  await user.click(screen.getByRole('button', { name: /Export CSV/ }));
+  await waitFor(() => expect(exports).toHaveLength(1));
+  expect((screen.getByRole('button', { name: /Exporting/ }) as HTMLButtonElement).disabled).toBe(true);
+
+  // Client B: its Export isn't stuck behind client A's unfinished file.
+  companyState.id = 8;
+  view.rerender(page());
+  await waitFor(() => expect((screen.getByRole('button', { name: /Export CSV/ }) as HTMLButtonElement).disabled).toBe(false));
+
+  // Back to client A: the file asked for before the switch is still not saved.
+  companyState.id = 7;
+  view.rerender(page());
+  await act(async () => { exports[0].resolve(new Response('a,b\n', { status: 200, headers: { 'Content-Type': 'text/csv' } })); });
   await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
   expect(createObjectURL).not.toHaveBeenCalled();
 });

@@ -6,6 +6,23 @@ module Api
   module V1
     module Admin
       class CheckRegisterController < BaseController
+        # The words the register shows for each check's type (web:
+        # sourceLabel in CheckRegister.tsx, PAYMENT_TYPE_LABELS), so the CSV
+        # says "GRT" or "Paycheck" rather than the internal source name.
+        PAYMENT_TYPE_LABELS = {
+          "tax_deposit" => "FIT / Tax deposit",
+          "grt" => "GRT",
+          "estimated_tax" => "Estimated tax",
+          "w1_balance" => "W-1 balance",
+          "swica" => "SWICA",
+          "child_support" => "Child support",
+          "garnishment" => "Garnishment",
+          "vendor" => "Vendor",
+          "reimbursement" => "Reimbursement",
+          "contractor" => "Contractor",
+          "other" => "Other"
+        }.freeze
+
         def index
           render json: { check_register: register }
         rescue ArgumentError => e
@@ -123,12 +140,18 @@ module Api
               event = row[:latest_reconciliation_event]
               csv << sanitize_csv_row([
                 row[:register_date], row[:check_number], row[:payee], format("%.2f", row[:amount]),
-                row[:source_type], row[:status], row[:reconciliation_status], issue_state_label(row), row[:issued_on], row[:issued_by],
+                type_label(row), row[:status], row[:reconciliation_status], issue_state_label(row), row[:issued_on], row[:issued_by],
                 row[:issuance_method], row[:issuance_reference], event&.dig(:effective_on), event&.dig(:evidence_type),
                 event&.dig(:evidence_reference), event&.dig(:reason), row[:previous_check_numbers].join("; ")
               ])
             end
           end
+        end
+
+        def type_label(row)
+          return "Paycheck" if row[:source_type] == "payroll_item"
+
+          PAYMENT_TYPE_LABELS.fetch(row[:check_type].to_s, "Other payment")
         end
 
         # "Planned 2026-12-18", "Printed 2026-12-18" or "Issued 2026-12-18".

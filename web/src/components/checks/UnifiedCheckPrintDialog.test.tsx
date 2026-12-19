@@ -260,8 +260,10 @@ describe('UnifiedCheckPrintDialog', () => {
       const banner = expectHeldButtons(/changed time after this payroll was committed.*An Organization Admin clears it by opening the pay run and recording an approved late-correction plan.*Printing can resume once the hold is cleared/,
         'Printing is paused: payment is on hold for 2 paychecks', 'Select all checks (0 of 2 can print)');
       expect(within(banner).getByText(`Payroll's note: ${STALE}`)).toBeTruthy();
-      // A way forward: a link to the pay run, where the plan is recorded.
-      expect(within(banner).getByRole('link', { name: 'Go to the pay run to clear the hold' }).getAttribute('href')).toBe('/pay-periods/9');
+      // A way forward: a link to the pay run, where the plan is recorded. It
+      // doesn't tell someone who can't clear the hold to clear it.
+      expect(within(banner).getByRole('link', { name: 'Go to the pay run' }).getAttribute('href')).toBe('/pay-periods/9');
+      expect(within(banner).queryByRole('link', { name: /clear the hold/ })).toBeNull();
     });
 
     it('tells someone who can clear a time-changed hold that they can, rather than to ask an admin', async () => {

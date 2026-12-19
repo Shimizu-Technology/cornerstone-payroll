@@ -119,28 +119,27 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
     void load();
   }, [companyId, load, refreshVersion]);
 
-  // The client the register shows now, and whether it is still on screen:
-  // an export that answers after either changed is dropped, never saved.
-  const currentCompany = useRef(companyId);
-  currentCompany.current = companyId;
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
+  // Only the latest export may download or report: a client switch, or
+  // closing the register, abandons the one on its way. Switching away and
+  // back to the same client doesn't revive it.
+  const exportRequest = useRef(0);
+  useEffect(() => () => { exportRequest.current++; }, []);
   useEffect(() => {
     void companyId;
+    exportRequest.current++;
+    setExporting(false);
     setExportError(null);
   }, [companyId]);
 
   const exportCsv = async (): Promise<void> => {
-    const scope = companyId;
+    const request = ++exportRequest.current;
+    const latest = () => request === exportRequest.current;
     setExporting(true);
     setExportError(null);
     try {
       // Every row the filters match, never just this page.
       const result = await checkRegisterApi.exportCsv(filters);
-      if (!mounted.current || scope !== currentCompany.current) return;
+      if (!latest()) return;
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement('a');
       link.href = url;
@@ -148,10 +147,10 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 100);
     } catch (err) {
-      if (!mounted.current || scope !== currentCompany.current) return;
+      if (!latest()) return;
       setExportError(err instanceof Error ? err.message : 'Could not export the check register.');
     } finally {
-      if (mounted.current) setExporting(false);
+      if (latest()) setExporting(false);
     }
   };
 

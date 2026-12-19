@@ -4,7 +4,7 @@ import type { PaymentReleaseReason } from '@/types';
 import { formatDate } from '@/lib/display-date';
 import { stagingFilename } from '../lib/staging';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, FileText, Printer, Search, Trash2 } from 'lucide-react';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
@@ -242,13 +242,17 @@ export function ChecksPayments() {
   const invalidatePreview = useCallback(() => { previewRequest.current++; }, []);
   const currentPreviewCompany = useRef(activeCompanyId);
   currentPreviewCompany.current = activeCompanyId;
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
   const [startingSlot, setStartingSlot] = useState(1);
   const [payingCheck, setPayingCheck] = useState<NonEmployeeCheck | null>(null);
+  // Mark Paid's dialog takes focus as it opens (not a frame later, which a
+  // background tab may never run), and gives it back to the button that
+  // opened it, even when that button wasn't focused (a scripted click).
+  const payingTrigger = useRef<HTMLElement | null>(null);
+  const paymentDateInput = useRef<HTMLInputElement>(null);
+  const payingCheckId = payingCheck?.id ?? null;
+  useLayoutEffect(() => {
+    if (payingCheckId !== null) paymentDateInput.current?.focus();
+  }, [payingCheckId]);
   const [linkingCheck, setLinkingCheck] = useState<NonEmployeeCheck | null>(null);
   const [payrollMatches, setPayrollMatches] = useState<Array<{ payroll_item_id: number; employee_name: string; pay_period_id: number; pay_date: string; check_number: string; net_pay: number }>>([]);
   const [selectedPayrollItemId, setSelectedPayrollItemId] = useState<number | null>(null);
@@ -396,13 +400,21 @@ export function ChecksPayments() {
   const reloadChecks = useCallback((options?: { afterSave?: boolean }) => loadChecksRef.current(options), []);
   // After a saved change: reload the list, totals and linked payment, and
   // say so when the reload fails (the change itself was saved).
+  // The payment a link opened, read again; nothing when no link is open.
+  const reloadLinked = useCallback(async () => { if (focusedPaymentId) await loadLinked(); }, [focusedPaymentId, loadLinked]);
+  // A refused change (someone renumbered or saved the payment meanwhile):
+  // show the list and the linked payment as they are now.
+  const reloadAfterRefusal = useCallback(
+    (options?: { afterSave?: boolean }) => Promise.all([reloadChecks(options).catch(() => undefined), reloadLinked()]),
+    [reloadChecks, reloadLinked],
+  );
   const refreshAfterChange = useCallback(async () => {
     try {
-      await Promise.all([reloadChecks({ afterSave: true }), focusedPaymentId ? loadLinked() : undefined]);
+      await Promise.all([reloadChecks({ afterSave: true }), reloadLinked()]);
     } catch {
       setListWarning('The change was saved, but the list and totals didn’t refresh, so they may be out of date.');
     }
-  }, [focusedPaymentId, loadLinked, reloadChecks]);
+  }, [reloadChecks, reloadLinked]);
 
   // A link opens its payment.
   useEffect(() => {
@@ -663,7 +675,7 @@ export function ChecksPayments() {
       const changed = changedChecksFromError(err);
       if (changed) {
         // Show the check as it is now, so the person reviews the current number before marking it.
-        await reloadChecks({ afterSave: true }).catch(() => undefined);
+        await reloadAfterRefusal({ afterSave: true });
         setError(checkChangedMessage(changed, 'marked printed'));
       } else {
         setError(err instanceof Error ? err.message : 'Failed to mark printed');
@@ -694,7 +706,7 @@ export function ChecksPayments() {
         // Close the dialog and show the payment as saved, so the person
         // confirms the number it has now.
         setPayingCheck(null);
-        await reloadChecks({ afterSave: true }).catch(() => undefined);
+        await reloadAfterRefusal({ afterSave: true });
         setError(checkChangedMessage(changed, 'marked paid'));
       } else {
         setError(err instanceof Error ? err.message : 'Failed to mark payment paid');
@@ -733,6 +745,7 @@ export function ChecksPayments() {
       setLinkingCheck(null);
       const linked = 'Check linked to the payroll check it duplicated. It no longer counts as a separate payment.';
       // The link is saved; a list that fails to reload is a warning, not a failed link.
+      void reloadLinked();
       await reloadChecks({ afterSave: true }).then(() => notify({ tone: 'success', message: linked }), () => notify({ tone: 'warning', message: refreshWarning(linked) }));
     } catch (err) {
       setLinkError(err instanceof Error ? err.message : 'Could not link this check');
@@ -745,18 +758,18 @@ export function ChecksPayments() {
     if (!voidReason.trim() || (check.remittance_settlement_id && !releasedReason) || (check.confirm_destroyed_or_unsent && !confirmedUnsent)) return;
     setBusyId(check.id);
     try {
-      if (check.remittance_settlement_id && releasedReason) {
-        await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim(), { released_reason: releasedReason });
-      } else if (check.confirm_destroyed_or_unsent) {
-        await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim(), { confirmed_destroyed_or_unsent: confirmedUnsent });
-      } else {
-        await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim());
-      }
+      const response = check.remittance_settlement_id && releasedReason
+        ? await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim(), { released_reason: releasedReason })
+        : check.confirm_destroyed_or_unsent
+          ? await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim(), { confirmed_destroyed_or_unsent: confirmedUnsent })
+          : await nonEmployeeChecksApi.voidCheck(check.id, voidReason.trim());
       notify({ tone: 'success', message: 'Check voided.' });
-      refreshRegister();
-      await Promise.all([refreshAfterChange(), loadLiabilities()]);
+      // Shows the voided payment at once, in the list and on a linked
+      // payment's card, while the list, totals and linked payment reload.
+      handleSavedCheck(response.non_employee_check, { refresh: false });
       setVoidingId(null);
       setVoidReason('');
+      await Promise.all([refreshAfterChange(), loadLiabilities()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to void check');
     } finally {
@@ -778,7 +791,7 @@ export function ChecksPayments() {
       // Someone may have voided or printed it meanwhile; show it as it is
       // now (the reload clears older errors, so this one is set after it).
       setConfirmingDeleteId(null);
-      await reloadChecks();
+      await Promise.all([reloadChecks(), reloadLinked()]);
       setError(err instanceof Error ? err.message : 'Failed to delete check');
     } finally {
       setBusyId(null);
@@ -791,6 +804,17 @@ export function ChecksPayments() {
     setPreviewBusyId(null);
     return invalidatePreview;
   }, [activeCompanyId, invalidatePreview]);
+
+  // Only the latest export may download or report: a client switch, or
+  // leaving the page, abandons the one on its way and frees the button.
+  // Switching away and back to the same client doesn't revive it.
+  const exportRequest = useRef(0);
+  useEffect(() => () => { exportRequest.current++; }, []);
+  useEffect(() => {
+    void activeCompanyId;
+    exportRequest.current++;
+    setExporting(false);
+  }, [activeCompanyId]);
 
   const openPreview = async (check: NonEmployeeCheck, voucher = false) => {
     const request = ++previewRequest.current;
@@ -810,7 +834,7 @@ export function ChecksPayments() {
       if (changed) {
         // The check was renumbered or saved since the list showed it: show
         // it as saved, so the person previews the number it has now.
-        await reloadChecks({ afterSave: true }).catch(() => undefined);
+        await reloadAfterRefusal({ afterSave: true });
         if (request === previewRequest.current && scope === currentPreviewCompany.current) setError(checkChangedMessage(changed, voucher ? 'shown' : 'printed'));
       } else {
         setError(err instanceof Error ? err.message : 'Failed to generate PDF');
@@ -830,13 +854,14 @@ export function ChecksPayments() {
 
   // Every payment the filters match, from the server: never just this page.
   const exportPaymentsCsv = async () => {
-    const scope = currentPreviewCompany.current;
+    const request = ++exportRequest.current;
+    const latest = () => request === exportRequest.current;
     setExporting(true);
     try {
       const result = await nonEmployeeChecksApi.exportCsv(listFilters);
       // Another client was chosen, or the page closed, while the file was
       // coming: it is the old client's file, so it isn't saved.
-      if (!mounted.current || scope !== currentPreviewCompany.current) return;
+      if (!latest()) return;
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement('a');
       link.href = url;
@@ -846,10 +871,10 @@ export function ChecksPayments() {
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 100);
     } catch (err) {
-      if (!mounted.current || scope !== currentPreviewCompany.current) return;
+      if (!latest()) return;
       setError(err instanceof Error ? err.message : 'Could not export the payments');
     } finally {
-      if (mounted.current) setExporting(false);
+      if (latest()) setExporting(false);
     }
   };
 
@@ -885,7 +910,8 @@ export function ChecksPayments() {
         {!check.voided && !check.supersession && !check.paid_at && (
           <Button
             size="sm"
-            onClick={() => {
+            onClick={(event) => {
+              payingTrigger.current = event.currentTarget;
               setPayingCheck(check);
               setPaymentDate(check.payment_date || guamBusinessDate());
               setPaymentConfirmation(check.confirmation_number || '');
@@ -1408,14 +1434,14 @@ export function ChecksPayments() {
         </DialogContent>}
       </Dialog>
 
-      <Dialog open={payingCheck !== null} onOpenChange={(open) => { if (!open && busyId === null) setPayingCheck(null); }}>
+      <Dialog open={payingCheck !== null} returnFocusRef={payingTrigger} onOpenChange={(open) => { if (!open && busyId === null) setPayingCheck(null); }}>
         {payingCheck && <DialogContent>
           <DialogHeader>
             <DialogTitle>Confirm payment was issued</DialogTitle>
             <DialogDescription>{formatCurrency(Number(payingCheck.amount))} to {payingCheck.payable_to}{payingCheck.payment_method === 'check' && payingCheck.check_number ? `, check #${payingCheck.check_number}` : ''}. This is the moment connected payroll liabilities will count as paid.</DialogDescription>
           </DialogHeader>
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
-            <Input label="Payment date" type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} />
+            <Input ref={paymentDateInput} label="Payment date" type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} />
             <Input label="Confirmation number" helperText={['ach', 'eftps', 'wire', 'card'].includes(payingCheck.payment_method) ? 'Required for this electronic payment.' : 'Optional reference.'} value={paymentConfirmation} onChange={(event) => setPaymentConfirmation(event.target.value)} />
           </div>
           <div className="mt-4 rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm leading-5 text-warning-900">Confirm only after the check was issued or the electronic transfer succeeded. A prepared payment is not the same as a paid liability.</div>

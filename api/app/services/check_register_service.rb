@@ -238,7 +238,9 @@ class CheckRegisterService
       # Planned, printed, issued and needs-replacement checks are included.
       active_amount: rows.reject { |row| row[:status] == "voided" }.sum { |row| row[:amount] },
       voided_count: rows.count { |row| row[:status] == "voided" },
-      reconciled_count: rows.count { |row| row[:reconciliation_status] == "reconciled" },
+      # Cleared checks only: a voided check is settled for reconciliation,
+      # but it never cleared the bank, and voided_count already counts it.
+      reconciled_count: rows.count { |row| row[:status] == "cleared" },
       outstanding_count: rows.count { |row| row[:reconciliation_status] == "outstanding" },
       action_required_count: rows.count { |row| row[:reconciliation_status] == "action_required" },
       by_status: STATUSES.to_h do |key|
