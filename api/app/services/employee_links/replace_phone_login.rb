@@ -58,6 +58,10 @@ module EmployeeLinks
       subject, result = replace!
       remove_from_clerk(subject)
       result
+    rescue Invite::EarlierLoginRefused => error
+      # Written again now that this transaction rolled back.
+      error.record_audit!
+      raise
     end
 
     private

@@ -20,8 +20,12 @@ module EmployeeLinks
         @audit = audit
       end
 
+      # Each caller records it again once its own transaction rolled back;
+      # it's written once more only when the earlier row didn't survive.
       def record_audit!
-        AuditLog.record!(**@audit)
+        return if @log && AuditLog.exists?(@log.id)
+
+        @log = AuditLog.record!(**@audit)
       rescue StandardError => error
         Rails.logger.warn("[EmployeeLinks::Invite] Couldn't audit a refused invite: #{error.class}")
       end
@@ -31,6 +35,8 @@ module EmployeeLinks
       "Their invite can only go to their earlier login. Ask Cornerstone to confirm the change."
     DIFFERENT_LOGIN_STAFF = "This employee already had an employee app login, and this email belongs to a different login. " \
       "Confirm this is the same person to use it, or invite them to their earlier login."
+    DIFFERENT_LOGIN_OWN = "This employee already had an employee app login, and this email is your own login. " \
+      "Another Cornerstone staff member has to confirm the change."
     EARLIER_LOGIN_CLOSED = "This employee's earlier employee app login was deactivated by an admin. " \
       "Reactivate it under Users first, then invite."
     EARLIER_LOGIN_CLOSED_CLIENT = "This employee's earlier employee app login was deactivated. Ask Cornerstone to invite them."
@@ -98,34 +104,47 @@ module EmployeeLinks
 
     # The login this invite must go to, if any.
     #
-    # A person who already had a login linked to this employee record (or
-    # the record it replaced), in any role, keeps it: ending their access and
-    # changing the email on file doesn't open a new one. That earlier login
-    # comes first, ahead of the M4-3 email guard:
-    # - an email that belongs to one of those earlier logins goes to it;
+    # A person who already had a login linked to this employee record (or a
+    # record it replaced), in any role, keeps it: ending their access and
+    # changing the email on file doesn't open a new one. Those earlier
+    # logins are looked up first, and win over the M4-3 email guard:
+    # - a code resend keeps the login it was already routed to (`current`)
+    #   when that is an earlier login or one staff confirmed;
+    # - an email that belongs to an earlier login goes to it;
     # - an email that belongs to a different login goes there only when
-    #   Cornerstone staff confirmed it as this person; otherwise the invite
-    #   is refused;
-    # - any other email or a printed code goes to the earlier login (a code
-    #   resend keeps the one it was already routed to, `current`), so the
-    #   person signs in with it and no second identity is made.
+    #   Cornerstone staff confirm it as this person (never their own);
+    #   otherwise the invite is refused;
+    # - any other email, or a printed code, goes to the most recent usable
+    #   earlier login, so the person signs in with it and no second
+    #   identity is made.
     # With no earlier login, a login the M4-3 guard confirmed as this
     # person, or else a new sign-up.
     def route_login(current: nil)
       earlier = earlier_logins
-      matched = (check_email! if @delivery == "email")
-      return matched || current if earlier.empty?
+      return (check_email! if @delivery == "email") || current if earlier.empty?
 
-      if matched
-        return audit_route!(matched, "invite_kept_earlier_login", earlier) if earlier.include?(matched)
-        return audit_route!(matched, "invite_routed_to_staff_confirmed_login", earlier) if @staff_confirmed_login
-
-        refuse!(staff_actor? ? DIFFERENT_LOGIN_STAFF : DIFFERENT_LOGIN, "different_login", earlier, matched)
+      if current && usable_login?(current) && (earlier.include?(current) || staff_confirmed_route?(current))
+        return audit_route!(current, "invite_kept_earlier_login", earlier)
       end
 
-      usable = earlier.select { |login| usable_login?(login) }
-      login = (current if current && usable.include?(current)) ||
-        usable.find { |candidate| Reactivate.eligible_login?(candidate, @employee) } || usable.first
+      if @delivery == "email"
+        owner = email_owner
+        if owner && earlier.include?(owner)
+          # The earlier login's own address: only the address checks apply,
+          # not the M4-3 login checks, which are about other people's logins.
+          check_email!(login_identity: false)
+          return audit_route!(owner, "invite_kept_earlier_login", earlier) if usable_login?(owner)
+
+          refuse_closed!(earlier)
+        elsif owner
+          route_to_different_login!(owner, earlier)
+          return audit_route!(owner, "invite_routed_to_staff_confirmed_login", earlier)
+        else
+          check_email!
+        end
+      end
+
+      login = earlier.find { |candidate| usable_login?(candidate) }
       return audit_route!(login, "invite_kept_earlier_login", earlier) if login
 
       # Every earlier login was deactivated by an admin. An employee-only one
@@ -136,7 +155,7 @@ module EmployeeLinks
         return
       end
 
-      refuse!(staff_actor? ? EARLIER_LOGIN_CLOSED : EARLIER_LOGIN_CLOSED_CLIENT, "earlier_login_deactivated", earlier, nil)
+      refuse_closed!(earlier)
     end
 
     private
@@ -164,14 +183,48 @@ module EmployeeLinks
     end
 
     # Every login, in any role (employee-only, client, supervisor or staff),
-    # that had a link to this employee record or the record it replaced:
-    # one the link was activated for, or an accepted one bound to it.
+    # that had a link to this employee record or a record it replaced: one
+    # the link was activated for, or an accepted one bound to it. The most
+    # recently linked first.
     def earlier_logins
-      employee_ids = [ @employee.id, @employee.previous_employee_id ].compact
-      earlier = EmployeeAccountLink.where(employee_id: employee_ids, status: %w[former revoked]).where.not(user_id: nil)
-      User.where(id: earlier.where.not(activated_at: nil).select(:user_id))
-        .or(User.where(id: earlier.select(:user_id), invitation_status: "accepted"))
-        .where.not(clerk_id: nil).order(:id).to_a
+      links = EmployeeAccountLink.where(employee_id: EmployeeLinks.record_chain_ids(@employee),
+        status: %w[active former revoked]).where.not(user_id: nil)
+      logins = User.where(id: links.where.not(activated_at: nil).select(:user_id))
+        .or(User.where(id: links.select(:user_id), invitation_status: "accepted"))
+        .where.not(clerk_id: nil).index_by(&:id)
+      links.order(id: :desc).pluck(:user_id).uniq.filter_map { |id| logins[id] }
+    end
+
+    # The signed-up login that uses the email on file, if any.
+    def email_owner
+      email = EmployeeLinks.normalized_email(@employee.email)
+      return unless email
+
+      User.where(EmployeeContactValidator.normalized_email_node(User.arel_table[:email]).eq(email))
+        .where.not(clerk_id: nil).order(:id).first
+    end
+
+    # A different login than the earlier ones: only Cornerstone staff, for a
+    # login that isn't their own, after confirming it as the same person.
+    def route_to_different_login!(owner, earlier)
+      refuse!(DIFFERENT_LOGIN, "different_login", earlier, owner) unless staff_actor?
+      refuse!(DIFFERENT_LOGIN_OWN, "different_login", earlier, owner) if owner.id == @actor.id
+
+      matched = check_email!
+      return if matched&.id == owner.id && @staff_confirmed_login
+
+      refuse!(DIFFERENT_LOGIN_STAFF, "different_login", earlier, owner)
+    end
+
+    # A code resend's login that staff routed the invite to after confirming
+    # it as this person.
+    def staff_confirmed_route?(login)
+      AuditLog.where(action: "employee_links#invite_routed_to_staff_confirmed_login", record_type: "employees",
+        record_id: @employee.id).where("metadata ->> 'routed_login_id' = ?", login.id.to_s).exists?
+    end
+
+    def refuse_closed!(earlier)
+      refuse!(staff_actor? ? EARLIER_LOGIN_CLOSED : EARLIER_LOGIN_CLOSED_CLIENT, "earlier_login_deactivated", earlier, nil)
     end
 
     # Closed with its last link, an employee-only login reactivates; one
@@ -209,9 +262,10 @@ module EmployeeLinks
 
     # Runs the M4-3 invite guard and routes an address that belongs to a login
     # already confirmed as this person to the claim path.
-    def check_email!
+    def check_email!(login_identity: true)
       validation = EmployeeContactValidator.validate_for_invite(
-        @employee, company: @employee.company, allow_same_person_login: @confirm_same_person_email, actor: @actor
+        @employee, company: @employee.company, allow_same_person_login: @confirm_same_person_email, actor: @actor,
+        check_login_identity: login_identity
       )
       unless validation.valid?
         messages = validation.errors.flat_map do |field, errors|

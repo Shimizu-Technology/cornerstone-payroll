@@ -25,12 +25,13 @@ RSpec.describe "Employee app invites for a person with an earlier login", type: 
   before { enable_employee_app!(company) }
 
   # A login that signed up for or claimed this record, whose access then ended.
-  def earlier_login!(role:, email: "drew@example.net", name: "Drew Lopez", status: "revoked")
-    login = create(:user, role: role, company: company, email: email, name: name, clerk_id: "user_earlier_#{role}",
+  def earlier_login!(role:, email: "drew@example.net", name: "Drew Lopez", status: "revoked", record: employee,
+    clerk_id: "user_earlier_#{role}")
+    login = create(:user, role: role, company: company, email: email, name: name, clerk_id: clerk_id,
       invitation_status: "accepted")
     login.update_columns(active: false, deactivation_reason: "last_employee_link_closed", deactivated_at: 1.day.ago) if role == :portal_employee
     as_staff_in(company) do
-      EmployeeAccountLink.create!(employee: employee, company: company, user: login, status: status, activated_at: 2.days.ago)
+      EmployeeAccountLink.create!(employee: record, company: company, user: login, status: status, activated_at: 2.days.ago)
     end
     login
   end
@@ -104,14 +105,107 @@ RSpec.describe "Employee app invites for a person with an earlier login", type: 
         .to have_attributes(user_id: staff.id)
     end
 
-    it "goes to an earlier login when the email on file is that login's own" do
+    it "goes to an earlier login when the email on file is that login's own, with no confirmation needed" do
       login = earlier_login!(role: :client, email: "drew.work@example.net")
       employee.update!(email: "drew.work@example.net")
 
-      invite = invite!(employee, actor: staff, confirm_same_person_email: true)
+      invite = invite!(employee, actor: manager)
 
       expect(invite.link.claim_user_id).to eq(login.id)
       expect(routing_audits("invite_kept_earlier_login").sole.metadata).to include("routed_login_id" => login.id)
+    end
+
+    it "refuses and audits a manager's own email before the email check asks them to confirm it" do
+      login = earlier_login!(role: :portal_employee)
+      employee.update_columns(first_name: "Casey", last_name: "Manager", email: "casey.manager@example.net")
+
+      expect { invite!(employee, actor: manager) }
+        .to raise_error(EmployeeLinks::Invite::EarlierLoginRefused, EmployeeLinks::Invite::DIFFERENT_LOGIN)
+      expect(routing_audits("invite_refused_earlier_login").sole.metadata)
+        .to include("matched_login_id" => manager.id, "earlier_login_ids" => [ login.id ])
+    end
+
+    it "never lets staff confirm their own login onto a person who had another" do
+      earlier_login!(role: :portal_employee)
+      staff.update_columns(name: "Drew Lopez")
+      employee.update_columns(email: staff.email)
+
+      expect { invite!(employee, actor: staff, confirm_same_person_email: true) }
+        .to raise_error(EmployeeLinks::Invite::EarlierLoginRefused, EmployeeLinks::Invite::DIFFERENT_LOGIN_OWN)
+    end
+
+    it "refuses a different login that can't sign in, even when staff confirm it" do
+      earlier_login!(role: :portal_employee)
+      create(:user, role: :client, company: company, name: "Drew Lopez", email: "drew.work@example.net",
+        clerk_id: "user_drew_closed", invitation_status: "accepted", active: false)
+      employee.update_columns(email: "drew.work@example.net")
+
+      expect { invite!(employee, actor: staff, confirm_same_person_email: true) }.to raise_error(EmployeeLinks::Error)
+      expect(EmployeeAccountLink.where(employee: employee, status: "invited")).to be_empty
+      expect(routing_audits("invite_kept_earlier_login")).to be_empty
+    end
+
+    it "keeps a staff-confirmed login when staff resend the invite as a printed code" do
+      earlier_login!(role: :portal_employee)
+      other = create(:user, role: :client, company: company, name: "Drew Lopez", email: "drew.work@example.net",
+        clerk_id: "user_drew_work", invitation_status: "accepted")
+      employee.update!(email: "drew.work@example.net")
+      invite = invite!(employee, actor: staff, confirm_same_person_email: true)
+
+      resent = as_staff_in(company) { EmployeeLinks::Resend.call(link: invite.link, actor: staff, delivery: "code") }
+
+      expect(resent.link.reload.claim_user_id).to eq(other.id)
+    end
+
+    it "sends a new invite to the most recently linked of several earlier logins" do
+      older = earlier_login!(role: :portal_employee)
+      newer = earlier_login!(role: :client, email: "drew.work@example.net")
+      employee.update!(email: "new.address@example.net")
+
+      invite = invite!(employee, actor: manager)
+
+      expect(invite.link.claim_user_id).to eq(newer.id)
+      expect(routing_audits("invite_kept_earlier_login").sole.metadata["earlier_login_ids"]).to eq([ newer.id, older.id ])
+    end
+
+    it "finds an earlier login across several replaced records (W-2 to 1099 and back)" do
+      first = create(:employee, company: company, first_name: "Drew", last_name: "Lopez", email: "drew@example.net",
+        date_of_birth: Date.new(1991, 3, 4), status: "terminated")
+      middle = create(:employee, :contractor, company: company, first_name: "Drew", last_name: "Lopez",
+        email: "drew@example.net", date_of_birth: Date.new(1991, 3, 4), status: "terminated")
+      middle.update_columns(previous_employee_id: first.id)
+      employee.update_columns(previous_employee_id: middle.id)
+      login = earlier_login!(role: :portal_employee, record: first)
+
+      employee.update!(email: "casey.manager@example.net")
+      expect(EmployeeEmailChangeNotice.where(employee: employee).pluck(:recipient_email)).to eq([ "drew@example.net" ])
+
+      expect { invite!(employee.reload, actor: manager, confirm_same_person_email: true) }
+        .to raise_error(EmployeeLinks::Invite::EarlierLoginRefused)
+      # A fresh read, as the next request would make.
+      employee.reload.update!(email: "new.address@example.net")
+      invite = invite!(employee, actor: manager)
+      expect(invite).to have_attributes(path: "reactivate")
+      expect(invite.link.claim_user_id).to eq(login.id)
+      expect(EmployeeLinks::Reactivate.eligible_login?(login, employee)).to be(true)
+    end
+
+    it "keeps a refusal's audit when an outer transaction rolls back and the caller records it again" do
+      earlier_login!(role: :portal_employee)
+      employee.update_columns(email: "casey.manager@example.net")
+      error = nil
+
+      ApplicationRecord.transaction(requires_new: true) do
+        invite!(employee, actor: manager)
+      rescue EmployeeLinks::Invite::EarlierLoginRefused => refused
+        error = refused
+        raise ActiveRecord::Rollback
+      end
+      expect(routing_audits("invite_refused_earlier_login")).to be_empty
+
+      error.record_audit!
+      error.record_audit!
+      expect(routing_audits("invite_refused_earlier_login").count).to eq(1)
     end
 
     it "refuses a manager's invite when every earlier login was deactivated by an admin" do

@@ -21,7 +21,7 @@ module EmployeeLinks
         user.deactivated_at.present? && user.clerk_id.present? && !user.clerk_id.start_with?("pending_") &&
         user.invitation_status == "accepted" && user.organization&.active? && user.practice_company_id.nil? &&
         EmployeeLinks.demo_login_allowed?(user) &&
-        EmployeeAccountLink.where(user_id: user.id, employee_id: [ employee.id, employee.previous_employee_id ].compact,
+        EmployeeAccountLink.where(user_id: user.id, employee_id: EmployeeLinks.record_chain_ids(employee),
           status: %w[former revoked]).exists?
     end
 
@@ -33,7 +33,7 @@ module EmployeeLinks
         !SessionFence.fenced?(@user, @session) && MfaPolicy.recently_step_up_verified?(@session, user: @user)
     end
 
-    # The earlier link to this same employee record (or the record it
+    # The earlier link to this same employee record (or a record it
     # replaced) is what shows it's the same person.
     def same_person?(link)
       self.class.eligible_login?(@user, link.employee)

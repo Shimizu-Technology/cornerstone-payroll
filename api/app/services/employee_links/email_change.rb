@@ -34,17 +34,19 @@ module EmployeeLinks
       return if EmployeeLinks.normalized_email(from).to_s == EmployeeLinks.normalized_email(to).to_s
 
       revoke_w9_invites!(employee, actor || Current.user) if employee.contractor?
-      # Every link, ended ones included, and those of the record this one
-      # replaced (a W-2/1099 change): a person whose access ended still hears that
-      # their address changed, before anyone can invite the new one.
-      links = EmployeeAccountLink.where(employee_id: employee.id).order(:id).lock.to_a
-      replaced = employee.previous_employee_id ? EmployeeAccountLink.where(employee_id: employee.previous_employee_id).to_a : []
-      return if links.empty? && replaced.empty?
+      links = EmployeeAccountLink.where(employee_id: employee.id).where.not(status: "revoked").order(:id).lock.to_a
+      # Ended links, and every link on the records this one replaced (each
+      # W-2/1099 change), read without a lock: only open invites change
+      # here. A person whose access ended still hears that their address
+      # changed, before anyone can invite the new one.
+      ended = EmployeeAccountLink.where(employee_id: EmployeeLinks.record_chain_ids(employee))
+        .where.not(id: links.map(&:id)).to_a
+      return if links.empty? && ended.empty?
 
       user = actor || Current.user
       audit_actor = change_actor(user)
       now = Time.current
-      recipients = notice_recipients(links + replaced, from, to)
+      recipients = notice_recipients(links + ended, from, to)
       EmployeeLinks.side_effect_audit do
         closed = links.select(&:invited?).each { |link| close_invite!(link, now, user, audit_actor) }
         record_audit!(employee, from, to, closed, user, audit_actor, recipients)

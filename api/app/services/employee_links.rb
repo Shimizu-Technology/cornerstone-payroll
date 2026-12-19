@@ -328,6 +328,21 @@ module EmployeeLinks
     AuditActor.system_job("Employee app sign-up check")
   end
 
+  RECORD_CHAIN_LIMIT = 20
+
+  # This employee record and every record it replaced (each W-2/1099 change
+  # makes a new record pointing at the one before), newest first. Capped,
+  # and stops at a repeat, so a broken chain can't loop.
+  def self.record_chain_ids(employee)
+    ids = [ employee.id ]
+    previous_id = employee.previous_employee_id
+    while previous_id && !ids.include?(previous_id) && ids.size < RECORD_CHAIN_LIMIT
+      ids << previous_id
+      previous_id = Employee.where(id: previous_id, company_id: employee.company_id).pick(:previous_employee_id)
+    end
+    ids.compact
+  end
+
   def self.normalized_email(value)
     EmployeeContactValidator.normalize_email(value)
   end
