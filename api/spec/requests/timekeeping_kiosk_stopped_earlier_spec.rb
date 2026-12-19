@@ -212,18 +212,6 @@ RSpec.describe "Kiosk I stopped earlier", type: :request do
 
         _, event = read.call(next_day_id)
         expect(event["summary"]).to eq("Worker-entered clock-out (recorded at 7:15 AM on Thu, Dec 10)")
-
-        # A note with no time change is not a time edit.
-        revision = shift["source_revision"]
-        post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/corrections", headers: admin_headers, params: {
-          action_key: "note-only", reason: "Just a note",
-          corrected_clocked_in_at: shift.dig("effective", "clocked_in_at"), corrected_clocked_out_at: shift.dig("effective", "clocked_out_at"),
-          expected_correction_revision: revision["correction_revision"], expected_decision_number: revision["decision_number"],
-          expected_revision_token: revision["revision_token"]
-        }.to_json
-        expect(response).to have_http_status(:unprocessable_content), response.body
-        expect(response.parsed_body["code"]).to eq("no_time_changes")
-        in_company { expect(TimekeepingShiftCorrection.where(shift_id: shift_id)).to be_empty }
       end
     end
 

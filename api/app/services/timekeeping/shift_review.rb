@@ -1489,14 +1489,6 @@ module Timekeeping
           raise ValidationError.new("invalid_break_seconds", "Total break duration cannot exceed the corrected shift duration.")
         end
 
-        prior_effective = effective_shift_values(shift, latest_correction, now: now, breaks: breaks)
-        # A note alone is not a time edit: it would mark the shift edited for good.
-        if in_at == prior_effective[:clocked_in_at] && out_at == prior_effective[:clocked_out_at] &&
-            resolved_paid == prior_effective[:paid_break_seconds] && resolved_unpaid == prior_effective[:unpaid_break_seconds] &&
-            meal_intervals.map(&:as_stored) == self.class.meal_intervals_from(latest_correction).map(&:as_stored)
-          raise ValidationError.new("no_time_changes", "No time or break changed. Change one before saving a time edit, or save your note with the review decision.")
-        end
-
         in_cal = resolve_calendar(locked_company.id, in_at)
         out_work_date = PayrollBusinessClock.date_for(out_at)
         # The time it moves from and the time it moves to both count.
@@ -1572,6 +1564,8 @@ module Timekeeping
           work_dates: [ latest_correction ? latest_correction.corrected_clock_in_work_date : shift.clock_in_work_date, in_cal[:work_date] ],
           acknowledged: export_acknowledged
         )
+
+        prior_effective = effective_shift_values(shift, latest_correction, now: now, breaks: breaks)
 
         review_group ||= unassigned_audit_group!(locked_company, fresh_actor)
         correction = TimekeepingShiftCorrection.create!(
