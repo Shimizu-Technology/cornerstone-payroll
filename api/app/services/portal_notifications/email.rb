@@ -23,7 +23,7 @@ module PortalNotifications
     PAYROLL_REVIEW_EVENTS = %w[payroll_review_published payroll_review_decided].freeze
 
     CATALOG_COPY = {
-      "w4_renewal_reminder" => [ "Renew your Form W-4", "Give your employer a new Form W-4 to renew your exemption." ],
+      "w4_renewal_reminder" => [ "Form W-4 exemption ending", "Your exemption from withholding ends unless your employer receives a new Form W-4." ],
       "w4_lapsed" => [ "Form W-4 renewal missed", "Withholding started because no new Form W-4 arrived." ],
       "w4_renewal_client" => [ "Form W-4 renewals due", "Open the renewal list to see which employees need to submit a new form." ],
       "w4_renewal_staff" => [ "Form W-4 renewals due", "Open the renewal list to see which employees need to submit a new form." ],
@@ -317,7 +317,7 @@ module PortalNotifications
         details = [ "Withholding #{verb} on #{effective_on.strftime('%b %-d, %Y')} because no new Form W-4 arrived." ]
       elsif events.one? && event.event_type == "w4_renewal_reminder" && event.metadata["deadline"]
         date = Date.iso8601(event.metadata.fetch("deadline")).strftime("%b %-d, %Y")
-        details = [ "Give your employer a new Form W-4 by #{date} to renew your exemption." ]
+        details = [ "Your exemption from withholding ends unless your employer receives a new Form W-4 by #{date}." ]
       elsif events.one? && event.event_type == "w4_status_changed" && event.metadata["status"] == "pending"
         name = safe_display_text(event.subject.employee.full_name)
         name = nil if HrTaskEvidence.normalize_for_scan(name)&.match?(HrTaskEvidence::SSN_PATTERN)
