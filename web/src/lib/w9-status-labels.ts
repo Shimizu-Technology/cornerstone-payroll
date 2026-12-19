@@ -6,6 +6,7 @@ export const statusLabels: Record<W9ReviewRow['status'], string> = {
   applied_for_pending_tin: 'Applied For — TIN pending',
   rejected: 'W-9 marked invalid',
   superseded: 'Superseded',
+  quarantined: 'Reached the wrong person',
 };
 
 export const inviteStatusLabels: Record<W9InviteSummary['status'], string> = {

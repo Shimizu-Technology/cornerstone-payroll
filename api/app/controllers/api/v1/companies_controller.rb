@@ -189,7 +189,7 @@ module Api
       def employee_counts_by_company(company_ids, active_only: false)
         return {} if company_ids.empty?
 
-        scope = Employee.where(company_id: company_ids)
+        scope = Employee.where(company_id: company_ids).not_w9_intake
         scope = scope.active if active_only
         scope.group(:company_id).count
       end

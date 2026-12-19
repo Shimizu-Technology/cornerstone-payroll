@@ -75,6 +75,7 @@ describe('ContractorW9Section', () => {
               expires_at: '2027-01-01T00:00:00Z',
               completed_at: null,
               access_events_count: 1,
+              revoke_reason: null,
               delivery_status: 'delivered',
               delivery_status_at: '2026-12-18T01:00:00Z',
               bounce_type: null,
@@ -89,6 +90,7 @@ describe('ContractorW9Section', () => {
               expires_at: '2026-12-31T00:00:00Z',
               completed_at: null,
               access_events_count: 1,
+              revoke_reason: null,
               delivery_status: 'delayed',
               delivery_status_at: '2026-12-17T01:00:00Z',
               bounce_type: null,
@@ -103,6 +105,7 @@ describe('ContractorW9Section', () => {
               expires_at: '2026-12-30T00:00:00Z',
               completed_at: null,
               access_events_count: 1,
+              revoke_reason: null,
               delivery_status: 'bounced',
               delivery_status_at: '2026-12-16T01:00:00Z',
               bounce_type: 'Permanent',
@@ -117,6 +120,7 @@ describe('ContractorW9Section', () => {
               expires_at: '2026-12-29T00:00:00Z',
               completed_at: null,
               access_events_count: 1,
+              revoke_reason: null,
               delivery_status: 'complained',
               delivery_status_at: '2026-12-15T01:00:00Z',
               bounce_type: null,
@@ -131,6 +135,7 @@ describe('ContractorW9Section', () => {
               expires_at: '2026-12-28T00:00:00Z',
               completed_at: null,
               access_events_count: 1,
+              revoke_reason: null,
               delivery_status: 'failed',
               delivery_status_at: '2026-12-14T01:00:00Z',
               bounce_type: null,
@@ -171,6 +176,7 @@ describe('ContractorW9Section', () => {
           expires_at: '2027-01-01T01:00:00Z',
           completed_at: null,
           access_events_count: 1,
+          revoke_reason: null,
           delivery_status: 'bounced',
           delivery_status_at: '2026-12-18T02:00:00Z',
           bounce_type: 'Permanent',
@@ -203,6 +209,7 @@ describe('ContractorW9Section', () => {
           expires_at: '2027-01-01T01:00:00Z',
           completed_at: null,
           access_events_count: 1,
+          revoke_reason: null,
           delivery_status: 'complained',
           delivery_status_at: '2026-12-18T02:00:00Z',
           bounce_type: null,
@@ -235,6 +242,7 @@ describe('ContractorW9Section', () => {
         expires_at: '2027-01-01T01:00:00Z',
         completed_at: null,
         access_events_count: 1,
+        revoke_reason: null,
         delivery_status: deliveryStatus,
         delivery_status_at: '2026-12-18T01:00:01Z',
         bounce_type: deliveryStatus === 'bounced' ? 'Permanent' : null,
@@ -265,6 +273,7 @@ describe('ContractorW9Section', () => {
           expires_at: '2027-01-01T01:00:00Z',
           completed_at: null,
           access_events_count: 1,
+          revoke_reason: null,
           delivery_status: 'bounced',
           delivery_status_at: '2026-12-18T02:00:00Z',
           bounce_type: 'Permanent',
@@ -279,4 +288,32 @@ describe('ContractorW9Section', () => {
     expect(await screen.findByText('Email · Bounced')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Send digital W-9 request' })).toBeNull();
   });
+});
+
+it.each([
+  { reason: 'recipient_reported', shown: true },
+  { reason: 'reissued', shown: false },
+])('tells the sender when the last link was stopped as $reason: $shown', async ({ reason, shown }) => {
+  vi.spyOn(contractorW9Api, 'get').mockResolvedValue({ data: {
+    employee_id: 1,
+    w9_on_file: false,
+    recipient_email_default: 'casey@example.test',
+    paper_uploads_enabled: false,
+    can_invite: true,
+    ceremony_gate_blocked: false,
+    can_upload_paper: false,
+    can_download_paper: false,
+    paper_retention_notice: '',
+    invites: [{
+      id: 3, status: 'revoked', masked_email: 'c***y@example.test', email_binding_confirmed_at: '2026-12-03T00:00:00Z',
+      expires_at: '2026-12-10T00:00:00Z', completed_at: null, access_events_count: 2, revoke_reason: reason,
+      created_at: '2026-12-03T00:00:00Z',
+    }],
+    submissions: [],
+  } });
+
+  render(<MemoryRouter><ContractorW9Section companyId={1} employeeId={1} audience="staff" /></MemoryRouter>);
+
+  await screen.findByRole('button', { name: 'Send digital W-9 request' });
+  expect(screen.queryAllByText(/reached the wrong person/)).toHaveLength(shown ? 1 : 0);
 });

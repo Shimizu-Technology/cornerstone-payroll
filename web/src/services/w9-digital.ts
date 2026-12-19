@@ -1,5 +1,6 @@
 import api, { ApiError } from '@/services/api';
 import type { FormReviewAudience, FormReviewPermissions } from '@/services/w4-reviews';
+import type { ContractorOnboardingState } from '@/services/onboarding-requests';
 import { trackedFetch } from '@/lib/tracked-fetch';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api/v1').replace(/\/+$/, '');
@@ -25,28 +26,15 @@ export interface W9Ceremony {
   status: 'draft' | 'approved';
 }
 
-export interface PublicW9InviteInfo {
+/** What the emailed code unlocks. Nothing here is returned before it. */
+export interface PublicW9Request {
   company_name: string;
   demo_company: boolean;
-  masked_email: string;
-  expires_at: string;
-  otp_verified: boolean;
-  otp_locked_out: boolean;
   form_revision: string;
   form_label: string;
   official_form_url: string;
   paper_alternative_notice: string;
   ceremony: W9Ceremony;
-}
-
-export interface W9Prefill {
-  line1_name?: string | null;
-  line2_business_name?: string | null;
-  line3a_tax_classification?: W9TaxClassification;
-  line5_address?: string | null;
-  line6_city?: string | null;
-  line6_state?: string | null;
-  line6_zip?: string | null;
 }
 
 export interface W9EntryInput {
@@ -106,6 +94,7 @@ export interface W9InviteSummary {
   expires_at: string;
   completed_at: string | null;
   access_events_count: number;
+  revoke_reason: string | null;
   created_at: string;
   delivery_status?: W9InviteDeliveryStatus;
   delivery_status_at?: string | null;
@@ -146,6 +135,8 @@ export interface ContractorW9Overview {
   paper_retention_notice: string;
   invites: W9InviteSummary[];
   submissions: W9SubmissionSummary[];
+  /** Onboarding requests state; absent while hr.form_requests is off. */
+  onboarding?: ContractorOnboardingState;
 }
 
 export interface W9ReviewRow {
@@ -153,7 +144,7 @@ export interface W9ReviewRow {
   employee_id: number;
   employee_name: string;
   company_name: string;
-  status: 'pending' | 'applied' | 'applied_for_pending_tin' | 'rejected' | 'superseded';
+  status: 'pending' | 'applied' | 'applied_for_pending_tin' | 'rejected' | 'superseded' | 'quarantined';
   source: 'contractor_esigned' | 'paper_upload';
   form_revision: string;
   received_on: string;
@@ -178,6 +169,8 @@ export interface W9ReviewDetail extends W9ReviewRow {
   proposed_name?: W9NameFields | null;
   paper_profile?: { name: string; masked_tin: string | null; address: string; version: string } | null;
   can_review: boolean;
+  /** "This reached the wrong person" is offered (pending, and allowed). */
+  can_quarantine?: boolean;
   /** False when this reviewer may open the form but Cornerstone must apply it. */
   can_apply?: boolean;
   apply_blocked_reason?: string | null;
@@ -225,62 +218,50 @@ export interface W9ReviewDetail extends W9ReviewRow {
   comparison: { label: string; before: string; after: string }[];
 }
 
-async function publicRequest<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
-  const response = await trackedFetch(`${API_BASE}${path}`, {
-    ...init,
+type W9LinkCredential = { 'X-W9-Link-Session': string } | { 'X-W9-Session-Token': string };
+
+async function publicRequest<T>(action: string, body: unknown, credential?: W9LinkCredential): Promise<T> {
+  const response = await trackedFetch(`${API_BASE}/public/w9_invites/${action}`, {
+    method: 'POST',
     cache: 'no-store',
     referrerPolicy: 'no-referrer',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'X-W9-Invite-Token': token,
-      ...(init.headers || {}),
-    },
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...credential },
+    body: JSON.stringify(body),
   });
-  const body = await response.json().catch(() => null) as Record<string, unknown> | null;
+  const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
   if (!response.ok) {
-    const msg = typeof body?.error === 'string'
-      ? body.error
-      : typeof body?.message === 'string'
-        ? body.message
+    const msg = typeof payload?.error === 'string'
+      ? payload.error
+      : typeof payload?.message === 'string'
+        ? payload.message
         : 'The request could not be completed.';
-    throw new ApiError(msg, response.status, undefined, body ?? undefined);
+    throw new ApiError(msg, response.status, undefined, payload ?? undefined);
   }
-  return body as T;
+  return payload as T;
 }
 
+// The emailed token is only ever sent by `exchange`, in the body. Its link
+// session sends and checks the code, and the code's session does the rest.
 export const publicW9Api = {
-  getInvite: (token: string, signal?: AbortSignal) =>
-    publicRequest<{ data: PublicW9InviteInfo }>('/public/w9_invites', token, { method: 'GET', signal }),
-  sendOtp: (token: string) =>
-    publicRequest<{ data: { masked_email: string; otp_expires_at: string } }>('/public/w9_invites/send_otp', token, { method: 'POST', body: '{}' }),
-  verifyOtp: (token: string, code: string) =>
-    publicRequest<{ data: { session_token: string; verified_at: string; prefill: W9Prefill } }>('/public/w9_invites/verify_otp', token, {
-      method: 'POST',
-      body: JSON.stringify({ code }),
-    }),
-  recordStep: (token: string, sessionToken: string, step: string) =>
-    publicRequest<{ data: { recorded: boolean } }>('/public/w9_invites/step', token, {
-      method: 'POST',
-      headers: { 'X-W9-Session-Token': sessionToken },
-      body: JSON.stringify({ step }),
-    }),
-  preview: (token: string, sessionToken: string, w9: W9EntryInput) =>
-    publicRequest<{ data: W9PreviewData }>('/public/w9_invites/preview', token, {
-      method: 'POST',
-      headers: { 'X-W9-Session-Token': sessionToken },
-      body: JSON.stringify({ w9 }),
-    }),
+  exchange: (token: string) =>
+    publicRequest<{ data: { state: 'ready'; link_session: string } }>('exchange', { token }),
+  sendOtp: (linkSession: string) =>
+    publicRequest<{ data: { state: 'code_sent' } }>('send_otp', {}, { 'X-W9-Link-Session': linkSession }),
+  verifyOtp: (linkSession: string, code: string) =>
+    publicRequest<{ data: { session_token: string; verified_at: string; request: PublicW9Request; prefill: { line1_name: string | null } } }>(
+      'verify_otp', { code }, { 'X-W9-Link-Session': linkSession },
+    ),
+  notMeantForMe: (linkSession: string) =>
+    publicRequest<{ data: { state: 'stopped' } }>('not_meant_for_me', {}, { 'X-W9-Link-Session': linkSession }),
+  recordStep: (sessionToken: string, step: string) =>
+    publicRequest<{ data: { recorded: boolean } }>('step', { step }, { 'X-W9-Session-Token': sessionToken }),
+  preview: (sessionToken: string, w9: W9EntryInput) =>
+    publicRequest<{ data: W9PreviewData }>('preview', { w9 }, { 'X-W9-Session-Token': sessionToken }),
   sign: (
-    token: string,
     sessionToken: string,
     payload: { w9: W9EntryInput; payload_sha256: string; preview_token: string; typed_name: string; signer_title?: string; ceremony_version_id: number },
   ) =>
-    publicRequest<{ data: W9SignReceipt }>('/public/w9_invites/sign', token, {
-      method: 'POST',
-      headers: { 'X-W9-Session-Token': sessionToken },
-      body: JSON.stringify(payload),
-    }),
+    publicRequest<{ data: W9SignReceipt }>('sign', payload, { 'X-W9-Session-Token': sessionToken }),
 };
 
 export const contractorW9Api = {
@@ -341,6 +322,9 @@ export function w9ReviewsApiFor(audience: FormReviewAudience) {
     /** A client manager must give a reason; it is kept in the audit log. */
     agencyCopy: (companyId: number, id: number, reason?: string) =>
       api.postBlob(`${reviewsRoot}/${id}/agency_copy`, reason ? { reason } : {}, { companyId }),
+    /** "This reached the wrong person": closes the W-9 to everyone (spec v5 §8.4). */
+    quarantine: (companyId: number, id: number) =>
+      api.post<{ data: { id: number; employee_id: number; status: 'quarantined' } }>(`${reviewsRoot}/${id}/quarantine`, {}, { companyId }),
   };
 }
 

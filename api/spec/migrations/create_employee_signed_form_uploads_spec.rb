@@ -5,6 +5,7 @@ require Rails.root.join("db/migrate/20261202140100_create_employee_signed_form_u
 require Rails.root.join("db/migrate/20261202160000_add_corrects_election_to_employee_w4_elections")
 require Rails.root.join("db/migrate/20261202180100_create_digital_w9_tables")
 require Rails.root.join("db/migrate/20261206220000_create_employee_signed_form_upload_scans")
+require Rails.root.join("db/migrate/20261219200000_add_onboarding_form_requests_and_w9_intake")
 
 RSpec.describe CreateEmployeeSignedFormUploads do
   [ false, true ].each do |enforced|
@@ -17,6 +18,9 @@ RSpec.describe CreateEmployeeSignedFormUploads do
 
         # Later FKs rely on employee_signed_form_uploads and the same-worker index this migration owns.
         w9_tables = CreateDigitalW9Tables.new
+        # onboarding_form_requests references the W-9 invites, so it comes off first and goes back last.
+        onboarding_requests = AddOnboardingFormRequestsAndW9Intake.new
+        onboarding_requests.suppress_messages { onboarding_requests.down }
         w9_tables.suppress_messages { w9_tables.down }
         AddCorrectsElectionToEmployeeW4Elections.new.down
         CreateEmployeeSignedFormUploadScans.new.down
@@ -27,6 +31,7 @@ RSpec.describe CreateEmployeeSignedFormUploads do
         CreateEmployeeSignedFormUploadScans.new.up
         AddCorrectsElectionToEmployeeW4Elections.new.up
         w9_tables.suppress_messages { w9_tables.up }
+        onboarding_requests.suppress_messages { onboarding_requests.up }
         expect(connection.table_exists?(:employee_signed_form_uploads)).to be(true)
         expect(DatabaseIntegrity.verify!(connection)).to be(true)
 

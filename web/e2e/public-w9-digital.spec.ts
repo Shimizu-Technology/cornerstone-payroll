@@ -16,6 +16,7 @@ for (const width of [390, 1280]) {
     const signedIn = width === 1280;
     let previewCalled = 0;
     let signCalled = 0;
+    let sendCalled = 0;
 
     await page.route('**/api/v1/auth/me', (route) => signedIn
       ? route.fulfill({ json: { user: {
@@ -28,40 +29,18 @@ for (const width of [390, 1280]) {
       const request = route.request();
       const path = new URL(request.url()).pathname;
 
-      expect(request.headers()['x-w9-invite-token']).toBe('tok-w9-demo');
+      expect(request.method()).toBe('POST');
       expect(request.url()).not.toContain('tok-w9-demo');
-      if (path.endsWith('/w9_invites')) {
-        return route.fulfill({
-          json: {
-            data: {
-              company_name: 'Harbor Synthetic Co',
-              demo_company: false,
-              masked_email: 'c***y@example.test',
-              expires_at: '2026-12-10T00:00:00Z',
-              otp_locked_out: false,
-              form_revision: '2024-03',
-              form_label: 'Form W-9 (Rev. March 2024)',
-              official_form_url: 'https://www.irs.gov/pub/irs-pdf/fw9.pdf',
-              paper_alternative_notice: 'Electronic Form W-9 signing is optional. You may provide a paper Form W-9 instead.',
-              ceremony: {
-                id: 7,
-                version: '2024-03-approved-1',
-                form_revision: '2024-03',
-                certification_text:
-                  'Under penalties of perjury, I certify that:\n1. The number shown on this form is my correct taxpayer identification number.\n2. I am not subject to backup withholding.\n3. I am a U.S. citizen or other U.S. person.\n4. The FATCA code(s) entered on this form (if any) are correct.',
-                program_notice: 'Electronic Form W-9 signing is optional. You may provide a paper Form W-9 instead.',
-                digest: 'a'.repeat(64),
-                status: 'approved',
-              },
-            },
-          },
-        });
+      if (path.endsWith('/exchange')) {
+        expect(request.postDataJSON()).toEqual({ token: 'tok-w9-demo' });
+        return route.fulfill({ json: { data: { state: 'ready', link_session: 'w9-link-session-demo' } } });
       }
+      expect(JSON.stringify(request.headers()) + (request.postData() ?? '')).not.toContain('tok-w9-demo');
 
       if (path.endsWith('/send_otp')) {
-        return route.fulfill({
-          json: { data: { masked_email: 'c***y@example.test', otp_expires_at: '2026-12-03T00:15:00Z' } },
-        });
+        sendCalled += 1;
+        expect(request.headers()['x-w9-link-session']).toBe('w9-link-session-demo');
+        return route.fulfill({ json: { data: { state: 'code_sent' } } });
       }
 
       if (path.endsWith('/verify_otp')) {
@@ -71,15 +50,25 @@ for (const width of [390, 1280]) {
             data: {
               session_token: 'w9-session-demo',
               verified_at: '2026-12-03T00:01:00Z',
-              prefill: {
-                line1_name: 'Casey Synthetic',
-                line2_business_name: 'Island Design Studio',
-                line3a_tax_classification: 'individual_sole_proprietor',
-                line5_address: '100 Marine Corps Dr',
-                line6_city: 'Tamuning',
-                line6_state: 'GU',
-                line6_zip: '96913',
+              request: {
+                company_name: 'Harbor Synthetic Co',
+                demo_company: false,
+                form_revision: '2024-03',
+                form_label: 'Form W-9 (Rev. March 2024)',
+                official_form_url: 'https://www.irs.gov/pub/irs-pdf/fw9.pdf',
+                paper_alternative_notice: 'Electronic Form W-9 signing is optional. You may provide a paper Form W-9 instead.',
+                ceremony: {
+                  id: 7,
+                  version: '2024-03-approved-1',
+                  form_revision: '2024-03',
+                  certification_text:
+                    'Under penalties of perjury, I certify that:\n1. The number shown on this form is my correct taxpayer identification number.\n2. I am not subject to backup withholding.\n3. I am a U.S. citizen or other U.S. person.\n4. The FATCA code(s) entered on this form (if any) are correct.',
+                  program_notice: 'Electronic Form W-9 signing is optional. You may provide a paper Form W-9 instead.',
+                  digest: 'a'.repeat(64),
+                  status: 'approved',
+                },
               },
+              prefill: { line1_name: 'Casey Synthetic' },
             },
           },
         });
@@ -169,13 +158,16 @@ for (const width of [390, 1280]) {
     const authResponse = page.waitForResponse('**/api/v1/auth/me');
     await page.goto('/w9#t=tok-w9-demo');
     expect((await authResponse).status()).toBe(signedIn ? 200 : 401);
-    await expect(page.getByText('Harbor Synthetic Co')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Send code' })).toBeVisible();
+    expect(new URL(page.url()).hash).toBe('');
+    expect(sendCalled).toBe(0);
+    await expect(page.locator('body')).not.toContainText('Harbor Synthetic Co');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
     await checkAccessibility(page);
 
     // Step 0: Email OTP
-    await page.getByRole('button', { name: 'Send 6-digit verification code' }).click();
+    await page.getByRole('button', { name: 'Send code' }).click();
     await page.getByLabel('6-digit verification code').fill('246810');
     await page.getByRole('button', { name: 'Verify code & continue' }).click();
 
@@ -189,6 +181,9 @@ for (const width of [390, 1280]) {
 
     // Step 2: Address & Part I TIN (ITIN)
     await expect(page.getByText('Step 2: Address & Part I Taxpayer Identification Number')).toBeVisible();
+    await page.getByLabel(/Line 5 — Address/).fill('100 Marine Corps Dr');
+    await page.getByLabel('Line 6 — City').fill('Tamuning');
+    await page.getByLabel('ZIP code').fill('96913');
     await page.getByLabel('TIN type').selectOption('itin');
     const tinInput = page.getByLabel('ITIN (9XX-XX-XXXX)');
     await expect(tinInput).toHaveAttribute('inputmode', 'numeric');
@@ -222,7 +217,7 @@ for (const width of [390, 1280]) {
     await page.getByRole('button', { name: 'Sign Form W-9' }).click();
 
     await page.getByRole('button', { name: 'Verify email again' }).click();
-    await page.getByRole('button', { name: 'Send 6-digit verification code' }).click();
+    await page.getByRole('button', { name: 'Send code' }).click();
     await page.getByLabel('6-digit verification code').fill('246810');
     await page.getByRole('button', { name: 'Verify code & continue' }).click();
     await expect(page.getByLabel(/Yes — I am a U.S. citizen/i)).toBeChecked();
@@ -237,6 +232,40 @@ for (const width of [390, 1280]) {
     expect(previewCalled).toBe(2);
     expect(signCalled).toBe(2);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+
+  test(`a misdirected W-9 link stops in two steps at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    let stopped = 0;
+    await page.route('**/api/v1/auth/me', (route) => route.fulfill({ status: 401, json: { error: 'Not signed in' } }));
+    await page.route('**/api/v1/public/w9_invites/*', (route) => {
+      const action = new URL(route.request().url()).pathname.split('/').pop();
+      if (action === 'exchange' && !stopped) {
+        return route.fulfill({ json: { data: { state: 'ready', link_session: 'w9-link-session-demo' } } });
+      }
+      if (action === 'not_meant_for_me') {
+        stopped += 1;
+        return route.fulfill({ json: { data: { state: 'stopped' } } });
+      }
+      return route.fulfill({ status: 404, json: { error: "This Form W-9 link can't be used.", code: 'link_unavailable' } });
+    });
+
+    await page.goto('/w9#t=tok-w9-demo');
+    await page.getByRole('button', { name: "This wasn't meant for me" }).click();
+    expect(stopped).toBe(0);
+    await checkAccessibility(page);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.getByRole('button', { name: 'Confirm' }).click();
+    await expect(page.getByText(/This link is stopped/)).toBeVisible();
+    expect(stopped).toBe(1);
+    await checkAccessibility(page);
+
+    // A reload has no token, and the link itself no longer opens.
+    await page.reload();
+    await expect(page.getByText('Open the link in your email again to continue.')).toBeVisible();
+    await page.goto('/w9#t=tok-w9-demo');
+    await expect(page.getByRole('alert')).toContainText("This Form W-9 link can't be used.");
+    await checkAccessibility(page);
   });
 
   test(`staff apply and invalidate a W-9 review at ${width}px`, async ({ page }) => {

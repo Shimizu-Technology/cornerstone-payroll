@@ -21,6 +21,7 @@ import {
   validateSignedFormFileClientSide,
 } from '@/services/signed-form-uploads';
 import { contractorW9Api, type ContractorW9Overview } from '@/services/w9-digital';
+import { W9IntakePanel } from './W9IntakePanel';
 
 interface ContractorW9SectionProps {
   companyId: number;
@@ -28,6 +29,8 @@ interface ContractorW9SectionProps {
   audience: 'staff' | 'client';
   readOnly?: boolean;
   defaultEmail?: string | null;
+  /** Called after Engage or Close intake, so the page can reload the worker. */
+  onEmployeeChanged?: () => void;
 }
 
 const msg = (err: unknown) => (err instanceof Error ? err.message : 'The request could not be completed.');
@@ -38,6 +41,7 @@ export function ContractorW9Section({
   audience,
   readOnly = false,
   defaultEmail,
+  onEmployeeChanged,
 }: ContractorW9SectionProps) {
   const [overview, setOverview] = useState<ContractorW9Overview>();
   const [loading, setLoading] = useState(true);
@@ -185,7 +189,20 @@ export function ContractorW9Section({
 
       {overview && (
         <div className="space-y-4">
-          {!readOnly && (
+          {overview.onboarding && (
+            <W9IntakePanel
+              companyId={companyId}
+              employeeId={employeeId}
+              audience={audience}
+              onboarding={overview.onboarding}
+              readOnly={readOnly}
+              onChanged={async () => {
+                await load();
+                onEmployeeChanged?.();
+              }}
+            />
+          )}
+          {!readOnly && !overview.onboarding?.w9_intake?.closed_at && (
             <div className="rounded-xl border border-neutral-200 p-4 space-y-3">
               <div className="flex items-center gap-2">
                 <Send className="h-4 w-4 text-primary-700" />
@@ -197,6 +214,11 @@ export function ContractorW9Section({
                 </Alert>
               ) : (
                 <div className="space-y-3">
+                  {overview.invites[0]?.revoke_reason === 'recipient_reported' && (
+                    <Alert tone="warning">
+                      The last W-9 link reached the wrong person, so it was stopped. Check the contractor&apos;s email with them before you send a new one.
+                    </Alert>
+                  )}
                   <Input
                     label="Contractor email"
                     name="w9_recipient_email"

@@ -32,8 +32,8 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
       company: company, employee: target_contractor, actor: admin,
       recipient_email: target_contractor.email, email_binding_confirmed: true
     ).invite
-    otp = W9InviteService.send_otp!(invite: invite)
-    verified = W9InviteService.verify_otp!(invite: invite, code: otp)
+    otp = send_w9_code!(invite)
+    verified = verify_w9_code!(invite, otp)
     args = {
       company: company, employee: target_contractor, entries: entries,
       ceremony_version_id: ceremony.id, invite: verified.invite,
@@ -315,8 +315,9 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
       ceremony = create_approved_w9_ceremony!
       invite = W9InviteService.create!(company: company, employee: contractor, actor: admin,
         recipient_email: contractor.email, email_binding_confirmed: true).invite
-      code = W9InviteService.send_otp!(invite: invite)
-      W9InviteService.verify_otp!(invite: invite, code: code)
+      code = send_w9_code!(invite)
+      verify_w9_code!(invite, code)
+      invite.reload
       args = { company: company, employee: contractor, entries: synthetic_w9_entries, invite: invite,
         auth_method: "invite_email_otp", session_ref_sha256: invite.otp_session_digest,
         ip_address: "127.0.0.1", user_agent: "RSpec" }
@@ -347,7 +348,7 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
       expect(invite.reload.status).to eq("revoked")
       expect(AuditLog.where(action: "employee_w9#invites_revoked_after_email_change").exists?).to be(true)
       expect { W9SigningService.new(**sign_args.merge(employee: stale, invite: invite_stale), ceremony_version_id: ceremony.id).call! }
-        .to raise_error(W9InviteService::Expired)
+        .to raise_error(W9InviteService::Unavailable)
       expect(EmployeeW9Submission.count).to eq(0)
     end
   end
@@ -371,13 +372,13 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
       create_approved_w9_ceremony!
       invite = W9InviteService.create!(company: company, employee: contractor, actor: admin,
         recipient_email: contractor.email, email_binding_confirmed: true).invite
-      code = W9InviteService.send_otp!(invite: invite)
+      code = send_w9_code!(invite)
       wrong_code = code == "000000" ? "000001" : "000000"
-      expect { W9InviteService.verify_otp!(invite: invite, code: wrong_code) }.to raise_error(W9InviteService::Error, /4 attempts/)
+      expect { verify_w9_code!(invite, wrong_code) }.to raise_error(W9InviteService::Error, /That code isn't right/)
       travel(W9Digital::OTP_RESEND_COOLDOWN + 1.second) do
-        code = W9InviteService.send_otp!(invite: invite)
+        code = send_w9_code!(invite)
         expect(invite.reload.otp_attempts).to eq(1)
-        W9InviteService.verify_otp!(invite: invite, code: code)
+        verify_w9_code!(invite, code)
         expect(invite.reload.otp_attempts).to eq(0)
       end
     end

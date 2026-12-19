@@ -41,10 +41,14 @@ module Api
         end
 
         def show
-          ceremony = W9CeremonyVersion.current || W9CeremonyVersion.fallback_draft
+          ceremony = W9CeremonyVersion.ensure_draft!
           edition = W9FormEdition.fetch(ceremony.form_revision)
+          # A quarantined W-9 was signed by someone else (onboarding spec v5
+          # §8.4): never shown to the contractor, not even its masked TIN.
           submissions = EmployeeW9Submission
             .where(company_id: current_company_id, employee_id: current_employee.id)
+            .where.not(id: EmployeeW9ReviewRequest.quarantined.where(company_id: current_company_id)
+              .select(:employee_w9_submission_id))
             .includes(:review_request)
             .recent_first
             .limit(10)

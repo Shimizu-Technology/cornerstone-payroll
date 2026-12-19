@@ -709,6 +709,7 @@ function PaySetup({ readOnly, companyId, w4SummaryEnabled, w4DigitalEnabled, w4A
               audience="staff"
               readOnly={readOnly}
               defaultEmail={employee.email}
+              onEmployeeChanged={onEmployeeReload}
             />
           </CardContent>
         </Card>

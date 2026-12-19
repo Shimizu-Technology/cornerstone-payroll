@@ -5,10 +5,10 @@ import { serveFonts } from './helpers/google-fonts';
 // made-up data: list, add (including a name that is already saved), deactivate
 // refusals, templates grouped by payee, and a phone layout with no sideways scroll.
 
-type Payee = { id: number; name: string; default_check_type: string | null; active: boolean; deactivated_at: string | null; created_at: string; updated_at: string };
+type Payee = { id: number; name: string; default_check_type: string | null; active: boolean; deactivated_at: string | null; lock_version: number; created_at: string; updated_at: string };
 type Template = {
   id: number; name: string; check_payee_id: number; check_type: string; payment_period_type: string;
-  memo_pattern: string | null; default_description: string | null; active: boolean; deactivated_at: string | null;
+  memo_pattern: string | null; default_description: string | null; active: boolean; deactivated_at: string | null; lock_version: number;
 };
 
 const stamp = '2026-12-01T00:00:00Z';
@@ -19,12 +19,12 @@ async function mockApi(page: Page, { canManage = true } = {}) {
   await page.clock.setFixedTime(GUAM_NOW);
   await serveFonts(page);
   const payees: Payee[] = [
-    { id: 1, name: 'Treasurer of Guam', default_check_type: 'grt', active: true, deactivated_at: null, created_at: stamp, updated_at: stamp },
-    { id: 2, name: 'Island Power Co', default_check_type: 'vendor', active: true, deactivated_at: null, created_at: stamp, updated_at: stamp },
-    { id: 3, name: 'Old Harbor Supply', default_check_type: null, active: false, deactivated_at: '2026-11-02T00:00:00Z', created_at: stamp, updated_at: stamp },
+    { id: 1, name: 'Treasurer of Guam', default_check_type: 'grt', active: true, deactivated_at: null, lock_version: 0, created_at: stamp, updated_at: stamp },
+    { id: 2, name: 'Island Power Co', default_check_type: 'vendor', active: true, deactivated_at: null, lock_version: 0, created_at: stamp, updated_at: stamp },
+    { id: 3, name: 'Old Harbor Supply', default_check_type: null, active: false, deactivated_at: '2026-11-02T00:00:00Z', lock_version: 0, created_at: stamp, updated_at: stamp },
   ];
   const templates: Template[] = [
-    { id: 10, name: 'GRT monthly', check_payee_id: 1, check_type: 'grt', payment_period_type: 'month', memo_pattern: '{Month} {Year} GRT', default_description: 'Gross receipts tax', active: true, deactivated_at: null },
+    { id: 10, name: 'GRT monthly', check_payee_id: 1, check_type: 'grt', payment_period_type: 'month', memo_pattern: '{Month} {Year} GRT', default_description: 'Gross receipts tax', active: true, deactivated_at: null, lock_version: 0 },
   ];
   const calls: { method: string; path: string; body: unknown }[] = [];
   const templatePayload = (template: Template) => {
@@ -68,33 +68,42 @@ async function mockApi(page: Page, { canManage = true } = {}) {
       const existing = payees.find((payee) => payee.name.toLowerCase() === name.toLowerCase());
       if (existing?.active) return route.fulfill({ json: { check_payee: payeePayload(existing), existing: true } });
       if (existing) return route.fulfill({ status: 422, json: { errors: ['Name belongs to a deactivated saved payee; reactivate it instead'] } });
-      const created = { id: 100 + payees.length, name, default_check_type: (body as { check_payee: { default_check_type: string | null } }).check_payee.default_check_type, active: true, deactivated_at: null, created_at: stamp, updated_at: stamp };
+      const created = { id: 100 + payees.length, name, default_check_type: (body as { check_payee: { default_check_type: string | null } }).check_payee.default_check_type, active: true, deactivated_at: null, lock_version: 0, created_at: stamp, updated_at: stamp };
       payees.push(created);
       return route.fulfill({ status: 201, json: { check_payee: payeePayload(created), existing: false } });
     }
     const payeeUpdate = path.match(/^\/admin\/check_payees\/(\d+)$/);
     if (payeeUpdate && method === 'PATCH') {
       const payee = payees.find((item) => item.id === Number(payeeUpdate[1]))!;
-      Object.assign(payee, (body as { check_payee: Partial<Payee> }).check_payee);
+      const input = (body as { check_payee: Partial<Payee> }).check_payee;
+      if (input.lock_version !== payee.lock_version) {
+        return route.fulfill({ status: 409, json: { code: 'stale_object', error: 'Someone else changed this saved payee since you opened it. Nothing was saved. Review the latest saved details before trying again.', check_payee: payeePayload(payee) } });
+      }
+      Object.assign(payee, input, { lock_version: payee.lock_version + 1 });
       return route.fulfill({ json: { check_payee: payeePayload(payee) } });
     }
     const payeeAction = path.match(/^\/admin\/check_payees\/(\d+)\/(deactivate|reactivate)$/);
     if (payeeAction) {
       const payee = payees.find((item) => item.id === Number(payeeAction[1]))!;
+      const lockVersion = (body as { lock_version?: number } | null)?.lock_version;
+      if (lockVersion !== payee.lock_version) {
+        return route.fulfill({ status: 409, json: { code: 'stale_object', error: 'Someone else changed this saved payee since you opened it. Nothing was saved. Review the latest saved details before trying again.', check_payee: payeePayload(payee) } });
+      }
       const using = templates.filter((template) => template.active && template.check_payee_id === payee.id);
       if (payeeAction[2] === 'deactivate' && using.length) {
         return route.fulfill({ status: 422, json: { errors: [`Deactivate the templates that use this payee first: ${using.map((t) => t.name).join(', ')}`] } });
       }
       payee.active = payeeAction[2] === 'reactivate';
       payee.deactivated_at = payee.active ? null : '2026-12-18T00:00:00Z';
+      payee.lock_version += 1;
       return route.fulfill({ json: { check_payee: payeePayload(payee) } });
     }
     if (path === '/admin/check_payment_templates' && method === 'GET') {
       return route.fulfill({ json: { check_payment_templates: templates.map(templatePayload), memo_placeholders: ['{Month}', '{Quarter}', '{Year}'], can_manage: canManage } });
     }
     if (path === '/admin/check_payment_templates' && method === 'POST') {
-      const input = (body as { check_payment_template: Omit<Template, 'id' | 'active' | 'deactivated_at'> }).check_payment_template;
-      const created: Template = { ...input, id: 200 + templates.length, active: true, deactivated_at: null, memo_pattern: input.memo_pattern || null, default_description: input.default_description || null };
+      const input = (body as { check_payment_template: Omit<Template, 'id' | 'active' | 'deactivated_at' | 'lock_version'> }).check_payment_template;
+      const created: Template = { ...input, id: 200 + templates.length, active: true, deactivated_at: null, lock_version: 0, memo_pattern: input.memo_pattern || null, default_description: input.default_description || null };
       templates.push(created);
       return route.fulfill({ status: 201, json: { check_payment_template: templatePayload(created) } });
     }

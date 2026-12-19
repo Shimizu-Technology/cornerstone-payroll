@@ -217,6 +217,12 @@ export function ClientEmployeeOverview() {
                     audience="client"
                     readOnly={viewOnly}
                     defaultEmail={employee.email}
+                    onEmployeeChanged={() => {
+                      void clientEmployeesApi.get(employeeId).then(
+                        ({ data }) => setEmployee((previous) => previous?.id === data.id ? { ...previous, ...data } : previous),
+                        () => {},
+                      );
+                    }}
                   />
                 </CardContent>
               </Card>

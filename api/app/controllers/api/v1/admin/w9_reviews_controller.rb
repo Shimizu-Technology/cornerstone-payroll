@@ -7,7 +7,7 @@ module Api
         before_action :private_response!
         before_action :require_digital_w9!
         before_action -> { require_capability!(:payroll_operations) }
-        before_action :set_review, except: :index
+        before_action :set_review, except: %i[index release_quarantine]
 
         rescue_from ModuleSwitch::Off do |error|
           render json: { error: error.message, code: "module_switched_off" }, status: :not_found
@@ -38,9 +38,31 @@ module Api
           render json: { error: error.message }, status: :service_unavailable
         end
 
+        rescue_from OnboardingFormAccess::GateOff do |error|
+          render json: { error: error.message, code: "module_switched_off" }, status: :not_found
+        end
+
+        rescue_from OnboardingFormAccess::Denied, W9Quarantine::Denied do |error|
+          render json: { error: error.message, code: error.try(:code) }.compact, status: :forbidden
+        end
+
+        rescue_from W9Quarantine::Conflict do |error|
+          render json: { error: error.message }, status: :conflict
+        end
+
+        rescue_from W9Quarantine::Invalid do |error|
+          render json: { error: error.message }, status: :unprocessable_entity
+        end
+
+        # Quarantined W-9s (onboarding spec v5 §8.4) are left out of every list
+        # and lookup here. Staff with client configuration access open them
+        # only through the incident filter, status=quarantined with a reason,
+        # which is audited.
         def index
-          scope = reviews
           status_filter = params[:status].to_s.strip
+          return incident_index if status_filter == EmployeeW9ReviewRequest::QUARANTINED
+
+          scope = reviews
           scope = case status_filter
           when "applied_for_pending_tin" then scope.applied_for_follow_up
           when "all" then scope
@@ -54,6 +76,22 @@ module Api
 
         def show
           skip_default_audit_log!
+          render json: { data: review_detail }
+        end
+
+        def quarantine
+          W9Quarantine.quarantine!(review: @review, actor: current_user)
+          skip_default_audit_log!
+          render json: { data: quarantined_summary(@review.reload) }
+        end
+
+        def release_quarantine
+          review = all_reviews.quarantined.find_by(id: params[:id])
+          return render json: { error: "W-9 review not found" }, status: :not_found unless review
+
+          W9Quarantine.release!(review: review, actor: current_user, reason: params[:reason])
+          skip_default_audit_log!
+          @review = review
           render json: { data: review_detail }
         end
 
@@ -101,9 +139,31 @@ module Api
           raise ModuleSwitch::Off, "Digital W-9 is not enabled for this company" unless ModuleSwitch.on?(current_company, W9Digital::KEY)
         end
 
-        def reviews
+        def all_reviews
           EmployeeW9ReviewRequest.where(company_id: current_company_id)
             .includes(:company, :employee, :reviewed_by, submission: :employee_account_link)
+        end
+
+        def reviews
+          all_reviews.not_quarantined
+        end
+
+        def incident_index
+          scope = all_reviews.quarantined.recent_first.to_a
+          W9Quarantine.record_incident_access!(actor: current_user, company: current_company, reason: params[:reason],
+            review_ids: scope.map(&:id))
+          skip_default_audit_log!
+          render json: { data: scope.map { |review| W9ReviewDetails.new(review, actor: current_user).summary.merge(quarantined_summary(review)) } }
+        end
+
+        def quarantined_summary(review)
+          {
+            id: review.id,
+            employee_id: review.employee_id,
+            status: review.status,
+            quarantined_at: review.quarantined_at&.utc&.iso8601,
+            quarantined_by_id: review.quarantined_by_id
+          }
         end
 
         def set_review
@@ -114,6 +174,7 @@ module Api
         def review_detail
           reloaded = reviews.find(@review.id)
           W9ReviewDetails.new(reloaded, actor: current_user).detail
+            .merge(can_quarantine: reloaded.pending? && OnboardingFormAccess.allowed?(current_user, current_company, :quarantine))
         end
 
         def send_w9(bytes, label)

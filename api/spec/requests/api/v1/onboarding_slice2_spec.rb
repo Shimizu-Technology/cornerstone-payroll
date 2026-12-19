@@ -1,0 +1,255 @@
+# frozen_string_literal: true
+
+require "rails_helper"
+
+# Onboarding slice 2 endpoints (spec v5 §3.1, §4, §8.2–§8.4, §10.2; acceptance
+# tests 11, 14, 16 and 20). Fictional people and numbers only.
+RSpec.describe "Onboarding slice 2 endpoints", type: :request do
+  include W9SpecHelpers
+  include EmployeeLinkHelpers
+  include EmployeeLifecyclePr4Helpers
+  include OnboardingSlice2Helpers
+
+  let(:company) { create(:company) }
+  let(:admin) { create(:user, role: :org_admin, company: company, organization: company.organization, clerk_id: "clerk_s2_admin") }
+  let(:accountant) do
+    create(:user, role: :accountant, company: company, organization: company.organization, clerk_id: "clerk_s2_accountant")
+  end
+  let(:manager) do
+    create(:user, :with_client_assignment, role: :client, client_access_level: "manager", company: company,
+      organization: company.organization, clerk_id: "clerk_s2_manager", name: "Manager One")
+  end
+  let(:viewer) do
+    create(:user, :with_client_assignment, role: :client, client_access_level: "viewer", company: company,
+      organization: company.organization, clerk_id: "clerk_s2_viewer")
+  end
+  let(:intake_params) do
+    { first_name: "Riley", last_name: "Fictional", email: "riley.fictional@example.test", contractor_type: "individual" }
+  end
+
+  before { stub_w9_fingerprint_key! }
+
+  def headers(user)
+    bearer(user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Company-Id" => company.id.to_s)
+  end
+
+  def in_company(&block)
+    TenantScope.with_company(company.id, &block)
+  end
+
+  def signed_review_for(employee, actor)
+    in_company do
+      create_approved_w9_ceremony!
+      slice2_sign_via_invite!(company, employee, actor).review_request
+    end
+  end
+
+  describe "with hr.form_requests off (test 20)" do
+    before do
+      slice2_client_portal!(company)
+      slice2_w9_digital_on!(company, admin)
+    end
+
+    it "answers 404 module_switched_off to staff and managers, and leaves existing responses unchanged" do
+      post "/api/v1/admin/w9_intake_contractors", params: intake_params, headers: headers(admin), as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("module_switched_off")
+      post "/api/v1/client/w9_intake_contractors", params: intake_params, headers: headers(manager), as: :json
+      expect(response).to have_http_status(:not_found)
+      get "/api/v1/client/onboarding_permissions", headers: headers(manager)
+      expect(response).to have_http_status(:not_found)
+
+      contractor = create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+        email: "casey@example.test", ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN)
+      get "/api/v1/admin/employees/#{contractor.id}/w9", headers: headers(admin)
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["data"]).not_to have_key("onboarding")
+      get "/api/v1/admin/employees/#{contractor.id}", headers: headers(admin)
+      expect(response.parsed_body.to_json).not_to include("w9_intake")
+      review = signed_review_for(contractor, admin)
+      get "/api/v1/admin/w9_reviews/#{review.id}", headers: headers(admin)
+      expect(response.parsed_body.dig("data", "can_quarantine")).to be(false)
+    end
+  end
+
+  describe "with the gates on" do
+    before { slice2_gates_on!(company, admin) }
+
+    it "lets a manager add a pre-engagement contractor and hides it from the default directory" do
+      post "/api/v1/client/w9_intake_contractors", params: intake_params, headers: headers(manager), as: :json
+      expect(response).to have_http_status(:created), response.body
+      id = response.parsed_body.dig("data", "id")
+      expect(response.parsed_body["data"]).to include("w9_intake_pending" => true, "status" => "inactive")
+
+      get "/api/v1/client/employees", headers: headers(manager)
+      expect(response.parsed_body["data"].map { |row| row["id"] }).not_to include(id)
+      get "/api/v1/client/employees", params: { w9_intake: "only" }, headers: headers(manager)
+      expect(response.parsed_body["data"].map { |row| row["id"] }).to eq([ id ])
+
+      get "/api/v1/client/onboarding_permissions", headers: headers(manager)
+      expect(response.parsed_body.dig("data", "add_contractor")).to be(true)
+    end
+
+    it "refuses a viewer with 403 and a staff role without payroll operations (test 11)" do
+      post "/api/v1/client/w9_intake_contractors", params: intake_params, headers: headers(viewer), as: :json
+      expect(response).to have_http_status(:forbidden)
+
+      employee = slice2_intake!(company, admin)
+      post "/api/v1/admin/employees/#{employee.id}/w9_intake/engage",
+        params: slice2_engage_attrs(tin: "900-55-2222", override_reason: "Paper W-9"), headers: headers(accountant), as: :json
+      expect(response).to have_http_status(:forbidden)
+    end
+
+    it "refuses status, pay and type edits on an intake row with a clean 422" do
+      employee = slice2_intake!(company, admin)
+      patch "/api/v1/admin/employees/#{employee.id}", params: { employee: { pay_rate: 900 } }, headers: headers(admin), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("engage_first")
+
+      patch "/api/v1/client/employees/#{employee.id}", params: { employee: { employment_type: "hourly" } },
+        headers: headers(manager), as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body["code"]).to eq("engage_first")
+
+      patch "/api/v1/admin/employees/#{employee.id}", params: { employee: { phone: "671-555-0100" } }, headers: headers(admin), as: :json
+      expect(response).to have_http_status(:ok)
+    end
+
+    it "keeps an existing employee's create and update flows unchanged" do
+      worker = create(:employee, company: company)
+      patch "/api/v1/admin/employees/#{worker.id}", params: { employee: { pay_rate: 31.5, compensation_revision: in_company { EmployeeCompensationChangeService.revision(worker.reload) } } }, headers: headers(admin), as: :json
+      expect(response).to have_http_status(:ok), response.body
+      expect(worker.reload.pay_rate).to eq(31.5)
+    end
+
+    it "engages from the API and shows a manager's Engage as an unverified new hire in client-managed mode (test 14)" do
+      unlock_lifecycle_mode!
+      ClientOperatingProfile.where(company_id: company.id).delete_all
+      create_client_managed_profile!(company, options: { "client_portal" => { "employee_lifecycle_mode" => "client_managed" } })
+      employee = slice2_intake!(company, manager)
+      post "/api/v1/client/employees/#{employee.id}/w9_intake/engage",
+        params: slice2_engage_attrs(tin: "900-55-3333", override_reason: "Signed paper W-9 on site",
+          address_line1: "1 Fictional Way", city: "Hagatna", state: "GU", zip: "96910"),
+        headers: headers(manager), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "status")).to eq("active")
+      in_company do
+        expect(EmployeeVerificationItem.where(employee_id: employee.id).pluck(:event_kind)).to include("new_hire")
+      end
+    end
+
+    it "refuses Engage for a manager when engage_contractor is off (test 11)" do
+      ClientOperatingProfile.where(company_id: company.id).delete_all
+      slice2_client_portal!(company, manager_actions: { engage_contractor: false })
+      employee = slice2_intake!(company, admin)
+      post "/api/v1/client/employees/#{employee.id}/w9_intake/engage",
+        params: slice2_engage_attrs(tin: "900-55-4444", override_reason: "Paper W-9"), headers: headers(manager), as: :json
+      expect(response).to have_http_status(:forbidden)
+      get "/api/v1/client/onboarding_permissions", headers: headers(manager)
+      expect(response.parsed_body.dig("data", "engage")).to be(false)
+    end
+
+    it "lists and cancels the open W-9 request" do
+      employee = slice2_intake!(company, manager)
+      in_company do
+        create_approved_w9_ceremony!
+        W9InviteService.create!(company: company, employee: employee, actor: manager,
+          recipient_email: employee.email, email_binding_confirmed: true)
+      end
+      get "/api/v1/client/employees/#{employee.id}/onboarding_form_requests", headers: headers(manager)
+      rows = response.parsed_body["data"]
+      expect(rows.map { |row| row["status"] }).to eq([ "open" ])
+
+      post "/api/v1/client/onboarding_form_requests/#{rows.first["id"]}/cancel", headers: headers(manager), as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body.dig("data", "status")).to eq("cancelled")
+    end
+
+    it "keeps another company's rows out of reach" do
+      other = create(:company, organization: company.organization)
+      other_employee = create(:employee, company: other)
+      post "/api/v1/client/employees/#{other_employee.id}/w9_intake/close", headers: headers(manager), as: :json
+      expect(response).to have_http_status(:not_found)
+    end
+
+    describe "quarantine (test 16)" do
+      let(:contractor) do
+        create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+          first_name: "Casey", last_name: "Synthetic", email: "casey@example.test",
+          ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN, w9_on_file: false)
+      end
+
+      it "closes the W-9 to everyone until staff open the incident with a reason" do
+        review = signed_review_for(contractor, admin)
+        get "/api/v1/client/w9_reviews/#{review.id}", headers: headers(manager)
+        expect(response.parsed_body.dig("data", "can_quarantine")).to be(true)
+
+        post "/api/v1/client/w9_reviews/#{review.id}/quarantine", headers: headers(manager), as: :json
+        expect(response).to have_http_status(:ok)
+        expect(review.reload).to have_attributes(status: "quarantined", review_reason_code: "misdirected_recipient")
+
+        [
+          [ :get, "/api/v1/client/w9_reviews/#{review.id}", manager ],
+          [ :get, "/api/v1/client/w9_reviews/#{review.id}/masked_copy", manager ],
+          [ :post, "/api/v1/client/w9_reviews/#{review.id}/apply", manager ],
+          [ :get, "/api/v1/admin/w9_reviews/#{review.id}", admin ],
+          [ :get, "/api/v1/admin/w9_reviews/#{review.id}/masked_copy", admin ],
+          [ :post, "/api/v1/admin/w9_reviews/#{review.id}/agency_copy", admin ],
+          [ :post, "/api/v1/admin/w9_reviews/#{review.id}/apply", admin ]
+        ].each do |verb, path, actor|
+          public_send(verb, path, headers: headers(actor), as: :json)
+          expect(response).to have_http_status(:not_found), "#{verb} #{path}"
+        end
+        get "/api/v1/client/w9_reviews", params: { status: "all" }, headers: headers(manager)
+        expect(response.parsed_body["data"]).to be_empty
+        get "/api/v1/admin/w9_reviews", params: { status: "all" }, headers: headers(admin)
+        expect(response.parsed_body["data"]).to be_empty
+
+        get "/api/v1/admin/employees/#{contractor.id}/w9", headers: headers(admin)
+        body = response.parsed_body["data"]
+        expect(body.to_json).not_to include(review.employee_w9_submission_id.to_s.then { |id| "\"submission_id\":#{id}" })
+        expect(body.dig("onboarding", "quarantined_at")).to be_present
+
+        in_company do
+          expect { W9EvidenceCopy.new(review_request: review, actor: admin).masked! }
+            .to raise_error(W9EvidenceCopy::AccessDenied)
+          expect { W9ReviewDecision.new(review_request: review, actor: admin).apply! }.to raise_error(W9ReviewDecision::Conflict)
+        end
+
+        get "/api/v1/admin/w9_reviews", params: { status: "quarantined" }, headers: headers(admin)
+        expect(response).to have_http_status(:unprocessable_entity)
+        get "/api/v1/admin/w9_reviews", params: { status: "quarantined", reason: "Incident 12 follow-up" }, headers: headers(accountant)
+        expect(response).to have_http_status(:forbidden)
+        get "/api/v1/admin/w9_reviews", params: { status: "quarantined", reason: "Incident 12 follow-up" }, headers: headers(admin)
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body["data"].map { |row| row["id"] }).to eq([ review.id ])
+        expect(AuditLog.where(action: "employee_w9#incident_access").sole.metadata).to include("reason" => "Incident 12 follow-up")
+
+        post "/api/v1/admin/w9_reviews/#{review.id}/release_quarantine", params: { reason: "Owner confirmed the address" },
+          headers: headers(admin), as: :json
+        expect(response).to have_http_status(:ok)
+        expect(review.reload.status).to eq("pending")
+      end
+
+      it "emails the organization's admins without names or taxpayer IDs" do
+        review = signed_review_for(contractor, admin)
+        deliveries = []
+        allow(W9Notifications::QuarantinedEmail).to receive(:deliver).and_wrap_original do |original, **args|
+          deliveries << original.call(**args)
+        end
+        post "/api/v1/admin/w9_reviews/#{review.id}/quarantine", headers: headers(admin), as: :json
+        expect(response).to have_http_status(:ok)
+        expect(deliveries.size).to eq(1)
+      end
+
+      it "refuses a viewer and a manager whose company turned quarantine_w9 off" do
+        review = signed_review_for(contractor, admin)
+        ClientOperatingProfile.where(company_id: company.id).delete_all
+        slice2_client_portal!(company, manager_actions: { quarantine_w9: false })
+        post "/api/v1/client/w9_reviews/#{review.id}/quarantine", headers: headers(manager), as: :json
+        expect(response).to have_http_status(:forbidden)
+        expect(review.reload.status).to eq("pending")
+      end
+    end
+  end
+end

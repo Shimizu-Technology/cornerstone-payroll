@@ -11,7 +11,7 @@ import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { formatDate } from '@/lib/display-date';
-import { employeesPath, w9ReviewsPath } from '@/lib/routes';
+import { employeePath, employeesPath, w9ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
 import { statusLabels } from '@/lib/w9-status-labels';
 import { signedFormUploadsApi } from '@/services/signed-form-uploads';
@@ -158,6 +158,9 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
   const [decision, setDecision] = useState<'apply' | 'invalid'>();
   const [copyBusy, setCopyBusy] = useState(false);
   const [error, setError] = useState('');
+  const [confirmingQuarantine, setConfirmingQuarantine] = useState(false);
+  const [quarantining, setQuarantining] = useState(false);
+  const [quarantined, setQuarantined] = useState<{ employeeId: number }>();
   const inFlight = useRef(false);
   const preview = useMountedPdfPreview();
 
@@ -253,7 +256,26 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
     }
   }
 
-  const busy = Boolean(decision) || copyBusy;
+  async function quarantine() {
+    if (inFlight.current || !review) return;
+    inFlight.current = true;
+    setQuarantining(true);
+    setError('');
+    try {
+      const { data } = await reviewsApi.quarantine(companyId, id);
+      setQuarantined({ employeeId: data.employee_id });
+      setReview(undefined);
+      setPaperScan(undefined);
+    } catch (err) {
+      setError(msg(err));
+    } finally {
+      inFlight.current = false;
+      setQuarantining(false);
+      setConfirmingQuarantine(false);
+    }
+  }
+
+  const busy = Boolean(decision) || copyBusy || quarantining;
   const canApply = review?.can_apply !== false;
   const replacementReady = !review?.tin_replacement || (replaceConfirmed && Boolean(replaceReason.trim()));
 
@@ -269,7 +291,13 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
       </Link>
 
       {error && <Alert tone="error" role="alert">{error}</Alert>}
-      {!review && !error && <p role="status">Loading W-9 review…</p>}
+      {!review && !error && !quarantined && <p role="status">Loading W-9 review…</p>}
+      {quarantined && (
+        <Alert tone="success" role="status" data-testid="w9-quarantine-done">
+          This W-9 is closed: nobody can open or apply it. Fix the contractor&apos;s email in their profile, then resend the W-9
+          from <Link className="font-medium underline" to={employeePath(companyId, quarantined.employeeId, 'overview')}>their page</Link>.
+        </Alert>
+      )}
 
       {review && (
         <div className="space-y-5">
@@ -471,6 +499,33 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
                         {decision === 'invalid' ? 'Saving…' : 'Confirm invalid'}
                       </Button>
                     </form>
+                  )}
+                </div>
+              )}
+
+              {review.status === 'pending' && review.can_quarantine && (
+                <div className="space-y-3 border-t border-neutral-200 pt-4">
+                  {!confirmingQuarantine ? (
+                    <Button type="button" variant="ghost" className="px-0 text-danger-700" disabled={busy}
+                      onClick={() => setConfirmingQuarantine(true)}>
+                      This reached the wrong person
+                    </Button>
+                  ) : (
+                    <div className="max-w-lg space-y-3 rounded-xl border border-danger-200 bg-danger-50 p-4 text-sm">
+                      <p className="font-medium text-neutral-900">Close this W-9 for everyone?</p>
+                      <p className="text-neutral-700">
+                        Use this when someone other than the contractor signed it. Nobody can open or apply it afterwards, and
+                        Cornerstone is told. Then fix the email address and send a new W-9.
+                      </p>
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <Button type="button" variant="danger" disabled={busy} onClick={() => void quarantine()}>
+                          {quarantining ? 'Closing…' : 'Yes, it reached the wrong person'}
+                        </Button>
+                        <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirmingQuarantine(false)}>
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
                   )}
                 </div>
               )}

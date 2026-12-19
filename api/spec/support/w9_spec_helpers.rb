@@ -65,6 +65,19 @@ module W9SpecHelpers
     )
   end
 
+  # Opens an emailed link the way the page does. Returns the link session digest.
+  def open_w9_link!(invite)
+    EmployeeW9Invite.digest_token(W9InviteService.exchange!(invite: invite, token_digest: invite.token_digest))
+  end
+
+  def send_w9_code!(invite)
+    W9InviteService.send_otp!(invite: invite, exchange_digest: open_w9_link!(invite))
+  end
+
+  def verify_w9_code!(invite, code)
+    W9InviteService.verify_otp!(invite: invite, exchange_digest: open_w9_link!(invite), code: code)
+  end
+
   def synthetic_w9_entries(overrides = {})
     {
       "line1_name" => "Jordan Synthetic",

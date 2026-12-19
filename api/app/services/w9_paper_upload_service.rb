@@ -55,7 +55,10 @@ class W9PaperUploadService
 
   private
 
+  # Runs inside SignedFormUploadService's transaction, which already holds the
+  # company and then the employee.
   def record_submission!(upload)
+    W9Routes.close_others!(employee: @employee, reason: "paper_received", actor: @actor)
     EmployeeW9ReviewRequest.where(company_id: @company.id, employee_id: @employee.id, status: "pending")
       .lock.find_each do |existing|
         existing.update!(status: "superseded")
