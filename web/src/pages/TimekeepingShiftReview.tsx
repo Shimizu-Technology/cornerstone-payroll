@@ -1511,7 +1511,7 @@ function TimekeepingShiftReviewContent({
       {cutoffApi && (
         <TimekeepingCutoffPanel
           cutoffApi={cutoffApi}
-          enabled={workspace?.cutoff_controls_enabled === true}
+          enabled={workspace === null ? false : workspace.cutoff_controls_enabled}
           refreshToken={cutoffRefreshToken}
         />
       )}

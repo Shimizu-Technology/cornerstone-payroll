@@ -32,6 +32,8 @@ vi.mock('@/services/remittance-recording', () => ({ remittanceRecording: { get: 
 const center: PayrollLiabilityCenterData = {
   company_id: 7,
   as_of: '2026-09-14',
+  remittance_estimates_enabled: false,
+  remittance_recording_enabled: false,
   totals: {
     calculated_amount: 448,
     prepared_amount: 124,
@@ -141,6 +143,19 @@ describe('PayrollLiabilityCenter', () => {
     render(<PayrollLiabilityCenter center={enabledCenter} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
     expect((await screen.findByText('Due-date estimates could not be loaded.')).closest('details')?.open).toBe(true);
     expect(getRemittanceEstimates).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps working when an older API omits remittance_estimates_enabled and silences legacy 404', async () => {
+    const legacyCenter: PayrollLiabilityCenterData = { ...center, remittance_estimates_enabled: undefined };
+    vi.mocked(getRemittanceEstimates).mockResolvedValueOnce(fixture.remittance_estimates as RemittanceEstimates);
+    const { rerender } = render(<PayrollLiabilityCenter center={legacyCenter} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    expect(await screen.findByText('Due-date estimates')).toBeTruthy();
+
+    vi.mocked(getRemittanceEstimates).mockRejectedValueOnce(new ApiError('Not found', 404));
+    rerender(<PayrollLiabilityCenter center={{ ...legacyCenter }} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} />);
+    await waitFor(() => expect(getRemittanceEstimates).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('Due-date estimates')).toBeNull();
+    expect(screen.queryByText('Due-date estimates could not be loaded.')).toBeNull();
   });
 
   it('shows an initial error and retries without affecting the Center', async () => {

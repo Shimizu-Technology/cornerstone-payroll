@@ -191,7 +191,7 @@ export async function mockPhoneLayoutApi(page: Page, clientManager = false, { re
           exceptions_count: currentShifts.filter((s) => s.has_exceptions).length,
           overtime_flagged_count: currentShifts.filter((s) => s.compensable_time.overtime_flagged).length,
         },
-        shifts: currentShifts, can_correct_locked_time: true, pagination: { next_cursor: null },
+        shifts: currentShifts, cutoff_controls_enabled: false, can_correct_locked_time: true, pagination: { next_cursor: null },
         ...(reviewBatches ? { review_batches_available: true } : {}),
       };
     } else if (/^\/admin\/timekeeping_reviews\/shifts\/[^/]+$/.test(path)) {

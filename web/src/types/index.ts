@@ -3419,9 +3419,9 @@ export interface PayrollLiabilityCenterPayment {
 export interface PayrollLiabilityCenter {
   company_id: number;
   as_of: string;
-  /** True only while payroll.remittance_estimates is enabled for this company; false/omitted skips GET /admin/payroll_liability_center/estimates. */
+  /** False skips GET /admin/payroll_liability_center/estimates; true enables it and surfaces real 404s; omitted falls back for older APIs during web-first deploys. */
   remittance_estimates_enabled?: boolean;
-  /** True while payroll.remittance_recording is on or unresolved proof can still be withdrawn; false/omitted skips GET /admin/remittance_recording. */
+  /** False skips GET /admin/remittance_recording; true enables it (or withdraw-only proof) and surfaces real 404s; omitted falls back for older APIs during web-first deploys. */
   remittance_recording_enabled?: boolean;
   totals: {
     calculated_amount: number;

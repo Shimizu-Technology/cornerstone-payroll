@@ -3348,6 +3348,21 @@ describe('TimekeepingShiftReview', () => {
         expect(cutoffApi.get).not.toHaveBeenCalled();
       });
 
+      it('still fetches the cutoff endpoint when an older API omits cutoff_controls_enabled', async () => {
+        const shift = buildCleanWaitingShift();
+        const api = {
+          getWorkspace: vi.fn().mockResolvedValue(buildWorkspace([shift])),
+          getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+          createDecision: vi.fn(),
+          createCorrection: vi.fn(),
+          attestException: vi.fn(),
+        };
+        const cutoffApi = { get: vi.fn().mockResolvedValue({ enabled: false }), acknowledge: vi.fn(), change: vi.fn() };
+        render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} cutoffApi={cutoffApi} />);
+        await screen.findByRole('button', { name: "Approve Ana Cruz's shift" });
+        await waitFor(() => expect(cutoffApi.get).toHaveBeenCalledTimes(1));
+      });
+
       it('recounts after a quick approval and after its Undo, but not after a refused one', async () => {
         const { api, cutoffApi } = await setup();
         const approve = () => screen.findByRole('button', { name: "Approve Ana Cruz's shift" });

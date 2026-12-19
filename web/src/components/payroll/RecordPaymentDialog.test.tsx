@@ -153,6 +153,19 @@ it('skips fetching remittance recording when the switch is off', () => {
   expect(container.textContent).toBe('');
 });
 
+it('fetches when an older API omits remittance_recording_enabled and silences legacy 404', async () => {
+  const legacyCenter: PayrollLiabilityCenter = { ...center, remittance_recording_enabled: undefined };
+  get.mockResolvedValueOnce(recording);
+  const { rerender } = render(<RemittanceRecordingPanel center={legacyCenter} onUpdated={vi.fn()} />);
+  expect(await screen.findByRole('button', { name: 'Record payment' })).toBeTruthy();
+
+  get.mockRejectedValueOnce(new ApiError('Remittance recording is off for this client', 404));
+  rerender(<RemittanceRecordingPanel center={{ ...legacyCenter }} onUpdated={vi.fn()} />);
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  expect(screen.queryByRole('button', { name: 'Record payment' })).toBeNull();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 it('shows an error on a real 404 when remittance recording is switched on and clears it on recovery or disable', async () => {
   const enabledCenter = { ...center, remittance_recording_enabled: true };
   get.mockRejectedValueOnce(new ApiError('Remittance recording is off for this client', 404))

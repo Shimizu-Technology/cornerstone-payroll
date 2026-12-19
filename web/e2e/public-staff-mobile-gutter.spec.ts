@@ -89,6 +89,7 @@ async function mockStaffRoutes(page: Page) {
           overtime_flagged_count: 0,
         },
         shifts: [],
+        cutoff_controls_enabled: false,
         can_correct_locked_time: true,
         pagination: { next_cursor: null },
       };

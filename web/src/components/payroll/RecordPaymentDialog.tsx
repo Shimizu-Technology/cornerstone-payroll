@@ -81,7 +81,9 @@ export function RemittanceRecordingPanel(props: RecordingProps) {
 
 function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) {
   const companyId = center.company_id;
-  const enabled = center.remittance_recording_enabled === true;
+  const flag = center.remittance_recording_enabled;
+  const enabled = flag !== false;
+  const flagKnown = flag === true;
   const [recording, setRecording] = useState<RecordingContext | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const pagination = useRef<AbortController | null>(null);
@@ -118,11 +120,18 @@ function CompanyRemittanceRecordingPanel({ center, onUpdated }: RecordingProps) 
     }).catch((caught: unknown) => {
       if (controller.signal.aborted) return;
       setLoadingMore(false);
-      if (caught instanceof ApiError && caught.status === 404) setRecording(null);
+      if (caught instanceof ApiError && caught.status === 404) {
+        setRecording(null);
+        // Older API responses omit the flag during a web-first deploy; keep legacy dark-gate 404 silent until the API sends it.
+        if (!flagKnown) {
+          setFetchError('');
+          return;
+        }
+      }
       setFetchError(message(caught));
     });
     return () => controller.abort();
-  }, [companyId, enabled, center, refresh]);
+  }, [companyId, enabled, flagKnown, center, refresh]);
 
   if (!recording) {
     if (fetchError) return <p role="alert" className="p-4 text-sm">{fetchError}</p>;

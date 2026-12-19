@@ -39,13 +39,15 @@ function errorMessage(error: unknown): string {
  * the cutoff, how many shifts in their scope still need approval, and the notice to acknowledge.
  * Operators also lock, move or reset it. Renders nothing while the company's cutoff switch is off.
  */
-export function TimekeepingCutoffPanel({ cutoffApi, enabled = true, refreshToken = 0 }: {
+export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }: {
   cutoffApi: TimekeepingCutoffApi;
-  /** True only while timekeeping.cutoff_controls is enabled for this company; false skips fetching. */
+  /** False skips fetching; true fetches and surfaces real 404s; omitted falls back for older APIs during web-first deploys. */
   enabled?: boolean;
   /** Changes after a saved review decision, edit or undo: reloads the card in place. */
   refreshToken?: number;
 }) {
+  const isEnabled = enabled !== false;
+  const flagKnown = enabled === true;
   const [workspace, setWorkspace] = useState<CutoffWorkspace | null>(null);
   const [error, setError] = useState('');
   const [acknowledging, setAcknowledging] = useState(false);
@@ -69,8 +71,10 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled = true, refreshToken
   const requestId = useRef<string | null>(null);
 
   const loading = useRef(false);
-  const enabledRef = useRef(enabled);
-  enabledRef.current = enabled;
+  const enabledRef = useRef(isEnabled);
+  enabledRef.current = isEnabled;
+  const flagKnownRef = useRef(flagKnown);
+  flagKnownRef.current = flagKnown;
 
   const load = useCallback(async (silent = false) => {
     if (!enabledRef.current) return;
@@ -88,10 +92,12 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled = true, refreshToken
       if (err instanceof ApiError && err.status === 403) {
         setWorkspace(null);
       } else if (err instanceof ApiError && err.status === 404) {
-        // Cutoff became unavailable while enabled: clear stale controls and show the error even on a silent refresh.
+        // Clear stale controls; surface the error only when the API explicitly reported cutoff enabled.
+        // Older API responses omit the flag during a web-first deploy, so keep legacy dark-gate 404 silent.
         setWorkspace(null);
         setAction(null);
-        setError(errorMessage(err));
+        if (flagKnownRef.current) setError(errorMessage(err));
+        else setError('');
       } else if (!silent) {
         // The review itself was saved, so a failed background refresh keeps the last card.
         setError(errorMessage(err));
@@ -102,8 +108,9 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled = true, refreshToken
   }, [cutoffApi]);
 
   useEffect(() => {
-    enabledRef.current = enabled;
-    if (!enabled) {
+    enabledRef.current = isEnabled;
+    flagKnownRef.current = flagKnown;
+    if (!isEnabled) {
       loadSeq.current += 1;
       loading.current = false;
       setWorkspace(null);
@@ -112,24 +119,24 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled = true, refreshToken
       return;
     }
     void load();
-  }, [enabled, load]);
+  }, [isEnabled, flagKnown, load]);
 
   // An open cutoff form keeps the cutoff it was based on; the refresh runs once the form closes.
   const seenRefresh = useRef(refreshToken);
   useEffect(() => {
-    if (!enabled) {
+    if (!isEnabled) {
       seenRefresh.current = refreshToken;
       return;
     }
     if (action !== null || seenRefresh.current === refreshToken) return;
     seenRefresh.current = refreshToken;
     void load(true);
-  }, [action, enabled, load, refreshToken]);
+  }, [action, isEnabled, load, refreshToken]);
 
   // A refresh that started before a save here may carry the old notice or cutoff: ask again instead.
   const restartLoad = () => { if (loading.current) void load(true); };
 
-  if (!enabled) return null;
+  if (!isEnabled) return null;
   if (!workspace?.enabled) return error ? <Alert tone="error">{error}</Alert> : null;
 
   const { cutoff, notice } = workspace;

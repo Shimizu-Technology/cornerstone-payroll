@@ -103,6 +103,12 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     render(<TimekeepingCutoffPanel cutoffApi={real404} enabled />);
     expect(await screen.findByText('Cutoff notices are switched off for this company.')).toBeTruthy();
     expect(real404.get).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const legacy404 = apiWith(new ApiError('Cutoff notices are switched off for this company.', 404));
+    const legacyView = render(<TimekeepingCutoffPanel cutoffApi={legacy404} />);
+    await waitFor(() => expect(legacy404.get).toHaveBeenCalledTimes(1));
+    expect(legacyView.container.textContent).toBe('');
   });
 
   it('counts the whole company for operators and the review scope for everyone else', async () => {
@@ -263,10 +269,10 @@ describe('TimekeepingCutoffPanel (#879)', () => {
 
   it('clears the stale card and shows an error when a silent refresh returns 404', async () => {
     const api = apiWith(withCount(3));
-    const { rerender } = render(<TimekeepingCutoffPanel cutoffApi={api} refreshToken={0} />);
+    const { rerender } = render(<TimekeepingCutoffPanel cutoffApi={api} enabled refreshToken={0} />);
     await screen.findByText('Time cutoff');
     api.get.mockRejectedValueOnce(new ApiError('Cutoff notices are switched off for this company.', 404));
-    rerender(<TimekeepingCutoffPanel cutoffApi={api} refreshToken={1} />);
+    rerender(<TimekeepingCutoffPanel cutoffApi={api} enabled refreshToken={1} />);
     expect(await screen.findByText('Cutoff notices are switched off for this company.')).toBeTruthy();
     expect(screen.queryByText('Time cutoff')).toBeNull();
   });
