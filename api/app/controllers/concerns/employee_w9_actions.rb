@@ -75,6 +75,7 @@ module EmployeeW9Actions
   end
 
   def create_invite
+    return if client_audience? && refuse_impersonated_client_form_write!
     if Current.view_as_grant || (client_audience? && current_user.client_viewer?)
       return render json: { error: "You do not have permission to send Digital W-9 invites." }, status: :forbidden
     end
@@ -97,6 +98,7 @@ module EmployeeW9Actions
   end
 
   def paper_upload
+    return if client_audience? && refuse_impersonated_client_form_write!
     if Current.view_as_grant || (client_audience? && current_user.client_viewer?)
       return render json: { error: "You do not have permission to upload signed paper W-9 forms." }, status: :forbidden
     end

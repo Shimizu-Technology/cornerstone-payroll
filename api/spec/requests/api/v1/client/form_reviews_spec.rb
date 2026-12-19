@@ -462,6 +462,83 @@ RSpec.describe "Client manager form reviews", type: :request do
     end
   end
 
+  describe "client form writes from before slice 3: paper W-9 upload, W-9 invite, paper W-4 entry" do
+    let(:paper_w4) do
+      { filing_status: "married", w4_form_version: 2026, w4_signed_on: "2026-01-08", received_on: "2026-01-09",
+        w4_original_holder: "client_office", w4_original_location: "Synthetic filing room" }
+    end
+
+    def view_as_headers(target)
+      staff = create(:user, role: :super_admin, view_as_allowed: true, company: company, organization: company.organization,
+        clerk_id: "clerk_s3_support_writes")
+      post "/api/v1/auth/view_as", params: { target_type: "client", target_id: target.id, reason: "Support check" },
+        as: :json, headers: headers(staff, fva: [ 1, 1 ])
+      expect(response).to have_http_status(:created).or have_http_status(:ok)
+      headers(staff, fva: [ 1, 1 ]).merge(ViewAsGrant::HEADER => response.parsed_body.fetch("token"))
+    end
+
+    def form_writes
+      {
+        "paper W-9 upload" => lambda { |session|
+          post "/api/v1/client/employees/#{contractor.id}/w9/paper_upload",
+            params: { file: synthetic_pdf_upload, received_on: PayrollBusinessClock.today.iso8601, legibility_confirmed: true },
+            headers: session
+        },
+        "W-9 invite" => lambda { |session|
+          post "/api/v1/client/employees/#{contractor.id}/w9/invites",
+            params: { recipient_email: contractor.email, email_binding_confirmed: true }, headers: session, as: :json
+        },
+        "paper W-4 entry" => lambda { |session|
+          post "/api/v1/client/employees/#{worker.id}/w4_paper_entry", params: { w4_paper_entry: paper_w4 }, headers: session
+        }
+      }
+    end
+
+    before do
+      # The release gate stays closed: these writes predate slice 3 and the
+      # refusal doesn't depend on it.
+      client_portal!
+      form_modules_on!
+      create_approved_w9_ceremony!
+      allow(W9Notifications::InviteEmail).to receive(:deliver_invite).and_return(:captured)
+    end
+
+    it "refuses View As and Clerk Sign in as on every one, and writes nothing" do
+      # View As writes stop at the app-wide read-only guard first; Sign in as
+      # reaches the action and gets the policy's answer.
+      sessions = {
+        "view as" => [ view_as_headers(manager), "view_as_read_only" ],
+        "sign in as" => [ headers(manager, act: { "sub" => "user_staff_impersonator" }), "client_manager_impersonated" ]
+      }
+      sessions.each do |label, (session, code)|
+        form_writes.each do |name, write|
+          write.call(session)
+          expect(response).to have_http_status(:forbidden), "#{label} #{name}: #{response.status} #{response.body}"
+          expect(response.parsed_body).to include("code" => code), "#{label} #{name}"
+        end
+      end
+
+      TenantScope.with_company(company.id) do
+        expect(EmployeeSignedFormUpload.where(company_id: company.id).count).to eq(0)
+        expect(EmployeeW9Invite.where(company_id: company.id).count).to eq(0)
+        expect(EmployeeChangeRequest.w4.where(company_id: company.id).count).to eq(0)
+      end
+    end
+
+    it "still lets a real client manager do each one" do
+      form_writes.each do |name, write|
+        write.call(headers(manager))
+        expect(response).to have_http_status(:created), "#{name}: #{response.status} #{response.body}"
+      end
+
+      TenantScope.with_company(company.id) do
+        expect(EmployeeSignedFormUpload.where(company_id: company.id, form_kind: "w9").count).to eq(1)
+        expect(EmployeeW9Invite.where(company_id: company.id, employee_id: contractor.id).count).to eq(1)
+        expect(EmployeeChangeRequest.w4.where(company_id: company.id, employee_id: worker.id).count).to eq(1)
+      end
+    end
+  end
+
   describe "dashboard attention items" do
     it "counts forms a manager may review only while the gate is open, and never for viewers" do
       client_portal!
