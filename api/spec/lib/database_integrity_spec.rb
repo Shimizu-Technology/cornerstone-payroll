@@ -62,6 +62,17 @@ RSpec.describe DatabaseIntegrity do
     expect(described_class.verify!).to eq(true)
   end
 
+  it "rejects a final pay insert guard that lost its pinned search_path or runs as its owner" do
+    connection = ApplicationRecord.connection
+    name = FinalPayRehearsalGuards::INSERT_FUNCTION_NAME
+    [ "RESET search_path", "SET search_path = public", "SECURITY DEFINER" ].each do |drift|
+      connection.execute("ALTER FUNCTION #{name}() #{drift}")
+      expect { described_class.verify! }.to raise_error(/function attributes differ: #{name}/), drift
+      # Replacing the function keeps its owner but resets both attributes.
+      expect(described_class.install!).to be(true)
+    end
+  end
+
   it "rejects missing compliance guards and restores them from the snapshot" do
     connection = ApplicationRecord.connection
     connection.execute("DROP TRIGGER new_hire_report_items_guard_evidence ON new_hire_report_submission_items")
@@ -137,14 +148,16 @@ RSpec.describe "Schema database targeting" do
           raise ActiveRecord::Rollback
         end
 
-        # The authorization insert guard lives in, pins search_path to, and reads
-        # companies only from this schema (never public.companies).
-        expect(connection.select_value(<<~SQL)).to be(true)
-          SELECT coalesce(p.proconfig, '{}') = ARRAY[#{connection.quote("search_path=pg_catalog, #{namespace}")}]::text[]
-          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-          WHERE p.proname = #{connection.quote(NativeTimePayGuards::AUTHORIZATION_INSERT_FUNCTION_NAME)}
-            AND n.nspname = #{connection.quote(namespace)}
-        SQL
+        # These insert guards live in, pin search_path to, and read companies
+        # only from this schema (never public.companies).
+        [ NativeTimePayGuards::AUTHORIZATION_INSERT_FUNCTION_NAME, FinalPayRehearsalGuards::INSERT_FUNCTION_NAME ].each do |name|
+          expect(connection.select_value(<<~SQL)).to be(true), name
+            SELECT coalesce(p.proconfig, '{}') = ARRAY[#{connection.quote("search_path=pg_catalog, #{namespace}")}]::text[]
+              AND p.prosrc LIKE #{connection.quote(%(%"#{namespace}".companies%))}
+            FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE p.proname = #{connection.quote(name)} AND n.nspname = #{connection.quote(namespace)}
+          SQL
+        end
         connection.transaction do
           connection.execute(<<~SQL)
             INSERT INTO #{namespace}.organizations (id, name, slug, created_at, updated_at)

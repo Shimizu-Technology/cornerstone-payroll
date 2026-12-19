@@ -1,10 +1,10 @@
 import { formatDate } from '@/lib/display-date';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, RefreshCw } from 'lucide-react';
-import { useNavigate } from 'react-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Download, RefreshCw, Search } from 'lucide-react';
+import { Link, useNavigate } from 'react-router';
 import { checkRegisterApi } from '@/services/api';
-import type { CheckPaymentStatus, CheckRegister as CheckRegisterData, CheckRegisterRow } from '@/types';
+import type { CheckPaymentStatus, CheckRegister as CheckRegisterData, CheckRegisterRow, CheckRegisterSourceType } from '@/types';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -12,24 +12,25 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
+import { FilterRow } from '@/components/checks/FilterRow';
+import { PAYMENT_TYPE_LABELS } from './savedPayeeLabels';
+import { NOT_RECONCILABLE, OUTSIDE_APP, PAYMENT_STATUS, paymentLinkPath, registerStatusWord } from './paymentStatus';
 
-const STATUS_LABELS: Record<CheckPaymentStatus, string> = {
-  unprepared: 'Not prepared',
-  prepared: 'Prepared',
-  issued: 'Issued',
-  cleared: 'Cleared',
-  replacement_required: 'Replacement needed',
-  voided: 'Voided',
-};
+// The register's reconciliation filter, in the page's status words. The
+// server files a printed check that isn't issued yet under prepared
+// (CheckReconciliationStatus), so the labels say so.
+const STATUS_FILTERS: Array<{ value: CheckPaymentStatus; label: string }> = [
+  { value: 'unprepared', label: 'Draft, not prepared or printed' },
+  { value: 'prepared', label: 'Prepared or printed, not issued' },
+  { value: 'issued', label: 'Paid or issued, not cleared' },
+  { value: 'cleared', label: 'Cleared' },
+  { value: 'replacement_required', label: 'Replacement needed' },
+  { value: 'voided', label: 'Voided' },
+  { value: 'not_reconcilable', label: NOT_RECONCILABLE },
+];
 
-const STATUS_VARIANTS: Record<CheckPaymentStatus, 'default' | 'info' | 'success' | 'warning' | 'danger'> = {
-  unprepared: 'default',
-  prepared: 'info',
-  issued: 'warning',
-  cleared: 'success',
-  replacement_required: 'danger',
-  voided: 'default',
-};
+const PAGE_SIZE = 25;
+const FILTER_CONTROL = 'h-11 rounded-xl border border-neutral-300 bg-white px-3 text-base text-neutral-900 shadow-sm focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:h-10 sm:text-sm';
 
 type ReconciliationAction = 'cleared' | 'clearing_reversed' | 'replacement_required';
 
@@ -42,6 +43,13 @@ function guamYearStart(): string {
   return `${guamBusinessDate().slice(0, 4)}-01-01`;
 }
 
+// A paycheck, or the other payment's own type (GRT, Vendor, ...), the word
+// the Payments list shows for it.
+function sourceLabel(row: CheckRegisterRow): string {
+  if (row.source_type === 'payroll_item') return 'Paycheck';
+  return (row.check_type && PAYMENT_TYPE_LABELS[row.check_type]) || 'Other payment';
+}
+
 function formatCurrency(value: string | number): string {
   return Number(value).toLocaleString(undefined, { style: 'currency', currency: 'USD' });
 }
@@ -52,24 +60,58 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
   const [from, setFrom] = useState(guamYearStart());
   const [to, setTo] = useState(guamBusinessDate());
   const [status, setStatus] = useState('');
+  const [source, setSource] = useState<CheckRegisterSourceType | ''>('');
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  // A failed CSV export, kept apart from a failed list load: the list on
+  // screen is still current, so its retry exports again rather than reloads.
+  const [exportError, setExportError] = useState<string | null>(null);
   const [target, setTarget] = useState<CheckRegisterRow | null>(null);
   const [action, setAction] = useState<ReconciliationAction>('cleared');
 
+  useEffect(() => {
+    const settle = window.setTimeout(() => {
+      const next = search.trim();
+      setQuery(previous => {
+        if (previous !== next) setPage(1);
+        return next;
+      });
+    }, 300);
+    return () => window.clearTimeout(settle);
+  }, [search]);
+  // The filters as the server reads them, for the page and the CSV alike.
+  const filters = useMemo(() => ({ from, to, status: status || undefined, q: query || undefined, source: source || undefined }),
+    [from, query, source, status, to]);
+
+  // Only the latest request may change the rows, totals, pages, error or
+  // loading state: an older search answering late is dropped.
+  const request = useRef(0);
   const load = useCallback(async (): Promise<void> => {
+    const current = ++request.current;
     setLoading(true);
     setError(null);
     try {
-      const response = await checkRegisterApi.get({ from, to, status: status || undefined });
+      const response = await checkRegisterApi.get({ ...filters, page, per_page: PAGE_SIZE });
+      if (current !== request.current) return;
       setRegister(response.check_register);
+      // A reconciliation can empty the last page under a status filter:
+      // go to the last page there is (the page change loads it).
+      const lastPage = Math.max(response.check_register.pagination?.total_pages ?? 1, 1);
+      if (page > lastPage) setPage(lastPage);
     } catch (err) {
+      if (current !== request.current) return;
       setError(err instanceof Error ? err.message : 'Could not load the check register.');
     } finally {
-      setLoading(false);
+      if (current === request.current) setLoading(false);
     }
-  }, [from, setError, status, to]);
+  }, [filters, page, setError]);
+  // A reconciliation saved after the filters changed reloads what is selected now.
+  const loadRef = useRef(load);
+  loadRef.current = load;
 
   useEffect(() => {
     void companyId; // Re-fetch after the shared API client switches its company header.
@@ -77,11 +119,28 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
     void load();
   }, [companyId, load, refreshVersion]);
 
+  // The client the register shows now, and whether it is still on screen:
+  // an export that answers after either changed is dropped, never saved.
+  const currentCompany = useRef(companyId);
+  currentCompany.current = companyId;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useEffect(() => {
+    void companyId;
+    setExportError(null);
+  }, [companyId]);
+
   const exportCsv = async (): Promise<void> => {
+    const scope = companyId;
     setExporting(true);
-    setError(null);
+    setExportError(null);
     try {
-      const result = await checkRegisterApi.exportCsv({ from, to, status: status || undefined });
+      // Every row the filters match, never just this page.
+      const result = await checkRegisterApi.exportCsv(filters);
+      if (!mounted.current || scope !== currentCompany.current) return;
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement('a');
       link.href = url;
@@ -89,9 +148,10 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 100);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not export the check register.');
+      if (!mounted.current || scope !== currentCompany.current) return;
+      setExportError(err instanceof Error ? err.message : 'Could not export the check register.');
     } finally {
-      setExporting(false);
+      if (mounted.current) setExporting(false);
     }
   };
 
@@ -101,60 +161,93 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
   };
 
   const rows = useMemo(() => register?.rows ?? [], [register]);
+  const pagination = register?.pagination;
+  const changeFilter = <T,>(set: (value: T) => void) => (value: T) => { set(value); setPage(1); };
 
   return (
     <Card className="overflow-hidden">
-      <div className="border-b border-neutral-200 bg-neutral-950 p-4 text-white sm:p-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-primary-300">Physical check control</p>
-            <h2 className="mt-2 text-xl font-semibold">Check register</h2>
-            <p className="mt-2 max-w-2xl text-sm leading-6 text-neutral-300">
-              Prepared, issued, cleared, voided, and replacement-needed checks stay distinct. Cleared evidence is optional until Cornerstone records it; issued checks remain visible as outstanding.
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-3">
-            <Summary label="Outstanding" value={register?.summary.outstanding_count ?? 0} />
-            <Summary label="Reconciled" value={register?.summary.reconciled_count ?? 0} />
-            <Summary label="Needs action" value={register?.summary.action_required_count ?? 0} tone="danger" />
-          </div>
-        </div>
+      <div className="grid grid-cols-3 gap-2 border-b border-neutral-200 p-4 text-sm sm:p-6">
+        <Summary label="Outstanding" value={register?.summary.outstanding_count ?? 0} />
+        <Summary label="Reconciled" value={register?.summary.reconciled_count ?? 0} />
+        <Summary label="Needs action" value={register?.summary.action_required_count ?? 0} tone="danger" />
       </div>
 
       <div className="space-y-4 p-4 sm:p-6">
-        <div className="grid gap-4 md:grid-cols-4">
-          <Input label="From" type="date" value={from} onChange={(event) => setFrom(event.target.value)} />
-          <Input label="Through" type="date" value={to} onChange={(event) => setTo(event.target.value)} />
-          <Select label="Payment status" value={status} onChange={(event) => setStatus(event.target.value)}>
+        <FilterRow label="Filter the register">
+          <label className="relative block w-60 sm:w-64">
+            <span className="sr-only">Search the register</span>
+            <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+            <input type="search" aria-label="Search the register" placeholder="Payee or check number" value={search}
+              onChange={(event) => setSearch(event.target.value)} className={FILTER_CONTROL + ' w-full pl-9'} />
+          </label>
+          <label className="flex items-center gap-2 text-sm text-neutral-700">
+            <span>From</span>
+            <input type="date" aria-label="From" className={FILTER_CONTROL} value={from} onChange={(event) => changeFilter(setFrom)(event.target.value)} />
+          </label>
+          <label className="flex items-center gap-2 text-sm text-neutral-700">
+            <span>Through</span>
+            <input type="date" aria-label="Through" className={FILTER_CONTROL} value={to} onChange={(event) => changeFilter(setTo)(event.target.value)} />
+          </label>
+          <select aria-label="Payment status" className={FILTER_CONTROL} value={status} onChange={(event) => changeFilter(setStatus)(event.target.value)}>
             <option value="">All statuses</option>
-            {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </Select>
-          <div className="flex items-end gap-2">
-            <Button className="flex-1" variant="outline" onClick={() => void load()} disabled={loading}>
-              <RefreshCw className="mr-2 h-4 w-4" /> Refresh
-            </Button>
-            <Button className="flex-1" variant="outline" onClick={() => void exportCsv()} disabled={exporting || rows.length === 0}>
-              <Download className="mr-2 h-4 w-4" /> {exporting ? 'Exporting…' : 'CSV'}
-            </Button>
-          </div>
-        </div>
+            {STATUS_FILTERS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          <select aria-label="Which checks" className={FILTER_CONTROL} value={source} onChange={(event) => changeFilter(setSource)(event.target.value as CheckRegisterSourceType | '')}>
+            <option value="">Paychecks and other payments</option>
+            <option value="payroll_item">Paychecks only</option>
+            <option value="non_employee_check">Other payments only</option>
+          </select>
+          <Button variant="outline" onClick={() => void load()} disabled={loading}>
+            <RefreshCw className="mr-2 h-4 w-4" aria-hidden="true" /> Refresh
+          </Button>
+          <Button variant="outline" onClick={() => void exportCsv()} disabled={exporting || !register || register.summary.count === 0}>
+            <Download className="mr-2 h-4 w-4" aria-hidden="true" /> {exporting ? 'Exporting…' : 'Export CSV'}
+          </Button>
+        </FilterRow>
+        {register && (
+          <p className="text-sm text-neutral-700" aria-live="polite">
+            {register.summary.count} check{register.summary.count === 1 ? '' : 's'} from {formatDate(register.from)} through {formatDate(register.to)} · <span className="font-semibold text-neutral-900">{formatCurrency(register.summary.active_amount ?? register.summary.amount)}</span> total
+            {register.summary.voided_count ? `, not counting ${register.summary.voided_count} voided` : ''}. Includes checks not issued yet and checks needing replacement.
+          </p>
+        )}
 
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
+        {exportError && !exporting ? (
+          <div role="alert" className="flex flex-col gap-2 rounded-xl border border-danger-200 bg-danger-50 px-4 py-3 text-sm text-danger-900 sm:flex-row sm:items-center sm:justify-between">
+            <span>The CSV export didn’t finish, so nothing was downloaded. {exportError}</span>
+            <Button size="sm" variant="outline" onClick={() => void exportCsv()}>Try the export again</Button>
+          </div>
+        ) : null}
+        {/* A failed load (for example the reload after a reconciliation emptied the
+            last page) can be retried here, where the list was, whatever page it
+            was on and whether or not the pager still shows. */}
+        {error && !loading ? (
+          <div role="status" className="flex flex-col gap-2 rounded-xl border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-900 sm:flex-row sm:items-center sm:justify-between">
+            <span>The check register didn’t load, so the list below may be out of date.</span>
+            <Button size="sm" variant="outline" onClick={() => void loadRef.current()}>Try again</Button>
+          </div>
+        ) : null}
         {loading ? (
           <div className="py-8 text-center text-sm text-neutral-500">Loading check register…</div>
-        ) : rows.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-neutral-300 py-8 text-center text-sm text-neutral-500">No paper checks fall in this date range.</div>
+        ) : error && rows.length === 0 ? null : rows.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-neutral-300 py-8 text-center text-sm text-neutral-500">{query || status || source ? 'No checks match these filters.' : 'No paper checks fall in this date range.'}</div>
         ) : (
           <div className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
             {rows.map((row) => (
               <div key={`${row.source_type}-${row.source_id}`} className="grid gap-4 p-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto] lg:items-center">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-sm font-semibold text-neutral-900">#{row.check_number}</span>
-                    <Badge variant={STATUS_VARIANTS[row.status]}>{STATUS_LABELS[row.status]}</Badge>
-                    <Badge variant="outline">{row.source_type === 'payroll_item' ? 'Employee' : 'Other payment'}</Badge>
+                    <span className="font-mono text-sm font-semibold text-neutral-900">{row.check_number ? `#${row.check_number}` : 'No number'}</span>
+                    <Badge variant={PAYMENT_STATUS[registerStatusWord(row)].tone}>{PAYMENT_STATUS[registerStatusWord(row)].label}</Badge>
+                    {row.status === 'not_reconcilable' && <Badge variant="outline" wrap>{NOT_RECONCILABLE}</Badge>}
+                    {row.issued_outside_app && row.status !== 'not_reconcilable' && <Badge variant="outline">{OUTSIDE_APP.label}</Badge>}
+                    <Badge variant="outline">{sourceLabel(row)}</Badge>
                   </div>
-                  <p className="mt-2 truncate font-medium text-neutral-900">{row.payee}</p>
+                  <p className="mt-2 truncate font-medium text-neutral-900">
+                    {row.source_type === 'non_employee_check'
+                      ? <Link to={paymentLinkPath(row.source_id)} className="hover:underline">{row.payee}</Link>
+                      : row.payee}
+                  </p>
                   <p className="mt-2 text-sm text-neutral-500">
                     {formatCurrency(row.amount)} · Register date {formatDate(row.register_date) || '—'}
                     {row.previous_check_numbers.length > 0 ? ` · Replaces ${row.previous_check_numbers.map((number) => `#${number}`).join(', ')}` : ''}
@@ -182,14 +275,28 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
                   {row.status === 'replacement_required' && row.pay_period_id && (
                     <Button size="sm" onClick={() => navigate(`/pay-periods/${row.pay_period_id}`)}>Open Payroll</Button>
                   )}
+                  {row.source_type === 'non_employee_check' && (
+                    <Button size="sm" variant="outline" onClick={() => navigate(paymentLinkPath(row.source_id))}>Open payment</Button>
+                  )}
                 </div>
               </div>
             ))}
           </div>
         )}
+        {pagination && pagination.total_pages > 1 && (
+          <nav aria-label="Check register pages" className="flex items-center justify-between gap-2 text-sm text-neutral-700">
+            <Button size="sm" variant="outline" onClick={() => setPage((value) => Math.max(1, value - 1))} disabled={loading || pagination.page <= 1}>
+              <ChevronLeft className="mr-1 h-4 w-4" aria-hidden="true" /> Newer
+            </Button>
+            <span>Page {pagination.page} of {pagination.total_pages}</span>
+            <Button size="sm" variant="outline" onClick={() => setPage((value) => value + 1)} disabled={loading || !pagination.next_page}>
+              Older <ChevronRight className="ml-1 h-4 w-4" aria-hidden="true" />
+            </Button>
+          </nav>
+        )}
       </div>
 
-      {target && <ReconciliationDialog row={target} action={action} onClose={() => setTarget(null)} onSaved={async () => { setTarget(null); await load(); }} />}
+      {target && <ReconciliationDialog row={target} action={action} onClose={() => setTarget(null)} onSaved={async () => { setTarget(null); await loadRef.current(); }} />}
     </Card>
   );
 }
@@ -208,9 +315,9 @@ export function issueLine(row: CheckRegisterRow): string {
 
 function Summary({ label, value, tone = 'default' }: { label: string; value: number; tone?: 'default' | 'danger' }) {
   return (
-    <div className={`rounded-xl border p-4 ${tone === 'danger' ? 'border-danger-500/50 bg-danger-500/20' : 'border-white/15 bg-white/5'}`}>
-      <p className="text-2xl font-semibold">{value}</p>
-      <p className="mt-2 text-xs text-neutral-300">{label}</p>
+    <div className={`rounded-xl border p-3 sm:p-4 ${tone === 'danger' && value > 0 ? 'border-danger-200 bg-danger-50' : 'border-neutral-200 bg-neutral-50'}`}>
+      <p className={`text-2xl font-semibold ${tone === 'danger' && value > 0 ? 'text-danger-800' : 'text-neutral-950'}`}>{value}</p>
+      <p className="mt-1 text-xs text-neutral-600">{label}</p>
     </div>
   );
 }

@@ -147,6 +147,7 @@ module Api
           summary[:phone_clock_on] = @time_menu_company_ids[:phone_clock_on].include?(company.id)
           summary[:cutoff_controls_on] = @time_menu_company_ids[:cutoff_controls_on].include?(company.id)
           summary[:clock_rules_on] = @time_menu_company_ids[:clock_rules_on].include?(company.id)
+          summary[:final_pay_rehearsal_on] = @time_menu_company_ids[:final_pay_rehearsal_on].include?(company.id)
           summary[:external_workforce_history_enabled] = external_workforce_history_enabled?(company)
           summary[:timekeeping_practice_company] = @time_menu_company_ids[:practice].include?(company.id)
           summary[:aire_source_active] = @time_menu_company_ids[:aire].include?(company.id)
@@ -299,7 +300,9 @@ module Api
       # pay stub pages a real company opts into with cutoff notices
       # (cutoff_controls_on, Timekeeping::RealCompanyRollout), and time history
       # review while an AIRE connection is active. clock_rules_on is a real
-      # company's timekeeping.clock_rules switch (Timekeeping::ClockRules);
+      # company's timekeeping.clock_rules switch (Timekeeping::ClockRules) and
+      # final_pay_rehearsal_on its timekeeping.final_pay_rehearsal switch
+      # (Timekeeping::FinalPayRehearsal);
       # active_organizations feeds the Workforce history hint.
       def time_menu_company_ids(companies)
         return nil if current_user.client? || Current.view_as_grant
@@ -310,6 +313,7 @@ module Api
           phone_clock_on: ModuleSwitch.enabled_company_ids(companies, key).to_set,
           cutoff_controls_on: ModuleSwitch.enabled_company_ids(companies, Timekeeping::RealCompanyRollout::SWITCH_KEY).to_set,
           clock_rules_on: ModuleSwitch.enabled_company_ids(companies, ModuleSwitch::CLOCK_RULES_KEY).to_set,
+          final_pay_rehearsal_on: ModuleSwitch.enabled_company_ids(companies, ModuleSwitch::FINAL_PAY_REHEARSAL_KEY).to_set,
           active_organizations: Organization.active.where(id: companies.filter_map(&:organization_id).uniq).pluck(:id).to_set,
           # Client & task choices and Tax time history answer only the organization's practice company.
           practice: practice_company_ids(companies),

@@ -52,7 +52,10 @@ for (const width of [1280, 390]) {
       await expect(page.getByLabel('Page 1 preview')).toHaveAttribute('aria-hidden', 'false');
       await page.getByRole('button', { name: 'Close PDF preview' }).click();
       if (surface === 'payments') {
+        // The register has its own tab now.
+        await page.getByRole('tab', { name: 'Check register' }).click();
         await expect(page.getByText(/Register date Oct 8, 2026/)).toBeVisible();
+        await page.getByRole('tab', { name: 'Payments' }).click();
         await page.getByRole('button', { name: 'Voucher', exact: true }).click();
         await expect(page.getByRole('dialog', { name: 'Payment voucher' })).toBeVisible();
         await expect(page.getByLabel('Page 1 preview')).toHaveAttribute('aria-hidden', 'false');

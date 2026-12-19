@@ -84,8 +84,8 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-function renderPage() {
-  const page = () => <MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>;
+function renderPage(path = '/checks-payments') {
+  const page = () => <MemoryRouter initialEntries={[path]}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>;
   const view = render(page());
   return { rerender: () => view.rerender(page()) };
 }
@@ -235,6 +235,12 @@ describe('ChecksPayments saved payee and template pickers', () => {
     await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Replace' }));
     await waitFor(() => expect(textbox('Memo').value).toBe('GRT November 2026'));
     expect(textbox('Payable to').value).toBe('Treasurer of Guam');
+    // Focus comes back to the picker, but its list stays closed over the filled fields.
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await new Promise((done) => setTimeout(done, 200));
+    expect(document.activeElement).toBe(picker());
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(picker().getAttribute('aria-expanded')).toBe('false');
   });
 
   it('moves the template memo with the period until the memo is edited', async () => {
@@ -333,7 +339,7 @@ describe('ChecksPayments saved payee and template pickers', () => {
 
   it('offers no picker on a payment prepared from payroll liabilities', async () => {
     const user = userEvent.setup();
-    renderPage();
+    renderPage('/checks-payments?tab=taxes-owed');
     await user.click(await screen.findByRole('button', { name: 'Prepare the FIT obligation' }));
     await screen.findByRole('button', { name: 'Prepare Payment' });
     expect(screen.queryByRole('combobox', { name: 'Start from a saved payee or template' })).toBeNull();

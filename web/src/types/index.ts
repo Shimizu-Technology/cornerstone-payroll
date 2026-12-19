@@ -2918,7 +2918,9 @@ export interface NextCheckNumberAdvanceConfirmation {
 }
 
 export type CheckRegisterSourceType = 'payroll_item' | 'non_employee_check';
-export type CheckPaymentStatus = 'unprepared' | 'prepared' | 'issued' | 'cleared' | 'replacement_required' | 'voided';
+export type CheckPaymentStatus = 'unprepared' | 'prepared' | 'issued' | 'cleared' | 'replacement_required' | 'voided'
+  // A paid catch-up check with no number: in the register, never reconcilable.
+  | 'not_reconcilable';
 
 export interface CheckReconciliationEvent {
   id: number;
@@ -2934,6 +2936,8 @@ export interface CheckReconciliationEvent {
 export interface CheckRegisterRow {
   source_type: CheckRegisterSourceType;
   source_id: number;
+  /** The payment's type for an other payment (GRT, vendor, ...); null for a paycheck. */
+  check_type?: NonEmployeeCheckType | null;
   pay_period_id: number | null;
   check_number: string;
   previous_check_numbers: string[];
@@ -2941,7 +2945,7 @@ export interface CheckRegisterRow {
   amount: string;
   register_date: string;
   status: CheckPaymentStatus;
-  reconciliation_status: 'reconciled' | 'outstanding' | 'action_required';
+  reconciliation_status: 'reconciled' | 'outstanding' | 'action_required' | 'not_reconcilable';
   /** Planned until the check is issued; printed once printed but not yet issued. */
   issue_state: 'planned' | 'printed' | 'issued';
   issue_state_on: string | null;
@@ -2949,6 +2953,8 @@ export interface CheckRegisterRow {
   issued_by: string | null;
   issuance_method: string | null;
   issuance_reference: string | null;
+  /** Recorded as paid through Catch up past payments, never printed here. */
+  issued_outside_app?: boolean;
   latest_reconciliation_event: CheckReconciliationEvent | null;
 }
 
@@ -2959,11 +2965,25 @@ export interface CheckRegister {
   summary: {
     count: number;
     amount: string;
+    /** Every check except voided ones: the total the page shows. */
+    active_amount?: string;
+    voided_count?: number;
     reconciled_count: number;
     outstanding_count: number;
     action_required_count: number;
     by_status: Record<CheckPaymentStatus, { count: number; amount: string }>;
   };
+  /** Present when a page was asked for: the summary still covers every matching row. */
+  pagination?: ListPagination;
+}
+
+/** One page of a server-paged list; total_count covers every match of its filters. */
+export interface ListPagination {
+  page: number;
+  per_page: number;
+  total_count: number;
+  total_pages: number;
+  next_page: number | null;
 }
 
 export interface CheckLayoutPageMetadata {
@@ -3349,6 +3369,16 @@ export interface NonEmployeeCheck {
   void_reason?: string;
   voided_at?: string;
   check_status: string;
+  /** The page's one status vocabulary, worked out on the server. */
+  list_status?: PaymentListStatus;
+  /** Recorded through the catch-up without a print record. */
+  issued_outside_app?: boolean;
+  /** The pay run this payment came from. */
+  pay_period?: { id: number; start_date: string; end_date: string; pay_date: string } | null;
+  /** Who marked it printed, where the audit log has it. */
+  printed_by_name?: string | null;
+  /** Who paid, only when recorded proof establishes it. */
+  payer?: { kind: string; label: string; name: string } | null;
   edit_count?: number;
   created_by_id?: number;
   created_by_name?: string | null;
@@ -3366,6 +3396,16 @@ export interface NonEmployeeCheck {
  * API client doesn't pull a checks component into the employee app.
  */
 export type ReviewedCheck = Pick<NonEmployeeCheck, 'id' | 'check_number' | 'version'>;
+
+export type PaymentListStatus =
+  | 'draft' | 'prepared' | 'printed' | 'paid' | 'cleared' | 'replacement_needed' | 'superseded' | 'voided';
+
+/** A payments list page: the count and total cover the whole filtered set. */
+export interface PaymentListSummary {
+  count: number;
+  active_count: number;
+  active_amount: number;
+}
 
 export type PayrollLiabilityObligationStatus =
   | 'unpaid'
@@ -3394,6 +3434,13 @@ export interface PayrollLiabilityCenterObligation {
   status: PayrollLiabilityObligationStatus;
   entry_ids: number[];
   categories: Array<{ category: string; amount: number; outstanding_amount?: number; unreserved_amount?: number }>;
+  /** Payments prepared or paid against it (not voided). */
+  payments?: Array<{
+    id: number; payable_to: string; check_number?: string | null; payment_method: OutgoingPaymentMethod;
+    payment_date?: string | null; paid_at?: string | null;
+    /** The Payments tab's status word for it. */
+    status: PaymentListStatus; amount: number;
+  }>;
 }
 
 export interface PayrollLiabilityCenterPayment {

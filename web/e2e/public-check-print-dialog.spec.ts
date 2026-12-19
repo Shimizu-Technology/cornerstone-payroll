@@ -266,7 +266,8 @@ test('a payment release hold is explained above the fold on desktop and phone', 
     await page.setViewportSize(viewport);
     const banner = workspace.getByRole('alert', { name: /Printing is paused: payment is on hold for 2 paychecks/ });
     await expect(banner).toBeVisible();
-    await expect(banner).toContainText('Ask an administrator to review those hours. Printing can resume once the hold is cleared.');
+    await expect(banner).toContainText('No one can clear this hold in the app, administrators included: contact support and give them this pay run\'s pay date. Printing can resume once the hold is cleared.');
+    await expect(banner).not.toContainText('Ask an administrator');
     const bounds = await banner.boundingBox();
     // The sticky footer must not cover the banner.
     const footer = await workspace.locator('#check-print-hold-footer').locator('..').boundingBox();
@@ -279,6 +280,31 @@ test('a payment release hold is explained above the fold on desktop and phone', 
     await expect(generate).toHaveAccessibleDescription(/Payment is on hold, so no checks can print yet/);
     await expect(workspace.getByText('Payment is on hold, so no checks can print yet. See the note at the top.')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  }
+});
+
+test('a time-changed hold says who clears it and links to the pay run', async ({ page }): Promise<void> => {
+  const hold = 'Time changed after this payroll was committed. Record an approved late-correction plan that pays the change through one later payroll before releasing payment.';
+  await routeWorkspace(page);
+  await page.route(queuePattern, (route) => fulfillJson(route, {
+    ...queueResponse,
+    items: [
+      { ...queueResponse.items[0], eligible: false, disabled_reason: hold },
+      { ...queueResponse.items[0], key: 'payroll_item:902', source_id: 902, check_number: '1002', payee: 'Sample Worker', amount: 250, eligible: false, disabled_reason: hold },
+    ],
+    meta: { ...queueResponse.meta, total: 2, eligible: 0, unprinted: 2 },
+  }));
+  await mountHarness(page);
+  const workspace = page.getByRole('dialog', { name: 'Print checks' });
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    const banner = workspace.getByRole('alert', { name: /Printing is paused: payment is on hold for 2 paychecks/ });
+    await expect(banner).toBeVisible();
+    await expect(banner).toContainText('An Organization Admin clears it by opening the pay run and recording an approved late-correction plan there');
+    await expect(banner.getByRole('link', { name: 'Go to the pay run to clear the hold' })).toHaveAttribute('href', '/pay-periods/703');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    if (process.env.EVIDENCE_DIR) await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/held-pay-run-${viewport.width}.png`, animations: 'disabled' });
   }
 });
 

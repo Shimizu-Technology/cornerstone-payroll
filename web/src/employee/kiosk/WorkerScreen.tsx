@@ -5,7 +5,7 @@ import { t } from './i18n';
 import { Icon } from './icons';
 import { BottomRow, ExitButton, NoticePanel } from './parts';
 import type { WorkerState } from './state';
-import { breakPayLabel, breakTiles, sinceLine, tilesPerPage, useHeadingFocus, workerHoursTotals } from './view';
+import { breakPayLabel, breakTiles, endedUnpaidBreakSeconds, sinceLine, tilesPerPage, useHeadingFocus, workerHoursTotals } from './view';
 
 const PHONE = '(max-width: 599px)';
 const SHORT_PHONE = '(max-width: 599px) and (max-height: 740px)';
@@ -47,7 +47,7 @@ export function StatusBlock({ worker, serverNow, timeZone, aside }: { worker: Ki
     return (
       <>
         <ChipRow chip={<div className="k-status k-st-in" data-status="in"><Icon name="play" /> {t('status.in')}</div>} aside={aside} />
-        <p className="k-detail" data-kiosk-since="">{sinceLine(worker.active_shift?.clocked_in_at, serverNow, timeZone)}</p>
+        <p className="k-detail" data-kiosk-since="">{sinceLine(worker.active_shift?.clocked_in_at, serverNow, timeZone, endedUnpaidBreakSeconds(worker))}</p>
       </>
     );
   }

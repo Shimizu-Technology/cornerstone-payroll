@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CheckRegister as CheckRegisterData } from '@/types';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { CheckRegister, issueLine } from './CheckRegister';
 import { formatDate } from '@/lib/display-date';
 
@@ -50,6 +51,7 @@ const register: CheckRegisterData = {
       cleared: { count: 0, amount: '0.0' },
       replacement_required: { count: 0, amount: '0.0' },
       voided: { count: 0, amount: '0.0' },
+      not_reconcilable: { count: 0, amount: '0.0' },
     },
   },
 };
@@ -71,7 +73,8 @@ describe('CheckRegister', () => {
     render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
 
     expect(await screen.findByText('Mo Shimizu')).toBeTruthy();
-    expect(screen.getAllByText('Issued')).toHaveLength(2);
+    // A paycheck is Issued; the word is the page's one status vocabulary.
+    expect(screen.getAllByText('Issued')).toHaveLength(1);
     expect(screen.getByText('$1,425.75 · Register date Aug 20, 2026')).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: 'Mark Cleared' }));
@@ -88,6 +91,237 @@ describe('CheckRegister', () => {
       evidence_reference: 'August statement line 15',
       idempotency_key: 'event-key-1',
     })));
+  });
+
+  it('asks the server for one page of the filtered register, newest first, and exports every matching row', async () => {
+    const user = userEvent.setup();
+    const other = { ...register.rows[0], source_type: 'non_employee_check' as const, source_id: 41, pay_period_id: null, check_number: '3145',
+      payee: 'Treasurer of Guam', status: 'prepared' as const, issue_state: 'printed' as const, issue_state_on: '2026-12-10', issued_on: null, issued_by: null };
+    apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [other, register.rows[0]],
+      summary: { ...register.summary, count: 60 }, pagination: { page: 1, per_page: 25, total_count: 60, total_pages: 3, next_page: 2 } } });
+    apiMocks.exportCsv.mockResolvedValue({ blob: new Blob(['x']), filename: 'register.csv' });
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => undefined }));
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+
+    expect(await screen.findByText(/60 checks from/)).toBeTruthy();
+    expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, per_page: 25 }));
+    // A printed check that isn't issued yet reads Printed, and opens its payment.
+    expect(screen.getByText('Printed')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Treasurer of Guam' }).getAttribute('href')).toBe('/checks-payments?tab=payments&payment=41');
+
+    await user.click(screen.getByRole('button', { name: /Older/ }));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 })));
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search the register' }), '3145');
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ q: '3145', page: 1 })));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Which checks' }), 'payroll_item');
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'payroll_item', q: '3145', page: 1 })));
+
+    await user.click(screen.getByRole('button', { name: /Export CSV/ }));
+    await waitFor(() => expect(apiMocks.exportCsv).toHaveBeenCalledTimes(1));
+    const [exported] = apiMocks.exportCsv.mock.calls[0];
+    expect(exported).toEqual(expect.objectContaining({ q: '3145', source: 'payroll_item' }));
+    expect(exported).not.toHaveProperty('page');
+  });
+
+  it('keeps the latest search when an older search answers last', async () => {
+    const user = userEvent.setup();
+    const demoRow = (payee: string, number: string) => ({ ...register.rows[0], payee, check_number: number });
+    let resolveOlder!: (value: { check_register: CheckRegisterData }) => void;
+    apiMocks.get.mockImplementation(async ({ q }: { q?: string }) => {
+      if (q === '314') return new Promise((resolve) => { resolveOlder = resolve; });
+      if (q === '3145') return { check_register: { ...register, rows: [demoRow('Reef Repairs Demo', '3145')] } };
+      return { check_register: register };
+    });
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    await screen.findByText('$1,425.75 · Register date Aug 20, 2026');
+
+    const search = screen.getByRole('searchbox', { name: 'Search the register' });
+    await user.type(search, '314');
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ q: '314' })));
+    await user.type(search, '5');
+    expect(await screen.findByText('Reef Repairs Demo')).toBeTruthy();
+
+    await act(async () => { resolveOlder({ check_register: { ...register, rows: [demoRow('Harbor Supply Demo', '3140')] } }); });
+    expect(screen.queryByText('Harbor Supply Demo')).toBeNull();
+    expect(screen.getByText('Reef Repairs Demo')).toBeTruthy();
+  });
+
+  it('goes back to the last page there is when a reconciliation empties the page shown', async () => {
+    const user = userEvent.setup();
+    let cleared = false;
+    apiMocks.get.mockImplementation(async ({ page }: { page: number }) => {
+      if (!cleared) {
+        return { check_register: { ...register, summary: { ...register.summary, count: 26 },
+          pagination: { page, per_page: 25, total_count: 26, total_pages: 2, next_page: page === 1 ? 2 : null } } };
+      }
+      return { check_register: { ...register, rows: page === 1 ? register.rows : [], summary: { ...register.summary, count: 25 },
+        pagination: { page, per_page: 25, total_count: 25, total_pages: 1, next_page: null } } };
+    });
+    apiMocks.recordEvent.mockImplementation(async () => { cleared = true; return { event: {} }; });
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    await user.click(await screen.findByRole('button', { name: /Older/ }));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 })));
+
+    await user.click(await screen.findByRole('button', { name: 'Mark Cleared' }));
+    fireEvent.change(screen.getByLabelText('Evidence reference'), { target: { value: 'December statement line 4' } });
+    const saveButton = screen.getByRole('button', { name: 'Save Evidence' });
+    await waitFor(() => expect((saveButton as HTMLButtonElement).disabled).toBe(false));
+    await user.click(saveButton);
+
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 })));
+    expect(await screen.findByText(/25 checks from/)).toBeTruthy();
+  });
+
+  it('names an other payment by its type, so a GRT check reads GRT, not Other payment', async () => {
+    const grt = { ...register.rows[0], source_type: 'non_employee_check' as const, source_id: 61, pay_period_id: null, check_number: '1039',
+      check_type: 'grt' as const, payee: 'Saltwind Tax Office (demo)', status: 'unprepared' as const, issue_state: 'planned' as const };
+    const untyped = { ...grt, source_id: 62, check_number: '1040', check_type: undefined, payee: 'Older Row Demo' };
+    apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [grt, untyped, register.rows[0]] } });
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    expect(await screen.findByText('Saltwind Tax Office (demo)')).toBeTruthy();
+    expect(screen.getByText('GRT')).toBeTruthy();
+    expect(screen.getByText('Paycheck')).toBeTruthy();
+    // A row from a server without the type still says what it is.
+    expect(screen.getAllByText('Other payment')).toHaveLength(1);
+  });
+
+  it('keeps a failed export apart from the list: its own message, and a retry that exports again', async () => {
+    const user = userEvent.setup();
+    apiMocks.exportCsv.mockRejectedValueOnce(new Error('Service unavailable')).mockResolvedValueOnce({ blob: new Blob(['x']), filename: 'register.csv' });
+    const createObjectURL = vi.fn(() => 'blob:x');
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: () => undefined }));
+    render(<MemoryRouter><FeedbackProvider><CheckRegister companyId={7} /></FeedbackProvider></MemoryRouter>);
+    await screen.findByText('Mo Shimizu');
+    const loads = apiMocks.get.mock.calls.length;
+
+    await user.click(screen.getByRole('button', { name: /Export CSV/ }));
+    expect(await screen.findByText(/The CSV export didn’t finish, so nothing was downloaded\. Service unavailable/)).toBeTruthy();
+    // The list loaded fine and stays on screen; nothing says it didn't.
+    expect(screen.queryByText(/The check register didn’t load/)).toBeNull();
+    expect(screen.getByText('Mo Shimizu')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Try the export again' }));
+    await waitFor(() => expect(apiMocks.exportCsv).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/The CSV export didn’t finish/)).toBeNull();
+    // Retrying the export never reloads the list.
+    expect(apiMocks.get.mock.calls.length).toBe(loads);
+  });
+
+  it('drops an export that answers after the client changed or the register closed', async () => {
+    const user = userEvent.setup();
+    let answer!: (value: { blob: Blob; filename: string }) => void;
+    apiMocks.exportCsv.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const createObjectURL = vi.fn(() => 'blob:x');
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: () => undefined }));
+    const view = render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    await screen.findByText('Mo Shimizu');
+    await user.click(screen.getByRole('button', { name: /Export CSV/ }));
+    await waitFor(() => expect(apiMocks.exportCsv).toHaveBeenCalledTimes(1));
+    view.rerender(<MemoryRouter><CheckRegister companyId={8} /></MemoryRouter>);
+    await act(async () => { answer({ blob: new Blob(['x']), filename: 'register.csv' }); });
+    expect(createObjectURL).not.toHaveBeenCalled();
+
+    // Closed while the file was on its way.
+    await screen.findByText('Mo Shimizu');
+    await user.click(screen.getByRole('button', { name: /Export CSV/ }));
+    await waitFor(() => expect(apiMocks.exportCsv).toHaveBeenCalledTimes(2));
+    view.unmount();
+    await act(async () => { answer({ blob: new Blob(['x']), filename: 'register.csv' }); });
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('shows a paid catch-up check with no number as paid and not reconcilable', async () => {
+    apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [{ ...register.rows[0], source_type: 'non_employee_check', source_id: 50,
+      check_number: null as unknown as string, payee: 'Treasurer of Guam', status: 'not_reconcilable', reconciliation_status: 'not_reconcilable',
+      issuance_method: 'catch_up' }] } });
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    expect(await screen.findByText('No number')).toBeTruthy();
+    expect(screen.getByText('Paid')).toBeTruthy();
+    expect(screen.getAllByText('No check number — not reconcilable').some((element) => element.tagName === 'SPAN')).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Mark Cleared' })).toBeNull();
+  });
+
+  it('files a printed check that isn\u2019t issued yet under "Prepared or printed, not issued"', async () => {
+    const user = userEvent.setup();
+    // As the server reports it: printed, not issued, status prepared.
+    const printed = { ...register.rows[0], source_type: 'non_employee_check' as const, source_id: 41, pay_period_id: null, check_number: '3145',
+      payee: 'Harbor Supply Demo', status: 'prepared' as const, reconciliation_status: 'outstanding' as const, issue_state: 'printed' as const,
+      issue_state_on: '2026-12-10', issued_on: null, issued_by: null };
+    apiMocks.get.mockImplementation(async ({ status }: { status?: string }) => ({ check_register: { ...register,
+      rows: !status || status === 'prepared' ? [printed] : [] } }));
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    await screen.findByText('Harbor Supply Demo');
+
+    const filter = screen.getByRole('combobox', { name: 'Payment status' });
+    expect(screen.queryByRole('option', { name: /Draft or printed/ })).toBeNull();
+    await user.selectOptions(filter, screen.getByRole('option', { name: 'Prepared or printed, not issued' }));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'prepared' })));
+    expect(await screen.findByText('Harbor Supply Demo')).toBeTruthy();
+    await user.selectOptions(filter, screen.getByRole('option', { name: 'Draft, not prepared or printed' }));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'unprepared' })));
+    await waitFor(() => expect(screen.queryByText('Harbor Supply Demo')).toBeNull());
+  });
+
+  it('shows the total without voided checks and says what it includes', async () => {
+    apiMocks.get.mockResolvedValue({ check_register: { ...register,
+      summary: { ...register.summary, count: 3, amount: '2851.50', active_amount: '1425.75', voided_count: 1 } } });
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    const line = await screen.findByText(/3 checks from/);
+    expect(line.textContent).toContain('$1,425.75 total');
+    expect(line.textContent).toContain('not counting 1 voided');
+    expect(line.textContent).toContain('Includes checks not issued yet and checks needing replacement');
+    expect(line.textContent).not.toContain('$2,851.50');
+  });
+
+  it('says Issued outside the app only for checks recorded outside the app', async () => {
+    const caughtUp = { ...register.rows[0], source_type: 'non_employee_check' as const, source_id: 51, pay_period_id: null, payee: 'Reef Repairs Demo',
+      check_number: '3301', issuance_method: 'catch_up', status: 'issued' as const };
+    apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [
+      { ...caughtUp, issued_outside_app: true },
+      { ...caughtUp, source_id: 52, payee: 'Harbor Supply Demo', check_number: '3302', issued_outside_app: false },
+    ] } });
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    await screen.findByText('Reef Repairs Demo');
+    expect(screen.getAllByText('Issued outside the app')).toHaveLength(1);
+  });
+
+  it('offers a retry in place when the reload after an emptied last page fails', async () => {
+    const user = userEvent.setup();
+    let cleared = false;
+    let failPageOne = false;
+    apiMocks.get.mockImplementation(async ({ page }: { page: number }) => {
+      if (!cleared) {
+        return { check_register: { ...register, summary: { ...register.summary, count: 26 },
+          pagination: { page, per_page: 25, total_count: 26, total_pages: 2, next_page: page === 1 ? 2 : null } } };
+      }
+      if (page === 1 && failPageOne) {
+        failPageOne = false;
+        throw new Error('Service unavailable');
+      }
+      return { check_register: { ...register, rows: page === 1 ? register.rows : [], summary: { ...register.summary, count: 25 },
+        pagination: { page, per_page: 25, total_count: 25, total_pages: 1, next_page: null } } };
+    });
+    apiMocks.recordEvent.mockImplementation(async () => { cleared = true; failPageOne = true; return { event: {} }; });
+    render(<MemoryRouter><FeedbackProvider><CheckRegister companyId={7} /></FeedbackProvider></MemoryRouter>);
+    await user.click(await screen.findByRole('button', { name: /Older/ }));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 })));
+
+    await user.click(await screen.findByRole('button', { name: 'Mark Cleared' }));
+    fireEvent.change(screen.getByLabelText('Evidence reference'), { target: { value: 'December statement line 4' } });
+    const saveButton = screen.getByRole('button', { name: 'Save Evidence' });
+    await waitFor(() => expect((saveButton as HTMLButtonElement).disabled).toBe(false));
+    await user.click(saveButton);
+
+    // Page 2 came back empty, page 1 failed: the pager is gone, the retry is here.
+    expect(await screen.findByText(/The check register didn\u2019t load/)).toBeTruthy();
+    expect(screen.queryByRole('navigation', { name: 'Check register pages' })).toBeNull();
+    expect(screen.queryByText('No paper checks fall in this date range.')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 })));
+    expect(await screen.findByText(/25 checks from/)).toBeTruthy();
+    expect(screen.queryByText(/didn\u2019t load/)).toBeNull();
   });
 
   it('uses the Guam business date at the UTC day boundary', () => {

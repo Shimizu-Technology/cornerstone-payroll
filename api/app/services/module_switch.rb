@@ -49,6 +49,14 @@ module ModuleSwitch
   CLOCK_RULES_KEY = "timekeeping.clock_rules"
   CLOCK_RULES_READINESS_BLOCKER =
     "Clock rules can be turned on only for an active company that runs live payroll."
+  # Final pay rehearsals and separation previews
+  # (Timekeeping::FinalPayRehearsal). Demo companies have them with Phone
+  # clock; a real company only after an admin turns this on for it, on top of
+  # cutoff notices, which it needs before Payroll time can fill the final
+  # payroll a rehearsal reads (Timekeeping::NativePayOwnership). The database guard on timekeeping_final_pay_rehearsals checks this key too.
+  FINAL_PAY_REHEARSAL_KEY = "timekeeping.final_pay_rehearsal"
+  FINAL_PAY_REHEARSAL_READINESS_BLOCKER =
+    "Final pay rehearsal can be turned on only for an active company that runs live payroll."
   # Onboarding form requests (spec v5 §5): sending, the tracker, reminders,
   # client manager reviews, Engage and quarantine. Off by default, so the
   # client manager settings in OperatingProfileCatalog do nothing until a
@@ -85,6 +93,7 @@ module ModuleSwitch
     payroll.certified_payroll
     timekeeping.cutoff_controls
     timekeeping.clock_rules
+    timekeeping.final_pay_rehearsal
   ].freeze
 
   # Switch keys acquired in canonical sorted order at payroll commit, corrective
@@ -115,7 +124,8 @@ module ModuleSwitch
     "payroll.remittance_client_view" => "payroll.remittance_recording",
     "payroll.remittance_queue" => "payroll.remittance_estimates",
     "timekeeping.cutoff_controls" => "timekeeping.phone_clock",
-    "timekeeping.clock_rules" => "timekeeping.cutoff_controls"
+    "timekeeping.clock_rules" => "timekeeping.cutoff_controls",
+    "timekeeping.final_pay_rehearsal" => "timekeeping.cutoff_controls"
   }.freeze
 
   LABELS = KEYS.zip([
@@ -124,7 +134,8 @@ module ModuleSwitch
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
     "Corrected filings, notices & commit receipts", "Register import across tax years", "Phone clock",
     "Run deadlines & cycle reminders", "Scheduled loan deductions", "Website publishing", "Certified payroll",
-    "Timekeeping cutoff notices & reminders", "Clock rules, hours alerts & review batches"
+    "Timekeeping cutoff notices & reminders", "Clock rules, hours alerts & review batches",
+    "Final pay rehearsal"
   ]).to_h.freeze
 
   CREDENTIALS_BLOCKER = "Add at least one active credential type before turning on Credentials."
@@ -641,6 +652,14 @@ module ModuleSwitch
       CLOCK_RULES_READINESS_BLOCKER unless company.active? && company.operating? && !company.practice_copy?
     end
 
+    # The same readiness rule as cutoff notices, with the same parent chain as
+    # clock rules.
+    def final_pay_rehearsal_activation_blocker(company)
+      return if company.demo?
+
+      FINAL_PAY_REHEARSAL_READINESS_BLOCKER unless company.active? && company.operating? && !company.practice_copy?
+    end
+
     def website_publishing_activation_blocker(company)
       return "Modules stay off in practice copies." if company.practice_copy?
 
@@ -843,6 +862,9 @@ module ModuleSwitch
         raise Invalid, blocker
       end
       if key == CLOCK_RULES_KEY && (blocker = clock_rules_activation_blocker(company))
+        raise Invalid, blocker
+      end
+      if key == FINAL_PAY_REHEARSAL_KEY && (blocker = final_pay_rehearsal_activation_blocker(company))
         raise Invalid, blocker
       end
 

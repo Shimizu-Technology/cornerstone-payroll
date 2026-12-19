@@ -80,6 +80,7 @@ module PlatformModuleCatalog
     "payroll.loan_deduction_schedules" => { registry: :module_switch, owning_module: "core.payroll" },
     "timekeeping.cutoff_controls" => { registry: :module_switch, owning_module: "company.timekeeping" },
     "timekeeping.clock_rules" => { registry: :module_switch, owning_module: "company.timekeeping" },
+    "timekeeping.final_pay_rehearsal" => { registry: :module_switch, owning_module: "company.timekeeping" },
     "payroll.register_import" => {
       registry: :module_switch, owning_module: "company.register_import", also_entitled_by: %w[org.firm_ops]
     },

@@ -77,16 +77,27 @@ module EmployeeLinks
       end
     end
 
+    # Closes the contractor's open W-9 links through W9Routes, the same way
+    # every other route closes them (#1420): row by row in id order under the
+    # employee row this edit's UPDATE already holds, with reason
+    # "email_changed" and every digest cleared. A preview in the employee app
+    # is cleared too. revoked_by is the person who made the change; it stays
+    # empty for a system job or the worker's own edit, whose audit actor still
+    # names them. The audit below is kept as it was, for each edit that closed
+    # a link.
     def revoke_w9_invites!(employee, user)
-      now = Time.current
-      count = EmployeeW9Invite.where(company_id: employee.company_id, employee_id: employee.id, status: "pending")
-        .update_all(status: "revoked", revoked_at: now, updated_at: now, otp_digest: nil,
-          otp_session_digest: nil, w9_signing_preview: nil)
-      return if count.zero?
+      audit_actor = change_actor(user)
+      closer = user && audit_actor.type != "employee" ? user : audit_actor
+      closed = W9Routes.close_others!(employee: employee, reason: "email_changed", actor: closer)
+      return if closed.empty?
 
-      AuditLog.record!(user: user, actor: change_actor(user), company_id: employee.company_id,
-        organization_id: employee.company.organization_id, action: "employee_w9#invites_revoked_after_email_change",
-        record_type: "Employee", record_id: employee.id, event_category: "compliance", metadata: { revoked_count: count })
+      # A side effect, like every audit here, so the edit's own audit
+      # (employees#update) is still written.
+      EmployeeLinks.side_effect_audit do
+        AuditLog.record!(user: user, actor: audit_actor, company_id: employee.company_id,
+          organization_id: employee.company.organization_id, action: "employee_w9#invites_revoked_after_email_change",
+          record_type: "Employee", record_id: employee.id, event_category: "compliance", metadata: { revoked_count: closed.size })
+      end
     end
 
     def close_invite!(link, now, user, audit_actor)

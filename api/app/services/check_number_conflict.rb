@@ -67,9 +67,10 @@ class CheckNumberConflict
     end
   end
 
-  # Where a payment opens: the Checks & payments page filtered to it.
+  # Where a payment opens: its row on the Payments tab, expanded, wherever
+  # the list's filters or pages would put it.
   def self.payment_path(check)
-    "/checks-payments?payment=#{check.id}"
+    "/checks-payments?tab=payments&payment=#{check.id}"
   end
 
   def self.pay_run_path(pay_period_id)

@@ -31,9 +31,14 @@ function timeRange(inAt: string | null | undefined, outAt: string | null | undef
   return `${formatGuamInstant(inAt)} – ${formatGuamInstant(outAt)}`;
 }
 
+// Whole minutes rounded down, as the worker's history shows them; leftover
+// seconds are spelled out so a recorded 31m 40s never reads the same as a
+// requested 32 or 31 minutes.
 function breakText(seconds: number | null | undefined): string {
   if (seconds == null) return 'No break change';
-  return `${Math.round(seconds / 60)} min unpaid break`;
+  const whole = Math.max(0, Math.floor(seconds / 60));
+  const rest = Math.max(0, seconds - whole * 60);
+  return rest > 0 ? `${whole} min ${rest} sec unpaid break` : `${whole} min unpaid break`;
 }
 
 function errorMessage(err: unknown, fallback: string): string {

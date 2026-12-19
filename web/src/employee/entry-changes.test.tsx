@@ -217,7 +217,8 @@ describe('withdraw and request change on the clock page (AP-6)', () => {
       shift_id: '801',
       clocked_in_at: '2026-12-05T08:00:00+10:00',
       clocked_out_at: '2026-12-05T11:30:00+10:00',
-      unpaid_break_minutes: 0,
+      // The break was left as it is, so none is sent and the shift keeps its own.
+      unpaid_break_minutes: null,
       reason: 'Left at 11:30',
     });
     const status = await within(row).findByTestId('entry-change-status');

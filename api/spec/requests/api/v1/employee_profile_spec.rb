@@ -388,6 +388,43 @@ RSpec.describe "Employee profile", :portal_notifications, type: :request do
     end
   end
 
+  # #1420, slice 1b: the worker's own confirmed email change closes their open
+  # W-9 link as "email_changed", with no revoked_by (the audit names them).
+  context "when the worker is a contractor with an open W-9 link" do
+    include W9SpecHelpers
+
+    let(:employee) do
+      create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+        first_name: "Example", last_name: "Contractor", email: "original@example.test", email_verified_at: 1.day.ago,
+        ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN, w9_on_file: false)
+    end
+    let(:admin) { create(:user, role: :org_admin, company: company, organization: company.organization) }
+
+    it "closes the link when the worker confirms a new email" do
+      stub_w9_fingerprint_key!
+      create_approved_w9_ceremony!
+      invite = TenantScope.with_company(company.id) do
+        enable_w9_digital!(company, admin)
+        W9InviteService.create!(company: company, employee: employee, actor: admin,
+          recipient_email: employee.email, email_binding_confirmed: true).invite
+      end
+
+      with_portal_email do
+        id, code = start_email
+        confirm_email(id, code)
+        expect(response).to have_http_status(:ok), response.body
+      end
+
+      TenantScope.with_company(company.id) do
+        expect(employee.reload.email).to eq("new@example.test")
+        expect(invite.reload).to have_attributes(status: "revoked", revoke_reason: "email_changed", revoked_by_id: nil)
+        closed = AuditLog.where(action: "employee_w9#routes_closed", record_id: employee.id).sole
+        expect(closed).to have_attributes(actor_type: "employee", actor_id: worker.id.to_s)
+        expect(closed.metadata).to include("reason" => "email_changed", "invite_ids" => [ invite.id ])
+      end
+    end
+  end
+
   it "rechecks shared inboxes before applying a verified email" do
     with_portal_email do
       id, code = start_email

@@ -57,8 +57,8 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-function renderPage() {
-  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+function renderPage(path = '/checks-payments') {
+  render(<MemoryRouter initialEntries={[path]}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 }
 
 async function openVendorForm(user: ReturnType<typeof userEvent.setup>, amount: string) {
@@ -71,7 +71,8 @@ async function openVendorForm(user: ReturnType<typeof userEvent.setup>, amount: 
 
 it('leaves the check number blank on liability Prepare, offering the suggestion without filling it in', async () => {
   const user = userEvent.setup();
-  renderPage();
+  // Prepare on Taxes owed opens the payment form on Payments.
+  renderPage('/checks-payments?tab=taxes-owed');
 
   await user.click(await screen.findByRole('button', { name: 'Prepare the FIT obligation' }));
 
@@ -166,4 +167,20 @@ it('clears the counter question and its confirmation when the next check number 
   await waitFor(() => expect(createBodies).toHaveLength(3));
   expect(createBodies[2].confirm_next_check_number_advance).toBeUndefined();
   expect(createBodies[2].expected_next_check_number).toBeUndefined();
+});
+
+it('warns with Refresh the list when the reload after a create fails, like every other saved change', async () => {
+  let saved = false;
+  const listing = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, options) => {
+    if (url.endsWith('/admin/non_employee_checks') && options?.method === 'POST') saved = true;
+    else if (saved && /\/admin\/non_employee_checks(\?|$)/.test(url) && (options?.method ?? 'GET') === 'GET') return json({ error: 'Service unavailable' }, 503);
+    return listing(url, options);
+  });
+  const user = userEvent.setup();
+  renderPage();
+  await openVendorForm(user, '50');
+  await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+  expect(await screen.findByText(/The change was saved, but the list and totals didn’t refresh/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Refresh the list' })).toBeTruthy();
 });

@@ -108,6 +108,11 @@ function demoCompany(overrides: Partial<CompanyListItem> = {}): CompanyListItem 
   };
 }
 
+// An active real client whose admin turned on Final pay rehearsal.
+function realCompany(overrides: Partial<CompanyListItem> = {}): CompanyListItem {
+  return demoCompany({ name: 'Sample Client', demo: false, final_pay_rehearsal_enabled: false, final_pay_rehearsal_on: true, ...overrides });
+}
+
 const sampleEmployee = {
   id: 22,
   company_id: 10,
@@ -245,6 +250,56 @@ describe('EmployeeFinalPayRehearsalPanel strict dark gate', () => {
     apiMocks.listPayPeriods.mockResolvedValue({ pay_periods: [sampleFinalPayPeriod] });
   });
 
+  it('opens for an active real company only with Final pay rehearsal and the phone clock both on', () => {
+    const allowed = (company: CompanyListItem, overrides = {}) => canAccessFinalPayRehearsal({
+      company, userRole: 'org_admin', hasClientAdminCapability: true, isClient: false, isImpersonated: false, ...overrides,
+    });
+    expect(allowed(realCompany())).toBe(true);
+    // Switch off or not sent, whatever else is on
+    expect(allowed(realCompany({ final_pay_rehearsal_on: false, cutoff_controls_on: true, clock_rules_on: true }))).toBe(false);
+    expect(allowed(realCompany({ final_pay_rehearsal_on: undefined }))).toBe(false);
+    expect(allowed(realCompany({ final_pay_rehearsal_on: undefined, final_pay_rehearsal_enabled: true }))).toBe(false);
+    expect(allowed(realCompany({ phone_clock_on: false }))).toBe(false);
+    expect(allowed(realCompany({ active: false }))).toBe(false);
+    expect(allowed(realCompany({ demo: undefined }))).toBe(false);
+    // The switch never opens a legacy demo, a practice copy or a practice portal
+    expect(allowed(realCompany({ demo: true }))).toBe(false);
+    expect(allowed(realCompany({ test_workspace: true }))).toBe(false);
+    expect(allowed(realCompany({ payroll_environment: 'migration_rehearsal', test_workspace: undefined }))).toBe(false);
+    expect(allowed(realCompany({ practice_portal: true }))).toBe(false);
+    expect(allowed(realCompany({ workspace_can_write: false }))).toBe(false);
+    // Same people as on a demo company
+    expect(allowed(realCompany(), { userRole: 'time_supervisor' })).toBe(false);
+    expect(allowed(realCompany(), { userRole: 'client', isClient: true })).toBe(false);
+    expect(allowed(realCompany(), { hasClientAdminCapability: false })).toBe(false);
+    expect(allowed(realCompany(), { isImpersonated: true })).toBe(false);
+  });
+
+  it('shows an opted-in real company the rehearsal-only notice without any demo wording', async () => {
+    envState.activeCompany = realCompany();
+    const { container } = render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
+    const note = await screen.findByRole('note');
+    expect(note.textContent).toContain('Rehearsal only — does not move money');
+    expect(note.textContent).toContain('Records separation checks and final-pay rehearsal evidence for this client. It never changes payroll, disburses wages');
+    expect(screen.getByRole('button', { name: 'Create final-pay rehearsal' })).toBeTruthy();
+    expect(container.textContent).not.toMatch(/demo/i);
+  });
+
+  it('keeps demo wording off the load-error card of a real company', async () => {
+    envState.activeCompany = realCompany();
+    apiMocks.list.mockRejectedValueOnce(new ApiError('Temporary outage', 500));
+    const { container } = render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByText('Rehearsal only')).toBeTruthy();
+    expect(container.textContent).not.toMatch(/demo/i);
+  });
+
+  it('still labels a demo company as a demo', async () => {
+    render(<EmployeeFinalPayRehearsalPanel employee={sampleEmployee} companyId={10} />);
+    expect((await screen.findByRole('note')).textContent).toContain('in this demo workspace only');
+    expect(screen.getByText('Demo company')).toBeTruthy();
+  });
+
   it('denies real companies, legacy demos, practice copies, phone-clock-off, non-admin roles, read-only, and impersonation', () => {
     const base = {
       company: demoCompany(),
@@ -254,7 +309,7 @@ describe('EmployeeFinalPayRehearsalPanel strict dark gate', () => {
       isImpersonated: false,
     };
     expect(canAccessFinalPayRehearsal(base)).toBe(true);
-    // Real company with phone_clock_on = true -> NEVER allowed
+    // Real company with only the phone clock on -> not allowed
     expect(canAccessFinalPayRehearsal({ ...base, company: demoCompany({ demo: false, final_pay_rehearsal_enabled: false, phone_clock_on: true }) })).toBe(false);
     // Legacy demo (demo: true, final_pay_rehearsal_enabled: false) -> NEVER allowed
     expect(canAccessFinalPayRehearsal({ ...base, company: demoCompany({ demo: true, final_pay_rehearsal_enabled: false, phone_clock_on: true }) })).toBe(false);
@@ -278,6 +333,22 @@ describe('EmployeeFinalPayRehearsalPanel strict dark gate', () => {
   });
 
   it.each([
+    {
+      label: 'real company with Final pay rehearsal OFF and every other time switch on',
+      setup: () => { envState.activeCompany = realCompany({ final_pay_rehearsal_on: false, cutoff_controls_on: true, clock_rules_on: true }); },
+    },
+    {
+      label: 'inactive real company with Final pay rehearsal ON',
+      setup: () => { envState.activeCompany = realCompany({ active: false }); },
+    },
+    {
+      label: 'legacy demo company with the Final pay rehearsal switch ON',
+      setup: () => { envState.activeCompany = realCompany({ demo: true }); },
+    },
+    {
+      label: 'practice copy with the Final pay rehearsal switch ON',
+      setup: () => { envState.activeCompany = realCompany({ test_workspace: true, payroll_environment: 'migration_rehearsal' }); },
+    },
     {
       label: 'real company with phone clock ON',
       setup: () => { envState.activeCompany = demoCompany({ demo: false, final_pay_rehearsal_enabled: false, phone_clock_on: true }); },

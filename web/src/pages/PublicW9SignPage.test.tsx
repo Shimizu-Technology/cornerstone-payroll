@@ -95,7 +95,12 @@ describe('PublicW9SignPage', () => {
     expect(document.body.textContent).not.toContain('Demo');
     expect(document.body.textContent).not.toContain('@');
 
-    await verifyEmail(user);
+    // Send code goes away once the code is sent; focus moves to the code field, not the page body.
+    await user.click(screen.getByRole('button', { name: 'Send code' }));
+    const code = await screen.findByLabelText('6-digit verification code');
+    await waitFor(() => expect(document.activeElement).toBe(code));
+    await user.type(code, '123456');
+    await user.click(screen.getByRole('button', { name: 'Verify code & continue' }));
     expect(await screen.findByText('Harbor Synthetic Co')).toBeTruthy();
     expect(publicW9Api.verifyOtp).toHaveBeenCalledWith('link-session-1', '123456');
   });

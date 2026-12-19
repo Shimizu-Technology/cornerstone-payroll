@@ -4036,7 +4036,30 @@ module Timekeeping
         end,
         "recoveries" => recovery_rows.map { |rec| serialize_recovery(rec) },
         "attendance" => Timekeeping::Attendance.shift_payload(shift.attendance),
-        "policy_summary" => policy_summary
+        "policy_summary" => policy_summary,
+        "correction" => serialize_effective_correction(shift)
+      }
+    end
+
+    # A reviewer's latest correction (a supervisor edit or an approved change
+    # request) is how the shift counts now. The worker's history shows these
+    # times and hours; the punches above stay as the recorded evidence.
+    def serialize_effective_correction(shift)
+      rows = shift.association(:corrections).loaded? ? shift.corrections : shift.corrections.to_a
+      latest = rows.select { |row| row.company_id == shift.company_id }.max_by { |row| [ row.revision_number, row.id ] }
+      return nil unless latest
+
+      timezone = latest.timezone.presence || shift.timezone
+      {
+        "revision_number" => latest.revision_number,
+        "clocked_in_at" => format_instant(latest.corrected_clocked_in_at, timezone),
+        "clocked_out_at" => format_instant(latest.corrected_clocked_out_at, timezone),
+        "clock_in_work_date" => latest.corrected_clock_in_work_date.iso8601,
+        "clock_out_work_date" => latest.corrected_clock_out_work_date.iso8601,
+        "worked_seconds" => latest.corrected_worked_seconds,
+        "paid_break_seconds" => latest.corrected_paid_break_seconds,
+        "unpaid_break_seconds" => latest.corrected_unpaid_break_seconds,
+        "recorded_at" => format_instant(latest.recorded_at, timezone)
       }
     end
 

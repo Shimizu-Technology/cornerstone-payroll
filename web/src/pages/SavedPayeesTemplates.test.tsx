@@ -1610,6 +1610,8 @@ describe('Saved payees & templates', () => {
       await waitFor(() => expect(mocks.payees.update).toHaveBeenCalledWith(2, { name: 'My Rename', default_check_type: 'vendor', lock_version: 0 }));
       const alert = await within(dialog).findByRole('alert');
       expect(alert.textContent).toContain('Someone else changed this saved payee since you opened it. Nothing was saved. The form now shows the latest saved version; review it and save again.');
+      // Focus goes to the conflict message, not to the page body.
+      await waitFor(() => expect(document.activeElement).toBe(alert));
       expect((within(dialog).getByLabelText('Name') as HTMLInputElement).value).toBe('Island Power North');
       expect((within(dialog).getByLabelText('Default payment type') as HTMLSelectElement).value).toBe('grt');
       // The page list behind the dialog already shows the latest name.
@@ -1650,6 +1652,8 @@ describe('Saved payees & templates', () => {
       await waitFor(() => expect(mocks.templates.update).toHaveBeenCalledWith(10, expect.objectContaining({ name: 'My Template Name', lock_version: 0 })));
       const alert = await within(dialog).findByRole('alert');
       expect(alert.textContent).toContain('Someone else changed this payment template since you opened it. Nothing was saved. The form now shows the latest saved version; review it and save again.');
+      // Focus goes to the conflict message, not to the page body.
+      await waitFor(() => expect(document.activeElement).toBe(alert));
       expect((within(dialog).getByLabelText('Template name') as HTMLInputElement).value).toBe('GRT monthly (DRT)');
       expect((within(dialog).getByRole('combobox', { name: 'Payee' }) as HTMLInputElement).value).toBe('Island Power Co');
       expect((within(dialog).getByLabelText('Payment type') as HTMLSelectElement).value).toBe('vendor');

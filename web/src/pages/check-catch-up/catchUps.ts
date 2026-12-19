@@ -66,7 +66,7 @@ export function confirmedByLabel(confirmedBy: Confirmation) {
 
 // A link to one payment on Checks & payments.
 export function paymentLink(paymentId: number) {
-  return '/checks-payments?payment=' + paymentId;
+  return '/checks-payments?tab=payments&payment=' + paymentId;
 }
 
 const path = '/admin/check_catch_ups';
