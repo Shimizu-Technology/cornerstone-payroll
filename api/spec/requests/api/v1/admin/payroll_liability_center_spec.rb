@@ -41,10 +41,51 @@ RSpec.describe "Api::V1::Admin::PayrollLiabilityCenter", type: :request do
     expect(response).to have_http_status(:ok)
     body = response.parsed_body.fetch("payroll_liability_center")
     expect(body.dig("totals", "calculated_amount")).to eq(224.0)
+    expect(body["remittance_estimates_enabled"]).to be(false)
+    expect(body["remittance_recording_enabled"]).to be(false)
     expect(body.fetch("obligations").map { |row| row.fetch("authority") }).to contain_exactly(
       PayrollLiabilityPostingService::GUAM_DRT,
       PayrollLiabilityPostingService::US_TREASURY
     )
+  end
+
+  it "exposes remittance switch flags and keeps recording available for unresolved proof after switch-off" do
+    schedule = create(:company_pay_schedule, company:, confirmed_by: admin_user)
+    ModuleSwitch.turn_on!(company, RemittanceEstimateReadiness::KEY, actor: admin_user, expected_id: nil, checks: {
+      "pay_schedule" => schedule.id,
+      "counting_rule" => "Synthetic calendar approval",
+      "earlier_terms" => {}
+    })
+    recording_switch = ModuleSwitch.turn_on!(company, RemittanceSettlement::SWITCH_KEY, actor: admin_user, expected_id: nil,
+      checks: { "payer" => "Synthetic payer approved" })
+
+    get "/api/v1/admin/payroll_liability_center", headers:, as: :json
+    expect(response).to have_http_status(:ok)
+    body = response.parsed_body.fetch("payroll_liability_center")
+    expect(body["remittance_estimates_enabled"]).to be(true)
+    expect(body["remittance_recording_enabled"]).to be(true)
+
+    RemittanceSettlement.create!(
+      company:,
+      authority: PayrollLiabilityPostingService::GUAM_DRT,
+      payer: "client",
+      payer_name: "Example Payer",
+      amount: 100,
+      settled_on: Date.new(2026, 8, 25),
+      method: "ach",
+      reference: "SYNTH-UNAPPLIED",
+      evidence_kind: "electronic_confirmation",
+      intended_allocation: [ { pay_period_id: period.id, category: "guam_income_tax_withheld", amount: "100" } ],
+      idempotency_key: SecureRandom.uuid,
+      recorded_by: admin_user,
+      module_switch: recording_switch
+    )
+    ModuleSwitch.turn_off!(company, RemittanceSettlement::SWITCH_KEY, actor: admin_user, expected_id: recording_switch.id,
+      reason: "Pause recording")
+
+    get "/api/v1/admin/payroll_liability_center", headers:, as: :json
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.dig("payroll_liability_center", "remittance_recording_enabled")).to be(true)
   end
 
   it "stores a reviewed due date only for a real current-company obligation" do

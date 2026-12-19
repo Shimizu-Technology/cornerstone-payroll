@@ -528,6 +528,7 @@ module Timekeeping
         "filters" => { "flag" => flag, "sort" => sort },
         "can_correct_locked_time" => Timekeeping::PeriodLocks.can_override?(audience: @audience, user: actor, company: company),
         "review_batches_available" => review_batches_available?(company),
+        "cutoff_controls_enabled" => Timekeeping::Cutoff.enabled?(company),
         "stuck_after_hours" => Timekeeping::StuckShifts::THRESHOLD.in_hours.to_i,
         "pagination" => {
           "next_cursor" => next_cursor

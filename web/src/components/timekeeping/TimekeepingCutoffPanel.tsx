@@ -39,11 +39,15 @@ function errorMessage(error: unknown): string {
  * the cutoff, how many shifts in their scope still need approval, and the notice to acknowledge.
  * Operators also lock, move or reset it. Renders nothing while the company's cutoff switch is off.
  */
-export function TimekeepingCutoffPanel({ cutoffApi, refreshToken = 0 }: {
+export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }: {
   cutoffApi: TimekeepingCutoffApi;
+  /** False skips fetching; true fetches and surfaces real 404s; omitted falls back for older APIs during web-first deploys. */
+  enabled?: boolean;
   /** Changes after a saved review decision, edit or undo: reloads the card in place. */
   refreshToken?: number;
 }) {
+  const isEnabled = enabled !== false;
+  const flagKnown = enabled === true;
   const [workspace, setWorkspace] = useState<CutoffWorkspace | null>(null);
   const [error, setError] = useState('');
   const [acknowledging, setAcknowledging] = useState(false);
@@ -67,36 +71,72 @@ export function TimekeepingCutoffPanel({ cutoffApi, refreshToken = 0 }: {
   const requestId = useRef<string | null>(null);
 
   const loading = useRef(false);
+  const enabledRef = useRef(isEnabled);
+  enabledRef.current = isEnabled;
+  const flagKnownRef = useRef(flagKnown);
+  flagKnownRef.current = flagKnown;
+
   const load = useCallback(async (silent = false) => {
+    if (!enabledRef.current) return;
     const seq = ++loadSeq.current;
     loading.current = true;
     try {
       const next = await cutoffApi.get();
-      if (isMounted.current && loadSeq.current === seq) setWorkspace(next);
+      if (isMounted.current && enabledRef.current && loadSeq.current === seq) {
+        setWorkspace(next);
+        if (!silent) setError('');
+      }
     } catch (err) {
-      if (!isMounted.current || loadSeq.current !== seq) return;
-      // Switched off or not visible to this viewer: show nothing.
-      if (err instanceof ApiError && (err.status === 404 || err.status === 403)) setWorkspace(null);
-      // The review itself was saved, so a failed background refresh keeps the last card.
-      else if (!silent) setError(errorMessage(err));
+      if (!isMounted.current || !enabledRef.current || loadSeq.current !== seq) return;
+      // Not visible to this viewer: show nothing.
+      if (err instanceof ApiError && err.status === 403) {
+        setWorkspace(null);
+      } else if (err instanceof ApiError && err.status === 404) {
+        // Clear stale controls; surface the error only when the API explicitly reported cutoff enabled.
+        // Older API responses omit the flag during a web-first deploy, so keep legacy dark-gate 404 silent.
+        setWorkspace(null);
+        setAction(null);
+        if (flagKnownRef.current) setError(errorMessage(err));
+        else setError('');
+      } else if (!silent) {
+        // The review itself was saved, so a failed background refresh keeps the last card.
+        setError(errorMessage(err));
+      }
     } finally {
       if (loadSeq.current === seq) loading.current = false;
     }
   }, [cutoffApi]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    enabledRef.current = isEnabled;
+    flagKnownRef.current = flagKnown;
+    if (!isEnabled) {
+      loadSeq.current += 1;
+      loading.current = false;
+      setWorkspace(null);
+      setAction(null);
+      setError('');
+      return;
+    }
+    void load();
+  }, [isEnabled, flagKnown, load]);
 
   // An open cutoff form keeps the cutoff it was based on; the refresh runs once the form closes.
   const seenRefresh = useRef(refreshToken);
   useEffect(() => {
+    if (!isEnabled) {
+      seenRefresh.current = refreshToken;
+      return;
+    }
     if (action !== null || seenRefresh.current === refreshToken) return;
     seenRefresh.current = refreshToken;
     void load(true);
-  }, [action, load, refreshToken]);
+  }, [action, isEnabled, load, refreshToken]);
 
   // A refresh that started before a save here may carry the old notice or cutoff: ask again instead.
   const restartLoad = () => { if (loading.current) void load(true); };
 
+  if (!isEnabled) return null;
   if (!workspace?.enabled) return error ? <Alert tone="error">{error}</Alert> : null;
 
   const { cutoff, notice } = workspace;
@@ -115,12 +155,13 @@ export function TimekeepingCutoffPanel({ cutoffApi, refreshToken = 0 }: {
     setError('');
     try {
       const response = await cutoffApi.acknowledge(notice);
-      if (!mounted()) return;
+      if (!mounted() || !enabledRef.current) return;
       setWorkspace((current) => (current ? { ...current, notice: response.notice } : current));
       restartLoad();
     } catch (err) {
-      if (!mounted()) return;
+      if (!mounted() || !enabledRef.current) return;
       if (err instanceof ApiError && err.status === 409) await load();
+      if (!mounted() || !enabledRef.current) return;
       setError(errorMessage(err));
     } finally {
       if (mounted()) setAcknowledging(false);
@@ -167,15 +208,16 @@ export function TimekeepingCutoffPanel({ cutoffApi, refreshToken = 0 }: {
         request_id: requestId.current,
         expected_notice_version: cutoff.notice_version,
       });
-      if (!mounted()) return;
+      if (!mounted() || !enabledRef.current) return;
       requestId.current = null;
       setWorkspace(next);
       restartLoad();
       setSaved(`${ACTION_LABEL[action]} saved. Workers and managers will see the new cutoff.`);
       setAction(null);
     } catch (err) {
-      if (!mounted()) return;
+      if (!mounted() || !enabledRef.current) return;
       if (err instanceof ApiError && err.status === 409) await load();
+      if (!mounted() || !enabledRef.current) return;
       setError(errorMessage(err));
     } finally {
       if (mounted()) setSaving(false);
