@@ -49,7 +49,7 @@ const signedW9 = {
   ...w9Base, id: 32, employee_name: 'Contractor 02', source: 'contractor_esigned', masked_tin: '***-**-2020',
   proposed_name: { first_name: 'Contractor', middle_name: null, last_name: '02', name_suffix: null },
   paper_profile: null, can_review: true, can_apply: true, apply_blocked_reason: null, can_download_agency_copy: true,
-  tin_replacement: { current_masked_tin: '***-**-1010', proposed_masked_tin: '***-**-2020' }, tin_match_status: 'not_checked',
+  tin_replacement: { current_masked_tin: '***-**-1010', proposed_masked_tin: '***-**-2020', on_file_version: 'e2e-on-file' }, tin_match_status: 'not_checked',
   signed_form_upload_id: null, typed_name: 'Contractor 02', signer_title: null, signed_at: '2026-12-15T01:00:00Z',
   auth_method: 'invite_email_otp', verified_at: '2026-12-15T00:55:00Z', payload_sha256: 'x', ceremony_digest: 'y',
   access_events_count: 2, reviewed_by_name: null, reviewed_at: null, applied_at: null, review_reason_code: null,

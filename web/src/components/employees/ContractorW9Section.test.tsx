@@ -1,10 +1,20 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { contractorW9Api, type ContractorW9Overview } from '@/services/w9-digital';
+import { saveBlob } from '@/lib/save-blob';
+import type { BlobDownload } from '@/services/api';
+import { signedFormUploadsApi } from '@/services/signed-form-uploads';
+import { sendDownloadRequest } from '@/services/step-up-download';
+import { contractorW9Api, type ContractorW9Overview, type W9SubmissionSummary } from '@/services/w9-digital';
 import { ContractorW9Section } from './ContractorW9Section';
+
+vi.mock('@/services/step-up-download', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/services/step-up-download')>(),
+  sendDownloadRequest: vi.fn(),
+}));
+vi.mock('@/lib/save-blob', () => ({ saveBlob: vi.fn() }));
 
 afterEach(() => {
   cleanup();
@@ -30,6 +40,73 @@ function buildOverview(overrides: Partial<ContractorW9Overview> = {}): Contracto
     ...overrides,
   };
 }
+
+function paperScan(id: number, uploadId: number): W9SubmissionSummary {
+  return {
+    id,
+    source: 'paper_upload',
+    form_revision: '2024-03',
+    received_on: '2026-12-03',
+    tin_type: 'ssn',
+    masked_tin: '***-**-1010',
+    backup_withholding_item2_struck: false,
+    applied_for: false,
+    signed_form_upload_id: uploadId,
+    original_filename: `scan-${uploadId}.pdf`,
+    review_request_id: id + 100,
+    review_status: 'pending',
+    tin_follow_up_due_on: null,
+    created_at: '2026-12-03T00:00:00Z',
+  };
+}
+
+describe('ContractorW9Section scan downloads', () => {
+  it('asks for the reason without submitting the employee form around it', async () => {
+    vi.spyOn(contractorW9Api, 'get').mockResolvedValue({
+      data: buildOverview({ can_download_paper: true, submissions: [paperScan(1, 91)] }),
+    });
+    vi.mocked(sendDownloadRequest)
+      .mockResolvedValueOnce(Response.json({ error: 'Give a reason for opening the full copy.', code: 'full_copy_reason_required' }, { status: 422 }))
+      .mockResolvedValueOnce(new Response('%PDF', { headers: { 'Content-Type': 'application/pdf' } }));
+    const saveEmployee = vi.fn((event: { preventDefault: () => void }) => event.preventDefault());
+
+    render(
+      <MemoryRouter>
+        <form aria-label="Employee" onSubmit={saveEmployee}>
+          <ContractorW9Section companyId={1} employeeId={1} audience="client" />
+        </form>
+      </MemoryRouter>,
+    );
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Download scan' }));
+    await userEvent.type(await screen.findByLabelText('Why do you need the full copy?'), 'Checking the signature{enter}');
+    await userEvent.click(screen.getByRole('button', { name: 'Download full copy' }));
+
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledWith(expect.anything(), 'scan-91.pdf'));
+    expect(vi.mocked(sendDownloadRequest).mock.calls[1].slice(2)).toEqual([
+      '/client/employees/1/signed_form_uploads/91/download', { method: 'POST', body: { reason: 'Checking the signature' } },
+    ]);
+    expect(saveEmployee).not.toHaveBeenCalled();
+  });
+
+  it('turns every scan button off while one download is running', async () => {
+    vi.spyOn(contractorW9Api, 'get').mockResolvedValue({
+      data: buildOverview({ can_download_paper: true, submissions: [paperScan(1, 91), paperScan(2, 92)] }),
+    });
+    let finish: (value: BlobDownload) => void = () => {};
+    vi.spyOn(signedFormUploadsApi, 'download').mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+
+    render(<MemoryRouter><ContractorW9Section companyId={1} employeeId={1} audience="staff" /></MemoryRouter>);
+
+    const [first, second] = await screen.findAllByRole('button', { name: 'Download scan' });
+    await userEvent.click(first);
+    expect(screen.getByRole('button', { name: 'Downloading…' }).hasAttribute('disabled')).toBe(true);
+    expect(second.hasAttribute('disabled')).toBe(true);
+
+    finish({ blob: new Blob(['%PDF']) });
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Download scan' }).every((button) => !button.hasAttribute('disabled'))).toBe(true));
+  });
+});
 
 describe('ContractorW9Section', () => {
   it('shows the plain-language review status in contractor W-9 history', async () => {

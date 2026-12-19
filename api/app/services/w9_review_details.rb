@@ -107,8 +107,11 @@ class W9ReviewDetails
 
     {
       current_masked_tin: W9TinFingerprint.mask_tin(current[:type].downcase, current[:digits].last(4)),
-      proposed_masked_tin: @submission.masked_tin
+      proposed_masked_tin: @submission.masked_tin,
+      on_file_version: W9ApplyGuards.on_file_version(current[:digits])
     }
+  rescue KeyError
+    nil
   end
 
   def flags

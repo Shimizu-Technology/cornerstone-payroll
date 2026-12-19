@@ -170,9 +170,10 @@ export interface W9ReviewDetail extends W9ReviewRow {
   can_apply?: boolean;
   apply_blocked_reason?: string | null;
   /** Present when this W-9's taxpayer ID replaces a different one on file. */
-  tin_replacement?: { current_masked_tin: string; proposed_masked_tin: string } | null;
+  /** on_file_version: sent back with the confirmation, so it applies only to the TIN shown. */
+  tin_replacement?: { current_masked_tin: string; proposed_masked_tin: string; on_file_version: string } | null;
   /** IRS TIN Matching result for the current name and TIN (staff only). */
-  tin_match_status?: 'match' | 'mismatch' | 'not_checked' | 'no_tin';
+  tin_match_status?: 'match' | 'mismatch' | 'unavailable' | 'not_checked' | 'no_tin';
   can_download_agency_copy: boolean;
   /** False when this login may not open the signed paper scan (client full-copy rules). */
   can_download_scan?: boolean;
@@ -298,7 +299,7 @@ export interface W9ApplyBody {
   name?: W9NameFields;
   profile_matches_scan?: boolean;
   profile_version?: string;
-  tin_replacement?: { confirmed: boolean; reason: string };
+  tin_replacement?: { confirmed: boolean; reason: string; on_file_version: string };
 }
 
 export function w9ReviewsApiFor(audience: FormReviewAudience) {

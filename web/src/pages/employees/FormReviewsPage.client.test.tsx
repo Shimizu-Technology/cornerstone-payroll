@@ -71,7 +71,7 @@ describe('client manager form reviews', () => {
   });
 
   it('asks for a tick and a reason before replacing a taxpayer ID, and sends both', async () => {
-    vi.mocked(api.get).mockResolvedValue({ data: { ...w9, tin_replacement: { current_masked_tin: '***-**-1010', proposed_masked_tin: '***-**-2020' } } });
+    vi.mocked(api.get).mockResolvedValue({ data: { ...w9, tin_replacement: { current_masked_tin: '***-**-1010', proposed_masked_tin: '***-**-2020', on_file_version: 'v-on-file-1010' } } });
     vi.mocked(api.post).mockResolvedValue({ data: { ...w9, status: 'applied' } });
     renderAt('/companies/7/employees/w9-reviews/31', <W9ReviewsPage audience="client" />, '/companies/:companyId/employees/w9-reviews/:reviewId?');
 
@@ -86,7 +86,9 @@ describe('client manager form reviews', () => {
 
     await waitFor(() => expect(api.post).toHaveBeenCalled());
     expect(vi.mocked(api.post).mock.calls[0][0]).toBe('/client/w9_reviews/31/apply');
-    expect(vi.mocked(api.post).mock.calls[0][1]).toMatchObject({ tin_replacement: { confirmed: true, reason: 'Contractor corrected a typo' } });
+    expect(vi.mocked(api.post).mock.calls[0][1]).toMatchObject({
+      tin_replacement: { confirmed: true, reason: 'Contractor corrected a typo', on_file_version: 'v-on-file-1010' },
+    });
   });
 
   it('hides Apply on a form Cornerstone must review, and says why', async () => {

@@ -6,6 +6,8 @@ require "rails_helper"
 # W-9 rule for client managers (spec v5 §8.1, acceptance tests 13 and 19).
 RSpec.describe W9ApplyGuards do
   include W9SpecHelpers
+  include ActiveJob::TestHelper
+  include ActiveSupport::Testing::TimeHelpers
 
   let(:company) { create(:company) }
   let(:admin) { create(:user, role: :org_admin, company: company, organization: company.organization, clerk_id: "clerk_s3g_admin") }
@@ -20,6 +22,13 @@ RSpec.describe W9ApplyGuards do
   end
 
   before { stub_w9_fingerprint_key! }
+
+  def count_queries_on(table)
+    count = 0
+    callback = ->(*, payload) { count += 1 if payload[:sql].include?(table) && payload[:sql].start_with?("SELECT") }
+    ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { yield }
+    count
+  end
 
   def sign_via_invite!(entries, employee: contractor)
     ceremony = W9CeremonyVersion.where(status: "approved").first || create_approved_w9_ceremony!
@@ -82,24 +91,116 @@ RSpec.describe W9ApplyGuards do
         review = sign_via_invite!(synthetic_w9_entries("tin" => W9SpecHelpers::SYNTHETIC_SSN_NEW))
         detail = W9ReviewDetails.new(review, actor: admin).detail
         expect(detail[:tin_replacement]).to include(current_masked_tin: a_string_ending_with("1010"),
-          proposed_masked_tin: a_string_ending_with("2020"))
+          proposed_masked_tin: a_string_ending_with("2020"), on_file_version: a_string_matching(/\A[0-9a-f]{64}\z/))
+        seen = detail[:tin_replacement][:on_file_version]
 
         allow(W9Notifications::TinReplacedEmail).to receive(:deliver).and_return(:sent)
-        expect { W9ReviewDecision.new(review_request: review, actor: admin).apply!(tin_replacement: { confirmed: true, reason: "" }) }
+        expect { W9ReviewDecision.new(review_request: review, actor: admin).apply!(tin_replacement: { confirmed: true, reason: "", on_file_version: seen }) }
           .to raise_error(W9ReviewDecision::Invalid, /ending 1010 with one ending 2020/)
-        expect { W9ReviewDecision.new(review_request: review, actor: admin).apply!(tin_replacement: { confirmed: true, reason: "New SSN 899-43-2020" }) }
-          .to raise_error(W9ReviewDecision::Invalid, /Remove taxpayer IDs/)
-        expect(W9Notifications::TinReplacedEmail).not_to have_received(:deliver)
+        expect do
+          W9ReviewDecision.new(review_request: review, actor: admin)
+            .apply!(tin_replacement: { confirmed: true, reason: "New SSN 899-43-2020", on_file_version: seen })
+        end.to raise_error(W9ReviewDecision::Invalid, /Remove taxpayer IDs/)
+        expect do
+          W9ReviewDecision.new(review_request: review, actor: admin).apply!(tin_replacement: { confirmed: true, reason: "Typo fixed" })
+        end.to raise_error(W9ReviewDecision::Conflict, /changed after this review was opened/)
+        expect(SendW9TinReplacedNoticeJob).not_to have_been_enqueued
 
         W9ReviewDecision.new(review_request: review, actor: admin)
-          .apply!(tin_replacement: { confirmed: "true", reason: "Contractor corrected a typo" })
+          .apply!(tin_replacement: { confirmed: "true", reason: "Contractor corrected a typo", on_file_version: seen })
         expect(contractor.reload.ssn_digits).to eq("899432020")
-        expect(W9Notifications::TinReplacedEmail).to have_received(:deliver).with(employee: contractor, review: review).once
+        expect(SendW9TinReplacedNoticeJob).to have_been_enqueued.with(review.id).once
+        expect(W9Notifications::TinReplacedEmail).not_to have_received(:deliver)
 
         audit = AuditLog.where(action: "employee_w9#applied", record_id: review.id).sole
         expect(audit.metadata).to include("tin_replaced" => true, "previous_tin_last4" => "1010",
           "tin_replacement_reason" => "Contractor corrected a typo")
         expect(audit.metadata.to_json).not_to include("899432020", "899-43-2020", "899431010")
+      end
+      perform_enqueued_jobs(only: SendW9TinReplacedNoticeJob)
+      expect(W9Notifications::TinReplacedEmail).to have_received(:deliver)
+        .with(employee: contractor, review: kind_of(EmployeeW9ReviewRequest)).once
+    end
+
+    it "refuses a confirmation given for a TIN on file that changed since the review was opened" do
+      TenantScope.with_company(company.id) do
+        enable_w9_digital!(company, admin)
+        review = sign_via_invite!(synthetic_w9_entries("tin" => W9SpecHelpers::SYNTHETIC_SSN_NEW))
+        seen = W9ReviewDetails.new(review, actor: admin).detail.dig(:tin_replacement, :on_file_version)
+
+        # Another staff member corrects the contractor's TIN while the review waits.
+        contractor.update!(ssn_encrypted: "899-43-3030")
+        expect do
+          W9ReviewDecision.new(review_request: review, actor: admin)
+            .apply!(tin_replacement: { confirmed: true, reason: "Contractor corrected a typo", on_file_version: seen })
+        end.to raise_error(W9ReviewDecision::Conflict, /changed after this review was opened/)
+        expect(contractor.reload.ssn_digits).to eq("899433030")
+        expect(review.reload).to be_pending
+
+        fresh = W9ReviewDetails.new(review, actor: admin).detail.dig(:tin_replacement, :on_file_version)
+        expect(fresh).not_to eq(seen)
+        W9ReviewDecision.new(review_request: review, actor: admin)
+          .apply!(tin_replacement: { confirmed: true, reason: "Contractor corrected a typo", on_file_version: fresh })
+        expect(contractor.reload.ssn_digits).to eq("899432020")
+      end
+    end
+
+    it "keeps the contractor's notice owed until it is sent, retrying a failed or lost delivery" do
+      allow(W9Notifications::TinReplacedEmail).to receive(:deliver).and_return(:failed, :sent)
+      review = nil
+      TenantScope.with_company(company.id) do
+        enable_w9_digital!(company, admin)
+        review = sign_via_invite!(synthetic_w9_entries("tin" => W9SpecHelpers::SYNTHETIC_SSN_NEW))
+        seen = W9ReviewDetails.new(review, actor: admin).detail.dig(:tin_replacement, :on_file_version)
+        W9ReviewDecision.new(review_request: review, actor: admin)
+          .apply!(tin_replacement: { confirmed: true, reason: "Contractor corrected a typo", on_file_version: seen })
+      end
+      # The process stops before the job runs: the sweep still finds it.
+      clear_enqueued_jobs
+      notice = W9Notifications::TinReplacedNotice
+      expect(notice.due_review_ids).to eq([ review.id ])
+
+      expect { notice.deliver_pending!(review.id) }.to raise_error(notice::DeliveryError)
+      expect(notice.due_review_ids).to eq([]) # waits RETRY_AFTER before trying again
+      travel(notice::RETRY_AFTER + 1.minute) do
+        expect(notice.due_review_ids).to eq([ review.id ])
+        expect(SendW9TinReplacedNoticeJob.perform_now).to eq(1)
+        expect(notice.due_review_ids).to eq([])
+        expect(notice.deliver_pending!(review.id)).to eq(:done)
+      end
+      expect(W9Notifications::TinReplacedEmail).to have_received(:deliver).twice
+      outcomes = AuditLog.where(action: "employee_w9#tin_replaced_notice", record_id: review.id).order(:id)
+      expect(outcomes.map { |row| row.metadata.values_at("outcome", "attempt") }).to eq([ [ "failed", 1 ], [ "sent", 2 ] ])
+      expect(outcomes.map(&:metadata).to_json).not_to include("899432020", "jordan@example.test")
+    end
+
+    it "stops after the last attempt, and owes nothing for an Apply that replaced no TIN" do
+      allow(W9Notifications::TinReplacedEmail).to receive(:deliver).and_return(:failed)
+      review = nil
+      TenantScope.with_company(company.id) do
+        enable_w9_digital!(company, admin)
+        review = sign_via_invite!(synthetic_w9_entries("tin" => W9SpecHelpers::SYNTHETIC_SSN_NEW))
+        seen = W9ReviewDetails.new(review, actor: admin).detail.dig(:tin_replacement, :on_file_version)
+        W9ReviewDecision.new(review_request: review, actor: admin)
+          .apply!(tin_replacement: { confirmed: true, reason: "Contractor corrected a typo", on_file_version: seen })
+      end
+      notice = W9Notifications::TinReplacedNotice
+      notice::MAX_ATTEMPTS.times do |attempt|
+        travel((notice::RETRY_AFTER + 1.minute) * attempt) do
+          expect { notice.deliver_pending!(review.id) }.to raise_error(notice::DeliveryError)
+        end
+      end
+      travel((notice::RETRY_AFTER + 1.minute) * notice::MAX_ATTEMPTS) do
+        expect(notice.due_review_ids).to eq([])
+        expect(notice.deliver_pending!(review.id)).to eq(:gave_up)
+      end
+
+      other = create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+        first_name: "Jordan", last_name: "Synthetic", email: "casey@example.test", ssn_encrypted: "899-43-4040")
+      TenantScope.with_company(company.id) do
+        plain = sign_via_invite!(synthetic_w9_entries("tin" => "899-43-4040"), employee: other)
+        W9ReviewDecision.new(review_request: plain, actor: admin).apply!
+        expect(notice.deliver_pending!(plain.id)).to eq(:not_owed)
       end
     end
 
@@ -135,12 +236,46 @@ RSpec.describe W9ApplyGuards do
   end
 
   describe "IRS TIN match results (test 13)" do
+    it "reports results it can't compare as unavailable, never as not checked" do
+      TenantScope.with_company(company.id) do
+        TinMatchStatus.record!(employee: contractor, subject_version: TinMatchStatus.subject_version(contractor), actor: admin,
+          result: "mismatch", source: "irs_interactive", checked_on: Date.new(2026, 6, 1))
+        unchecked = create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+          ssn_encrypted: "899-43-6161")
+        allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return(nil)
+
+        expect(TinMatchStatus.for(contractor)).to eq("unavailable")
+        expect(TinMatchStatus.for(unchecked)).to eq("not_checked")
+        expect(TinMatchStatus::BLOCKING).to include("unavailable")
+      end
+    end
+
+    it "reads every worker's status with one query, and none without a TIN" do
+      TenantScope.with_company(company.id) do
+        others = Array.new(3) do |index|
+          create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+            ssn_encrypted: "899-43-70#{index}0")
+        end
+        TinMatchStatus.record!(employee: others.first, subject_version: TinMatchStatus.subject_version(others.first), actor: admin,
+          result: "mismatch", source: "irs_interactive", checked_on: Date.new(2026, 6, 1))
+        workers = [ contractor, *others ].map(&:reload)
+
+        statuses = nil
+        queries = count_queries_on("employee_tin_match_results") { statuses = TinMatchStatus.for_many(workers) }
+        expect(queries).to eq(1)
+        expect(statuses).to eq(workers.to_h { |worker| [ worker.id, worker == others.first ? "mismatch" : "not_checked" ] })
+
+        workers.each { |worker| worker.ssn_encrypted = nil }
+        expect(count_queries_on("employee_tin_match_results") { TinMatchStatus.for_many(workers) }).to eq(0)
+      end
+    end
+
     it "counts the newest result for the current name and TIN only, and never stores either" do
       TenantScope.with_company(company.id) do
         expect(TinMatchStatus.for(contractor)).to eq("not_checked")
 
-        TinMatchStatus.record!(employee: contractor, actor: admin, result: "mismatch", source: "irs_interactive", checked_on: Date.new(2026, 6, 1))
-        TinMatchStatus.record!(employee: contractor, actor: admin, result: "match", source: "irs_interactive", checked_on: Date.new(2026, 6, 2))
+        TinMatchStatus.record!(employee: contractor, subject_version: TinMatchStatus.subject_version(contractor), actor: admin, result: "mismatch", source: "irs_interactive", checked_on: Date.new(2026, 6, 1))
+        TinMatchStatus.record!(employee: contractor, subject_version: TinMatchStatus.subject_version(contractor), actor: admin, result: "match", source: "irs_interactive", checked_on: Date.new(2026, 6, 2))
         expect(TinMatchStatus.for(contractor)).to eq("match")
 
         contractor.update!(last_name: "Renamed")
@@ -163,16 +298,16 @@ RSpec.describe W9ApplyGuards do
           ssn_encrypted: "899-43-6060")
         no_tin.update_columns(ssn_encrypted: nil)
         expect(TinMatchStatus.for(no_tin.reload)).to eq("no_tin")
-        expect { TinMatchStatus.record!(employee: no_tin, actor: admin, result: "match", source: "irs_interactive", checked_on: "2026-06-01") }
+        expect { TinMatchStatus.record!(employee: no_tin, subject_version: TinMatchStatus.subject_version(no_tin), actor: admin, result: "match", source: "irs_interactive", checked_on: "2026-06-01") }
           .to raise_error(TinMatchStatus::Invalid, /no taxpayer ID/)
-        expect { TinMatchStatus.record!(employee: contractor, actor: admin, result: "match", source: "irs_interactive", checked_on: (PayrollBusinessClock.today + 1).iso8601) }
+        expect { TinMatchStatus.record!(employee: contractor, subject_version: TinMatchStatus.subject_version(contractor), actor: admin, result: "match", source: "irs_interactive", checked_on: (PayrollBusinessClock.today + 1).iso8601) }
           .to raise_error(TinMatchStatus::Invalid, /future/)
       end
     end
 
     it "keeps results append-only at the database" do
       TenantScope.with_company(company.id) do
-        row = TinMatchStatus.record!(employee: contractor, actor: admin, result: "match", source: "irs_interactive", checked_on: "2026-06-01")
+        row = TinMatchStatus.record!(employee: contractor, subject_version: TinMatchStatus.subject_version(contractor), actor: admin, result: "match", source: "irs_interactive", checked_on: "2026-06-01")
         expect { row.update!(result: "mismatch") }.to raise_error(ActiveRecord::ReadOnlyRecord)
         expect do
           ApplicationRecord.transaction(requires_new: true) { EmployeeTinMatchResult.where(id: row.id).update_all(result: "mismatch") }

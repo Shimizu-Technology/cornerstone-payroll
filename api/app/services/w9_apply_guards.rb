@@ -9,11 +9,16 @@
 #   Apply and names that worker, so two 1099 payees never share one TIN (the
 #   year-end PAYEE_DUPLICATE_TIN check, moved to Apply). A W-2 record for the
 #   same person doesn't count: it never gets a 1099.
-# - A W-9 whose taxpayer ID replaces a different one on file needs a tick and
-#   a reason. Both last fours are shown on the review; the contractor is
-#   emailed after the change commits (W9Notifications::TinReplacedEmail).
+# - A W-9 whose taxpayer ID replaces a different one on file needs a tick, a
+#   reason, and the version of the TIN on file that the review showed
+#   (on_file_version), so the confirmation can't be applied to a TIN someone
+#   changed since. Both last fours are shown on the review; the contractor is
+#   emailed after the change commits (W9Notifications::TinReplacedNotice).
+# - A paper W-9 confirms the TIN already on the profile, so only the duplicate
+#   check applies (check_paper!).
 module W9ApplyGuards
   REASON_MAX = 500
+  ON_FILE_VERSION_DOMAIN = "w9-apply-on-file-tin:v1:"
 
   module_function
 
@@ -31,6 +36,24 @@ module W9ApplyGuards
     return nil if previous.blank? || previous == digits
 
     confirm_replacement!(previous, digits, replacement)
+  end
+
+  # Paper Apply: the profile's own TIN must not be another contractor's.
+  def check_paper!(employee:)
+    digits = employee.form_1099_tin&.dig(:digits)
+    return unless digits && (other = duplicate_worker(employee, digits))
+
+    raise W9ReviewDecision::Invalid,
+      "#{other.full_name} already has this taxpayer ID at this company. Fix the other record before applying this W-9."
+  end
+
+  # An opaque version of the TIN on file, shown with a replacement on the
+  # review and required back with the confirmation: a hash of its keyed
+  # fingerprint, never the TIN.
+  def on_file_version(digits)
+    return nil if digits.blank?
+
+    Digest::SHA256.hexdigest("#{ON_FILE_VERSION_DOMAIN}#{W9TinFingerprint::CURRENT_VERSION}:#{W9TinFingerprint.compute(digits)}")
   end
 
   # Another contractor at this company whose 1099 TIN has these digits.
@@ -61,6 +84,16 @@ module W9ApplyGuards
       raise W9ReviewDecision::Invalid,
         "This W-9 replaces the taxpayer ID ending #{previous.last(4)} with one ending #{digits.last(4)}. " \
         "Tick the box and give a reason to replace it."
+    end
+    seen = replacement.to_h.symbolize_keys[:on_file_version].to_s
+    current = begin
+      on_file_version(previous)
+    rescue KeyError
+      raise W9ReviewDecision::Invalid, "The taxpayer ID on file can't be checked right now. Try again later."
+    end
+    unless seen.present? && ActiveSupport::SecurityUtils.secure_compare(seen, current)
+      raise W9ReviewDecision::Conflict,
+        "The taxpayer ID on file changed after this review was opened. Reload the review and confirm the replacement again."
     end
     raise W9ReviewDecision::Invalid, "The reason must be #{REASON_MAX} characters or fewer." if reason.length > REASON_MAX
     raise W9ReviewDecision::Invalid, "Remove taxpayer IDs from the reason." if W9Digital.full_tin?(reason)

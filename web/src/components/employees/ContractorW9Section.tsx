@@ -379,7 +379,7 @@ export function ContractorW9Section({
                           type="button"
                           size="sm"
                           variant="outline"
-                          disabled={downloadingId === sub.signed_form_upload_id}
+                          disabled={downloadingId !== null}
                           onClick={() => void handleDownload(sub.signed_form_upload_id!, sub.original_filename)}
                         >
                           <Download className="mr-1.5 h-3.5 w-3.5" />

@@ -176,7 +176,11 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     post "/api/v1/admin/w9_reviews/#{review_id}/apply", headers: auth_headers(admin)
     expect(response).to have_http_status(:unprocessable_content)
     expect(response.parsed_body["error"]).to match(/Tick the box and give a reason/)
-    post "/api/v1/admin/w9_reviews/#{review_id}/apply", params: { tin_replacement: { confirmed: true, reason: "New ITIN issued" } },
+    get "/api/v1/admin/w9_reviews/#{review_id}", headers: auth_headers(admin)
+    on_file_version = response.parsed_body.dig("data", "tin_replacement", "on_file_version")
+    expect(on_file_version).to be_present
+    post "/api/v1/admin/w9_reviews/#{review_id}/apply",
+      params: { tin_replacement: { confirmed: true, reason: "New ITIN issued", on_file_version: on_file_version } },
       headers: auth_headers(admin), as: :json
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.dig("data", "status")).to eq("applied")

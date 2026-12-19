@@ -28,6 +28,8 @@ export function apiErrorCode(error: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
+const STILL_FINISHING = 'Another scan download is still finishing. Try again when it is done.';
+
 interface PendingScan {
   path: string;
   resolve: (download: BlobDownload | null) => void;
@@ -40,13 +42,20 @@ interface PendingScan {
  * API asks for a reason (code full_copy_reason_required), this shows the
  * reason form in `reasonPrompt`, and the retry goes through the second-factor
  * step-up. The retry is a POST with the reason in its JSON body, so the reason
- * never appears in a URL (proxy and CDN logs). `download` resolves to null if the manager cancels.
+ * never appears in a URL (proxy and CDN logs). `download` resolves to null if
+ * the manager cancels.
+ *
+ * One prompt at a time: a new scan's prompt replaces an earlier one that is
+ * still waiting (the earlier download resolves to null), but while a reason is
+ * being sent, another download is refused, and a finished request clears the
+ * prompt only if it is still the one it answered.
  */
 export function useScanDownload(audience: 'client' | 'staff', companyId: number) {
   const stepUpDownload = useStepUpDownload();
   const [pending, setPending] = useState<PendingScan | null>(null);
   const [busy, setBusy] = useState(false);
   const pendingRef = useRef<PendingScan | null>(null);
+  const submittingRef = useRef(false);
 
   const settle = useCallback((next: PendingScan | null) => {
     pendingRef.current = next;
@@ -58,11 +67,13 @@ export function useScanDownload(audience: 'client' | 'staff', companyId: number)
       if (audience !== 'client') {
         return signedFormUploadsApi.download({ employeeId, uploadId, audience: 'admin', companyId });
       }
+      if (submittingRef.current) throw new Error(STILL_FINISHING);
       const path = `/client/employees/${employeeId}/signed_form_uploads/${uploadId}/download`;
       try {
         return await stepUpDownload(companyId, path, { method: 'GET' });
       } catch (error) {
         if (apiErrorCode(error) !== 'full_copy_reason_required') throw error;
+        if (submittingRef.current) throw new Error(STILL_FINISHING);
         pendingRef.current?.resolve(null);
         return new Promise<BlobDownload | null>((resolve, reject) => settle({ path, resolve, reject }));
       }
@@ -74,16 +85,21 @@ export function useScanDownload(audience: 'client' | 'staff', companyId: number)
     <FullCopyReasonForm
       busy={busy}
       onCancel={() => {
+        if (submittingRef.current || pendingRef.current !== pending) return;
         pending.resolve(null);
         settle(null);
       }}
       onSubmit={(reason) => {
+        if (submittingRef.current || pendingRef.current !== pending) return;
+        const owner = pending;
+        submittingRef.current = true;
         setBusy(true);
-        stepUpDownload(companyId, pending.path, { method: 'POST', body: { reason } })
-          .then((result) => pending.resolve(result), (error: unknown) => pending.reject(error))
+        stepUpDownload(companyId, owner.path, { method: 'POST', body: { reason } })
+          .then((result) => owner.resolve(result), (error: unknown) => owner.reject(error))
           .finally(() => {
+            submittingRef.current = false;
             setBusy(false);
-            settle(null);
+            if (pendingRef.current === owner) settle(null);
           });
       }}
     />

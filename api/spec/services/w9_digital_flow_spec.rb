@@ -428,8 +428,9 @@ RSpec.describe "Digital W-9 services and 1099-NEC handoff" do
       # The EIN replaces the SSN on file, so Apply needs a tick and a reason (W9ApplyGuards).
       expect { W9ReviewDecision.new(review_request: completed.review_request, actor: admin).apply! }
         .to raise_error(W9ReviewDecision::Invalid, /replaces the taxpayer ID ending \d{4} with one ending \d{4}/)
+      seen = W9ReviewDetails.new(completed.review_request, actor: admin).detail.dig(:tin_replacement, :on_file_version)
       W9ReviewDecision.new(review_request: completed.review_request, actor: admin)
-        .apply!(tin_replacement: { confirmed: true, reason: "Contractor now files as a business" })
+        .apply!(tin_replacement: { confirmed: true, reason: "Contractor now files as a business", on_file_version: seen })
 
       expect(contractor.reload).to have_attributes(business_name: "Jordan Synthetic", contractor_type: "business")
       expect(contractor.form_1099_tin[:type]).to eq("EIN")

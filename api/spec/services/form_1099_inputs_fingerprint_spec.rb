@@ -34,7 +34,7 @@ RSpec.describe Form1099InputsFingerprint do
     end
 
     def record!(result)
-      TinMatchStatus.record!(employee: contractor, actor: staff, result: result, source: "irs_interactive",
+      TinMatchStatus.record!(employee: contractor, subject_version: TinMatchStatus.subject_version(contractor), actor: staff, result: result, source: "irs_interactive",
         checked_on: Date.new(2026, 12, 10).iso8601)
     end
 
@@ -53,6 +53,16 @@ RSpec.describe Form1099InputsFingerprint do
       expect(fingerprint).not_to eq(before)
       expect(readiness.current?(fingerprint)).to be(false)
       expect(described_class.new(company: company, year: 2026).call).to eq(fingerprint)
+    end
+
+    it "never makes an older sign-off current again while recorded results can't be compared" do
+      before = fingerprint
+      readiness = Form1099FilingReadiness.new(ready_fingerprint: before)
+      record!("mismatch")
+      allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return(nil)
+
+      expect(TinMatchStatus.for(contractor.reload)).to eq("unavailable")
+      expect(readiness.current?(fingerprint)).to be(false)
     end
   end
 

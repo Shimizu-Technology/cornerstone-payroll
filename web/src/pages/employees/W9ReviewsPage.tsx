@@ -37,6 +37,7 @@ const msg = (err: unknown) => (err instanceof Error ? err.message : 'The request
 const tinMatchLabels: Record<NonNullable<W9ReviewDetail['tin_match_status']>, string> = {
   match: 'IRS TIN check: match',
   mismatch: 'IRS TIN check: mismatch',
+  unavailable: 'IRS TIN check: results can’t be read right now',
   not_checked: 'IRS TIN check: not checked',
   no_tin: 'IRS TIN check: no taxpayer ID yet',
 };
@@ -195,7 +196,9 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
           name,
           profile_matches_scan: review.paper_profile ? profileMatches : undefined,
           profile_version: review.paper_profile?.version,
-          tin_replacement: review.tin_replacement ? { confirmed: replaceConfirmed, reason: replaceReason.trim() } : undefined,
+          tin_replacement: review.tin_replacement
+            ? { confirmed: replaceConfirmed, reason: replaceReason.trim(), on_file_version: review.tin_replacement.on_file_version }
+            : undefined,
         })
         : await reviewsApi.invalid(companyId, id, reason, note.trim());
       setReview(response.data);
@@ -278,7 +281,7 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
             </Badge>
             {review.flags.map((flag) => <Badge key={flag} variant="warning">{flag}</Badge>)}
             {review.tin_match_status && (
-              <Badge variant={review.tin_match_status === 'match' ? 'success' : review.tin_match_status === 'mismatch' ? 'danger' : 'outline'}>
+              <Badge variant={review.tin_match_status === 'match' ? 'success' : review.tin_match_status === 'mismatch' || review.tin_match_status === 'unavailable' ? 'danger' : 'outline'}>
                 {tinMatchLabels[review.tin_match_status]}
               </Badge>
             )}

@@ -297,6 +297,7 @@ module YearEnd
         Array.new(details[:w9_missing].to_i) { { code: "PAYEE_W9_MISSING", label: "W-9 not on file" } } +
         Array.new(details[:duplicate_tins].to_i) { { code: "PAYEE_DUPLICATE_TIN", label: "1099 payees sharing one TIN" } } +
         Array.new(details[:tin_mismatches].to_i) { { code: "PAYEE_TIN_MISMATCH", label: "IRS name and TIN mismatch" } } +
+        Array.new(details[:tin_match_unavailable].to_i) { { code: "PAYEE_TIN_MATCH_UNAVAILABLE", label: "IRS TIN check results unreadable" } } +
         Array.new(unidentified_one_off_payees[company.id].to_i) { { code: "PAYEE_IDENTITY_UNRESOLVED", label: "One-off 1099 payees to resolve" } }
       issues << sign_off if form_1099_may_be_due?(company) && !form_1099_signed_off?(company)
       issues
@@ -390,13 +391,16 @@ module YearEnd
         # The checklist's "could reach the threshold" base, per client.
         @largest_unreported_contractor = (totals.keys - reportable_ids).group_by { |id| companies[id] }
           .transform_values { |ids| ids.map { |id| totals[id] }.max }
-        Employee.where(company_id: form_1099_company_ids, id: reportable_ids).group_by(&:company_id).transform_values do |employees|
+        reportable = Employee.where(company_id: form_1099_company_ids, id: reportable_ids).to_a
+        tin_statuses = TinMatchStatus.for_many(reportable)
+        reportable.group_by(&:company_id).transform_values do |employees|
           {
             reportable: employees.length,
             missing: employees.count { |employee| employee.form_1099_tin.nil? || [ employee.address_line1, employee.city, employee.state, employee.zip ].any?(&:blank?) },
             w9_missing: employees.count { |employee| !employee.w9_on_file? },
             duplicate_tins: Form1099NecAggregator.duplicate_tin_groups(employees).length,
-            tin_mismatches: employees.count { |employee| TinMatchStatus.for(employee) == "mismatch" }
+            tin_mismatches: employees.count { |employee| tin_statuses[employee.id] == "mismatch" },
+            tin_match_unavailable: employees.count { |employee| tin_statuses[employee.id] == "unavailable" }
           }
         end
       end

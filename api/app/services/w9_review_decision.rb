@@ -13,8 +13,9 @@ class W9ReviewDecision
     @actor = actor
   end
 
-  # tin_replacement: { confirmed: true, reason: "..." } when the W-9's taxpayer
-  # ID replaces a different one on file (W9ApplyGuards).
+  # tin_replacement: { confirmed: true, reason: "...", on_file_version: "..." }
+  # when the W-9's taxpayer ID replaces a different one on file
+  # (W9ApplyGuards; on_file_version comes from the review details).
   def apply!(name: {}, profile_matches_scan: false, profile_version: nil, tin_replacement: nil, &revalidate_write_access)
     Current.prevent_view_as_side_effects!
     @tin_replacement = tin_replacement.to_h.symbolize_keys
@@ -102,6 +103,7 @@ class W9ReviewDecision
   private
 
   def apply_paper_upload!(employee:, review:, now:)
+    W9ApplyGuards.check_paper!(employee: employee)
     before_on_file = employee.w9_on_file?
     employee.update!(w9_on_file: true)
     complete_review!(employee, review, now)
@@ -177,9 +179,10 @@ class W9ReviewDecision
     changed = attrs.keys.select { |field| before_values[field] != attrs[field] }
     ManagerActionVerification.w9_applied!(review: review, actor: @actor, changed_fields: changed.map(&:to_s),
       before_values: before_values.slice(*changed), after_values: attrs.slice(*changed))
-    if replacement
-      ActiveRecord.after_all_transactions_commit { W9Notifications::TinReplacedEmail.deliver(employee: employee, review: review) }
-    end
+    # The applied audit above (tin_replaced: true) is the durable record that
+    # the contractor's notice is owed; the job sends it, and its recurring
+    # sweep retries any the job missed (W9Notifications::TinReplacedNotice).
+    W9Notifications::TinReplacedNotice.enqueue_after_commit(review) if replacement
     record_decision_notifications!(review, event_type: "w9_applied", status_label: "on_file")
   end
 

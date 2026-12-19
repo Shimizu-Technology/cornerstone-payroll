@@ -62,10 +62,16 @@ class EmployeeW9ReviewRequest < ApplicationRecord
   end
 
   # A paper W-9 is applied by confirming the profile matches the scan, so a
-  # manager who may not open full copies leaves it to staff.
+  # manager who can't open the scan (the signed-form uploads switch is off, or
+  # they may not open full copies) leaves it to staff. Asked under the decision
+  # locks with fresh reads (W9ReviewDecision#revalidate_actor!).
   def client_manager_approval_evidence?(actor)
     return false if submission.nil?
-    return ClientManagerPolicy.allowed?(actor, :full_form_copy, company: company) if submission.paper_upload?
+    if submission.paper_upload?
+      return false unless ModuleSwitch.on?(company, EmployeeSignedFormUpload::SWITCH_KEY)
+
+      return ClientManagerPolicy.allowed?(actor, :full_form_copy, company: company)
+    end
 
     submission.signer_evidence_recorded?
   end

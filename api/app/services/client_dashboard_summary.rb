@@ -109,7 +109,7 @@ class ClientDashboardSummary
     return 0 unless ModuleSwitch.on?(@company, W9Digital::KEY)
 
     EmployeeW9ReviewRequest.where(company_id: @company.id).pending
-      .includes(:company, :employee, submission: :employee_account_link)
+      .includes(:company, :employee, submission: %i[employee_account_link invite])
       .count { |review| reviewable?(review) }
   end
 

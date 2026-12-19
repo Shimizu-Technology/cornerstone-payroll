@@ -111,6 +111,30 @@ RSpec.describe "Client manager form reviews", type: :request do
       headers: headers(actor), as: :json
   end
 
+  def esigned_w9!(employee, name:)
+    TenantScope.with_company(company.id) do
+      ceremony = W9CeremonyVersion.where(status: "approved").first || create_approved_w9_ceremony!
+      invite = W9InviteService.create!(company: company, employee: employee, actor: admin,
+        recipient_email: employee.email, email_binding_confirmed: true).invite
+      verified = verify_w9_code!(invite, send_w9_code!(invite))
+      args = {
+        company: company, employee: employee, entries: synthetic_w9_entries("line1_name" => name),
+        ceremony_version_id: ceremony.id, invite: verified.invite, auth_method: "invite_email_otp",
+        session_ref_sha256: verified.invite.otp_session_digest, ip_address: "127.0.0.1", user_agent: "RSpec"
+      }
+      preview = W9SigningService.new(**args).preview!
+      W9SigningService.new(**args, payload_sha256: preview.fetch(:payload_sha256), preview_token: preview.fetch(:preview_token),
+        typed_name: name).call!.review_request
+    end
+  end
+
+  def count_queries_on(table)
+    count = 0
+    callback = ->(*, payload) { count += 1 if payload[:sql].include?(%("#{table}")) && payload[:sql].start_with?("SELECT") }
+    ActiveSupport::Notifications.subscribed(callback, "sql.active_record") { yield }
+    count
+  end
+
   def apply_w4!(request, actor:, endpoint: w4_endpoint)
     get "#{endpoint}/#{request.id}", headers: headers(actor)
     expect(response).to have_http_status(:ok), response.body
@@ -232,6 +256,50 @@ RSpec.describe "Client manager form reviews", type: :request do
         expect(open_items(worker)).to be_empty
         expect(unverified_at_commit(worker)).to be_empty
       end
+    end
+  end
+
+  describe "paper W-9 Apply" do
+    it "leaves a paper W-9 to staff while the signed form uploads switch is off, since its scan can't be opened" do
+      open_gates!
+      review = upload_paper_w9!
+      TenantScope.with_company(company.id) do
+        ModuleSwitch.turn_off!(company, EmployeeSignedFormUpload::SWITCH_KEY, actor: admin,
+          expected_id: ModuleSwitch.open_activation_id(company, EmployeeSignedFormUpload::SWITCH_KEY), reason: "Synthetic switch-off")
+      end
+
+      get "#{w9_endpoint}/#{review.id}", headers: headers(manager)
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.fetch("data")).to include("can_apply" => false,
+        "apply_blocked_reason" => W9ReviewDecision::STAFF_REVIEW_ONLY)
+      version = response.parsed_body.dig("data", "paper_profile", "version")
+      post "#{w9_endpoint}/#{review.id}/apply", params: { profile_matches_scan: true, profile_version: version },
+        headers: headers(manager), as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(contractor.reload.w9_on_file).to be(false)
+    end
+
+    it "stops a paper Apply whose TIN is already on another contractor, for staff and managers" do
+      open_gates!
+      other = TenantScope.with_company(company.id) do
+        create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+          first_name: "Riley", last_name: "Other", ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN)
+      end
+      review = upload_paper_w9!
+
+      apply_paper_w9!(review, actor: manager)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body.fetch("error")).to include("Riley Other already has this taxpayer ID")
+      get "/api/v1/admin/w9_reviews/#{review.id}", headers: headers(admin)
+      version = response.parsed_body.dig("data", "paper_profile", "version")
+      post "/api/v1/admin/w9_reviews/#{review.id}/apply", params: { profile_matches_scan: true, profile_version: version },
+        headers: headers(admin), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(contractor.reload.w9_on_file).to be(false)
+
+      TenantScope.with_company(company.id) { other.update!(ssn_encrypted: "899-43-5050") }
+      apply_paper_w9!(review, actor: manager)
+      expect(response).to have_http_status(:ok), response.body
     end
   end
 
@@ -668,6 +736,24 @@ RSpec.describe "Client manager form reviews", type: :request do
       form_requests_on!
       expect(kinds.call(manager)).to eq([ { "kind" => "w9_reviews", "count" => 1, "can_act" => true } ])
       expect(kinds.call(viewer)).to eq([])
+    end
+
+    it "loads every pending W-9's invite in one query" do
+      open_gates!
+      second = TenantScope.with_company(company.id) do
+        CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::FIRM_OPS_KEY, turned_on_at: Time.current, turned_on_by: admin)
+        create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+          first_name: "Sam", last_name: "Synthetic", email: "sam@example.test", ssn_encrypted: "899-43-8080", w9_on_file: false)
+      end
+      esigned_w9!(contractor, name: "Casey Synthetic")
+      esigned_w9!(second, name: "Sam Synthetic")
+
+      queries = count_queries_on("employee_w9_invites") do
+        get "/api/v1/client/dashboard_summary", params: { fields: "counts" }, headers: headers(manager)
+      end
+      expect(response).to have_http_status(:ok), response.body
+      expect(response.parsed_body.dig("data", "attention_items")).to include(a_hash_including("kind" => "w9_reviews", "count" => 2))
+      expect(queries).to eq(1)
     end
   end
 

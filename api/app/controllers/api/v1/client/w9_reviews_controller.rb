@@ -59,7 +59,7 @@ module Api
 
         def apply
           attrs = params.permit(:profile_matches_scan, :profile_version, name: W9ReviewIdentity::NAME_FIELDS,
-            tin_replacement: %i[confirmed reason])
+            tin_replacement: %i[confirmed reason on_file_version])
           W9ReviewDecision.new(review_request: @review, actor: current_user)
             .apply!(name: attrs[:name]&.to_h || {}, profile_matches_scan: attrs[:profile_matches_scan],
               profile_version: attrs[:profile_version], tin_replacement: attrs[:tin_replacement]&.to_h) { revalidate_client_company_write_access! }
