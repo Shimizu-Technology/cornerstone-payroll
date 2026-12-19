@@ -60,7 +60,10 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     inputs = { preview_id: response.parsed_body["id"], confirmed_by: "client", note: "Paper log reviewed" }
     post "#{endpoint}/execute", params: inputs, as: :json
     expect(response).to have_http_status(:created), response.body
-    record = CheckCatchUp.find(response.parsed_body["records"].sole["id"])
+    receipt = response.parsed_body["records"].sole
+    # Created 4 PM UTC on Dec 31: already Jan 1 in Guam, the history's default.
+    expect(receipt["default_date"]).to eq("2027-01-01")
+    record = CheckCatchUp.find(receipt["id"])
     expect(record).to have_attributes(confirmed_by: "client", note: inputs[:note], recorded_by: actor)
     expect(check.reload).to have_attributes(issued_outside_app: true, payment_date: today - 1, paid_at: Time.current,
       paid_by: actor, printed_at: nil, prepared_at: nil, confirmation_number: nil)
@@ -126,7 +129,9 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
   end
 
   it "lists every catch-up newest first, keeping reversed ones with their reason, and only this company's" do
-    other = create(:non_employee_check, company:, check_number: "7001", payable_to: "Harbor Tools", amount: 42.5)
+    other = create(:non_employee_check, company:, check_number: "7001", payable_to: "Harbor Tools", amount: 42.5,
+      created_at: Time.utc(2025, 1, 1, 15))
+    check.update!(created_at: Time.utc(2025, 1, 1, 13, 59))
     first = execute(save(check)).sole
     reverse(first)
     second = workflow.execute!(preview_id: save(other).id, confirmed_by: "client", note: "Client sent bank statement").sole
@@ -146,6 +151,26 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
       "payment" => { "check_number" => "7001", "payable_to" => "Harbor Tools", "amount" => "42.5" })
     expect(rows.second).to include("non_employee_check_id" => check.id, "confirmed_by" => "staff", "reversal_reason" => "Incorrect assumption")
     expect(rows.second["reversed_at"]).to be_present
+    # The date the catch-up offered by default, so the page can tell a date
+    # left on it from one a person entered.
+    # 3 PM UTC is already the next day in Guam; 1:59 PM UTC is still the same day.
+    expect(rows.first["default_date"]).to eq("2025-01-02")
+    expect(rows.second["default_date"]).to eq("2025-01-01")
+  end
+
+  it "flags a payment with catch-up history, reversed included, so the page offers Void instead of Delete" do
+    other = create(:non_employee_check, company:)
+    reverse(execute(save(check)).sole)
+    get "/api/v1/admin/non_employee_checks", as: :json
+    expect(response).to have_http_status(:ok), response.body
+    rows = response.parsed_body["non_employee_checks"].index_by { |row| row["id"] }
+    expect(rows.fetch(check.id)).to include("catch_up_history" => true, "paid_at" => nil, "printed_at" => nil)
+    expect(rows.fetch(other.id)).to include("catch_up_history" => false)
+    get "/api/v1/admin/non_employee_checks/#{check.id}", as: :json
+    expect(response.parsed_body["non_employee_check"]).to include("catch_up_history" => true)
+    delete "/api/v1/admin/non_employee_checks/#{check.id}", as: :json
+    expect(response).to have_http_status(:unprocessable_entity)
+    expect(response.parsed_body["error"]).to eq("Keep this payment for its catch-up history")
   end
 
   it "keeps who confirmed (the catch-up's choice) apart from who recorded it (paid_by) on the payment" do

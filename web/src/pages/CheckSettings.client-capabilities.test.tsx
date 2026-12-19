@@ -135,6 +135,16 @@ describe('selected client check controls', () => {
     expect(step.textContent).toBe('If you need another copy, open Print checks, choose Create another package, then Select all checks, and save the new package.');
   });
 
+  it('names the pay run tab the way the pay run does at every size: Checks & payments, or Checks on a phone', async () => {
+    render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+    const open = (await screen.findByText(/Open the pay run and go to its/)).closest('li')!;
+    // Named as the pay run shows it at every size: "Checks" on a phone.
+    expect(open.textContent).toBe('Open the pay run and go to its Checks & payments tab (Checks on a phone).');
+    const issued = screen.getByText(/After each check is handed over/).closest('li')!;
+    expect(issued.textContent).toBe('After each check is handed over, choose Record Issued for it on the pay run\'s Checks & payments tab (Checks on a phone).');
+    expect(document.body.textContent).not.toMatch(/Checks tab|Checks section/);
+  });
+
   describe('saving a new printer when the answer is lost', () => {
     const saved = { id: 31, name: 'Office HP', check_stock_type: 'top_check', check_offset_x: 0, check_offset_y: 0, check_layout_config: {}, lock_version: 0 };
     // jsdom has no scrolling; the form scrolls itself into view when it opens.
@@ -314,6 +324,34 @@ describe('setting the next check number', () => {
     const done = await screen.findByText('Next check number changed from 5005 to 1041.');
     expect(done.getAttribute('role')).toBe('status');
     expect(number.value).toBe('1041');
+  });
+
+  it('says a number is too low before asking to confirm it, when it is at or below a used or retired number', async () => {
+    const user = userEvent.setup();
+    // 3001 was voided: the highest in use is lower, but the server's floor counts it.
+    mocks.get.mockResolvedValue({ check_settings: { ...raised, next_check_number_source: {
+      highest_used_check_number: '3000', highest_blocked_check_number: '3001', highest_used_description: null, highest_used_link: null, last_change: null,
+    } } });
+    render(<MemoryRouter><CheckSettingsPage /></MemoryRouter>);
+    const number = await screen.findByLabelText('Next Check Number') as HTMLInputElement;
+    await vi.waitFor(() => expect(number.value).toBe('5005'));
+    for (const tooLow of ['3001', '1041']) {
+      await user.clear(number);
+      await user.type(number, tooLow);
+      await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+      expect((await screen.findByRole('alert')).textContent)
+        .toBe('Next check number must be higher than the highest issued, used, or retired check number (3001). Enter 3002 or higher.');
+      // No confirmation is asked, and nothing is sent.
+      expect(screen.queryByRole('dialog', { name: 'Change the next check number?' })).toBeNull();
+      expect(mocks.next).not.toHaveBeenCalled();
+      expect(number.value).toBe(tooLow);
+    }
+
+    // Just above it, the confirmation asks as before.
+    await user.clear(number);
+    await user.type(number, '3002');
+    await user.click(screen.getByRole('button', { name: 'Update Next Number' }));
+    expect(await screen.findByRole('dialog', { name: 'Change the next check number?' })).toBeTruthy();
   });
 
   it('shows why the server would not set it that low, and keeps the number', async () => {

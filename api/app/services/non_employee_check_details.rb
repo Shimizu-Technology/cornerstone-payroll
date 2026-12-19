@@ -6,6 +6,8 @@
 # - printed_by: the staff member who first marked it printed, from the audit
 #   log (mark_printed! records the actor; older batch prints have no row)
 # - payer: who paid, only when recorded remittance proof names a payer
+# - catch_up_history?: a catch-up (even a reversed one) recorded it, so the
+#   payment is kept for that history and can't be deleted
 class NonEmployeeCheckDetails
   PRINTED_ACTION = "non_employee_checks#mark_printed"
   # How long after printed_at a print request's own default log can be written.
@@ -35,9 +37,17 @@ class NonEmployeeCheckDetails
     { kind: settlement.payer, label: PAYER_LABELS.fetch(settlement.payer, settlement.payer), name: settlement.payer_name }
   end
 
+  def catch_up_history?(check)
+    catch_up_ids.include?(check.id)
+  end
+
   private
 
   attr_reader :company_id, :checks
+
+  def catch_up_ids
+    @catch_up_ids ||= CheckCatchUp.where(company_id:, non_employee_check_id: checks.map(&:id)).distinct.pluck(:non_employee_check_id).to_set
+  end
 
   def statuses
     @statuses ||= NonEmployeeCheckListQuery.statuses_for(checks.map(&:id), company_id:)

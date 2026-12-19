@@ -1,5 +1,5 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { Link } from 'react-router';
 import { useOptionalAuth } from '@/contexts/AuthContext';
@@ -269,6 +269,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
   const profileRequestRef = useRef(0);
   const selectedRef = useRef<Set<string>>(new Set());
   const printerRegionRef = useRef<HTMLElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
   const printerSelectRef = useRef<HTMLSelectElement>(null);
   const printerRetryRef = useRef<HTMLButtonElement>(null);
   const checksStatusRef = useRef<HTMLDivElement>(null);
@@ -603,6 +604,9 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
 
   const selectedItems = useMemo(() => (queue?.items || []).filter((item) => selected.has(item.key)), [queue, selected]);
   const generateHeld = releaseHolds.reasons.length > 0 && selectedItems.length === 0 && !(queue?.items || []).some((item) => item.eligible);
+  // While a hold pauses every check, the printer, numbering and slot controls
+  // can't be used, so they aren't shown: one line says why instead.
+  const printingPaused = !run && generateHeld;
   const generationInputSignature = useMemo(() => JSON.stringify({
     payrollItemIds: selectedItems.filter((item) => item.source_type === 'payroll_item').map((item) => item.source_id),
     nonEmployeeCheckIds: selectedItems.filter((item) => item.source_type === 'non_employee_check').map((item) => item.source_id),
@@ -1045,6 +1049,25 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     }
   };
 
+  // Keyboard focus starts inside the dialog. The shared Dialog moves it one
+  // animation frame after opening, but the workspace swaps its first render
+  // for a loading skeleton and back, which can take the focused control
+  // away and leave focus on the page behind (BODY). So the dialog takes
+  // focus as it opens, and again when loading ends with focus lost.
+  const focusDialog = useCallback((onlyIfLost: boolean): void => {
+    const dialog = headerRef.current?.closest<HTMLElement>('[role="dialog"]');
+    if (!dialog) return;
+    const active = document.activeElement;
+    const lost = !active || active === document.body;
+    if (onlyIfLost ? lost : !dialog.contains(active)) dialog.focus();
+  }, []);
+  useLayoutEffect(() => {
+    if (open) focusDialog(false);
+  }, [focusDialog, open]);
+  useEffect(() => {
+    if (open && !initialLoading) focusDialog(true);
+  }, [focusDialog, initialLoading, open]);
+
   // Keyboard focus follows the switch: to Try again when it fails, back to the
   // printer dropdown when it ends, if the printer area was holding it.
   useEffect(() => {
@@ -1080,12 +1103,35 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
     window.open(previewUrl, '_blank', 'noopener,noreferrer');
   };
 
+  // The printer switch's progress, and its recovery when it fails: shown
+  // with the printer choice, and also while a hold pauses printing.
+  const printerSwitchStatus = (
+    <>
+      {printerWorking && (
+        <p className="mt-3 flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-950">
+          <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin" />
+          {printerSwitch?.status === 'checking' ? printerSwitch.text : `Switching printer to ${printerSwitch?.label}…`}
+        </p>
+      )}
+      {printerSwitch?.status === 'failed' && (
+        <div role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-3 text-sm text-red-950">
+          <p className="font-semibold">Couldn't switch the printer. Try again.</p>
+          <p className="mt-1 text-xs leading-5">{printerSwitch.message} The checks will be lined up for {printerName ?? 'no printer'} until the switch works.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button ref={printerRetryRef} size="sm" onClick={() => void runPrinterSwitch(printerSwitch.request)}>Try again</Button>
+            <Button size="sm" variant="outline" onClick={() => void keepSavedPrinter()}>Keep the saved printer</Button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
   return (
     <>
       <Dialog open={open} onOpenChange={(nextOpen) => nextOpen ? onOpenChange(true) : requestClose()} dismissOnEscape={!savingNumbers}>
         <DialogContent className="dialog-wide flex h-[calc(100dvh-2rem)] max-h-[calc(100dvh-2rem)] min-w-0 flex-col overflow-hidden p-0 sm:h-[94dvh] sm:max-h-[94dvh]">
           <DialogHeader className="border-b border-neutral-800 bg-neutral-950 px-4 py-4 text-white sm:px-6 sm:py-5">
-            <div className="flex items-start justify-between gap-5 pr-8">
+            <div ref={headerRef} className="flex items-start justify-between gap-5 pr-8">
               <div>
                 <DialogTitle className="text-xl text-white">Print checks</DialogTitle>
                 <DialogDescription className="mt-1 max-w-3xl text-neutral-300">Generate and save an exact package. That prepares the selected checks; print the saved PDF when ready.</DialogDescription>
@@ -1174,7 +1220,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                       <Button className="shrink-0" disabled={worksheetLocked} onClick={() => { setSourceFilter('all'); setStatusFilter('all'); addToSelection((queue?.items || []).filter((item) => item.eligible)); }}>{previouslyPreparedCount === 1 ? (filtersApplied ? 'Show and select this check' : 'Select this check') : `${filtersApplied ? 'Show and select' : 'Select'} all ${previouslyPreparedCount} checks`}</Button>
                     </div>
                   )}
-                  {!editingLocked && fillCandidates.length > 0 && (
+                  {!editingLocked && !printingPaused && fillCandidates.length > 0 && (
                     <div className="mb-4 rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3">
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
                         <label className="block min-w-0 sm:w-56">
@@ -1272,9 +1318,16 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                 <aside className="min-w-0 space-y-4 bg-neutral-50 p-4 sm:p-5 lg:sticky lg:top-0 lg:self-start">
                   {generation && <OperationStatusPanel generation={generation} showLongRunningHint={showLongRunningHint} onRetry={() => void generate()} retryBlockedReason={generateBlockedReason} />}
 
-                  <section ref={printerRegionRef} tabIndex={-1} aria-label="Printer" aria-busy={printerWorking} className={`focus:outline-none ${`rounded-2xl border bg-white p-4 ${!run && !printerName ? 'border-amber-300' : run ? 'border-neutral-200' : 'border-blue-300 ring-1 ring-blue-100'}`}`}>
-                    <div className="flex items-center gap-2 text-sm font-semibold text-neutral-900"><Printer aria-hidden="true" className="h-4 w-4" />{run ? 'Printer saved in this package' : 'Printing on'}</div>
-                    {run ? (
+                  <section ref={printerRegionRef} tabIndex={-1} aria-label="Printer" aria-busy={printerWorking} className={`focus:outline-none ${`rounded-2xl border bg-white p-4 ${printingPaused ? 'border-neutral-200' : !run && !printerName ? 'border-amber-300' : run ? 'border-neutral-200' : 'border-blue-300 ring-1 ring-blue-100'}`}`}>
+                    <div className="flex items-center gap-2 text-sm font-semibold text-neutral-900"><Printer aria-hidden="true" className="h-4 w-4" />{run ? 'Printer saved in this package' : printingPaused && !printerSwitch ? 'Printer' : 'Printing on'}</div>
+                    {printingPaused ? (
+                      <>
+                        <p className="mt-2 text-sm leading-6 text-neutral-700" data-testid="printer-paused">Printing is paused, so there is no printer to choose yet. Choose one after the hold is cleared.</p>
+                        {/* A printer switch that was under way when the hold arrived keeps its
+                            progress and its way out (the note above the checks points here). */}
+                        {printerSwitchStatus}
+                      </>
+                    ) : run ? (
                       <div className="mt-2"><p className="font-semibold text-neutral-950">{run.printer_profile_name || 'Legacy company calibration'}</p><p className="mt-1 text-xs leading-5 text-neutral-500">Package snapshot{run.printer_profile_lock_version !== null ? ` · profile version ${run.printer_profile_lock_version}` : ''}. Later profile edits do not change this PDF.</p></div>
                     ) : (
                       <>
@@ -1283,22 +1336,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                         <select ref={printerSelectRef} aria-label="Printer profile" className={controlClassName('mt-3 font-medium')} value={queue?.meta.printer_profile?.id ?? ''} onChange={(event) => { const profile = compatibleProfiles.find((candidate) => candidate.id === Number(event.target.value)); if (profile) void runPrinterSwitch({ kind: 'select', profile }); }} disabled={!queue || editingLocked || printerWorking || savingNumbers || queueLoading}>
                           <option value="" disabled>Select a calibrated printer…</option>{compatibleProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
                         </select>
-                        {printerWorking && (
-                          <p className="mt-3 flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-sm font-semibold text-blue-950">
-                            <Loader2 aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin" />
-                            {printerSwitch?.status === 'checking' ? printerSwitch.text : `Switching printer to ${printerSwitch?.label}…`}
-                          </p>
-                        )}
-                        {printerSwitch?.status === 'failed' && (
-                          <div role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-3 text-sm text-red-950">
-                            <p className="font-semibold">Couldn't switch the printer. Try again.</p>
-                            <p className="mt-1 text-xs leading-5">{printerSwitch.message} The checks will be lined up for {printerName ?? 'no printer'} until the switch works.</p>
-                            <div className="mt-3 flex flex-wrap gap-2">
-                              <Button ref={printerRetryRef} size="sm" onClick={() => void runPrinterSwitch(printerSwitch.request)}>Try again</Button>
-                              <Button size="sm" variant="outline" onClick={() => void keepSavedPrinter()}>Keep the saved printer</Button>
-                            </div>
-                          </div>
-                        )}
+                        {printerSwitchStatus}
                         <p className="mt-2 text-xs leading-5 text-neutral-500">Printers are shared by your organization. Your choice applies only to you.</p>
                         <Button variant="outline" className="mt-3 w-full gap-1.5" onClick={() => setProfileManagerOpen(true)} disabled={!queue || generationInProgress || savingNumbers}><Settings2 className="h-4 w-4" />{printerName ? 'Change printer' : 'Choose a printer'}</Button>
                         {profileLoadError && <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900"><p>{profileLoadError}</p><Button className="mt-2" size="sm" variant="outline" loading={retryingProfiles} loadingLabel="Retrying…" onClick={() => { const workspaceToken = workspaceRequestRef.current; setRetryingProfiles(true); void loadPrinterProfiles().catch(() => undefined).finally(() => { if (workspaceToken === workspaceRequestRef.current) setRetryingProfiles(false); }); }}>Retry printer profiles</Button></div>}
@@ -1312,7 +1350,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                     <div className="text-xs font-semibold tracking-[0.16em] text-neutral-500">Package summary</div>
                     <div className="mt-4 grid grid-cols-2 gap-3"><div><div className="text-xs text-neutral-500">{run ? 'Checks in package' : 'Selected'}</div><div className="text-2xl font-bold text-neutral-950">{run?.selected_count ?? selectedItems.length}</div></div><div><div className="text-xs text-neutral-500">Total value</div><div className="text-xl font-bold text-neutral-950">{formatCurrency(packageTotal)}</div></div></div>
                     {replacementMode && !run && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900">Review the current checks and printer profile. Generating will save a new replacement; the outdated package stays in history.</p>}
-                    {queue?.meta.check_stock_type === 'first_hawaiian_4up' && !run && <div className="mt-5 border-t border-neutral-100 pt-4"><div className="mb-2 text-sm font-semibold text-neutral-800">First sheet starts at slot</div><div className="grid grid-cols-4 gap-2">{[1, 2, 3, 4].map((slot) => <button type="button" key={slot} disabled={worksheetLocked} onClick={() => setStartingSlot(slot)} className={`rounded-lg border py-3 font-mono font-bold ${startingSlot === slot ? 'border-blue-700 bg-blue-700 text-white' : 'border-neutral-200 bg-white text-neutral-700'}`}>{slot}</button>)}</div><p className="mt-2 text-xs text-neutral-500">Estimated stock: {sheetCount} sheet{sheetCount === 1 ? '' : 's'}.</p></div>}
+                    {queue?.meta.check_stock_type === 'first_hawaiian_4up' && !run && !printingPaused && <div className="mt-5 border-t border-neutral-100 pt-4"><div className="mb-2 text-sm font-semibold text-neutral-800">First sheet starts at slot</div><div className="grid grid-cols-4 gap-2">{[1, 2, 3, 4].map((slot) => <button type="button" key={slot} disabled={worksheetLocked} onClick={() => setStartingSlot(slot)} className={`rounded-lg border py-3 font-mono font-bold ${startingSlot === slot ? 'border-blue-700 bg-blue-700 text-white' : 'border-neutral-200 bg-white text-neutral-700'}`}>{slot}</button>)}</div><p className="mt-2 text-xs text-neutral-500">Estimated stock: {sheetCount} sheet{sheetCount === 1 ? '' : 's'}.</p></div>}
                   </section>
 
                   {run && (

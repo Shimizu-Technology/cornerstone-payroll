@@ -443,10 +443,19 @@ describe('NonEmployeeChecksPanel suggested check numbers and duplicates', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Create Check' }));
     expect(await screen.findByText('A GRT check for November 2026 for $3,156.77 already exists (#03145).')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open it' }).getAttribute('href')).toBe('/checks-payments?payment=77');
-    const createAnyway = screen.getByRole('button', { name: 'Create anyway' }) as HTMLButtonElement;
-    expect(createAnyway.disabled).toBe(true);
+    const createAnyway = () => screen.getByRole('button', { name: 'Create anyway' }) as HTMLButtonElement;
+    expect(createAnyway().disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('Why create another one?'), { target: { value: 'Amended return' } });
-    fireEvent.click(createAnyway);
+    // Click only once the question has settled: the first save has finished,
+    // the reason is in the field and the button is on. A slow runner can still
+    // be finishing the first save (or re-rendering the question) here, and a
+    // click on a button that is off, or no longer on the page, does nothing.
+    await waitFor(() => {
+      expect((screen.getByLabelText('Why create another one?') as HTMLTextAreaElement).value).toBe('Amended return');
+      expect(createAnyway().disabled).toBe(false);
+    });
+    fireEvent.click(createAnyway());
+    await waitFor(() => expect(api.create).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(api.create).toHaveBeenLastCalledWith(expect.anything(),
       { duplicate_override_reason: 'Amended return', duplicate_override_token: 'question-1', suggested_check_number: '3147' }));
   });

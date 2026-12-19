@@ -2315,6 +2315,17 @@ RSpec.describe "Api::V1::Admin::Checks", :check_write_guard, type: :request do
         expect(response).to have_http_status(:ok)
         expect(company.reload.next_check_number).to eq(3006)
       end
+
+      it "reports #{source} as the number to stay above, so the page can say so before asking to confirm" do
+        mistaken_renumber_put_back!
+        instance_exec(&setup)
+
+        get "/api/v1/admin/companies/check_settings"
+
+        expect(response).to have_http_status(:ok)
+        source = response.parsed_body.dig("check_settings", "next_check_number_source")
+        expect(source["highest_blocked_check_number"]).to eq("3005")
+      end
     end
 
     it "allows moving the next check number forward after checks exist, and audits it" do

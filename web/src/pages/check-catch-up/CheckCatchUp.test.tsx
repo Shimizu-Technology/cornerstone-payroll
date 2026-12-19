@@ -63,7 +63,7 @@ async function openPreview(preview: unknown = draft) {
 async function confirm() {
   await openPreview();
   click('Select all');
-  change(/Assumed paid date for/, '2025-01-02');
+  change(/Paid date for/, '2025-01-02');
   request.mockResolvedValueOnce(json(saved, 201));
   click('Save selection');
   await screen.findByText(/3 of 3/);
@@ -151,7 +151,7 @@ it('names each decision by check and describes it with only its own unresolved i
   const description = 'Confirm a separate check and explain why.';
   const separate = screen.getByRole('checkbox', { name: 'This is a separate check for #005', description });
   const reason = screen.getByRole('textbox', { name: 'Reason for separate check #005', description });
-  const date = screen.getByLabelText('Assumed paid date for #005');
+  const date = screen.getByLabelText('Paid date for #005');
   expect(date.getAttribute('aria-describedby')).toBe(reason.getAttribute('aria-describedby'));
   fireEvent.click(separate);
   fireEvent.change(reason, { target: { value: 'Different stock' } });
@@ -175,7 +175,9 @@ it('moves focus to each new step heading, including when going back and changing
 
 it('uses the saved id and date, requires confirmation and a note and links each executed payment', async () => {
   await confirm();
-  expect(screen.getByText(/Assumed paid Jan 2, 2025/)).toBeTruthy();
+  expect(screen.getByText(/Paid Jan 2, 2025/)).toBeTruthy();
+  // The date the person entered is the paid date, not a guess.
+  expect(screen.queryByText(/Assumed paid/)).toBeNull();
   expect(button('Mark as paid').disabled).toBe(true);
   change('Who confirmed?', 'staff');
   change(/Confirmation note/, '    ');
@@ -290,10 +292,37 @@ it('keeps a reversed catch-up in the history after a reload, marked Reversed', a
   for (const link of screen.getAllByRole('link', { name: /#005/ })) expect(link.getAttribute('href')).toBe('/checks-payments?tab=payments&payment=1');
 });
 
-it('says assumed paid dates default to the creation day, not that they cannot go earlier', async () => {
+it('qualifies a history date that may never have been checked, and says only "Date recorded" when it cannot tell', async () => {
+  const kept = { ...record, id: 43, assumed_date: '2025-01-01', default_date: '2025-01-01', payment: before };
+  const entered = { ...record, id: 44, assumed_date: '2025-01-02', default_date: '2025-01-01', payment: before };
+  const unknown = { ...record, id: 45, assumed_date: '2025-01-05', payment: before };
+  request.mockResolvedValueOnce(json({ check_catch_ups: [kept, entered, unknown] }));
+  render(page());
+  await screen.findAllByText('Reverse catch-up');
+  const items = screen.getAllByRole('listitem');
+  // Still the default, the day the check was created: maybe never checked.
+  expect(items[0].textContent).toContain('Paid Jan 1, 2025 (assumed: the day the check was created) · Recorded');
+  // Changed from the default: a person entered it.
+  expect(items[1].textContent).toContain('Paid Jan 2, 2025 · Recorded');
+  expect(items[1].textContent).not.toContain('assumed');
+  // No default to compare with: only the date that was recorded.
+  expect(items[2].textContent).toContain('Date recorded Jan 5, 2025 · Recorded');
+});
+
+it('qualifies a paid date left on the creation day when confirming', async () => {
   await openPreview();
-  expect(screen.getByText(/Assumed paid dates default to the day each check was created/)).toBeTruthy();
+  click('Select all');
+  request.mockResolvedValueOnce(json({ ...saved, rows: [{ ...row, decision: { assumed_date: row.assumed_date } }] }));
+  click('Save selection');
+  await screen.findByRole('heading', { name: /3 of 3/ });
+  expect(screen.getByText(/Paid Jan 1, 2025 \(assumed: the day the check was created\)/)).toBeTruthy();
+});
+
+it('says paid dates start on the creation day and asks for the real one, not that they cannot go earlier', async () => {
+  await openPreview();
+  expect(screen.getByText(/Each paid date starts as the day the check was created in Guam. Change it to the day the check was actually paid/)).toBeTruthy();
   expect(screen.queryByText(/start on the day/)).toBeNull();
+  expect(screen.queryByLabelText(/Assumed paid date/)).toBeNull();
 });
 
 it('puts Catch up past payments under the Payments tab\u2019s More menu, for firm admins only', () => {
@@ -320,4 +349,26 @@ it('puts Catch up past payments under the Payments tab\u2019s More menu, for fir
   allowed = false;
   render(<MemoryRouter><CatchUpMenu /></MemoryRouter>);
   expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
+});
+
+it.each([
+  ['left on the creation day', '2025-01-01', 'Paid Jan 1, 2025 (assumed: the day the check was created) · Recorded'],
+  ['changed by a person', '2025-01-02', 'Paid Jan 2, 2025 · Recorded'],
+])('words the receipt right after saving the same as after a reload, for a date %s', async (_, paid, words) => {
+  await openPreview();
+  click('Select all');
+  change(/Paid date for/, paid);
+  request.mockResolvedValueOnce(json({ ...saved, rows: [{ ...row, decision: { assumed_date: paid } }] }, 201));
+  click('Save selection');
+  await screen.findByRole('heading', { name: /3 of 3/ });
+  change('Who confirmed?', 'staff');
+  change(/Confirmation note/, 'Paper log');
+  // The execute response carries the same default date the history does.
+  request.mockResolvedValueOnce(json({ records: [{ ...record, assumed_date: paid, default_date: '2025-01-01' }] }, 201));
+  click('Mark as paid');
+  const heading = await screen.findByRole('heading', { level: 2, name: 'Recorded 1 payment as paid' });
+  const receipt = heading.closest('div')!;
+  expect(receipt.textContent).toContain(words);
+  expect(receipt.textContent).not.toContain('Date recorded');
+  if (paid !== '2025-01-01') expect(receipt.textContent).not.toContain('assumed');
 });

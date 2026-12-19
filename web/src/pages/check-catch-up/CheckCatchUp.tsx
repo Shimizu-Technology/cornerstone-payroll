@@ -14,7 +14,7 @@ import { CatchUpHistory } from './CatchUpHistory';
 import { ReviewTable, type Edit } from './ReviewTable';
 import { useCatchUpCompany } from './useCatchUpCompany';
 import {
-  catchUps, earliest, failure, initialChoice, missingDecision, selectable, total, validDate,
+  catchUps, earliest, failure, initialChoice, missingDecision, paidDateWords, selectable, total, validDate,
   type Confirmation, type Draft, type Receipt, type Saved,
 } from './catchUps';
 
@@ -126,7 +126,7 @@ function Workflow({ companyId }: { companyId: number }) {
             <Card>
               <div className="space-y-2 p-4 sm:p-5">
                 <h2 ref={headingRef} tabIndex={-1} className={heading}>2 of 3 · Review through {formatDate(draft.cutoff)}</h2>
-                <p className={hint}>Assumed paid dates default to the day each check was created in Guam. Select only checks you can confirm.</p>
+                <p className={hint}>Each paid date starts as the day the check was created in Guam. Change it to the day the check was actually paid. Select only checks you can confirm.</p>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm font-semibold" aria-live="polite">{selected.length} of {eligible.length} selected · {total(selected)}</p>
                   {eligible.length > 0 && <div className="flex gap-2">
@@ -190,10 +190,10 @@ function Confirm({ headingRef, saved, busy, blocked, warning, back, execute }: {
       <h2 ref={headingRef} tabIndex={-1} className={heading}>3 of 3 · Confirm payment</h2>
       <p className={hint}>Saved through {formatDate(saved.cutoff)} · {saved.rows.length} {saved.rows.length === 1 ? 'check' : 'checks'} · <strong>{total(saved.rows)}</strong></p>
       <ul className="divide-y divide-neutral-200 border-y border-neutral-200 text-sm">
-        {saved.rows.map(({ id, before, decision, link, end_date, original_date, year_change }) => (
+        {saved.rows.map(({ id, before, decision, link, end_date, original_date, year_change, assumed_date }) => (
           <li key={id} className="space-y-1 py-3 [overflow-wrap:anywhere]">
             <p className="font-semibold">{before.check_number ? '#' + before.check_number : 'Payment ' + id} · {before.payable_to} · {formatCurrency(before.amount)}</p>
-            <p>Assumed paid {formatDate(decision.assumed_date)}{original_date && ' · Original ' + formatDate(original_date)}{year_change && ' · Year changed'}</p>
+            <p>{paidDateWords(decision.assumed_date, assumed_date)}{original_date && ' · Original ' + formatDate(original_date)}{year_change && ' · Year changed'}</p>
             {link && end_date && <p>FIT · {link === 'new' ? 'Link to' : 'Keep link to'} payroll ending {formatDate(end_date)}</p>}
             {decision.tax_year_1099 && <p>Approved for {decision.tax_year_1099} 1099-NEC</p>}
             {decision.separate_instrument && <p>Separate check · {decision.separate_reason}</p>}

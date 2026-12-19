@@ -35,6 +35,7 @@ import { CheckRegister } from '@/components/checks/CheckRegister';
 import { useScrollToLinkedPayment } from '@/components/checks/useScrollToLinkedPayment';
 import { cn, formatDateRange } from '@/lib/utils';
 import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
+import { defaultTemplatePeriod, periodLabel as templatePeriodLabel } from '@/components/checks/savedPayeeLabels';
 import { appScroller } from '@/lib/app-scroll';
 import { CheckNumberSuggestionField } from '@/components/checks/CheckNumberSuggestionField';
 import { PaymentSaveQuestionPanel } from '@/components/checks/PaymentSaveQuestionPanel';
@@ -107,7 +108,15 @@ interface FormState {
   template_memo: string | null;
 }
 
-// Defaults follow the Guam business date, like the register export.
+// Defaults follow the Guam business date, like the register export. A new
+// payment is a monthly GRT payment, and GRT is paid for the month before, so
+// the tax month starts on the last full month, as a template's does.
+// eslint-disable-next-line react-refresh/only-export-components
+export function lastFullTaxMonth(date = new Date()): Pick<FormState, 'tax_year' | 'tax_quarter' | 'tax_month'> {
+  const { tax_year: year, tax_month: month } = defaultTemplatePeriod('month', guamBusinessDate(date));
+  return { tax_year: String(year), tax_quarter: String(Math.ceil(Number(month) / 3)), tax_month: String(month) };
+}
+
 // eslint-disable-next-line react-refresh/only-export-components
 export function initialFormState(): FormState {
   const today = new Date();
@@ -119,7 +128,7 @@ export function initialFormState(): FormState {
     check_number: '',
     payment_method: 'check',
     payment_period_type: 'month',
-    ...guamTaxPeriod(today),
+    ...lastFullTaxMonth(today),
     due_date: '',
     payment_date: guamBusinessDate(today),
     confirmation_number: '',
@@ -222,6 +231,8 @@ export function ChecksPayments() {
   // list's filters or pages leave it out.
   const [linkedCheck, setLinkedCheck] = useState<NonEmployeeCheck | null>(null);
   const [linkedLoadedFor, setLinkedLoadedFor] = useState<number | null>(null);
+  // The payment just created: the page lands on it like a link, and says it is new.
+  const [createdPaymentId, setCreatedPaymentId] = useState<number | null>(null);
   // Why the linked payment couldn't be shown: the server said it isn't this
   // client's (missing), or the request failed (failed, with a retry).
   const [linkedProblem, setLinkedProblem] = useState<{ id: number; kind: 'missing' | 'failed'; message?: string } | null>(null);
@@ -275,6 +286,8 @@ export function ChecksPayments() {
   const [searchParams, setSearchParams] = useSearchParams();
   const focusedPaymentId = Number(searchParams.get('payment')) || null;
   const tab = pageTab(searchParams.get('tab'));
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
   const setTab = useCallback((next: PageTab) => {
     setSearchParams(previous => {
       const params = new URLSearchParams(previous);
@@ -361,9 +374,15 @@ export function ChecksPayments() {
     }
   }, [focusedPaymentId]);
 
+  // A payment just created is already on its card from the create answer:
+  // the link to it needs no read of its own, which could only repeat that
+  // answer, or wipe the card if it failed.
+  const seededLinkedId = useRef<number | null>(null);
   useEffect(() => {
+    if (focusedPaymentId !== null && seededLinkedId.current === focusedPaymentId) return;
+    seededLinkedId.current = null;
     void loadLinked();
-  }, [loadLinked]);
+  }, [focusedPaymentId, loadLinked]);
 
   // Only the latest list request may change the rows, totals, pages,
   // errors or loading state: an older search answering late is dropped.
@@ -401,16 +420,32 @@ export function ChecksPayments() {
   // After a saved change: reload the list, totals and linked payment, and
   // say so when the reload fails (the change itself was saved).
   // The payment a link opened, read again; nothing when no link is open.
-  const reloadLinked = useCallback(async () => { if (focusedPaymentId) await loadLinked(); }, [focusedPaymentId, loadLinked]);
+  // Through refs, like reloadChecks: a handler that finishes after the link
+  // changed reads the payment linked now, never the one linked when it started.
+  const loadLinkedRef = useRef(loadLinked);
+  loadLinkedRef.current = loadLinked;
+  const focusedPaymentIdRef = useRef(focusedPaymentId);
+  focusedPaymentIdRef.current = focusedPaymentId;
+  const reloadLinked = useCallback(async () => { if (focusedPaymentIdRef.current) await loadLinkedRef.current(); }, []);
+  // A saved answer for the linked payment is its newest copy: it goes on the
+  // card at once, even while the first read is still loading, and that older
+  // read is dropped so it can't put the copy from before the save back.
+  const showLinkedCopy = useCallback((saved: NonEmployeeCheck) => {
+    if (saved.id !== focusedPaymentIdRef.current) return;
+    linkedRequest.current += 1;
+    setLinkedCheck(saved);
+    setLinkedProblem(null);
+    setLinkedLoadedFor(saved.id);
+  }, []);
   // A refused change (someone renumbered or saved the payment meanwhile):
   // show the list and the linked payment as they are now.
   const reloadAfterRefusal = useCallback(
     (options?: { afterSave?: boolean }) => Promise.all([reloadChecks(options).catch(() => undefined), reloadLinked()]),
     [reloadChecks, reloadLinked],
   );
-  const refreshAfterChange = useCallback(async () => {
+  const refreshAfterChange = useCallback(async ({ linked = true }: { linked?: boolean } = {}) => {
     try {
-      await Promise.all([reloadChecks({ afterSave: true }), reloadLinked()]);
+      await Promise.all([reloadChecks({ afterSave: true }), linked ? reloadLinked() : undefined]);
     } catch {
       setListWarning('The change was saved, but the list and totals didn’t refresh, so they may be out of date.');
     }
@@ -471,12 +506,19 @@ export function ChecksPayments() {
   // The linked payment shows in its place in the list when this page has
   // it, and above the list otherwise.
   const linkedInList = focusedPaymentId !== null && checks.some(check => check.id === focusedPaymentId);
-  const pinnedCheck = focusedPaymentId && !linkedInList && linkedCheck?.id === focusedPaymentId ? linkedCheck : null;
+  // A payment just created waits for the list that reloads with it: it may be
+  // on this page, and must not flash as "not on this page" first.
+  const awaitingCreatedList = loading && createdPaymentId !== null && createdPaymentId === focusedPaymentId;
+  const pinnedCheck = focusedPaymentId && !linkedInList && !awaitingCreatedList && linkedCheck?.id === focusedPaymentId ? linkedCheck : null;
   // A link to one payment lands on it.
   useScrollToLinkedPayment(linkedPaymentRef, pageRef, tab === 'payments' ? focusedPaymentId : null,
     !loading && (linkedInList || linkedLoadedFor === focusedPaymentId));
 
   const handleCreate = async (options: PaymentSaveOptions = {}) => {
+    // One create at a time in a view: a double click, or answering a question
+    // while the button's create is still out, sends nothing more. The state
+    // flag would let both through before it renders.
+    if (createInFlight.current === createView.current) return;
     setError(null);
     if (!form.payable_to.trim() || !form.amount) {
       setError('Payable to and amount are required');
@@ -515,21 +557,52 @@ export function ChecksPayments() {
 
     const saveOptions = { ...options, ...(form.payment_method === 'check' ? suggestionOption(form.check_number, suggestedNumber) : {}) };
     const submitted = form;
+    // Each create gets its own view, so an older one answering late can never
+    // act as the current one.
+    const view = ++createView.current;
+    createInFlight.current = view;
+    // Still the client (and the page) the create was started in. Once the
+    // client changes or the page closes, the answer belongs to a view that is
+    // gone: nothing in the next client's page is reset, reloaded or set.
+    const sameClient = () => view === createView.current;
     setCreating(true);
     try {
       const response = await nonEmployeeChecksApi.create(payload, saveOptions);
-      const number = response.non_employee_check.check_number;
-      notify({ tone: 'success', message: form.payment_method === 'check' && !number
+      const created = response.non_employee_check;
+      const number = created.check_number;
+      notify({ tone: 'success', message: submitted.payment_method === 'check' && !number
         ? `Draft check to ${payload.payable_to} saved without a number. Add a number before printing it.`
         : `Check to ${payload.payable_to} created.` });
+      if (!sameClient()) return;
+      // And on the Payments view, where the new payment can be shown.
+      const landHere = tabRef.current === 'payments';
       setShowForm(false);
       setQuestion(null);
       setForm(initialFormState());
       setSavedPick(null);
       setSavedConfirm(null);
+      // Land on the new payment, outlined, as a payment link does: it may be
+      // far down the list or on another page of it.
+      if (landHere) {
+        linkedRequest.current += 1;
+        setLinkedCheck(created);
+        setLinkedProblem(null);
+        setLinkedLoadedFor(created.id);
+        setCreatedPaymentId(created.id);
+        // The link changes on the next render; the refs know it now, so nothing
+        // reads the payment linked before, and the new one isn't read again.
+        focusedPaymentIdRef.current = created.id;
+        seededLinkedId.current = created.id;
+        setSearchParams(previous => {
+          const params = new URLSearchParams(previous);
+          params.set('payment', String(created.id));
+          return params;
+        }, { replace: true });
+      }
       refreshRegister();
-      await Promise.all([refreshAfterChange(), loadLiabilities()]);
+      await Promise.all([refreshAfterChange({ linked: !landHere }), loadLiabilities()]);
     } catch (err) {
+      if (!sameClient()) return;
       const asked = paymentSaveQuestionFromError(err);
       if (asked && formRef.current !== submitted) {
         // The question was about values the person has since changed.
@@ -548,7 +621,11 @@ export function ChecksPayments() {
         setError(counterChanged);
       } else setError(err instanceof Error ? err.message : 'Failed to create check');
     } finally {
-      setCreating(false);
+      // A newer view (another client, or the page closed) has its own state.
+      if (sameClient()) {
+        createInFlight.current = null;
+        setCreating(false);
+      }
     }
   };
 
@@ -630,7 +707,7 @@ export function ChecksPayments() {
   // edited amount changes the total.
   const handleSavedCheck = (updated: NonEmployeeCheck, { refresh = true }: { refresh?: boolean } = {}) => {
     setChecks(prev => prev.map(check => (check.id === updated.id ? updated : check)));
-    setLinkedCheck(previous => (previous?.id === updated.id ? updated : previous));
+    showLinkedCopy(updated);
     refreshRegister();
     if (refresh) void refreshAfterChange();
   };
@@ -810,6 +887,21 @@ export function ChecksPayments() {
   // Switching away and back to the same client doesn't revive it.
   const exportRequest = useRef(0);
   useEffect(() => () => { exportRequest.current++; }, []);
+  // The view a create was started in: a client switch or leaving the page
+  // ends it, so a create answering after that never moves the page (or the
+  // next client's page) to the payment it made.
+  const createView = useRef(0);
+  // The view whose create is still out, if any.
+  const createInFlight = useRef<number | null>(null);
+  useEffect(() => () => { createView.current++; }, []);
+  useEffect(() => {
+    void activeCompanyId;
+    // The next client starts with no create out; one still out for the last
+    // client answers into nothing here.
+    createView.current++;
+    createInFlight.current = null;
+    setCreating(false);
+  }, [activeCompanyId]);
   useEffect(() => {
     void activeCompanyId;
     exportRequest.current++;
@@ -902,7 +994,8 @@ export function ChecksPayments() {
         <Button size="sm" variant="outline" onClick={() => handleVoucherPreview(check)} disabled={busyId === check.id || previewBusyId === check.id}>
           <FileText className="mr-1.5 h-3.5 w-3.5" /> Voucher
         </Button>
-        {!check.voided && !check.supersession && !check.pay_period_id && check.payment_method === 'check' && !check.printed_at && (
+        {/* A caught-up payment was issued outside the app: the server refuses to print it. */}
+        {!check.voided && !check.supersession && !check.pay_period_id && check.payment_method === 'check' && !check.printed_at && !check.caught_up && (
           <Button size="sm" variant="outline" onClick={() => handleMarkPrinted(check)} disabled={busyId === check.id || !check.check_number} title={!check.check_number ? 'Add a check number before printing' : undefined}>
             <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" /> Mark Printed
           </Button>
@@ -947,7 +1040,8 @@ export function ChecksPayments() {
               onClick={() => { setVoidingId(null); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>Cancel</Button>
           </>
         )}
-        {!check.liability_payment && !check.printed_at && !check.prepared_at && !check.paid_at && !check.voided && confirmingDeleteId !== check.id && (
+        {/* A payment with catch-up history, even a reversed one, is kept for it: Void only. */}
+        {!check.liability_payment && !check.catch_up_history && !check.printed_at && !check.prepared_at && !check.paid_at && !check.voided && confirmingDeleteId !== check.id && (
           <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => setConfirmingDeleteId(check.id)} disabled={busyId === check.id}
             aria-label="Delete payment" title={`Delete the payment to ${check.payable_to}`}>
             <Trash2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Delete
@@ -1009,7 +1103,11 @@ export function ChecksPayments() {
   };
 
   const filtering = statusFilter !== 'active' || typeFilter !== 'all' || Boolean(query) || Boolean(fromDate) || Boolean(toDate);
-  const closeLink = () => setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('payment'); return next; });
+  const closeLink = () => {
+    // A later link to the same payment is a link, not "your new payment".
+    setCreatedPaymentId(null);
+    setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('payment'); return next; });
+  };
   const activeTab = TABS.find(item => item.id === tab) ?? TABS[0];
   const onTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const at = TABS.findIndex(item => item.id === tab);
@@ -1096,19 +1194,24 @@ export function ChecksPayments() {
                   applied={appliedForPicker}
                   onPick={(pick) => applySavedPick(pick)}
                   onClear={() => clearSavedPick()}
-                  note={savedPick && <SavedPickNote pick={savedPick} />}
+                  note={savedPick && <SavedPickNote pick={savedPick} form={form} />}
                 />
               </div>
             )}
+            {/* Payable to and Memo take two columns, so a payee's name fits at laptop
+                widths, and Memo sits near the top, where a template's memo is seen
+                to change with the period. */}
             <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
-              <Input
-                label="Payable to"
-                placeholder="e.g., Treasurer of Guam"
-                helperText={form.liability_entry_ids.length > 0 ? 'Set by the selected payroll liabilities.' : undefined}
-                value={form.payable_to}
-                disabled={form.liability_entry_ids.length > 0}
-                onChange={e => editForm(p => ({ ...p, payable_to: e.target.value }))}
-              />
+              <div className="md:col-span-2">
+                <Input
+                  label="Payable to"
+                  placeholder="e.g., Treasurer of Guam"
+                  helperText={form.liability_entry_ids.length > 0 ? 'Set by the selected payroll liabilities.' : undefined}
+                  value={form.payable_to}
+                  disabled={form.liability_entry_ids.length > 0}
+                  onChange={e => editForm(p => ({ ...p, payable_to: e.target.value }))}
+                />
+              </div>
               <FormField label="Amount">
                 <NumericInput
                   placeholder="e.g., 256.78"
@@ -1125,6 +1228,14 @@ export function ChecksPayments() {
               >
                 {STANDALONE_TYPES.map(type => <option key={type} value={type}>{CHECK_TYPE_LABELS[type]}</option>)}
               </Select>
+              <div className="md:col-span-2">
+                <Input
+                  label="Memo"
+                  placeholder="e.g., May GRT payment"
+                  value={form.memo}
+                  onChange={e => editForm(p => ({ ...p, memo: e.target.value }))}
+                />
+              </div>
               <Select
                 label="Payment method"
                 value={form.payment_method}
@@ -1212,12 +1323,6 @@ export function ChecksPayments() {
                 placeholder="e.g., invoice or tax voucher #"
                 value={form.reference_number}
                 onChange={e => editForm(p => ({ ...p, reference_number: e.target.value }))}
-              />
-              <Input
-                label="Memo"
-                placeholder="e.g., May GRT payment"
-                value={form.memo}
-                onChange={e => editForm(p => ({ ...p, memo: e.target.value }))}
               />
             </div>
             <FormField label="Description" className="mt-4">
@@ -1326,7 +1431,7 @@ export function ChecksPayments() {
         {pinnedCheck && (
           <section aria-label="Payment from a link" className="overflow-hidden rounded-xl border border-primary-200 bg-white shadow-sm">
             <div className="flex flex-col gap-2 border-b border-primary-200 bg-primary-50 px-4 py-3 text-sm text-primary-950 sm:flex-row sm:items-center sm:justify-between">
-              <span>Opened from a link. It isn’t on this page of the list.</span>
+              <span>{createdPaymentId === pinnedCheck.id ? 'Your new payment. It isn’t on this page of the list.' : 'Opened from a link. It isn’t on this page of the list.'}</span>
               <Button size="sm" variant="outline" onClick={closeLink}>Close</Button>
             </div>
             {renderRow(pinnedCheck, { pinned: true })}
@@ -1482,16 +1587,28 @@ export function ChecksPayments() {
   );
 }
 
+const PERIOD_FIELDS = ['payment_period_type', 'tax_year', 'tax_month', 'tax_quarter'] as const;
+
 /** What a pick filled in, and what is still the person's to enter. */
-function SavedPickNote({ pick }: { pick: AppliedPick }) {
+function SavedPickNote({ pick, form }: { pick: AppliedPick; form: FormState }) {
   const { source } = pick;
   const filled = fieldList(Object.keys(pick.wrote) as PrefillField[], { collapsePeriod: true });
   const periodWord = source.kind === 'template' ? { month: 'month', quarter: 'quarter', year: 'year', none: '' }[source.periodKind] : '';
+  // The note speaks of the period the template filled in only while the form
+  // still has it; after a change it names the period the form has now.
+  const periodKept = PERIOD_FIELDS.every((field) => pick.wrote[field] === undefined || pick.wrote[field] === form[field]);
+  const kind = form.payment_period_type;
+  const periodNow = kind === 'month' || kind === 'quarter' || kind === 'year'
+    ? templatePeriodLabel({ payment_period_type: kind, tax_year: Number(form.tax_year) || null, tax_month: Number(form.tax_month) || null, tax_quarter: Number(form.tax_quarter) || null })
+    : null;
   return (
     <p>
       Filled in {filled} from {source.kind === 'template' ? 'the template' : 'the saved payee'} “{source.name}”.
-      {source.kind === 'template' && source.periodDefaulted && source.periodText && (
+      {source.kind === 'template' && source.periodDefaulted && source.periodText && periodKept && (
         <> The period is {source.periodText}, the last full {periodWord}; change it if this payment is for another one.</>
+      )}
+      {source.kind === 'template' && source.periodText && !periodKept && (
+        <> You changed the period{periodNow && periodNow !== 'No period' ? <> to {periodNow}</> : null}.</>
       )}
       {' '}Enter the amount and payment method yourself.
     </p>
