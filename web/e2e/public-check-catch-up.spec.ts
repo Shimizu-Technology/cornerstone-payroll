@@ -22,7 +22,11 @@ const reason = 'Wrong check selected';
 const records = [fit, contractor].map((row, index) => ({
   id: 90 + index, non_employee_check_id: row.id, original_date: row.original_date, assumed_date: index ? separate.assumed_date : decision.assumed_date,
   confirmed_by: 'client', note, created_at: '2026-12-11T02:00:00Z',
+  // The day each check was created in Guam (4 PM UTC Dec 2), as execute and the history both send it.
+  default_date: '2026-12-03',
 }));
+// One date changed from the default, one left on it: the same words right after saving and after a reload.
+const receiptWords = [['#0081', /Paid Dec 5, 2026 · Recorded/], ['#0082', /Paid Dec 3, 2026 \(assumed: the day the check was created\) · Recorded/]] as const;
 
 for (const width of [1280, 390]) {
   test(`admin catches up and reverses paper checks at ${width}px`, async ({ page }) => {
@@ -164,9 +168,12 @@ for (const width of [1280, 390]) {
     await expect(page.getByText(/Confirmed by Client/)).toHaveCount(2);
     await expect(page.getByRole('link', { name: /#0081/ })).toHaveAttribute('href', '/checks-payments?tab=payments&payment=51');
     await expect(page.getByText('No earlier catch-ups yet.')).toBeVisible();
+    for (const [number, words] of receiptWords) await expect(page.getByRole('listitem').filter({ hasText: number })).toContainText(words);
+    await expect(page.getByText(/Date recorded/)).toHaveCount(0);
     await capture('results');
     await page.reload();
     await expect(button('Reverse catch-up')).toHaveCount(2);
+    for (const [number, words] of receiptWords) await expect(page.getByRole('listitem').filter({ hasText: number })).toContainText(words);
     const reverse = page.getByRole('listitem').filter({ hasText: '#0081' }).getByRole('button', { name: 'Reverse catch-up' });
     await reverse.press('Enter');
     await expect(page.getByLabel(/Reversal reason/)).toBeFocused();

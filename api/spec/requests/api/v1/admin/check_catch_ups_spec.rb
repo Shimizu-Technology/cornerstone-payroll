@@ -60,7 +60,10 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     inputs = { preview_id: response.parsed_body["id"], confirmed_by: "client", note: "Paper log reviewed" }
     post "#{endpoint}/execute", params: inputs, as: :json
     expect(response).to have_http_status(:created), response.body
-    record = CheckCatchUp.find(response.parsed_body["records"].sole["id"])
+    receipt = response.parsed_body["records"].sole
+    # Created 4 PM UTC on Dec 31: already Jan 1 in Guam, the history's default.
+    expect(receipt["default_date"]).to eq("2027-01-01")
+    record = CheckCatchUp.find(receipt["id"])
     expect(record).to have_attributes(confirmed_by: "client", note: inputs[:note], recorded_by: actor)
     expect(check.reload).to have_attributes(issued_outside_app: true, payment_date: today - 1, paid_at: Time.current,
       paid_by: actor, printed_at: nil, prepared_at: nil, confirmation_number: nil)
@@ -126,7 +129,9 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
   end
 
   it "lists every catch-up newest first, keeping reversed ones with their reason, and only this company's" do
-    other = create(:non_employee_check, company:, check_number: "7001", payable_to: "Harbor Tools", amount: 42.5)
+    other = create(:non_employee_check, company:, check_number: "7001", payable_to: "Harbor Tools", amount: 42.5,
+      created_at: Time.utc(2025, 1, 1, 15))
+    check.update!(created_at: Time.utc(2025, 1, 1, 13, 59))
     first = execute(save(check)).sole
     reverse(first)
     second = workflow.execute!(preview_id: save(other).id, confirmed_by: "client", note: "Client sent bank statement").sole
@@ -148,8 +153,9 @@ RSpec.describe "Paper check catch-up", :check_write_guard, type: :request do
     expect(rows.second["reversed_at"]).to be_present
     # The date the catch-up offered by default, so the page can tell a date
     # left on it from one a person entered.
-    expect(rows.first["default_date"]).to eq(PayrollBusinessClock.date_for(other.created_at).iso8601)
-    expect(rows.second["default_date"]).to eq(PayrollBusinessClock.date_for(check.created_at).iso8601)
+    # 3 PM UTC is already the next day in Guam; 1:59 PM UTC is still the same day.
+    expect(rows.first["default_date"]).to eq("2025-01-02")
+    expect(rows.second["default_date"]).to eq("2025-01-01")
   end
 
   it "flags a payment with catch-up history, reversed included, so the page offers Void instead of Delete" do

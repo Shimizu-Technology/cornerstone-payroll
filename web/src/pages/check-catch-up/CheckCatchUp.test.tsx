@@ -350,3 +350,25 @@ it('puts Catch up past payments under the Payments tab\u2019s More menu, for fir
   render(<MemoryRouter><CatchUpMenu /></MemoryRouter>);
   expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
 });
+
+it.each([
+  ['left on the creation day', '2025-01-01', 'Paid Jan 1, 2025 (assumed: the day the check was created) · Recorded'],
+  ['changed by a person', '2025-01-02', 'Paid Jan 2, 2025 · Recorded'],
+])('words the receipt right after saving the same as after a reload, for a date %s', async (_, paid, words) => {
+  await openPreview();
+  click('Select all');
+  change(/Paid date for/, paid);
+  request.mockResolvedValueOnce(json({ ...saved, rows: [{ ...row, decision: { assumed_date: paid } }] }, 201));
+  click('Save selection');
+  await screen.findByRole('heading', { name: /3 of 3/ });
+  change('Who confirmed?', 'staff');
+  change(/Confirmation note/, 'Paper log');
+  // The execute response carries the same default date the history does.
+  request.mockResolvedValueOnce(json({ records: [{ ...record, assumed_date: paid, default_date: '2025-01-01' }] }, 201));
+  click('Mark as paid');
+  const heading = await screen.findByRole('heading', { level: 2, name: 'Recorded 1 payment as paid' });
+  const receipt = heading.closest('div')!;
+  expect(receipt.textContent).toContain(words);
+  expect(receipt.textContent).not.toContain('Date recorded');
+  if (paid !== '2025-01-01') expect(receipt.textContent).not.toContain('assumed');
+});

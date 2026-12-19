@@ -35,7 +35,10 @@ module Api
 
         def execute
           records = workflow.execute!(preview_id: params.require(:preview_id), confirmed_by: params.require(:confirmed_by), note: params.require(:note))
-          render json: { records: }, status: :created
+          # Same default date as the history, so the receipt shown right after
+          # saving reads the same as it does after a reload.
+          render json: { records: records.map { |record| record.as_json.merge("default_date" => default_date(record.non_employee_check)) } },
+            status: :created
         end
 
         def reverse
@@ -50,7 +53,11 @@ module Api
             .merge("payment" => { "check_number" => check.check_number, "payable_to" => check.payable_to, "amount" => check.amount },
               # The date the catch-up offered by default (Selection#row): a
               # recorded date still equal to it may never have been checked.
-              "default_date" => PayrollBusinessClock.date_for(check.created_at).iso8601)
+              "default_date" => default_date(check))
+        end
+
+        def default_date(check)
+          PayrollBusinessClock.date_for(check.created_at).iso8601
         end
 
         SCALAR_FIELDS = %w[id assumed_date approve_1099 separate_instrument separate_reason pay_period_id].freeze

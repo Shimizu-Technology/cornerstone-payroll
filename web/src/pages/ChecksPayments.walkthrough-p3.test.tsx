@@ -320,3 +320,141 @@ it('never moves the next client’s page, or another tab, to a payment created f
     companyState.id = 7;
   }
 });
+
+// A page that stays mounted across a client switch, as the app's does.
+function switchablePage() {
+  const page = () => <MemoryRouter initialEntries={['/checks-payments?tab=payments']}><FeedbackProvider><ChecksPayments /><Location /></FeedbackProvider></MemoryRouter>;
+  const view = render(page());
+  return { view, switchTo: (id: number) => { companyState.id = id; view.rerender(page()); } };
+}
+const posts = () => calls.filter(({ method }) => method === 'POST').length;
+const reloads = () => calls.filter(({ url, method }) => method === 'GET'
+  && (isList(url) || /\/non_employee_checks\/\d+$/.test(url.pathname) || url.pathname.endsWith('/payroll_liability_center'))).length;
+const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 30)); });
+
+it('sends one create for a double click, and lands on that payment', async () => {
+  const answer = deferred();
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/admin/non_employee_checks') && options?.method === 'POST') return answer.promise;
+    if (url.pathname.endsWith('/non_employee_checks/77')) return json({ non_employee_check: payment(77, 'Lagoon Paper Demo') });
+    if (isList(url)) return json(listBody([payment(1, 'Harbor Supply Demo')], { totalPages: 2, count: 26 }));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments', <Location />);
+  await screen.findByText('Harbor Supply Demo');
+  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  await user.type(screen.getByRole('textbox', { name: 'Payable to' }), 'Lagoon Paper Demo');
+  await user.type(screen.getByRole('textbox', { name: 'Amount' }), '127');
+  const create = screen.getByRole('button', { name: 'Create Payment' });
+  // Both clicks before React renders the disabled button.
+  act(() => { create.click(); create.click(); });
+  await settle();
+  expect(posts()).toBe(1);
+  await act(async () => { answer.resolve(json({ non_employee_check: payment(77, 'Lagoon Paper Demo') }, 201)); });
+  await screen.findByText(/Your new payment/);
+  expect(screen.getByTestId('location').textContent).toContain('payment=77');
+  expect(posts()).toBe(1);
+});
+
+it('leaves the next client’s open form alone, and reloads nothing, when the last client’s create answers', async () => {
+  for (const outcome of ['created', 'failed'] as const) {
+    const answer = deferred();
+    handler = (url, options) => {
+      if (url.pathname.endsWith('/admin/non_employee_checks') && options?.method === 'POST') return answer.promise;
+      if (isList(url)) return json(listBody([payment(1, 'Harbor Supply Demo')]));
+      return undefined;
+    };
+    const user = userEvent.setup();
+    const { switchTo } = switchablePage();
+    await screen.findByText('Harbor Supply Demo');
+    await createPayment(user, 'Lagoon Paper Demo');
+    await waitFor(() => expect(posts()).toBe(1));
+
+    // The next client, with its own payment being typed.
+    switchTo(8);
+    await settle();
+    await user.click(screen.getByRole('button', { name: 'New Payment' }));
+    await user.type(screen.getByRole('textbox', { name: 'Payable to' }), 'Coral Office Demo');
+    const create = screen.getByRole<HTMLButtonElement>('button', { name: 'Create Payment' });
+    expect(create.disabled).toBe(false);
+    const reloadsBefore = reloads();
+    // Whatever this harness already shows (a mocked side load may fail) stays as it was.
+    const alertsBefore = screen.queryAllByRole('alert').map((alert) => alert.textContent);
+
+    await act(async () => {
+      answer.resolve(outcome === 'created'
+        ? json({ non_employee_check: payment(77, 'Lagoon Paper Demo') }, 201)
+        : json({ error: 'Payable to looks wrong for the last client' }, 422));
+    });
+    await settle();
+
+    // The form is as the person left it, still open and ready to save.
+    expect((screen.getByRole('textbox', { name: 'Payable to' }) as HTMLInputElement).value).toBe('Coral Office Demo');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Create Payment' }).disabled).toBe(false);
+    expect(reloads()).toBe(reloadsBefore);
+    expect(screen.queryByText(/looks wrong for the last client/)).toBeNull();
+    expect(screen.queryAllByRole('alert').map((alert) => alert.textContent)).toEqual(alertsBefore);
+    expect(screen.getByTestId('location').textContent).not.toContain('payment=77');
+    cleanup();
+    companyState.id = 7;
+    calls = [];
+  }
+});
+
+it('lands nowhere when the client switches away and back before the create answers', async () => {
+  const answer = deferred();
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/admin/non_employee_checks') && options?.method === 'POST') return answer.promise;
+    if (isList(url)) return json(listBody([payment(1, 'Harbor Supply Demo')], { totalPages: 2, count: 26 }));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  const { switchTo } = switchablePage();
+  await screen.findByText('Harbor Supply Demo');
+  await createPayment(user, 'Lagoon Paper Demo');
+  await waitFor(() => expect(posts()).toBe(1));
+  switchTo(8);
+  await settle();
+  switchTo(7);
+  await settle();
+  // Back on the first client, a new form can be saved: the old create is not this view's.
+  await user.click(screen.getByRole('button', { name: 'New Payment' }));
+  await user.type(screen.getByRole('textbox', { name: 'Payable to' }), 'Coral Office Demo');
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Create Payment' }).disabled).toBe(false);
+  const reloadsBefore = reloads();
+
+  await act(async () => { answer.resolve(json({ non_employee_check: payment(77, 'Lagoon Paper Demo') }, 201)); });
+  await settle();
+  expect(screen.getByTestId('location').textContent).not.toContain('payment=77');
+  expect(screen.queryByText(/Your new payment/)).toBeNull();
+  expect((screen.getByRole('textbox', { name: 'Payable to' }) as HTMLInputElement).value).toBe('Coral Office Demo');
+  expect(reloads()).toBe(reloadsBefore);
+});
+
+it('reloads and reads nothing when the create answers after the page has closed', async () => {
+  for (const outcome of ['created', 'failed'] as const) {
+    const answer = deferred();
+    handler = (url, options) => {
+      if (url.pathname.endsWith('/admin/non_employee_checks') && options?.method === 'POST') return answer.promise;
+      if (isList(url)) return json(listBody([payment(1, 'Harbor Supply Demo')]));
+      return undefined;
+    };
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const user = userEvent.setup();
+    const { view } = switchablePage();
+    await screen.findByText('Harbor Supply Demo');
+    await createPayment(user, 'Lagoon Paper Demo');
+    await waitFor(() => expect(posts()).toBe(1));
+    view.unmount();
+    const reloadsBefore = reloads();
+    await act(async () => {
+      answer.resolve(outcome === 'created' ? json({ non_employee_check: payment(77, 'Lagoon Paper Demo') }, 201) : json({ error: 'Down' }, 503));
+    });
+    await settle();
+    expect(reloads()).toBe(reloadsBefore);
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+    calls = [];
+  }
+});

@@ -515,6 +515,10 @@ export function ChecksPayments() {
     !loading && (linkedInList || linkedLoadedFor === focusedPaymentId));
 
   const handleCreate = async (options: PaymentSaveOptions = {}) => {
+    // One create at a time in a view: a double click, or answering a question
+    // while the button's create is still out, sends nothing more. The state
+    // flag would let both through before it renders.
+    if (createInFlight.current === createView.current) return;
     setError(null);
     if (!form.payable_to.trim() || !form.amount) {
       setError('Payable to and amount are required');
@@ -553,17 +557,25 @@ export function ChecksPayments() {
 
     const saveOptions = { ...options, ...(form.payment_method === 'check' ? suggestionOption(form.check_number, suggestedNumber) : {}) };
     const submitted = form;
-    const view = createView.current;
+    // Each create gets its own view, so an older one answering late can never
+    // act as the current one.
+    const view = ++createView.current;
+    createInFlight.current = view;
+    // Still the client (and the page) the create was started in. Once the
+    // client changes or the page closes, the answer belongs to a view that is
+    // gone: nothing in the next client's page is reset, reloaded or set.
+    const sameClient = () => view === createView.current;
     setCreating(true);
     try {
       const response = await nonEmployeeChecksApi.create(payload, saveOptions);
-      // Still the client and the Payments view the create was started in.
-      const landHere = view === createView.current && tabRef.current === 'payments';
       const created = response.non_employee_check;
       const number = created.check_number;
-      notify({ tone: 'success', message: form.payment_method === 'check' && !number
+      notify({ tone: 'success', message: submitted.payment_method === 'check' && !number
         ? `Draft check to ${payload.payable_to} saved without a number. Add a number before printing it.`
         : `Check to ${payload.payable_to} created.` });
+      if (!sameClient()) return;
+      // And on the Payments view, where the new payment can be shown.
+      const landHere = tabRef.current === 'payments';
       setShowForm(false);
       setQuestion(null);
       setForm(initialFormState());
@@ -590,6 +602,7 @@ export function ChecksPayments() {
       refreshRegister();
       await Promise.all([refreshAfterChange({ linked: !landHere }), loadLiabilities()]);
     } catch (err) {
+      if (!sameClient()) return;
       const asked = paymentSaveQuestionFromError(err);
       if (asked && formRef.current !== submitted) {
         // The question was about values the person has since changed.
@@ -608,7 +621,11 @@ export function ChecksPayments() {
         setError(counterChanged);
       } else setError(err instanceof Error ? err.message : 'Failed to create check');
     } finally {
-      setCreating(false);
+      // A newer view (another client, or the page closed) has its own state.
+      if (sameClient()) {
+        createInFlight.current = null;
+        setCreating(false);
+      }
     }
   };
 
@@ -874,10 +891,16 @@ export function ChecksPayments() {
   // ends it, so a create answering after that never moves the page (or the
   // next client's page) to the payment it made.
   const createView = useRef(0);
+  // The view whose create is still out, if any.
+  const createInFlight = useRef<number | null>(null);
   useEffect(() => () => { createView.current++; }, []);
   useEffect(() => {
     void activeCompanyId;
+    // The next client starts with no create out; one still out for the last
+    // client answers into nothing here.
     createView.current++;
+    createInFlight.current = null;
+    setCreating(false);
   }, [activeCompanyId]);
   useEffect(() => {
     void activeCompanyId;
