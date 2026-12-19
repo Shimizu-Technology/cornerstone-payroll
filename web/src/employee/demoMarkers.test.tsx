@@ -7,6 +7,7 @@ import { BrandContext, EmployeeAuthContext, EmployeeSessionContext, SignOutConte
 import { EmployerPicker } from './picker';
 import { SignInScreen, WelcomeScreen } from './screens';
 import { EmployeeShell } from './Shell';
+import { NO_DESTINATIONS } from './time-only-contracts';
 
 afterEach(cleanup);
 
@@ -17,6 +18,7 @@ const noopAuth: EmployeeAuthValue = {
   signOut: async () => undefined,
   SignInForm: () => <div data-testid="sign-in-form">Form</div>,
   SignUpForm: () => <div data-testid="sign-up-form">Form</div>,
+  beginPhoneSignIn: async () => ({ verify: async () => null, resend: async () => null }),
   stepUp: async (fn) => fn(),
   openAccountSettings: () => undefined,
   AccountSecurityPanel: () => <div />,
@@ -29,7 +31,7 @@ const readySession: EmployeeSessionValue = {
     links: [],
     info: { firstName: 'Ana', status: 'active', formerAccessUntil: null, nextPayday: null, w2Delivery: null, demo: true, features: { stubs: true, taxForms: true, profileRequests: false, deliveryConsent: false } },
   },
-  api: {} as EmployeeSessionValue['api'],
+  api: { workspaces: async () => NO_DESTINATIONS } as unknown as EmployeeSessionValue['api'],
   retry: vi.fn(),
   reportError: vi.fn(),
   chooseLink: vi.fn(),

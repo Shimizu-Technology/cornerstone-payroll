@@ -82,7 +82,7 @@ module PayrollSubmissionPeriodActions
 
   def payroll_actions
     PayrollSubmissions::Actions.new(company: payroll_catalog_company, actor: current_user, catalog: payroll_catalog,
-      request_context: payroll_request_context)
+      request_context: payroll_request_context, expected_organization_id: authorized_company_organization_id)
   end
 
   def payroll_catalog_company

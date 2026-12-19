@@ -7,6 +7,8 @@ import { resetAnalytics } from '@/lib/analytics';
 
 /** How long opening the app may take before it shows the error screen with Try again. */
 export const SESSION_LOAD_TIMEOUT_MS = 15_000;
+/** The least time between quiet payday checks when the employee comes back to the app. */
+export const PAYDAY_REFRESH_GAP_MS = 30_000;
 
 class SessionLoadTimeout extends Error {}
 
@@ -31,6 +33,8 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
   const [attempt, setAttempt] = useState(0);
   const [chosenId, setChosenId] = useState<string | null>(initialLinkId);
   const opened = useRef(false);
+  /** When the context (and so the payday) was last read: the quiet re-read counts its gap from here. */
+  const contextReadAt = useRef(0);
   const [switchFailure, setSwitchFailure] = useState(false);
   const switching = useRef<AbortController | null>(null);
   const [memory, setMemory] = useState(() => new Map<string, unknown>());
@@ -69,6 +73,7 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
         const info = await bounded(api.context(choice.id, controller.signal));
         if (cancelled) return;
         opened.current = true;
+        contextReadAt.current = Date.now();
         const usable = usableLinks(links, today(), TENANT_SLUG);
         setState({ status: 'ready', link: choice, links: typeof usable === 'string' ? [choice] : usable, info });
       } catch (error) {
@@ -85,6 +90,42 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
       controller.abort();
     };
   }, [api, attempt, chosenId, support]);
+
+  // An expected payday becomes a real one (or moves) once payroll starts, often
+  // while the app sits open. Coming back to the app re-reads the context
+  // quietly, as time-only.tsx does, and updates only the payday: the session,
+  // its screens and their memory stay as they are, and a failed read changes nothing.
+  const readyLinkId = state.status === 'ready' ? state.link.id : null;
+  useEffect(() => {
+    if (!readyLinkId) return;
+    let controller: AbortController | null = null;
+    const revalidate = (): void => {
+      // From the last read, not from when these listeners were attached: the
+      // effect can run a moment after the screen first shows.
+      if (Date.now() - contextReadAt.current < PAYDAY_REFRESH_GAP_MS) return;
+      contextReadAt.current = Date.now();
+      controller?.abort();
+      const next = new AbortController();
+      controller = next;
+      void api.context(readyLinkId, next.signal).then((fresh) => {
+        if (next.signal.aborted) return;
+        setState((current) => (current.status === 'ready' && current.link.id === readyLinkId
+          && (current.info.nextPayday !== fresh.nextPayday || current.info.nextPaydayExpected !== fresh.nextPaydayExpected)
+          ? { ...current, info: { ...current.info, nextPayday: fresh.nextPayday, nextPaydayExpected: fresh.nextPaydayExpected } }
+          : current));
+      }, () => undefined);
+    };
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') revalidate();
+    };
+    window.addEventListener('focus', revalidate);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      controller?.abort();
+      window.removeEventListener('focus', revalidate);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [api, readyLinkId]);
 
   const problem = state.status === 'problem' ? state.problem : null;
 
@@ -117,6 +158,11 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
   }, [problem, retry]);
 
   const reportError = useCallback((error: unknown): void => {
+    // New terms took effect mid-visit: reload the context, which asks for them.
+    if (error instanceof EmployeeApiError && error.kind === 'terms_acceptance_required') {
+      setAttempt((n) => n + 1);
+      return;
+    }
     setState({ status: 'problem', problem: problemFor(error, { opened: opened.current }) });
   }, []);
 
@@ -138,7 +184,9 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
     };
 
     setSwitchFailure(false);
-    if (state.status !== 'ready' || !state.info.features.w4Drafts || viewOnly || support) {
+    // While new terms wait for an answer the API refuses the draft discard
+    // (terms_acceptance_required), and no draft can have been edited since.
+    if (state.status !== 'ready' || !state.info.features.w4Drafts || viewOnly || support || state.info.terms?.accepted === false) {
       move();
       return;
     }
@@ -153,7 +201,7 @@ export function EmployeeSessionProvider({ viewOnly = false, support, initialLink
       if (switching.current === controller) move();
     }, (error: unknown) => {
       if (switching.current !== controller) return;
-      if (error instanceof EmployeeApiError && ['not_found', 'resource_not_found'].includes(error.kind)) move();
+      if (error instanceof EmployeeApiError && ['not_found', 'resource_not_found', 'terms_acceptance_required'].includes(error.kind)) move();
       else setSwitchFailure(true);
     }).finally(() => {
       window.clearTimeout(timer);

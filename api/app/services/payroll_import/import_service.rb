@@ -29,10 +29,12 @@ module PayrollImport
       amount.present? && amount.positive? && manual.present? && manual != amount
     end
 
-    def initialize(pay_period, actor: nil)
+    def initialize(pay_period, actor: nil, hours_write: nil, source: "mosa_revel")
       @pay_period = pay_period
       @company_id = pay_period.company_id
       @actor = actor
+      @hours_write = hours_write || HoursSources::Write.new(actor: actor)
+      @hours_source = source
     end
 
     # Preview: parse files and match names without persisting
@@ -174,22 +176,29 @@ module PayrollImport
       payroll_item = pay_period.payroll_items.find_or_initialize_by(employee_id: employee.id)
       raise ArgumentError, "#{employee.full_name} already has a payroll row in this run." if payroll_item.persisted?
 
-      payroll_item.company_id = pay_period.company_id
-      apply_employment!(payroll_item, employee)
-      deductions = row[:loan_deduction].to_d.positive? || Array(row[:loan_reconciliation_matches]).any? ||
-        Array(row[:payroll_components]).any? { |component| component.to_h.with_indifferent_access[:kind] == "deduction" }
-      zero_hours = { "regular_hours" => "0.0", "overtime_hours" => "0.0" }
-      payroll_item.custom_columns_data = payroll_item.custom_columns_data.to_h.merge(
-        "missing_source_hours" => deductions,
-        "mosa_missing_revel_hours" => deductions,
-        # No hours came back, so a later Revel import asks before replacing
-        # the hours staff enter now.
-        "imported_hours" => zero_hours,
-        "mosa_imported_hours" => zero_hours,
-        "import_add_back" => evidence.deep_stringify_keys
-      )
-      apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips: tips_paid_out_from_tips)
-      payroll_item.calculate!
+      PayrollItem.transaction(requires_new: true) do
+        # The paycheck is about to be built: recalculation rewrites scheduled
+        # loan lines, which an approved run freezes. A refused restore keeps
+        # the approval.
+        PayrollFrozenLines.release!(pay_period, reason: "A worker was added back from a payroll import after approval.")
+
+        payroll_item.company_id = pay_period.company_id
+        apply_employment!(payroll_item, employee)
+        deductions = row[:loan_deduction].to_d.positive? || Array(row[:loan_reconciliation_matches]).any? ||
+          Array(row[:payroll_components]).any? { |component| component.to_h.with_indifferent_access[:kind] == "deduction" }
+        zero_hours = { "regular_hours" => "0.0", "overtime_hours" => "0.0" }
+        payroll_item.custom_columns_data = payroll_item.custom_columns_data.to_h.merge(
+          "missing_source_hours" => deductions,
+          "mosa_missing_revel_hours" => deductions,
+          # No hours came back, so a later Revel import asks before replacing
+          # the hours staff enter now.
+          "imported_hours" => zero_hours,
+          "mosa_imported_hours" => zero_hours,
+          "import_add_back" => evidence.deep_stringify_keys
+        )
+        apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips: tips_paid_out_from_tips)
+        payroll_item.calculate!
+      end
       payroll_item
     end
 
@@ -208,6 +217,22 @@ module PayrollImport
 
     private
 
+    # Before a row that cleared its skip and error checks is built: its
+    # recalculation rewrites scheduled loan lines, which an approved run
+    # freezes. An apply that skips or refuses every row keeps the approval.
+    def release_frozen_lines!
+      PayrollFrozenLines.release!(pay_period, reason: "A payroll import was applied after approval.")
+    end
+
+    # Only for an employee with a scheduled loan, or one that had a schedule
+    # (a loan moved back to every payday after preview), so every-payday
+    # imports keep today's behavior (docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §8).
+    def scheduled_loan_change_since_review(employee, row)
+      return unless employee.employee_loans.any? { |loan| LoanSchedules.applies?(loan) || loan.schedule_entries.exists? }
+
+      LoanReconciliation.change_since_review(employee: employee, pay_period: pay_period, row: row)
+    end
+
     def apply_employment!(payroll_item, employee)
       payroll_item.employment_type = employee.payroll_compensation_on(pay_period.end_date).employment_type
       payroll_item.payment_delivery_method ||= employee.payment_delivery_method.presence || "paper_check"
@@ -216,7 +241,7 @@ module PayrollImport
     end
 
     # Everything a source row writes besides hours and period pay.
-    def apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips:)
+    def apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips:, preserve_source: false)
       # Set tips from Excel — reported_tips is the taxable tip source of truth.
       # Legacy `tips` is cleared to prevent historical double counting.
       payroll_item.reported_tips = row[:total_tips].to_f
@@ -230,8 +255,10 @@ module PayrollImport
       payroll_item.tip_pool = row[:tip_pool] if row[:tip_pool]
       payroll_item.loan_deduction = row[:loan_deduction].to_f if row[:loan_deduction]
       PayrollBonusInput.import!(payroll_item, row[:bonus])
-      payroll_item.import_source = "mosa_revel"
-      payroll_item.import_origin = "intake"
+      unless preserve_source
+        payroll_item.import_source = "mosa_revel"
+        payroll_item.import_origin = "intake"
+      end
       payroll_item.sync_default_payroll_adjustments!(employee)
       apply_imported_components!(payroll_item, row[:payroll_components])
     end
@@ -298,6 +325,7 @@ module PayrollImport
           employee_id = row[:employee_id]
           if row[:restore_client_hours_only]
             item = pay_period.payroll_items.find_by!(employee_id: employee_id)
+            release_frozen_lines!
             restore_client_hours_baseline!(item)
             item.custom_columns_data = item.custom_columns_data.to_h.merge("client_change_evidence" => nil)
             item.calculate!(preserve_entered_pay_rates: true)
@@ -345,7 +373,26 @@ module PayrollImport
           end
 
           begin
-            PayrollItem.transaction(requires_new: true) do
+            applied = PayrollItem.transaction(requires_new: true) do
+              if row[:workbook_only]
+                # A workbook can supply adjustments without owning the worked hours.
+                payroll_item.hours_source_key ||= HoursSources::Write.source_for(payroll_item) || "manual"
+              elsif !@hours_write.accept?(payroll_item, source: @hours_source,
+                  reviewed_replace: overwrite_confirmed && self.class.overwrite_required?(payroll_item, source_period_pay: row[:period_pay]))
+                results[:skipped] << { employee_id: employee.id, name: employee.full_name, code: "kept_saved_hours",
+                  reason: HoursSources::Write::KEPT_SAVED_HOURS }
+                next false
+              end
+              # A scheduled loan's target moves with carries, waivers and other
+              # runs, so the reviewed workbook match is reconciled again under
+              # these locks before the paycheck is rebuilt.
+              if (loan_change = scheduled_loan_change_since_review(employee, row))
+                raise ArgumentError, "#{loan_change} Preview the import again before applying."
+              end
+              # Inside this row's savepoint, so a failing row rolls back its own
+              # release. A direct #apply! with row errors still invalidates the
+              # run below; apply_reviewed_import! rolls the whole apply back.
+              release_frozen_lines!
               apply_employment!(payroll_item, employee)
               apply_period_pay!(payroll_item, employee, row)
 
@@ -359,7 +406,9 @@ module PayrollImport
               # Preserve workbook-only worksheet splits, including one just
               # restored from before the client's hours. Extra hours belong
               # only to their submitted job, not to every existing allocation.
-              preserve_split = (row[:client_extra_hours] || restored) && row[:workbook_only] && payroll_item.wage_rate_hours.present?
+              retained_hours = row[:workbook_only] && PayrollWageRateInput.source_locked?(payroll_item)
+              preserve_split = (row[:client_extra_hours] || restored || retained_hours) &&
+                row[:workbook_only] && payroll_item.wage_rate_hours.present?
               apply_wage_rate_choice!(payroll_item, employee, row) unless preserve_split
               apply_client_hours!(payroll_item, employee, row) if row[:client_extra_hours]
               missing_hours = row[:missing_revel_hours_with_deductions] == true
@@ -379,14 +428,17 @@ module PayrollImport
                 "mosa_imported_hours" => recorded_hours
               )
 
-              apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips: tips_paid_out_from_tips)
+              apply_source_amounts!(payroll_item, employee, row, tips_paid_out_from_tips: tips_paid_out_from_tips,
+                preserve_source: retained_hours)
+              TimeTracking::SourceEarningsConservation.validate!(payroll_item) if retained_hours
 
               # Calculate payroll (taxes, deductions, net pay)
               payroll_item.calculate!(preserve_entered_pay_rates: preserve_split == true)
+              true
             end
 
-            results[:success] << { employee_id: employee.id, name: employee.full_name }
-          rescue ActiveRecord::Rollback
+            results[:success] << { employee_id: employee.id, name: employee.full_name } if applied
+          rescue ActiveRecord::Rollback, HoursSources::Write::Conflict
             raise
           rescue ActiveRecord::StatementInvalid
             # Let DB-level transaction errors abort cleanly; avoid PG::InFailedSqlTransaction cascades.
@@ -521,6 +573,7 @@ module PayrollImport
       loan_reconciliation = LoanReconciliation.new(
         employee: employee,
         pay_date: pay_period.pay_date,
+        pay_period: pay_period,
         source_row: excel_data || {}
       ).call
       source_bonus = excel_data&.dig(:bonus)
@@ -634,7 +687,8 @@ module PayrollImport
       loans = employee.employee_loans.to_a
       return true if loans.any? do |loan|
         loan.active? && loan.repayment_schedule_active_on?(pay_period.pay_date) &&
-          loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: loan.payment_amount || 0).positive?
+          loan.scheduled_payment_for(pay_date: pay_period.pay_date, requested_amount: LoanSchedules.import_request(loan),
+            pay_period: pay_period).positive?
       end
       return true if employee.employee_deductions.active.includes(:deduction_type).any? do |deduction|
         deduction.deduction_type.active? && deduction.deduction_type.loan? && deduction.amount.positive? &&

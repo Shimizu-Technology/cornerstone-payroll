@@ -2,40 +2,28 @@ import { createPortal } from 'react-dom';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import {
-  Activity,
-  ArchiveRestore,
-  Bell,
   Building2,
   Calculator,
-  CalendarDays,
   Check,
   ClipboardCheck,
-  ClipboardList,
-  FileBarChart2,
   FileSpreadsheet,
-  FolderOpen,
-  HandCoins,
-  LayoutDashboard,
-  Link2,
-  Mail,
-  Printer,
-  ReceiptText,
-  Route,
-  ScanLine,
   Search,
-  SlidersHorizontal,
-  UserCog,
   Users,
-  WalletCards,
   X,
 } from 'lucide-react';
 import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { useW2cCorrectionsAvailability } from '@/hooks/useW2cCorrectionsAvailability';
+import { useAccountingHandoffAvailability } from '@/hooks/useAccountingHandoffAvailability';
+import { useRemittanceQueueAvailability } from '@/hooks/useRemittanceQueueAvailability';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
+import { useEntitlements } from '@/hooks/useEntitlements';
+import { clientLabels, isUnreadyTestWorkspace, organizationClients } from '@/lib/client-switch-labels';
 import { getCompanySwitchRedirect } from '@/lib/company-switching';
 import { platformShortcut } from '@/lib/keyboard-shortcuts';
-import { employeeAppRolloutPath, employeeAppSettingsPath, employeeAppStatusPath, employeeAppSwitchPath, employeeContactDetailsPath, employeesPath, newEmployeePath, payrollGoLivePath, payRunsPath } from '@/lib/routes';
+import { newEmployeePath } from '@/lib/routes';
 import { cn } from '@/lib/utils';
+import { buildNavigationContext, getVisibleNavigationGroups, type NavigationScope } from './navigation';
 
 type CommandPaletteMode = 'all' | 'companies';
 
@@ -44,6 +32,9 @@ interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
   mode?: CommandPaletteMode;
   onModeChange?: (mode: CommandPaletteMode) => void;
+  w2cCorrectionsAvailable?: boolean;
+  accountingHandoffAvailable?: boolean;
+  remittanceQueueAvailable?: boolean;
 }
 
 type CommandKind = 'navigation' | 'company';
@@ -54,10 +45,58 @@ interface CommandItem {
   description: string;
   group: string;
   keywords: string[];
+  /** The page's name before the menu cleanup, shown when someone searches for it. */
+  formerLabel?: string;
   icon: ReactNode;
   kind: CommandKind;
   href?: string;
   companyId?: number;
+}
+
+const MAX_COMMAND_RESULTS = 20;
+const RESERVED_CLIENT_SLOTS = 3;
+
+const EMPTY_QUERY_PRIORITY: readonly string[] = [
+  'client-inbox',
+  'home',
+  'portal-dashboard',
+  'employees',
+  'pay-periods',
+  'portal-pay-periods',
+  'portal-payroll-files',
+  'portal-messages',
+  'reports',
+  'checks-payments',
+  'year-end',
+  'employee-loans',
+  'employee-app-settings',
+  'employee-app-switch',
+  'employee-app-rollout',
+  'employee-app-status',
+  'contact-details',
+  'portal-contact-details',
+  'departments',
+  'portal-documents',
+  'portal-change-requests',
+  'portal-team-access',
+  'portal-support-access',
+  'new-employee',
+];
+
+const EMPTY_QUERY_RANK = new Map(EMPTY_QUERY_PRIORITY.map((id, index) => [id, index]));
+
+/** The badge on each ⌘K result says what the page acts on, matching the sidebar's headings. */
+function scopeBadge(scope: NavigationScope, clientName: string | undefined, isClient: boolean): string {
+  if (scope === 'personal') return 'Just you';
+  if (scope === 'platform') return 'Platform';
+  if (scope === 'tax') return 'Tax Practice';
+  if (scope === 'firm') return 'All clients';
+  return isClient ? 'Your company' : clientName ?? 'This client';
+}
+
+function showsFormerLabel(command: CommandItem, query: string): boolean {
+  if (!query || !command.formerLabel) return false;
+  return command.formerLabel.toLowerCase().includes(query) && !command.label.toLowerCase().includes(query);
 }
 
 function normalize(value: string) {
@@ -67,27 +106,52 @@ function normalize(value: string) {
 function scoreCommand(command: CommandItem, query: string) {
   if (!query) return 1;
 
-  const haystack = [command.label, command.description, command.group, ...command.keywords]
+  const haystack = [command.label, command.formerLabel ?? '', command.description, command.group, ...command.keywords]
     .join(' ')
     .toLowerCase();
   const label = command.label.toLowerCase();
 
   if (label === query) return 100;
   if (label.startsWith(query)) return 80;
+  if (label.includes(query)) return 65;
   if (haystack.includes(query)) return 50;
 
   const terms = query.split(/\s+/).filter(Boolean);
   return terms.every((term) => haystack.includes(term)) ? 25 : 0;
 }
 
-export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange }: CommandPaletteProps) {
+export function CommandPalette({
+  open,
+  onOpenChange,
+  mode = 'all',
+  onModeChange,
+  w2cCorrectionsAvailable: w2cCorrectionsAvailableProp,
+  accountingHandoffAvailable: accountingHandoffAvailableProp,
+  remittanceQueueAvailable: remittanceQueueAvailableProp,
+}: CommandPaletteProps) {
   const navigate = useNavigate();
   const location = useLocation();
   const canManageClientAdministration = useSelectedCompanyCapability('manage_client_administration');
   const canManageClientConfiguration = useSelectedCompanyCapability('manage_client_configuration');
-  const { isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability } = useAuth();
-  const { companies, activeCompany, canSwitchCompany, switchCompany } = useCompany();
-  const activeCompanyId = activeCompany?.id;
+  const { user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability } = useAuth();
+  const { companies, activeCompany, activeCompanyId, activeOrganizationId, canViewClientManagement, canSwitchCompany, switchCompany } = useCompany();
+  const fetchedW2cCorrectionsAvailable = useW2cCorrectionsAvailability(
+    activeCompanyId,
+    w2cCorrectionsAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
+  );
+  const w2cCorrectionsAvailable = w2cCorrectionsAvailableProp ?? fetchedW2cCorrectionsAvailable;
+  const fetchedAccountingHandoffAvailable = useAccountingHandoffAvailability(
+    activeOrganizationId ?? user?.organization_id,
+    accountingHandoffAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
+  );
+  const accountingHandoffAvailable = accountingHandoffAvailableProp ?? fetchedAccountingHandoffAvailable;
+  const fetchedRemittanceQueueAvailable = useRemittanceQueueAvailability(
+    `${user?.id}:${activeOrganizationId}`,
+    remittanceQueueAvailableProp === undefined && !isClient && hasCapability('payroll_operations'),
+  );
+  const remittanceQueueAvailable = remittanceQueueAvailableProp ?? fetchedRemittanceQueueAvailable;
+  // Same /auth/me rules as the sidebar: shortcuts leave only when an enforced plan lacks the module.
+  const { staff: staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule } = useEntitlements();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -97,349 +161,47 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
     const items: CommandItem[] = [];
     const add = (command: CommandItem) => items.push(command);
 
-    add({
-      id: 'go-dashboard',
-      label: isClient ? 'Dashboard' : 'Home',
-      description: 'Open the main workspace overview.',
-      group: 'Sidebar',
-      keywords: ['home', 'overview', 'app'],
-      icon: <LayoutDashboard className="h-4 w-4" />,
-      kind: 'navigation',
-      href: '/app',
+    const navContext = buildNavigationContext({
+      user,
+      isAdmin,
+      isSuperAdmin,
+      isAccountant,
+      isClient,
+      hasCapability,
+      canManageClientConfiguration,
+      canManageClientAdministration,
+      canViewClientManagement,
+      activeCompany,
+      activeCompanyId,
+      activeOrganizationId,
+      companies,
+      staffEntitlements,
+      permitsCompanyModule,
+      permitsOrganizationModule,
+      entitlesCompanyModule,
+      w2cCorrectionsAvailable,
+      accountingHandoffAvailable,
+      remittanceQueueAvailable,
     });
 
-    add({
-      id: 'go-employees',
-      label: 'Employees',
-      description: 'Manage employee profiles, rates, and payroll setup.',
-      group: 'Sidebar',
-      keywords: ['workers', 'staff', 'employee list'],
-      icon: <Users className="h-4 w-4" />,
-      kind: 'navigation',
-      href: activeCompanyId ? employeesPath(activeCompanyId) : '/employees',
-    });
-
-    add({
-      id: 'go-contact-details',
-      label: 'Contact Details',
-      description: 'Update employee emails, mobile numbers, and mailing addresses in one place.',
-      group: 'Sidebar',
-      keywords: ['email', 'phone', 'mobile', 'address', 'contacts', 'shared inbox'],
-      icon: <Mail className="h-4 w-4" />,
-      kind: 'navigation',
-      href: activeCompanyId ? employeeContactDetailsPath(activeCompanyId) : '/contact-details',
-    });
-
-    add({
-      id: 'go-departments',
-      label: 'Departments',
-      description: 'Manage department lists for payroll grouping.',
-      group: 'Sidebar',
-      keywords: ['teams', 'groups'],
-      icon: <Building2 className="h-4 w-4" />,
-      kind: 'navigation',
-      href: '/departments',
-    });
-
-    add({
-      id: 'go-pay-periods',
-      label: 'Pay Periods',
-      description: 'Review, calculate, approve, and commit payroll runs.',
-      group: 'Sidebar',
-      keywords: ['payroll', 'run payroll', 'periods'],
-      icon: <CalendarDays className="h-4 w-4" />,
-      kind: 'navigation',
-      href: activeCompanyId ? payRunsPath(activeCompanyId) : '/pay-periods',
-    });
-
-    if (!isClient) {
-      const staffShortcuts = [
-        ['Client Inbox', '/app/client-inbox'],
-        ['Year-End Filing', '/year-end'],
-      ];
-      if (activeCompanyId) {
-        staffShortcuts.push(
-          ['Employee app rollout', employeeAppRolloutPath(activeCompanyId)],
-          ['Employee app status', employeeAppStatusPath(activeCompanyId)],
-        );
-        if (canManageClientAdministration) {
-          staffShortcuts.push(['Employee app branding & help', employeeAppSettingsPath(activeCompanyId)]);
-        }
-        if (hasCapability('manage_employee_app_switch')) {
-          staffShortcuts.push(['Employee app switch', employeeAppSwitchPath(activeCompanyId)]);
-        }
+    for (const { entries } of getVisibleNavigationGroups(navContext, { includeAccountMenu: true, includeSearchOnly: true })) {
+      for (const entry of entries) {
+        const Icon = entry.icon;
+        add({
+          id: entry.id,
+          label: entry.commandLabel ?? entry.label,
+          description: entry.description,
+          group: scopeBadge(entry.scope, activeCompany?.name, navContext.isClient),
+          keywords: entry.keywords,
+          formerLabel: entry.formerLabel,
+          icon: <Icon className="h-4 w-4" />,
+          kind: 'navigation',
+          href: entry.href(navContext),
+        });
       }
-      for (const [label, href] of staffShortcuts) {
-        add({ id: href, label, href, group: 'Sidebar', kind: 'navigation',
-          description: '', keywords: [], icon: <ClipboardList className="h-4 w-4" /> });
-      }
-
-      add({
-        id: 'go-checks-payments',
-        label: 'Checks & Payments',
-        description: 'Manage standalone checks, tax deposits, and payment records.',
-        group: 'Sidebar',
-        keywords: ['checks', 'payments', 'deposits'],
-        icon: <WalletCards className="h-4 w-4" />,
-        kind: 'navigation',
-        href: '/checks-payments',
-      });
     }
 
-    add({
-      id: 'go-reports',
-      label: 'Reports',
-      description: 'Open the reports center.',
-      group: 'Sidebar',
-      keywords: ['reports', 'exports', 'reports center'],
-      icon: <FileBarChart2 className="h-4 w-4" />,
-      kind: 'navigation',
-      href: '/reports',
-    });
-
-    if (!isClient) {
-      add({
-        id: 'employee-loans',
-        label: 'Employee Loans',
-        description: 'Manage employee installment loan balances and payments.',
-        group: 'Sidebar',
-        keywords: ['loans', 'deductions'],
-        icon: <HandCoins className="h-4 w-4" />,
-        kind: 'navigation',
-        href: '/employee-loans',
-      });
-
-      add({
-        id: 'timecard-ocr',
-        label: 'Timecard OCR',
-        description: 'Import and review scanned timecards.',
-        group: 'Tools',
-        keywords: ['timecards', 'ocr', 'scan'],
-        icon: <ScanLine className="h-4 w-4" />,
-        kind: 'navigation',
-        href: '/tools/timecard-ocr',
-      });
-
-      add({
-        id: 'transmittals',
-        label: 'Transmittal Builder',
-        description: 'Build pay-period or standalone transmittals with preserved versions.',
-        group: 'Tools',
-        keywords: ['transmittal', 'documents'],
-        icon: <ClipboardCheck className="h-4 w-4" />,
-        kind: 'navigation',
-        href: '/tools/transmittals',
-      });
-
-      if (activeCompany?.historical_payroll_enabled) {
-        add({
-          id: 'data-migration',
-          label: 'Data Migration',
-          description: 'Import, reconcile, and lock source payroll records.',
-          group: 'Tools',
-          keywords: ['quickbooks', 'historical payroll', 'migration', 'import'],
-          icon: <ArchiveRestore className="h-4 w-4" />,
-          kind: 'navigation',
-          href: '/historical-payroll',
-        });
-        if (activeCompanyId) {
-          add({
-            id: 'payroll-go-live',
-            label: 'Payroll Go-live',
-            description: 'Transfer reviewed setup, reconcile parallel runs, and approve launch.',
-            group: 'Tools',
-            keywords: ['quickbooks', 'parallel payroll', 'cutover', 'migration'],
-            icon: <Route className="h-4 w-4" />,
-            kind: 'navigation',
-            href: payrollGoLivePath(activeCompanyId),
-          });
-        }
-      }
-
-      if (isAdmin) {
-        add({
-          id: 'invoice-center',
-          label: 'Invoice Center',
-          description: 'Create, import, and track customer invoices and receivables.',
-          group: 'Tools',
-          keywords: ['invoice', 'billing', 'receivables', 'payments'],
-          icon: <ReceiptText className="h-4 w-4" />,
-          kind: 'navigation',
-          href: '/tools/invoices',
-        });
-      }
-
-      if (hasCapability('use_printer_profiles')) {
-        add({
-          id: 'check-settings',
-          label: 'My Printer & Checks',
-          description: 'Choose your printer profile and calibrate check alignment.',
-          group: 'Settings',
-          keywords: ['printer', 'checks', 'layout', 'calibration'],
-          icon: <Printer className="h-4 w-4" />,
-          kind: 'navigation',
-          href: '/check-settings',
-        });
-      }
-
-      if (canManageClientConfiguration) {
-        add({
-          id: 'pay-schedule-settings',
-          label: 'Pay Schedule',
-          description: 'Confirm payroll cadence and the legal overtime workweek.',
-          group: 'Settings',
-          keywords: ['pay schedule', 'workweek', 'frequency', 'pay date'],
-          icon: <CalendarDays className="h-4 w-4" />,
-          kind: 'navigation',
-          href: '/pay-schedule-settings',
-        });
-
-        add({
-          id: 'payroll-reminders',
-          label: 'Payroll Reminders',
-          description: 'Configure payroll reminder recipients and timing.',
-          group: 'Settings',
-          keywords: ['reminders', 'notifications', 'email'],
-          icon: <Bell className="h-4 w-4" />,
-          kind: 'navigation',
-          href: '/payroll-reminders',
-        });
-      }
-
-      if (hasCapability('manage_payroll_fields')) {
-        add({
-          id: 'payroll-fields',
-          label: 'Payroll Fields',
-          description: 'Manage reusable client-wide additions, deductions, and employer contributions.',
-          group: 'Settings',
-          keywords: ['payroll fields', 'deductions', 'additions', 'employer contributions', '401k', 'rent', 'benefits'],
-          icon: <SlidersHorizontal className="h-4 w-4" />,
-          kind: 'navigation',
-          href: '/payroll-fields',
-        });
-      }
-
-      if (isAdmin) {
-        add({
-          id: 'time-tracking-sources',
-          label: 'Time Tracking Sources',
-          description: 'Configure external time tracking import sources.',
-          group: 'Settings',
-          keywords: ['time tracking', 'integrations'],
-          icon: <Link2 className="h-4 w-4" />,
-          kind: 'navigation',
-          href: '/time-tracking-sources',
-        });
-      }
-
-      add({
-        id: 'client-messages-admin',
-        label: 'Client Messages',
-        description: 'Conversations and file requests with the selected client.',
-        group: 'Client Portal',
-        keywords: ['messages', 'portal', 'file request', 'missing file'],
-        icon: <FolderOpen className="h-4 w-4" />,
-        kind: 'navigation',
-        href: '/settings/client-messages',
-      });
-      add({
-        id: 'client-documents-admin',
-        label: 'Client Documents',
-        description: 'Review documents uploaded through the client portal.',
-        group: 'Client Portal',
-        keywords: ['documents', 'portal', 'uploads'],
-        icon: <FolderOpen className="h-4 w-4" />,
-        kind: 'navigation',
-        href: '/settings/client-documents',
-      });
-    } else {
-      add({
-        id: 'client-documents',
-        label: 'Documents',
-        description: 'View and upload payroll documents.',
-        group: 'Client Portal',
-        keywords: ['client documents', 'uploads'],
-        icon: <FolderOpen className="h-4 w-4" />,
-        kind: 'navigation',
-        href: '/documents',
-      });
-    }
-
-    if (isSuperAdmin) {
-      add({
-        id: 'organizations',
-        label: 'Organizations',
-        description: 'Manage organization-level settings and accounts.',
-        group: 'Administration',
-        keywords: ['orgs', 'platform'],
-        icon: <Building2 className="h-4 w-4" />,
-        kind: 'navigation',
-        href: '/settings/organizations',
-      });
-    }
-
-    if (isAdmin) {
-      add({
-        id: 'clients',
-        label: 'Client Management',
-        description: 'Manage company/client records.',
-        group: 'Administration',
-        keywords: ['clients', 'companies'],
-        icon: <Building2 className="h-4 w-4" />,
-        kind: 'navigation',
-        href: '/settings/clients',
-      });
-
-      add({
-        id: 'tax-config',
-        label: 'Tax Configuration',
-        description: 'Review tax tables and payroll tax configuration.',
-        group: 'Administration',
-        keywords: ['tax config', 'rates'],
-        icon: <SlidersHorizontal className="h-4 w-4" />,
-        kind: 'navigation',
-        href: '/settings/tax-config',
-      });
-
-      add({
-        id: 'users',
-        label: 'User Management',
-        description: 'Invite and manage staff and client users.',
-        group: 'Administration',
-        keywords: ['users', 'permissions', 'invites'],
-        icon: <UserCog className="h-4 w-4" />,
-        kind: 'navigation',
-        href: '/settings/users',
-      });
-
-      add({
-        id: 'live-activity',
-        label: 'Live Activity',
-        description: 'See who is online, work in progress, and whether it is safe to deploy.',
-        group: 'Administration',
-        keywords: ['online', 'presence', 'deploy', 'safe', 'activity', 'jobs', 'analytics'],
-        icon: <Activity className="h-4 w-4" />,
-        kind: 'navigation',
-        href: '/settings/activity',
-      });
-    }
-
-    if (isAdmin || isAccountant) {
-      add({
-        id: 'audit-logs',
-        label: 'Activity History',
-        description: isAdmin
-          ? 'Review organization activity and security events.'
-          : 'Review activity for the selected client.',
-        group: 'Administration',
-        keywords: ['audit', 'logs', 'history', 'activity'],
-        icon: <ClipboardList className="h-4 w-4" />,
-        kind: 'navigation',
-        href: '/settings/audit-logs',
-      });
-    }
-
-    if (!isClient) {
+    if (!navContext.isClient) {
       add({
         id: 'new-employee',
         label: 'Add Employee',
@@ -448,7 +210,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
         keywords: ['new employee', 'hire', 'contractor'],
         icon: <Users className="h-4 w-4" />,
         kind: 'navigation',
-        href: activeCompanyId ? newEmployeePath(activeCompanyId) : '/employees/new',
+        href: navContext.activeCompanyId ? newEmployeePath(navContext.activeCompanyId) : '/employees/new',
       });
 
       add({
@@ -485,15 +247,19 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
       });
     }
 
-    if (canSwitchCompany && companies.length > 1) {
-      companies.forEach((company) => {
+    // Same rules as the sidebar switcher: the active organization's clients, duplicate
+    // names with their client number, and no test workspaces that aren't ready.
+    const switchableClients = organizationClients(companies, activeOrganizationId);
+    if (canSwitchCompany && switchableClients.length > 1) {
+      const { clientLabel } = clientLabels(switchableClients);
+      switchableClients.filter((company) => !isUnreadyTestWorkspace(company)).forEach((company) => {
         add({
           id: `company-${company.id}`,
-          label: company.name,
+          label: clientLabel(company),
           description: `${company.active_employees} active employees · ${company.pay_frequency}`,
           group: 'Switch client',
           keywords: ['client', 'company', 'switch', company.name],
-          icon: company.id === activeCompanyId ? <Check className="h-4 w-4" /> : <Building2 className="h-4 w-4" />,
+          icon: company.id === navContext.activeCompanyId ? <Check className="h-4 w-4" /> : <Building2 className="h-4 w-4" />,
           kind: 'company',
           companyId: company.id,
         });
@@ -501,7 +267,7 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
     }
 
     return items;
-  }, [activeCompany, activeCompanyId, canSwitchCompany, companies, hasCapability, isAccountant, isAdmin, isClient, canManageClientAdministration, canManageClientConfiguration, isSuperAdmin]);
+  }, [user, isAdmin, isSuperAdmin, isAccountant, isClient, hasCapability, canManageClientConfiguration, canManageClientAdministration, canViewClientManagement, activeCompany, activeCompanyId, activeOrganizationId, companies, staffEntitlements, permitsCompanyModule, permitsOrganizationModule, entitlesCompanyModule, w2cCorrectionsAvailable, accountingHandoffAvailable, remittanceQueueAvailable, canSwitchCompany]);
 
   const visibleCommands = useMemo(
     () => mode === 'companies' ? commands.filter((command) => command.kind === 'company') : commands,
@@ -510,13 +276,52 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
 
   const filteredCommands = useMemo(() => {
     const normalizedQuery = normalize(query);
-    return visibleCommands
+    if (!normalizedQuery) {
+      if (mode === 'companies') {
+        return visibleCommands.slice(0, MAX_COMMAND_RESULTS);
+      }
+      return visibleCommands
+        .map((command, index) => ({
+          command,
+          index,
+          priority: EMPTY_QUERY_RANK.get(command.id) ?? EMPTY_QUERY_PRIORITY.length + index,
+        }))
+        .sort((left, right) => left.priority - right.priority || left.index - right.index)
+        .map((row) => row.command)
+        .slice(0, MAX_COMMAND_RESULTS);
+    }
+
+    const matched = visibleCommands
       .map((command, index) => ({ command, index, score: scoreCommand(command, normalizedQuery) }))
       .filter((row) => row.score > 0)
-      .sort((left, right) => right.score - left.score || left.index - right.index)
-      .map((row) => row.command)
-      .slice(0, 12);
-  }, [query, visibleCommands]);
+      .sort((left, right) => right.score - left.score || left.index - right.index);
+
+    if (mode === 'companies') {
+      return matched.map((row) => row.command).slice(0, MAX_COMMAND_RESULTS);
+    }
+
+    const companyMatches = matched.filter((row) => row.command.kind === 'company');
+    if (companyMatches.length === 0) {
+      return matched.map((row) => row.command).slice(0, MAX_COMMAND_RESULTS);
+    }
+
+    const navMatches = matched.filter((row) => row.command.kind !== 'company');
+    const reservedCount = Math.min(RESERVED_CLIENT_SLOTS, companyMatches.length);
+    const selectedNav = navMatches.slice(0, Math.max(0, MAX_COMMAND_RESULTS - reservedCount));
+    const remainingSlots = Math.max(0, MAX_COMMAND_RESULTS - selectedNav.length);
+    const selectedCompanies = companyMatches.slice(0, remainingSlots);
+    const queryMentionsClient = normalizedQuery.includes('client') || normalizedQuery.includes('company');
+
+    return [...selectedNav, ...selectedCompanies]
+      .sort((left, right) => {
+        if (right.score !== left.score) return right.score - left.score;
+        if (queryMentionsClient && left.command.kind !== right.command.kind) {
+          return left.command.kind === 'company' ? -1 : 1;
+        }
+        return left.index - right.index;
+      })
+      .map((row) => row.command);
+  }, [mode, query, visibleCommands]);
 
   const safeSelectedIndex = filteredCommands.length === 0
     ? -1
@@ -536,15 +341,6 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
     }, 0);
     return () => window.clearTimeout(focusTimer);
   }, [mode, open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = previous;
-    };
-  }, [open]);
 
   const runCommand = (command: CommandItem) => {
     onOpenChange(false);
@@ -569,16 +365,17 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
   if (!open || typeof document === 'undefined') return null;
 
   const isCompanyMode = mode === 'companies';
-  const emptyTitle = isCompanyMode ? 'No matching clients' : 'No matching commands';
+  const emptyTitle = isCompanyMode ? 'No matching clients' : 'Nothing matches';
   const emptyDescription = isCompanyMode
     ? 'Try searching by client or company name.'
-    : 'Try searching for payroll, reports, employees, or a client name.';
+    : 'Try another word, like payroll, printer, W-2, or a client name.';
+  const normalizedQuery = normalize(query);
 
   return createPortal(
-    <div className="fixed inset-0 z-[140] overflow-hidden" role="dialog" aria-modal="true" aria-label={isCompanyMode ? 'Switch client' : 'Command palette'}>
+    <div className="fixed inset-0 z-[140] overflow-hidden" role="dialog" aria-modal="true" aria-label={isCompanyMode ? 'Switch client' : 'Find a page or client'}>
       <button
         type="button"
-        aria-label="Close command palette"
+        aria-label="Close search"
         className="absolute inset-0 bg-neutral-950/35 backdrop-blur-[2px]"
         onClick={() => onOpenChange(false)}
       />
@@ -620,7 +417,8 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
                     runCommand(filteredCommands[safeSelectedIndex]);
                   }
                 }}
-                placeholder={isCompanyMode ? 'Search clients...' : 'Search sidebar pages, reports, actions, or clients...'}
+                aria-label={isCompanyMode ? 'Search clients' : 'Find a page or client'}
+                placeholder={isCompanyMode ? 'Search clients…' : 'Type a page, a client, or a word like “printer”'}
                 className="h-10 flex-1 bg-transparent text-base font-medium text-neutral-950 outline-none placeholder:text-neutral-400"
               />
               <div className="hidden items-center gap-1 rounded-lg border border-neutral-200 bg-white px-2 py-1 text-xs font-semibold text-neutral-600 sm:flex">
@@ -630,14 +428,14 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
                 type="button"
                 className="rounded-full p-2 text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700"
                 onClick={() => onOpenChange(false)}
-                aria-label="Close command palette"
+                aria-label="Close search"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
           </div>
 
-          <div className="max-h-[min(68vh,34rem)] overflow-y-auto p-2">
+          <div className="max-h-[min(68dvh,34rem)] overflow-y-auto p-2">
             {filteredCommands.length === 0 ? (
               <div className="px-5 py-12 text-center">
                 <p className="text-sm font-semibold text-neutral-900">{emptyTitle}</p>
@@ -672,7 +470,9 @@ export function CommandPalette({ open, onOpenChange, mode = 'all', onModeChange 
                           {command.group}
                         </span>
                       </span>
-                      <span className="mt-0.5 block truncate text-xs text-neutral-600">{command.description}</span>
+                      <span className="mt-0.5 block truncate text-xs text-neutral-600">
+                        {showsFormerLabel(command, normalizedQuery) ? `Used to be called “${command.formerLabel}”. ` : ''}{command.description}
+                      </span>
                     </span>
                   </button>
                 ))}

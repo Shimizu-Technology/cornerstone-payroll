@@ -15,6 +15,7 @@ import { formatDate, formatDateRange } from '@/lib/display-date';
 import { clientPayRunStatus } from '@/lib/clientPayrollStatus';
 import { ClientPayrollReview } from '@/components/client-portal/ClientPayrollReview';
 import { ClientPayStubButton } from '@/components/client-portal/ClientPayStubButton';
+import { PayrollCommitReceiptCard } from '@/components/payroll/PayrollCommitReceiptCard';
 import {
   getVisibleOptionalColumns,
   itemInsurance,
@@ -148,6 +149,17 @@ export function ClientPayPeriodDetail(): ReactElement {
               <SummaryCard label="Net pay" value={formatCurrency(resolvedPayPeriod.total_net ?? 0)} />
               <SummaryCard label="Status" value={clientPayRunStatus({ ...resolvedPayPeriod, client_review_status: resolvedPayPeriod.payroll_review?.status })} />
             </div>
+
+            {resolvedPayPeriod.status === 'committed' && (
+              <PayrollCommitReceiptCard
+                audience="client"
+                companyId={companyId}
+                payPeriodId={resolvedPayPeriod.id}
+                status={resolvedPayPeriod.status}
+                correctionStatus={resolvedPayPeriod.correction_status}
+                voidedAt={resolvedPayPeriod.voided_at}
+              />
+            )}
 
             {showReviewAboveTable && (
               <ClientPayrollReview key={routeKey} payPeriod={resolvedPayPeriod} companyId={companyId} onDone={() => load(true)} />

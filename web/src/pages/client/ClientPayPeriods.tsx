@@ -13,7 +13,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { clientPayPeriodsApi, type PayrollHistoryRecord, type ClientOpenPayrollPeriod } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
 import { currentAppPath, importedPayRunPath, payRunPath } from '@/lib/routes';
-import { clientPayrollStatus, clientPayRunStatus } from '@/lib/clientPayrollStatus';
+import { OpenPeriodStatus } from '@/components/payroll/OpenPeriodStatus';
+import { clientPayRunStatus, clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
 import { parsePositiveRouteId } from '@/lib/route-params';
 
 
@@ -92,6 +93,7 @@ export function ClientPayPeriods(): ReactElement {
       [
         formatDateRange(period.start_date, period.end_date),
         formatDate(period.pay_date),
+        clientRunPurposeLabel(period),
         periodStatusLabel(period),
         period.can_decide_payroll_review ? "Needs your approval" : "",
         period.test_workspace_role === 'baseline' ? 'Paid (copied history)' : null,
@@ -121,7 +123,7 @@ export function ClientPayPeriods(): ReactElement {
         {!error && !loading && openPeriodSummary && !openPeriodSummary.review_pay_period_id && (
           <Card className="space-y-2 p-4">
             <h2 className="font-semibold">{formatDateRange(openPeriodSummary.start_date, openPeriodSummary.end_date)}</h2>
-            <p className="text-sm">{openPeriodSummary.pay_date ? `Pay date ${formatDate(openPeriodSummary.pay_date)}` : 'Pay date to be set'} · {clientPayrollStatus(openPeriodSummary.client_payroll_status)}</p>
+            <OpenPeriodStatus period={openPeriodSummary} />
             <Link className="inline-flex min-h-11 items-center text-primary-800 underline" to={`/payroll-files/${encodeURIComponent(openPeriodSummary.ref)}`}>
               Open pay period files
             </Link>
@@ -143,11 +145,16 @@ export function ClientPayPeriods(): ReactElement {
           ) : (
             <>
             <div className="space-y-3 p-3 lg:hidden">
-              {visiblePayPeriods.map((period) => (
+              {visiblePayPeriods.map((period) => {
+                const purposeLabel = clientRunPurposeLabel(period);
+                return (
                 <MobileRecordCard key={period.key}>
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="font-semibold text-neutral-950">{formatDateRange(period.start_date, period.end_date)}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-semibold text-neutral-950">{formatDateRange(period.start_date, period.end_date)}</p>
+                        {purposeLabel && <Badge variant="info">{purposeLabel}</Badge>}
+                      </div>
                       <p className="mt-1 text-sm text-neutral-600">Pay date {formatDate(period.pay_date)}</p>
                     </div>
                     <PeriodStatusBadge period={period} />
@@ -162,7 +169,8 @@ export function ClientPayPeriods(): ReactElement {
                     {period.can_decide_payroll_review ? 'Review & Approve' : 'View Payroll'}
                   </Button>
                 </MobileRecordCard>
-              ))}
+                );
+              })}
             </div>
             <div className="hidden lg:block">
             <Table stickyHeader>
@@ -179,9 +187,16 @@ export function ClientPayPeriods(): ReactElement {
                 </TableRow>
               </TableHeader>
               <TableBody striped>
-                {visiblePayPeriods.map((period) => (
+                {visiblePayPeriods.map((period) => {
+                  const purposeLabel = clientRunPurposeLabel(period);
+                  return (
                   <TableRow key={period.key}>
-                    <TableCell className="font-medium text-gray-900">{formatDateRange(period.start_date, period.end_date)}</TableCell>
+                    <TableCell className="font-medium text-gray-900">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span>{formatDateRange(period.start_date, period.end_date)}</span>
+                        {purposeLabel && <Badge variant="info">{purposeLabel}</Badge>}
+                      </div>
+                    </TableCell>
                     <TableCell>{formatDate(period.pay_date)}</TableCell>
                     <TableCell>{period.employee_count}</TableCell>
                     <TableCell>{formatCurrency(period.total_gross ?? 0)}</TableCell>
@@ -196,7 +211,8 @@ export function ClientPayPeriods(): ReactElement {
                       </Button>
                     </TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
             </div>

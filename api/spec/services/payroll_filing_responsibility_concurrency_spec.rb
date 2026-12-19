@@ -13,7 +13,7 @@ RSpec.describe PayrollFilingResponsibilityRecorder, :postgres_concurrency, type:
 
   after do
     PayrollFilingResponsibility.where(company_id: company.id).delete_all
-    AuditLog.where(company_id: company.id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
     actor.destroy!
     Company.where(id: company.id).delete_all
     Organization.where(id: organization.id).delete_all

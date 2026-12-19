@@ -123,24 +123,34 @@ RSpec.describe Rack::Attack do
       end
     end
 
-    def w9_post(action, ip:, invite: "a" * 43, session: "b" * 43)
+    def w9_post(action, ip:, link: "a" * 43, session: "b" * 43)
       client.post("/api/v1/public/w9_invites/#{action}", "REMOTE_ADDR" => ip,
-        "HTTP_X_W9_INVITE_TOKEN" => invite, "HTTP_X_W9_SESSION_TOKEN" => session)
+        "HTTP_X_W9_LINK_SESSION" => link, "HTTP_X_W9_SESSION_TOKEN" => session)
     end
 
     %w[send_otp verify_otp].each do |action|
-      it "limits #{action} by invite across networks and by IP across invites" do
-        invite_limit = described_class.throttles.fetch("w9/#{action}_invite").limit
+      it "limits #{action} by link session across networks and by IP across sessions" do
+        session_limit = described_class.throttles.fetch("w9/#{action}_session").limit
         ip_limit = described_class.throttles.fetch("w9/#{action}_ip").limit
-        invite_limit.times do |i|
+        session_limit.times do |i|
           expect(w9_post(action, ip: "203.0.113.#{i + 1}").status).to eq(200)
         end
         expect(w9_post(action, ip: "198.51.100.1").status).to eq(429)
         ip_limit.times do |i|
-          invite = Digest::SHA256.base64digest("fixture-#{i}").tr("+/", "-_").delete("=")
-          expect(w9_post(action, ip: "192.0.2.12", invite: invite).status).to eq(200)
+          link = Digest::SHA256.base64digest("fixture-#{i}").tr("+/", "-_").delete("=")
+          expect(w9_post(action, ip: "192.0.2.12", link: link).status).to eq(200)
         end
-        expect(w9_post(action, ip: "192.0.2.12", invite: "c" * 43).status).to eq(429)
+        expect(w9_post(action, ip: "192.0.2.12", link: "c" * 43).status).to eq(429)
+      end
+    end
+
+    %w[exchange not_meant_for_me].each do |action|
+      it "limits #{action} by IP" do
+        described_class.throttles.fetch("w9/#{action}_ip").limit.times do
+          expect(w9_post(action, ip: "192.0.2.12").status).to eq(200)
+        end
+        expect(w9_post(action, ip: "192.0.2.12").status).to eq(429)
+        expect(w9_post(action, ip: "192.0.2.13").status).to eq(200)
       end
     end
 
@@ -232,6 +242,41 @@ RSpec.describe Rack::Attack do
           '"event":"http.rate_limited.payroll"', %("throttle":"#{throttle}"), '"status":429'
         )).once
         expect(client.get("/api/v1/admin/companies", "REMOTE_ADDR" => "203.0.113.1").status).to eq(200)
+      end
+    end
+
+    describe "kiosk sign-in" do
+      def sign_in(token:, address: "203.0.113.1", path: "/api/v1/kiosk/sessions")
+        client.post(path, "REMOTE_ADDR" => address, "CONTENT_TYPE" => "application/json",
+          "HTTP_X_KIOSK_DEVICE_TOKEN" => token, input: { worker_code: "1101", pin: "0000" }.to_json)
+      end
+
+      it "throttles the 13th sign-in in a minute from one device token, from any address" do
+        12.times { |i| expect(sign_in(token: "kiosk_dev_one", address: "203.0.113.#{i + 1}").status).to eq(200) }
+        response = sign_in(token: "kiosk_dev_one", address: "198.51.100.7", path: "/api//v1/kiosk/sessions/")
+        expect(response.status).to eq(429)
+        expect(response["Retry-After"]).to eq("60")
+        expect(sign_in(token: "kiosk_dev_two").status).to eq(200)
+        # Other kiosk paths keep only the shared kiosk/ip limit.
+        expect(client.get("/api/v1/kiosk/status", "REMOTE_ADDR" => "203.0.113.1", "HTTP_X_KIOSK_DEVICE_TOKEN" => "kiosk_dev_one").status)
+          .to eq(200)
+      end
+
+      it "throttles the 31st sign-in in a minute from one address across device tokens" do
+        30.times { |i| expect(sign_in(token: "kiosk_dev_#{i}").status).to eq(200) }
+        expect(sign_in(token: "kiosk_dev_extra").status).to eq(429)
+        expect(sign_in(token: "kiosk_dev_extra", address: "203.0.113.99").status).to eq(200)
+      end
+
+      it "keys the device throttle on a digest, never the raw token" do
+        request = Rack::Attack::Request.new(
+          Rack::MockRequest.env_for("/api/v1/kiosk/sessions", method: :post, "HTTP_X_KIOSK_DEVICE_TOKEN" => " kiosk_dev_secret ")
+        )
+        key = described_class.kiosk_device_digest(request)
+        expect(key).to eq("kiosk-device:#{Digest::SHA256.hexdigest('kiosk_dev_secret')}")
+        expect(key).not_to include("kiosk_dev_secret")
+        expect(described_class.kiosk_device_digest(Rack::Attack::Request.new(Rack::MockRequest.env_for("/api/v1/kiosk/sessions"))))
+          .to be_nil
       end
     end
 
@@ -531,6 +576,49 @@ RSpec.describe Rack::Attack do
       throttled_icon = client.get(icon_paths.first, "REMOTE_ADDR" => wifi)
       expect(throttled_icon.status).to eq(429)
       expect(throttled_icon["Retry-After"]).to eq("60")
+    end
+  end
+
+  describe "Tax staff internal verify rate limits" do
+    include ActiveSupport::Testing::TimeHelpers
+
+    let(:client) { Rack::MockRequest.new(described_class.new(->(_env) { [ 200, {}, [ "ok" ] ] })) }
+    let(:tax_server_ip) { "198.51.100.77" }
+    let(:verify_path) { "/api/v1/internal/tax_staff_access/verify" }
+
+    around do |example|
+      freeze_time do
+        described_class.cache.store.clear
+        example.run
+      ensure
+        described_class.cache.store.clear
+      end
+    end
+
+    it "excludes /api/v1/internal/ from api/ip and applies the dedicated internal_tax_staff_verify/ip cap" do
+      verify_request = Rack::Attack::Request.new(
+        Rack::MockRequest.env_for(verify_path, method: "POST", "REMOTE_ADDR" => tax_server_ip)
+      )
+      expect(described_class.throttles.fetch("api/ip").block.call(verify_request)).to be_nil
+      expect(described_class.throttles.fetch("internal_tax_staff_verify/ip").block.call(verify_request)).to eq(tax_server_ip)
+
+      api_limit = described_class.throttles.fetch("api/ip").limit
+      internal_limit = described_class.throttles.fetch("internal_tax_staff_verify/ip").limit
+      expect(internal_limit).to be > api_limit
+
+      # Exceeding api/ip from a single outbound Tax server IP does not throttle internal verify.
+      (api_limit + 5).times do
+        expect(client.post(verify_path, "REMOTE_ADDR" => tax_server_ip).status).to eq(200)
+      end
+
+      # Reaching internal_tax_staff_verify/ip still bounds abuse with 429.
+      described_class.cache.store.clear
+      internal_limit.times do
+        expect(client.post(verify_path, "REMOTE_ADDR" => tax_server_ip).status).to eq(200)
+      end
+      throttled = client.post(verify_path, "REMOTE_ADDR" => tax_server_ip)
+      expect(throttled.status).to eq(429)
+      expect(throttled["Retry-After"]).to eq("60")
     end
   end
 end

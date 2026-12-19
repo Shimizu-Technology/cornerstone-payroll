@@ -1,4 +1,6 @@
 import api, { ApiError } from '@/services/api';
+import type { FormReviewAudience, FormReviewPermissions } from '@/services/w4-reviews';
+import { trackedFetch } from '@/lib/tracked-fetch';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api/v1').replace(/\/+$/, '');
 
@@ -23,28 +25,15 @@ export interface W9Ceremony {
   status: 'draft' | 'approved';
 }
 
-export interface PublicW9InviteInfo {
+/** What the emailed code unlocks. Nothing here is returned before it. */
+export interface PublicW9Request {
   company_name: string;
   demo_company: boolean;
-  masked_email: string;
-  expires_at: string;
-  otp_verified: boolean;
-  otp_locked_out: boolean;
   form_revision: string;
   form_label: string;
   official_form_url: string;
   paper_alternative_notice: string;
   ceremony: W9Ceremony;
-}
-
-export interface W9Prefill {
-  line1_name?: string | null;
-  line2_business_name?: string | null;
-  line3a_tax_classification?: W9TaxClassification;
-  line5_address?: string | null;
-  line6_city?: string | null;
-  line6_state?: string | null;
-  line6_zip?: string | null;
 }
 
 export interface W9EntryInput {
@@ -85,6 +74,17 @@ export interface W9SignReceipt {
   status: string;
 }
 
+export type W9InviteDeliveryStatus =
+  | 'unknown'
+  | 'sent'
+  | 'captured'
+  | 'skipped'
+  | 'failed'
+  | 'delivered'
+  | 'delayed'
+  | 'bounced'
+  | 'complained';
+
 export interface W9InviteSummary {
   id: number;
   status: 'pending' | 'completed' | 'revoked' | 'expired';
@@ -93,8 +93,12 @@ export interface W9InviteSummary {
   expires_at: string;
   completed_at: string | null;
   access_events_count: number;
+  revoke_reason: string | null;
   created_at: string;
-  delivery_status?: string;
+  delivery_status?: W9InviteDeliveryStatus;
+  delivery_status_at?: string | null;
+  bounce_type?: string | null;
+  blocks_current_email?: boolean;
   invite_url?: string;
 }
 
@@ -119,6 +123,9 @@ export interface ContractorW9Overview {
   employee_id: number;
   w9_on_file: boolean;
   recipient_email_default: string | null;
+  delivery_blocked?: boolean;
+  delivery_blocked_status?: 'bounced' | 'complained' | null;
+  delivery_blocked_at?: string | null;
   paper_uploads_enabled: boolean;
   can_invite: boolean;
   ceremony_gate_blocked: boolean;
@@ -159,7 +166,19 @@ export interface W9ReviewDetail extends W9ReviewRow {
   proposed_name?: W9NameFields | null;
   paper_profile?: { name: string; masked_tin: string | null; address: string; version: string } | null;
   can_review: boolean;
+  /** False when this reviewer may open the form but Cornerstone must apply it. */
+  can_apply?: boolean;
+  apply_blocked_reason?: string | null;
+  /** Present when this W-9's taxpayer ID replaces a different one on file. */
+  /** on_file_version: sent back with the confirmation, so it applies only to the TIN shown. */
+  tin_replacement?: { current_masked_tin: string; proposed_masked_tin: string; on_file_version: string } | null;
+  /** The TIN fingerprint key can't be read, so the review can't tell whether this W-9 replaces the TIN on file. */
+  tin_replacement_unavailable?: boolean;
+  /** IRS TIN Matching result for the current name and TIN (staff only). */
+  tin_match_status?: 'match' | 'mismatch' | 'unavailable' | 'not_checked' | 'no_tin';
   can_download_agency_copy: boolean;
+  /** False when this login may not open the signed paper scan (client full-copy rules). */
+  can_download_scan?: boolean;
   signed_form_upload_id: number | null;
   typed_name: string | null;
   signer_title: string | null;
@@ -197,62 +216,50 @@ export interface W9ReviewDetail extends W9ReviewRow {
   comparison: { label: string; before: string; after: string }[];
 }
 
-async function publicRequest<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
+type W9LinkCredential = { 'X-W9-Link-Session': string } | { 'X-W9-Session-Token': string };
+
+async function publicRequest<T>(action: string, body: unknown, credential?: W9LinkCredential): Promise<T> {
+  const response = await trackedFetch(`${API_BASE}/public/w9_invites/${action}`, {
+    method: 'POST',
     cache: 'no-store',
     referrerPolicy: 'no-referrer',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'X-W9-Invite-Token': token,
-      ...(init.headers || {}),
-    },
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...credential },
+    body: JSON.stringify(body),
   });
-  const body = await response.json().catch(() => null) as Record<string, unknown> | null;
+  const payload = await response.json().catch(() => null) as Record<string, unknown> | null;
   if (!response.ok) {
-    const msg = typeof body?.error === 'string'
-      ? body.error
-      : typeof body?.message === 'string'
-        ? body.message
+    const msg = typeof payload?.error === 'string'
+      ? payload.error
+      : typeof payload?.message === 'string'
+        ? payload.message
         : 'The request could not be completed.';
-    throw new ApiError(msg, response.status, undefined, body ?? undefined);
+    throw new ApiError(msg, response.status, undefined, payload ?? undefined);
   }
-  return body as T;
+  return payload as T;
 }
 
+// The emailed token is only ever sent by `exchange`, in the body. Its link
+// session sends and checks the code, and the code's session does the rest.
 export const publicW9Api = {
-  getInvite: (token: string, signal?: AbortSignal) =>
-    publicRequest<{ data: PublicW9InviteInfo }>('/public/w9_invites', token, { method: 'GET', signal }),
-  sendOtp: (token: string) =>
-    publicRequest<{ data: { masked_email: string; otp_expires_at: string } }>('/public/w9_invites/send_otp', token, { method: 'POST', body: '{}' }),
-  verifyOtp: (token: string, code: string) =>
-    publicRequest<{ data: { session_token: string; verified_at: string; prefill: W9Prefill } }>('/public/w9_invites/verify_otp', token, {
-      method: 'POST',
-      body: JSON.stringify({ code }),
-    }),
-  recordStep: (token: string, sessionToken: string, step: string) =>
-    publicRequest<{ data: { recorded: boolean } }>('/public/w9_invites/step', token, {
-      method: 'POST',
-      headers: { 'X-W9-Session-Token': sessionToken },
-      body: JSON.stringify({ step }),
-    }),
-  preview: (token: string, sessionToken: string, w9: W9EntryInput) =>
-    publicRequest<{ data: W9PreviewData }>('/public/w9_invites/preview', token, {
-      method: 'POST',
-      headers: { 'X-W9-Session-Token': sessionToken },
-      body: JSON.stringify({ w9 }),
-    }),
+  exchange: (token: string) =>
+    publicRequest<{ data: { state: 'ready'; link_session: string } }>('exchange', { token }),
+  sendOtp: (linkSession: string) =>
+    publicRequest<{ data: { state: 'code_sent' } }>('send_otp', {}, { 'X-W9-Link-Session': linkSession }),
+  verifyOtp: (linkSession: string, code: string) =>
+    publicRequest<{ data: { session_token: string; verified_at: string; request: PublicW9Request; prefill: { line1_name: string | null } } }>(
+      'verify_otp', { code }, { 'X-W9-Link-Session': linkSession },
+    ),
+  notMeantForMe: (linkSession: string) =>
+    publicRequest<{ data: { state: 'stopped' } }>('not_meant_for_me', {}, { 'X-W9-Link-Session': linkSession }),
+  recordStep: (sessionToken: string, step: string) =>
+    publicRequest<{ data: { recorded: boolean } }>('step', { step }, { 'X-W9-Session-Token': sessionToken }),
+  preview: (sessionToken: string, w9: W9EntryInput) =>
+    publicRequest<{ data: W9PreviewData }>('preview', { w9 }, { 'X-W9-Session-Token': sessionToken }),
   sign: (
-    token: string,
     sessionToken: string,
     payload: { w9: W9EntryInput; payload_sha256: string; preview_token: string; typed_name: string; signer_title?: string; ceremony_version_id: number },
   ) =>
-    publicRequest<{ data: W9SignReceipt }>('/public/w9_invites/sign', token, {
-      method: 'POST',
-      headers: { 'X-W9-Session-Token': sessionToken },
-      body: JSON.stringify(payload),
-    }),
+    publicRequest<{ data: W9SignReceipt }>('sign', payload, { 'X-W9-Session-Token': sessionToken }),
 };
 
 export const contractorW9Api = {
@@ -290,19 +297,36 @@ export const contractorW9Api = {
   },
 };
 
-const reviewsRoot = '/admin/w9_reviews';
+export interface W9ApplyBody {
+  name?: W9NameFields;
+  profile_matches_scan?: boolean;
+  profile_version?: string;
+  tin_replacement?: { confirmed: boolean; reason: string; on_file_version: string };
+}
 
-export const w9ReviewsApi = {
-  list: (companyId: number, status: 'pending' | 'applied_for_pending_tin' | 'all', signal?: AbortSignal) =>
-    api.get<{ data: W9ReviewRow[] }>(reviewsRoot, { status }, { companyId, signal }),
-  get: (companyId: number, id: number, signal?: AbortSignal) =>
-    api.get<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}`, undefined, { companyId, signal }),
-  apply: (companyId: number, id: number, body: { name?: W9NameFields; profile_matches_scan?: boolean; profile_version?: string }) =>
-    api.post<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}/apply`, body, { companyId }),
-  invalid: (companyId: number, id: number, reason: string, note: string) =>
-    api.post<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}/invalid`, { reason, note }, { companyId }),
-  maskedCopy: (companyId: number, id: number) =>
-    api.getBlobWithParams(`${reviewsRoot}/${id}/masked_copy`, undefined, { companyId }),
-  agencyCopy: (companyId: number, id: number) =>
-    api.postBlob(`${reviewsRoot}/${id}/agency_copy`, {}, { companyId }),
-};
+export function w9ReviewsApiFor(audience: FormReviewAudience) {
+  const reviewsRoot = audience === 'client' ? '/client/w9_reviews' : '/admin/w9_reviews';
+  return {
+    list: (companyId: number, status: 'pending' | 'applied_for_pending_tin' | 'all', signal?: AbortSignal) =>
+      api.get<{ data: W9ReviewRow[]; permissions?: FormReviewPermissions }>(reviewsRoot, { status }, { companyId, signal }),
+    get: (companyId: number, id: number, signal?: AbortSignal) =>
+      api.get<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}`, undefined, { companyId, signal }),
+    apply: (companyId: number, id: number, body: W9ApplyBody) =>
+      api.post<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}/apply`, body, { companyId }),
+    invalid: (companyId: number, id: number, reason: string, note: string) =>
+      api.post<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}/invalid`, { reason, note }, { companyId }),
+    maskedCopy: (companyId: number, id: number) =>
+      api.getBlobWithParams(`${reviewsRoot}/${id}/masked_copy`, undefined, { companyId }),
+    /**
+     * The full copy's request, for useStepUpDownload: it needs the person's own
+     * fresh second factor. A client manager must give a reason; it is kept in
+     * the audit log.
+     */
+    agencyCopyRequest: (id: number, reason?: string) => ({
+      path: `${reviewsRoot}/${id}/agency_copy`,
+      request: { method: 'POST' as const, body: reason ? { reason } : {} },
+    }),
+  };
+}
+
+export const w9ReviewsApi = w9ReviewsApiFor('staff');

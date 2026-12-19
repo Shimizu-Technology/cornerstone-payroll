@@ -7,7 +7,14 @@ module W9Notifications
     module_function
 
     def deliver_invite(invite:, token:)
-      return :skipped unless delivery_ready?(invite.company, invite.recipient_email, "w9_invite")
+      if invite_delivery_blocked?(invite)
+        return :skipped
+      end
+
+      unless delivery_ready?(invite.company, invite.recipient_email, "w9_invite")
+        record_invite_delivery!(invite, status: :skipped)
+        return :skipped
+      end
 
       url = invite_url(token)
       brand = EmployeeEmails::Brand.for(invite.company)
@@ -25,9 +32,16 @@ module W9Notifications
         preheader: "Complete Form W-9 for #{brand.name}.",
         ignorable: true
       )
-      deliver_message(invite.company, message.payload(to: invite.recipient_email),
+      status, message_id = deliver_message_with_id(invite.company, message.payload(to: invite.recipient_email),
         channel: "w9_invite",
         idempotency_key: "w9-invite-#{invite.id}-#{invite.token_digest.first(16)}")
+      record_invite_delivery!(invite, status: status, message_id: message_id)
+      if message_id.present? && invite.persisted?
+        EmployeeDocuments::NoticeDeliveryEvent.reconcile!(message_id)
+        invite.reload
+        return invite.delivery_status.to_sym if invite.delivery_status != "sent"
+      end
+      status
     end
 
     def deliver_otp(invite:, code:)
@@ -85,15 +99,46 @@ module W9Notifications
     end
 
     def deliver_message(company, payload, channel:, idempotency_key:)
+      status, = deliver_message_with_id(company, payload, channel: channel, idempotency_key: idempotency_key)
+      status
+    end
+
+    def deliver_message_with_id(company, payload, channel:, idempotency_key:)
       response = DemoOutbound.scoped(company, channel: channel) do
         PortalNotifications::Transport.deliver(payload, idempotency_key: idempotency_key)
       end
-      return :skipped if response["suppressed"]
+      return [ :skipped, nil ] if response["suppressed"]
+      return [ :captured, nil ] if response["captured"] || response["staging_captured"]
 
-      response["captured"] || response["staging_captured"] ? :captured : :sent
+      # Only a real provider id can be matched to a later delivery event.
+      message_id = response["id"].first(255).presence if response["id"].is_a?(String)
+      [ :sent, message_id ]
     rescue StandardError => error
       Rails.logger.warn("[W9Notifications::InviteEmail] Delivery failed (#{channel}): #{error.class}")
-      :failed
+      [ :failed, nil ]
+    end
+
+    def invite_delivery_blocked?(invite)
+      return true if invite.delivery_blocked?
+      return false unless invite.company_id && invite.employee_id
+
+      EmployeeW9Invite.blocking_delivery_for(
+        company_id: invite.company_id,
+        employee_id: invite.employee_id,
+        email: invite.recipient_email
+      ).present?
+    end
+
+    def record_invite_delivery!(invite, status:, message_id: nil)
+      return unless invite.persisted?
+
+      invite.with_lock do
+        next if EmailProviderEvent::DELIVERY_STATUSES.include?(invite.delivery_status)
+
+        attrs = { delivery_status: status.to_s, delivery_status_at: Time.current }
+        attrs[:provider_message_id] = message_id if message_id.present?
+        invite.update!(attrs)
+      end
     end
   end
 end

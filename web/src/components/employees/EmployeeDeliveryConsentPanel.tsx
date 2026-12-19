@@ -15,10 +15,11 @@ function answerOf(item: EmployeeDeliveryConsentItem): EmployeeDeliveryAnswer {
   return item.status === 'withdrawn' ? 'keep_paper' : 'not_answered';
 }
 
-function answerBadge(answer: EmployeeDeliveryAnswer): ReactElement {
+function answerBadge(answer: EmployeeDeliveryAnswer, featureEnabled: boolean): ReactElement {
   if (answer === 'paperless') return <Badge variant="success">Paperless consent given</Badge>;
   if (answer === 'keep_paper') return <Badge variant="warning">Keep paper</Badge>;
-  return <Badge variant="outline">Not answered</Badge>;
+  // Nobody is asked while the feature is off, so there is no answer to miss.
+  return <Badge variant="outline">{featureEnabled ? 'Not answered' : 'Not applicable'}</Badge>;
 }
 
 function countsLine(counts: EmployeeDeliveryAnswerCounts): string {
@@ -56,7 +57,7 @@ export function EmployeeDeliveryConsentPanel({
       <CardContent className="space-y-3">
         {summary.items.map((item) => {
           const answer = answerOf(item);
-          const counts = summary.company_counts?.[item.kind];
+          const counts = summary.feature_enabled ? summary.company_counts?.[item.kind] : undefined;
           return (
             <div
               key={item.kind}
@@ -65,7 +66,7 @@ export function EmployeeDeliveryConsentPanel({
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="font-semibold text-neutral-900">{KIND_LABELS[item.kind]}</p>
-                  {answerBadge(answer)}
+                  {answerBadge(answer, summary.feature_enabled)}
                   {item.disclosure_status === 'draft' && (
                     <Badge variant="warning">Draft wording</Badge>
                   )}
@@ -87,7 +88,9 @@ export function EmployeeDeliveryConsentPanel({
                   </p>
                 )}
                 {answer === 'not_answered' && (
-                  <p className="text-xs text-neutral-500">Hasn't answered yet. Paper delivery required.</p>
+                  <p className="text-xs text-neutral-500">
+                    {summary.feature_enabled ? "Hasn't answered yet. Paper delivery required." : 'Not asked. Paper copies continue.'}
+                  </p>
                 )}
                 {item.disclosure_status === 'draft' && (
                   <p className="text-xs text-neutral-500">The consent wording is still a draft waiting for counsel to approve it.</p>

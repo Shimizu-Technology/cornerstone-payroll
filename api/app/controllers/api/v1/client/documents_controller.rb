@@ -7,7 +7,7 @@ module Api
         include PortalDocumentTracking
         include SheetPreviewResponse
         include ClientDocumentUploadRateLimit
-        rescue_from ClientDocumentScanner::Blocked do |error|
+        rescue_from ClientDocumentScanner::Blocked, ClientDocument::RetainedEvidenceError do |error|
           render json: { error: error.message }, status: :unprocessable_entity
         end
         before_action :private_document_response!, only: [ :download, :preview ]
@@ -16,8 +16,7 @@ module Api
         before_action :set_owned_document, only: [ :destroy ]
 
         def index
-          documents = ClientDocument.where(company_id: current_company_id)
-                                    .client_visible
+          documents = document_access.scope
                                     .includes(:employee, :uploaded_by, payroll_submission_documents: { submission: :period })
                                     .recent_first
 
@@ -40,7 +39,10 @@ module Api
         def create
           result = AuditedClientDocumentUpload.call(
             company_id: current_company_id, current_user: current_user,
-            params: params.merge(visible_to_client: true)
+            params: params.merge(visible_to_client: true),
+            expected_organization_id: authorized_company_organization_id,
+            organization_lock: "FOR SHARE",
+            on_locked: ->(locked) { PlatformEntitlements.require_module!(locked, CLIENT_PORTAL_MODULE) }
           ) do |uploaded|
             next if uploaded.replayed
 
@@ -111,13 +113,17 @@ module Api
         def destroy
           file_keys = nil
           disposition = nil
-          @document.with_lock do
-            file_keys = [ @document.preview_file_key, @document.file_key ].compact
-            disposition = @document.archive_or_destroy!(actor: current_user)
-            PortalActivity.record!(user: current_user, record: @document,
-              action: "client_documents##{disposition == :archived ? 'archive' : 'destroy'}",
-              metadata: PortalActivity.document_metadata(@document),
-              ip_address: request.remote_ip, user_agent: request.user_agent)
+          client_portal_write_locks(@document.company,
+            expected_organization_id: authorized_company_organization_id,
+            company_lock: "FOR NO KEY UPDATE") do
+            @document.with_lock do
+              file_keys = [ @document.preview_file_key, @document.file_key ].compact
+              disposition = @document.archive_or_destroy!(actor: current_user)
+              PortalActivity.record!(user: current_user, record: @document,
+                action: "client_documents##{disposition == :archived ? 'archive' : 'destroy'}",
+                metadata: PortalActivity.document_metadata(@document),
+                ip_address: request.remote_ip, user_agent: request.user_agent)
+            end
           end
           if disposition == :archived
             render json: { data: serialize_document(@document), message: "File archived. It is kept with the messages or evidence that reference it." }
@@ -147,19 +153,19 @@ module Api
           response.set_header("X-Content-Type-Options", "nosniff")
         end
 
+        def document_access
+          @document_access ||= ClientDocumentAccess.new(company: current_company, user: current_user)
+        end
+
         def set_document
-          @document = ClientDocument.client_visible.find_by(id: params[:id], company_id: current_company_id)
+          @document = document_access.scope.find_by(id: params[:id])
           return if @document
 
           render json: { error: "Document not found" }, status: :not_found
         end
 
         def set_owned_document
-          @document = ClientDocument.client_visible.find_by(
-            id: params[:id],
-            company_id: current_company_id,
-            uploaded_by_id: current_user.id
-          )
+          @document = document_access.scope.find_by(id: params[:id], uploaded_by_id: current_user.id)
           return if @document
 
           render json: { error: "Document not found" }, status: :not_found

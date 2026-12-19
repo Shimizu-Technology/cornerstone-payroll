@@ -89,7 +89,11 @@ RSpec.describe "Demo company staff and client access", type: :request do
       expect(maren.tap { |user| user.company = live }).not_to be_valid
 
       sign_in(admin)
-      %w[org_admin admin accountant manager].each do |role|
+      # Only a super admin grants org_admin, so that refusal comes first.
+      patch "/api/v1/admin/users/#{maren.id}", params: { user: { role: "org_admin" } }
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body).to eq("error" => "Cannot assign that role")
+      %w[admin accountant manager].each do |role|
         patch "/api/v1/admin/users/#{maren.id}", params: { user: { role: role } }
         expect(response).to have_http_status(:unprocessable_entity), "#{role}: #{response.body}"
         expect(response.body).not_to match(/demo/i)
@@ -324,6 +328,11 @@ RSpec.describe "Demo company staff and client access", type: :request do
       expect(outcomes).to all(be_complete)
       expect(User.where(company: demo).order(:name).pluck(:name, :role)).to eq([ [ "Client Manager", "client" ], [ "Client User", "client" ] ])
       expect(CompanyAssignment.where(company: demo).count).to eq(2)
+      # Each persona's invite lands on its own login's page, so opening the
+      # second while the first is signed in offers to switch accounts.
+      User.where(company: demo).find_each do |login|
+        expect(invitation).to have_received(:send_invite).with(login, redirect_url: a_string_ending_with("/login/invite/#{login.id}"))
+      end
       # Each email carries its own invitation's acceptance URL (with the ticket).
       %w[tk_1 tk_2].each do |ticket|
         expect(UserInviteEmailService).to have_received(:send_invite).with(hash_including(invitation_url: a_string_including("ticket=#{ticket}")))

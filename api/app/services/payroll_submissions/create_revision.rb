@@ -19,13 +19,14 @@ module PayrollSubmissions
     class Conflict < StandardError; end
     class Closed < StandardError; end
 
-    def initialize(company:, actor:, entry:, catalog:, params:, request_context: {})
+    def initialize(company:, actor:, entry:, catalog:, params:, request_context: {}, expected_organization_id: nil)
       @company = company
       @actor = actor
       @entry = entry
       @catalog = catalog
       @params = params
       @request_context = request_context
+      @expected_organization_id = expected_organization_id
     end
 
     def call
@@ -64,8 +65,12 @@ module PayrollSubmissions
       files.upload!
       submission = nil
       outcome = :created
-      PayrollSubmissionPeriod.transaction do
-        @company.lock!
+      PlatformEntitlements.with_portal_write_locks(
+        @company,
+        actor: @actor,
+        expected_organization_id: @expected_organization_id || @company.organization_id
+      ) do |locked|
+        @company = locked.fetch(:company)
         if @company.payroll_intake_primary_portal_source != descriptor.key
           raise Conflict, "The payroll file format changed. Reload to see the files you need to send."
         end
@@ -232,7 +237,9 @@ module PayrollSubmissions
     def kept_documents(current, keep_ids)
       return [] if keep_ids.empty?
 
-      available = current ? current.submission_documents.to_a.index_by(&:client_document_id) : {}
+      access = ClientDocumentAccess.new(company: @company, user: @actor)
+      links = current ? current.submission_documents.includes(:client_document).select { |link| access.visible?(link.client_document) } : []
+      available = links.index_by(&:client_document_id)
       missing = keep_ids.reject { |id| available.key?(id) }
       raise FileSet::Invalid, { "keep_document_ids" => [ "Only files from the current revision can be carried forward" ] } if missing.any?
 

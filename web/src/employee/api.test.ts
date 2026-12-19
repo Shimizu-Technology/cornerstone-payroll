@@ -4,6 +4,7 @@ import {
   chooseLink, createEmployeeApi, EmployeeApiError, employeeUrl, errorForStatus, parseApiBase, parseLinks, problemFor, StepUpRequiredError, usableLinks,
   type EmployeeApi, type EmployeeLink,
 } from './api';
+import { isSessionError } from './useEmployeeData';
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
@@ -196,6 +197,10 @@ describe('problemFor', () => {
     expect(problemFor(notFound, { opened: true })).toBe('ended');
   });
 
+  it('keeps a locked pay period on a work category switch as its own conflict', () => {
+    expect(errorForStatus(409, null, 'period_locked')).toMatchObject({ kind: 'period_locked', status: 409 });
+  });
+
   it('maps the other failures', () => {
     expect(problemFor(new EmployeeApiError('unauthorized', 401), { opened: true })).toBe('signed_out');
     expect(problemFor(new EmployeeApiError('rate_limited', 429), { opened: false })).toBe('rate_limited');
@@ -209,8 +214,8 @@ describe('problemFor', () => {
 describe('chooseLink', () => {
   const link = (overrides: Partial<EmployeeLink>): EmployeeLink => ({ id: '1', companyName: 'A', subdomainSlug: null, status: 'active', formerAccessUntil: null, latestPayDate: null, ...overrides });
 
-  it('shows "unavailable" when there are no links', () => {
-    expect(chooseLink([], '2026-11-24', null)).toBe('unavailable');
+  it('shows "unlinked" when there are no links', () => {
+    expect(chooseLink([], '2026-11-24', null)).toBe('unlinked');
   });
 
   it('keeps former employees in until their access date, then shows "ended"', () => {
@@ -224,8 +229,8 @@ describe('chooseLink', () => {
     const other = link({ id: '2', subdomainSlug: 'pelican' });
     expect(chooseLink([other, mosas], '2026-11-24', 'mosas')).toBe(mosas);
     // Never falls back to another company's link under this company's branding.
-    expect(chooseLink([other], '2026-11-24', 'mosas')).toBe('unavailable');
-    expect(chooseLink([link({ subdomainSlug: null })], '2026-11-24', 'mosas')).toBe('unavailable');
+    expect(chooseLink([other], '2026-11-24', 'mosas')).toBe('unlinked');
+    expect(chooseLink([link({ subdomainSlug: null })], '2026-11-24', 'mosas')).toBe('unlinked');
   });
 
   it('asks which employer on a shared host, and opens the one chosen', () => {
@@ -302,6 +307,23 @@ describe('employee API calls (M4-2, M4-4, M4-5, M4-7 contracts)', () => {
     expect(problemFor(new EmployeeApiError('mfa_required', 403), { opened: false })).toBe('mfa_required');
   });
 
+  it('reads employee_app_unavailable 403 as a retryable non-session error, never "not found"', async () => {
+    const unavailableBody = { error: 'Employee access is temporarily unavailable. Please try again later.', code: 'employee_app_unavailable' };
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(unavailableBody, 403));
+
+    await expect(client(fetchImpl).statements('42')).rejects.toMatchObject({ kind: 'employee_app_unavailable', status: 403 });
+    // Does not trigger a secondary /employee/context check.
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    await expect(anonymous(async () => jsonResponse(unavailableBody, 403)).activate(check, account, 'https://mosas.example.test'))
+      .rejects.toMatchObject({ kind: 'employee_app_unavailable', status: 403 });
+
+    const error = new EmployeeApiError('employee_app_unavailable', 403);
+    expect(isSessionError(error)).toBe(false);
+    expect(problemFor(error, { opened: false })).toBe('employee_app_unavailable');
+    expect(problemFor(error, { opened: true })).toBe('employee_app_unavailable');
+  });
+
   // first_factor while REQUIRE_MFA is off, second_factor once it's on: the level is the API's, passed through.
   it.each(['first_factor', 'second_factor'])('turns a %s reverification 403 into StepUpRequiredError, with a fresh token', async (level) => {
     const hint = { clerk_error: { type: 'forbidden', reason: 'reverification-error', metadata: { reverification: { level, afterMinutes: 10 } } } };
@@ -354,5 +376,25 @@ describe('employee API calls (M4-2, M4-4, M4-5, M4-7 contracts)', () => {
     const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({ roles: {} }));
     await client(fetchImpl).bindAccount();
     expect(fetchImpl.mock.calls[0][0]).toBe('https://api.example.test/api/v1/auth/me');
+  });
+
+  it('POSTs cancelLeave and undoCancelLeave to flat cancel/undo_cancel URLs with id in the body', async () => {
+    const leaveRow = {
+      id: '55', version: 1, status: 'cancelled', start_date: '2026-12-21', end_date: '2026-12-21',
+      starts_at: '2026-12-21T00:00:00+10:00', ends_at: '2026-12-22T00:00:00+10:00',
+      leave_type: 'sick', leave_type_label: 'Sick', history: [],
+    };
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse({ leave_request: leaveRow }));
+    const api = client(fetchImpl);
+
+    await api.cancelLeave('42', '55', 3);
+    const [cancelUrl, cancelInit] = fetchImpl.mock.calls[0];
+    expect(cancelUrl).toBe('https://api.example.test/api/v1/employee/leave_requests/cancel');
+    expect(JSON.parse(cancelInit?.body as string)).toEqual({ id: '55', expected_version: 3 });
+
+    await api.undoCancelLeave('42', '55', 4);
+    const [undoUrl, undoInit] = fetchImpl.mock.calls[1];
+    expect(undoUrl).toBe('https://api.example.test/api/v1/employee/leave_requests/undo_cancel');
+    expect(JSON.parse(undoInit?.body as string)).toEqual({ id: '55', expected_version: 4 });
   });
 });

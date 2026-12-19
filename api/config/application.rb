@@ -3,10 +3,11 @@ require_relative "../lib/canonical_proxy_headers"
 require_relative "../lib/write_maintenance"
 
 # Load environment variables from .env. A local production copy
-# (DEPLOYMENT_ENV=local, ops/local-prod) takes its settings only from its own
-# generated environment, never a developer's .env.
+# (DEPLOYMENT_ENV=local, ops/local-prod) and the Tax migration rehearsal
+# (DEPLOYMENT_ENV=rehearsal) take their settings only from their own
+# environment, never a developer's .env.
 require "dotenv"
-Dotenv.load unless ENV["DEPLOYMENT_ENV"] == "local"
+Dotenv.load unless %w[local rehearsal].include?(ENV["DEPLOYMENT_ENV"])
 require "ipaddr"
 
 require "rails"
@@ -28,6 +29,7 @@ require "action_cable/engine"
 # you've limited to :test, :development, or :production.
 Bundler.require(*Rails.groups)
 require_relative "../lib/multipart_upload_body_limit"
+require_relative "../lib/public_tax_intake_body_limit"
 
 module Api
   class Application < Rails::Application
@@ -80,8 +82,11 @@ module Api
 
     # Preserve CORS and the request ID. Gate before the logger can print signed paths.
     config.middleware.insert_after ActionDispatch::RequestId, WriteMaintenance
-    # After CORS, so a refused upload is still readable by the browser.
-    config.middleware.insert_after WriteMaintenance, MultipartUploadBodyLimit
+    # After CORS, so a refused body is still readable by the browser.
+    # Anonymous public tax intake questionnaires are capped at 64 KB before
+    # parsing, ahead of MultipartUploadBodyLimit's larger upload budgets (#987).
+    config.middleware.insert_after WriteMaintenance, PublicTaxIntakeBodyLimit
+    config.middleware.insert_after PublicTaxIntakeBodyLimit, MultipartUploadBodyLimit
 
     trusted_proxy_cidrs = ENV.fetch("TRUSTED_PROXY_CIDRS", "")
                                .split(",")

@@ -1,7 +1,7 @@
 /** @vitest-environment node */
 import { describe, expect, it } from 'vitest';
 import {
-  parseContext, parseHelpContacts, parseProfile, parseStatementDetail, parseStatementPage, parseStatementSummary, parseTaxForms, signUpUrlFrom,
+  parseClockException, parseContext, parseHelpContacts, parseProfile, parseStatementDetail, parseStatementPage, parseStatementSummary, parseTaxForms, signUpUrlFrom,
 } from './contracts';
 import { addressLines, comparisonLine, formatHours, formatMoney, paymentStatus } from './format';
 import { birthDate, normalizeCode } from './signupState';
@@ -21,7 +21,7 @@ const summary = {
 describe('employee API contracts', () => {
   it('reads an empty context as everything off', () => {
     expect(parseContext(null)).toEqual({
-      firstName: null, status: 'active', formerAccessUntil: null, nextPayday: null, w2Delivery: null, demo: false,
+      firstName: null, status: 'active', formerAccessUntil: null, nextPayday: null, nextPaydayExpected: false, w2Delivery: null, demo: false,
       features: { stubs: false, taxForms: false, profileRequests: false, deliveryConsent: false },
     });
   });
@@ -33,6 +33,29 @@ describe('employee API contracts', () => {
     });
     expect(info).toMatchObject({ firstName: 'Tala', status: 'former', w2Delivery: 'handed_out', features: { stubs: true, taxForms: true, profileRequests: false } });
     expect(parseContext({ w2_delivery: 'carrier pigeon' }).w2Delivery).toBeNull();
+    // Only a literal true marks the payday as the schedule's expected one.
+    expect(parseContext({ next_payday: '2026-12-24', next_payday_expected: true })).toMatchObject({ nextPayday: '2026-12-24', nextPaydayExpected: true });
+    expect(parseContext({ next_payday: '2026-12-24', next_payday_expected: 'yes' }).nextPaydayExpected).toBe(false);
+  });
+
+  it('keeps only a safe supervisor workspace link (#874)', () => {
+    expect(parseContext({ supervisor_workspace_url: 'https://payroll.example.test/supervisor' }).supervisorWorkspaceUrl)
+      .toBe('https://payroll.example.test/supervisor');
+    expect(parseContext({ supervisor_workspace_url: 'javascript:alert(1)' })).not.toHaveProperty('supervisorWorkspaceUrl');
+    expect(parseContext({ supervisor_workspace_url: 'http://evil.example/supervisor' })).not.toHaveProperty('supervisorWorkspaceUrl');
+    expect(parseContext({})).not.toHaveProperty('supervisorWorkspaceUrl');
+  });
+
+  it('offers email-to-self only when the server says so (#880)', () => {
+    expect(parseContext({ features: { statement_email: true } }).features.statementEmail).toBe(true);
+    expect(parseContext({ features: { statement_email: 'yes' } }).features).not.toHaveProperty('statementEmail');
+    expect(parseContext({}).features).not.toHaveProperty('statementEmail');
+  });
+
+  it('offers time off only when the server says so (#878)', () => {
+    expect(parseContext({ features: { phone_clock: true, leave_requests: true } }).features.leaveRequests).toBe(true);
+    expect(parseContext({ features: { phone_clock: true } }).features).not.toHaveProperty('leaveRequests');
+    expect(parseContext({ features: { leave_requests: 'yes' } }).features).not.toHaveProperty('leaveRequests');
   });
 
   it('reads the AIRE presenter summary and QuickBooks rows into one list', () => {
@@ -159,6 +182,56 @@ describe('employee API contracts', () => {
   });
 });
 
+// PhoneClock#serialize_exception for the review types (kiosk spec 8.14).
+describe('clock review exceptions', () => {
+  const reviewRow = (overrides: Record<string, unknown> = {}) => ({
+    id: '950',
+    shift_id: '101',
+    exception_type: 'long_break_review',
+    authority_kind: 'worker_report',
+    capture_channel: 'kiosk',
+    related_shift_id: null,
+    recorded_at: '2026-12-08T15:35:00+10:00',
+    work_date: '2026-12-08',
+    workweek_started_on: '2026-12-06',
+    timezone: 'Pacific/Guam',
+    worker_consented: false,
+    employer_consented: false,
+    extraordinary_emergency: false,
+    reason: 'The break was longer than its limit, so it stays paid until a manager checks it.',
+    evidence_summary: 'Unpaid meal open 4 h 35 min; limit 1 h 30 min.',
+    actor_name: 'Kiosk (Counter Tablet)',
+    actor_label: 'Kiosk (Counter Tablet)',
+    authorization_status: 'not_applicable',
+    effective_eligible: false,
+    metadata: { break_id: '88' },
+    ...overrides,
+  });
+
+  it('keeps all three review types instead of dropping them', () => {
+    for (const type of ['long_break_review', 'stale_shift_review', 'late_delivery_review']) {
+      expect(parseClockException(reviewRow({ exception_type: type }))).toMatchObject({
+        exceptionType: type,
+        actorName: 'Kiosk (Counter Tablet)',
+        actorLabel: 'Kiosk (Counter Tablet)',
+        authorizationStatus: 'not_applicable',
+        effectiveEligible: false,
+        captureChannel: 'kiosk',
+      });
+    }
+  });
+
+  it('reads a kiosk row without actor_name by its label, and a review without a status as not applicable', () => {
+    const parsed = parseClockException(reviewRow({ actor_name: null, authorization_status: undefined }));
+    expect(parsed?.actorName).toBe('Kiosk (Counter Tablet)');
+    expect(parsed?.authorizationStatus).toBe('not_applicable');
+  });
+
+  it('still drops an unknown type', () => {
+    expect(parseClockException(reviewRow({ exception_type: 'mystery_review' }))).toBeNull();
+  });
+});
+
 describe('employee formatting', () => {
   it('formats money and hours', () => {
     expect(formatMoney('1234.5')).toBe('$1,234.50');
@@ -216,5 +289,19 @@ describe('sign-up helpers', () => {
     expect(birthDate({ month: '2', day: '30', year: '1990' }, now)).toBeNull();
     expect(birthDate({ month: '', day: '7', year: '1990' }, now)).toBeNull();
     expect(birthDate({ month: '1', day: '1', year: '2025' }, now)).toBeNull();
+  });
+});
+
+describe('parseContext terms', () => {
+  it('reads the terms in effect and whether this employee agreed', () => {
+    expect(parseContext({ terms: { version: '2026-12-11.terms-v1.privacy-static', title: 'Employee App Terms',
+      terms_url: '/legal/terms/1', privacy_url: '/privacy', accepted: false } }).terms).toEqual({
+      version: '2026-12-11.terms-v1.privacy-static', title: 'Employee App Terms', termsUrl: '/legal/terms/1', privacyUrl: '/privacy', accepted: false,
+    });
+  });
+
+  it('drops terms with an unsafe address, so nothing is asked from a bad payload', () => {
+    expect(parseContext({ terms: { version: 'v1', title: 'Terms', terms_url: 'javascript:alert(1)', privacy_url: '/privacy', accepted: false } }).terms)
+      .toBeUndefined();
   });
 });

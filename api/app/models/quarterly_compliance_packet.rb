@@ -4,6 +4,12 @@ class QuarterlyCompliancePacket < ApplicationRecord
   STATUSES = %w[not_started in_progress needs_review ready_to_file filed paid filed_and_paid not_required exception].freeze
   MONTHS_BY_QUARTER = QuarterlyCompliancePacketBuilder::MONTHS_BY_QUARTER
   TASK_TYPES = %w[form_500 w1 swica federal_941 schedule_b].freeze
+  TASK_FILING_TYPES = {
+    "form_500" => "form_500_payment",
+    "w1" => "w1",
+    "swica" => "swica",
+    "federal_941" => "federal_941"
+  }.freeze
 
   belongs_to :company
   belongs_to :assigned_to, class_name: "User", optional: true
@@ -48,6 +54,15 @@ class QuarterlyCompliancePacket < ApplicationRecord
   end
 
   def workflow_payload
+    filings_by_type = PayrollFilingRecord.preferred_originals_by(
+      PayrollFilingRecord.where(
+        company_id: company_id,
+        tax_year: year,
+        quarter: quarter,
+        filing_type: TASK_FILING_TYPES.values
+      ).originals.to_a,
+      &:filing_type
+    )
     {
       id: id,
       status: status,
@@ -55,7 +70,11 @@ class QuarterlyCompliancePacket < ApplicationRecord
       reviewed_by: reviewed_by&.name,
       reviewed_at: reviewed_at&.iso8601,
       notes: notes,
-      tasks: quarterly_compliance_tasks.order(:id).map(&:workflow_payload)
+      tasks: quarterly_compliance_tasks.order(:id).map do |task|
+        filing_type = TASK_FILING_TYPES[task.task_type]
+        filing = filing_type ? filings_by_type[filing_type] : nil
+        task.workflow_payload.merge(filing_status: filing&.status)
+      end
     }
   end
 

@@ -34,7 +34,7 @@ module DemoCompany
       @personas = [ Persona.new(MANAGER_NAME, manager_email.to_s), Persona.new(USER_NAME, user_email.to_s) ]
       @clerk = clerk
       @invitation = invitation
-      @redirect_url = redirect_url || "#{ENV.fetch('FRONTEND_URL') { ENV.fetch('ALLOWED_ORIGINS', 'http://localhost:5173').split(',').first.strip }}/login"
+      @redirect_url = redirect_url
     end
 
     def call
@@ -77,7 +77,7 @@ module DemoCompany
         return Outcome.new(email: email, status: "already_invited") if status == "pending" && delivered?(user)
       end
 
-      result = @invitation.send_invite(user, redirect_url: @redirect_url)
+      result = @invitation.send_invite(user, redirect_url: @redirect_url || PayrollInvitation.landing_url(user))
       return Outcome.new(email: email, status: "failed_invitation:#{failure_code(result)}") unless result[:success]
 
       deliver!(user.reload, email, result[:url], "invited")

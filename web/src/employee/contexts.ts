@@ -9,14 +9,34 @@ export function useBrand(): EmployeeBrand {
   return useContext(BrandContext);
 }
 
+/** Where signing out lands; /sign-up/done signs in again and finishes a sign-up. */
+export type SignOutDestination = '/' | '/claim' | '/sign-up/done';
+
+/** Why a texted code didn't finish a phone sign-in. */
+export type PhoneCodeProblem = 'wrong' | 'expired' | 'too_many' | 'failed';
+
+/** A phone sign-in waiting for its texted code. Each answers null when it worked. */
+export interface PhoneCodeStep {
+  verify: (code: string) => Promise<PhoneCodeProblem | null>;
+  resend: () => Promise<PhoneCodeProblem | null>;
+}
+
 export interface EmployeeAuthValue {
   isSignedIn: boolean;
+  /** The signed-in account's email, or its phone number for a phone sign-in login. For display only. */
   email?: string | null;
   /** `fresh` skips the token cache, so a reverification that just finished counts. */
   getToken: (options?: { fresh?: boolean }) => Promise<string | null>;
-  signOut: (redirectTo?: '/' | '/claim') => Promise<void>;
+  /** The account has a second sign-in step set up (Clerk's twoFactorEnabled). Unknown in the preview. */
+  secondStepSetUp?: boolean;
+  signOut: (redirectTo?: SignOutDestination) => Promise<void>;
   /** The sign-in form. `redirectTo` is the app path to open after signing in. */
   SignInForm: ComponentType<{ redirectTo: string }>;
+  /**
+   * Starts a phone sign-in from the API's ticket and texts the code (phoneSignIn.tsx).
+   * Throws when Clerk won't start it, or doesn't ask for the code.
+   */
+  beginPhoneSignIn: (ticket: string) => Promise<PhoneCodeStep>;
   /** Clerk's sign-up, opened from the invitation link the API returns. `redirectTo` opens after. */
   SignUpForm: ComponentType<{ redirectTo: string }>;
   /**
@@ -33,7 +53,7 @@ export interface EmployeeAuthValue {
    */
   openAccountSettings: () => void;
   /** The account settings themselves, embedded on the Sign-in & security page (/security). */
-  AccountSecurityPanel: ComponentType;
+  AccountSecurityPanel: ComponentType<{ recovery: string }>;
   /** Development preview only: signs in without Clerk. */
   previewSignIn?: () => void;
 }
@@ -113,7 +133,7 @@ export function useEmployeeSession(): EmployeeSessionValue {
 
 export interface SignOutValue {
   /** Signs out and resolves true, or shows "Couldn't sign you out" and resolves false. */
-  signOut: (redirectTo?: '/' | '/claim') => Promise<boolean>;
+  signOut: (redirectTo?: SignOutDestination) => Promise<boolean>;
 }
 
 export const SignOutContext = createContext<SignOutValue | null>(null);

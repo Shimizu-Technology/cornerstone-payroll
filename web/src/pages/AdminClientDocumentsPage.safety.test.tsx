@@ -132,7 +132,7 @@ it.each([false, true])('resets metadata only after complete success (failure: %s
   await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement, new File(['synthetic'], 'test.pdf', { type: 'application/pdf' }));
   await user.click(screen.getByRole('button', { name: 'Share Document' }));
   if (fails) await screen.findByRole('alert');
-  else await screen.findByText('Document shared successfully');
+  else await screen.findByText('Document saved. Client users can’t see it.');
   expect(title.value).toBe(fails ? 'Previous title' : '');
   expect(notes.value).toBe(fails ? 'Previous notes' : '');
   expect(selects[0].value).toBe(fails ? 'payroll_source' : 'misc');
@@ -257,4 +257,38 @@ it('names every share field by its label', async () => {
   const files = form.getByLabelText('Files');
   expect(files.getAttribute('type')).toBe('file');
   expect(files.getAttribute('aria-describedby')).toBeTruthy();
+});
+
+it('never offers to share an Identity file, and says why', async () => {
+  const user = userEvent.setup();
+  mocks.list.mockResolvedValue({ data: [document], meta: { total_count: 1, total_pages: 1, current_page: 1, per_page: 50, sensitive_documents_visible: true } });
+  mocks.upload.mockResolvedValue({ data: [] });
+  const { container } = render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
+  await screen.findAllByText('Payroll hours');
+  const form = screen.getByPlaceholderText('Optional document title').closest('form')!;
+  const visible = screen.getByRole('checkbox', { name: 'Visible to client' }) as HTMLInputElement;
+  expect(visible.checked).toBe(true);
+  fireEvent.change(form.querySelectorAll('select')[0], { target: { value: 'identity' } });
+  expect(visible.disabled).toBe(true);
+  expect(visible.checked).toBe(false);
+  expect(screen.getByText('Identity and I-9 files can’t be shared with client users.')).toBeTruthy();
+  await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement, new File(['synthetic'], 'passport.pdf', { type: 'application/pdf' }));
+  await user.click(screen.getByRole('button', { name: 'Share Document' }));
+  expect(await screen.findByText('Document saved. Client users can’t see it.')).toBeTruthy();
+  expect((mocks.upload.mock.calls[0][0] as FormData).get('visible_to_client')).toBe('false');
+});
+
+it.each([false, true])('starts onboarding files unshared and follows the sensitive documents setting (on: %s)', async (on) => {
+  mocks.list.mockResolvedValue({ data: [document], meta: { total_count: 1, total_pages: 1, current_page: 1, per_page: 50, sensitive_documents_visible: on } });
+  render(<MemoryRouter><AdminClientDocumentsPage /></MemoryRouter>);
+  await screen.findAllByText('Payroll hours');
+  const category = screen.getByPlaceholderText('Optional document title').closest('form')!.querySelectorAll('select')[0];
+  const visible = screen.getByRole('checkbox', { name: 'Visible to client' }) as HTMLInputElement;
+  for (const value of ['employee_onboarding', 'direct_deposit']) {
+    fireEvent.change(category, { target: { value } });
+    expect(visible.checked).toBe(false);
+    expect(visible.disabled).toBe(!on);
+  }
+  fireEvent.change(category, { target: { value: 'misc' } });
+  expect(visible.checked).toBe(true);
 });

@@ -31,7 +31,7 @@ RSpec.describe PayrollSubmissions::ImportBridge, :postgres_concurrency do
     PayrollSubmissionDocument.where(company_id: company.id).delete_all
     PayrollSubmission.where(company_id: company.id).delete_all
     PayrollSubmissionPeriod.where(company_id: company.id).delete_all
-    AuditLog.where(company_id: company.id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
     ClientDocument.where(company_id: company.id).delete_all
     PayPeriod.where(company_id: company.id).delete_all
     User.where(id: actor.id).delete_all

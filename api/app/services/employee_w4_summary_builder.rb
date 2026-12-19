@@ -111,11 +111,13 @@ class EmployeeW4SummaryBuilder
     EXEMPT_NEGATION_PATTERN.match?(value.to_s) && !text_indicates_exempt_claim?(value)
   end
 
-  def initialize(employee:, as_of_pay_date: nil, audience: :staff)
+  # viewer: the client user reading a client summary, for ClientDocumentAccess.
+  def initialize(employee:, as_of_pay_date: nil, audience: :staff, viewer: nil)
     @employee = employee
     @default_pay_date_info = self.class.default_pay_date_info(employee.company)
     @as_of_pay_date = (as_of_pay_date || @default_pay_date_info[:pay_date]).to_date
     @audience = audience.to_sym
+    @document_access = ClientDocumentAccess.new(company: employee.company, user: viewer) if client_audience?
   end
 
   def call
@@ -226,7 +228,7 @@ class EmployeeW4SummaryBuilder
 
   private
 
-  attr_reader :employee, :as_of_pay_date, :audience, :default_pay_date_info
+  attr_reader :employee, :as_of_pay_date, :audience, :default_pay_date_info, :document_access
 
   def client_audience?
     audience == :client
@@ -553,7 +555,7 @@ class EmployeeW4SummaryBuilder
     docs_scope = ClientDocument
       .where(company_id: employee.company_id, employee_id: employee.id, category: "employee_onboarding")
       .active
-    docs_scope = docs_scope.client_visible if client_audience?
+    docs_scope = document_access.scope(docs_scope) if client_audience?
     docs = docs_scope.recent_first.to_a
 
     requirement_doc = requirement&.client_document
@@ -561,7 +563,7 @@ class EmployeeW4SummaryBuilder
         requirement_doc.company_id == employee.company_id &&
         requirement_doc.employee_id == employee.id &&
         !requirement_doc.archived? &&
-        (!client_audience? || requirement_doc.visible_to_client?) &&
+        (!client_audience? || document_access.visible?(requirement_doc)) &&
         docs.none? { |doc| doc.id == requirement_doc.id }
       docs.unshift(requirement_doc)
     end
@@ -1376,7 +1378,7 @@ class EmployeeW4SummaryBuilder
       .where(company_id: employee.company_id, employee_id: employee.id, category: "employee_onboarding")
       .includes(:uploaded_by)
       .recent_first
-    docs = client_audience? ? docs.active.client_visible : docs.active
+    docs = client_audience? ? document_access.scope(docs.active) : docs.active
 
     requirement_doc = requirement&.client_document
     doc_list = docs.to_a.select { |doc| w4_document?(doc, requirement_doc: requirement_doc) }.first(10)
@@ -1384,7 +1386,7 @@ class EmployeeW4SummaryBuilder
     if requirement_doc &&
         requirement_doc.company_id == employee.company_id &&
         requirement_doc.employee_id == employee.id &&
-        (!client_audience? || (requirement_doc.visible_to_client? && !requirement_doc.archived?)) &&
+        (!client_audience? || (document_access.visible?(requirement_doc) && !requirement_doc.archived?)) &&
         doc_list.none? { |doc| doc.id == requirement_doc.id }
       doc_list.unshift(requirement_doc)
     end
@@ -1409,7 +1411,7 @@ class EmployeeW4SummaryBuilder
     return nil unless requirement
 
     doc = requirement.client_document
-    doc_visible = doc.present? && (!client_audience? || (doc.visible_to_client? && !doc.archived?))
+    doc_visible = doc.present? && (!client_audience? || (document_access.visible?(doc) && !doc.archived?))
     {
       id: requirement.id,
       status: requirement.status,

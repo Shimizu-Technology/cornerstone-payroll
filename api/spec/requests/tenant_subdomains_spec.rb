@@ -43,6 +43,13 @@ RSpec.describe "Client subdomains", type: :request do
     [ "null", "https://www.shimizu-technology.com", *malformed_client_origins ]
   end
 
+  it "keeps public W-9 links on the one origin their emails use" do
+    origin = "https://#{enabled_host}"
+    %w[exchange send_otp verify_otp not_meant_for_me step preview sign].each do |action|
+      expect(preflight(origin, request_path: "/api/v1/public/w9_invites/#{action}", method: "POST")).to be_nil, action
+    end
+  end
+
   it "allows only the exact HTTPS enabled client origin in CORS preflights" do
     origin = "https://#{enabled_host}"
     expect(preflight(origin)).to eq(origin)
@@ -77,7 +84,7 @@ RSpec.describe "Client subdomains", type: :request do
       expect(response.headers["Cache-Control"]).to eq("no-store")
       expect(response.parsed_body).to eq(
         "name" => "Example Employer", "app_name" => nil, "logo_url" => "https://example.test/mark.png", "icons" => nil,
-        "primary_color" => "#214F44", "accent_color" => "#FAD625", "main_phone" => "6715551234", "demo" => false
+        "primary_color" => "#214F44", "accent_color" => "#FAD625", "main_phone" => "6715551234", "demo" => false, "phone_sign_in" => false
       )
     end
   end
@@ -131,7 +138,7 @@ RSpec.describe "Client subdomains", type: :request do
 
     expect(response.parsed_body).to eq(
       "name" => "Example Employer", "app_name" => nil, "logo_url" => nil, "icons" => nil, "primary_color" => nil, "accent_color" => nil,
-      "main_phone" => "6715551234", "demo" => false
+      "main_phone" => "6715551234", "demo" => false, "phone_sign_in" => false
     )
   end
 
@@ -189,8 +196,18 @@ RSpec.describe "Client subdomains", type: :request do
   end
 
   def sql_during
+    # Warm the pool connection before subscribing so an earlier spec that
+    # disconnected or reset the pool does not emit session-setup statements
+    # (e.g. `SET SESSION timezone TO 'UTC'`) inside the measured block.
+    ActiveRecord::Base.connection.verify!
     queries = []
-    listener = ->(_name, _start, _finish, _id, payload) { queries << payload[:sql] }
+    listener = lambda do |_name, _start, _finish, _id, payload|
+      sql = payload[:sql].to_s
+      next if payload[:name] == "SCHEMA" &&
+              sql.match?(/\A\s*SET\s+(?:SESSION\b|client_|standard_conforming_strings\b|intervalstyle\b)/i)
+
+      queries << sql
+    end
     ActiveSupport::Notifications.subscribed(listener, "sql.active_record") { yield }
     queries
   end

@@ -136,6 +136,8 @@ module Api
             data: batch_json(@batch.reload, include_source_files: true, include_cutover_evidence: true),
             meta: { all_verified: result.all_verified }
           }
+        rescue ClientDocumentScanner::Blocked => e
+          render json: error_payload(e), status: :unprocessable_entity
         rescue R2StorageService::ConfigurationError => e
           Rails.logger.error("Historical source verification configuration failed: #{e.message}")
           render json: { error: "Historical source storage is unavailable", details: {} }, status: :service_unavailable
@@ -143,6 +145,7 @@ module Api
 
         def download_source_file
           source_file = @batch.historical_import_source_files.find(params[:source_file_id])
+          source_file.ensure_upload_usable!(:download)
           bytes = QuickbooksHistory::SourceFileVerificationService.new(
             batch: @batch,
             actor: current_user,
@@ -162,6 +165,8 @@ module Api
                     filename: source_file.original_filename,
                     type: source_file.content_type,
                     disposition: "attachment"
+        rescue ClientDocumentScanner::Blocked => e
+          render json: error_payload(e), status: :unprocessable_entity
         rescue R2StorageService::ConfigurationError, R2StorageService::DownloadError => e
           Rails.logger.error("Historical source download failed for batch #{@batch.id}: #{e.class}: #{e.message}")
           render json: {

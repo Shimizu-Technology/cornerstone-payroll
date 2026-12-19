@@ -4,6 +4,7 @@ module ClientPortalMessageActions
   extend ActiveSupport::Concern
   include ExplicitCompanyAccess
   include PortalAccessTracking
+  include PortalWriteLocks
 
   included do
     before_action :set_portal_thread
@@ -17,21 +18,23 @@ module ClientPortalMessageActions
     replayed = false
     documents = PortalMessages::Attachments.resolve!(company_id: current_company_id, user: current_user,
       ids: PortalMessages::Attachments.requested_ids(params))
-    @thread.with_lock do
-      message = @thread.messages.find_by(author_id: current_user.id, idempotency_key: key) if key
-      if message
-        unless message.kind == "message" && message.body.to_s == params[:body].to_s && message.attachment_ids == documents.map(&:id)
-          return render json: { error: "This retry key was used for a different message" }, status: :conflict
+    with_portal_write_locks(@thread.company) do
+      @thread.with_lock do
+        message = @thread.messages.find_by(author_id: current_user.id, idempotency_key: key) if key
+        if message
+          unless message.kind == "message" && message.body.to_s == params[:body].to_s && message.attachment_ids == documents.map(&:id)
+            return render json: { error: "This retry key was used for a different message" }, status: :conflict
+          end
+          replayed = true
+        else
+          message = ClientPortalMessage.create!(
+            client_portal_thread: @thread, company_id: current_company_id,
+            author: current_user, body: params[:body], attach_documents: documents, idempotency_key: key)
+          PortalActivity.record!(user: current_user, record: message, action: "client_portal_messages#create",
+            metadata: PortalActivity.message_metadata(message),
+            ip_address: request.remote_ip, user_agent: request.user_agent)
+          PortalNotifications.message_created!(message)
         end
-        replayed = true
-      else
-        message = ClientPortalMessage.create!(
-          client_portal_thread: @thread, company_id: current_company_id,
-          author: current_user, body: params[:body], attach_documents: documents, idempotency_key: key)
-        PortalActivity.record!(user: current_user, record: message, action: "client_portal_messages#create",
-          metadata: PortalActivity.message_metadata(message),
-          ip_address: request.remote_ip, user_agent: request.user_agent)
-        PortalNotifications.message_created!(message)
       end
     end
     skip_default_audit_log!

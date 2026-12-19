@@ -157,10 +157,14 @@ class TransmittalLogPdfGenerator
     end
 
     # 2+) Non-employee checks
-    ne_checks = pay_period.non_employee_checks.active.order(:id)
+    # Unnumbered drafts aren't handed over until a number is confirmed;
+    # checks recorded through the paper-check catch-up aren't handed over.
+    ne_checks = pay_period.non_employee_checks.active.without_unnumbered_drafts.without_catch_ups.order(:id)
     ne_checks.each do |check|
       item_num += 1
-      overridden_num = ne_check_overrides[check.id]
+      # A paper check paid without a number keeps its blank number: a cover
+      # override would print a number no check carries.
+      overridden_num = ne_check_overrides[check.id] unless check.paid_without_number?
       check_label = overridden_num.present? ? overridden_num : (check.check_number.present? ? check.check_number : "____")
       type_label = check.check_type.present? ? " (#{format_check_type(check.check_type)})" : ""
 

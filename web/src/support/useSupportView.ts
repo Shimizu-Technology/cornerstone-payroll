@@ -23,8 +23,15 @@ export function useSupportView(base: string, getToken: () => Promise<string | nu
         const response = await supportRequest(base, await getToken(), 'GET', abort.signal);
         if (abort.signal.aborted) return;
         if (!response.ok) {
+          let code: unknown = null;
+          if (response.status === 403) {
+            const body = await response.json().catch(() => null) as { code?: unknown } | null;
+            code = body?.code ?? null;
+          }
           setLoadError(response.status === 403
-            ? 'Verify two-step sign-in with your staff account, then try again.'
+            ? (code === 'employee_app_unavailable'
+              ? 'Employee access is temporarily unavailable. Please try again in a moment.'
+              : 'Verify two-step sign-in with your staff account, then try again.')
             : response.status === 404 ? 'This support view is unavailable or has ended.' : 'Could not open this support view. Try again.');
           return;
         }

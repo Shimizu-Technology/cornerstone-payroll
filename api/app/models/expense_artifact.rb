@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
 class ExpenseArtifact < ApplicationRecord
+  include ScannedUpload
+
+  scans_uploads { storage_key }
+
   belongs_to :organization
   belongs_to :expense
   belongs_to :created_by, class_name: "User", optional: true

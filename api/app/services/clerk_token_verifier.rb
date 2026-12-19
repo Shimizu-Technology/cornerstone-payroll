@@ -73,6 +73,10 @@ class ClerkTokenVerifier
     unverified = JWT.decode(token, nil, false)
     kid = unverified.dig(1, "kid")
     return nil if kid.blank?
+    if stub_containment_refuses?(unverified)
+      Rails.logger.warn("Clerk JWT verification failed: stub session tokens are accepted only in a local production copy's Clerk stub mode")
+      return nil
+    end
 
     fetched_fresh = false
     jwks = fetch_jwks { fetched_fresh = true }
@@ -176,6 +180,29 @@ class ClerkTokenVerifier
 
   private
 
+  # ops/local-prod's stub session tokens (LocalDeployment::STUB_CLERK_ISSUER,
+  # stub- key ids, keys on a *.localhost host) work only in a local production
+  # copy in Clerk stub mode (DEPLOYMENT_ENV=local and LOCAL_CLERK_MODE=stub),
+  # and there only they do. Anywhere else, any sign of one refuses the token
+  # before a key is fetched.
+  def stub_containment_refuses?(unverified)
+    claims, header = unverified
+    signs = [
+      header["kid"].to_s.start_with?(LocalDeployment::STUB_KEY_ID_PREFIX),
+      claims.is_a?(Hash) && claims["iss"] == LocalDeployment::STUB_CLERK_ISSUER,
+      clerk_issuer == LocalDeployment::STUB_CLERK_ISSUER,
+      local_key_host?
+    ]
+    LocalDeployment.clerk_stub?(@env) ? !signs.all? : signs.any?
+  end
+
+  def local_key_host?
+    host = URI.parse(clerk_api_base.to_s).host.to_s.downcase
+    host == "localhost" || host.end_with?(".localhost")
+  rescue URI::InvalidURIError
+    false
+  end
+
   def cache_store
     @cache || RequestPathCache.store
   end
@@ -251,11 +278,14 @@ class ClerkTokenVerifier
     azp = payload["azp"]
     normalized_azp = self.class.normalize_origin(azp) if azp.is_a?(String)
     client_origin = TenantSubdomainRegistry.client_origin?(azp)
+    tax_portal_origin = TaxPortalOriginRegistry.portal_origin?(azp, env: @env)
     unless authorized_parties_configured?
       if client_origin
         Rails.logger.warn("Clerk JWT verification failed: client subdomain requires CLERK_AUTHORIZED_PARTIES")
+      elsif tax_portal_origin
+        Rails.logger.warn("Clerk JWT verification failed: tax portal origin requires CLERK_AUTHORIZED_PARTIES")
       end
-      return !client_origin
+      return !client_origin && !tax_portal_origin
     end
 
     parties = authorized_parties
@@ -271,6 +301,8 @@ class ClerkTokenVerifier
 
     allowed = if client_origin
       TenantSubdomainRegistry.allowed_origin?(azp)
+    elsif tax_portal_origin
+      TaxPortalOriginRegistry.allowed_origin?(azp, env: @env)
     else
       parties.include?(normalized_azp)
     end

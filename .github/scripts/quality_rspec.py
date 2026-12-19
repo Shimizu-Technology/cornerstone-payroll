@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -83,6 +84,19 @@ def verify(directory, count, groups=None):
     print(f'Coverage verified: {len(expected)} unique examples, each assigned exactly once; {pending} pending (including existing pooler-only examples).')
 
 
+def check_timings(path):
+    """Refuse to publish a timings file that could unbalance or break every later partition."""
+    timings = json.loads(path.read_text())
+    if not isinstance(timings, dict) or not timings:
+        raise ValueError('Timings must be a non-empty object of spec file to seconds')
+    for file, seconds in timings.items():
+        if not file.endswith('.rb'):
+            raise ValueError(f'Timing key is not a Ruby spec file: {file!r}')
+        if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0:
+            raise ValueError(f'Timing for {file} is not a finite, non-negative number: {seconds!r}')
+    print(f'Timings valid: {len(timings)} spec files, {sum(timings.values()):.0f}s of measured example time.')
+
+
 def run(shard, count, directory, timing_path, inventory_path=None):
     require_disposable_db(f'cornerstone_payroll_ci_{shard}_test')
     directory.mkdir(parents=True, exist_ok=True)
@@ -110,17 +124,22 @@ def run(shard, count, directory, timing_path, inventory_path=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['inventory', 'run', 'verify'])
+    parser.add_argument('mode', choices=['inventory', 'run', 'verify', 'check-timings'])
     parser.add_argument('--shard', type=int)
     parser.add_argument('--count', type=int, default=3)
     parser.add_argument('--groups', type=int)
     parser.add_argument('--directory', type=Path)
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--path', type=Path)
     parser.add_argument('--inventory', type=Path)
     parser.add_argument('--database', default='cornerstone_payroll_ci_template')
     parser.add_argument('--timings', type=Path, default=Path('../tmp/quality-timings/timings.json'))
     args = parser.parse_args()
-    if args.mode == 'inventory':
+    if args.mode == 'check-timings':
+        if args.path is None:
+            parser.error('check-timings mode requires --path')
+        check_timings(args.path)
+    elif args.mode == 'inventory':
         if args.output is None:
             parser.error('inventory mode requires --output')
         collect_inventory(args.output, database=args.database)

@@ -288,7 +288,7 @@ module YearEnd
     end
 
     def ss_wage_base
-      @ss_wage_base ||= AnnualTaxConfig.for_year(year)&.ss_wage_base&.to_d || W2GuAggregator::SS_WAGE_BASE_BY_YEAR.fetch(year).to_d
+      @ss_wage_base ||= AnnualTaxConfig.historical_ss_wage_base(year)&.to_d || W2GuAggregator::SS_WAGE_BASE_BY_YEAR.fetch(year).to_d
     rescue KeyError
       raise ReportValidationError, "SS wage base not configured for #{year}"
     end

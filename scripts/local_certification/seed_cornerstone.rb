@@ -13,6 +13,10 @@ output_path = ENV.fetch("CERTIFICATION_FIXTURE_PATH")
 aire_base_url = ENV.fetch("AIRE_BASE_URL")
 aire = JSON.parse(File.read(input_path))
 abort "Unsupported AIRE certification fixture" unless aire.fetch("schema_version") == 1
+policy = JSON.parse(File.read(ENV.fetch("CERTIFICATION_POLICY_FIXTURE_PATH")))
+abort "Unsupported certification policy fixture" unless policy.fetch("schema_version") == 1
+pay_date_offset_days = policy.fetch("pay_date_offset_days")
+cutoff_days = policy.fetch("cutoff_days")
 
 populated = {
   organizations: Organization.count,
@@ -29,10 +33,28 @@ pay_date = Date.iso8601(aire.fetch("pay_date"))
 cutoff_at = Time.iso8601(aire.fetch("cutoff_at"))
 previous_end_date = start_date - 1.day
 previous_start_date = previous_end_date.day == 15 ? previous_end_date.beginning_of_month : previous_end_date.change(day: 16)
-previous_pay_date = cutoff_at.to_date - 7.days
+previous_pay_date = previous_end_date + pay_date_offset_days.days
 next_start_date = end_date + 1.day
 next_end_date = next_start_date.day == 16 ? next_start_date.end_of_month : next_start_date.change(day: 15)
-next_pay_date = next_end_date.day == 15 ? next_end_date.end_of_month : next_end_date.next_month.change(day: 15)
+next_pay_date = next_end_date + pay_date_offset_days.days
+# Manual adjustments are off-cycle runs paid when their period ends, not on the
+# next regular payday, so they share the target run's tax year whenever they can.
+manual_pay_date = next_end_date
+unless previous_pay_date.iso8601 == policy.fetch("previous_regular_pay_date") &&
+       cutoff_at.in_time_zone("Pacific/Guam").to_date == previous_pay_date + cutoff_days.days
+  abort "The certification policy and its previous regular payday disagree"
+end
+# The real database clock pins the calendar to the coming weeks, so near a year
+# end these paydays fall in a year whose withholding Payroll refuses until it is
+# approved. Say so here rather than failing mid-certificate.
+unsupported_years = [pay_date, manual_pay_date].map(&:year).uniq.reject do |year|
+  AnnualTaxConfig.supported_withholding_year?(year)
+end
+if unsupported_years.any?
+  abort "Certification needs #{unsupported_years.join(', ')} payroll (paydays #{pay_date} and #{manual_pay_date}), " \
+    "and this Payroll build refuses #{unsupported_years.join(', ')} withholding until it is approved. " \
+    "Rerun once AnnualTaxConfig.supported_withholding_year? allows it."
+end
 
 fixture = ApplicationRecord.transaction do
   organization = Organization.create!(
@@ -76,7 +98,8 @@ fixture = ApplicationRecord.transaction do
     company: company,
     frequency: "semimonthly",
     period_rule: "semimonthly",
-    pay_date_rule: "semimonthly_15th_and_month_end",
+    pay_date_rule: "days_after_period_end",
+    pay_date_offset_days: pay_date_offset_days,
     timezone: "Pacific/Guam",
     source: "operator_confirmed",
     confirmation_status: "confirmed",
@@ -86,9 +109,13 @@ fixture = ApplicationRecord.transaction do
     effective_on: start_date.beginning_of_year,
     payroll_cutoff_days_before: 7,
     time_tracking_cutoff_rule: "after_previous_regular_payday",
-    time_tracking_cutoff_days: 7,
+    time_tracking_cutoff_days: cutoff_days,
     payroll_cutoff_at_minutes: 17 * 60
   )
+  certified_paydays = { previous_end_date => previous_pay_date, end_date => pay_date, next_end_date => next_pay_date }
+  unless certified_paydays.all? { |period_end, payday| schedule.scheduled_pay_date_for(period_end) == payday }
+    abort "The certification paydays do not follow the seeded pay schedule"
+  end
   department = Department.create!(company: company, name: "Certification Operations")
   employee = Employee.create!(
     company: company,
@@ -180,12 +207,12 @@ fixture = ApplicationRecord.transaction do
     source_user_id: aire.fetch("manual_employee_id").to_s, source_user_uuid: aire.fetch("manual_employee_uuid"))
   manual_periods = 3.times.map do |index|
     PayPeriod.create!(company: company, company_pay_schedule: schedule, company_workweek: workweek,
-      start_date: next_start_date, end_date: next_end_date, pay_date: next_pay_date, status: "draft",
+      start_date: next_start_date, end_date: next_end_date, pay_date: manual_pay_date, status: "draft",
       run_purpose: "adjustment", run_purpose_source: "operator_selected",
       notes: "Synthetic manual adjustment #{index + 1}; does not replace the published regular calendar")
   end
   browser_period = PayPeriod.create!(company: company, company_pay_schedule: schedule, company_workweek: workweek,
-    start_date: next_start_date, end_date: next_end_date, pay_date: next_pay_date, status: "draft",
+    start_date: next_start_date, end_date: next_end_date, pay_date: manual_pay_date, status: "draft",
     run_purpose: "adjustment", run_purpose_source: "operator_selected",
     notes: "Reserved draft manual browser acceptance; untouched by the scripted certificate")
   previous_pay_period = PayPeriod.create!(

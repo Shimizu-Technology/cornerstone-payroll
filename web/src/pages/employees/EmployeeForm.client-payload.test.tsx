@@ -214,6 +214,29 @@ describe('Client employee form payload', () => {
     expect(mocks.update).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['sends the loaded birth date back unchanged', { date_of_birth: '1992-05-01' }, '1992-05-01'],
+    ['never sends a blank birth date the server left out', {}, undefined],
+  ])('%s', async (_name, loaded, sent) => {
+    mocks.get.mockResolvedValue({ data: { ...hourly, ...loaded } });
+    view(7);
+    fireEvent.change(await screen.findByLabelText(/^Last Name/), { target: { value: 'Quinata-Cruz' } });
+    submit();
+    await waitFor(() => expect(mocks.update).toHaveBeenCalled());
+    const payload = mocks.update.mock.calls[0][1];
+    expect(payload.last_name).toBe('Quinata-Cruz');
+    expect(payload.date_of_birth).toBe(sent);
+  });
+
+  it('still sends a birth date someone cleared on purpose', async () => {
+    mocks.get.mockResolvedValue({ data: { ...hourly, date_of_birth: '1992-05-01' } });
+    view(7);
+    fireEvent.change(await screen.findByLabelText(/^Date of Birth/i), { target: { value: '' } });
+    submit();
+    await waitFor(() => expect(mocks.update).toHaveBeenCalled());
+    expect(mocks.update.mock.calls[0][1].date_of_birth).toBe('');
+  });
+
   it('prevents clearing a saved legal business name', async () => {
     mocks.company = { id: 1, employee_lifecycle_mode: 'client_managed' };
     mocks.get.mockResolvedValue({ data: business });

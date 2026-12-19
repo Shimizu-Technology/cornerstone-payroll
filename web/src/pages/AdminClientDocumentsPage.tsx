@@ -4,9 +4,11 @@ import { uploadDocumentBatches } from '@/lib/document-upload-batches';
 import { useSearchParams } from 'react-router';
 import { InboxReturnLink } from '@/components/client-portal/InboxReturnLink';
 import { LoadMoreFooter } from '@/components/ui/load-more';
-import type { BoundedListMeta } from '@/services/api';
+import type { AdminClientDocumentListMeta } from '@/services/api';
+import { ClientVisibilityField } from '@/components/documents/ClientVisibilityField';
+import { clientSharing, clientVisibilityLabel, uploadSuccessMessage } from '@/lib/client-document-sharing';
 import { appendUniqueById } from '@/lib/paged-list';
-import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Download, Eye, FileText, FolderOpen, Send, ShieldCheck, Trash2, Users, X } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
@@ -25,6 +27,7 @@ import { useSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapabili
 import { canWriteCompany } from '@/lib/company-write-access';
 import { prepareDocumentPreview } from '@/lib/documentPreview';
 import { adminClientDocumentsApi, adminPortalThreadsApi, employeesApi } from '@/services/api';
+import { appScroller } from '@/lib/app-scroll';
 import type { ClientDocument } from '@/services/api';
 import type { Employee } from '@/types';
 
@@ -49,6 +52,10 @@ function formatFileSize(bytes: number) {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 }
+
+const canAttach = (document: ClientDocument): boolean => (
+  document.client_visibility ? document.client_visibility === 'shared' : document.visible_to_client
+);
 
 async function loadAllEmployees() {
   const employees: Employee[] = [];
@@ -77,7 +84,9 @@ export function AdminClientDocumentsPage() {
   const deepDocumentIdRef = useRef(deepDocumentId);
   useLayoutEffect(() => { deepDocumentIdRef.current = deepDocumentId; }, [deepDocumentId]);
   const [search, setSearch] = useState('');
-  const [documentMeta, setDocumentMeta] = useState<(BoundedListMeta & { employee_linked_count?: number; unique_uploaders_count?: number }) | null>(null);
+  const [documentMeta, setDocumentMeta] = useState<AdminClientDocumentListMeta | null>(null);
+  // Kept across list reloads, so the upload form doesn't flicker while searching.
+  const [sensitiveVisible, setSensitiveVisible] = useState<{ companyId: number | null; value?: boolean }>({ companyId: null });
   const [loadingMore, setLoadingMore] = useState(false);
   const loadVersion = useRef(0);
   const firstPageReady = useRef(false);
@@ -96,6 +105,7 @@ export function AdminClientDocumentsPage() {
   const [uploadProgress, setUploadProgress] = useState('');
   const [category, setCategory] = useState('');
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const { notify } = useFeedback();
   const [success, setSuccess] = useState<string | null>(null);
   const [inboxDocument, setInboxDocument] = useState<ClientDocument | null>(null);
   const [previewDocument, setPreviewDocument] = useState<ClientDocument | null>(null);
@@ -123,9 +133,10 @@ export function AdminClientDocumentsPage() {
       const response = await adminClientDocumentsApi.list({ category, search, page, per_page: 50 });
       if (version !== loadVersion.current) return;
       setDocuments(current => page === 1 ? response.data : appendUniqueById(current, response.data));
-      setMessageDocuments(current => page === 1 ? response.data.filter(document => document.visible_to_client) : appendUniqueById(current, response.data.filter(document => document.visible_to_client)));
+      setMessageDocuments(current => page === 1 ? response.data.filter(canAttach) : appendUniqueById(current, response.data.filter(canAttach)));
       firstPageReady.current = true;
       setDocumentMeta(response.meta);
+      setSensitiveVisible({ companyId: activeCompanyId, value: response.meta?.sensitive_documents_visible });
     } catch (err) {
       if (version === loadVersion.current) {
         if (page === 1) { setDocuments([]); setMessageDocuments([]); }
@@ -134,7 +145,7 @@ export function AdminClientDocumentsPage() {
     } finally {
       if (version === loadVersion.current) { setLoading(false); setLoadingMore(false); }
     }
-  }, [category, search, setError]);
+  }, [activeCompanyId, category, search, setError]);
 
   useEffect(() => {
     setDocumentMeta(null);
@@ -167,6 +178,8 @@ export function AdminClientDocumentsPage() {
     () => documentMeta?.unique_uploaders_count ?? new Set(documents.map((document) => document.uploaded_by_id)).size,
     [documents, documentMeta]
   );
+  const sensitiveSharing = sensitiveVisible.companyId === activeCompanyId ? sensitiveVisible.value : undefined;
+  const shareWithClient = clientSharing(uploadForm.category, sensitiveSharing).canShare && uploadForm.visible_to_client;
   const selectedFiles = uploadForm.files;
   const supportsSingleTitle = selectedFiles.length <= 1;
   const fileKey = (file: File) => {
@@ -198,7 +211,7 @@ export function AdminClientDocumentsPage() {
         category: uploadForm.category,
         ...(uploadForm.employee_id ? { employee_id: uploadForm.employee_id } : {}),
         ...(uploadForm.notes.trim() ? { notes: uploadForm.notes.trim() } : {}),
-        visible_to_client: String(uploadForm.visible_to_client),
+        visible_to_client: String(shareWithClient),
       }, adminClientDocumentsApi.upload,
         (completed, total) => setUploadProgress(`Uploading ${completed} of ${total} files…`));
       setUploadForm((current) => result.failures.length
@@ -206,7 +219,7 @@ export function AdminClientDocumentsPage() {
         : { title: '', category: 'misc', employee_id: '', notes: '', visible_to_client: true, files: [] });
       if (fileInputRef.current) fileInputRef.current.value = '';
       if (result.uploaded.length) {
-        setSuccess(result.uploaded.length === 1 ? 'Document shared successfully' : `${result.uploaded.length} documents shared successfully`);
+        setSuccess(uploadSuccessMessage(result.uploaded.length, shareWithClient));
         await load();
       }
       if (result.failures.length) setError(result.failures.map((failure) => `${failure.file.name}: ${failure.message}`).join('\n'));
@@ -255,7 +268,7 @@ export function AdminClientDocumentsPage() {
 
   useEffect(() => {
     if (!deepDocumentId) return;
-    pageRef.current?.closest('main')?.scrollTo({ top: 0, behavior: 'instant' });
+    appScroller(pageRef.current).scrollTo?.({ top: 0, behavior: 'instant' });
     let active = true;
     const lookup = ++previewVersion.current;
     void adminClientDocumentsApi.get(deepDocumentId).then(response => {
@@ -273,6 +286,7 @@ export function AdminClientDocumentsPage() {
       const response = await adminClientDocumentsApi.review(id);
       setInboxDocument(current => current?.id === id && deepDocumentIdRef.current === id ? response.data : current);
       window.dispatchEvent(new Event('portal-work-changed'));
+      notify({ tone: 'success', message: 'Document marked reviewed.' });
     } catch (error) {
       if (deepDocumentIdRef.current === id) setError(error instanceof Error ? error.message : 'Could not mark reviewed');
     }
@@ -311,7 +325,7 @@ export function AdminClientDocumentsPage() {
 
   return (
     <div ref={pageRef}>
-      <Header title="Client Documents" description="Review files uploaded through the client portal." />
+      <Header title="Documents" description="Review files uploaded through the client portal." />
 
       <div className="space-y-6 p-4 sm:p-6 lg:p-8">
         <InboxReturnLink />
@@ -362,7 +376,10 @@ export function AdminClientDocumentsPage() {
               </div>
               <div>
                 <label htmlFor={`${fieldId}-category`} className="mb-1 block text-sm font-medium text-neutral-700">Category</label>
-                <Select id={`${fieldId}-category`} value={uploadForm.category} onChange={(event) => setUploadForm((current) => ({ ...current, category: event.target.value }))}>
+                <Select id={`${fieldId}-category`} value={uploadForm.category} onChange={(event) => {
+                  const next = event.target.value;
+                  setUploadForm((current) => ({ ...current, category: next, visible_to_client: clientSharing(next, sensitiveSharing).startsShared }));
+                }}>
                   {documentCategories.filter((option) => option.value).map((option) => (
                     <option key={option.value} value={option.value}>{option.label}</option>
                   ))}
@@ -377,14 +394,9 @@ export function AdminClientDocumentsPage() {
                   ))}
                 </Select>
               </div>
-              <label className="flex items-center gap-2 rounded-lg border border-neutral-200 px-3 py-2 text-sm text-neutral-700">
-                <input
-                  type="checkbox"
-                  checked={uploadForm.visible_to_client}
-                  onChange={(event) => setUploadForm((current) => ({ ...current, visible_to_client: event.target.checked }))}
-                />
-                Visible to client
-              </label>
+              <ClientVisibilityField label="Visible to client" className="md:pt-6"
+                category={uploadForm.category} sensitiveVisible={sensitiveSharing} checked={uploadForm.visible_to_client}
+                onChange={(checked) => setUploadForm((current) => ({ ...current, visible_to_client: checked }))} />
               <div className="md:col-span-2">
                 <label htmlFor={`${fieldId}-notes`} className="mb-1 block text-sm font-medium text-neutral-700">Notes</label>
                 <Textarea
@@ -487,6 +499,7 @@ export function AdminClientDocumentsPage() {
                           <p className="mt-1 break-all text-sm text-neutral-500">{document.file_name} · {formatFileSize(document.file_size)}</p>
                           <div className="mt-4 grid grid-cols-2 gap-3">
                             <MobileField label="Category" value={categoryLabel(document.category)} />
+                            <MobileField label="Client access" value={clientVisibilityLabel(document)} />
                             <MobileField label="Employee" value={document.employee_name || 'General'} />
                             <MobileField label="Uploaded by" value={document.uploaded_by_name || '—'} />
                             <MobileField label="Uploaded" value={formatGuamDateTime(document.created_at)} />
@@ -537,7 +550,10 @@ export function AdminClientDocumentsPage() {
                           <p className="text-xs text-gray-500">{document.file_name} · {formatFileSize(document.file_size)}</p>
                         </div>
                       </TableCell>
-                      <TableCell>{categoryLabel(document.category)}</TableCell>
+                      <TableCell>
+                        {categoryLabel(document.category)}
+                        <p className="text-xs text-neutral-500">{clientVisibilityLabel(document)}</p>
+                      </TableCell>
                       <TableCell>{document.employee_name || 'General company document'}</TableCell>
                       <TableCell>{document.uploaded_by_name || '—'}</TableCell>
                       <TableCell className="max-w-xs whitespace-pre-wrap text-sm text-neutral-600">{document.notes || '—'}</TableCell>

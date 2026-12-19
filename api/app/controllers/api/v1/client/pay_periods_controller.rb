@@ -52,6 +52,8 @@ module Api
             end
           end
           render json: { payroll_review: PayrollReview::PackagePresenter.call(review_package, include_notification_status: true) }
+        rescue PayrollReview::RevisionService::TimeChangedError => e
+          render json: { error: PayrollReview::RevisionService::TimeChangedError::CLIENT_MESSAGE, code: e.code }, status: :conflict
         rescue PayrollReview::RevisionService::StaleRevisionError => e
           render json: { error: e.message, code: "stale_payroll_review_revision" }, status: :unprocessable_entity
         rescue PayrollReview::RevisionService::Error => e
@@ -118,7 +120,8 @@ module Api
           return unless entry
 
           PayrollSubmissions::Serializer.new(current_user: current_user, catalog: catalog).summary(entry)
-            .slice(:ref, :start_date, :end_date, :pay_date, :review_pay_period_id, :client_payroll_status)
+            .slice(:ref, :start_date, :end_date, :pay_date, :review_pay_period_id, :client_payroll_status,
+              :client_state, :pay_date_expected, :opens_on)
         end
 
         def current_preview_package!

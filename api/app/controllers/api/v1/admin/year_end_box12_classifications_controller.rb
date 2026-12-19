@@ -10,7 +10,8 @@ module Api
           data = YearEnd::Box12Classifications::Workspace.new(
             company: current_company,
             year: year,
-            user: current_user
+            user: current_user,
+            include_proposals: true
           ).call
           render json: { data: data }
         rescue ArgumentError => e
@@ -30,7 +31,8 @@ module Api
             :qualified_overtime_compensation,
             :classification_method,
             :evidence_reference,
-            :expected_source_digest
+            :expected_source_digest,
+            :expected_proposal_digest
           )
           year = parse_year!(input[:tax_year])
           record = YearEnd::Box12Classifications::Recorder.new(

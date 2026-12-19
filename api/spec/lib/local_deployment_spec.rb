@@ -60,9 +60,16 @@ RSpec.describe LocalDeployment do
     end
 
     it "refuses remote credentials" do
-      %w[RESEND_API_KEY R2_ACCESS_KEY_ID OPENROUTER_API_KEY].each do |name|
+      %w[
+        RESEND_API_KEY R2_ACCESS_KEY_ID BACKUP_S3_ACCESS_KEY_ID OPENROUTER_API_KEY
+        TAX_DOCUMENTS_BUCKET TAX_STORAGE_ACCESS_KEY_ID TAX_BACKUP_S3_BUCKET TAX_BACKUP_S3_ACCESS_KEY_ID
+        UPLOAD_SCAN_BUCKET UPLOAD_SCAN_ACCESS_KEY_ID UPLOAD_SCAN_CLAMAV_HOST
+      ].each do |name|
         expect { described_class.validate!(env: local_env.merge(name => "x")) }.to raise_error(LocalDeployment::ConfigurationError, /Remove #{name}/)
       end
+      expect { described_class.validate!(env: local_env.merge("UPLOAD_SCANNER" => "guardduty")) }
+        .to raise_error(LocalDeployment::ConfigurationError, /UPLOAD_SCANNER/)
+      expect(described_class.validate!(env: local_env.merge("UPLOAD_SCANNER" => "noop"))).to be(true)
     end
 
     it "refuses a non-development Clerk instance" do
@@ -227,6 +234,16 @@ RSpec.describe LocalDeployment do
       expect(described_class.outbound_allowed?("cornerstone-payroll.onrender.com", 443, true, env: local_env)).to be(false)
     end
 
+    it "refuses Clerk too in ops/local-prod's Clerk stub mode (LOCAL_CLERK_MODE=stub)" do
+      stub_env = local_env.merge("LOCAL_CLERK_MODE" => "stub")
+      expect(described_class.validate!(env: stub_env)).to be(true)
+      expect(described_class.outbound_allowed?("api.clerk.com", 443, true, env: stub_env)).to be(false)
+      expect(described_class.outbound_allowed?("example-local-1.clerk.accounts.dev", 443, true, env: stub_env)).to be(false)
+      expect(described_class.outbound_allowed?("employee-api.cornerstone.localhost", 8443, true, env: stub_env)).to be(true)
+      expect { described_class.validate!(env: local_env.merge("LOCAL_CLERK_MODE" => "off")) }
+        .to raise_error(described_class::ConfigurationError, /LOCAL_CLERK_MODE must be stub or unset/)
+    end
+
     it "blocks real Net::HTTP requests before opening a socket" do
       # WebMock replaces Net::HTTP after boot; exercise the guarded class.
       WebMock.disable!
@@ -266,13 +283,14 @@ RSpec.describe LocalDeployment do
             options: { idempotency_key: "key-1" })
           expect(response).to include("local_captured" => true)
 
-          files = Dir.children(dir)
-          expect(files).to eq([ "#{response.fetch('id')}.json" ])
-          path = File.join(dir, files.first)
+          expect(Dir.children(dir)).to contain_exactly("#{response.fetch('id')}.json", "attachments", "events.jsonl")
+          path = File.join(dir, "#{response.fetch('id')}.json")
           expect(File.stat(path).mode & 0o777).to eq(0o600)
           message = JSON.parse(File.read(path))
           expect(message).to include("to" => [ "employee@example.test" ], "subject" => "Invite", "html" => "<p>Hi</p>", "idempotency_key" => "key-1")
-          expect(message["attachments"]).to eq([ { "filename" => "stub.pdf", "bytes" => 3 } ])
+          expect(message["attachments"]).to eq([ { "filename" => "stub.pdf", "bytes" => 3, "sha256" => Digest::SHA256.hexdigest("PDF"),
+            "path" => "attachments/#{response.fetch('message_id')}/#{response.fetch('id')}-0-stub.pdf" } ])
+          expect(File.binread(File.join(dir, message["attachments"].first["path"]))).to eq("PDF")
         end
       end
     end
@@ -280,7 +298,9 @@ RSpec.describe LocalDeployment do
     it "counts byte-array attachments by length" do
       Dir.mktmpdir do |dir|
         response = described_class.capture_mail!({ to: [ "a@example.test" ], attachments: [ { filename: "w2.pdf", content: "PDF!".bytes } ] }, env: local_env.merge("LOCAL_MAIL_CAPTURE_DIR" => dir))
-        expect(JSON.parse(File.read(File.join(dir, "#{response['id']}.json")))["attachments"]).to eq([ { "filename" => "w2.pdf", "bytes" => 4 } ])
+        attachment = JSON.parse(File.read(File.join(dir, "#{response['id']}.json")))["attachments"].sole
+        expect(attachment).to include("filename" => "w2.pdf", "bytes" => 4, "sha256" => Digest::SHA256.hexdigest("PDF!"))
+        expect(File.binread(File.join(dir, attachment["path"]))).to eq("PDF!")
       end
     end
 
@@ -290,7 +310,7 @@ RSpec.describe LocalDeployment do
           mail = Mail.new { to "employee@example.test"; from "payroll@example.test"; subject "Your W-2"; body "Ready" }
           expect(Resend::Emails).not_to receive(:send)
           mail.deliver
-          message = JSON.parse(File.read(File.join(dir, Dir.children(dir).first)))
+          message = JSON.parse(File.read(Dir[File.join(dir, "local-*.json")].sole))
           expect(message).to include("to" => [ "employee@example.test" ], "subject" => "Your W-2", "text" => "Ready")
         end
       end

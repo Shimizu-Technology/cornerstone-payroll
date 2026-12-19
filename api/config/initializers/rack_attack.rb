@@ -27,6 +27,8 @@ class Rack::Attack
   # The one auth route a client subdomain calls (the employee app's /auth/me).
   TENANT_AUTH_PATH = %r{\A/api/v1/auth/me/?\z}
   EMPLOYEE_PATH = %r{\A/api/v1/employee(?:/|\.[^/]+\z|\z)}
+  INTERNAL_PATH = %r{\A/api/v1/internal(?:/|\z)}
+  INTERNAL_TAX_STAFF_VERIFY_PATH = %r{\A/api/v1/internal/tax_staff_access/verify/?\z}
   CLERK_SESSION_PATTERN = /\Asess_[A-Za-z0-9]{1,64}\z/
   BEARER_TOKEN = /\ABearer ([A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{1,4096}\.[A-Za-z0-9_-]{1,2048})\z/
 
@@ -85,10 +87,18 @@ class Rack::Attack
   throttle("api/ip", limit: ENV.fetch("API_THROTTLE_LIMIT", 300).to_i, period: 1.minute) do |request|
     path = throttle_path(request)
     if (path == "/api" || path.start_with?("/api/")) &&
+        !INTERNAL_PATH.match?(path) &&
         !employee_session_traffic?(request) &&
         !public_install_asset_path?(path)
       throttle_ip(request)
     end
+  end
+
+  # Server-to-server Tax staff verification (#866): Tax calls from one outbound
+  # IP, so /api/v1/internal/ bypasses api/ip (300/min) and uses a generous
+  # internal ceiling instead.
+  throttle("internal_tax_staff_verify/ip", limit: ENV.fetch("INTERNAL_TAX_STAFF_VERIFY_THROTTLE_LIMIT", 3000).to_i, period: 1.minute) do |request|
+    throttle_ip(request) if INTERNAL_TAX_STAFF_VERIFY_PATH.match?(throttle_path(request))
   end
 
   # The early, unauthenticated backstop for every session-keyed employee and
@@ -115,6 +125,10 @@ class Rack::Attack
 
   throttle("tenant_branding/ip", limit: 120, period: 1.minute) do |request|
     throttle_ip(request) if TenantSubdomainRegistry::BRANDING_PATH.match?(throttle_path(request))
+  end
+
+  throttle("tax_portal_branding/ip", limit: 120, period: 1.minute) do |request|
+    throttle_ip(request) if TaxPortalOriginRegistry::BRANDING_PATH.match?(throttle_path(request))
   end
 
   # Dedicated buckets for PWA install assets so ~60 employees on one restaurant
@@ -146,6 +160,34 @@ class Rack::Attack
   throttle("worker_statements/pdf", limit: ENV.fetch("WORKER_STATEMENT_PDF_THROTTLE_LIMIT", 20).to_i, period: 1.minute) do |request|
     match = WORKER_STATEMENTS_PATH.match(throttle_path(request))
     "#{throttle_ip(request)}:#{match[1].downcase}" if match && match[2]
+  end
+
+  # Site pin place search (p3.03) proxies a public geocoder; keep each
+  # administrator's browser well inside its usage policy.
+  PLACE_SEARCH_PATH = %r{\A/api/v1/(?:admin|client)/timekeeping_location_rules/place_search/?\z}
+
+  throttle("place_search/ip", limit: 20, period: 1.minute) do |request|
+    throttle_ip(request) if PLACE_SEARCH_PATH.match?(throttle_path(request))
+  end
+
+  # Legacy Tax URL redirector (p4.06): a person follows a bookmark or two; a
+  # bot walking legacy IDs is held to this per-IP ceiling.
+  throttle("legacy_tax_redirect/ip", limit: ENV.fetch("LEGACY_TAX_REDIRECT_THROTTLE_LIMIT", 30).to_i, period: 1.minute) do |request|
+    throttle_ip(request) if TaxMigration::LegacyRedirect::PATH.match?(throttle_path(request))
+  end
+
+  # Public Website forms (#988): a person sends a handful of messages; a bot
+  # sends many. Both limits are per IP across every site.
+  def self.website_form_post?(request)
+    request.post? && WebsiteHostRegistry::PUBLIC_FORMS_PATH.match?(throttle_path(request))
+  end
+
+  throttle("website_forms/ip", limit: ENV.fetch("WEBSITE_FORM_THROTTLE_LIMIT", 5).to_i, period: 1.minute) do |request|
+    throttle_ip(request) if website_form_post?(request)
+  end
+
+  throttle("website_forms/ip_hourly", limit: ENV.fetch("WEBSITE_FORM_HOURLY_THROTTLE_LIMIT", 20).to_i, period: 1.hour) do |request|
+    throttle_ip(request) if website_form_post?(request)
   end
 
   EMPLOYEE_ACTIVATION_PATH = %r{\A/api/v1/employee/(?:activate|activation|invites|invitations|links/(?:claim|reactivate))(?:[/.]|\z)}
@@ -210,7 +252,7 @@ class Rack::Attack
   end
 
   W9_CREDENTIAL = /\A[A-Za-z0-9_-]{43}\z/
-  W9_INVITE_OTP_PATH = %r{\A/api/v1/public/w9_invites/(send_otp|verify_otp)/?\z}
+  W9_LINK_PATH = %r{\A/api/v1/public/w9_invites/(exchange|send_otp|verify_otp|not_meant_for_me)/?\z}
   W9_TIN_PATH = %r{\A/api/v1/(public/w9_invites|employee/w9)/(preview|sign)/?\z}
   ASSISTED_W4_PATH = %r{\A/api/v1/assisted_w4/sessions/(redeem|ack|abort|step|sign|cancel)/?\z}
 
@@ -226,14 +268,18 @@ class Rack::Attack
     end
   end
 
-  %w[send_otp verify_otp].each do |action|
-    throttle("w9/#{action}_ip", limit: action == "send_otp" ? 25 : 40, period: 15.minutes) do |request|
-      throttle_ip(request) if request.post? && throttle_path(request)[W9_INVITE_OTP_PATH, 1] == action
+  { "exchange" => 60, "send_otp" => 25, "verify_otp" => 40, "not_meant_for_me" => 40 }.each do |action, limit|
+    throttle("w9/#{action}_ip", limit: limit, period: 15.minutes) do |request|
+      throttle_ip(request) if request.post? && throttle_path(request)[W9_LINK_PATH, 1] == action
     end
+  end
 
-    throttle("w9/#{action}_invite", limit: action == "send_otp" ? 5 : 10, period: 15.minutes) do |request|
-      if request.post? && throttle_path(request)[W9_INVITE_OTP_PATH, 1] == action
-        token = request.get_header("HTTP_X_W9_INVITE_TOKEN").to_s[W9_CREDENTIAL]
+  # Opening the link again starts a new link session, so the limits on one
+  # invite (codes sent, wrong codes) are W9InviteService's, on the invite row.
+  { "send_otp" => 5, "verify_otp" => 10 }.each do |action, limit|
+    throttle("w9/#{action}_session", limit: limit, period: 15.minutes) do |request|
+      if request.post? && throttle_path(request)[W9_LINK_PATH, 1] == action
+        token = request.get_header("HTTP_X_W9_LINK_SESSION").to_s[W9_CREDENTIAL]
         Digest::SHA256.hexdigest(token) if token
       end
     end
@@ -261,6 +307,20 @@ class Rack::Attack
     throttle_ip(request) if employee_activation?(request)
   end
 
+  # The password step of a phone sign-in. The limits that count are in
+  # EmployeeLinks::PhoneSignInAttempts, shared by every process; these stop a
+  # flood from one network early and bound the threads its refusals hold. A
+  # shift signing in on one Wi-Fi stays under them.
+  EMPLOYEE_PHONE_SIGN_IN_PATH = %r{\A/api/v1/employee/phone_sign_in(?:[/.]|\z)}
+
+  throttle("employee/phone_sign_in_ip", limit: 100, period: 15.minutes) do |request|
+    EmployeeLinks::PhoneSignInAttempts.network(throttle_ip(request)) if request.post? && EMPLOYEE_PHONE_SIGN_IN_PATH.match?(throttle_path(request))
+  end
+
+  throttle("employee/phone_sign_in_burst", limit: 20, period: 1.minute) do |request|
+    EmployeeLinks::PhoneSignInAttempts.network(throttle_ip(request)) if request.post? && EMPLOYEE_PHONE_SIGN_IN_PATH.match?(throttle_path(request))
+  end
+
   throttle("employee/activation_token", limit: 5, period: 15.minutes) do |request|
     request.env["payroll.activation_token_digest"]
   end
@@ -286,6 +346,55 @@ class Rack::Attack
     throttle_ip(request) if KIOSK_PATH.match?(throttle_path(request))
   end
 
+  # Kiosk sign-in (spec 8.9), on top of kiosk/ip. The device key is a digest
+  # of the paired device token, so the throttle store never holds the token.
+  KIOSK_SESSIONS_PATH = %r{\A/api/v1/kiosk/sessions/?\z}
+
+  def self.kiosk_sign_in?(request)
+    request.post? && KIOSK_SESSIONS_PATH.match?(throttle_path(request))
+  end
+
+  def self.kiosk_device_digest(request)
+    token = request.get_header("HTTP_X_KIOSK_DEVICE_TOKEN").to_s.strip
+    "kiosk-device:#{Digest::SHA256.hexdigest(token)}" if token.present?
+  end
+
+  throttle("kiosk/sessions/device", limit: 12, period: 1.minute) do |request|
+    kiosk_device_digest(request) if kiosk_sign_in?(request)
+  end
+
+  throttle("kiosk/sessions/ip", limit: 30, period: 1.minute) do |request|
+    throttle_ip(request) if kiosk_sign_in?(request)
+  end
+
+  # Emailed pay stub links (#880): the token is the only credential, so a
+  # caller gets a few tries a minute, not enough to guess one.
+  throttle("statement_links/ip", limit: 20, period: 1.minute) do |request|
+    throttle_ip(request) if TenantSubdomainRegistry::STATEMENT_LINK_PATH.match?(throttle_path(request))
+  end
+
+  # Staged Public Personal Tax Intake (#987): anonymous submissions per IP
+  # (a walk-in kiosk shares the office IP), uploads per IP and per upload
+  # token (a digest, so the store never holds the token).
+  def self.tax_intake_post?(request)
+    request.post? && WebsiteHostRegistry::TAX_INTAKE_PATH.match?(throttle_path(request))
+  end
+
+  throttle("tax_intake/submissions_ip", limit: ENV.fetch("TAX_INTAKE_SUBMISSION_THROTTLE_LIMIT", 30).to_i, period: 1.hour) do |request|
+    throttle_ip(request) if tax_intake_post?(request) && !throttle_path(request).include?("/documents")
+  end
+
+  throttle("tax_intake/uploads_ip", limit: ENV.fetch("TAX_INTAKE_UPLOAD_THROTTLE_LIMIT", 120).to_i, period: 15.minutes) do |request|
+    throttle_ip(request) if tax_intake_post?(request) && throttle_path(request).include?("/documents")
+  end
+
+  throttle("tax_intake/uploads_token", limit: 30, period: 15.minutes) do |request|
+    if tax_intake_post?(request) && throttle_path(request).include?("/documents")
+      token = request.get_header("HTTP_X_TAX_INTAKE_UPLOAD_TOKEN").to_s
+      Digest::SHA256.hexdigest(token) if token.present? && token.length <= TaxIntakeUploadToken::MAX_LENGTH
+    end
+  end
+
   # Public dependency probe: throttle per IP so an external caller cannot force
   # repeated database/cache checks (especially on the smaller employee pool).
   # Keep /up completely untouched for load-balancer liveness checks.
@@ -309,6 +418,16 @@ class Rack::Attack
         headers["access-control-allow-credentials"] = "true"
         headers["access-control-expose-headers"] = PayrollCors::EXPOSED_HEADERS.join(", ")
       end
+    elsif TaxPortalOriginRegistry.portal_origin?(origin) && PayrollCors.tax_portal_origin_allowed?(origin, request.env)
+      headers["access-control-allow-origin"] = origin
+      headers["access-control-allow-credentials"] = "true"
+      headers["access-control-expose-headers"] = PayrollCors::EXPOSED_HEADERS.join(", ")
+    elsif PayrollCors.website_form_origin_allowed?(origin, request.env)
+      headers["access-control-allow-origin"] = origin
+    elsif PayrollCors.public_tax_intake_origin_allowed?(origin, request.env)
+      # The shared public-host snapshot, never a query per visitor hostname.
+      headers["access-control-allow-origin"] = origin
+      headers["access-control-expose-headers"] = "Retry-After"
     end
 
     headers

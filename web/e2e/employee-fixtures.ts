@@ -155,13 +155,15 @@ export async function mockEmployeeApi(page: Page, mock: EmployeeMock = {}): Prom
     const body = request.postData() ? JSON.parse(request.postData()!) : null;
     log.requests.push({ method, path, headers: request.headers(), body });
     const verified = request.headers().authorization === 'Bearer dev-preview-token-verified';
-    const needsStepUp = method !== 'GET' && path !== '/employee/activation';
+    const needsStepUp = method !== 'GET' && !['/employee/activation', '/employee/phone_sign_in'].includes(path);
     // Like EmployeeLinkCheckParams: the invite check is read from the body only.
     if (['/employee/activation', '/employee/links/claim', '/employee/links/reactivate'].includes(path) && ['token', 'code', 'date_of_birth', 'ssn_last4'].some((field) => url.searchParams.has(field))) {
       return json(route, { error: 'Invalid activation request' }, 400);
     }
     if (needsStepUp && !verified) return json(route, REVERIFY, 403);
 
+    // Before any session: a one-use ticket, then the texted code.
+    if (path === '/employee/phone_sign_in') return json(route, method === 'POST' ? { ticket: 'preview-ticket' } : { available: false });
     if (path === '/employee/links') return json(route, mock.links ?? { links: [coralLink] });
     if (path === '/employee/context') return json(route, mock.context ?? context);
     if (path === '/employee/statements') {

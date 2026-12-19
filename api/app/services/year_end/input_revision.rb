@@ -41,6 +41,8 @@ module YearEnd
           "payroll_history_review_items.company_id", "payroll_history_review_items"),
         payroll_item_fica_basis_proofs: stamps(PayrollItemFicaBasisProof.where(company_id: company_ids, tax_year: year),
           "payroll_item_fica_basis_proofs.company_id", "payroll_item_fica_basis_proofs", timestamp_column: "created_at"),
+        tin_match_results: stamps(EmployeeTinMatchResult.where(company_id: company_ids),
+          "employee_tin_match_results.company_id", "employee_tin_match_results", timestamp_column: "created_at"),
         deductions: stamps(PayrollItemDeduction.joins(payroll_item: :pay_period).merge(items), "payroll_items.company_id", "payroll_item_deductions"),
         field_entries: stamps(PayrollItemFieldEntry.joins(payroll_item: :pay_period).merge(items), "payroll_items.company_id", "payroll_item_field_entries"),
         deduction_types: stamps(DeductionType.where(company_id: company_ids), "deduction_types.company_id", "deduction_types"),

@@ -107,6 +107,8 @@ RSpec.describe DemoCompany::ConvertToFlag do
       if company_ids.any?
         c_list = company_ids.join(",")
         %w[
+          w2c_correction_items w2c_correction_batches
+          form_941x_corrections agency_notice_documents agency_notice_events agency_notices company_module_switches
           employee_documents payroll_item_earnings payroll_item_deductions payroll_item_field_entries
           payroll_items pay_periods payroll_filing_events payroll_filing_records payroll_filing_responsibilities
           payroll_liability_entries payroll_liability_postings non_employee_checks time_tracking_sources
@@ -389,6 +391,162 @@ RSpec.describe DemoCompany::ConvertToFlag do
           } ])
         end
       }.to raise_error(ActiveRecord::StatementInvalid, /time_tracking_sources cannot belong to a demo company/)
+    end
+
+    it "blocks demo legacy revert when only a rejected/superseded original or amendment filing record exists" do
+      result = described_class.new(organization: organization, actor: admin, company_ids: [ old_demo.id ], dry_run: false).call
+      conversion_id = result.conversion_ids.fetch(old_demo.id)
+      old_demo.reload
+
+      ApplicationRecord.transaction do
+        rejected_original = PayrollFilingRecord.create!(
+          company: old_demo,
+          filing_type: "w1",
+          tax_year: 2026,
+          quarter: 3,
+          filing_kind: "original",
+          sequence_number: 1,
+          lineage_preserved: true,
+          status: "rejected",
+          submitted_at: 2.hours.ago,
+          resolved_at: 1.hour.ago,
+          confirmation_number: "DEMO-REJ-1",
+          source_fingerprint: "a" * 64
+        )
+        rejected_original.update!(superseded_at: 30.minutes.ago)
+        PayrollFilingRecord.create!(
+          company: old_demo,
+          filing_type: "w1",
+          tax_year: 2026,
+          quarter: 3,
+          filing_kind: "original",
+          sequence_number: 2,
+          lineage_preserved: true,
+          supersedes_filing_record: rejected_original,
+          status: "rejected",
+          submitted_at: 25.minutes.ago,
+          resolved_at: 20.minutes.ago,
+          confirmation_number: "DEMO-REJ-2",
+          source_fingerprint: "c" * 64
+        )
+      end
+      PayrollFilingRecord.create!(
+        company: old_demo,
+        filing_type: "w1",
+        tax_year: 2026,
+        quarter: 2,
+        filing_kind: "amendment",
+        sequence_number: 1,
+        lineage_preserved: true,
+        external_original_reference: { provider_label: "Prior Provider", confirmation_number: "PRIOR-DEMO-Q2", original_filed_on: "2026-07-15" },
+        status: "submitted",
+        submitted_at: 15.minutes.ago,
+        confirmation_number: "DEMO-AMEND-1",
+        source_fingerprint: "b" * 64
+      )
+
+      with_write_maintenance(true) do
+        expect {
+          DemoCompany::RevertToLegacyShape.new(
+            organization: organization, actor: admin, conversion_id: conversion_id, dry_run: false
+          ).call
+        }.to raise_error(DemoCompany::RevertToLegacyShape::Refused, /post-conversion/)
+      end
+    end
+
+    it "blocks demo legacy revert in both the service and SQL function when agency_notices exist" do
+      result = described_class.new(organization: organization, actor: admin, company_ids: [ old_demo.id ], dry_run: false).call
+      conversion_id = result.conversion_ids.fetch(old_demo.id)
+      old_demo.reload
+
+      ModuleSwitch.turn_on_for_demo!(old_demo, AgencyNotice::SWITCH_KEY, actor: admin, expected_id: nil)
+      AgencyNotices::NoticeService.new(actor: admin).create!(
+        company: old_demo,
+        attributes: {
+          agency: "irs",
+          notice_code: "CP161",
+          title: "Demo Form 941 penalty notice",
+          notice_date: PayrollBusinessClock.today - 5,
+          received_on: PayrollBusinessClock.today - 2
+        }
+      )
+
+      with_write_maintenance(true) do
+        expect {
+          DemoCompany::RevertToLegacyShape.new(
+            organization: organization, actor: admin, conversion_id: conversion_id, dry_run: false
+          ).call
+        }.to raise_error(DemoCompany::RevertToLegacyShape::Refused, /agency notice/)
+      end
+
+      expect {
+        ApplicationRecord.transaction do
+          ApplicationRecord.connection.select_value(
+            "SELECT revert_demo_company_to_legacy_shape(#{conversion_id}, #{admin.id}, true, NOW())"
+          )
+        end
+      }.to raise_error(ActiveRecord::StatementInvalid, /agency notice/)
+    end
+
+    it "blocks demo legacy revert in both the service and SQL function when Form 941-X corrections exist" do
+      result = described_class.new(organization: organization, actor: admin, company_ids: [ old_demo.id ], dry_run: false).call
+      conversion_id = result.conversion_ids.fetch(old_demo.id)
+      old_demo.reload
+
+      ModuleSwitch.turn_on_for_demo!(old_demo, Form941xCorrection::SWITCH_KEY, actor: admin, expected_id: nil)
+      Form941x::CorrectionService.new(actor: admin).create!(
+        company: old_demo,
+        attributes: {
+          tax_year: PayrollBusinessClock.today.year - 1,
+          quarter: 4,
+          process_type: "underreported",
+          line_values: { "line_8_ss_wages" => { "corrected" => "1100", "previously_reported" => "1000" } }
+        }
+      )
+
+      with_write_maintenance(true) do
+        expect {
+          DemoCompany::RevertToLegacyShape.new(
+            organization: organization, actor: admin, conversion_id: conversion_id, dry_run: false
+          ).call
+        }.to raise_error(DemoCompany::RevertToLegacyShape::Refused, /Form 941-X correction/)
+      end
+
+      expect {
+        ApplicationRecord.transaction do
+          ApplicationRecord.connection.select_value(
+            "SELECT revert_demo_company_to_legacy_shape(#{conversion_id}, #{admin.id}, true, NOW())"
+          )
+        end
+      }.to raise_error(ActiveRecord::StatementInvalid, /Form 941-X correction/)
+    end
+
+    it "blocks demo legacy revert in both the service and SQL function when W-2c correction batches exist" do
+      result = described_class.new(organization: organization, actor: admin, company_ids: [ old_demo.id ], dry_run: false).call
+      conversion_id = result.conversion_ids.fetch(old_demo.id)
+      old_demo.reload
+
+      ModuleSwitch.turn_on_for_demo!(old_demo, W2cCorrectionBatch::SWITCH_KEY, actor: admin, expected_id: nil)
+      W2c::BatchService.new(actor: admin).create!(
+        company: old_demo,
+        attributes: { tax_year: 2025, target_agencies: %w[ssa drt], reason_summary: "Demo Box 3 correction" }
+      )
+
+      with_write_maintenance(true) do
+        expect {
+          DemoCompany::RevertToLegacyShape.new(
+            organization: organization, actor: admin, conversion_id: conversion_id, dry_run: false
+          ).call
+        }.to raise_error(DemoCompany::RevertToLegacyShape::Refused, /W-2c correction/)
+      end
+
+      expect {
+        ApplicationRecord.transaction do
+          ApplicationRecord.connection.select_value(
+            "SELECT revert_demo_company_to_legacy_shape(#{conversion_id}, #{admin.id}, true, NOW())"
+          )
+        end
+      }.to raise_error(ActiveRecord::StatementInvalid, /W-2c correction/)
     end
   end
 

@@ -15,7 +15,8 @@ module DemoCompany
   # Safe to run again (a finished run is a no-op), safe if interrupted (each
   # step and period resumes), and serialized per organization. It writes only
   # to demo companies, creates no logins, sends no email and leaves every
-  # employee-app switch off.
+  # employee-app switch off. Inside an enforced organization each demo
+  # employer gets the demo plan (Entitlements) before anything is seeded.
   class Seed
     class Refused < StandardError; end
 
@@ -85,7 +86,10 @@ module DemoCompany
         end
         companies.each { |company| company_scope(company) { apply_company_profile!(company) } }
         kitchen = companies.find { |company| fixture_key(company) == Roster::KITCHEN }
-        company_scope(kitchen) { seed_quickbooks_history!(kitchen) }
+        company_scope(kitchen) do
+          seed_quickbooks_history!(kitchen)
+          Timekeeping::KioskSettings.ensure_demo_pin_only!(kitchen)
+        end
         companies.each { |company| company_scope(company) { seed_native_payroll!(company) } }
         if @include_lifecycle_showcase
           market = system_scope { ensure_company!(LIFECYCLE_COMPANY) }
@@ -149,6 +153,7 @@ module DemoCompany
         end
       end
       demo!(company)
+      Entitlements.ensure!(company, actor: actor)
       company
     end
 
@@ -432,15 +437,20 @@ module DemoCompany
 
     # Returns true when the period was committed by this run.
     def run_and_commit!(period, employees, period_spec)
-      ApplicationRecord.transaction do
+      ModuleSwitch.with_open_locks(
+        period.company,
+        ModuleSwitch::PAYROLL_LIFECYCLE_LOCK_KEYS,
+        organization_lock: "FOR SHARE"
+      ) do |locked|
+        locked_company = locked.fetch(:company)
         period.lock!
-        demo!(period.company)
+        demo!(locked_company)
         next false if period.committed? || period.voided? || !period.status.in?(%w[draft calculated approved])
 
         # An approved period resumed after an interruption only needs its commit.
         calculate_period!(period, employees, period_spec) if period.draft? || period.calculated?
         PayPeriodLifecycleService.new(pay_period: period.reload, actor: actor).commit!(
-          expected_next_check_number: period.company.reload.next_check_number
+          expected_next_check_number: locked_company.reload.next_check_number
         )
         true
       end

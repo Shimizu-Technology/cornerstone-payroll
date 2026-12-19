@@ -323,7 +323,11 @@ RSpec.describe "Demo employee journey", :portal_notifications, type: :request do
     it "can't be turned into staff, a client or a live employee login on the Users screen" do
       worker
       sign_in_admin
-      %w[org_admin admin accountant manager client].each do |role|
+      # Only a super admin grants org_admin, so that refusal comes first.
+      patch "/api/v1/admin/users/#{worker.id}", params: { user: { role: "org_admin" } }
+      expect(response).to have_http_status(:forbidden), response.body
+      expect(response.parsed_body).to eq("error" => "Cannot assign that role")
+      %w[admin accountant manager client].each do |role|
         patch "/api/v1/admin/users/#{worker.id}", params: { user: { role: role } }
         expect(response).to have_http_status(:unprocessable_entity), "#{role}: #{response.body}"
         expect(response.body).to include("can't be changed for this login")
@@ -480,6 +484,36 @@ RSpec.describe "Demo employee journey", :portal_notifications, type: :request do
         post_activation(activation_params(outsider, code: code, email: outside_email), headers: { "Origin" => origin_for(kitchen) })
         expect(clerk_invitations).to be_empty
         expect(captured_portal_emails).to be_empty
+      end
+    end
+
+    # Settings → Demo access: an employee app invite goes to the address on
+    # the employee record, so it never approves one, even from a staff admin
+    # with the "Only allow listed addresses" switch off. The refusal says
+    # what to do, and adding the address on the Demo access page opens it.
+    it "refuses an unlisted employee address with what to do, for staff and client managers alike" do
+      outsider = create(:employee, company: kitchen, first_name: "Avery", last_name: "Sprig", email: outside_email,
+        date_of_birth: Date.new(2003, 5, 27))
+      manager = create(:user, role: :client, company: kitchen, organization: organization, email: manager_email, clerk_id: "user_demo_manager")
+      CompanyAssignment.create!(user: manager, company: kitchen)
+      expect(DemoAccess.only_listed?(kitchen)).to be(false)
+
+      with_portal_email do
+        post "/api/v1/admin/employees/#{outsider.id}/employee_app/invite", headers: staff_headers, params: { delivery: "email" }, as: :json
+        expect(response).to have_http_status(:unprocessable_content)
+        expect(response.parsed_body["error"]).to eq(DemoAccess::NOT_APPROVED_SENTENCE)
+
+        post "/api/v1/client/employees/#{outsider.id}/employee_app/invite",
+          headers: bearer("user_demo_manager").merge("X-Company-Id" => kitchen.id.to_s), params: { delivery: "email" }, as: :json
+        expect(response).to have_http_status(:unprocessable_content), response.body
+        expect(response.parsed_body["error"]).to eq(DemoAccess::NOT_APPROVED_SENTENCE)
+        expect(DemoEmailApproval.count).to eq(0)
+        expect(captured_portal_emails).to be_empty
+
+        DemoAccess.add!(company: kitchen, email: outside_email, actor: staff)
+        link = invite_by_email!(outsider)
+        expect(link).to have_attributes(invite_email: outside_email, invite_delivery: "email")
+        expect(captured_portal_emails.map { |mail| Array(mail[:to]) }.flatten).to eq([ outside_email ])
       end
     end
   end

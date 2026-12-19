@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { UnsavedPayrollChangesGuard } from '@/components/routing/UnsavedPayrollChangesGuard';
@@ -45,7 +46,8 @@ export function CompanyPolicies() {
 
   const [data, setData] = useState<CompanyPoliciesResponse | null>();
   const [error, setError] = useState('');
-  const [saved, setSaved] = useState('');
+  // Results go straight to the toast, so a repeated identical save confirms again.
+  const { notify } = useFeedback();
   const [attempt, setAttempt] = useState(0);
   const [creating, setCreating] = useState(false);
   const [publishingFor, setPublishingFor] = useState<number>();
@@ -93,7 +95,7 @@ export function CompanyPolicies() {
 
   function reload(message?: string) {
     setError('');
-    if (message) setSaved(message);
+    if (message) notify({ tone: 'success', message });
     setCreating(false);
     setPublishingFor(undefined);
     setAttempt(value => value + 1);
@@ -104,20 +106,19 @@ export function CompanyPolicies() {
       await policiesApi.update(companyId, policy.id, { status: 'archived' });
       reload(`Archived ${policy.title}.`);
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : 'Policy could not be archived.');
+      notify({ tone: 'error', message: problem instanceof Error ? problem.message : 'Policy could not be archived.' });
     }
   }
 
   return (
     <div className="min-w-0 space-y-6">
       <Header
-        title="Policies & paper acknowledgments"
+        title="Company policies"
         description="Published company policies and paper acknowledgment tracking. Signed paper copies stay with the employer."
       />
 
       <div className="mx-auto max-w-5xl space-y-4 px-4 pb-8 sm:px-6">
         {error && <Alert role="alert" tone="error">{error}</Alert>}
-        {saved && <Alert role="status" tone="success">{saved}</Alert>}
 
         {data === undefined && !error && (
           <p role="status" className="text-sm text-neutral-600">Loading policies…</p>

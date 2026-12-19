@@ -44,6 +44,7 @@ jobs:
       - name: Check certification clock startup and guards
         run: |
           ruby scripts/local_certification/test_clock.rb
+          ruby scripts/local_certification/test_runtime.rb
           ruby scripts/local_certification/test_finalized_wage_mapping.rb
       - name: Check shell syntax and exact-pair gate behavior
         run: |
@@ -60,7 +61,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres

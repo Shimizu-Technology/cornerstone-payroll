@@ -4,6 +4,8 @@ module Api
   module V1
     module Client
       class EmployeeChangeRequestsController < BaseController
+        include ClientBirthDatePrivacy
+
         SENSITIVE_PAYLOAD_KEYS = %w[ssn ssn_encrypted contractor_ein sensitive_payload_encrypted].freeze
 
         before_action -> { response.headers["Cache-Control"] = "private, no-store" }
@@ -145,9 +147,9 @@ module Api
             payload[:can_review] = profile_requests_enabled? && change_request.pending? && !current_user.client_viewer? &&
               !change_request.same_person_reviewer?(current_user)
           elsif include_payloads
-            payload[:proposed_changes] = sanitize_payload(change_request.proposed_changes)
-            payload[:original_values] = sanitize_payload(change_request.original_values)
-            payload[:direct_changes_applied] = sanitize_payload(change_request.direct_changes_applied)
+            payload[:proposed_changes] = hide_birth_dates(sanitize_payload(change_request.proposed_changes))
+            payload[:original_values] = hide_birth_dates(sanitize_payload(change_request.original_values))
+            payload[:direct_changes_applied] = hide_birth_dates(sanitize_payload(change_request.direct_changes_applied))
           end
 
           payload

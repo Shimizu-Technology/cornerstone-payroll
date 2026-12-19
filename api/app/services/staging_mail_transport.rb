@@ -6,15 +6,21 @@ class StagingMailTransport
   # Whether mail can leave this process: staging's contained Resend, a local
   # copy's capture files, or a configured Resend key.
   def self.available?
+    return false if RehearsalDeployment.rehearsal?
+
     StagingOutboundPolicy.staging? || LocalDeployment.local? || ENV["RESEND_API_KEY"].present?
   end
 
   def self.deliver(payload = nil, options: {}, **attributes)
+    # A rehearsal sends no mail at all.
+    return SUPPRESSED.dup if RehearsalDeployment.rehearsal?
+
     payload ||= attributes
+    return deliver_locally(payload, options) if LocalDeployment.local?
+
     # Inside DemoOutbound.scoped, only allow-listed recipients remain.
     payload = DemoOutbound.filter_payload(payload)
     return SUPPRESSED.dup if payload.nil?
-    return LocalDeployment.capture_mail!(payload, options: options) if LocalDeployment.local?
 
     filtered = StagingOutboundPolicy.mail_payload(payload)
     if StagingOutboundPolicy.staging? && filtered.nil?
@@ -29,5 +35,17 @@ class StagingMailTransport
     response.merge("staging_captured" => false, "staging_recipients" => Array(filtered[:to]))
   ensure
     Thread.current[:staging_mail_transport] = previous
+  end
+
+  # A local production copy filters and captures as above, inside one message
+  # of its mail decision log, so the transport's own refusals and the capture
+  # share a message_id.
+  def self.deliver_locally(payload, options)
+    LocalDeployment::MailEvents.message(channel: "mail_transport") do
+      filtered = DemoOutbound.filter_payload(payload)
+      next SUPPRESSED.dup if filtered.nil?
+
+      LocalDeployment.capture_mail!(filtered, options: options)
+    end
   end
 end

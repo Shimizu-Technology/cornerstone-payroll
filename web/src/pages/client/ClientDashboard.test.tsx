@@ -2,13 +2,15 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
-import { clientPayPeriodsApi, clientReportsApi } from '@/services/api';
+import { clientDashboardApi, clientPayPeriodsApi, clientReportsApi } from '@/services/api';
 import { ClientDashboard } from './ClientDashboard';
 
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 2 }) }));
 vi.mock('@/components/layout/Header', () => ({ Header: () => null }));
 vi.mock('@/components/payroll-submissions/PayrollFilesEntry', () => ({ PayrollFilesEntry: () => null }));
 vi.mock('@/services/api', () => ({
+  // payroll.firm_ops off: the existing dashboard (ClientDashboard.firm-ops.test.tsx covers on).
+  clientDashboardApi: { summary: vi.fn().mockResolvedValue({ data: { enabled: false } }) },
   clientReportsApi: { dashboard: vi.fn().mockResolvedValue({ stats: {} }) },
   clientDocumentsApi: { list: vi.fn().mockResolvedValue({ meta: { total_count: 0 } }) },
   clientPayPeriodsApi: { list: vi.fn() },
@@ -57,6 +59,34 @@ it('shows an open payroll whose pay date is still unset', async () => {
   } as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
   render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
   expect(await screen.findByText(/Pay date to be set/)).toBeTruthy();
+});
+
+it.each([
+  [true, 'Expected, from your pay schedule. The date is set when payroll for this period starts.'],
+  [false, null],
+])('shows the next payday, marked expected (%s) until a real pay period exists', async (expected, note) => {
+  vi.mocked(clientPayPeriodsApi.list).mockResolvedValue(emptyPayroll as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
+  vi.mocked(clientDashboardApi.summary).mockResolvedValueOnce({ data: { enabled: false, next_payday: { date: '2026-12-18', expected } } });
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+  expect(await screen.findByText(/^Next payday .*Dec.* 18, 2026$/)).toBeTruthy();
+  if (note) expect(screen.getByText(note)).toBeTruthy();
+  else expect(screen.queryByText(/Expected, from your pay schedule/)).toBeNull();
+});
+
+it.each([
+  ['not_started', /^Expected pay date .*Dec.* 24, 2026 · Not started yet$/, true],
+  ['preparing', /^Pay date .*Dec.* 24, 2026 · Being prepared$/, false],
+])('shows one state for the next payroll: %s', async (status, line, notStarted) => {
+  vi.mocked(clientPayPeriodsApi.list).mockResolvedValue({
+    ...emptyPayroll,
+    open_period: { ref: '2026-12-07_2026-12-20', start_date: '2026-12-07', end_date: '2026-12-20', pay_date: '2026-12-24', client_payroll_status: 'preparing', client_state: status, pay_date_expected: notStarted },
+  } as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
+  vi.mocked(clientDashboardApi.summary).mockResolvedValueOnce({ data: { enabled: false, next_payday: { date: '2026-12-24', expected: notStarted } } });
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+  expect(await screen.findByText(line)).toBeTruthy();
+  expect(screen.queryAllByText(/Expected/)).toHaveLength(notStarted ? 1 : 0);
+  expect(screen.queryAllByText(/Being prepared/)).toHaveLength(notStarted ? 0 : 1);
+  expect(Boolean(screen.queryByText('Cornerstone hasn’t started this payroll yet. The pay date is set when they do.'))).toBe(notStarted);
 });
 
 it('keeps stats visible when payroll lookup fails and retries only payroll', async () => {
@@ -135,4 +165,54 @@ it('clarifies the recent payroll count against YTD total and uses a 3-column gri
   const quickLinksGrid = screen.getByRole('button', { name: /Employees/ }).closest('.grid');
   expect(quickLinksGrid?.className).toContain('lg:grid-cols-3');
   expect(quickLinksGrid?.className).not.toContain('xl:grid-cols-4');
+});
+
+it('shows a non-regular run purpose badge on recent payroll rows so off-cycle runs stand apart from the next regular period', async () => {
+  vi.mocked(clientPayPeriodsApi.list).mockResolvedValueOnce({
+    pay_periods: [],
+    open_period: {
+      ref: '2026-12-01_2026-12-15',
+      start_date: '2026-12-01',
+      end_date: '2026-12-15',
+      pay_date: '2026-12-20',
+      client_payroll_status: 'preparing',
+    },
+  } as unknown as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
+  vi.mocked(clientReportsApi.dashboard).mockResolvedValueOnce({
+    stats: {
+      active_employees: 5,
+      total_employees: 5,
+      ytd_totals: { net_pay: 15000, payroll_count: 2 },
+      recent_payrolls: [
+        {
+          id: 91,
+          run_purpose: 'bonus',
+          start_date: '2026-12-01',
+          end_date: '2026-12-15',
+          pay_date: '2026-12-06',
+          period_description: 'Dec 1 – 15, 2026',
+          employee_count: 3,
+          total_net: 3000,
+        },
+        {
+          id: 92,
+          run_purpose: 'regular',
+          start_date: '2026-11-16',
+          end_date: '2026-11-30',
+          pay_date: '2026-12-05',
+          period_description: 'Nov 16 – 30, 2026',
+          employee_count: 5,
+          total_net: 12000,
+        },
+      ],
+    },
+  } as Awaited<ReturnType<typeof clientReportsApi.dashboard>>);
+
+  render(<MemoryRouter><ClientDashboard /></MemoryRouter>);
+
+  const bonusButton = await screen.findByRole('button', { name: /Dec 1 – 15, 2026.*Bonus/ });
+  expect(bonusButton).toBeTruthy();
+  const regularButton = screen.getByRole('button', { name: /Nov 16 – 30, 2026/ });
+  expect(regularButton.textContent).not.toContain('Bonus');
+  expect(regularButton.textContent).not.toContain('Regular');
 });

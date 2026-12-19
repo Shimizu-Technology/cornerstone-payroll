@@ -1,0 +1,19 @@
+# Hand-computed in expected_workings.md (CALCULATION_DESIGN.md §7.3, §11.7.2).
+A:
+  gross_pay: "847.87"
+  hours_worked: "40.00"
+  overtime_hours: "5.00"
+  overtime_lines:
+    # [regular_hours, overtime_hours, ot_basic_rate, ot_premium_rate, ot_premium_amount]
+    - ["7.0000", "0.0000", "17.4800", ~, "0.00"]
+    - ["7.0000", "0.0000", "17.4800", ~, "0.00"]
+    - ["7.0000", "0.0000", "17.4800", ~, "0.00"]
+    - ["7.0000", "0.0000", "17.4800", ~, "0.00"]
+    - ["7.0000", "0.0000", "17.4800", ~, "0.00"]
+    - ["5.0000", "5.0000", "15.0000", "8.4644", "42.32"]
+  earnings:
+    - [regular, "PROJ-A Carpenter (Form Work Only)", "35.00", "17.4800", "611.80"]
+    - [regular, "Private work", "10.00", "15.0000", "150.00"]
+    - [overtime, "Private work OT premium", "5.00", "8.4644", "42.32"]
+    - [prevailing_wage_cash_fringe, "PROJ-A Carpenter (Form Work Only) cash fringe", "35.00", "1.2500", "43.75"]
+  approval: allowed

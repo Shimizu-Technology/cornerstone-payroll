@@ -11,7 +11,7 @@ RSpec.describe "Api::V1::Admin::RecordActivities", type: :request do
   let!(:pay_period) { create(:pay_period, company: company) }
 
   before do
-    AuditLog.where(record_type: %w[employees pay_periods], action: %w[employees#create pay_periods#create]).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(record_type: %w[employees pay_periods], action: %w[employees#create pay_periods#create]).delete_all }
     allow_any_instance_of(Api::V1::Admin::RecordActivitiesController).to receive(:current_user).and_return(actor)
     allow_any_instance_of(Api::V1::Admin::RecordActivitiesController).to receive(:current_user_id).and_return(actor.id)
     allow_any_instance_of(Api::V1::Admin::RecordActivitiesController).to receive(:current_company_id).and_return(company.id)

@@ -177,7 +177,7 @@ for (const scenario of ['new hire', 'update', 'exempt'] as const) {
       await twoJobs.fill('260');
       await jobWorksheet.getByLabel(/3\. Enter the number/).fill('26');
       await jobWorksheet.getByRole('button', { name: 'Use amount in Step 4(c)' }).click();
-      await expect(jobWorksheet.getByRole('status').filter({ hasText: 'Set' })).toHaveText('Set Step 4(c) to $10.00.');
+      await expect(jobWorksheet.getByRole('status').filter({ hasText: 'is now' })).toHaveText('Step 4(c) is now $10.00.');
     }
     await next.click();
     await checkScreen(page, /Claim dependent and other credits/);

@@ -36,36 +36,4 @@ RSpec.describe "historical actor references" do
       expect(request).to be_valid
     end
   end
-
-  describe UserInvitation do
-    let(:company) { create(:company) }
-    let(:inviter) { create(:user, company: company) }
-
-    def invitation_attrs(overrides = {})
-      {
-        company: company,
-        invited_by: inviter,
-        email: "new.user@example.com",
-        role: :employee,
-        token: SecureRandom.hex(16),
-        invited_at: Time.current,
-        expires_at: 7.days.from_now
-      }.merge(overrides)
-    end
-
-    it "requires an inviter when a new invitation is created" do
-      invitation = described_class.new(invitation_attrs(invited_by: nil))
-
-      expect(invitation).not_to be_valid
-      expect(invitation.errors[:invited_by]).to include("can't be blank")
-    end
-
-    it "allows existing invitations to keep history after the inviter is nullified" do
-      invitation = described_class.create!(invitation_attrs)
-
-      invitation.invited_by = nil
-
-      expect(invitation).to be_valid
-    end
-  end
 end

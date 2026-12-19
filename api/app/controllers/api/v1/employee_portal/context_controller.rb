@@ -11,6 +11,9 @@ module Api
 
         FEATURES = %i[stubs tax_forms profile_requests delivery_consent].freeze
 
+        # The app reads the terms status here to ask for acceptance.
+        skip_before_action :require_current_terms_acceptance!
+
         def show
           response.headers["Cache-Control"] = "no-store"
           features = CompanyFeatures.for(employee_access_context.company)
@@ -19,21 +22,84 @@ module Api
             open_features[:withholding] = true
             open_features[:w4_drafts] = true if !impersonated_session? && W4EmployeeSigning.signing_open?(@employee_link)
           end
+          if Timekeeping::PhoneClock.can_view?(link: @employee_link, user: current_user, impersonated: impersonated_session?)
+            open_features[:phone_clock] = true
+          end
+          open_features[:statement_email] = true if statement_email_open?
+          open_features[:leave_requests] = true if open_features[:phone_clock] && leave_requests_open?
+          open_features[:clock_rules] = true if open_features[:phone_clock] && clock_rules_open?
           task = W4HrTasks.current(@employee_link.employee) if open_features[:w4_drafts] && Current.view_as_grant.nil?
           render json: {
             first_name: employee_access_context.employee.first_name.to_s.squish.presence,
             status: employee_access_context.status,
             former_access_until: former_access_date&.iso8601,
-            next_payday: next_payday&.iso8601,
+            next_payday: next_payday&.pay_date&.iso8601,
+            # True while the date comes from the pay schedule and no pay period exists yet.
+            next_payday_expected: next_payday&.expected == true,
             # How paper W-2s reach employees: "mailed", "handed_out", or nil when not set (M4-5).
             w2_delivery: employee_access_context.company.w2_delivery,
             demo: employee_access_context.company.demo?,
             features: open_features,
-            **(task ? { w4_task: W4HrTasks.portal_status(task) } : {})
+            **(task ? { w4_task: W4HrTasks.portal_status(task) } : {}),
+            **terms_status,
+            **supervisor_workspace
           }
         end
 
         private
+
+        # The Terms and Privacy Notice in effect, and whether this link agreed
+        # to them. The app asks again when a new version takes effect. Not in a
+        # support view, which can't agree for the employee.
+        def terms_status
+          # A former employee isn't asked (EmployeePortal::BaseController).
+          return {} if impersonated_session? || @employee_link.nil? || @employee_link.former?
+
+          status = EmployeeTermsAcceptance.status(@employee_link)
+          status ? { terms: status } : {}
+        end
+
+        # A time supervisor who also works here switches back to team review
+        # with the same sign-in (#874). Never offered in a support view.
+        def supervisor_workspace
+          return {} if impersonated_session? || !current_user&.time_supervisor?
+          return {} unless current_user.supervisor_company_ids.include?(employee_access_context.company_id)
+
+          url = supervisor_workspace_url
+          url ? { supervisor_workspace_url: url } : {}
+        end
+
+        def supervisor_workspace_url
+          uri = URI.parse(ENV["FRONTEND_URL"].to_s.strip)
+          "#{uri.scheme}://#{uri.authority}/supervisor" if uri.is_a?(URI::HTTP) && uri.host.present?
+        rescue URI::InvalidURIError
+          nil
+        end
+
+        # Time off (#878) is demo-only, even where the phone clock is open for a
+        # real company. Never offered in a support view, which can't request leave.
+        def leave_requests_open?
+          return false if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
+
+          Timekeeping::LeaveRequests.available?(@employee_link.company)
+        end
+
+        # Clock rules, hours alerts and category switches (p3.02, #875) are
+        # open for demo companies and real companies with
+        # timekeeping.clock_rules on. Never offered in a support view.
+        def clock_rules_open?
+          return false if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
+
+          Timekeeping::ClockRules.available?(@employee_link.company)
+        end
+
+        # Email-to-self (#880): the worker's own link, never a support view.
+        def statement_email_open?
+          return false if impersonated_session? || Current.view_as_grant.present? || @employee_link.nil?
+
+          WorkerStatements.available?(@employee_link.company) && @employee_link.active? &&
+            WorkerStatements.current_worker?(@employee_link.employee)
+        end
 
         # Profile cards close at a former link's original cutoff, even while a
         # posted W-2GU copy keeps tax forms and stubs open (M4-5).
@@ -50,9 +116,12 @@ module Api
           employee_access_context.former_access_until.in_time_zone(PayrollBusinessClock::TIME_ZONE).to_date
         end
 
-        # The settled next regular payday (EmployeeProfiles::NextPayday, §8a).
+        # The settled next regular payday, or the one the confirmed pay
+        # schedule expects (EmployeeProfiles::NextPayday, §8a).
         def next_payday
-          EmployeeProfiles::NextPayday.period(employee_access_context)&.pay_date
+          return @next_payday if defined?(@next_payday)
+
+          @next_payday = EmployeeProfiles::NextPayday.for(employee_access_context)
         end
       end
     end

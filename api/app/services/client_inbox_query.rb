@@ -85,10 +85,16 @@ class ClientInboxQuery
   private
 
   def accessible_ids
-    # Unlike the legacy home-company fallback, an expired explicit assignment
-    # must never restore access to that same company in the global inbox.
+    # Unlike the legacy home-company fallback, an expired or deleted explicit
+    # operating-company assignment must never restore access to that same
+    # company in the global inbox.
     assignments = @user.company_assignments
-    assignments.exists? ? assignments.active_access.select(:company_id) : [ @user.company_id ]
+    if @user.governed_by_explicit_assignments?
+      assignments.active_access.select(:company_id)
+    else
+      active_ids = assignments.active_access.pluck(:company_id)
+      active_ids.presence || [ @user.company_id ]
+    end
   end
 
   def inbox_companies

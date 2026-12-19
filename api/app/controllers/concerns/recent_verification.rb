@@ -21,18 +21,39 @@ module RecentVerification
     require_recent_verification!
   end
 
+  # Always requires the caller's own fresh second factor (even when REQUIRE_MFA=false)
+  # and rejects both View-As and Clerk `act` impersonation.
+  def require_direct_second_factor_verification!(
+    impersonation_error: "Exit Sign in as before changing platform entitlements.",
+    enrollment_message: "Set up two-step sign-in on your own account before changing platform entitlements."
+  )
+    return head :unauthorized unless current_user
+    if impersonated_session?
+      return render json: { error: impersonation_error, code: "impersonated" }, status: :forbidden
+    end
+    return if MfaPolicy.recently_verified_second_factor?(@clerk_token_payload)
+
+    if !MfaPolicy.second_factor_enrolled?(@clerk_token_payload)
+      render_enrollment_required(message: enrollment_message)
+    else
+      render_reverification_required(level: "second_factor")
+    end
+  end
+
   def require_recent_verification!
     return head :unauthorized unless @current_user
-    return if MfaPolicy.recently_step_up_verified?(@clerk_token_payload)
+    return if MfaPolicy.recently_step_up_verified?(@clerk_token_payload, user: @current_user)
 
     # With MFA on, Clerk would accept a fresh password for an unenrolled user
     # and retry, and this check would refuse it again. Send them to
-    # enrollment instead. With MFA off nobody needs to enroll.
-    if MfaPolicy.enabled? && !MfaPolicy.second_factor_enrolled?(@clerk_token_payload)
+    # enrollment instead. With MFA off nobody needs to enroll, except a phone
+    # sign-in login, which always needs a second factor.
+    second_factor = MfaPolicy.enabled? || MfaPolicy.phone_login?(@current_user)
+    if second_factor && !MfaPolicy.second_factor_enrolled?(@clerk_token_payload)
       return render_enrollment_required
     end
 
-    render_reverification_required(level: MfaPolicy.step_up_level)
+    render_reverification_required(level: MfaPolicy.step_up_level(user: @current_user))
   end
 
   # Clerk's reverification 403, which its client turns into a prompt for the

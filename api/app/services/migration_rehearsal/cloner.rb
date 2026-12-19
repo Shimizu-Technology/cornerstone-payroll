@@ -179,6 +179,7 @@ module MigrationRehearsal
 
     def copy_source_files!(target_batch)
       source_batch.historical_import_source_files.in_manifest_order.each_with_object({}) do |source_file, result|
+        source_file.ensure_upload_usable!(:download)
         bytes = storage.download_with_limit(
           source_file.storage_key,
           max_bytes: QuickbooksHistory::BundleParser::MAX_FILE_BYTES

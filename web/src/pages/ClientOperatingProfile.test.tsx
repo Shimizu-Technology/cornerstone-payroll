@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,9 +12,16 @@ vi.mock('@/services/staff-employee-lifecycle', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/services/staff-employee-lifecycle')>(),
   staffEmployeeLifecycleApi: { retryActivation: lifecycleMocks.retry, revertActivation: lifecycleMocks.revert },
 }));
+const authMocks = vi.hoisted(() => ({ capabilities: [] as string[], signedIn: false }));
+vi.mock('@/contexts/AuthContext', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/contexts/AuthContext')>(),
+  useOptionalAuth: () => authMocks.signedIn
+    ? { isAdmin: false, hasCapability: (capability: string) => authMocks.capabilities.includes(capability) }
+    : null,
+}));
 vi.mock('@/components/layout/Header', () => ({ Header: ({ title }: { title: string }) => <h1>{title}</h1> }));
 vi.mock('@/services/operating-profile', () => ({
-  operatingProfileApi: { get: vi.fn(), update: vi.fn() },
+  operatingProfileApi: { get: vi.fn(), update: vi.fn(), updatePrimaryHoursSource: vi.fn() },
 }));
 
 const baseEntry = { section: 'core', storage: 'column', type: 'enum', what: 'How this setting works.', example: 'Example', effect: 'Effect', requires: [] } as const;
@@ -23,6 +30,8 @@ const catalog: CatalogEntry[] = [
   { ...baseEntry, requires: [], id: 'hours_source', label: 'Hours source', default: 'manual', allowed: ['manual', 'connected_app', 'intake_adapter', 'salaried_only'] },
   { ...baseEntry, requires: ['hours_source=intake_adapter'], id: 'intake_adapter', label: 'Intake adapter',
     type: 'nullable_enum', default: null, allowed: ['mosa_revel', 'spike_email', 'cornerstone_workbook'] },
+  { ...baseEntry, requires: [], id: 'intake_rules_format', label: 'File format for intake rules', section: 'intake', storage: 'column',
+    type: 'nullable_enum', default: 'inherit', allowed: ['inherit', 'mosa_revel', 'spike_email', 'cornerstone_workbook'] },
   { ...baseEntry, requires: ['hours_source=intake_adapter'], id: 'intake.required_sources', label: 'Required intake sources',
     section: 'intake', storage: 'option', type: 'nullable_string_array', default: null, allowed: null },
   { ...baseEntry, requires: [], id: 'overtime.mode', label: 'Overtime calculation mode', section: 'intake', storage: 'option',
@@ -32,12 +41,10 @@ const catalog: CatalogEntry[] = [
   { ...baseEntry, requires: ['client_portal_enabled'], id: 'client_portal.employee_lifecycle_mode',
     label: 'Employee lifecycle mode', section: 'client_portal', storage: 'option', type: 'enum',
     default: 'approval_first', allowed: ['approval_first', 'client_managed'], locked_until_milestone: 4 },
-  { ...baseEntry, requires: ['client_portal_enabled'], id: 'client_portal.uploaders', label: 'Allowed client portal uploaders',
-    section: 'client_portal', storage: 'option', type: 'uploaders', default: 'all_client_users', allowed: null },
   { ...baseEntry, requires: [], id: 'employee_portal_enabled', label: 'Employee portal enabled', section: 'employee_portal', type: 'boolean', default: false, allowed: [true, false], locked_until_milestone: 4 },
   { ...baseEntry, requires: ['employee_portal_enabled'], id: 'employee_portal.former_access_years',
     label: 'Former employee portal access window (years)', section: 'employee_portal', storage: 'option',
-    type: 'integer', default: 6, allowed: { min: 1, max: 10 }, locked_until_milestone: 4 },
+    type: 'integer', default: 6, allowed: { min: 1, max: 10 } },
   { ...baseEntry, requires: [], id: 'tips.default', label: 'Tips default', section: 'intake', storage: 'option', default: 'paid_in_check', allowed: ['paid_in_check', 'already_paid_out'] },
 ];
 
@@ -48,7 +55,7 @@ const version = {
 };
 const fixture: OperatingProfileResponse = {
   client_name: 'Fictional Test Client', as_of: '2026-11-23', lock_version: 0, effective: version, history: [version],
-  catalog, editable_keys: catalog.map((field) => field.id), locked_keys: ['client_portal.employee_lifecycle_mode', 'employee_portal_enabled', 'employee_portal.former_access_years'],
+  catalog, editable_keys: catalog.map((field) => field.id), locked_keys: ['client_portal.employee_lifecycle_mode', 'employee_portal_enabled'],
   available_effective_dates: ['2026-11-16', '2026-11-30'],
   offering_presets: { workforce_suite: { hours_source: 'connected_app' } }, connected_source_active: false,
 };
@@ -69,12 +76,17 @@ async function fillDraft() {
   return user;
 }
 
+const guamTime = (time: string) => new Date(`${time}+10:00`);
+
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.useFakeTimers({ toFake: ['Date'], now: guamTime('2026-11-23T09:00:00') });
+  authMocks.signedIn = false;
+  authMocks.capabilities = [];
   vi.mocked(operatingProfileApi.get).mockResolvedValue(fixture);
 });
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 describe('Client operating profile editor', () => {
   it.each([
@@ -108,6 +120,113 @@ describe('Client operating profile editor', () => {
     expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
       changes: { 'tips.default': 'already_paid_out' },
     }));
+  });
+
+  it('saves the primary independently of the existing portal and payroll rules', async () => {
+    const hoursSources = {
+      primary: { key: 'connected_app', label: 'Connected time tracking (AIRE)' },
+      secondary: [
+        { key: 'manual', label: 'Manual entry' },
+        { key: 'mosa_revel', label: 'Revel hours + change workbook' },
+      ],
+      portal_format: { key: 'mosa_revel', label: 'Revel hours + change workbook' },
+      available_primary_keys: ['manual', 'mosa_revel', 'connected_app'],
+    };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...fixture, hours_sources: hoursSources });
+    vi.mocked(operatingProfileApi.updatePrimaryHoursSource).mockResolvedValue({
+      ...fixture, hours_sources: { ...hoursSources, primary: hoursSources.secondary[0] },
+    });
+    open();
+
+    const user = userEvent.setup();
+    const source = await screen.findByRole('combobox', { name: 'Primary hours source' });
+    expect(source).toHaveProperty('value', 'connected_app');
+    expect(screen.getByText('Secondary sources')).toBeTruthy();
+    expect(screen.getByText('Client portal uploads use Revel hours + change workbook.')).toBeTruthy();
+
+    await user.selectOptions(source, 'manual');
+    await user.type(screen.getByLabelText('Reason for changing the primary hours source'), 'Manual hours for new runs');
+    await user.click(screen.getByRole('button', { name: 'Save primary hours source' }));
+
+    expect(operatingProfileApi.updatePrimaryHoursSource).toHaveBeenCalledWith(34, {
+      primary_hours_source: 'manual', expected_primary_hours_source: 'connected_app', reason: 'Manual hours for new runs',
+    });
+    expect(operatingProfileApi.update).not.toHaveBeenCalled();
+    expect(await screen.findByText('Primary hours source saved for new pay runs.')).toBeTruthy();
+  });
+
+  it('clears a file rules format without submitting a primary or legacy hours source change', async () => {
+    const effective = { ...version, hours_source: 'salaried_only', intake_rules_format: 'mosa_revel' };
+    const profile = { ...fixture, effective, history: [effective], hours_sources: {
+      primary: { key: 'connected_app', label: 'Connected time tracking (AIRE)' },
+      secondary: [{ key: 'mosa_revel', label: 'Revel hours + change workbook' }],
+      portal_format: { key: 'mosa_revel', label: 'Revel hours + change workbook' },
+      available_primary_keys: ['connected_app', 'mosa_revel'],
+    } };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(profile);
+    vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...profile, saved: effective });
+    open();
+
+    const user = userEvent.setup();
+    const format = await screen.findByRole('combobox', { name: 'File format for intake rules' });
+    expect(format).toHaveProperty('value', 'mosa_revel');
+    await user.selectOptions(format, '');
+    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-11-16');
+    await user.type(screen.getByLabelText('Reason for change'), 'Use default intake rules');
+    await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+    expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
+      changes: { 'intake_rules_format': null },
+    }));
+    expect(operatingProfileApi.updatePrimaryHoursSource).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original profile lock and draft when the primary save returns a concurrent edit', async () => {
+    const hoursSources = {
+      primary: { key: 'connected_app', label: 'Connected time tracking (AIRE)' },
+      secondary: [{ key: 'manual', label: 'Manual entry' }],
+      portal_format: null, available_primary_keys: ['connected_app', 'manual'],
+    };
+    const initial = { ...fixture, hours_sources: hoursSources, lock_version: 3 };
+    const concurrent = { ...version, options: { ...version.options, tips: { default: 'already_paid_out' } } };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue(initial);
+    vi.mocked(operatingProfileApi.updatePrimaryHoursSource).mockResolvedValue({
+      ...initial, effective: concurrent, history: [concurrent], lock_version: 4,
+      hours_sources: { ...hoursSources, primary: hoursSources.secondary[0] },
+    });
+    vi.mocked(operatingProfileApi.update).mockRejectedValue(new ApiError('The operating profile changed. Reload the latest version before saving.', 409));
+    open();
+
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Overtime calculation mode' }), 'source_reports');
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Primary hours source' }), 'manual');
+    await user.type(screen.getByLabelText('Reason for changing the primary hours source'), 'Manual for later runs');
+    await user.click(screen.getByRole('button', { name: 'Save primary hours source' }));
+    await screen.findByText('Primary hours source saved for new pay runs.');
+    await user.selectOptions(screen.getByLabelText('Effective date'), '2026-11-16');
+    await user.type(screen.getByLabelText('Reason for change'), 'Record source-reported overtime');
+    await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+
+    expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
+      lock_version: 3, changes: { 'overtime.mode': 'source_reports' },
+    }));
+    expect(await screen.findByText(/The operating profile changed/)).toBeTruthy();
+  });
+
+  it('uses the currently selected rules format in the readiness warning', async () => {
+    const effective = { ...version, hours_source: 'intake_adapter', intake_adapter: 'mosa_revel', intake_rules_format: 'inherit' };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({
+      ...fixture, effective, history: [effective], payroll_intake_source_types: ['cornerstone_workbook'],
+      hours_sources: {
+        primary: { key: 'manual', label: 'Manual entry' }, secondary: [], portal_format: null, available_primary_keys: ['manual'],
+      },
+    });
+    open();
+
+    expect(await screen.findByText(/Revel hours \+ change workbook is disabled/)).toBeTruthy();
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'File format for intake rules' }), 'cornerstone_workbook');
+    expect(screen.queryByText(/Revel hours \+ change workbook is disabled/)).toBeNull();
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'File format for intake rules' }), 'spike_email');
+    expect(screen.getByText(/Spike email is disabled/)).toBeTruthy();
   });
 
   it('allows staff to select Salaried only', async () => {
@@ -264,8 +383,161 @@ describe('Client operating profile editor', () => {
       changes: { 'tips.default': 'already_paid_out' },
     });
     expect(await screen.findByText('Version 2 saved, effective Nov 16, 2026.')).toBeTruthy();
+    // The save button sits far below the message, so focus moves to it like the other save paths.
+    await waitFor(() => expect(document.activeElement?.textContent).toBe('Version 2 saved, effective Nov 16, 2026.'));
     expect(screen.getByText('Active version 2')).toBeTruthy();
     expect((screen.getByRole('combobox', { name: 'Tips default' }) as HTMLSelectElement).value).toBe('already_paid_out');
+  });
+
+  it('explains a missing draft pay period only once there is a change to save', async () => {
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...fixture, available_effective_dates: [] });
+    open();
+
+    const user = userEvent.setup();
+    const tips = await screen.findByRole('combobox', { name: 'Tips default' });
+    expect(screen.queryByText(/No draft pay periods/)).toBeNull();
+    expect(screen.queryByText(/need a draft pay period/)).toBeNull();
+    expect(screen.getByLabelText('Effective date').getAttribute('aria-describedby')).toBeNull();
+
+    await user.selectOptions(tips, 'already_paid_out');
+    const help = screen.getByText('These changes need a draft pay period to start in, and none is available yet. Create the next pay period, then save.');
+    expect(screen.getByLabelText('Effective date').getAttribute('aria-describedby')).toBe(help.id);
+    expect(help.closest('[role="alert"]')).toBeNull();
+  });
+
+  describe('settings that can start today', () => {
+    const phone: CatalogEntry = { ...baseEntry, requires: [], id: 'employee_portal.phone_sign_in', label: 'Employees can sign in with a phone number',
+      section: 'employee_portal', storage: 'option', type: 'boolean', default: false, allowed: [true, false] };
+    const withPhone = { ...fixture, catalog: [...catalog, phone], editable_keys: [...fixture.editable_keys, phone.id],
+      available_effective_dates: [] as string[], today_forward_keys: [phone.id] };
+
+    it('saves one from today with no draft pay period open', async () => {
+      vi.mocked(operatingProfileApi.get).mockResolvedValue(withPhone);
+      const saved = { ...version, version: 2, effective_on: fixture.as_of };
+      vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...withPhone, saved });
+      open();
+
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: phone.label }), 'on');
+      const date = screen.getByLabelText('Effective date') as HTMLSelectElement;
+      expect(date.value).toBe('2026-11-23');
+      expect(within(date).getByRole('option', { name: 'Today (2026-11-23)' })).toBeTruthy();
+      expect(screen.getByText('These settings don’t affect pay, so they can start today.')).toBeTruthy();
+      await user.type(screen.getByLabelText('Reason for change'), 'Staff have no email');
+      await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+      expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
+        effective_on: '2026-11-23', changes: { [phone.id]: true },
+      }));
+    });
+
+    it.each([
+      [['2026-12-06'], 'The version scheduled for Dec 6, 2026 gets them too.'],
+      [['2026-12-20', '2026-12-06'], 'The versions already scheduled get them too.'],
+    ])('says scheduled versions get the change too (%s)', async (dates, help) => {
+      const scheduled = dates.map((effective_on, index) => ({ ...version, id: 90 - index, version: 9 - index, effective_on }));
+      vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...withPhone, history: [...scheduled, ...fixture.history] });
+      open();
+      await userEvent.setup().selectOptions(await screen.findByRole('combobox', { name: phone.label }), 'on');
+      expect(screen.getByText(`These settings don’t affect pay, so they can start today. ${help}`)).toBeTruthy();
+    });
+
+    describe('on a page left open past Guam midnight', () => {
+      const overnight = { ...withPhone, available_effective_dates: ['2026-12-06'],
+        history: [{ ...version, id: 9, version: 2, effective_on: '2026-11-24' }, ...fixture.history] };
+      const passMidnight = () => act(() => {
+        vi.setSystemTime(guamTime('2026-11-24T00:00:05'));
+        window.dispatchEvent(new Event('focus'));
+      });
+      const start = async () => {
+        vi.mocked(operatingProfileApi.get).mockResolvedValue(overnight);
+        vi.mocked(operatingProfileApi.update).mockResolvedValue({ ...overnight, saved: version });
+        open();
+        const user = userEvent.setup();
+        await user.selectOptions(await screen.findByRole('combobox', { name: phone.label }), 'on');
+        await user.type(screen.getByLabelText('Reason for change'), 'Staff have no email');
+        return { user, date: screen.getByLabelText('Effective date') as HTMLSelectElement };
+      };
+      const submitted = async (user: ReturnType<typeof userEvent.setup>) => {
+        await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
+        return vi.mocked(operatingProfileApi.update).mock.calls[0][1].effective_on;
+      };
+
+      it.each(['left as Today', 'picked Today'])('saves the new day when the date was %s', async choice => {
+        const { user, date } = await start();
+        if (choice === 'picked Today') {
+          await user.selectOptions(date, '2026-12-06');
+          await user.selectOptions(date, '2026-11-23');
+        }
+        expect(screen.getByText(/The version scheduled for Nov 24, 2026 gets them too/)).toBeTruthy();
+        passMidnight();
+        expect(date.value).toBe('2026-11-24');
+        expect(within(date).getAllByRole('option', { name: /^Today/ }).map(option => option.textContent)).toEqual(['Today (2026-11-24)']);
+        expect(within(date).queryByRole('option', { name: /2026-11-23/ })).toBeNull();
+        // That version is in effect now, so it's no longer scheduled.
+        expect(screen.queryByText(/gets them too/)).toBeNull();
+        expect(await submitted(user)).toBe('2026-11-24');
+      });
+
+      it('keeps a draft pay period date someone picked', async () => {
+        const { user, date } = await start();
+        await user.selectOptions(date, '2026-12-06');
+        passMidnight();
+        expect(date.value).toBe('2026-12-06');
+        expect(await submitted(user)).toBe('2026-12-06');
+      });
+    });
+
+    it('waits for a draft pay period once a pay setting changes too, and says they can be saved apart', async () => {
+      vi.mocked(operatingProfileApi.get).mockResolvedValue(withPhone);
+      open();
+
+      const user = userEvent.setup();
+      await user.selectOptions(await screen.findByRole('combobox', { name: phone.label }), 'on');
+      await user.type(screen.getByLabelText('Reason for change'), 'Staff have no email');
+      await user.selectOptions(screen.getByRole('combobox', { name: 'Tips default' }), 'already_paid_out');
+      expect((screen.getByLabelText('Effective date') as HTMLSelectElement).value).toBe('');
+      expect(screen.getByText(/can start today if you save them on their own\. These changes need a draft pay period/)).toBeTruthy();
+      expect((screen.getByRole('button', { name: 'Save operating profile' }) as HTMLButtonElement).disabled).toBe(true);
+    });
+  });
+
+  it('shows the real state of a setting the employee app switch controls and links there', async () => {
+    authMocks.signedIn = true;
+    authMocks.capabilities = ['manage_employee_app_switch'];
+    const subdomain: CatalogEntry = { ...baseEntry, requires: [], id: 'subdomain_enabled', label: 'Company web address for the employee app',
+      section: 'platform', storage: 'option', type: 'boolean', default: false, allowed: [true, false], locked_until_milestone: 4,
+      managed_by_employee_app_switch: true };
+    const time: CatalogEntry = { ...baseEntry, requires: [], id: 'time_module_enabled', label: 'Built-in time tracking module enabled',
+      section: 'platform', storage: 'option', type: 'boolean', default: false, allowed: [true, false], locked_until_milestone: 6 };
+    const effective = { ...version, options: { ...version.options, subdomain_enabled: true } };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({
+      ...fixture, catalog: [...catalog, subdomain, time], effective, history: [effective],
+      locked_keys: [...fixture.locked_keys, 'subdomain_enabled', 'time_module_enabled'],
+    });
+    open();
+
+    const link = await screen.findByRole('link', { name: 'Change on Turn employee app on or off' });
+    expect(link.getAttribute('href')).toBe('/companies/34/employee-app/switch');
+    expect(link.parentElement?.textContent).toBe('On ·Change on Turn employee app on or off');
+    // Milestone-locked settings the switch doesn't control (time tracking, the fixture's portal flag) still say they're coming.
+    expect(screen.getAllByText('Off · Coming soon')).toHaveLength(2);
+  });
+
+  it('keeps the On/Off state but sends staff without switch access to an admin', async () => {
+    authMocks.signedIn = true;
+    authMocks.capabilities = ['payroll_operations'];
+    const subdomain: CatalogEntry = { ...baseEntry, requires: [], id: 'subdomain_enabled', label: 'Company web address for the employee app',
+      section: 'platform', storage: 'option', type: 'boolean', default: false, allowed: [true, false], locked_until_milestone: 4,
+      managed_by_employee_app_switch: true };
+    const effective = { ...version, options: { ...version.options, subdomain_enabled: true } };
+    vi.mocked(operatingProfileApi.get).mockResolvedValue({
+      ...fixture, catalog: [...catalog, subdomain], effective, history: [effective], locked_keys: [...fixture.locked_keys, 'subdomain_enabled'],
+    });
+    open();
+
+    const guidance = await screen.findByText('Ask an admin with access to the employee app switch to change it.');
+    expect(guidance.parentElement?.textContent).toBe('On ·Ask an admin with access to the employee app switch to change it.');
+    expect(screen.queryByRole('link', { name: 'Change on Turn employee app on or off' })).toBeNull();
   });
 
   it('applies the offering preset and warns when there is no active connected source', async () => {
@@ -275,13 +547,13 @@ describe('Client operating profile editor', () => {
 
     expect((screen.getByRole('combobox', { name: 'Hours source' }) as HTMLSelectElement).value).toBe('connected_app');
     expect(screen.getByText('This client has no active connected time source.')).toBeTruthy();
-    expect(screen.getByText('Off · Available in Milestone 4')).toBeTruthy();
-    expect(screen.getByText('Cornerstone approves first · Available in Milestone 4')).toBeTruthy();
-    expect(screen.queryByText(/Available in Milestone undefined/)).toBeNull();
+    expect(screen.getByText('Off · Coming soon')).toBeTruthy();
+    expect(screen.getByText('Cornerstone approves first · Coming soon')).toBeTruthy();
+    expect(screen.queryByText(/Milestone/)).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'Employee lifecycle mode' })).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'Employee portal enabled' })).toBeNull();
-    expect(screen.queryByRole('spinbutton', { name: /Former employee/ })).toBeNull();
-    expect(screen.getByText('6 · Available in Milestone 4')).toBeTruthy();
+    // A dormant preference: editable before the employee portal launches.
+    expect((screen.getByRole('spinbutton', { name: /Former employee/ }) as HTMLInputElement).value).toBe('6');
     expect(operatingProfileApi.update).not.toHaveBeenCalled();
   });
 
@@ -347,11 +619,10 @@ describe('Client operating profile editor', () => {
     if (mode === 'list') {
       await user.type(screen.getByLabelText('Source roles'), ' revel_pdf, , workbook, ');
     }
-    await user.type(screen.getByRole('textbox', { name: 'Allowed client portal uploaders' }), ' 42, , 43, ');
     await user.click(screen.getByRole('button', { name: 'Save operating profile' }));
 
     expect(operatingProfileApi.update).toHaveBeenCalledWith(34, expect.objectContaining({
-      changes: { 'tips.default': 'already_paid_out', 'client_portal.uploaders': [42, 43], 'intake.required_sources': expected },
+      changes: { 'tips.default': 'already_paid_out', 'intake.required_sources': expected },
     }));
   });
 
@@ -393,7 +664,7 @@ describe('Employee lifecycle controls', () => {
     vi.mocked(operatingProfileApi.get).mockResolvedValue({ ...fixture, catalog: [...catalog, deprecated, catalogDeprecated],
       editable_keys: [...fixture.editable_keys, catalogDeprecated.id] });
     open();
-    await screen.findByText(/Cornerstone approves first · Available in Milestone 4/);
+    await screen.findByText(/Cornerstone approves first · Coming soon/);
     expect(screen.queryByRole('combobox', { name: 'Employee lifecycle mode' })).toBeNull();
     expect(screen.queryByText('Legacy review-first pay')).toBeNull();
     expect(screen.queryByText('Retired option')).toBeNull();
@@ -515,12 +786,12 @@ describe('Employee lifecycle controls', () => {
       ...fixture,
       effective: { ...version, client_portal_enabled: true },
       history: [{ ...version, client_portal_enabled: true }],
-      locked_keys: ['employee_portal_enabled', 'employee_portal.former_access_years'],
+      locked_keys: ['employee_portal_enabled'],
       employee_lifecycle_preflight: readyPreflight,
     });
     vi.mocked(operatingProfileApi.update).mockResolvedValue({
       ...fixture,
-      locked_keys: ['employee_portal_enabled', 'employee_portal.former_access_years'],
+      locked_keys: ['employee_portal_enabled'],
       effective: saved,
       history: [saved, version],
       lock_version: 1,
@@ -553,7 +824,7 @@ describe('Employee lifecycle controls', () => {
     // Without mode-change capability (e.g., manager), the unlocked selector stays disabled while preflights remain visible.
     vi.mocked(operatingProfileApi.get).mockResolvedValue({
       ...fixture,
-      locked_keys: ['employee_portal_enabled', 'employee_portal.former_access_years'],
+      locked_keys: ['employee_portal_enabled'],
       editable_keys: fixture.editable_keys.filter(key => key !== lifecycle),
       employee_lifecycle_preflight: readyPreflight,
     });

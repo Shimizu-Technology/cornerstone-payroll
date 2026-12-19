@@ -25,7 +25,18 @@ module DemoCompany
       "hr.pto_handoff" => "Server-blocked in ModuleSwitch until an effective payroll PTO setting ships.",
       "payroll.remittance_tax_dates" => "Reserved for upcoming tax deposit due-date slice (R4) pending Guam DRT holiday confirmation.",
       "payroll.remittance_client_view" => "Reserved for future client-facing remittance view (requires a full pay period on payroll.remittance_recording first).",
-      "payroll.remittance_queue" => "Reserved for upcoming cross-client remittance queue."
+      "payroll.remittance_queue" => "Reserved for upcoming cross-client remittance queue.",
+      "timekeeping.phone_clock" => "Phone clock stays off by default until explicitly enabled for a test fixture company.",
+      ModuleSwitch::LOAN_DEDUCTION_SCHEDULES_KEY => "Scheduled loan deductions are turned on per demo company for the " \
+        "docs/payroll/LOAN_DEDUCTION_SCHEDULES.md §10 test payroll script, not by demo setup.",
+      ModuleSwitch::REGISTER_IMPORT_KEY => "Register import stays off on Harbor Finch; DemoCompany::MultiYearHistory enables it on its own demo company.",
+      ModuleSwitch::WEBSITE_PUBLISHING_KEY => "Company website publishing stays off by default until explicitly enabled for a website demo.",
+      ModuleSwitch::CERTIFIED_PAYROLL_KEY => "Certified payroll is turned on per demo company for its demo script, not by demo setup.",
+      "timekeeping.cutoff_controls" => "Cutoff notices and approver reminders stay off until explicitly enabled for a test fixture company.",
+      ModuleSwitch::CLOCK_RULES_KEY => "Demo companies already have clock rules with Phone clock (Timekeeping::ClockRules.demo_gate?); " \
+        "the switch is for real companies.",
+      ModuleSwitch::FINAL_PAY_REHEARSAL_KEY => "Demo companies already have final pay rehearsals with Phone clock " \
+        "(Timekeeping::FinalPayRehearsal.demo_gate?); the switch is for real companies."
     }.freeze
 
     HARBOR_FINCH_FIXTURE_KEYS = [ Roster::KITCHEN, Roster::CATERING, Roster::MARKET ].freeze
@@ -437,6 +448,10 @@ module DemoCompany
           detail = format_w4_gate_failures(error.failures)
           @switches_left_off[key] = detail
           @notes << "Skipped enabling #{key} on #{company.name} (company ##{company.id}): #{detail}"
+        rescue PlatformEntitlements::ModuleNotEntitled => error
+          detail = not_entitled_detail(error)
+          @switches_left_off[key] = detail
+          @notes << "Skipped enabling #{key} on #{company.name} (company ##{company.id}): #{detail}"
         end
       end
     end
@@ -490,6 +505,16 @@ module DemoCompany
     rescue EmployeeAppSwitch::Forbidden, EmployeeAppSwitch::Invalid => error
       @employee_w4_requests_status = { status: "left_off", reason: error.message }
       @notes << "Left #{EmployeeAppSwitch::W4_REQUESTS} off on #{company.name} (company ##{company.id}): #{error.message}"
+    rescue PlatformEntitlements::ModuleNotEntitled => error
+      detail = not_entitled_detail(error)
+      @employee_w4_requests_status = { status: "left_off", reason: detail }
+      @notes << "Left #{EmployeeAppSwitch::W4_REQUESTS} off on #{company.name} (company ##{company.id}): #{detail}"
+    end
+
+    # The demo company's assigned plan is respected, never replaced here: a
+    # refused switch is reported and the run carries on.
+    def not_entitled_detail(error)
+      "#{PlatformEntitlements::ModuleNotEntitled::CODE} (#{error.module_key}): #{error.message}"
     end
 
     def format_w4_gate_failures(failures)
@@ -497,6 +522,10 @@ module DemoCompany
     end
 
     def switch_conflict_blocker(key)
+      if ModuleSwitch::NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && company.legacy_demo?
+        return "Requires new-shape demo company (payroll_environment=live, demo=true); run demo:convert_to_flag first."
+      end
+
       parent = ModuleSwitch::PARENTS[key]
       if parent && !ModuleSwitch.on?(company, parent)
         return "Parent switch #{parent} is not enabled."
@@ -570,6 +599,14 @@ module DemoCompany
 
       seed_contractor_for_w9!
       seed_remittance_data!
+      seed_harbor_finch_kiosk_settings!
+    end
+
+    def seed_harbor_finch_kiosk_settings!
+      return unless company.test_workspace_manifest["demo_fixture_key"] == Roster::KITCHEN
+
+      outcome = Timekeeping::KioskSettings.ensure_demo_pin_only!(company)
+      @seeded_items[:kiosk_settings_mode] = outcome.to_s
     end
 
     def assign_demo_personas!

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# security stub: logs its arguments (never a value: values come on stdin) and
+# what `security -i` read, into a file the test inspects; never touches Keychain.
+STUB_DIR="${STUB_DIR:-$HOME/../stub}" STUB_LOG="${STUB_LOG:-$HOME/../stub.log}"
+printf 'security %s\n' "$*" >>"$STUB_LOG"
+if [[ "$1" == -i ]]; then
+  cat >>"$STUB_DIR/security.stdin"
+elif [[ "$1" == find-generic-password ]]; then
+  item="" prev=""
+  for arg in "$@"; do [[ "$prev" == -s ]] && item="$arg"; prev="$arg"; done
+  value="$(sed -n "s/^add-generic-password .* -s $item -w \(.*\)$/\1/p" "$STUB_DIR/security.stdin" 2>/dev/null | tail -1)"
+  [[ -n "$value" ]] || exit 44
+  echo "$value"
+fi
+exit 0

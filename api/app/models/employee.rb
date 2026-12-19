@@ -4,6 +4,7 @@ class Employee < ApplicationRecord
   validates :name_suffix, inclusion: { in: %w[JR SR II III IV V VI] }, allow_blank: true
   before_validation { self.name_suffix = name_suffix.to_s.strip.upcase.delete(".").presence }
   include TracksRecordCreation
+  include SsaFilingAddress
 
   belongs_to :created_by, class_name: "User", optional: true
   include PayrollAdjustable
@@ -106,6 +107,7 @@ class Employee < ApplicationRecord
   has_many :payroll_items, dependent: :destroy
   has_many :pay_period_excluded_employees, dependent: :destroy
   has_many :employee_account_links, dependent: :restrict_with_error
+  has_many :w2c_correction_items, dependent: :restrict_with_error
   has_many :delivery_consents, dependent: :restrict_with_error
   has_many :delivery_preferences, dependent: :restrict_with_error
   has_many :employee_deductions, dependent: :destroy

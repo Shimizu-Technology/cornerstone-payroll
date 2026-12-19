@@ -9,10 +9,11 @@ module YearEnd
     # workspace, CSV preview, and filing gates always report one consistent
     # coverage and classification result.
     class Workspace
-      def initialize(company:, year:, user: nil)
+      def initialize(company:, year:, user: nil, include_proposals: false)
         @company = company
         @year = Integer(year)
         @user = user
+        @include_proposals = include_proposals
       end
 
       def call
@@ -27,11 +28,17 @@ module YearEnd
         by_balance = classifications.select { |c| c.source_scope == "historical_balance" }.index_by(&:historical_employee_ytd_balance_id)
         by_check = classifications.select { |c| c.source_scope == "historical_paycheck" }.index_by(&:historical_paycheck_id)
 
-        native_items_by_emp = YearEnd::W2PayrollItems.scope(company.id, year)
+        can_review = can_review?
+        native_items = YearEnd::W2PayrollItems.scope(company.id, year)
           .includes(:pay_period, { payroll_item_field_entries: :payroll_field_definition }, payroll_item_deductions: :deduction_type)
           .order("pay_periods.pay_date ASC, payroll_items.id ASC")
           .to_a
-          .group_by(&:employee_id)
+        native_items_by_emp = native_items.group_by(&:employee_id)
+        proposal_inputs = if @include_proposals && year == NativeProposal::YEAR && can_review
+          NativeProposalInputs.new(company: company, items: native_items).call
+        else
+          {}
+        end
 
         balances_by_emp, bridge_batch_ids, checks_by_emp_batch, adjustments_by_emp_batch = load_historical_data(employee_ids)
 
@@ -49,6 +56,10 @@ module YearEnd
 
             stale_count += 1 if lineage.stale
             entry = build_native_source(lineage)
+            if (evidence = proposal_inputs[lineage.original_item.id])
+              proposal = NativeProposal.new(lineage, evidence: evidence).call
+              entry[:proposal] = proposal if proposal.present?
+            end
             sources << entry
             csv_rows << build_csv_row(employee_name: w2_row[:employee_name], source: entry)
           end
@@ -103,7 +114,7 @@ module YearEnd
 
         {
           tax_year: year,
-          can_review: can_review?,
+          can_review: can_review,
           methods: YearEndBox12Classification::CLASSIFICATION_METHODS.map do |value, info|
             { value: value, label: info[:label], description: info[:description] }
           end,

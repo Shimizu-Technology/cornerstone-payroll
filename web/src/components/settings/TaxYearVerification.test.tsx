@@ -15,6 +15,7 @@ const config: TaxConfig = {
   id: 7, tax_year: 2026, verification_status: 'draft', verified_by: null, verified_at: null,
   review_digest: 'review-digest', source_references: 'Synthetic 2026 rules', ss_wage_base: 184500, ss_rate: 0.062,
   medicare_rate: 0.0145, additional_medicare_rate: 0.009, additional_medicare_threshold: 200000,
+  supplemental_flat_rate: '0.22', supplemental_mandatory_rate: '0.37', supplemental_mandatory_threshold: '1000000.0',
   is_active: false, created_at: '2026-10-24', updated_at: '2026-10-24', filing_statuses: [],
 };
 
@@ -27,6 +28,15 @@ describe('tax year operator guidance', () => {
     expect(screen.getByText('$184,500.00')).toBeTruthy();
     expect(screen.getByText('single withholding comparison — absent / held')).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Verify 2026 tax tables' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('shows the supplemental withholding rates an administrator verifies', () => {
+    render(<TaxYearVerification config={config} previous={{ ...config, tax_year: 2025, supplemental_flat_rate: '0.25' }} onSaved={vi.fn()} />);
+    const row = screen.getByText('Supplemental flat rate (bonus runs)').closest('tr')!;
+    expect(row.textContent).toContain('25.00%');
+    expect(row.textContent).toContain('22.00%');
+    expect(screen.getByText('Mandatory supplemental rate').closest('tr')!.textContent).toContain('37.00%');
+    expect(screen.getByText('Mandatory supplemental threshold').closest('tr')!.textContent).toContain('$1,000,000.00');
   });
 
   it('retains the source note and displays a server rejection so the admin can recover', async () => {

@@ -30,6 +30,12 @@ class StagingReadiness
         checks << check("Cross-company login link decision is a restricted SECURITY DEFINER function") do
           RlsDatabase.login_link_decision_ready?(connection)
         end
+        checks << check("Audit logs are append-only with a restricted SECURITY DEFINER rehome function") do
+          RlsDatabase.audit_logs_append_only_ready?(connection)
+        end
+        checks << check("Company organization moves are limited to the rehome function") do
+          RlsDatabase.company_move_guard_ready?(connection)
+        end
         if @env["RLS_EXPECT_ENFORCED"] == "true"
           checks << check("RLS kill switch is off") { RlsDatabase.kill_switch(connection) == false }
         end

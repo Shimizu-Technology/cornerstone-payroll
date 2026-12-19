@@ -1,4 +1,4 @@
-import api, { ApiError } from '@/services/api';
+import api from '@/services/api';
 
 interface Evidence {
   state: 'verified' | 'attested' | 'unverified';
@@ -27,6 +27,17 @@ export type RemittanceEstimateFlag =
   | 'paid_after_estimate'
   | 'paid_by_estimate';
 
+export type TaxDepositDate = {
+  draft: boolean;
+  activation_id: number;
+} & (
+  | { status: 'deposit_due'; due_on: string; rule: 'monthly' | 'semiweekly' | 'next_business_day';
+      firm_target_on?: string; eftps_cutoff_chst?: string }
+  | { status: 'needs_determination' | 'may_pay_with_return' | 'needs_calendar' | 'needs_quarter_total'
+      | 'needs_split_review' | 'needs_liability_review' }
+  | { status: 'needs_lookback_review'; reason: string }
+);
+
 export interface RemittanceEstimateRow {
   pay_period_id: number;
   period_start: string;
@@ -39,11 +50,13 @@ export interface RemittanceEstimateRow {
   wage_due_on: string | null;
   estimated_latest_on: string | null;
   typed_due_on: string | null;
+  firm_date_from_draft_drt?: boolean;
   basis_label: string | null;
   review_reasons: RemittanceEstimateReviewReason[];
   wage_delivery: Evidence & { basis: string | null };
   remittance: Evidence & { settlement_id: number | null };
   flags: RemittanceEstimateFlag[];
+  tax_deposit_date?: TaxDepositDate;
 }
 
 export interface RemittanceEstimates {
@@ -61,13 +74,8 @@ export interface RemittanceEstimates {
 }
 
 export async function getRemittanceEstimates(companyId: number, signal: AbortSignal, page: number) {
-  try {
-    const response = await api.get<{ remittance_estimates: RemittanceEstimates }>(
-      '/admin/payroll_liability_center/estimates', { page }, { companyId, signal, notifyMaintenance: false },
-    );
-    return response.remittance_estimates;
-  } catch (error) {
-    if (error instanceof ApiError && [403, 404].includes(error.status)) return null;
-    throw error;
-  }
+  const response = await api.get<{ remittance_estimates: RemittanceEstimates }>(
+    '/admin/payroll_liability_center/estimates', { page }, { companyId, signal, notifyMaintenance: false },
+  );
+  return response.remittance_estimates;
 }

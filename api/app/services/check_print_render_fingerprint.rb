@@ -7,7 +7,15 @@ class CheckPrintRenderFingerprint
     Digest::SHA256.hexdigest(JSON.generate(deep_sort(payload)))
   end
 
-  def self.for_record(record, company:, check_stock_type:)
+  # cache: a Hash shared across one request, so each check renders once per
+  # issuer identity. The rendered inputs depend on the record and on the
+  # company's stock, name and memo template, never on printer calibration.
+  def self.for_record(record, company:, check_stock_type:, cache: nil)
+    if cache
+      key = [ record.class.name, record.id, check_stock_type, company.name, company.check_memo_template ]
+      return cache[key] ||= for_record(record, company: company, check_stock_type: check_stock_type)
+    end
+
     payload = if check_stock_type == "first_hawaiian_4up"
       generator = if record.is_a?(PayrollItem)
         FirstHawaiianFourUpCheckGenerator.new(company: company, payroll_items: [ record ])
@@ -28,15 +36,15 @@ class CheckPrintRenderFingerprint
   # Saved PDFs retain the issuer name that was printed. Only a trusted,
   # transactional name-only rename may explain that one input difference.
   # Every candidate must still reproduce the entire sealed render digest.
-  def self.matches_saved_record?(record, run:, company:, stored_digest:)
+  def self.matches_saved_record?(record, run:, company:, stored_digest:, cache: nil)
     return false if stored_digest.blank?
-    return true if for_record(record, company: company, check_stock_type: run.check_stock_type) == stored_digest
+    return true if for_record(record, company: company, check_stock_type: run.check_stock_type, cache: cache) == stored_digest
 
     historical_issuer_names(run, company).any? do |name|
       historical_company = company.dup
       historical_company.id = company.id
       historical_company.name = name
-      for_record(record, company: historical_company, check_stock_type: run.check_stock_type) == stored_digest
+      for_record(record, company: historical_company, check_stock_type: run.check_stock_type, cache: cache) == stored_digest
     end
   end
 

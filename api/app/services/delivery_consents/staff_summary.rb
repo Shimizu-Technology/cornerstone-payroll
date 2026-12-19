@@ -53,7 +53,8 @@ module DeliveryConsents
         feature_enabled: feature_enabled,
         paper_delivery_continues: items.any? { |item| item[:paper_continues] },
         items: items,
-        company_counts: Answers.company_counts(employee.company_id)
+        # Nobody has been asked while the feature is off, so there's nothing to count.
+        company_counts: (Answers.company_counts(employee.company_id) if feature_enabled)
       }
     end
   end

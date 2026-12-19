@@ -4,25 +4,37 @@ import { Link, useNavigate } from 'react-router';
 import { CalendarDays, FileBarChart2, FolderOpen, Users } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { ListRowsSkeleton, LoadingRegion, Skeleton } from '@/components/ui/skeleton';
 import { PayrollFilesEntry } from '@/components/payroll-submissions/PayrollFilesEntry';
-import { clientDocumentsApi, clientPayPeriodsApi, clientReportsApi, type ClientPayrollHistoryResponse } from '@/services/api';
+import { clientDashboardApi, clientDocumentsApi, clientPayPeriodsApi, clientReportsApi, type ClientDashboardSummary, type ClientPayrollHistoryResponse } from '@/services/api';
 import { formatCurrency } from '@/lib/utils';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useCompany } from '@/contexts/CompanyContext';
-import { clientPayrollStatus, clientPayRunStatus } from '@/lib/clientPayrollStatus';
+import { OpenPeriodStatus } from '@/components/payroll/OpenPeriodStatus';
+import { clientPayrollStatus, clientPayRunStatus, clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
 import { employeesPath, importedPayRunPath, newEmployeePath, payRunPath, payRunsPath } from '@/lib/routes';
 
 import { supportToken } from '@/support/grant';
 import { useClientViewOnly } from '@/hooks/useClientViewOnly';
+import { ClientAttentionCard, ClientNextActionCard } from './ClientDashboardNextAction';
 
 type ClientDashboardStats = Awaited<ReturnType<typeof clientReportsApi.dashboard>>['stats'];
+/** Companies whose dashboard came back with no recent payrolls this session, so a return visit doesn't reserve the card. */
+const withoutRecentPayrolls = new Set<number | null>();
 
 interface ClientDashboardPayload {
   companyId: number | null;
   stats: ClientDashboardStats;
   documentCount: number;
 }
+
+// summary null: the request failed, so the existing dashboard shows.
+type SummaryResult = {
+  companyId: number | null;
+  summary: ClientDashboardSummary | null;
+};
 
 type PayrollResult = {
   companyId: number | null;
@@ -74,6 +86,13 @@ export function ClientDashboard(): ReactElement {
     ? payrollResult
     : null;
   const payroll = currentPayroll?.payroll;
+  const [summaryResult, setSummaryResult] = useState<SummaryResult | null>(null);
+  const currentSummary = summaryResult?.companyId === activeCompanyId ? summaryResult : null;
+  // payroll.firm_ops on: one server-chosen next action replaces the approval
+  // card and the files card, so the two can never disagree.
+  const firmOps = currentSummary?.summary?.enabled === true ? currentSummary.summary : null;
+  const summaryPending = activeCompanyId != null && !currentSummary;
+  const nextPayday = currentSummary?.summary?.enabled === false ? currentSummary.summary.next_payday ?? null : null;
   const attention = payroll?.pay_periods.filter(period => period.can_decide_payroll_review === true) ?? [];
   const open = payroll?.open_period;
   const openReview = payroll?.pay_periods.find(period => period.id === open?.review_pay_period_id);
@@ -98,6 +117,8 @@ export function ClientDashboard(): ReactElement {
           clientDocumentsApi.list({ per_page: 1 }),
         ]);
         if (cancelled) return;
+        if (dashboard.stats?.recent_payrolls?.length) withoutRecentPayrolls.delete(requestedCompanyId);
+        else withoutRecentPayrolls.add(requestedCompanyId);
         setDashboardPayload({
           companyId: requestedCompanyId,
           stats: dashboard.stats,
@@ -135,6 +156,35 @@ export function ClientDashboard(): ReactElement {
     return (): void => { cancelled = true; };
   }, [activeCompanyId, payrollAttempt]);
 
+  useEffect((): (() => void) => {
+    if (activeCompanyId == null) return () => {};
+    let cancelled = false;
+    let version = 0;
+    const requestedCompanyId = activeCompanyId;
+    const loadSummary = async (): Promise<void> => {
+      const request = ++version;
+      try {
+        const summary = (await clientDashboardApi.summary(undefined, requestedCompanyId)).data;
+        if (!cancelled && request === version) setSummaryResult({ companyId: requestedCompanyId, summary });
+      } catch {
+        // First load falls back to the existing dashboard; a failed refresh keeps what is shown.
+        if (!cancelled && request === version) {
+          setSummaryResult(current => current?.companyId === requestedCompanyId ? current : { companyId: requestedCompanyId, summary: null });
+        }
+      }
+    };
+    void loadSummary();
+    // Same live triggers as the portal counts: new portal work, or coming back to the tab.
+    const refresh = (): void => { void loadSummary(); };
+    window.addEventListener('focus', refresh);
+    window.addEventListener('portal-work-changed', refresh);
+    return (): void => {
+      cancelled = true;
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('portal-work-changed', refresh);
+    };
+  }, [activeCompanyId]);
+
   return (
     <div>
       <Header
@@ -153,12 +203,35 @@ export function ClientDashboard(): ReactElement {
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />
         )}
 
+        {summaryPending ? (
+          <Card aria-busy="true">
+            <CardHeader>
+              <h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Needs your attention</h2>
+            </CardHeader>
+            <CardContent className="min-h-24 text-sm">
+              <LoadingRegion label="Checking for payroll approvals…" className="space-y-2">
+                <Skeleton className="h-4 w-3/4" /><Skeleton className="h-4 w-1/2" /><Skeleton className="h-4 w-40" />
+              </LoadingRegion>
+            </CardContent>
+          </Card>
+        ) : firmOps && activeCompanyId != null ? (
+          <div className="grid gap-4 sm:gap-6 lg:grid-cols-5">
+            <div className="lg:col-span-3">
+              <ClientNextActionCard action={firmOps.next_action ?? { kind: 'none' }} companyId={activeCompanyId} acceptsFiles={firmOps.accepts_files === true} readOnly={!firmOps.can_act} />
+            </div>
+            <div className="lg:col-span-2">
+              <ClientAttentionCard items={firmOps.attention_items} pendingChanges={firmOps.pending_changes} companyId={activeCompanyId} />
+            </div>
+          </div>
+        ) : (<>
         <Card>
           <CardHeader>
             <h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Needs your attention</h2>
           </CardHeader>
           <CardContent className="space-y-3 text-sm">
-            {!currentPayroll && <p role="status">Checking for payroll approvals…</p>}
+            {!currentPayroll && <LoadingRegion label="Checking for payroll approvals…" className="space-y-2">
+              <Skeleton className="h-4 w-3/4" /><Skeleton className="h-4 w-1/2" />
+            </LoadingRegion>}
             {currentPayroll && !payroll && (
               <div>
                 <p role="alert">Couldn't check for payroll approvals.</p>
@@ -170,31 +243,44 @@ export function ClientDashboard(): ReactElement {
             {payroll && (
               attention.length ? (
                 <ul className="space-y-3">
-                  {attention.map(period => (
+                  {attention.map(period => {
+                    const purposeLabel = clientRunPurposeLabel(period);
+                    return (
                     <li key={period.id}>
-                      <p className="font-medium">Payroll for {formatDateRange(period.start_date, period.end_date)} is ready for your approval.</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-medium">Payroll for {formatDateRange(period.start_date, period.end_date)} is ready for your approval.</p>
+                        {purposeLabel && <Badge variant="info">{purposeLabel}</Badge>}
+                      </div>
                       <p>Pay date {formatDate(period.pay_date)} · {clientPayRunStatus(period)}</p>
                       <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={payRunHref(period.id)}>
                         Open payroll preview
                       </Link>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               ) : <p>No payroll needs your approval right now.</p>
             )}
             {open && openReview?.can_decide_payroll_review !== true && (
               <div className="border-t border-neutral-200 pt-3">
                 <p className="font-medium">Next payroll · {formatDateRange(open.start_date, open.end_date)}</p>
-                <p>{open.pay_date ? `Pay date ${formatDate(open.pay_date)}` : 'Pay date to be set'} · {clientPayrollStatus(open.client_payroll_status)}</p>
+                <OpenPeriodStatus period={open} />
                 <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={open.review_pay_period_id ? payRunHref(open.review_pay_period_id) : `/payroll-files/${encodeURIComponent(open.ref)}`}>
                   {open.review_pay_period_id ? 'Open payroll preview' : 'Open pay period files'}
                 </Link>
+              </div>
+            )}
+            {!open && nextPayday && (
+              <div className="border-t border-neutral-200 pt-3">
+                <p className="font-medium">Next payday {formatDate(nextPayday.date)}</p>
+                {nextPayday.expected && <p>Expected, from your pay schedule. The date is set when payroll for this period starts.</p>}
               </div>
             )}
           </CardContent>
         </Card>
 
         <PayrollFilesEntry />
+        </>)}
 
         {!supportToken && !viewOnly && (
           <div className="sm:hidden">
@@ -205,25 +291,29 @@ export function ClientDashboard(): ReactElement {
         <div className="grid grid-cols-2 gap-3 sm:gap-6 xl:grid-cols-4">
           <PortalStat
             label="Active employees"
-            value={loading ? '—' : String(stats?.active_employees ?? 0)}
+            loading={loading}
+            value={String(stats?.active_employees ?? 0)}
             sublabel={loading ? undefined : `${stats?.total_employees ?? 0} total records`}
             icon={<Users className="h-5 w-5" />}
           />
           <PortalStat
             label="YTD net pay"
-            value={loading ? '—' : formatCurrency(stats?.ytd_totals?.net_pay ?? 0)}
+            loading={loading}
+            value={formatCurrency(stats?.ytd_totals?.net_pay ?? 0)}
             sublabel={loading ? undefined : `${stats?.ytd_totals?.payroll_count ?? 0} pay periods`}
             icon={<CalendarDays className="h-5 w-5" />}
           />
           <PortalStat
             label="Uploaded documents"
-            value={loading ? '—' : String(documentCount)}
+            loading={loading}
+            value={String(documentCount)}
             sublabel="Stored for payroll review"
             icon={<FolderOpen className="h-5 w-5" />}
           />
           <PortalStat
             label="Recent payrolls"
-            value={loading ? '—' : String(stats?.recent_payrolls?.length ?? 0)}
+            loading={loading}
+            value={String(stats?.recent_payrolls?.length ?? 0)}
             sublabel={loading
               ? undefined
               : stats?.ytd_totals?.payroll_count && stats.ytd_totals.payroll_count > (stats?.recent_payrolls?.length ?? 0)
@@ -254,13 +344,24 @@ export function ClientDashboard(): ReactElement {
           />
         </div>
 
-        {stats?.recent_payrolls?.length ? (
+        {loading && !withoutRecentPayrolls.has(activeCompanyId) ? (
+          <Card>
+            <CardHeader>
+              <CardTitle>Recent payrolls</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <LoadingRegion label="Loading recent payrolls"><ListRowsSkeleton rows={3} /></LoadingRegion>
+            </CardContent>
+          </Card>
+        ) : stats?.recent_payrolls?.length ? (
           <Card>
             <CardHeader>
               <CardTitle>Recent payrolls</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
-              {stats.recent_payrolls.map((payroll) => (
+              {stats.recent_payrolls.map((payroll) => {
+                const purposeLabel = clientRunPurposeLabel(payroll);
+                return (
                 <button
                   key={payroll.key ?? payroll.id}
                   type="button"
@@ -268,14 +369,18 @@ export function ClientDashboard(): ReactElement {
                   className="flex w-full flex-wrap items-start justify-between gap-2 rounded-xl border border-transparent px-3 py-3 text-left transition-all hover:border-primary-200 hover:bg-primary-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
                 >
                   <div className="min-w-0">
-                    <p className="font-medium text-neutral-900">{formatDateRange(payroll.start_date, payroll.end_date) || payroll.period_description}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-medium text-neutral-900">{formatDateRange(payroll.start_date, payroll.end_date) || payroll.period_description}</p>
+                      {purposeLabel && <Badge variant="info">{purposeLabel}</Badge>}
+                    </div>
                     <p className="text-sm text-neutral-500">
-                      {formatDate(payroll.pay_date)} · {payroll.employee_count} employees · {clientPayrollStatus(payroll.record_type === 'imported' ? 'locked' : 'committed')}
+                      {formatDate(payroll.pay_date)} · {payroll.employee_count} {payroll.employee_count === 1 ? 'employee' : 'employees'} · {clientPayrollStatus(payroll.record_type === 'imported' ? 'locked' : 'committed')}
                     </p>
                   </div>
                   <p className="font-semibold text-success-600">{formatCurrency(payroll.total_net)}</p>
                 </button>
-              ))}
+                );
+              })}
             </CardContent>
           </Card>
         ) : null}
@@ -289,6 +394,7 @@ interface PortalStatProps {
   value: string;
   sublabel?: string;
   icon: React.ReactNode;
+  loading?: boolean;
 }
 
 function PortalStat({
@@ -296,6 +402,7 @@ function PortalStat({
   value,
   sublabel,
   icon,
+  loading = false,
 }: PortalStatProps): ReactElement {
   return (
     <Card>
@@ -304,8 +411,13 @@ function PortalStat({
           <p className="text-xs font-medium text-neutral-500 sm:text-sm">{label}</p>
           <div className="shrink-0 rounded-xl bg-primary-50 p-2 text-primary-700">{icon}</div>
         </div>
-        <p className="mt-2 break-words text-xl font-semibold tracking-tight text-neutral-900 tabular-nums sm:mt-3 sm:text-3xl">{value}</p>
-        {sublabel && <p className="mt-1 text-xs text-neutral-500 sm:mt-1.5 sm:text-sm">{sublabel}</p>}
+        {loading ? <div aria-hidden="true">
+          <Skeleton className="mt-2 h-7 w-20 sm:mt-3 sm:h-9" />
+          <Skeleton className="mt-1.5 h-3 w-24 sm:mt-2 sm:h-4" />
+        </div> : <>
+          <p className="mt-2 break-words text-xl font-semibold tracking-tight text-neutral-900 tabular-nums sm:mt-3 sm:text-3xl">{value}</p>
+          {sublabel && <p className="mt-1 text-xs text-neutral-500 sm:mt-1.5 sm:text-sm">{sublabel}</p>}
+        </>}
       </CardContent>
     </Card>
   );

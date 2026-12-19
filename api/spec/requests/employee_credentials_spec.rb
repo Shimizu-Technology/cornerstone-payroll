@@ -3,6 +3,7 @@
 require "rails_helper"
 
 RSpec.describe "Employee credentials and health certificates", type: :request do
+  include UploadScanHelpers
   include ActiveJob::TestHelper
   include EmployeeLinkHelpers
 
@@ -602,5 +603,21 @@ RSpec.describe "Employee credentials and health certificates", type: :request do
     expect(response).to have_http_status(:created)
     expect(old_cred.reload.state).to eq("inactive")
     expect(EmployeeCredential.find(response.parsed_body.fetch("id")).state).to eq("active")
+  end
+
+  it "offers every file not held by its safety check while scanner enforcement is off, and only clean files when it is on" do
+    enable_credentials!
+    docs = %w[not_scanned pending clean infected error].index_with do |status|
+      create(:client_document, company: company, uploaded_by: staff, scan_status: status, title: "Certificate #{status}")
+    end
+
+    get "/api/v1/admin/employees/#{worker.id}/credentials", headers: headers(staff)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body.fetch("linkable_documents").map { |d| d.fetch("id") })
+      .to contain_exactly(docs["not_scanned"].id, docs["clean"].id)
+
+    enforce_upload_scans!
+    get "/api/v1/admin/employees/#{worker.id}/credentials", headers: headers(staff)
+    expect(response.parsed_body.fetch("linkable_documents").map { |d| d.fetch("id") }).to eq([ docs["clean"].id ])
   end
 end

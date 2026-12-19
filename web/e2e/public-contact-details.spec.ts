@@ -120,7 +120,7 @@ test('contact details grid handles 409 conflict with keep/discard and partial fi
   });
 
   await page.goto('/companies/6/employees/contact-details');
-  await expect(page.getByRole('heading', { name: 'Contact Details' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Contact details' })).toBeVisible();
   const table = page.locator('table');
   await expect(table.getByText('maria.old@example.com')).toBeVisible();
   await openRow(page, 'Maria Cruz');

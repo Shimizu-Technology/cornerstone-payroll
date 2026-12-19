@@ -5,6 +5,7 @@ module Api
     module Client
       class EmployeesController < BaseController
         include EmployeeContactLoginRejectionGuard
+        include ClientBirthDatePrivacy
         SENSITIVE_CHANGE_REQUEST_KEYS = %w[ssn ssn_encrypted contractor_ein sensitive_payload_encrypted].freeze
         CLIENT_VISIBLE_VERIFICATION_METADATA_KEYS = %w[
           readiness_status
@@ -52,7 +53,7 @@ module Api
           end
 
           render json: {
-            data: page_employees.map { |employee| contact_page_or_full(employee, contact_context, readiness: readiness_by_id[employee.id]) },
+            data: page_employees.map { |employee| contact_page_or_full(employee, contact_context, readiness: readiness_by_id[employee.id]).except(BIRTH_DATE_KEY) },
             meta: pagination_meta(employees).merge(needs_contact_details_count: needs_contact_details_count)
           }
         end
@@ -266,7 +267,8 @@ module Api
           response_payload = nil
 
           ActiveRecord::Base.transaction do
-            Company.lock.find(current_company_id)
+            locked_company = Company.lock.find(current_company_id)
+            PlatformEntitlements.require_module!(locked_company, PlatformEntitlements::CLIENT_PORTAL_MODULE)
             revalidate_client_company_write_access!
             current_mode = CompanyFeatures.for(current_company).employee_lifecycle_mode
             if @expected_lifecycle_mode.present? && current_mode != @expected_lifecycle_mode
@@ -401,7 +403,8 @@ module Api
           response_payload = nil
 
           ActiveRecord::Base.transaction do
-            Company.lock.find(current_company_id)
+            locked_company = Company.lock.find(current_company_id)
+            PlatformEntitlements.require_module!(locked_company, PlatformEntitlements::CLIENT_PORTAL_MODULE)
             revalidate_client_company_write_access!
             current_mode = CompanyFeatures.for(current_company).employee_lifecycle_mode
             if @expected_lifecycle_mode.present? && current_mode != @expected_lifecycle_mode
@@ -794,9 +797,12 @@ module Api
         end
 
         def serialize_employee(employee, include_department: false, include_document_readiness: false, contact_context: nil, readiness: nil)
+          # The Address for SSA filing lines are staff-only year-end filing data.
           data = employee.as_json(
-            except: [ :intake_exception, :ssn_encrypted, :contractor_ein, :bank_account_number_encrypted, :bank_routing_number_encrypted ]
+            except: [ :intake_exception, :ssn_encrypted, :contractor_ein, :bank_account_number_encrypted, :bank_routing_number_encrypted,
+                      :ssa_address_line1, :ssa_address_line2 ]
           )
+          data.delete(BIRTH_DATE_KEY) if birth_dates_hidden?
           data["contact_revision"] = employee.contact_revision
           data["contact_details_status"] = EmployeeContactValidator.contact_details_status(employee, context: contact_context)
           data["intake_readiness"] = EmployeeIntakePolicy.summary(employee).merge(can_review: false)
@@ -972,9 +978,9 @@ module Api
             employee_name: change_request.employee.full_name,
             requested_by_id: change_request.requested_by_id,
             requested_by_name: change_request.requested_by&.name,
-            proposed_changes: redact_change_request_payload(change_request.proposed_changes),
-            original_values: redact_change_request_payload(change_request.original_values),
-            direct_changes_applied: redact_change_request_payload(change_request.direct_changes_applied),
+            proposed_changes: hide_birth_dates(redact_change_request_payload(change_request.proposed_changes)),
+            original_values: hide_birth_dates(redact_change_request_payload(change_request.original_values)),
+            direct_changes_applied: hide_birth_dates(redact_change_request_payload(change_request.direct_changes_applied)),
             request_notes: change_request.request_notes,
             created_at: change_request.created_at
           }

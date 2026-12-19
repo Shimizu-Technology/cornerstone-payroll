@@ -35,6 +35,51 @@ RSpec.describe ClientPortalThreadChannel, type: :channel do
     expect(subscription).to have_received(:transmit).with("event" => "thread_updated")
   end
 
+  context "with private files in a conversation" do
+    let(:uploader) { create(:user, :with_client_assignment, company: company, organization: organization, role: :client) }
+    let(:colleague) { create(:user, :with_client_assignment, company: company, organization: organization, role: :client) }
+    let(:viewer) do
+      create(:user, :with_client_assignment, company: company, organization: organization, role: :client, client_access_level: "viewer")
+    end
+    let(:staff) { create(:user, company: company, organization: organization, role: :org_admin) }
+    let(:thread) { create(:client_portal_thread, company: company, created_by: uploader) }
+    let!(:passport) { create(:client_document, company: company, uploaded_by: uploader, category: "identity", title: "Passport scan") }
+    let!(:timesheet) { create(:client_document, company: company, uploaded_by: uploader, title: "Timesheet") }
+
+    before do
+      ClientPortalMessage.create!(client_portal_thread: thread, company: company, author: uploader, body: "Both files",
+        attach_documents: [ passport, timesheet ])
+    end
+
+    def delivered_to(recipient)
+      stub_connection(current_user: recipient, current_company: company)
+      subscribe
+      expect(subscription).to be_confirmed
+      sent = nil
+      allow(subscription).to receive(:transmit) { |payload| sent = payload }
+      broadcast = nil
+      allow(described_class).to receive(:broadcast_to) { |_company, payload| broadcast = payload }
+      described_class.broadcast_thread(thread, event: "message_created")
+      subscription.send(:transmit_if_authorized, JSON.parse(broadcast.to_json))
+      sent
+    end
+
+    it "sends each person only the files they may see" do
+      [ [ uploader, [ passport, timesheet ] ], [ staff, [ passport, timesheet ] ], [ colleague, [ timesheet ] ], [ viewer, [ timesheet ] ] ]
+        .each do |recipient, expected|
+        payload = delivered_to(recipient)
+        rows = [ payload.dig("thread", "latest_message"), *payload.dig("thread", "messages") ]
+        expect(rows.size).to eq(2)
+        rows.each do |row|
+          expect(row.fetch("documents").pluck("id")).to eq(expected.map(&:id))
+          expect(row.dig("document", "id")).to eq(expected.first.id)
+          expect(row.fetch("body")).to eq("Both files")
+        end
+        expect(payload.to_json.include?("Passport scan")).to be(expected.include?(passport))
+      end
+    end
+  end
+
   it "closes a stale socket instead of transmitting after deactivation" do
     subscribe
     allow(subscription).to receive(:stop_all_streams)
@@ -208,6 +253,38 @@ RSpec.describe ClientPortalThreadChannel, type: :channel do
       stub_connection(current_user: user, current_company: company, current_session_ref_sha256: nil, connected_at: connected_at)
       subscribe
       expect(subscription).to be_rejected
+    end
+  end
+  # Settings → Demo access: removing a demo client's address stops delivery
+  # on its open socket and closes it, without waiting for a reconnect.
+  context "when a demo client's approved address is removed after subscribing" do
+    let(:company) { create_demo_company(organization: organization) }
+    let(:admin) { create(:user, role: :admin, organization: organization, company: create(:company, organization: organization)) }
+    let(:user) do
+      approval
+      create(:user, role: :client, company: company, organization: organization, email: "demo-client@example.org").tap do |login|
+        CompanyAssignment.create!(user: login, company: company)
+      end
+    end
+    let(:approval) do
+      DemoEmailApproval.create!(company: company, email: "demo-client@example.org", source: "admin_added", created_by: admin)
+    end
+
+    it "stops delivering, closes the socket and dispatches revocation" do
+      subscribe
+      expect(subscription).to be_confirmed
+      allow(subscription).to receive(:stop_all_streams)
+      connection.define_singleton_method(:close) { |**| }
+      allow(connection).to receive(:close)
+      allow(subscription).to receive(:transmit)
+      allow(PayrollAccess::RevocationDispatcher).to receive(:call)
+
+      DemoAccess.remove!(company: company, approval_id: approval.id, actor: admin)
+      subscription.send(:transmit_if_authorized, { "event" => "thread_updated" })
+
+      expect(PayrollAccess::RevocationDispatcher).to have_received(:call).with(user)
+      expect(subscription).not_to have_received(:transmit)
+      expect(connection).to have_received(:close).with(reason: "Payroll access revoked", reconnect: false)
     end
   end
 end

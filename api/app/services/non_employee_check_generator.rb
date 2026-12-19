@@ -90,6 +90,7 @@ class NonEmployeeCheckGenerator
       page_size: [ PAGE_WIDTH, PAGE_HEIGHT ], page_layout: :portrait, margin: MARGIN
     ) do |pdf|
       draw_check_face(pdf, check_y, voided)
+      HistoricalCheckWatermark.draw(pdf, x: 0, y: check_y + SECTION_HEIGHT / 2, width: PAGE_WIDTH) if check.caught_up?
       draw_stub(pdf, stub1_y, voided)
       draw_stub(pdf, stub2_y, voided)
       DemoPdfFooter.draw_check_stub_footer(pdf, stub_bottom: stub2_y, page_width: PAGE_WIDTH, margin_x: M, company: company)

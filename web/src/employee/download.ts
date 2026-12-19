@@ -11,7 +11,8 @@ export function savePdf(blob: Blob, filename: string): void {
   saveAttachment(blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' }), filename);
 }
 
-function saveAttachment(blob: Blob, filename: string): void {
+/** Hands any file held in memory (a CSV, for example) to the browser as a download. */
+export function saveAttachment(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -23,7 +24,7 @@ function saveAttachment(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-export type DownloadState = 'idle' | 'working' | 'failed' | 'offline' | 'network';
+export type DownloadState = 'idle' | 'working' | 'failed' | 'offline' | 'network' | 'employee_app_unavailable';
 
 /**
  * One download button's state: "Downloading…", then done, or a short message
@@ -45,7 +46,12 @@ export function useDownload(fetchPdf: () => Promise<Blob>, filename: string, att
         reportError(error);
       } else {
         const kind = (error as { kind?: string } | null)?.kind;
-        setState(kind === 'offline' ? 'offline' : kind === 'network' ? 'network' : 'failed');
+        setState(
+          kind === 'offline' ? 'offline'
+            : kind === 'network' ? 'network'
+              : kind === 'employee_app_unavailable' ? 'employee_app_unavailable'
+                : 'failed',
+        );
       }
     });
   }, [fetchPdf, filename, reportError, attachment]);

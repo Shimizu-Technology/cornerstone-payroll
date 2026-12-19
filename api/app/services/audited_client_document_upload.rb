@@ -1,10 +1,20 @@
 # frozen_string_literal: true
 
 class AuditedClientDocumentUpload
-  def self.call(company_id:, current_user:, params:)
+  # A client upload passes organization_lock: "FOR SHARE" and an on_locked
+  # check (the client portal entitlement), which runs under the locks and
+  # before anything is stored.
+  def self.call(company_id:, current_user:, params:, expected_organization_id: nil, organization_lock: "FOR KEY SHARE", on_locked: nil)
+    company = Company.find(company_id)
     result = nil
-    ClientDocument.transaction do
-      result = ClientDocumentUploadService.new(company_id: company_id, current_user: current_user, params: params).upload!
+    ModuleSwitch.with_open_locks(
+      company,
+      [],
+      expected_organization_id: expected_organization_id || company.organization_id,
+      organization_lock: organization_lock
+    ) do |locks|
+      on_locked&.call(locks[:company])
+      result = ClientDocumentUploadService.new(company_id: company.id, current_user: current_user, params: params).upload!
       yield result
     end
     result

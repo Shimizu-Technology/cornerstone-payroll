@@ -42,7 +42,7 @@ function report(employees: AppStatusRow[]): AppStatusReport {
     enabled: true, delivery_consent_enabled: true, current_terms_version: 'terms-2026-11', opens_recorded_since: '2026-11-25',
     summary: {
       total: 3, signed_up: 1, opened: 1, not_signed_up: 2, signed_up_no_opens: 0,
-      invite_expired: 1, terms_not_accepted: 2, no_paperless_answer: 2, kept_paper: 1,
+      invite_expired: 1, terms_not_accepted: 1, no_paperless_answer: 2, kept_paper: 1,
     },
     departments: [{ id: 3, name: 'Kitchen' }], roles: ['Cook', 'Server'], employees,
   };
@@ -85,6 +85,10 @@ describe('Employee app status report', () => {
     expect(benRow.textContent).toContain('Invite expired');
     expect(benRow.textContent).toMatch(/Sent Nov 1, 2026 · expired Nov 20, 2026/);
     expect(benRow.textContent).toContain('Not accepted');
+    // Cy was never invited: nobody asked him, so it can't read as a refusal.
+    const cyRow = within(table).getByRole('row', { name: /Cy Placeholder/ });
+    expect(cyRow.textContent).toContain('Not asked yet');
+    expect(cyRow.textContent).not.toContain('Not accepted');
     expect(within(table).getByRole('link', { name: 'Ana Sample' }).getAttribute('href')).toContain('/companies/7/employees/1');
     // The phone layout has the same people as cards.
     expect(within(screen.getByRole('list', { name: 'Employees' })).getAllByRole('listitem')).toHaveLength(3);
@@ -95,7 +99,7 @@ describe('Employee app status report', () => {
     const chip = await screen.findByRole('button', { name: 'Not signed up 2' });
     expect(screen.getByRole('button', { name: 'Kept paper (needs paper copies) 1' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Signed up, no recorded opens 0' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Hasn’t accepted terms 2' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Hasn’t accepted terms 1' })).toBeTruthy();
     await user.click(chip);
     await waitFor(() => expect(lastQuery()).toEqual({ filter: 'not_signed_up' }));
     expect(chip.getAttribute('aria-pressed')).toBe('true');
@@ -185,6 +189,34 @@ describe('Employee app status report', () => {
     openPage();
     expect(await screen.findByText('No employees match these filters.')).toBeTruthy();
     expect(screen.getByText(/Employees aren’t asked about paperless pay stubs or W-2GU yet/)).toBeTruthy();
+  });
+
+  it('hides the paperless count and shows "Not applicable" while paperless delivery is off', async () => {
+    mocks.get.mockResolvedValue({ data: { ...report([ben, cy]), delivery_consent_enabled: false } });
+    openPage();
+    const table = await screen.findByRole('table');
+    const chips = screen.getByRole('group', { name: 'Show only' });
+    expect(within(chips).queryByRole('button', { name: /No paperless answer/ })).toBeNull();
+    expect(within(chips).queryByRole('button', { name: /Kept paper/ })).toBeNull();
+    expect(within(chips).getByRole('button', { name: /Hasn’t accepted terms/ })).toBeTruthy();
+    expect(within(table).getAllByText('Not applicable').length).toBeGreaterThan(0);
+    expect(within(table).queryByText('Not answered')).toBeNull();
+  });
+
+  it.each([['no_paperless_answer', /No paperless answer/], ['kept_paper', /Kept paper/]])('drops the %s filter left on once paperless delivery turns off, so nobody is hidden', async (filter, chip) => {
+    // Paperless delivery is on for the first load and off from then on.
+    let calls = 0;
+    mocks.get.mockImplementation(async (_path: string, params: Record<string, string>) => {
+      calls += 1;
+      const employees = params.filter === filter ? [cy] : [ben, cy, ana];
+      return { data: { ...report(employees), delivery_consent_enabled: calls === 1 } };
+    });
+    const user = openPage();
+    await user.click(await screen.findByRole('button', { name: chip }));
+    await waitFor(() => expect(mocks.get.mock.calls.some(([, params]) => params.filter === filter)).toBe(true));
+    await waitFor(() => expect(lastQuery()?.filter).toBeUndefined());
+    expect(screen.queryByRole('button', { name: chip })).toBeNull();
+    expect(await screen.findByText('Showing 3 employees')).toBeTruthy();
   });
 
   it('adds icon-text spacing on export buttons and 44px touch height on mobile employee links', async () => {

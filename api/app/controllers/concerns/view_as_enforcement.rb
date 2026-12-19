@@ -34,8 +34,22 @@ module ViewAsEnforcement
       return
     end
 
-    return view_as_unavailable unless grant.open? && ViewAsGrant.allowed_staff?(Current.real_user) &&
-      ViewAsGrant.allowed_company?(Current.real_user, grant.company)
+    return view_as_unavailable unless grant.open? && ViewAsGrant.feature_ready? &&
+      ViewAsGrant.permitted_staff?(Current.real_user) && ViewAsGrant.allowed_company?(Current.real_user, grant.company)
+    unless grant.company.demo?
+      reasons = EmployeeAppSwitch::Enforcement.live_runtime_reasons(grant.company)
+      if reasons.any?
+        EmployeeAppSwitch::Enforcement.record_live_denial!(
+          company: grant.company,
+          user: Current.real_user,
+          surface: "view_as",
+          reasons: reasons,
+          request: request
+        )
+        return render json: EmployeeAppSwitch::Enforcement.unavailability_payload, status: :forbidden
+      end
+    end
+    return view_as_unavailable unless ViewAsGrant.ready?
     unless view_as_surface_allowed?(grant)
       return deny_view_as_activity if controller_path == "api/v1/admin/activity"
 
@@ -77,7 +91,7 @@ module ViewAsEnforcement
     if grant.employee_view?
       TenantSubdomainRegistry.enabled_origin_company_id(azp) == grant.company_id
     else
-      !TenantSubdomainRegistry.client_origin?(azp)
+      !TenantSubdomainRegistry.client_origin?(azp) && !TaxPortalOriginRegistry.portal_origin?(azp)
     end
   end
 
@@ -92,12 +106,18 @@ module ViewAsEnforcement
     return true if view_as_control? && action_name == "show"
     if grant.employee_view?
       return is_a?(Api::V1::EmployeePortal::BaseController) &&
-        !is_a?(Api::V1::EmployeePortal::AccountController)
+        !is_a?(Api::V1::EmployeePortal::AccountController) &&
+        !is_a?(Api::V1::EmployeePortal::ClockController) &&
+        !is_a?(Api::V1::EmployeePortal::ScheduleController) &&
+        !is_a?(Api::V1::EmployeePortal::WorkspacesController) &&
+        !is_a?(Api::V1::EmployeePortal::TimeOnlyController) &&
+        !is_a?(Api::V1::EmployeePortal::WorkSummaryController)
     end
 
     controller_path.start_with?("api/v1/client/") ||
       (controller_path == "api/v1/auth" && action_name == "me") ||
-      (controller_path == "api/v1/companies" && action_name == "index")
+      (controller_path == "api/v1/companies" && action_name == "index") ||
+      (controller_path == "api/v1/release_notes" && %w[index unread_count screenshot].include?(action_name))
   end
 
   def prevent_view_as_writes

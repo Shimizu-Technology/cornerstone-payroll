@@ -1,6 +1,7 @@
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { PayrollReportReviewWarnings } from '@/components/reports/PayrollReportReviewWarnings';
 import { CapturedSourceHours } from '@/components/payroll/CapturedSourceHours';
+import { CertifiedPayControls } from '@/components/payroll/CertifiedPayControls';
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react';
 import {
   ArrowLeft,
@@ -199,12 +200,16 @@ export function PayrollItemDetail({ record, embedded = false }: PayrollItemDetai
           <Metric icon={CheckCircle2} label="Net pay" value={formatCurrency(Number(payrollItem.net_pay || 0))} detail={statementOnly ? paymentDisplay.description : isDirectDeposit ? bankPaymentDescription : payrollItem.check_number ? `Check #${payrollItem.check_number}` : 'Check not assigned'} />
         </div>
 
+        <CertifiedPayControls companyId={companyId} payRun={payRun} payrollItem={payrollItem} employeeName={employeeName}
+          canWrite={!readOnly} onDone={() => void load()} />
+
         <details open={!embedded}><summary className="mb-4 cursor-pointer py-2 font-semibold text-primary-800">Source and payment details</summary>
         <div className="grid gap-6 lg:grid-cols-2">
           <Card>
             <CardHeader><CardTitle>Input and calculation context</CardTitle><p className="mt-2 text-sm text-neutral-500">The source signals behind this exact payroll result.</p></CardHeader>
             <CardContent className="grid gap-4 sm:grid-cols-2">
               <ContextRow icon={FileInput} label="Input source" value={inputSource} />
+              {payrollItem.hours_source_label && <ContextRow icon={Clock3} label="Hours source" value={payrollItem.hours_source_label} />}
               <ContextRow icon={Clock3} label="Regular hours" value={Number(payrollItem.hours_worked || 0).toFixed(2)} />
               <ContextRow icon={Clock3} label="Overtime hours" value={Number(payrollItem.overtime_hours || 0).toFixed(2)} />
               <ContextRow icon={Banknote} label="Applied pay rate" value={payrollItem.pay_rate_explanation

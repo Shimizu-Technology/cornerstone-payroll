@@ -850,4 +850,41 @@ RSpec.describe Form941GuAggregator do
       expect(report.dig(:meta, :pay_periods_included)).to eq(2)
     end
   end
+
+  describe "2027 Social Security wage base and lookup precedence" do
+    it "resolves 2027 to $192,300 without an AnnualTaxConfig row, prefers DB overrides, and raises for unknown years" do
+      pay_period = create(
+        :pay_period,
+        :committed,
+        company: company,
+        start_date: Date.new(2027, 1, 1),
+        end_date: Date.new(2027, 1, 14),
+        pay_date: Date.new(2027, 1, 18)
+      )
+      create(
+        :payroll_item,
+        company: company,
+        employee: employee1,
+        pay_period: pay_period,
+        gross_pay: 200_000.00,
+        social_security_taxable_wages: nil,
+        social_security_taxable_tips: nil,
+        medicare_taxable_wages: 200_000.00,
+        social_security_tax: 11_922.60,
+        employer_social_security_tax: 11_922.60,
+        medicare_tax: 2_900.00,
+        employer_medicare_tax: 2_900.00
+      )
+
+      report = described_class.new(company, 2027, 1).generate
+      expect(report.dig(:lines, :line5a_ss_wages)).to eq(192_300.0)
+
+      create(:annual_tax_config, tax_year: 2027, ss_wage_base: 195_000.0, verification_status: "draft")
+      overridden = described_class.new(company, 2027, 1).generate
+      expect(overridden.dig(:lines, :line5a_ss_wages)).to eq(195_000.0)
+
+      expect { described_class.new(company, 2099, 1).generate }
+        .to raise_error(Form941GuAggregator::MissingWageBase, /SS wage base not configured for 2099/)
+    end
+  end
 end

@@ -1,9 +1,11 @@
 # frozen_string_literal: true
 
 class EmployeeDocumentRequirementPresenter
-  def self.call(requirement, client: false)
+  # client_access: the client user's ClientDocumentAccess; nil for staff.
+  def self.call(requirement, client_access: nil)
+    client = client_access.present?
     document = requirement.client_document
-    document_visible = document.present? && (!client || document.visible_to_client?)
+    document_visible = document.present? && (!client || client_access.visible?(document))
     payload = {
       id: requirement.id,
       employee_id: requirement.employee_id,

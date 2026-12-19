@@ -36,3 +36,44 @@ it('shows an unset pay date and preserves the Locked label for QuickBooks histor
   fireEvent.change(screen.getByPlaceholderText('Search pay periods...'), { target: { value: 'Oct 16 - 31, 2026' } });
   expect(screen.getByRole('row', { name: /QuickBooks import/ })).toBeTruthy();
 });
+
+it('displays a purpose badge for non-regular pay runs and omits it for regular runs', async () => {
+  vi.mocked(clientPayPeriodsApi.list).mockResolvedValue({
+    open_period: {
+      ref: '2026-12-01_2026-12-15',
+      start_date: '2026-12-01',
+      end_date: '2026-12-15',
+      pay_date: '2026-12-20',
+      client_payroll_status: 'preparing', client_state: 'not_started', pay_date_expected: true,
+    },
+    pay_periods: [
+      {
+        id: 21, key: 'native:21', record_type: 'native', status: 'committed', run_purpose: 'bonus',
+        start_date: '2026-12-01', end_date: '2026-12-15', pay_date: '2026-12-06',
+        employee_count: 4, total_gross: 5000, total_net: 4100,
+        source: { label: 'Cornerstone' },
+      },
+      {
+        id: 22, key: 'native:22', record_type: 'native', status: 'committed', run_purpose: 'regular',
+        start_date: '2026-11-16', end_date: '2026-11-30', pay_date: '2026-12-05',
+        employee_count: 8, total_gross: 12000, total_net: 9800,
+        source: { label: 'Cornerstone' },
+      },
+    ],
+  } as Awaited<ReturnType<typeof clientPayPeriodsApi.list>>);
+
+  render(<MemoryRouter initialEntries={['/companies/2/pay-runs']}>
+    <Routes><Route path="/companies/:companyId/pay-runs" element={<ClientPayPeriods />} /></Routes>
+  </MemoryRouter>);
+
+  expect(await screen.findByText('Expected pay date Dec 20, 2026 · Not started yet')).toBeTruthy();
+  expect(screen.getByText('Cornerstone hasn’t started this payroll yet. The pay date is set when they do.')).toBeTruthy();
+  expect(screen.queryByText(/Being prepared/)).toBeNull();
+
+  const bonusRow = await screen.findByRole('row', { name: /Dec 1 – 15, 2026/ });
+  expect(within(bonusRow).getByText('Bonus')).toBeTruthy();
+
+  const regularRow = screen.getByRole('row', { name: /Nov 16 – 30, 2026/ });
+  expect(within(regularRow).queryByText('Regular')).toBeNull();
+  expect(within(regularRow).queryByText('Bonus')).toBeNull();
+});

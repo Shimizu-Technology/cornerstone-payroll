@@ -5,6 +5,7 @@ class TestWorkspaceSafetyPolicy
     "api/v1/admin/filing_submitters" => %w[update],
     # These records are shared across live companies, rather than copied into a workspace.
     "api/v1/admin/annual_retirement_limits" => %w[create update],
+    "api/v1/admin/employee_legal_texts" => %w[create update destroy publish],
     "api/v1/admin/employee_contact_hygiene" => %w[mark_placeholder_email unmark_placeholder_email],
     "api/v1/admin/tax_configs" => %w[
       create update destroy activate verify replace_withholding update_filing_status update_brackets
@@ -13,11 +14,14 @@ class TestWorkspaceSafetyPolicy
       commit void reopen_unpaid create_correction_run correct_pay_date generate_fit_check corrective_paychecks
     ],
     "api/v1/admin/time_tracking_imports" => %w[correction_confirm correction_delivery_retry],
+    "api/v1/admin/payroll_source_freshness" => %w[create_disposition create_delivery],
     "api/v1/admin/check_numbers" => %w[update],
-    "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered void reprint update_check_number replace_check],
+    "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered mark_all_delivered void reprint update_check_number replace_check],
     "api/v1/admin/check_print_runs" => %w[create pdf confirm],
+    "api/v1/admin/detached_check_corrections" => %w[reissue whole_payroll_void_proof stop_payment_renewal],
     "api/v1/admin/check_print_generations" => %w[create],
     "api/v1/admin/check_register" => %w[create_event],
+    "api/v1/admin/check_catch_ups" => %w[preview save_preview execute reverse],
     "api/v1/admin/non_employee_checks" => %w[
       create update destroy mark_printed void_check batch_pdf mark_all_printed check_pdf voucher_pdf mark_paid supersede_with_payroll_item
     ],
@@ -29,10 +33,12 @@ class TestWorkspaceSafetyPolicy
       w2_gu_copy_1_drt form_1099_nec_payer_record
     ],
     "api/v1/admin/year_end" => %w[form_1099_mark_ready],
+    "api/v1/admin/w2c_correction_batches" => %w[efw2c_download],
     "api/v1/admin/payroll_filing_records" => %w[create_event],
     "api/v1/admin/invoices" => %w[create update destroy issue record_delivery import update_status generate_pdf],
     "api/v1/admin/invoice_payments" => %w[create reverse],
-    "api/v1/admin/invoice_credit_notes" => %w[create void]
+    "api/v1/admin/invoice_credit_notes" => %w[create void],
+    "api/v1/admin/tax_staff_access_grants" => %w[update_settings]
   }.freeze
 
   # A demo company works like a live client up to the point something would
@@ -45,9 +51,12 @@ class TestWorkspaceSafetyPolicy
     # postings, FIT deposit checks and AIRE are skipped by company in the
     # services, so nothing reaches the firm's ledger or a provider.
     "api/v1/admin/pay_periods" => %w[commit void reopen_unpaid create_correction_run correct_pay_date corrective_paychecks],
+    # A late-correction plan decides which demo payroll pays a native time change.
+    "api/v1/admin/payroll_source_freshness" => %w[create_disposition create_delivery],
     # Plain-paper checks only; preprinted bank stock refuses a demo.
-    "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered void reprint update_check_number replace_check],
+    "api/v1/admin/checks" => %w[batch_pdf mark_all_printed mark_printed mark_delivered mark_all_delivered void reprint update_check_number replace_check],
     "api/v1/admin/check_print_runs" => %w[create pdf confirm],
+    "api/v1/admin/detached_check_corrections" => %w[reissue whole_payroll_void_proof stop_payment_renewal],
     "api/v1/admin/check_print_generations" => %w[create],
     "api/v1/admin/check_register" => %w[create_event],
     "api/v1/admin/check_numbers" => %w[update],
@@ -67,6 +76,7 @@ class TestWorkspaceSafetyPolicy
   # legacy_demo is true.
   DEMO_LIVE_FLAG_ALLOWED_ACTIONS = {
     "api/v1/admin/pay_periods" => %w[generate_fit_check],
+    "api/v1/admin/check_catch_ups" => %w[preview save_preview execute reverse],
     "api/v1/admin/non_employee_checks" => %w[
       create update destroy mark_printed void_check batch_pdf mark_all_printed check_pdf voucher_pdf mark_paid supersede_with_payroll_item
     ],
@@ -75,7 +85,8 @@ class TestWorkspaceSafetyPolicy
 
   # Electronic filing upload files a demo never produces outside DEPLOYMENT_ENV=local.
   DEMO_LOCAL_ONLY_EFILE_ACTIONS = {
-    "api/v1/admin/reports" => %w[w2_gu_efw2 form_1099_pub1220 quarterly_compliance_packet_swica_ascii]
+    "api/v1/admin/reports" => %w[w2_gu_efw2 form_1099_pub1220 quarterly_compliance_packet_swica_ascii],
+    "api/v1/admin/w2c_correction_batches" => %w[efw2c_download]
   }.freeze
 
   # Electronic filing files a demo never produces outside local mode, plus
@@ -115,11 +126,18 @@ class TestWorkspaceSafetyPolicy
       return !(controller_path == "api/v1/admin/time_tracking_sources" && action_name.in?(%w[index show]))
     end
 
-    if controller_path == "api/v1/admin/organizations"
+    if controller_path.in?(%w[api/v1/admin/organizations api/v1/admin/organizations/entitlements])
       return !ORGANIZATION_READ_ACTIONS.include?(action_name)
     end
 
-    if controller_path.start_with?("api/v1/admin/invoice", "api/v1/admin/expense", "api/v1/admin/finance_")
+    if controller_path.in?(%w[
+      api/v1/admin/organizations/module_switches api/v1/admin/organizations/config_defaults
+      api/v1/admin/organizations/checklist_defaults api/v1/admin/organizations/compliance_clearances
+    ])
+      return !%w[index show].include?(action_name)
+    end
+
+    if controller_path.start_with?(*PlatformEntitlements::FirmOperations::FINANCE_CONTROLLER_PREFIXES)
       return !FINANCE_READ_ACTIONS.fetch(controller_path, []).include?(action_name)
     end
 

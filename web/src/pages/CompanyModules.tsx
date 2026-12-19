@@ -1,6 +1,10 @@
 import { isReverificationCancelledError } from '@clerk/react/errors';
+import { ActionFeedback } from '@/components/ui/action-feedback';
 import HrOffboardingOptions from '@/components/employees/HrOffboardingOptions';
-import { useEffect, useState, type FormEvent } from 'react';
+import { TimekeepingPolicySettingsCard } from '@/components/timekeeping/TimekeepingPolicySettingsCard';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Link, useInRouterContext } from 'react-router';
+import { ArrowRight } from 'lucide-react';
 import { formatISO, parseISO, subDays } from 'date-fns';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -8,10 +12,14 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
+import { useCompany } from '@/contexts/CompanyContext';
+import { announceRemittanceQueueChange } from '@/hooks/useRemittanceQueueAvailability';
+import { companyPackagePath } from '@/lib/routes';
 import { useOptionalStepUpRequest } from '@/lib/useOptionalStepUpRequest';
 import { stepUpErrorMessage } from '@/lib/useStepUpRequest';
 import { ApiError } from '@/services/api';
 import { moduleSwitchesApi, type CompanyModule, type ModuleSwitchStatus, type Transition, type W4ReadinessCheck } from '@/services/module-switches';
+import { moduleLabel } from '@/services/platform-entitlements';
 
 const guamTime = new Intl.DateTimeFormat('en-US', {
   timeZone: 'Pacific/Guam', dateStyle: 'medium', timeStyle: 'short',
@@ -28,8 +36,45 @@ const missedTaskLabels: Record<string, string> = {
 };
 const displayTime = (at: string) => guamTime.format(new Date(at));
 const UPDATE_FAILED = 'The module could not be updated.';
+export const MODULES_ANCHOR = 'company-modules';
+
+/** Plan (entitlement) and readiness together, as one state per switch. */
+function ModuleStatusBadge({ item, practiceCopy }: { item: CompanyModule; practiceCopy: boolean }) {
+  const status = practiceCopy ? undefined : item.combined_status;
+  if (!status || status === 'active') return <Badge variant={item.on ? 'success' : 'outline'}>{item.on ? 'On' : 'Off'}</Badge>;
+  if (status === 'entitled_ready') return <Badge variant="info">Ready to turn on</Badge>;
+  if (status === 'entitled_off_readiness_pending') return <Badge variant="warning">Off · checks pending</Badge>;
+  return <Badge variant="default">Not in plan</Badge>;
+}
+
+/** A client-side link inside the app; a plain link where the card renders outside a router. */
+function AppLink({ to, className, children }: { to: string; className: string; children: ReactNode }) {
+  return useInRouterContext()
+    ? <Link to={to} className={className}>{children}</Link>
+    : <a href={to} className={className}>{children}</a>;
+}
+
+const PLAN_REVOKED = 'plan_revoked';
+/** The cascade records "plan_revoked: <reason>"; show it as a sentence. */
+function turnOffReason(reason: string): string {
+  if (!reason.startsWith(PLAN_REVOKED)) return reason;
+  const detail = reason.slice(PLAN_REVOKED.length).replace(/^[:\s-]+/, '').trim();
+  return detail ? `Turned off by a package change: ${detail}` : 'Turned off by a package change.';
+}
+
+/** Whose plan decides this switch: the client's, or the organization's (Firm Operations). */
+function planOwner(item: CompanyModule): string {
+  return item.enforcement_scope === 'organization' ? 'the organization’s plan' : 'this client’s plan';
+}
+
+/** Which module(s) would put this switch in the plan, in plain English. */
+function neededModules(item: CompanyModule): string {
+  return [item.owning_module, ...(item.also_entitled_by ?? [])].filter((key): key is string => Boolean(key))
+    .map((key) => moduleLabel(key)).join(' or ');
+}
 
 export function CompanyModules({ companyId, canManage }: { companyId: number; canManage: boolean }) {
+  const { refreshCompanies } = useCompany();
   const [status, setStatus] = useState<ModuleSwitchStatus>();
   const [loadError, setLoadError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -39,6 +84,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
   const [saved, setSaved] = useState('');
   const [catchUpFrom, setCatchUpFrom] = useState('');
   const [catchUp, setCatchUp] = useState<{ date: string; employees?: number; sources?: number }>();
+  const cardRef = useRef<HTMLDivElement>(null);
   // The server shows its enrollment message in the form, so the app-wide
   // sign-in MFA flow stays out of it (two-step sign-in may not be available).
   const sendWithStepUp = useOptionalStepUpRequest((token: string, transition: Transition) =>
@@ -72,6 +118,12 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
       });
     return () => controller.abort();
   }, [companyId, attempt]);
+
+  // Company package links here by anchor; the card loads after the page, so scroll once it has content.
+  const loaded = Boolean(status);
+  useEffect(() => {
+    if (loaded && window.location.hash === `#${MODULES_ANCHOR}`) cardRef.current?.scrollIntoView?.({ block: 'start' });
+  }, [loaded]);
 
   function reload() {
     setStatus(undefined);
@@ -110,6 +162,10 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
       setStatus(updated);
       setEditing(undefined);
       setSaved(`${item.label} turned ${item.on ? 'off' : 'on'}.`);
+      // The layout's "Withheld money" answer depends on which clients have the queue.
+      announceRemittanceQueueChange();
+      // So do the companies list's menu hints, such as Time & shifts after the phone clock.
+      void refreshCompanies();
     } catch (problem) {
       if (isReverificationCancelledError(problem)) {
         setError({ message: 'Sign-in check cancelled. Nothing was changed.', conflict: false });
@@ -125,8 +181,13 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
   }
 
   return (
-    <Card>
-      <CardHeader><CardTitle>Modules</CardTitle></CardHeader>
+    <Card id={MODULES_ANCHOR} ref={cardRef} className="scroll-mt-24">
+      <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <CardTitle>Modules</CardTitle>
+        <AppLink to={companyPackagePath(companyId)} className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-primary-700 underline-offset-4 hover:underline sm:min-h-0">
+          Company package <ArrowRight aria-hidden="true" className="h-4 w-4" />
+        </AppLink>
+      </CardHeader>
       <CardContent className="space-y-3">
         {loadError && <div className="space-y-2">
           <Alert tone="error" role="alert">{loadError}</Alert>
@@ -137,7 +198,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
           {status.practice_copy
             ? <p className="text-sm text-neutral-600">Modules are off in practice copies.</p>
             : <p className="text-sm text-neutral-600">{canManage && 'Changes take effect immediately. '}Times shown are Guam time.</p>}
-          {saved && <Alert tone="success" role="status">{saved}</Alert>}
+          {saved && <ActionFeedback tone="success" message={saved} />}
           {status.w4_readiness && <section aria-labelledby="w4-readiness-heading" className="rounded-md border border-neutral-200 p-4">
             <h3 id="w4-readiness-heading" className="font-medium">W-4 readiness</h3>
             <div className="mt-3 grid gap-4 lg:grid-cols-2">
@@ -152,13 +213,17 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
               const open = canManage && editing === item.key;
               const needsCatchUpPreview = !item.on && catchUpKeys.includes(item.key) && Boolean(catchUpFrom);
               const blocker = item.activation_blocker || (!item.parent_on && `Turn on ${item.parent_label} first.`);
+              // Plan assignment is separate from readiness: a module outside an enforced plan can't turn on whatever its checks say.
+              const notInPlan = !status.practice_copy && item.combined_status === 'not_in_plan';
+              // Advisory: allowed now, but say so, whether it's off or already on.
+              const outsideAdvisoryPlan = !status.practice_copy && item.advisory === true && item.entitled === false;
               const children = status.modules.filter(child => child.on && child.parent_label === item.label);
               return <li key={item.key} className="min-w-0 space-y-2 py-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="font-medium">{item.label}</h3>
-                      <Badge variant={item.on ? 'success' : 'outline'}>{item.on ? 'On' : 'Off'}</Badge>
+                    <div className="flex items-start gap-2">
+                      <h3 className="min-w-0 font-medium">{item.label}</h3>
+                      <ModuleStatusBadge item={item} practiceCopy={status.practice_copy} />
                     </div>
                     {latest && <p className="break-words text-sm text-neutral-600">
                       Turned {latest.on ? 'on' : 'off'} {displayTime(latest.at)}{latest.by && ` by ${latest.by}`}
@@ -171,23 +236,32 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                     {!!item.missed_task_sources && <p className="text-sm text-neutral-600">
                       Missed while on · {item.missed_task_sources} {missedTaskLabels[item.key]}
                     </p>}
+                    {notInPlan && <p className="text-sm text-neutral-700">
+                      Not in {planOwner(item)}, so it can’t be turned on. It needs {neededModules(item)}.{' '}
+                      <AppLink to={companyPackagePath(companyId)} className="inline-flex min-h-11 items-center font-medium text-primary-700 underline sm:min-h-0">See company package</AppLink>
+                    </p>}
+                    {outsideAdvisoryPlan && <p className="text-sm text-neutral-600">
+                      {item.on
+                        ? `Not in ${planOwner(item)} (${neededModules(item)}). It stays on because the plan isn’t enforced yet.`
+                        : `Not in ${planOwner(item)} (${neededModules(item)}). It can still be turned on because the plan isn’t enforced yet.`}
+                    </p>}
                     {!status.practice_copy && !item.on && blocker && <p className="text-sm text-neutral-600">{blocker}</p>}
                     {!status.practice_copy && item.key === 'hr.policies' && (
                       <p className="text-sm">
-                        <a href={`/companies/${companyId}/policies`} className="font-medium text-primary-700 underline">
+                        <AppLink to={`/companies/${companyId}/policies`} className="inline-flex min-h-11 items-center font-medium text-primary-700 underline sm:min-h-0">
                           {item.on || item.history.length > 0 ? 'Open policies & compliance report' : 'Set up policies (not active yet)'}
-                        </a>
+                        </AppLink>
                       </p>
                     )}
                     {!status.practice_copy && item.key === 'hr.credentials' && (
                       <p className="text-sm">
-                        <a href={`/companies/${companyId}/credentials`} className="font-medium text-primary-700 underline">
+                        <AppLink to={`/companies/${companyId}/credentials`} className="inline-flex min-h-11 items-center font-medium text-primary-700 underline sm:min-h-0">
                           {item.on || item.history.length > 0 ? 'Open credential types & overview' : 'Set up credential types (not active yet)'}
-                        </a>
+                        </AppLink>
                       </p>
                     )}
                   </div>
-                  {canManage && !status.practice_copy && (item.on || !blocker) && <Button type="button" variant="outline"
+                  {canManage && !status.practice_copy && (item.on || (!blocker && !notInPlan)) && <Button type="button" variant="outline"
                     aria-label={`Turn ${item.on ? 'off' : 'on'} ${item.label}`} aria-expanded={open} disabled={saving}
                     onClick={() => { setEditing(open ? undefined : item.key); setError(undefined); setSaved(''); setCatchUpFrom(''); setCatchUp(undefined); }}>
                     Turn {item.on ? 'off' : 'on'}
@@ -208,17 +282,22 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                               ? 'Turning this off hides digital W-9 invites, paper W-9 uploads, and the W-9 review queue. Saved W-9 submissions and contractor tax fields stay unchanged. Nothing is deleted.'
                               : item.key === 'hr.signed_form_uploads'
                                 ? 'Turning this off hides signed paper form uploads. Saved uploads stay retained and unchanged. Nothing is deleted.'
-                                : 'Turning this off stops new messages at once. A message that was already being sent (at most one per person) may still arrive.'}
+                                : item.key === 'timekeeping.phone_clock'
+                                  ? 'Turning this off hides the phone clock for employees. Saved punches and shift history stay retained and unchanged. Nothing is deleted.'
+                                  : 'Turning this off stops new messages at once. A message that was already being sent (at most one per person) may still arrive.'}
                       </p>
                       {children.length > 0 && <p className="text-sm text-neutral-700">
                         Also turns off {children.map(child => child.label).join(', ')}.
                       </p>}
                       <Input name="reason" label="Reason for turning off" required maxLength={500} />
                     </> : <>
+                      {(item.activation_warnings ?? []).map(warning => <Alert key={warning} tone="warning">{warning}</Alert>)}
                       {readiness ? <>
                         <p className="text-sm text-neutral-700">
                           Confirmed {readiness.schedule_frequency} schedule · {readiness.pay_date_rule === 'days_after_period_end'
-                            ? `payday ${readiness.pay_date_offset_days} days after period end`
+                            ? (readiness.pay_date_offset_days === 0
+                              ? 'paid on period end'
+                              : `payday ${readiness.pay_date_offset_days} ${readiness.pay_date_offset_days === 1 ? 'day' : 'days'} after period end`)
                             : '15th and month-end paydays'}
                         </p>
                         {readiness.statutory_cap_warning && <Alert tone="warning">
@@ -251,7 +330,7 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                           </label> : <Input key={key} name={key} label={label} required maxLength={500} />)}
                       {item.second_factor_required && (
                         <p className="text-sm text-neutral-700">
-                          You’ll confirm it’s you with your second sign-in step, such as an authenticator app, before this turns on.
+                          You’ll confirm it’s you with your second sign-in step, such as a text-message code or passkey, before this turns on.
                         </p>
                       )}
                       {item.key === 'hr.credentials' && (
@@ -275,11 +354,11 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
                   </fieldset>
                 </form>}
                 {item.history.length > 0 && <details className="text-sm text-neutral-700">
-                  <summary className="min-h-9 cursor-pointer py-2 font-medium">Change history</summary>
+                  <summary className="min-h-11 cursor-pointer py-2.5 font-medium sm:min-h-9 sm:py-2">Change history</summary>
                   <ol className="space-y-2 pl-4">
                     {item.history.map(change => <li key={`${change.id}-${change.on}`} className="break-words">
                       <strong>{change.on ? 'On' : 'Off'}</strong> · {displayTime(change.at)}{change.by && ` · ${change.by}`}
-                      {change.reason && <p>{change.reason}</p>}
+                      {change.reason && <p>{turnOffReason(change.reason)}</p>}
                       {change.catch_up_from && <p>Catch-up from {formatDate(change.catch_up_from)}</p>}
                       {change.checks?.map(check => <div key={check.key}>
                         <p>{check.label} · {check.result}</p>
@@ -295,6 +374,13 @@ export function CompanyModules({ companyId, canManage }: { companyId: number; ca
           </ul>
           {status.modules.some(item => item.key === 'hr.checklists' && item.on) &&
             <HrOffboardingOptions key={companyId} companyId={companyId} />}
+          {canManage && !status.practice_copy && status.modules.some(item => item.key === 'timekeeping.phone_clock') &&
+            <TimekeepingPolicySettingsCard
+              key={`timekeeping-policy-${companyId}`}
+              companyId={companyId}
+              // Recording or withdrawing the approval changes whether Phone clock can be turned on.
+              onWordingApprovalChange={() => setAttempt(value => value + 1)}
+            />}
         </>}
       </CardContent>
     </Card>

@@ -4,6 +4,7 @@ module Api
   module V1
     module Admin
       class TimeTrackingImportsController < BaseController
+        include PeriodOwnershipFenceRefusals
         include ConnectedPayrollControl
         before_action :require_connected_payroll!
         before_action :set_pay_period
@@ -27,10 +28,12 @@ module Api
           import = @pay_period.time_tracking_imports.find(permitted[:import_id])
           results = TimeTracking::ApplyImportService.new(
             import: import,
+            hours_write: hours_source_write,
             mappings: permitted[:mappings] || [],
             applied_by: current_user,
             acknowledge_negative_adjustments: permitted[:acknowledge_negative_adjustments],
-            negative_adjustment_note: permitted[:negative_adjustment_note]
+            negative_adjustment_note: permitted[:negative_adjustment_note],
+            worksheet_expectation: PayPeriodWorksheetDrafts.expectation(params)
           ).call
 
           status = results[:errors].any? ? :unprocessable_entity : :ok

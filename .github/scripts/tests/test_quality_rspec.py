@@ -190,6 +190,20 @@ class QualityRspecTest(unittest.TestCase):
                 quality.run(1, 3, Path('/unused'), Path('/unused'))
             command.assert_not_called()
 
+    def test_check_timings_accepts_measured_seconds_and_rejects_anything_that_skews_partitions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'timings.json'
+            path.write_text(json.dumps({'spec/models/a_spec.rb': 12.5, 'spec/b_spec.rb': 0}))
+            quality.check_timings(path)
+            for bad in ({}, [], {'spec/a_spec.rb': -1}, {'spec/a_spec.rb': 'slow'}, {'spec/a_spec.rb': True},
+                        {'spec/a_spec.rb': None}, {'../evil.sh': 1}):
+                path.write_text(json.dumps(bad))
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    quality.check_timings(path)
+            path.write_text('{"spec/a_spec.rb": NaN}')
+            with self.assertRaises(ValueError):
+                quality.check_timings(path)
+
 
 if __name__ == '__main__':
     unittest.main()

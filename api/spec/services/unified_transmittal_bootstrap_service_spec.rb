@@ -34,6 +34,28 @@ RSpec.describe UnifiedTransmittalBootstrapService do
 
   subject(:service) { described_class.new(pay_period: pay_period, actor: actor) }
 
+  it "leaves an unnumbered paper draft out until a refresh after it gets a number" do
+    draft = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Draft Vendor",
+      payment_method: "check", check_number: nil)
+
+    transmittal = service.call
+    expect(transmittal.items.pluck(:source_key)).not_to include("non_employee_check:#{draft.id}")
+
+    draft.update!(check_number: "7101")
+    refreshed = described_class.new(pay_period: pay_period, actor: actor).call
+    expect(refreshed.items.pluck(:source_key)).to include("non_employee_check:#{draft.id}")
+  end
+
+  it "keeps a paid paper check with no number in the packet" do
+    paid = create(:non_employee_check, company: company, pay_period: pay_period, payable_to: "Paid Vendor",
+      payment_method: "check", check_number: nil)
+    # Paid before this release, when a number could still be cleared.
+    paid.update_columns(printed_at: 2.days.ago, paid_at: 1.day.ago,
+      paid_by_id: create(:user, company:, organization: company.organization, role: "admin").id)
+
+    expect(service.call.items.pluck(:source_key)).to include("non_employee_check:#{paid.id}")
+  end
+
   it "builds one editable packet from checks, reports, and calculated obligations" do
     employee.update!(name_suffix: "JR")
     transmittal = service.call

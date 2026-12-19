@@ -11,13 +11,14 @@ module PayrollIntake
       @storage = storage
     end
 
-    def verify!
-      session.documents.in_package_order.each { |document| verified_bytes!(document) }
+    def verify!(purpose: :intake)
+      session.documents.in_package_order.each { |document| verified_bytes!(document, purpose: purpose) }
       true
     end
 
-    def verified_bytes!(document)
+    def verified_bytes!(document, purpose: :intake)
       return nil if document.verification_status == "legacy_unverified"
+      ClientDocumentScanner.ensure_allowed!(document, purpose: purpose) if document.storage_reference.present?
 
       bytes = source_bytes(document)
       unless valid_bytes?(document, bytes)

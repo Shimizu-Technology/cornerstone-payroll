@@ -455,6 +455,39 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
     end
   end
 
+  describe "client in-person copy under Clerk Sign in as" do
+    def sign_in_as_headers(actor)
+      bearer(actor.clerk_id, sid: "sess_#{actor.id}", fva: [ 0, 1 ], two_factor_enabled: true,
+        act: { "sub" => "user_staff_impersonator" }).merge("X-Company-Id" => company.id.to_s)
+    end
+
+    def request_in_person_copy(headers)
+      post "/api/v1/client/employees/#{employee.id}/w4_assisted_sessions/in_person_copy",
+        params: { election_id: 0, assisted_id_type: "guam_driver_license", id_checked_confirmed: true },
+        headers: headers, as: :json
+    end
+
+    it "is refused with the form gate off and on, and a real manager isn't refused for it" do
+      enable_assisted_w4!
+
+      request_in_person_copy(sign_in_as_headers(client_manager))
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "client_manager_impersonated")
+
+      request_in_person_copy(auth_headers(client_manager))
+      expect(response.parsed_body["code"]).not_to eq("client_manager_impersonated")
+
+      ModuleSwitch.turn_on!(company, "hr.checklists", actor: admin, expected_id: nil, checks: {})
+      ModuleSwitch.turn_on!(company, ModuleSwitch::FORM_REQUESTS_KEY, actor: admin, expected_id: nil,
+        checks: { "manager_two_step" => "Synthetic", "manager_walkthrough" => "Synthetic" }, session_claims: fresh_claims(admin))
+
+      request_in_person_copy(sign_in_as_headers(client_manager))
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "client_manager_impersonated")
+      expect(AuditLog.where(action: "employee_w4#in_person_copy_issued")).to be_empty
+    end
+  end
+
   context "when hr.w4_assisted_signing is enabled on a demo company" do
     before do
       second_reviewer
@@ -777,7 +810,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       portal_user = create(:user, role: :portal_employee, organization: company.organization, company: company, clerk_id: "user_later_portal")
       link = EmployeeAccountLink.create!(company: company, employee: employee, user: portal_user, status: "active")
       allow(EmployeeAppSwitch::Enforcement).to receive(:demo_request_allowed?).and_return(true)
-      allow(EmployeeAppSwitch::Enforcement).to receive(:demo_app_open?).and_return(true)
+      allow(EmployeeAppSwitch::Enforcement).to receive(:app_open?).and_return(true)
       allow(EmployeeLinks).to receive(:demo_request_allowed?).and_return(true)
       origin = "https://assisted-w4-demo.shimizu-technology.com"
       get "/api/v1/employee/w4",
@@ -871,7 +904,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       expect(response.parsed_body.fetch("code")).to eq("w4_ssn_attempt_limit")
 
       # Clear lockout audit logs to test W4LockInGuard and timeouts.
-      AuditLog.where(action: W4AssistedSigning::SSN_MISMATCH_ACTION).delete_all
+      with_audit_log_owner_escape_hatch { AuditLog.where(action: W4AssistedSigning::SSN_MISMATCH_ACTION).delete_all }
       allow(W4LockInGuard).to receive(:check!)
         .and_raise(W4LockInGuard::Decrease, W4LockInGuard::DRAFT_MESSAGE)
 
@@ -1018,7 +1051,7 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
       admin_employee = create(:employee, company: company, first_name: "Facilitator", last_name: "Admin", ssn_encrypted: "900-43-4049")
       link = EmployeeAccountLink.create!(company: company, employee: admin_employee, user: admin, status: "active")
       allow(EmployeeAppSwitch::Enforcement).to receive(:demo_request_allowed?).and_return(true)
-      allow(EmployeeAppSwitch::Enforcement).to receive(:demo_app_open?).and_return(true)
+      allow(EmployeeAppSwitch::Enforcement).to receive(:app_open?).and_return(true)
       allow(EmployeeLinks).to receive(:demo_request_allowed?).and_return(true)
       origin = "https://assisted-w4-demo.shimizu-technology.com"
 

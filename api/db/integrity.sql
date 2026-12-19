@@ -853,8 +853,24 @@ BEFORE UPDATE OR DELETE ON aire_payroll_cutoff_overrides
 FOR EACH ROW EXECUTE FUNCTION protect_aire_payroll_cutoff_override();
 
 -- 20261111120000_add_client_document_safety_and_archival.rb
+-- 20261205120200_add_evidence_retained_to_client_documents.rb
+-- 20261205130100_validate_and_swap_payroll_filing_record_lineage.rb
+-- 20261205170100_protect_agency_notice_retained_documents.rb
+-- 20261206020100_protect_form_941x_retained_documents.rb
+-- 20261206030100_protect_w2c_retained_documents.rb
+-- 20261207060100_protect_fulfillment_step_proof_documents.rb
 CREATE OR REPLACE FUNCTION protect_retained_client_documents() RETURNS trigger AS $$
 BEGIN
+  IF OLD.evidence_retained = true OR
+    EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) OR
+    EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+    EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+    EXISTS (SELECT 1 FROM form_941x_corrections WHERE company_id = OLD.company_id AND (external_original_document_id = OLD.id OR statute_extension_document_id = OLD.id)) OR
+    EXISTS (SELECT 1 FROM w2c_correction_batches WHERE company_id = OLD.company_id AND (ssa_external_original_document_id = OLD.id OR drt_external_original_document_id = OLD.id)) OR
+    EXISTS (SELECT 1 FROM pay_period_fulfillment_steps WHERE company_id = OLD.company_id AND proof_document_id = OLD.id) OR
+    EXISTS (SELECT 1 FROM pay_period_fulfillment_step_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) THEN
+    RAISE EXCEPTION 'Retained compliance evidence cannot be deleted';
+  END IF;
   IF OLD.archived_at IS NOT NULL OR
     EXISTS (SELECT 1 FROM client_portal_messages WHERE client_document_id = OLD.id) OR
     EXISTS (SELECT 1 FROM employee_document_requirements WHERE client_document_id = OLD.id) OR
@@ -868,6 +884,307 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS retained_client_documents_delete ON client_documents;
 CREATE TRIGGER retained_client_documents_delete BEFORE DELETE ON client_documents
   FOR EACH ROW EXECUTE FUNCTION protect_retained_client_documents();
+
+CREATE OR REPLACE FUNCTION protect_hard_retained_client_documents_update() RETURNS trigger AS $$
+BEGIN
+  IF OLD.evidence_retained = true AND NEW.evidence_retained = false THEN
+    RAISE EXCEPTION 'Retained compliance evidence flag cannot be cleared';
+  END IF;
+  IF OLD.archived_at IS NULL AND NEW.archived_at IS NOT NULL THEN
+    PERFORM 1 FROM client_documents WHERE id = OLD.id FOR UPDATE;
+    IF OLD.evidence_retained = true OR NEW.evidence_retained = true OR
+      EXISTS (SELECT 1 FROM payroll_filing_events WHERE company_id = OLD.company_id AND evidence_document_id = OLD.id) OR
+      EXISTS (SELECT 1 FROM payroll_filing_records WHERE company_id = OLD.company_id AND external_original_document_id = OLD.id) OR
+      EXISTS (SELECT 1 FROM agency_notice_documents WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+      EXISTS (SELECT 1 FROM agency_notice_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) OR
+      EXISTS (SELECT 1 FROM form_941x_corrections WHERE company_id = OLD.company_id AND (external_original_document_id = OLD.id OR statute_extension_document_id = OLD.id)) OR
+      EXISTS (SELECT 1 FROM w2c_correction_batches WHERE company_id = OLD.company_id AND (ssa_external_original_document_id = OLD.id OR drt_external_original_document_id = OLD.id)) OR
+      EXISTS (SELECT 1 FROM pay_period_fulfillment_steps WHERE company_id = OLD.company_id AND proof_document_id = OLD.id) OR
+      EXISTS (SELECT 1 FROM pay_period_fulfillment_step_events WHERE company_id = OLD.company_id AND client_document_id = OLD.id) THEN
+      RAISE EXCEPTION 'Retained compliance evidence cannot be archived';
+    END IF;
+  END IF;
+  IF OLD.evidence_retained = false AND NEW.evidence_retained = true AND NEW.archived_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Archived files cannot be marked as retained compliance evidence';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS hard_retained_client_documents_update ON client_documents;
+CREATE TRIGGER hard_retained_client_documents_update BEFORE UPDATE ON client_documents
+  FOR EACH ROW EXECUTE FUNCTION protect_hard_retained_client_documents_update();
+
+CREATE OR REPLACE FUNCTION protect_payroll_filing_records_lineage() RETURNS trigger AS $$
+DECLARE
+  doc_archived_at timestamp without time zone;
+  parent_row payroll_filing_records%ROWTYPE;
+BEGIN
+  IF NEW.external_original_document_id IS NOT NULL
+    AND (TG_OP = 'INSERT' OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id) THEN
+    PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+    SELECT archived_at INTO doc_archived_at
+    FROM client_documents
+    WHERE id = NEW.external_original_document_id
+      AND company_id = NEW.company_id
+    FOR SHARE;
+    IF FOUND AND doc_archived_at IS NOT NULL THEN
+      RAISE EXCEPTION 'External original evidence document must be active and unarchived'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  IF NEW.supersedes_filing_record_id IS NOT NULL
+    AND (
+      TG_OP = 'INSERT'
+      OR NEW.supersedes_filing_record_id IS DISTINCT FROM OLD.supersedes_filing_record_id
+      OR NEW.company_id IS DISTINCT FROM OLD.company_id
+      OR NEW.filing_kind IS DISTINCT FROM OLD.filing_kind
+      OR NEW.filing_type IS DISTINCT FROM OLD.filing_type
+      OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
+      OR NEW.quarter IS DISTINCT FROM OLD.quarter
+      OR NEW.agency IS DISTINCT FROM OLD.agency
+      OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
+    ) THEN
+    PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+    SELECT * INTO parent_row
+    FROM payroll_filing_records
+    WHERE id = NEW.supersedes_filing_record_id
+      AND company_id = NEW.company_id
+    FOR SHARE;
+    IF FOUND THEN
+      IF NEW.filing_kind = 'original' THEN
+        IF parent_row.filing_kind <> 'original'
+          OR parent_row.filing_type <> NEW.filing_type
+          OR parent_row.tax_year <> NEW.tax_year
+          OR parent_row.quarter IS DISTINCT FROM NEW.quarter
+          OR parent_row.agency <> NEW.agency
+          OR parent_row.sequence_number >= NEW.sequence_number THEN
+          RAISE EXCEPTION 'Replacement original must supersede an earlier original for the same filing identity'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      ELSIF NEW.filing_kind = 'amendment' THEN
+        IF parent_row.filing_type <> NEW.filing_type
+          OR parent_row.tax_year <> NEW.tax_year
+          OR parent_row.quarter IS DISTINCT FROM NEW.quarter
+          OR (parent_row.agency <> NEW.agency AND NOT (NEW.filing_type = 'w2_gu_w3_ss' AND parent_row.agency = 'legacy')) THEN
+          RAISE EXCEPTION 'Amendment must supersede a filing record for the same filing period and type'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      END IF;
+    END IF;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    RETURN NEW;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM payroll_filing_records child
+    WHERE child.company_id = OLD.company_id
+      AND child.filing_kind = 'amendment'
+      AND child.supersedes_filing_record_id = OLD.id
+  ) THEN
+    IF NEW.superseded_at IS NOT NULL AND OLD.superseded_at IS NULL THEN
+      RAISE EXCEPTION 'Filing record cannot be superseded once an amendment exists';
+    END IF;
+    IF NEW.status IS DISTINCT FROM OLD.status AND NEW.status IN ('needs_correction', 'submitted') THEN
+      RAISE EXCEPTION 'Filing record with an amendment cannot transition from % to %', OLD.status, NEW.status;
+    END IF;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM payroll_filing_records child
+    WHERE child.company_id = OLD.company_id
+      AND child.supersedes_filing_record_id = OLD.id
+  ) AND (
+    NEW.company_id IS DISTINCT FROM OLD.company_id
+    OR NEW.filing_type IS DISTINCT FROM OLD.filing_type
+    OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
+    OR NEW.quarter IS DISTINCT FROM OLD.quarter
+    OR NEW.agency IS DISTINCT FROM OLD.agency
+    OR NEW.filing_kind IS DISTINCT FROM OLD.filing_kind
+    OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
+  ) THEN
+    RAISE EXCEPTION 'Filing record identity cannot change once referenced by a replacement or amendment'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF OLD.lineage_preserved = false AND NEW.lineage_preserved = false THEN
+    IF OLD.superseded_at IS NOT NULL OR NEW.superseded_at IS NOT NULL THEN
+      RAISE EXCEPTION 'Superseded filing records must preserve lineage';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF OLD.lineage_preserved = true AND NEW.lineage_preserved = false THEN
+    RAISE EXCEPTION 'Preserved filing lineage flag cannot be cleared';
+  END IF;
+
+  IF NEW.id IS DISTINCT FROM OLD.id
+    OR NEW.company_id IS DISTINCT FROM OLD.company_id
+    OR NEW.filing_type IS DISTINCT FROM OLD.filing_type
+    OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
+    OR NEW.quarter IS DISTINCT FROM OLD.quarter
+    OR NEW.agency IS DISTINCT FROM OLD.agency
+    OR NEW.filing_kind IS DISTINCT FROM OLD.filing_kind
+    OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
+    OR NEW.amendment_track IS DISTINCT FROM OLD.amendment_track
+    OR NEW.supersedes_filing_record_id IS DISTINCT FROM OLD.supersedes_filing_record_id
+    OR NEW.effective_baseline_filing_record_id IS DISTINCT FROM OLD.effective_baseline_filing_record_id
+    OR NEW.correction_group_id IS DISTINCT FROM OLD.correction_group_id
+    OR NEW.submitted_at IS DISTINCT FROM OLD.submitted_at
+    OR NEW.confirmation_number IS DISTINCT FROM OLD.confirmation_number
+    OR NEW.source_snapshot IS DISTINCT FROM OLD.source_snapshot
+    OR NEW.source_fingerprint IS DISTINCT FROM OLD.source_fingerprint
+    OR NEW.external_original_reference IS DISTINCT FROM OLD.external_original_reference
+    OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id
+    OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'Preserved filing submission evidence is immutable';
+  END IF;
+
+  IF OLD.superseded_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Superseded filing records are immutable';
+  END IF;
+
+  IF NEW.superseded_at IS NOT NULL THEN
+    IF OLD.filing_kind <> 'original'
+      OR OLD.status NOT IN ('rejected', 'accepted_with_errors', 'needs_correction')
+      OR NEW.status IS DISTINCT FROM OLD.status
+      OR NEW.resolved_at IS DISTINCT FROM OLD.resolved_at
+      OR NEW.lineage_preserved <> true THEN
+      RAISE EXCEPTION 'Filing record cannot be superseded in its current state';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.status IS DISTINCT FROM OLD.status THEN
+    IF OLD.status = 'submitted' AND NEW.status IN ('accepted', 'accepted_with_errors', 'rejected') THEN
+      RETURN NEW;
+    ELSIF OLD.status IN ('accepted', 'accepted_with_errors')
+      AND NEW.status = 'needs_correction'
+      AND NEW.resolved_at IS NOT DISTINCT FROM OLD.resolved_at THEN
+      RETURN NEW;
+    ELSE
+      RAISE EXCEPTION 'Invalid status transition for preserved filing record from % to %', OLD.status, NEW.status;
+    END IF;
+  END IF;
+
+  IF NEW.resolved_at IS DISTINCT FROM OLD.resolved_at THEN
+    RAISE EXCEPTION 'Preserved filing resolution timestamp can only change on outcome transition';
+  END IF;
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS payroll_filing_records_lineage_immutability ON payroll_filing_records;
+CREATE TRIGGER payroll_filing_records_lineage_immutability BEFORE INSERT OR UPDATE ON payroll_filing_records
+  FOR EACH ROW EXECUTE FUNCTION protect_payroll_filing_records_lineage();
+
+CREATE OR REPLACE FUNCTION enforce_payroll_filing_record_supersession_replacement() RETURNS trigger AS $$
+DECLARE
+  current_row payroll_filing_records%ROWTYPE;
+  parent_row payroll_filing_records%ROWTYPE;
+BEGIN
+  SELECT * INTO current_row
+  FROM payroll_filing_records
+  WHERE id = NEW.id;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  IF current_row.superseded_at IS NOT NULL THEN
+    IF current_row.filing_kind <> 'original'
+      OR current_row.lineage_preserved <> true
+      OR NOT EXISTS (
+        SELECT 1 FROM payroll_filing_records repl
+        WHERE repl.company_id = current_row.company_id
+          AND repl.filing_kind = 'original'
+          AND repl.filing_type = current_row.filing_type
+          AND repl.tax_year = current_row.tax_year
+          AND repl.quarter IS NOT DISTINCT FROM current_row.quarter
+          AND repl.agency = current_row.agency
+          AND repl.supersedes_filing_record_id = current_row.id
+          AND repl.sequence_number > current_row.sequence_number
+      ) THEN
+      RAISE EXCEPTION 'Superseded original filing record requires a replacement original'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  IF current_row.filing_kind = 'original' AND current_row.supersedes_filing_record_id IS NOT NULL THEN
+    SELECT * INTO parent_row
+    FROM payroll_filing_records
+    WHERE id = current_row.supersedes_filing_record_id
+      AND company_id = current_row.company_id;
+
+    IF NOT FOUND
+      OR parent_row.superseded_at IS NULL
+      OR parent_row.lineage_preserved <> true
+      OR parent_row.filing_kind <> 'original'
+      OR parent_row.filing_type <> current_row.filing_type
+      OR parent_row.tax_year <> current_row.tax_year
+      OR parent_row.quarter IS DISTINCT FROM current_row.quarter
+      OR parent_row.agency <> current_row.agency
+      OR parent_row.sequence_number >= current_row.sequence_number THEN
+      RAISE EXCEPTION 'Replacement original requires a superseded, lineage-preserved predecessor for the same filing identity'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS payroll_filing_records_supersession_replacement ON payroll_filing_records;
+CREATE CONSTRAINT TRIGGER payroll_filing_records_supersession_replacement
+  AFTER INSERT OR UPDATE OF superseded_at, filing_kind, supersedes_filing_record_id ON payroll_filing_records
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW
+  WHEN (((new.superseded_at IS NOT NULL) OR (((new.filing_kind)::text = 'original'::text) AND (new.supersedes_filing_record_id IS NOT NULL))))
+  EXECUTE FUNCTION enforce_payroll_filing_record_supersession_replacement();
+
+CREATE OR REPLACE FUNCTION enforce_payroll_filing_record_supersession_replacement_delete() RETURNS trigger AS $$
+DECLARE
+  pred payroll_filing_records%ROWTYPE;
+BEGIN
+  IF OLD.filing_kind = 'original' AND OLD.supersedes_filing_record_id IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(
+      hashtext('payroll_filing_supersession:' || OLD.company_id::text),
+      hashtext(OLD.supersedes_filing_record_id::text)
+    );
+
+    SELECT * INTO pred
+    FROM payroll_filing_records
+    WHERE id = OLD.supersedes_filing_record_id
+      AND company_id = OLD.company_id
+      AND superseded_at IS NOT NULL;
+
+    IF FOUND AND NOT EXISTS (
+      SELECT 1 FROM payroll_filing_records rep
+      WHERE rep.company_id = OLD.company_id
+        AND rep.filing_kind = 'original'
+        AND rep.supersedes_filing_record_id = OLD.supersedes_filing_record_id
+        AND rep.filing_type = pred.filing_type
+        AND rep.tax_year = pred.tax_year
+        AND rep.quarter IS NOT DISTINCT FROM pred.quarter
+        AND rep.agency = pred.agency
+        AND rep.sequence_number > pred.sequence_number
+    ) THEN
+      RAISE EXCEPTION 'Cannot delete the sole replacement for a superseded filing record'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS payroll_filing_records_supersession_replacement_delete ON payroll_filing_records;
+CREATE CONSTRAINT TRIGGER payroll_filing_records_supersession_replacement_delete
+  AFTER DELETE ON payroll_filing_records
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW
+  WHEN ((((old.filing_kind)::text = 'original'::text) AND (old.supersedes_filing_record_id IS NOT NULL)))
+  EXECUTE FUNCTION enforce_payroll_filing_record_supersession_replacement_delete();
 
 -- 20261122113000_create_employee_notes.rb
 CREATE OR REPLACE FUNCTION protect_employee_notes_update()
@@ -2278,3 +2595,873 @@ CREATE TRIGGER payroll_bridge_overlap_decisions_append_only BEFORE UPDATE OR DEL
 DROP TRIGGER IF EXISTS payroll_bridge_overlap_decisions_no_truncate ON payroll_bridge_overlap_decisions;
 CREATE TRIGGER payroll_bridge_overlap_decisions_no_truncate BEFORE TRUNCATE ON payroll_bridge_overlap_decisions
   FOR EACH STATEMENT EXECUTE FUNCTION prevent_check_evidence_mutation();
+
+-- 20261205150000_create_payroll_run_receipts.rb
+CREATE OR REPLACE FUNCTION prevent_payroll_run_receipt_mutation()
+RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'payroll_run_receipts are append-only'
+    USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS payroll_run_receipts_append_only ON payroll_run_receipts;
+CREATE TRIGGER payroll_run_receipts_append_only
+  BEFORE UPDATE OR DELETE ON payroll_run_receipts
+  FOR EACH ROW EXECUTE FUNCTION prevent_payroll_run_receipt_mutation();
+
+-- 20261205160100_validate_payroll_filing_event_idempotency_binding.rb
+CREATE OR REPLACE FUNCTION protect_payroll_filing_records_lineage() RETURNS trigger AS $$
+DECLARE
+  doc_archived_at timestamp without time zone;
+  doc_scan_status character varying;
+  parent_row payroll_filing_records%ROWTYPE;
+  parent_found boolean := false;
+  latest_amendment payroll_filing_records%ROWTYPE;
+  ref_key text;
+  ref_filed_on date;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF EXISTS (
+      SELECT 1 FROM payroll_filing_records child
+      WHERE child.company_id = OLD.company_id
+        AND child.filing_kind = 'amendment'
+        AND child.supersedes_filing_record_id = OLD.id
+    ) THEN
+      IF NEW.superseded_at IS NOT NULL AND OLD.superseded_at IS NULL THEN
+        RAISE EXCEPTION 'Filing record cannot be superseded once an amendment exists';
+      END IF;
+      IF NEW.status IS DISTINCT FROM OLD.status AND NEW.status IN ('needs_correction', 'submitted') THEN
+        RAISE EXCEPTION 'Filing record with an amendment cannot transition from % to %', OLD.status, NEW.status;
+      END IF;
+    END IF;
+
+    IF EXISTS (
+      SELECT 1 FROM payroll_filing_records child
+      WHERE child.company_id = OLD.company_id
+        AND child.supersedes_filing_record_id = OLD.id
+    ) AND (
+      NEW.company_id IS DISTINCT FROM OLD.company_id
+      OR NEW.filing_type IS DISTINCT FROM OLD.filing_type
+      OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
+      OR NEW.quarter IS DISTINCT FROM OLD.quarter
+      OR NEW.agency IS DISTINCT FROM OLD.agency
+      OR NEW.filing_kind IS DISTINCT FROM OLD.filing_kind
+      OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
+    ) THEN
+      RAISE EXCEPTION 'Filing record identity cannot change once referenced by a replacement or amendment'
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF OLD.lineage_preserved = false AND NEW.lineage_preserved = false THEN
+      IF NEW.id IS DISTINCT FROM OLD.id
+        OR (
+          NEW.company_id IS DISTINCT FROM OLD.company_id
+          AND (
+            OLD.external_original_document_id IS NOT NULL
+            OR OLD.supersedes_filing_record_id IS NOT NULL
+            OR OLD.filing_kind = 'amendment'
+          )
+        )
+        OR NEW.filing_kind IS DISTINCT FROM OLD.filing_kind
+        OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
+        OR NEW.amendment_track IS DISTINCT FROM OLD.amendment_track
+        OR NEW.supersedes_filing_record_id IS DISTINCT FROM OLD.supersedes_filing_record_id
+        OR NEW.effective_baseline_filing_record_id IS DISTINCT FROM OLD.effective_baseline_filing_record_id
+        OR NEW.correction_group_id IS DISTINCT FROM OLD.correction_group_id
+        OR NEW.external_original_reference IS DISTINCT FROM OLD.external_original_reference
+        OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id THEN
+        RAISE EXCEPTION 'Filing lineage and external original evidence are immutable on update'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF OLD.superseded_at IS NOT NULL OR NEW.superseded_at IS NOT NULL THEN
+        RAISE EXCEPTION 'Superseded filing records must preserve lineage';
+      END IF;
+      RETURN NEW;
+    END IF;
+
+    IF OLD.lineage_preserved = true AND NEW.lineage_preserved = false THEN
+      RAISE EXCEPTION 'Preserved filing lineage flag cannot be cleared';
+    END IF;
+
+    IF NEW.id IS DISTINCT FROM OLD.id
+      OR NEW.company_id IS DISTINCT FROM OLD.company_id
+      OR NEW.filing_type IS DISTINCT FROM OLD.filing_type
+      OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
+      OR NEW.quarter IS DISTINCT FROM OLD.quarter
+      OR NEW.agency IS DISTINCT FROM OLD.agency
+      OR NEW.filing_kind IS DISTINCT FROM OLD.filing_kind
+      OR NEW.sequence_number IS DISTINCT FROM OLD.sequence_number
+      OR NEW.amendment_track IS DISTINCT FROM OLD.amendment_track
+      OR NEW.supersedes_filing_record_id IS DISTINCT FROM OLD.supersedes_filing_record_id
+      OR NEW.effective_baseline_filing_record_id IS DISTINCT FROM OLD.effective_baseline_filing_record_id
+      OR NEW.correction_group_id IS DISTINCT FROM OLD.correction_group_id
+      OR NEW.submitted_at IS DISTINCT FROM OLD.submitted_at
+      OR NEW.confirmation_number IS DISTINCT FROM OLD.confirmation_number
+      OR NEW.source_snapshot IS DISTINCT FROM OLD.source_snapshot
+      OR NEW.source_fingerprint IS DISTINCT FROM OLD.source_fingerprint
+      OR NEW.external_original_reference IS DISTINCT FROM OLD.external_original_reference
+      OR NEW.external_original_document_id IS DISTINCT FROM OLD.external_original_document_id
+      OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+      RAISE EXCEPTION 'Preserved filing submission evidence is immutable';
+    END IF;
+
+    IF OLD.superseded_at IS NOT NULL THEN
+      RAISE EXCEPTION 'Superseded filing records are immutable';
+    END IF;
+
+    IF NEW.superseded_at IS NOT NULL THEN
+      IF OLD.filing_kind <> 'original'
+        OR OLD.status NOT IN ('rejected', 'accepted_with_errors', 'needs_correction')
+        OR NEW.status IS DISTINCT FROM OLD.status
+        OR NEW.resolved_at IS DISTINCT FROM OLD.resolved_at
+        OR NEW.lineage_preserved <> true THEN
+        RAISE EXCEPTION 'Filing record cannot be superseded in its current state';
+      END IF;
+      RETURN NEW;
+    END IF;
+
+    IF NEW.status IS DISTINCT FROM OLD.status THEN
+      IF OLD.status = 'submitted' AND NEW.status IN ('accepted', 'accepted_with_errors', 'rejected') THEN
+        RETURN NEW;
+      ELSIF OLD.status IN ('accepted', 'accepted_with_errors')
+        AND NEW.status = 'needs_correction'
+        AND NEW.resolved_at IS NOT DISTINCT FROM OLD.resolved_at THEN
+        RETURN NEW;
+      ELSE
+        RAISE EXCEPTION 'Invalid status transition for preserved filing record from % to %', OLD.status, NEW.status;
+      END IF;
+    END IF;
+
+    IF NEW.resolved_at IS DISTINCT FROM OLD.resolved_at THEN
+      RAISE EXCEPTION 'Preserved filing resolution timestamp can only change on outcome transition';
+    END IF;
+
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'INSERT' THEN
+    IF NEW.external_original_reference IS NOT NULL THEN
+      IF COALESCE(jsonb_typeof(NEW.external_original_reference), '') <> 'object' THEN
+        RAISE EXCEPTION 'External original reference must be a JSON object'
+          USING ERRCODE = 'check_violation';
+      END IF;
+
+      FOR ref_key IN SELECT jsonb_object_keys(NEW.external_original_reference) LOOP
+        IF lower(ref_key) IN ('document_id', 'client_document_id', 'external_original_document_id')
+          OR lower(ref_key) LIKE '%document_id' THEN
+          RAISE EXCEPTION 'External original reference cannot contain document ID keys'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        IF ref_key NOT IN ('provider_label', 'confirmation_number', 'original_filed_on', 'original_medium', 'efile_required_for_original', 'notes') THEN
+          RAISE EXCEPTION 'External original reference contains unsupported key: %', ref_key
+            USING ERRCODE = 'check_violation';
+        END IF;
+      END LOOP;
+
+      IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'provider_label'), '') <> 'string'
+        OR btrim(COALESCE(NEW.external_original_reference ->> 'provider_label', ''), E' \t\n\r\f\x0B\u00A0') = '' THEN
+        RAISE EXCEPTION 'External original provider_label must be a non-blank string'
+          USING ERRCODE = 'check_violation';
+      END IF;
+
+      IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'confirmation_number'), '') <> 'string'
+        OR btrim(COALESCE(NEW.external_original_reference ->> 'confirmation_number', ''), E' \t\n\r\f\x0B\u00A0') = '' THEN
+        RAISE EXCEPTION 'External original confirmation_number must be a non-blank string'
+          USING ERRCODE = 'check_violation';
+      END IF;
+
+      IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'original_filed_on'), '') <> 'string'
+        OR COALESCE(NEW.external_original_reference ->> 'original_filed_on', '') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
+        RAISE EXCEPTION 'External original original_filed_on must be a valid YYYY-MM-DD date string'
+          USING ERRCODE = 'check_violation';
+      END IF;
+
+      BEGIN
+        ref_filed_on := (NEW.external_original_reference ->> 'original_filed_on')::date;
+      EXCEPTION WHEN OTHERS THEN
+        RAISE EXCEPTION 'External original original_filed_on must be a valid calendar date'
+          USING ERRCODE = 'check_violation';
+      END;
+
+      IF ref_filed_on > (CURRENT_TIMESTAMP AT TIME ZONE 'Pacific/Guam')::date THEN
+        RAISE EXCEPTION 'External original original_filed_on cannot be in the future'
+          USING ERRCODE = 'check_violation';
+      END IF;
+
+      IF (NEW.external_original_reference ? 'original_medium') THEN
+        IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'original_medium'), '') <> 'null'
+          AND (
+            COALESCE(jsonb_typeof(NEW.external_original_reference -> 'original_medium'), '') <> 'string'
+            OR COALESCE(NEW.external_original_reference ->> 'original_medium', '') NOT IN ('electronic', 'paper')
+          ) THEN
+          RAISE EXCEPTION 'External original original_medium must be electronic or paper'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      END IF;
+
+      IF (NEW.external_original_reference ? 'efile_required_for_original') THEN
+        IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'efile_required_for_original'), '') NOT IN ('boolean', 'null') THEN
+          RAISE EXCEPTION 'External original efile_required_for_original must be a boolean'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      END IF;
+
+      IF (NEW.external_original_reference ? 'notes') THEN
+        IF COALESCE(jsonb_typeof(NEW.external_original_reference -> 'notes'), '') NOT IN ('string', 'null') THEN
+          RAISE EXCEPTION 'External original notes must be a string or null'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      END IF;
+    END IF;
+
+    -- Every insert, original or amendment, takes the company filing-evidence
+    -- advisory lock after the company and parent rows and before any
+    -- client_documents lock. This matches PayrollFilingEvidenceRecorder's
+    -- Company -> PayrollFilingRecord -> advisory(company) -> ClientDocument
+    -- order, so a raw insert holds advisory(company) before a same-identity
+    -- recorder can reach the unique index, and writers on different chains
+    -- that share documents serialize instead of deadlocking. The recorder's
+    -- Organization and CompanyModuleSwitch tiers sit above Company and are
+    -- never read by these triggers, so omitting them adds no reverse edge.
+    PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+
+    IF NEW.supersedes_filing_record_id IS NOT NULL THEN
+      SELECT * INTO parent_row
+      FROM payroll_filing_records
+      WHERE id = NEW.supersedes_filing_record_id
+        AND company_id = NEW.company_id
+      FOR SHARE;
+      parent_found := FOUND;
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtext('payroll_filing_evidence:' || NEW.company_id::text));
+
+    IF NEW.external_original_document_id IS NOT NULL THEN
+      SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
+      FROM client_documents
+      WHERE id = NEW.external_original_document_id
+        AND company_id = NEW.company_id
+      FOR SHARE;
+      IF FOUND AND doc_archived_at IS NOT NULL THEN
+        RAISE EXCEPTION 'External original evidence document must be active and unarchived'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF FOUND AND doc_scan_status IN ('infected', 'error', 'pending') THEN
+        RAISE EXCEPTION 'External original evidence document is blocked by safety scan status'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+
+    IF NEW.filing_kind = 'original'
+      AND NEW.supersedes_filing_record_id IS NOT NULL
+      AND parent_found THEN
+      IF parent_row.filing_kind <> 'original'
+        OR parent_row.filing_type <> NEW.filing_type
+        OR parent_row.tax_year <> NEW.tax_year
+        OR parent_row.quarter IS DISTINCT FROM NEW.quarter
+        OR parent_row.agency <> NEW.agency
+        OR parent_row.sequence_number >= NEW.sequence_number THEN
+        RAISE EXCEPTION 'Replacement original must supersede an earlier original for the same filing identity'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+
+    IF NEW.filing_kind = 'amendment' THEN
+      SELECT * INTO latest_amendment
+      FROM payroll_filing_records
+      WHERE company_id = NEW.company_id
+        AND filing_type = NEW.filing_type
+        AND tax_year = NEW.tax_year
+        AND quarter IS NOT DISTINCT FROM NEW.quarter
+        AND agency = NEW.agency
+        AND filing_kind = 'amendment'
+        AND amendment_track = NEW.amendment_track
+      ORDER BY sequence_number DESC, id DESC
+      LIMIT 1;
+
+      IF FOUND THEN
+        IF NEW.supersedes_filing_record_id IS DISTINCT FROM latest_amendment.id THEN
+          RAISE EXCEPTION 'Amendment must supersede the latest amendment in the chain'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        IF NEW.sequence_number <= latest_amendment.sequence_number THEN
+          RAISE EXCEPTION 'Amendment sequence number must increase monotonically'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        IF latest_amendment.status NOT IN ('accepted', 'accepted_with_errors', 'needs_correction', 'rejected') THEN
+          RAISE EXCEPTION 'Prior amendment must have an agency outcome before adding another amendment'
+            USING ERRCODE = 'check_violation';
+        END IF;
+        IF latest_amendment.status = 'rejected' THEN
+          IF NEW.effective_baseline_filing_record_id IS DISTINCT FROM latest_amendment.effective_baseline_filing_record_id THEN
+            RAISE EXCEPTION 'Retried amendment must preserve the prior effective baseline'
+              USING ERRCODE = 'check_violation';
+          END IF;
+          IF NEW.correction_group_id IS DISTINCT FROM latest_amendment.correction_group_id THEN
+            RAISE EXCEPTION 'Retried amendment must preserve correction_group_id unchanged'
+              USING ERRCODE = 'check_violation';
+          END IF;
+          IF NEW.external_original_reference IS DISTINCT FROM latest_amendment.external_original_reference THEN
+            RAISE EXCEPTION 'Retried amendment must preserve external_original_reference unchanged'
+              USING ERRCODE = 'check_violation';
+          END IF;
+          IF NEW.external_original_document_id IS DISTINCT FROM latest_amendment.external_original_document_id THEN
+            RAISE EXCEPTION 'Retried amendment must preserve external_original_document_id unchanged'
+              USING ERRCODE = 'check_violation';
+          END IF;
+        ELSE
+          IF NEW.effective_baseline_filing_record_id IS DISTINCT FROM latest_amendment.id THEN
+            RAISE EXCEPTION 'Amendment effective baseline must reference the latest accepted amendment'
+              USING ERRCODE = 'check_violation';
+          END IF;
+          IF latest_amendment.external_original_reference IS NOT NULL THEN
+            IF NEW.external_original_reference IS DISTINCT FROM latest_amendment.external_original_reference THEN
+              RAISE EXCEPTION 'Amendment in an external-original chain must preserve external_original_reference unchanged'
+                USING ERRCODE = 'check_violation';
+            END IF;
+          ELSE
+            IF NEW.external_original_reference IS NOT NULL OR NEW.external_original_document_id IS NOT NULL THEN
+              RAISE EXCEPTION 'External original references are only allowed on external-original amendment chains'
+                USING ERRCODE = 'check_violation';
+            END IF;
+          END IF;
+        END IF;
+      ELSE
+        IF NEW.supersedes_filing_record_id IS NOT NULL THEN
+          IF parent_found THEN
+            IF parent_row.filing_type <> NEW.filing_type
+              OR parent_row.tax_year <> NEW.tax_year
+              OR parent_row.quarter IS DISTINCT FROM NEW.quarter
+              OR (
+                parent_row.agency <> NEW.agency
+                AND NOT (
+                  NEW.filing_type = 'w2_gu_w3_ss'
+                  AND NEW.tax_year < 2026
+                  AND parent_row.agency = 'legacy'
+                  AND NEW.agency IN ('ssa', 'drt')
+                )
+              )
+              OR (parent_row.filing_kind = 'amendment' AND (parent_row.amendment_track <> NEW.amendment_track OR parent_row.sequence_number >= NEW.sequence_number)) THEN
+              RAISE EXCEPTION 'Amendment must supersede a filing record for the same filing period and type'
+                USING ERRCODE = 'check_violation';
+            END IF;
+            IF parent_row.filing_kind <> 'original'
+              OR parent_row.superseded_at IS NOT NULL
+              OR parent_row.status NOT IN ('accepted', 'accepted_with_errors', 'needs_correction') THEN
+              RAISE EXCEPTION 'First amendment must supersede an active accepted original filing'
+                USING ERRCODE = 'check_violation';
+            END IF;
+            IF NEW.effective_baseline_filing_record_id IS DISTINCT FROM parent_row.id THEN
+              RAISE EXCEPTION 'First amendment effective baseline must reference its original filing'
+                USING ERRCODE = 'check_violation';
+            END IF;
+            IF NEW.external_original_reference IS NOT NULL OR NEW.external_original_document_id IS NOT NULL THEN
+              RAISE EXCEPTION 'External original references are only allowed on external-original amendment chains'
+                USING ERRCODE = 'check_violation';
+            END IF;
+          END IF;
+        ELSE
+          IF NEW.effective_baseline_filing_record_id IS NOT NULL THEN
+            RAISE EXCEPTION 'First external-original amendment cannot set effective_baseline_filing_record_id'
+              USING ERRCODE = 'check_violation';
+          END IF;
+          IF (NEW.external_original_reference IS NOT NULL OR NEW.external_original_document_id IS NOT NULL)
+            AND EXISTS (
+              SELECT 1
+              FROM payroll_filing_records
+              WHERE company_id = NEW.company_id
+                AND filing_kind = 'original'
+                AND filing_type = NEW.filing_type
+                AND tax_year = NEW.tax_year
+                AND quarter IS NOT DISTINCT FROM NEW.quarter
+                AND (
+                  agency = NEW.agency
+                  OR (
+                    NEW.filing_type = 'w2_gu_w3_ss'
+                    AND NEW.tax_year < 2026
+                    AND NEW.agency IN ('ssa', 'drt')
+                    AND agency = 'legacy'
+                  )
+                )
+            ) THEN
+            RAISE EXCEPTION 'External original references are only allowed when no in-app original exists for this filing'
+              USING ERRCODE = 'check_violation';
+          END IF;
+        END IF;
+        IF NEW.sequence_number <> 1 THEN
+          RAISE EXCEPTION 'First amendment in a chain must use sequence_number 1'
+            USING ERRCODE = 'check_violation';
+        END IF;
+      END IF;
+    END IF;
+
+    RETURN NEW;
+  END IF;
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION protect_payroll_filing_events_document() RETURNS trigger AS $$
+DECLARE
+  doc_archived_at timestamp without time zone;
+  doc_scan_status character varying;
+BEGIN
+  IF NEW.evidence_document_id IS NOT NULL THEN
+    -- Same Company -> PayrollFilingRecord -> advisory(company) ->
+    -- ClientDocument order as protect_payroll_filing_records_lineage() and
+    -- PayrollFilingEvidenceRecorder. FOR NO KEY UPDATE matches the recorder's
+    -- filing row lock, so a same-filing recorder or second event writer waits
+    -- on the filing row before advisory(company). A shared row lock would let
+    -- the waiter block this transaction's later UPDATE of the filing record
+    -- while it waits on advisory(company), which deadlocks.
+    PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+    PERFORM 1 FROM payroll_filing_records
+    WHERE id = NEW.payroll_filing_record_id
+      AND company_id = NEW.company_id
+    FOR NO KEY UPDATE;
+    PERFORM pg_advisory_xact_lock(hashtext('payroll_filing_evidence:' || NEW.company_id::text));
+    SELECT archived_at, scan_status INTO doc_archived_at, doc_scan_status
+    FROM client_documents
+    WHERE id = NEW.evidence_document_id
+      AND company_id = NEW.company_id
+    FOR SHARE;
+    IF FOUND AND doc_archived_at IS NOT NULL THEN
+      RAISE EXCEPTION 'Filing evidence document must be active and unarchived'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF FOUND AND doc_scan_status IN ('infected', 'error', 'pending') THEN
+      RAISE EXCEPTION 'Filing evidence document is blocked by safety scan status'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS payroll_filing_events_document_guard ON payroll_filing_events;
+CREATE TRIGGER payroll_filing_events_document_guard BEFORE INSERT ON payroll_filing_events
+  FOR EACH ROW EXECUTE FUNCTION protect_payroll_filing_events_document();
+
+-- 20261205170000_create_agency_notices.rb
+CREATE OR REPLACE FUNCTION prevent_agency_notice_event_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'agency_notice_events are append-only'
+    USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS agency_notice_events_append_only ON agency_notice_events;
+CREATE TRIGGER agency_notice_events_append_only
+  BEFORE UPDATE OR DELETE ON agency_notice_events
+  FOR EACH ROW EXECUTE FUNCTION prevent_agency_notice_event_mutation();
+
+DROP TRIGGER IF EXISTS agency_notice_events_no_truncate ON agency_notice_events;
+CREATE TRIGGER agency_notice_events_no_truncate
+  BEFORE TRUNCATE ON agency_notice_events
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_agency_notice_event_mutation();
+
+CREATE OR REPLACE FUNCTION validate_agency_notice_event_document() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  doc_archived_at timestamp without time zone;
+  doc_scan_status varchar;
+  doc_evidence_retained boolean;
+BEGIN
+  IF NEW.event_type NOT IN ('document_attached', 'document_unlinked') THEN
+    IF NEW.client_document_id IS NOT NULL THEN
+      RAISE EXCEPTION 'Only document_attached and document_unlinked agency notice events may reference a client document'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.client_document_id IS NULL THEN
+    RAISE EXCEPTION 'Agency notice document proof events require a client_document_id'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+
+  IF NEW.event_type = 'document_unlinked' THEN
+    PERFORM 1
+    FROM client_documents
+    WHERE id = NEW.client_document_id
+      AND company_id = NEW.company_id
+    FOR SHARE;
+
+    IF NOT EXISTS (
+      SELECT 1
+      FROM agency_notice_events e
+      WHERE e.company_id = NEW.company_id
+        AND e.agency_notice_id = NEW.agency_notice_id
+        AND e.client_document_id = NEW.client_document_id
+        AND e.event_type = 'document_attached'
+    ) THEN
+      RAISE EXCEPTION 'Agency notice unlink event requires a prior document_attached event for the same notice and document'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  SELECT archived_at, scan_status, evidence_retained
+  INTO doc_archived_at, doc_scan_status, doc_evidence_retained
+  FROM client_documents
+  WHERE id = NEW.client_document_id
+    AND company_id = NEW.company_id
+  FOR UPDATE;
+
+  IF FOUND THEN
+    IF doc_archived_at IS NOT NULL THEN
+      RAISE EXCEPTION 'Agency notice proof event document must be active and unarchived'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF doc_scan_status IN ('infected', 'error', 'pending') THEN
+      RAISE EXCEPTION 'Agency notice proof event document cannot use a file with blocked scan status'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF doc_evidence_retained IS DISTINCT FROM true THEN
+      UPDATE client_documents
+      SET evidence_retained = true
+      WHERE id = NEW.client_document_id
+        AND company_id = NEW.company_id
+        AND evidence_retained = false;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS agency_notice_events_validate_document ON agency_notice_events;
+CREATE TRIGGER agency_notice_events_validate_document
+  BEFORE INSERT ON agency_notice_events
+  FOR EACH ROW EXECUTE FUNCTION validate_agency_notice_event_document();
+
+CREATE OR REPLACE FUNCTION validate_agency_notice_document_active() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  doc_archived_at timestamp without time zone;
+  doc_scan_status varchar;
+  doc_evidence_retained boolean;
+BEGIN
+  PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+  SELECT archived_at, scan_status, evidence_retained
+  INTO doc_archived_at, doc_scan_status, doc_evidence_retained
+  FROM client_documents
+  WHERE id = NEW.client_document_id
+    AND company_id = NEW.company_id
+  FOR UPDATE;
+
+  IF FOUND THEN
+    IF doc_archived_at IS NOT NULL THEN
+      RAISE EXCEPTION 'Agency notice document must be active and unarchived'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF doc_scan_status IN ('infected', 'error', 'pending') THEN
+      RAISE EXCEPTION 'Agency notice document cannot use a file with blocked scan status'
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF NOT EXISTS (
+      SELECT 1
+      FROM agency_notice_events e
+      WHERE e.id = NEW.attached_event_id
+        AND e.company_id = NEW.company_id
+        AND e.agency_notice_id = NEW.agency_notice_id
+        AND e.client_document_id = NEW.client_document_id
+        AND e.event_type = 'document_attached'
+    ) THEN
+      RAISE EXCEPTION 'Agency notice document link requires a matching document_attached event'
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF EXISTS (
+      SELECT 1
+      FROM agency_notice_events u
+      WHERE u.company_id = NEW.company_id
+        AND u.agency_notice_id = NEW.agency_notice_id
+        AND u.client_document_id = NEW.client_document_id
+        AND u.event_type = 'document_unlinked'
+        AND u.id > NEW.attached_event_id
+    ) THEN
+      RAISE EXCEPTION 'Agency notice document link requires a fresh document_attached event after the latest unlink'
+        USING ERRCODE = 'check_violation';
+    END IF;
+
+    IF doc_evidence_retained IS DISTINCT FROM true THEN
+      UPDATE client_documents
+      SET evidence_retained = true
+      WHERE id = NEW.client_document_id
+        AND company_id = NEW.company_id
+        AND evidence_retained = false;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS agency_notice_documents_validate_active ON agency_notice_documents;
+CREATE TRIGGER agency_notice_documents_validate_active
+  BEFORE INSERT ON agency_notice_documents
+  FOR EACH ROW EXECUTE FUNCTION validate_agency_notice_document_active();
+
+CREATE OR REPLACE FUNCTION prevent_agency_notice_document_update() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'Agency notice document links are immutable'
+    USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS agency_notice_documents_immutable_update ON agency_notice_documents;
+CREATE TRIGGER agency_notice_documents_immutable_update
+  BEFORE UPDATE ON agency_notice_documents
+  FOR EACH ROW EXECUTE FUNCTION prevent_agency_notice_document_update();
+
+-- 20261206020000_create_form_941x_corrections.rb
+CREATE OR REPLACE FUNCTION enforce_form_941x_quarter_hold() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.irs_disposition IS DISTINCT FROM 'pending' THEN
+    RETURN NEW;
+  END IF;
+
+  IF TG_OP = 'UPDATE'
+    AND OLD.irs_disposition = 'pending'
+    AND OLD.company_id = NEW.company_id
+    AND OLD.tax_year = NEW.tax_year
+    AND OLD.quarter = NEW.quarter
+    AND OLD.amendment_track = NEW.amendment_track
+    AND OLD.correction_group_id IS NOT DISTINCT FROM NEW.correction_group_id THEN
+    RETURN NEW;
+  END IF;
+
+  -- Canonical lock order is Company -> quarter advisory lock: take the
+  -- company row lock the foreign key check would take before the advisory
+  -- lock, so a direct write cannot deadlock with a Company FOR UPDATE writer.
+  PERFORM 1 FROM companies WHERE id = NEW.company_id FOR KEY SHARE;
+  PERFORM pg_advisory_xact_lock(hashtext('form_941x_quarter:' || NEW.company_id::text || ':' || NEW.tax_year::text || ':' || NEW.quarter::text));
+
+  IF EXISTS (
+    SELECT 1
+    FROM form_941x_corrections other
+    WHERE other.company_id = NEW.company_id
+      AND other.tax_year = NEW.tax_year
+      AND other.quarter = NEW.quarter
+      AND other.irs_disposition = 'pending'
+      AND other.id IS DISTINCT FROM NEW.id
+      AND (
+        NEW.correction_group_id IS NULL
+        OR other.correction_group_id IS DISTINCT FROM NEW.correction_group_id
+        OR other.amendment_track = NEW.amendment_track
+      )
+  ) THEN
+    RAISE EXCEPTION 'Another Form 941-X correction is already pending IRS disposition for this quarter'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS form_941x_corrections_quarter_hold ON form_941x_corrections;
+CREATE TRIGGER form_941x_corrections_quarter_hold
+  BEFORE INSERT OR UPDATE ON form_941x_corrections
+  FOR EACH ROW EXECUTE FUNCTION enforce_form_941x_quarter_hold();
+
+CREATE OR REPLACE FUNCTION validate_form_941x_evidence_documents() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  doc_id bigint;
+  doc_archived_at timestamp without time zone;
+  doc_scan_status varchar;
+  doc_evidence_retained boolean;
+BEGIN
+  FOREACH doc_id IN ARRAY ARRAY[NEW.external_original_document_id, NEW.statute_extension_document_id] LOOP
+    CONTINUE WHEN doc_id IS NULL;
+    CONTINUE WHEN TG_OP = 'UPDATE'
+      AND (doc_id = OLD.external_original_document_id OR doc_id = OLD.statute_extension_document_id);
+
+    SELECT archived_at, scan_status, evidence_retained
+    INTO doc_archived_at, doc_scan_status, doc_evidence_retained
+    FROM client_documents
+    WHERE id = doc_id
+      AND company_id = NEW.company_id
+    FOR UPDATE;
+
+    IF FOUND THEN
+      IF doc_archived_at IS NOT NULL THEN
+        RAISE EXCEPTION 'Form 941-X evidence document must be active and unarchived'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF doc_scan_status IN ('infected', 'error', 'pending') THEN
+        RAISE EXCEPTION 'Form 941-X evidence document cannot use a file with blocked scan status'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF doc_evidence_retained IS DISTINCT FROM true THEN
+        UPDATE client_documents
+        SET evidence_retained = true
+        WHERE id = doc_id
+          AND company_id = NEW.company_id
+          AND evidence_retained = false;
+      END IF;
+    END IF;
+  END LOOP;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS form_941x_corrections_validate_evidence ON form_941x_corrections;
+CREATE TRIGGER form_941x_corrections_validate_evidence
+  BEFORE INSERT OR UPDATE OF external_original_document_id, statute_extension_document_id ON form_941x_corrections
+  FOR EACH ROW EXECUTE FUNCTION validate_form_941x_evidence_documents();
+
+CREATE OR REPLACE FUNCTION guard_form_941x_filed_corrections() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.status = 'filed' OR OLD.amendment_filing_record_id IS NOT NULL THEN
+      RAISE EXCEPTION 'Filed Form 941-X corrections cannot be deleted'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN OLD;
+  END IF;
+
+  IF OLD.status = 'filed' OR OLD.amendment_filing_record_id IS NOT NULL THEN
+    IF NEW.company_id IS DISTINCT FROM OLD.company_id
+      OR NEW.tax_year IS DISTINCT FROM OLD.tax_year
+      OR NEW.quarter IS DISTINCT FROM OLD.quarter
+      OR NEW.amendment_track IS DISTINCT FROM OLD.amendment_track
+      OR NEW.process_type IS DISTINCT FROM OLD.process_type THEN
+      RAISE EXCEPTION 'Filed Form 941-X identity cannot be changed'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.status = 'voided' THEN
+      RAISE EXCEPTION 'Filed Form 941-X corrections cannot be voided locally'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    -- Release needs a nonblank string reference. abandoned_unfiled also
+    -- needs the explicit unfiled confirmation and a nonblank string note;
+    -- other outcomes need an ISO notice date or a nonblank string note.
+    -- Unrelated metadata is not proof. Blank means only whitespace of any
+    -- kind (tabs and newlines included).
+    IF OLD.irs_disposition = 'pending'
+      AND NEW.irs_disposition IS DISTINCT FROM 'pending'
+      AND NOT COALESCE((
+        NEW.irs_disposition_metadata IS NOT NULL
+        AND jsonb_typeof(NEW.irs_disposition_metadata -> 'reference') = 'string'
+        AND regexp_replace(NEW.irs_disposition_metadata ->> 'reference', '[[:space:]]', '', 'g') <> ''
+        AND CASE WHEN NEW.irs_disposition = 'abandoned_unfiled' THEN
+          (NEW.irs_disposition_metadata ->> 'unfiled_confirmation') = 'true'
+          AND jsonb_typeof(NEW.irs_disposition_metadata -> 'note') = 'string'
+          AND regexp_replace(NEW.irs_disposition_metadata ->> 'note', '[[:space:]]', '', 'g') <> ''
+        ELSE
+          (jsonb_typeof(NEW.irs_disposition_metadata -> 'notice_date') = 'string'
+            AND (NEW.irs_disposition_metadata ->> 'notice_date') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          OR (jsonb_typeof(NEW.irs_disposition_metadata -> 'note') = 'string'
+            AND regexp_replace(NEW.irs_disposition_metadata ->> 'note', '[[:space:]]', '', 'g') <> '')
+        END
+      ), false) THEN
+      RAISE EXCEPTION 'Filed Form 941-X corrections need verified IRS disposition proof before release'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS form_941x_corrections_filed_guard ON form_941x_corrections;
+CREATE TRIGGER form_941x_corrections_filed_guard
+  BEFORE UPDATE OR DELETE ON form_941x_corrections
+  FOR EACH ROW EXECUTE FUNCTION guard_form_941x_filed_corrections();
+
+-- 20261206220000_create_employee_signed_form_upload_scans.rb
+CREATE OR REPLACE FUNCTION guard_employee_signed_form_upload_scan_change() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP <> 'UPDATE' THEN
+    RAISE EXCEPTION 'Signed form upload scan results must be retained' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.id IS DISTINCT FROM OLD.id
+    OR NEW.company_id IS DISTINCT FROM OLD.company_id
+    OR NEW.employee_signed_form_upload_id IS DISTINCT FROM OLD.employee_signed_form_upload_id
+    OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'Only the scan status of a signed form upload can change' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.scan_status = 'infected' AND NEW.scan_status <> 'infected' THEN
+    RAISE EXCEPTION 'An infected signed form upload stays infected' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.scan_status = 'not_scanned' AND OLD.scan_status <> 'not_scanned' THEN
+    RAISE EXCEPTION 'A scanned signed form upload cannot return to not scanned' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS employee_signed_form_upload_scans_guard ON employee_signed_form_upload_scans;
+CREATE TRIGGER employee_signed_form_upload_scans_guard BEFORE UPDATE OR DELETE ON employee_signed_form_upload_scans
+  FOR EACH ROW EXECUTE FUNCTION guard_employee_signed_form_upload_scan_change();
+
+DROP TRIGGER IF EXISTS employee_signed_form_upload_scans_no_truncate ON employee_signed_form_upload_scans;
+CREATE TRIGGER employee_signed_form_upload_scans_no_truncate BEFORE TRUNCATE ON employee_signed_form_upload_scans
+  FOR EACH STATEMENT EXECUTE FUNCTION guard_employee_signed_form_upload_scan_change();
+
+-- 20261207060000_create_pay_period_fulfillment_steps.rb
+CREATE OR REPLACE FUNCTION prevent_pay_period_fulfillment_step_event_mutation() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'pay_period_fulfillment_step_events are append-only'
+    USING ERRCODE = 'check_violation';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS pay_period_fulfillment_step_events_append_only ON pay_period_fulfillment_step_events;
+CREATE TRIGGER pay_period_fulfillment_step_events_append_only
+  BEFORE UPDATE OR DELETE ON pay_period_fulfillment_step_events
+  FOR EACH ROW EXECUTE FUNCTION prevent_pay_period_fulfillment_step_event_mutation();
+
+DROP TRIGGER IF EXISTS pay_period_fulfillment_step_events_no_truncate ON pay_period_fulfillment_step_events;
+CREATE TRIGGER pay_period_fulfillment_step_events_no_truncate
+  BEFORE TRUNCATE ON pay_period_fulfillment_step_events
+  FOR EACH STATEMENT EXECUTE FUNCTION prevent_pay_period_fulfillment_step_event_mutation();
+
+-- 20261211235500_create_employee_legal_texts.rb
+CREATE OR REPLACE FUNCTION prevent_published_employee_legal_text_mutation() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'TRUNCATE' THEN
+    IF EXISTS (SELECT 1 FROM employee_legal_texts WHERE status = 'published') THEN
+      RAISE EXCEPTION 'published employee_legal_texts rows are immutable; they cannot be truncated'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NULL;
+  END IF;
+  IF OLD.status = 'published' THEN
+    RAISE EXCEPTION 'published employee_legal_texts rows are immutable; create a new version instead'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS employee_legal_texts_immutable ON employee_legal_texts;
+CREATE TRIGGER employee_legal_texts_immutable
+BEFORE UPDATE OR DELETE ON employee_legal_texts
+FOR EACH ROW
+EXECUTE FUNCTION prevent_published_employee_legal_text_mutation();
+
+DROP TRIGGER IF EXISTS employee_legal_texts_no_truncate ON employee_legal_texts;
+CREATE TRIGGER employee_legal_texts_no_truncate
+BEFORE TRUNCATE ON employee_legal_texts
+FOR EACH STATEMENT
+EXECUTE FUNCTION prevent_published_employee_legal_text_mutation();

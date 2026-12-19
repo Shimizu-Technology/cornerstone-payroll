@@ -506,7 +506,8 @@ RSpec.describe "Api::V1::Admin::ClientOperatingProfiles", type: :request do
       expect(body.dig("effective", "options", "subdomain_enabled")).to be(false)
       expect(body.dig("effective", "options", "time_module_enabled")).to be(false)
       expect(body.fetch("history").map { |row| row.fetch("version") }).to eq([ 2, 1 ])
-      expect(body.fetch("catalog").map { |entry| entry.fetch("id") }).to eq(OperatingProfileCatalog.ids)
+      expect(body.fetch("catalog").map { |entry| entry.fetch("id") }).to eq(OperatingProfileCatalog.ids - %w[client_portal.uploaders])
+      expect(body.dig("effective", "options", "client_portal")).to have_key("uploaders")
       expect(body.fetch("editable_keys")).to eq(OperatingProfileCatalog.ids)
     end
 
@@ -554,7 +555,8 @@ RSpec.describe "Api::V1::Admin::ClientOperatingProfiles", type: :request do
         "year_end.kind_of_employer",
         "year_end.contact.name",
         "year_end.contact.phone",
-        "year_end.contact.email"
+        "year_end.contact.email",
+        "year_end.native_box12_proposals"
       )
 
       # Delegated client_management grants client administration & configuration keys, never organization keys.

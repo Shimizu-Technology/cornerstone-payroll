@@ -10,6 +10,10 @@ module ClientOperatingProfiles
   #   fail-closed in approval_first), stamps lifecycle_mode_activation_failed_at
   #   and structured lifecycle_mode_activation_blockers, records
   #   client_operating_profile.lifecycle_mode_activation_blocked, and notifies staff.
+  # - If the company's plan is enforced without Portals & HR: raises
+  #   PlatformEntitlements::ModuleNotEntitled and writes nothing. The
+  #   on-demand and scheduled callers skip such a company instead, so it
+  #   activates on its first attempt after the plan is assigned.
   class LifecycleModeActivationService
     class ModeChanged < StandardError
       attr_reader :employee_lifecycle_mode
@@ -46,6 +50,8 @@ module ClientOperatingProfiles
       return nil unless unattempted_due_profile?(profile, today)
 
       activate!(company: company, actor: nil, as_of: today, allow_retry_blocked: false)
+    rescue PlatformEntitlements::ModuleNotEntitled
+      nil
     end
 
     def self.activate!(company:, actor: nil, as_of: PayrollBusinessClock.today, allow_retry_blocked: true)
@@ -77,7 +83,10 @@ module ClientOperatingProfiles
         return Result.new(status: :not_applicable, profile: nil, preflight: nil)
       end
 
-      @company.with_lock(requires_new: true) do
+      Company.transaction(requires_new: true) do
+        # Organization FOR SHARE, then Company, like the entitlement writers.
+        OrganizationLock.acquire!(@company.organization_id, mode: "FOR SHARE")
+        @company.lock!
         profile = ClientOperatingProfile.for_date(@company.id, @as_of)
         unless profile&.persisted? && profile.client_portal_enabled? &&
             profile.option_value("client_portal.employee_lifecycle_mode") == "client_managed"
@@ -91,6 +100,8 @@ module ClientOperatingProfiles
         if !@allow_retry_blocked && profile.lifecycle_mode_activation_failed_at.present?
           return Result.new(status: :already_blocked, profile: profile, preflight: nil)
         end
+
+        PlatformEntitlements.require_switch!(@company, EmployeeAppSwitch::ProfileWriter::CLIENT_PORTAL)
 
         preflight = LifecycleModePreflight.evaluate(@company)
         if preflight.passed?

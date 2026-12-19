@@ -487,7 +487,7 @@ RSpec.describe "Api::V1::Admin::PayrollIntakeImports", type: :request do
       post preview_path, params: { source_type: "spike_email", pasted_text: spike_text }
       import = JSON.parse(response.body).fetch("import")
 
-      post apply_path(import.fetch("id")), params: {
+      payload = {
         acknowledge_warnings: true,
         force_overwrite: true,
         rows: import.fetch("rows").map do |row|
@@ -501,7 +501,12 @@ RSpec.describe "Api::V1::Admin::PayrollIntakeImports", type: :request do
         end
       }
 
-      expect(response).to have_http_status(:ok)
+      path = apply_path(import.fetch("id"))
+      post path, params: payload, as: :json
+      expect(response).to have_http_status(:conflict), response.body
+      choices = { alice.id.to_s => { choice: "replace", token: response.parsed_body.dig("hours_source_conflict", "token") } }
+      post path, params: payload.merge(hours_source_choices: choices), as: :json
+      expect(response).to have_http_status(:ok), response.body
       item = pay_period.payroll_items.find_by!(employee_id: alice.id)
       expect(item.import_source).to eq("spike_email")
       expect(item.hours_worked.to_f).to eq(78.0)
@@ -544,7 +549,7 @@ RSpec.describe "Api::V1::Admin::PayrollIntakeImports", type: :request do
       post preview_path, params: { source_type: "spike_email", pasted_text: spike_text }
       import = JSON.parse(response.body).fetch("import")
 
-      post apply_path(import.fetch("id")), params: {
+      payload = {
         acknowledge_warnings: true,
         force_overwrite: true,
         rows: import.fetch("rows").map do |intake_row|
@@ -558,7 +563,12 @@ RSpec.describe "Api::V1::Admin::PayrollIntakeImports", type: :request do
         end
       }
 
-      expect(response).to have_http_status(:ok)
+      path = apply_path(import.fetch("id"))
+      post path, params: payload, as: :json
+      expect(response).to have_http_status(:conflict), response.body
+      choices = { alice.id.to_s => { choice: "replace", token: response.parsed_body.dig("hours_source_conflict", "token") } }
+      post path, params: payload.merge(hours_source_choices: choices), as: :json
+      expect(response).to have_http_status(:ok), response.body
       expect(item.reload.payroll_adjustments).to contain_exactly(include(manual_adjustment))
       expect(item).to be_payroll_adjustments_overridden
     end

@@ -96,7 +96,7 @@ module Api
             error: e.message,
             details: { replacement_required: true, current_package: replacement_package_json(e.current_session) }
           }, status: :unprocessable_entity
-        rescue ArgumentError => e
+        rescue ArgumentError, ClientDocumentScanner::Blocked => e
           render json: { error: e.message }, status: :unprocessable_entity
         rescue ActiveRecord::RecordInvalid => e
           render json: { error: e.record.errors.full_messages.to_sentence }, status: :unprocessable_entity
@@ -109,10 +109,12 @@ module Api
         def apply
           results = PayrollIntake::ApplyService.new(
             session: @session,
+            hours_write: hours_source_write,
             row_overrides: apply_params[:rows] || [],
             actor: current_user,
             force_overwrite: ActiveModel::Type::Boolean.new.cast(apply_params[:force_overwrite]),
-            acknowledge_warnings: ActiveModel::Type::Boolean.new.cast(apply_params[:acknowledge_warnings])
+            acknowledge_warnings: ActiveModel::Type::Boolean.new.cast(apply_params[:acknowledge_warnings]),
+            worksheet_expectation: PayPeriodWorksheetDrafts.expectation(params)
           ).call
 
           status = results[:errors].any? ? :unprocessable_entity : :ok
@@ -121,8 +123,11 @@ module Api
             import: session_json(@session.reload),
             pay_period: pay_period_json(@pay_period.reload)
           }, status: status
-        rescue ArgumentError, ActiveRecord::RecordInvalid => e
+        rescue ArgumentError, ActiveRecord::RecordInvalid, ClientDocumentScanner::Blocked,
+          ::CertifiedPayroll::CalculationError, ::CertifiedPayroll::RateResolver::Error => e
           render json: { error: e.message }, status: :unprocessable_entity
+        rescue HoursSources::Write::Conflict, PayPeriodWorksheetDrafts::Error, PayPeriod::OrganizationChanged
+          raise
         rescue StandardError => e
           Rails.logger.error("Payroll intake apply failed: #{e.class}: #{e.message}")
           render json: { error: "We couldn’t apply this payroll import. Try again or contact support." }, status: :unprocessable_entity
@@ -135,13 +140,13 @@ module Api
             return render json: { error: "This legacy source predates verified package retention." }, status: :unprocessable_entity
           end
 
-          bytes = PayrollIntake::SourcePackageVerifier.new(session: @session).verified_bytes!(document)
+          bytes = PayrollIntake::SourcePackageVerifier.new(session: @session).verified_bytes!(document, purpose: :download)
           audit_source_document!(document, "payroll_intake_imports#download_source_document")
           send_data bytes,
                     filename: document.filename.presence || "payroll-source-#{document.id}.txt",
                     type: document.content_type.presence || "text/plain",
                     disposition: "attachment"
-        rescue PayrollIntake::SourcePackageVerifier::VerificationError => e
+        rescue PayrollIntake::SourcePackageVerifier::VerificationError, ClientDocumentScanner::Blocked => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
@@ -162,13 +167,13 @@ module Api
             return render json: { error: "This source file can't be previewed here. Download it instead." }, status: :unprocessable_entity
           end
 
-          bytes = PayrollIntake::SourcePackageVerifier.new(session: @session).verified_bytes!(document)
+          bytes = PayrollIntake::SourcePackageVerifier.new(session: @session).verified_bytes!(document, purpose: :preview)
           action = "payroll_intake_imports#preview_source_document"
           return render_sheet_preview(bytes: bytes, filename: document.filename) { audit_source_document!(document, action) } unless pdf
 
           audit_source_document!(document, action)
           send_data bytes, filename: document.filename.presence || "payroll-source-#{document.id}.pdf", type: "application/pdf", disposition: "inline"
-        rescue PayrollIntake::SourcePackageVerifier::VerificationError => e
+        rescue PayrollIntake::SourcePackageVerifier::VerificationError, ClientDocumentScanner::Blocked => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
 

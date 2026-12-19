@@ -171,10 +171,12 @@ RSpec.describe "Api::V1::Admin::TimeTrackingImports", type: :request do
 
       expect(TimeTracking::ApplyImportService).to receive(:new).with(
         import: import,
+        hours_write: an_instance_of(HoursSources::Write),
         mappings: [],
         applied_by: admin_user,
         acknowledge_negative_adjustments: nil,
-        negative_adjustment_note: nil
+        negative_adjustment_note: nil,
+        worksheet_expectation: an_instance_of(PayPeriodWorksheetDrafts::Expectation)
       ).and_return(
         instance_double(TimeTracking::ApplyImportService, call: { applied: [], skipped: [], errors: [] })
       )

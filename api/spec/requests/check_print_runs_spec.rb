@@ -2,7 +2,7 @@
 
 require "rails_helper"
 
-RSpec.describe "Check print runs", type: :request do
+RSpec.describe "Check print runs", :check_write_guard, type: :request do
   let(:company) { create(:company) }
   let(:admin_user) { create(:user, company: company, organization: company.organization) }
   let(:pay_period) { create(:pay_period, :committed, company: company) }

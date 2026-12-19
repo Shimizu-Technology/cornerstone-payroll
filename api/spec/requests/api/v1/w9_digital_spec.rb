@@ -25,6 +25,12 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     bearer(user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Company-Id" => company.id.to_s)
   end
 
+  def open_public_link(raw_token)
+    post "/api/v1/public/w9_invites/exchange", params: { token: raw_token }, as: :json
+    expect(response).to have_http_status(:ok)
+    { "X-W9-Link-Session" => response.parsed_body.dig("data", "link_session") }
+  end
+
   def enable_portal_tax_forms!
     TenantScope.with_company(company.id) do
       company.client_operating_profiles.create!(
@@ -85,10 +91,8 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     expect(raw_token).to be_present
 
     # Contractor opens invite link.
-    get "/api/v1/public/w9_invites", headers: { "X-W9-Invite-Token" => raw_token }
-    expect(response).to have_http_status(:ok)
+    link_headers = open_public_link(raw_token)
     expect(response.headers["Cache-Control"]).to include("no-store")
-    expect(response.parsed_body.dig("data", "company_name")).to eq(company.name)
 
     # Send OTP and capture 6-digit code.
     otp_code = nil
@@ -96,20 +100,21 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
       otp_code = code
       :captured
     end
-    post "/api/v1/public/w9_invites/send_otp", headers: { "X-W9-Invite-Token" => raw_token }
+    post "/api/v1/public/w9_invites/send_otp", headers: link_headers
     expect(response).to have_http_status(:ok)
     expect(otp_code).to match(/\A\d{6}\z/)
 
     # Wrong OTP fails with 422.
-    post "/api/v1/public/w9_invites/verify_otp", headers: { "X-W9-Invite-Token" => raw_token }, params: { code: otp_code == "000000" ? "000001" : "000000" }, as: :json
+    post "/api/v1/public/w9_invites/verify_otp", headers: link_headers, params: { code: otp_code == "000000" ? "000001" : "000000" }, as: :json
     expect(response).to have_http_status(:unprocessable_content)
 
     # Valid OTP returns session token.
-    post "/api/v1/public/w9_invites/verify_otp", headers: { "X-W9-Invite-Token" => raw_token }, params: { code: otp_code }, as: :json
+    post "/api/v1/public/w9_invites/verify_otp", headers: link_headers, params: { code: otp_code }, as: :json
     expect(response).to have_http_status(:ok)
     session_token = response.parsed_body.dig("data", "session_token")
     expect(session_token).to be_present
-    session_headers = { "X-W9-Session-Token" => session_token, "X-W9-Invite-Token" => raw_token }
+    expect(response.parsed_body.dig("data", "request", "company_name")).to eq(company.name)
+    session_headers = { "X-W9-Session-Token" => session_token }
 
     # Foreign payee redirect returns 422 with W-8 / 8233 guidance.
     post "/api/v1/public/w9_invites/preview",
@@ -149,9 +154,10 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     expect(response).to have_http_status(:created)
     expect(response.body).not_to include(W9SpecHelpers::SYNTHETIC_ITIN)
 
-    # Reusing completed invite returns 410 Gone.
-    get "/api/v1/public/w9_invites", headers: { "X-W9-Invite-Token" => raw_token }
-    expect(response).to have_http_status(:gone)
+    # A used link gets the same answer as an unknown one.
+    post "/api/v1/public/w9_invites/exchange", params: { token: raw_token }, as: :json
+    expect(response).to have_http_status(:not_found)
+    expect(response.parsed_body["code"]).to eq("link_unavailable")
 
     # Staff review queue lists it with backup withholding flag.
     get "/api/v1/admin/w9_reviews", headers: auth_headers(admin)
@@ -165,8 +171,29 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     post "/api/v1/admin/w9_reviews/#{review_id}/agency_copy", headers: auth_headers(accountant)
     expect(response).to have_http_status(:forbidden)
 
-    # Admin applies and downloads agency copy containing full original ITIN.
+    # Without the TIN fingerprint key the review can't tell whether the ITIN
+    # replaces the TIN on file: it says so, and Apply answers try-later (503)
+    # rather than asking for a tick the review couldn't show.
+    allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return(nil)
+    get "/api/v1/admin/w9_reviews/#{review_id}", headers: auth_headers(admin)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["data"]).to include("tin_replacement" => nil, "tin_replacement_unavailable" => true)
     post "/api/v1/admin/w9_reviews/#{review_id}/apply", headers: auth_headers(admin)
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body["error"]).to match(/can't check the taxpayer ID right now.*Try again later/)
+    stub_w9_fingerprint_key!
+
+    # Admin applies and downloads agency copy containing full original ITIN.
+    # The ITIN replaces the TIN on file, so Apply needs a tick and a reason.
+    post "/api/v1/admin/w9_reviews/#{review_id}/apply", headers: auth_headers(admin)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body["error"]).to match(/Tick the box and give a reason/)
+    get "/api/v1/admin/w9_reviews/#{review_id}", headers: auth_headers(admin)
+    on_file_version = response.parsed_body.dig("data", "tin_replacement", "on_file_version")
+    expect(on_file_version).to be_present
+    post "/api/v1/admin/w9_reviews/#{review_id}/apply",
+      params: { tin_replacement: { confirmed: true, reason: "New ITIN issued", on_file_version: on_file_version } },
+      headers: auth_headers(admin), as: :json
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.dig("data", "status")).to eq("applied")
 
@@ -187,24 +214,27 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     post "/api/v1/admin/employees/#{contractor.id}/w9/invites",
       params: { recipient_email: contractor.email, email_binding_confirmed: true },
       headers: auth_headers(admin), as: :json
-    post "/api/v1/public/w9_invites/send_otp", headers: { "X-W9-Invite-Token" => raw_token }
+    link_headers = open_public_link(raw_token)
+    post "/api/v1/public/w9_invites/send_otp", headers: link_headers
 
-    post "/api/v1/public/w9_invites/send_otp", headers: { "X-W9-Invite-Token" => raw_token }
+    post "/api/v1/public/w9_invites/send_otp", headers: link_headers
     expect(response.parsed_body["code"]).to eq("otp_resend_cooldown")
     4.times do
-      post "/api/v1/public/w9_invites/verify_otp", headers: { "X-W9-Invite-Token" => raw_token }, params: { code: "111111" }, as: :json
+      post "/api/v1/public/w9_invites/verify_otp", headers: link_headers, params: { code: "111111" }, as: :json
       expect(response).to have_http_status(:unprocessable_content)
     end
     travel (W9Digital::OTP_RESEND_COOLDOWN + 1.second) do
-      post "/api/v1/public/w9_invites/send_otp", headers: { "X-W9-Invite-Token" => raw_token }
+      post "/api/v1/public/w9_invites/send_otp", headers: link_headers
       expect(response).to have_http_status(:ok)
-      post "/api/v1/public/w9_invites/verify_otp", headers: { "X-W9-Invite-Token" => raw_token }, params: { code: "111111" }, as: :json
-      expect(response).to have_http_status(:too_many_requests)
-      expect(response.parsed_body["code"]).to eq("otp_locked")
+      post "/api/v1/public/w9_invites/verify_otp", headers: link_headers, params: { code: "111111" }, as: :json
+      expect(response).to have_http_status(:not_found)
+      expect(response.parsed_body["code"]).to eq("link_unavailable")
     end
     travel W9Digital::OTP_LIFETIME + W9Digital::OTP_RESEND_COOLDOWN do
-      post "/api/v1/public/w9_invites/send_otp", headers: { "X-W9-Invite-Token" => raw_token }
-      expect(response.parsed_body["code"]).to eq("otp_locked")
+      post "/api/v1/public/w9_invites/send_otp", headers: link_headers
+      expect(response.parsed_body["code"]).to eq("link_unavailable")
+      post "/api/v1/public/w9_invites/exchange", params: { token: raw_token }, as: :json
+      expect(response.parsed_body["code"]).to eq("link_unavailable")
     end
   end
 
@@ -326,6 +356,55 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     post "/api/v1/employee/w9/sign", params: sign_params, headers: portal_headers, as: :json
     expect(response).to have_http_status(:conflict)
     expect(response.body).not_to include(W9SpecHelpers::SYNTHETIC_SSN)
+  end
+
+  it "closes the emailed link when the app signs, and ends an app preview when paper arrives" do
+    enable_portal_tax_forms!
+    ceremony = create_approved_w9_ceremony!
+    portal_user = create(:user, role: :portal_employee, company: company, organization: company.organization, clerk_id: "clerk_w9_routes")
+    link = EmployeeAccountLink.create!(company: company, employee: contractor, user: portal_user, status: "active")
+    headers = bearer(portal_user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Employee-Link-Id" => link.id.to_s)
+    entries = synthetic_w9_entries
+    preview = lambda do
+      post "/api/v1/employee/w9/preview", params: { w9: entries }, headers: headers, as: :json
+      response.parsed_body.fetch("data").slice("preview_token", "payload_sha256")
+        .merge(w9: entries, typed_name: "Casey Synthetic", ceremony_version_id: ceremony.id)
+    end
+    invite = TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      enable_signed_form_uploads!(company, admin)
+      W9InviteService.create!(company: company, employee: contractor, actor: admin,
+        recipient_email: contractor.email, email_binding_confirmed: true).invite
+    end
+
+    post "/api/v1/employee/w9/sign", params: preview.call, headers: headers, as: :json
+    expect(response).to have_http_status(:created)
+    expect(TenantScope.with_company(company.id) { invite.reload }).to have_attributes(status: "revoked", revoke_reason: "signed_elsewhere")
+
+    # Even a preview the close had to skip can't sign over the newer paper.
+    reviewed = preview.call
+    TenantScope.with_company(company.id) do
+      saved = link.reload.w9_signing_preview
+      W9PaperUploadService.new(company: company, employee: contractor, actor: admin, file: synthetic_pdf_upload,
+        received_on: Date.current, legibility_confirmed: true).call!
+      expect(link.reload.w9_signing_preview).to be_nil
+      link.update_columns(w9_signing_preview: saved)
+    end
+    post "/api/v1/employee/w9/sign", params: reviewed, headers: headers, as: :json
+    expect(response).to have_http_status(:conflict)
+
+    # The same for a preview skipped while a new link was sent.
+    reviewed = preview.call
+    TenantScope.with_company(company.id) do
+      saved = link.reload.w9_signing_preview
+      W9InviteService.create!(company: company, employee: contractor, actor: admin,
+        recipient_email: contractor.email, email_binding_confirmed: true)
+      link.update_columns(w9_signing_preview: saved)
+    end
+    post "/api/v1/employee/w9/sign", params: reviewed, headers: headers, as: :json
+    expect(response).to have_http_status(:conflict)
+    post "/api/v1/employee/w9/sign", params: preview.call, headers: headers, as: :json
+    expect(response).to have_http_status(:created)
   end
 
   it "does not keep a portal signature when the account is deactivated during its upload" do

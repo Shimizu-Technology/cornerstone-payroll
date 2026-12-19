@@ -5,6 +5,7 @@ import { askManager } from './brand';
 import type { TaxForm } from './contracts';
 import { useBrand, useHideAmounts, useReadySession } from './contexts';
 import { DeliveryConsentSection } from './consent';
+import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
 import { useDownload } from './download';
 import { focusHeadingOnNextScreen } from './focus';
 import { pdfDownloadLabel } from './format';
@@ -53,11 +54,11 @@ function W2Card({ form }: { form: TaxForm }): ReactElement {
         {withdrawn ? (
           <div className="emp-notice-inline emp-notice-warn" role="note">
             <p className="emp-inline-icon font-bold"><TriangleAlert aria-hidden="true" className="size-5 shrink-0" />A corrected form is being prepared</p>
-            <p className="text-neutral-700">We'll post it here when it's ready. Use the corrected form, not the earlier one, when you file.</p>
+            <p className="text-neutral-700">We'll post it here when it's ready. The corrected form replaces the earlier one.</p>
           </div>
         ) : (
           <>
-            <p className="text-neutral-700">Your Wage and Tax Statement for {form.taxYear}. You need it to file your Guam tax return.</p>
+            <p className="text-neutral-700">Your {form.taxYear} Wage and Tax Statement. It shows your wages and the taxes withheld from your pay.</p>
             <EmpButton block variant="secondary" className="emp-narrow-button" onClick={start} disabled={state === 'working'} aria-busy={state === 'working'}>
               <Download aria-hidden="true" className="size-6" />
               {state === 'working' ? 'Downloading…' : buttonLabel}
@@ -65,6 +66,7 @@ function W2Card({ form }: { form: TaxForm }): ReactElement {
             {state === 'failed' && <p className="emp-field-error" role="alert">Couldn't download the form. Try again.</p>}
             {state === 'offline' && <p className="emp-field-error" role="alert">You're offline. Connect to download the form.</p>}
             {state === 'network' && <p className="emp-field-error" role="alert">We couldn't reach the server. Check your Wi-Fi or signal.</p>}
+            {state === 'employee_app_unavailable' && <p className="emp-field-error" role="alert">{EMPLOYEE_APP_UNAVAILABLE_MESSAGE}</p>}
           </>
         )}
         <PaperCopyLine />
@@ -83,7 +85,7 @@ function TaxFormsList(): ReactElement {
       <Card title="W-2GU">
         <div className="space-y-4">
           <Placeholder icon={FileText} title="Your W-2GU will be posted here when it's ready">
-            <p>It's a copy of the form you need to file your Guam tax return.</p>
+            <p>Your Wage and Tax Statement for the year. It shows your wages and the taxes withheld from your pay.</p>
           </Placeholder>
           <PaperCopyLine />
         </div>

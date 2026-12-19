@@ -2,7 +2,7 @@
 
 require "rails_helper"
 
-RSpec.describe MigrationPromotion::PreparePaymentIssuance do
+RSpec.describe MigrationPromotion::PreparePaymentIssuance, :check_write_guard do
   let(:organization) { create(:organization) }
   let(:company) { create(:company, organization: organization, next_check_number: 5001) }
   let(:admin) { create(:user, company: company, organization: organization, role: "admin") }

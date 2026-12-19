@@ -1,0 +1,54 @@
+# Hand-computed in expected_workings.md (CALCULATION_DESIGN.md §11.7.4).
+A:
+  gross_pay: "1403.26"
+  hours_worked: "40.00"
+  overtime_hours: "8.00"
+  lines:
+    # [work_date, hours, applied_basic_rate, st_basic_amount, applied_cash_fringe_rate, cash_fringe_amount]
+    - ["2026-06-08", "8.0000", "30.0000", "240.00", "5.0000", "40.00"]
+    - ["2026-06-09", "8.0000", "18.0000", "144.00", "0.7300", "5.84"]
+    - ["2026-06-10", "8.0000", "30.0000", "240.00", "5.0000", "40.00"]
+    - ["2026-06-11", "8.0000", "18.0000", "144.00", "0.7300", "5.84"]
+    - ["2026-06-12", "2.0000", "18.0000", "36.00", "0.7300", "1.46"]
+    - ["2026-06-12", "2.0000", "30.0000", "60.00", "5.0000", "10.00"]
+    - ["2026-06-13", "6.0000", "18.0000", "108.00", "0.7300", "4.38"]
+    - ["2026-06-13", "6.0000", "30.0000", "180.00", "5.0000", "30.00"]
+  overtime_lines:
+    # [regular_hours, overtime_hours, ot_basic_rate, ot_premium_rate, ot_premium_amount]
+    - ["8.0000", "0.0000", "30.0000", ~, "0.00"]
+    - ["8.0000", "0.0000", "17.4800", ~, "0.00"]
+    - ["8.0000", "0.0000", "30.0000", ~, "0.00"]
+    - ["8.0000", "0.0000", "17.4800", ~, "0.00"]
+    - ["2.0000", "0.0000", "17.4800", ~, "0.00"]
+    - ["2.0000", "0.0000", "30.0000", ~, "0.00"]
+    - ["4.0000", "2.0000", "17.4800", "11.8700", "23.74"]
+    - ["0.0000", "6.0000", "30.0000", "15.0000", "90.00"]
+  earnings:
+    - [regular, "PROJ-A Operator: Backhoe/Excavator/Trackhoe", "24.00", "30.0000", "720.00"]
+    - [regular, "PROJ-B Carpenter (Form Work Only)", "24.00", "18.0000", "432.00"]
+    - [overtime, "PROJ-B Carpenter (Form Work Only) OT premium", "2.00", "11.8700", "23.74"]
+    - [overtime, "PROJ-A Operator: Backhoe/Excavator/Trackhoe OT premium", "6.00", "15.0000", "90.00"]
+    - [prevailing_wage_cash_fringe, "PROJ-A Operator: Backhoe/Excavator/Trackhoe cash fringe", "24.00", "5.0000", "120.00"]
+    - [prevailing_wage_cash_fringe, "PROJ-B Carpenter (Form Work Only) cash fringe", "24.00", "0.7300", "17.52"]
+  approval: allowed
+B:
+  gross_pay: "1390.74"
+  hours_worked: "40.00"
+  overtime_hours: "8.00"
+  overtime_lines:
+    - ["8.0000", "0.0000", "30.0000", ~, "0.00"]
+    - ["8.0000", "0.0000", "17.4800", ~, "0.00"]
+    - ["8.0000", "0.0000", "30.0000", ~, "0.00"]
+    - ["8.0000", "0.0000", "17.4800", ~, "0.00"]
+    - ["2.0000", "0.0000", "17.4800", ~, "0.00"]
+    - ["2.0000", "0.0000", "30.0000", ~, "0.00"]
+    - ["4.0000", "2.0000", "30.0000", "15.0000", "30.00"]
+    - ["0.0000", "6.0000", "17.4800", "11.8700", "71.22"]
+  earnings:
+    - [regular, "PROJ-A Operator: Backhoe/Excavator/Trackhoe", "24.00", "30.0000", "720.00"]
+    - [regular, "PROJ-B Carpenter (Form Work Only)", "24.00", "18.0000", "432.00"]
+    - [overtime, "PROJ-A Operator: Backhoe/Excavator/Trackhoe OT premium", "2.00", "15.0000", "30.00"]
+    - [overtime, "PROJ-B Carpenter (Form Work Only) OT premium", "6.00", "11.8700", "71.22"]
+    - [prevailing_wage_cash_fringe, "PROJ-A Operator: Backhoe/Excavator/Trackhoe cash fringe", "24.00", "5.0000", "120.00"]
+    - [prevailing_wage_cash_fringe, "PROJ-B Carpenter (Form Work Only) cash fringe", "24.00", "0.7300", "17.52"]
+  approval: allowed

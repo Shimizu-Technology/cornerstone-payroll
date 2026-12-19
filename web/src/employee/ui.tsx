@@ -2,9 +2,11 @@ import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLA
 import { Link } from 'react-router';
 import type { LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE } from './api';
 import { useBrand } from './contexts';
 import { takeHeadingFocusRequest } from './focus';
 import { useDocumentTitle } from './hooks';
+import type { LoadErrorKind } from './useEmployeeData';
 
 type Variant = 'primary' | 'secondary' | 'quiet' | 'danger';
 
@@ -71,7 +73,7 @@ export function Page({ title, actions, before, children }: { title: string; acti
   useDocumentTitle(title);
 
   useEffect(() => {
-    document.getElementById('emp-main')?.scrollTo?.(0, 0);
+    document.scrollingElement?.scrollTo?.(0, 0);
     if (takeHeadingFocusRequest()) heading.current?.focus({ preventScroll: true });
   }, []);
 
@@ -150,14 +152,15 @@ export function Chip({ tone = 'neutral', icon: Icon, children, ...props }: { ton
 }
 
 /**
- * A data card that couldn't load: offline, too many tries, or a server error.
+ * A data card that couldn't load: offline, too many tries, temporarily unavailable, or a server error.
  * The rest of the screen keeps working, and Try again reloads just this.
  */
-export function LoadProblem({ kind, onRetry, what = 'this' }: { kind: 'offline' | 'network' | 'rate_limited' | 'server'; onRetry: () => void; what?: string }): ReactElement {
+export function LoadProblem({ kind, onRetry, what = 'this' }: { kind: LoadErrorKind; onRetry: () => void; what?: string }): ReactElement {
   const message = kind === 'offline' ? `You're offline. Connect to Wi-Fi or data to see ${what}.`
     : kind === 'network' ? "We couldn't reach the server. Check your Wi-Fi or signal."
       : kind === 'rate_limited' ? 'Too many tries. Wait a minute, then try again.'
-        : `We couldn't load ${what}. Try again in a minute.`;
+        : kind === 'employee_app_unavailable' ? EMPLOYEE_APP_UNAVAILABLE_MESSAGE
+          : `We couldn't load ${what}. Try again in a minute.`;
   return (
     <div className="flex flex-col items-start gap-2" role="alert">
       <p className="text-neutral-700">{message}</p>
@@ -172,7 +175,7 @@ export function SkeletonRows({ rows = 3, label }: { rows?: number; label: string
     <div className="space-y-4" aria-busy="true">
       <span className="sr-only" role="status">{label}</span>
       {Array.from({ length: rows }, (_, row) => (
-        <div key={row} className="flex justify-between gap-4">
+        <div key={row} aria-hidden="true" className="flex justify-between gap-4">
           <div className="emp-skel h-4 w-1/2" />
           <div className="emp-skel h-4 w-[22%]" />
         </div>

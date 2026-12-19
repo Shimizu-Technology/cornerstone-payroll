@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { Select } from '@/components/ui/select';
 import { controlClassName } from '@/components/ui/field-styles';
 import { formatCurrency } from '@/lib/utils';
+import { appScroller } from '@/lib/app-scroll';
 
 // ──── Time format helpers ──────────────────────────────
 function to12h(time24: string | null): string {
@@ -262,6 +263,7 @@ function TimecardListItem({ tc, onSelect, onReprocess, onDelete, isDeleting, emp
   const [approving, setApproving] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState('');
+  const [applyNotice, setApplyNotice, applyFeedbackAttempt] = useFeedbackState('');
   const selectedEmployee = employees.find((emp) => emp.id === selectedEmployeeId);
   const wageRateChoices = activeHourlyWageRates(selectedEmployee);
   const needsWageRateChoice = employeeNeedsWageRateChoice(selectedEmployee);
@@ -320,6 +322,7 @@ function TimecardListItem({ tc, onSelect, onReprocess, onDelete, isDeleting, emp
     if (!payPeriodId) return;
     setApplying(true);
     setError('');
+    setApplyNotice('');
     try {
       const empId = selectedEmployeeId || undefined;
       const wageRateId = needsWageRateChoice ? selectedWageRateId || undefined : undefined;
@@ -329,6 +332,10 @@ function TimecardListItem({ tc, onSelect, onReprocess, onDelete, isDeleting, emp
         empId ? Number(empId) : undefined,
         wageRateId ? Number(wageRateId) : undefined
       );
+      if (response.kept_saved_hours) {
+        setApplyNotice('Kept the saved hours.');
+        return;
+      }
       if (response.timecard) onTimecardUpdated(response.timecard);
       onPayrollUpdated?.(response.payroll_item);
     } catch (e) {
@@ -421,6 +428,7 @@ function TimecardListItem({ tc, onSelect, onReprocess, onDelete, isDeleting, emp
       {(isComplete || isReviewed) && payPeriodId && (
         <div className="px-3 pb-3 pt-1 border-t border-neutral-100" onClick={(e) => e.stopPropagation()}>
           {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
+          {applyNotice && <ActionFeedback retryKey={applyFeedbackAttempt} tone="info" message={applyNotice} />}
 
           <div className="flex items-center gap-3 flex-wrap">
             {/* Employee assignment dropdown */}
@@ -870,6 +878,7 @@ function TimecardDetail({ timecard: initialTc, onBack, payPeriodId, employees, o
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<number | ''>('');
   const [selectedWageRateId, setSelectedWageRateId] = useState<number | ''>('');
   const [error, setError, errorFeedbackAttempt] = useFeedbackState('');
+  const [applyNotice, setApplyNotice, applyFeedbackAttempt] = useFeedbackState('');
   const [imageCollapsed, setImageCollapsed] = useState(false);
   const [savingName, setSavingName] = useState(false);
   const busy = saving || reprocessing || reviewing || applying || savingName;
@@ -1021,6 +1030,7 @@ function TimecardDetail({ timecard: initialTc, onBack, payPeriodId, employees, o
     if (busy || dirty || !payPeriodId || !onApplied) return;
     setApplying(true);
     setError('');
+    setApplyNotice('');
     try {
       const empId = selectedEmployeeId || undefined;
       const wageRateId = needsWageRateChoice ? selectedWageRateId || undefined : undefined;
@@ -1030,6 +1040,10 @@ function TimecardDetail({ timecard: initialTc, onBack, payPeriodId, employees, o
         empId ? Number(empId) : undefined,
         wageRateId ? Number(wageRateId) : undefined
       );
+      if (response.kept_saved_hours) {
+        setApplyNotice('Kept the saved hours.');
+        return;
+      }
       if (response.timecard) setTc(response.timecard);
       onApplied(response.timecard, response.payroll_item);
     } catch (e) {
@@ -1084,6 +1098,7 @@ function TimecardDetail({ timecard: initialTc, onBack, payPeriodId, employees, o
       </div>
 
       {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
+      {applyNotice && <ActionFeedback retryKey={applyFeedbackAttempt} tone="info" message={applyNotice} />}
 
       <Button
         variant="outline"
@@ -1470,14 +1485,14 @@ export function TimecardOcrPanel({ payPeriodId, onPayrollUpdated }: {
   const selectedTc = timecards.find((tc) => tc.id === selectedId);
 
   const openDetails = (timecardId: number) => {
-    listScrollYRef.current = window.scrollY;
+    listScrollYRef.current = appScroller().scrollTop;
     setSelectedId(timecardId);
   };
 
   const closeDetails = () => {
     setSelectedId(null);
     window.requestAnimationFrame(() => {
-      window.scrollTo({ top: listScrollYRef.current, behavior: 'auto' });
+      appScroller().scrollTo({ top: listScrollYRef.current, behavior: 'auto' });
     });
   };
 

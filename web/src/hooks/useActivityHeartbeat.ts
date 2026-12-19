@@ -66,6 +66,7 @@ export function useActivityHeartbeat(): void {
     user &&
     user.role !== 'employee' &&
     user.role !== 'portal_employee' &&
+    user.role !== 'tax_only' &&
     !supportToken
   );
 

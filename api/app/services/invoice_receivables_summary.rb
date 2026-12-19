@@ -37,8 +37,9 @@ class InvoiceReceivablesSummary
 
   def invoices
     # Archiving controls list visibility only. It must never make an issued,
-    # unpaid receivable disappear from financial totals.
-    scope = Invoice.where(finance_book: finance_book)
+    # unpaid receivable disappear from financial totals. Tax Practice invoices
+    # stay out of Payroll's totals (#976).
+    scope = Invoice.payroll_visible.where(finance_book: finance_book)
     scope = scope.where(invoice_billing_profile_id: billing_profile_id) if billing_profile_id.present?
     scope
   end

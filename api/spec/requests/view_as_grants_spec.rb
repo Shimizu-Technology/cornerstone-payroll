@@ -102,6 +102,24 @@ RSpec.describe "View-only support sessions", type: :request do
     end
   end
 
+  it "won't open the employee app at a company address that isn't live yet" do
+    enable_employee_surface!
+    employee.update!(status: "active")
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(false)
+
+    get "#{grant_path}/targets", headers: authenticated.merge("X-Company-Id" => company.id.to_s)
+    expect(response.parsed_body).to include("employee_site_enabled" => true, "employee_site_ready" => false, "employees" => [])
+    expect { start(employee, type: "employee") }.not_to change(ViewAsGrant, :count)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body["error"]).to include("isn't live yet")
+    start(client)
+    expect(response).to have_http_status(:created)
+
+    allow(EmployeeLinks::SubdomainReadiness).to receive(:ready?).with(company).and_return(true)
+    get "#{grant_path}/targets", headers: authenticated.merge("X-Company-Id" => company.id.to_s)
+    expect(response.parsed_body).to include("employee_site_ready" => true)
+  end
+
   it "rejects staff targets, out-of-organization companies, and targets without company access" do
     other_org_company = create(:company)
     other_org_client = create(:user, company: other_org_company, role: :client)
@@ -439,6 +457,30 @@ RSpec.describe "View-only support sessions", type: :request do
     expect(response).to have_http_status(:forbidden)
     expect(DeliveryConsent.count).to eq(0)
     expect(EmployeeAccountLink.count).to eq(0)
+  end
+
+  it "can't withdraw a linked employee's consent or send the withdrawal confirmation email", :portal_notifications do
+    enable_employee_surface!
+    DeliveryDisclosures::DraftSeeds.seed!
+    employee.update!(email: "worker.fixture@example.test", email_verified_at: 1.day.ago)
+    login = create(:user, role: :portal_employee, company: company, clerk_id: "user_worker")
+    link = EmployeeAccountLink.create!(employee: employee, company: company, user: login, status: "active")
+    disclosure = DeliveryDisclosure.current_for("pay_statements")
+    consent = DeliveryConsent.create!(company: company, user: login, employee: employee, employee_account_link: link,
+      delivery_disclosure: disclosure, kind: "pay_statements", disclosure_version: disclosure.version,
+      disclosure_digest: disclosure.digest, given_at: 1.minute.ago, method: "employee_portal_checkbox")
+    headers = viewing(token_for(employee, type: "employee"), azp: employee_origin)
+
+    with_portal_email do
+      expect do
+        post "/api/v1/employee/delivery_consents/withdraw", params: { kind: "pay_statements" }, headers: headers, as: :json
+      end.not_to have_enqueued_job(SendDeliveryConsentWithdrawalConfirmationJob)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "view_as_read_only")
+      expect(captured_portal_emails).to be_empty
+    end
+    expect(consent.reload).to have_attributes(withdrawn_at: nil, withdrawal_confirmation_status: nil)
+    expect(AuditLog.where("action LIKE ?", "employee_delivery_consents#withdraw%")).to be_empty
   end
 
   it "stamps the real actor on auditable reads even for a linked employee" do

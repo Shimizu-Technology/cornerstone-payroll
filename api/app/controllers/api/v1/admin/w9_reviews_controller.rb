@@ -21,7 +21,7 @@ module Api
           render json: { error: error.message, data: review_detail }, status: :conflict
         end
 
-        rescue_from W9ReviewDecision::Invalid do |error|
+        rescue_from W9ReviewDecision::Invalid, W9EvidenceCopy::Invalid do |error|
           render json: { error: error.message }, status: :unprocessable_entity
         end
 
@@ -32,6 +32,10 @@ module Api
         rescue_from W9EvidenceCopy::Unavailable, OfficialPdfOverlay::TemplateUnavailableError, KeyError,
           R2StorageService::ConfigurationError do
           render json: { error: "This Form W-9 copy is unavailable." }, status: :service_unavailable
+        end
+
+        rescue_from EmployeeProfileIdentity::LinkCheckUnavailable, W9ReviewDecision::Unavailable do |error|
+          render json: { error: error.message }, status: :service_unavailable
         end
 
         def index
@@ -54,10 +58,11 @@ module Api
         end
 
         def apply
-          attrs = params.permit(:profile_matches_scan, :profile_version, name: W9ReviewIdentity::NAME_FIELDS)
+          attrs = params.permit(:profile_matches_scan, :profile_version, name: W9ReviewIdentity::NAME_FIELDS,
+            tin_replacement: %i[confirmed reason on_file_version])
           W9ReviewDecision.new(review_request: @review, actor: current_user)
             .apply!(name: attrs[:name]&.to_h || {}, profile_matches_scan: attrs[:profile_matches_scan],
-              profile_version: attrs[:profile_version]) { revalidate_review_write! }
+              profile_version: attrs[:profile_version], tin_replacement: attrs[:tin_replacement]&.to_h) { revalidate_review_write! }
           skip_default_audit_log!
           render json: { data: review_detail }
         end
@@ -76,7 +81,7 @@ module Api
         end
 
         def agency_copy
-          bytes = W9EvidenceCopy.new(review_request: @review, actor: current_user).agency!
+          bytes = W9EvidenceCopy.new(review_request: @review, actor: current_user).agency!(reason: params[:reason])
           skip_default_audit_log!
           send_w9(bytes, "tax-agency")
         end

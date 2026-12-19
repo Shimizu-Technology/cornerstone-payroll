@@ -100,7 +100,7 @@ module Api
 
           all_items = pay_period.payroll_items
                                 .financially_reportable.reportable
-                                .includes(:payroll_item_earnings, :payroll_item_field_entries, { payroll_item_deductions: :deduction_type, employee: :department, pay_period: :company })
+                                .includes(:payroll_item_earnings, :payroll_item_field_entries, { payroll_item_deductions: :deduction_type, loan_schedule_lines: :employee_loan, employee: :department, pay_period: :company })
                                 .to_a
           eligible_items = all_items.select { |item| EarningsStatementEligibility.printable?(item) }
           skipped_count = all_items.count - eligible_items.count
@@ -160,7 +160,7 @@ module Api
 
           requested_ids = Array(params[:payroll_item_ids]).compact_blank.map(&:to_i).uniq
           base_items = pay_period.payroll_items.reportable
-                                 .includes(:payroll_item_earnings, :payroll_item_field_entries, { payroll_item_deductions: :deduction_type, employee: :department, pay_period: :company })
+                                 .includes(:payroll_item_earnings, :payroll_item_field_entries, { payroll_item_deductions: :deduction_type, loan_schedule_lines: :employee_loan, employee: :department, pay_period: :company })
 
           skipped_count = 0
 

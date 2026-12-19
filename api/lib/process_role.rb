@@ -13,14 +13,15 @@ module ProcessRole
       /(?:up|health/dependencies)(?:\(\.:format\))?
       | /api/v1/(?:employee|kiosk|auth)/.+
       | /api/v1/public/tenant_branding
-      | /api/v1/public/employee_terms
+      | /api/v1/public/employee_terms(?:/:kind/:version_number)?
+      | /api/v1/public/statement_links/(?:lookup|download)
       | /api/v1/public/tenant_branding/logo/:slug/:file
       | /api/v1/public/tenant_branding/icons/:slug/:file
       | /api/v1/public/tenant_branding/manifest(?:/:file)?
     )\z
   }x
-  PUBLIC_W9_ROUTES = %w[/api/v1/public/w9_invites /api/v1/public/w9_invites/send_otp
-    /api/v1/public/w9_invites/verify_otp /api/v1/public/w9_invites/step
+  PUBLIC_W9_ROUTES = %w[/api/v1/public/w9_invites/exchange /api/v1/public/w9_invites/send_otp
+    /api/v1/public/w9_invites/verify_otp /api/v1/public/w9_invites/not_meant_for_me /api/v1/public/w9_invites/step
     /api/v1/public/w9_invites/preview /api/v1/public/w9_invites/sign].freeze
   ASSISTED_W4_ROUTES = %w[
     /api/v1/assisted_w4/sessions/redeem

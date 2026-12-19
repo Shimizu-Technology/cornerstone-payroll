@@ -51,7 +51,7 @@ class WorkHourImport < ApplicationRecord
     transaction do
       # FOR NO KEY UPDATE serializes refreshes for the organization without
       # blocking unrelated inserts that only reference it (foreign keys).
-      organization.lock!(ORGANIZATION_LOCK)
+      OrganizationLock.acquire!(organization, mode: ORGANIZATION_LOCK)
       current = active.where(organization_id: organization.id).lock.first
       if current
         raise Busy, "A refresh is already running. Wait for it to finish." if current.lease_expires_at && current.lease_expires_at > now
@@ -119,7 +119,7 @@ class WorkHourImport < ApplicationRecord
 
   def as_status_json
     stuck = abandoned?
-    {
+    json = {
       id: id,
       status: stuck ? "failed" : status,
       trigger: trigger,
@@ -137,6 +137,9 @@ class WorkHourImport < ApplicationRecord
       error_code: stuck ? "interrupted" : error_code,
       error_message: stuck ? INTERRUPTED_MESSAGE : error_message
     }
+    # Only refreshes bounded by native-time switch dates (p2.07) carry one.
+    json[:reconciliation] = reconciliation if reconciliation.present?
+    json
   end
 
   private

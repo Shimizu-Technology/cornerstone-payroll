@@ -2,6 +2,8 @@
 
 set -euo pipefail
 export CONNECTED_PAYROLL_MODE=enabled
+# API responses carry non-ASCII text; under a C locale Ruby reads the saved responses as US-ASCII and JSON parsing fails.
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
 # Keep creation, Rails access and cleanup on the same explicit local server.
 export PGHOST=127.0.0.1
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
@@ -33,6 +35,11 @@ AIRE_LOG="$TEMP_DIR/aire.log"
 CORNERSTONE_LOG="$TEMP_DIR/cornerstone.log"
 AIRE_PID=""
 CORNERSTONE_PID=""
+# Each server's identity: start time from launch, command line once it is final.
+AIRE_STARTED=""
+AIRE_COMMAND=""
+CORNERSTONE_STARTED=""
+CORNERSTONE_COMMAND=""
 # A supplied runtime directory makes the drill portable to CI with two pinned Rubies.
 # Local runs retain rbenv selection when no directory is supplied.
 source "$ROOT_DIR/scripts/local_certification/runtime.sh"
@@ -46,14 +53,8 @@ cleanup() {
   local status=$?
   trap - EXIT INT TERM
 
-  if [[ -n "$CORNERSTONE_PID" ]] && kill -0 "$CORNERSTONE_PID" 2>/dev/null; then
-    kill "$CORNERSTONE_PID" 2>/dev/null || true
-    wait "$CORNERSTONE_PID" 2>/dev/null || true
-  fi
-  if [[ -n "$AIRE_PID" ]] && kill -0 "$AIRE_PID" 2>/dev/null; then
-    kill "$AIRE_PID" 2>/dev/null || true
-    wait "$AIRE_PID" 2>/dev/null || true
-  fi
+  certification_stop_server "$CORNERSTONE_PID" "$CORNERSTONE_STARTED" "$CORNERSTONE_COMMAND"
+  certification_stop_server "$AIRE_PID" "$AIRE_STARTED" "$AIRE_COMMAND"
 
   dropdb --host 127.0.0.1 --if-exists "$CORNERSTONE_DATABASE" >/dev/null 2>&1 || true
   dropdb --host 127.0.0.1 --if-exists "$AIRE_DATABASE" >/dev/null 2>&1 || true
@@ -66,7 +67,10 @@ cleanup() {
   fi
   exit "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# An interrupted run fails: exiting here runs cleanup with the signal's status.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 [[ -n "$AIRE_REPO_PATH" ]] || fail "set AIRE_REPO_PATH to the local aire-services repository"
 [[ -d "$AIRE_REPO_PATH/backend" ]] || fail "AIRE_REPO_PATH must contain backend/"
@@ -95,7 +99,7 @@ CORNERSTONE_BASE_URL="http://localhost:$CORNERSTONE_PORT"
 ruby "$ROOT_DIR/scripts/local_certification/policy_fixture.rb" prepare \
   "$CERTIFICATION_POLICY_FIXTURE_PATH" "$CERTIFICATION_CLOCK_FILE"
 
-echo "Preparing isolated local databases..."
+echo "Preparing isolated local databases $AIRE_DATABASE and $CORNERSTONE_DATABASE on 127.0.0.1:${PGPORT:-5432}..."
 createdb --host 127.0.0.1 "$AIRE_DATABASE"
 createdb --host 127.0.0.1 "$CORNERSTONE_DATABASE"
 
@@ -149,6 +153,8 @@ START_DATE="$(json_value "$CORNERSTONE_FIXTURE" start_date)"
 END_DATE="$(json_value "$CORNERSTONE_FIXTURE" end_date)"
 PAY_DATE="$(json_value "$CORNERSTONE_FIXTURE" pay_date)"
 PREVIOUS_REGULAR_PAY_DATE="$(json_value "$CORNERSTONE_FIXTURE" previous_regular_pay_date)"
+PAY_DATE_OFFSET_DAYS="$(json_value "$CERTIFICATION_POLICY_FIXTURE_PATH" pay_date_offset_days)"
+CUTOFF_DAYS="$(json_value "$CERTIFICATION_POLICY_FIXTURE_PATH" cutoff_days)"
 MANUAL_APPROVE_ID="$(json_value "$AIRE_FIXTURE" approved_manual_entry_id)"
 MANUAL_HOLD_ID="$(json_value "$AIRE_FIXTURE" held_manual_entry_id)"
 CUTOFF_AT="$(json_value "$AIRE_FIXTURE" cutoff_at)"
@@ -165,7 +171,7 @@ echo "Starting isolated AIRE and Cornerstone APIs..."
     bundle exec rails server --binding 127.0.0.1 --port "$AIRE_PORT"
 ) >"$AIRE_LOG" 2>&1 &
 AIRE_PID=$!
-if [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]]; then dev-lifecycle claim process "$AIRE_PID" --session "$DEV_LIFECYCLE_SESSION_ID" --reason "Stage 2 synthetic AIRE HTTP certificate"; fi
+AIRE_STARTED="$(certification_process_started "$AIRE_PID")"
 
 (
   cd "$ROOT_DIR/api"
@@ -177,8 +183,16 @@ if [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]]; then dev-lifecycle claim process "$
     bundle exec rails server --binding 127.0.0.1 --port "$CORNERSTONE_PORT"
 ) >"$CORNERSTONE_LOG" 2>&1 &
 CORNERSTONE_PID=$!
-if [[ -n "${DEV_LIFECYCLE_SESSION_ID:-}" ]]; then dev-lifecycle claim process "$CORNERSTONE_PID" --session "$DEV_LIFECYCLE_SESSION_ID" --reason "Stage 2 synthetic Payroll HTTP certificate"; fi
+CORNERSTONE_STARTED="$(certification_process_started "$CORNERSTONE_PID")"
 echo "Owned server PIDs: AIRE=$AIRE_PID Cornerstone=$CORNERSTONE_PID"
+# With a dev-lifecycle session, each server is recorded as soon as it listens; a
+# refused claim stops the run, and the exit trap stops both servers.
+certification_claim_listening_servers \
+  "$AIRE_PID" "$AIRE_PORT" "Stage 2 synthetic AIRE HTTP certificate" \
+  "$CORNERSTONE_PID" "$CORNERSTONE_PORT" "Stage 2 synthetic Payroll HTTP certificate" || {
+  tail -n 40 "$AIRE_LOG" "$CORNERSTONE_LOG" >&2 || true
+  fail "could not record the servers this run started"
+}
 
 wait_for_health() {
   local url=$1
@@ -195,6 +209,9 @@ wait_for_health() {
 }
 wait_for_health "$AIRE_BASE_URL" AIRE "$AIRE_LOG"
 wait_for_health "$CORNERSTONE_BASE_URL" Cornerstone "$CORNERSTONE_LOG"
+# Healthy servers carry their final Puma titles; the trap now also requires these.
+AIRE_COMMAND="$(certification_process_command "$AIRE_PID")"
+CORNERSTONE_COMMAND="$(certification_process_command "$CORNERSTONE_PID")"
 
 api_call() {
   local expected=$1
@@ -256,6 +273,7 @@ api_call 201 "publish the next available AIRE payroll period" POST \
   RAILS_ENV=test E2E_TEST_MODE=true TEST_DATABASE_URL="$AIRE_DATABASE_URL" \
     EXPECTED_PREVIOUS_REGULAR_PAY_DATE="$PREVIOUS_REGULAR_PAY_DATE" \
     EXPECTED_CURRENT_PAY_DATE="$PAY_DATE" \
+    EXPECTED_PAY_DATE_OFFSET_DAYS="$PAY_DATE_OFFSET_DAYS" EXPECTED_CUTOFF_DAYS="$CUTOFF_DAYS" \
     bundle exec rails runner '
       periods = PayrollCalendarPeriod.order(:start_date).to_a
       abort "expected two published calendar periods" unless periods.size == 2
@@ -266,11 +284,13 @@ api_call 201 "publish the next available AIRE payroll period" POST \
           "workweek_start" => "sunday", "time_zone" => "Pacific/Guam"
         }
       end
-      abort "calendar contract did not preserve the fixed Guam policy" unless periods.all? do |period|
+      cutoff_days = Integer(ENV.fetch("EXPECTED_CUTOFF_DAYS"))
+      pay_date_offset_days = Integer(ENV.fetch("EXPECTED_PAY_DATE_OFFSET_DAYS"))
+      abort "calendar contract did not preserve the Guam schedule policy" unless periods.all? do |period|
         local = period.cutoff_at.in_time_zone("Pacific/Guam")
-        period.cutoff_rule == "after_previous_regular_payday" && period.cutoff_days == 7 &&
-          local.to_date == period.previous_regular_pay_date + 7.days && local.hour == 17 && local.min.zero? && local.sec.zero? &&
-          (period.pay_date.day == 15 || period.pay_date == period.pay_date.end_of_month)
+        period.cutoff_rule == "after_previous_regular_payday" && period.cutoff_days == cutoff_days &&
+          local.to_date == period.previous_regular_pay_date + cutoff_days.days && local.hour == 17 && local.min.zero? && local.sec.zero? &&
+          period.pay_date == period.end_date + pay_date_offset_days.days
       end
       expected_previous_dates = [ ENV.fetch("EXPECTED_PREVIOUS_REGULAR_PAY_DATE"), ENV.fetch("EXPECTED_CURRENT_PAY_DATE") ]
       actual_previous_dates = periods.map { |period| period.previous_regular_pay_date.iso8601 }
@@ -408,9 +428,14 @@ PAYROLL_ITEM_ID="$(ruby -rjson -e 'print JSON.parse(File.read(ARGV[0])).dig("pay
 PRINT_RESPONSE="$TEMP_DIR/print.json"
 api_call 200 "record the synthetic paper check as prepared" POST \
   "$CORNERSTONE_BASE_URL/api/v1/admin/payroll_items/$PAYROLL_ITEM_ID/check/mark_printed" "$PRINT_RESPONSE"
+REVIEW_RESPONSE="$TEMP_DIR/issue-review.json"
+api_call 200 "review the prepared check before recording it issued" GET \
+  "$CORNERSTONE_BASE_URL/api/v1/admin/pay_periods/$PAY_PERIOD_ID/checks/issue_review?payroll_item_ids%5B%5D=$PAYROLL_ITEM_ID" "$REVIEW_RESPONSE"
 DELIVERY_BODY="$TEMP_DIR/delivery.json"
-ruby -rjson -e 'File.write(ARGV[0], JSON.generate(delivered_on: ARGV.fetch(1), delivery_method: "hand_delivery", attestation: true, evidence_reference: "LOCAL-CERTIFICATION-ONLY", note: "Synthetic local delivery proof"))' "$DELIVERY_BODY" \
-  "$(json_value "$CERTIFICATION_POLICY_FIXTURE_PATH" delivery_date)"
+# Issuing attests to the exact reviewed check: its number, net amount and fingerprint. A check dated in
+# one year and handed out in the next needs that confirmed.
+ruby -rjson -rdate -e 'review = JSON.parse(File.read(ARGV.fetch(2))).dig("data", "checks", 0); delivered_on = ARGV.fetch(1); File.write(ARGV[0], JSON.generate(delivered_on: delivered_on, delivery_method: "hand_delivery", attestation: true, expected_check_number: review.fetch("check_number"), expected_net_pay: review.fetch("net_pay"), expected_fingerprint: review.fetch("fingerprint"), year_change_confirmed: Date.iso8601(delivered_on).year != Date.iso8601(review.fetch("check_date")).year, evidence_reference: "LOCAL-CERTIFICATION-ONLY", note: "Synthetic local delivery proof"))' "$DELIVERY_BODY" \
+  "$(json_value "$CERTIFICATION_POLICY_FIXTURE_PATH" delivery_date)" "$REVIEW_RESPONSE"
 DELIVERY_RESPONSE="$TEMP_DIR/delivery-response.json"
 api_call 200 "record synthetic check delivery as the payment event" POST \
   "$CORNERSTONE_BASE_URL/api/v1/admin/payroll_items/$PAYROLL_ITEM_ID/check/mark_delivered" \

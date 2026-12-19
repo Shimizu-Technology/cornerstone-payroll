@@ -17,7 +17,9 @@ class CheckPrintQueueService
 
     external_ids = RemittanceSettlementApplication.joins(:settlement).where(company_id: pay_period.company_id)
       .where(remittance_settlements: { payer: %w[client other] }).select(:non_employee_check_id)
-    non_employee_items = pay_period.non_employee_checks.where.not(id: external_ids)
+    # Only paper checks print. An electronic payment (ACH, EFTPS, wire...)
+    # is never in a print package, even one that has a number from before.
+    non_employee_items = pay_period.non_employee_checks.without_catch_ups.where(payment_method: "check").where.not(id: external_ids)
       .to_a
       .map { |check| queue_item_for_non_employee_check(check) }
 
@@ -33,6 +35,8 @@ class CheckPrintQueueService
         printed: items.count { |item| item.fetch(:eligible) && item.fetch(:status) == "printed" },
         voided: items.count { |item| item.fetch(:status) == "voided" },
         check_stock_type: pay_period.company.check_stock_type,
+        # Saving a number at or past this moves it forward, once confirmed.
+        next_check_number: pay_period.company.next_check_number,
         slot_count: pay_period.company.first_hawaiian_4up_checks? ? FirstHawaiianFourUpCheckGenerator::SLOT_COUNT : 1,
         printer_profile: selected_profile_payload
       }
@@ -60,7 +64,9 @@ class CheckPrintQueueService
   end
 
   def queue_item_for_payroll_item(item)
-    blocker = TimeTracking::FinancialCorrectionService.payment_blocker(item) if !item.voided? && item.net_pay.to_d.positive?
+    if !item.voided? && item.net_pay.to_d.positive?
+      blocker = TimeTracking::FinancialCorrectionService.payment_blocker(item) || source_freshness_blocker
+    end
     eligible = !item.voided? && item.net_pay.to_d.positive? && blocker.nil?
     {
       key: "payroll_item:#{item.id}",
@@ -96,8 +102,19 @@ class CheckPrintQueueService
       printed_at: check.printed_at&.iso8601,
       prepared_at: check.prepared_at&.iso8601,
       eligible: eligible,
-      disabled_reason: non_employee_check_disabled_reason(check)
+      disabled_reason: non_employee_check_disabled_reason(check),
+      # The saved version the worksheet shows it at, sent back with a
+      # check-number save (ReviewedCheckState).
+      version: check.review_version
     }
+  end
+
+  # Native time that changed after commit holds every paycheck on the run
+  # until an approved plan covers it, as package generation enforces (p2.10).
+  def source_freshness_blocker
+    return @source_freshness_blocker if defined?(@source_freshness_blocker)
+
+    @source_freshness_blocker = PayrollSourceFreshness.release_blocker(pay_period)
   end
 
   def non_employee_check_disabled_reason(check)

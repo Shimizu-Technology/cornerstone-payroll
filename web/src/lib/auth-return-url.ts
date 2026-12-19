@@ -1,7 +1,7 @@
 const AUTH_RETURN_STORAGE_KEY = 'cornerstone_auth_return_to';
 const INTERNAL_ORIGIN = 'https://cornerstone-payroll.local';
 const MAX_AUTH_RETURN_URL_LENGTH = 2048;
-const DISALLOWED_RETURN_PREFIXES = ['/login', '/invite', '/callback'];
+const DISALLOWED_RETURN_PREFIXES = ['/login', '/invite', '/callback', '/assisted-w4'];
 
 function hasControlCharacters(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {

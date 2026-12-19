@@ -27,6 +27,9 @@ const STATUS_FILTERS: [AppStatusFilter, string][] = [
   ['kept_paper', 'Kept paper (needs paper copies)'],
 ];
 
+// Nobody is asked while paperless delivery is off, and paper continues for everyone.
+const PAPERLESS_FILTERS = new Set<AppStatusFilter>(['no_paperless_answer', 'kept_paper']);
+
 type SortKey = 'name' | 'account';
 const textLink = 'inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline underline-offset-2 [overflow-wrap:anywhere]';
 
@@ -76,6 +79,13 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
     });
     return () => { current = false; };
   }, [api, params, attempt]);
+
+  // The paperless chips are hidden while paperless delivery is off, so a filter left on from
+  // before would hide people with no way to clear it. Drop it and reload.
+  const consentOff = report ? !report.delivery_consent_enabled : false;
+  useEffect(() => {
+    if (consentOff) setFilter((current) => (current && PAPERLESS_FILTERS.has(current) ? null : current));
+  }, [consentOff]);
 
   const rows = useMemo(() => sortRows(report?.employees ?? [], sort.key, sort.direction), [report, sort]);
   const returnTo = employeeAppStatusPath(companyId);
@@ -128,12 +138,14 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
           </section>
 
           <section aria-label="Filters" className="space-y-3">
-            <div className="flex flex-wrap gap-2" role="group" aria-label="Show only">
-              <FilterChip label="All active employees" count={summary.total} pressed={filter === null} onClick={() => setFilter(null)} />
-              {STATUS_FILTERS.map(([key, label]) => (
-                <FilterChip key={key} label={label} count={summary[key]} pressed={filter === key}
-                  onClick={() => setFilter((current) => (current === key ? null : key))} />
-              ))}
+            <div>
+              <div className="-m-2 flex flex-nowrap gap-2 overflow-x-auto p-2" role="group" aria-label="Show only" data-scroll-row>
+                <FilterChip label="All active employees" count={summary.total} pressed={filter === null} onClick={() => setFilter(null)} />
+                {STATUS_FILTERS.filter(([key]) => report.delivery_consent_enabled || !PAPERLESS_FILTERS.has(key)).map(([key, label]) => (
+                  <FilterChip key={key} label={label} count={summary[key]} pressed={filter === key}
+                    onClick={() => setFilter((current) => (current === key ? null : key))} />
+                ))}
+              </div>
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
               <div className="space-y-1.5">
@@ -189,9 +201,9 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                     {(row.department || row.role) && <p className="mt-1 text-sm text-neutral-600">{[row.department?.name, row.role].filter(Boolean).join(' · ')}</p>}
                     <div className="mt-3 grid grid-cols-2 gap-3">
                       <MobileField label="App account" value={<AccountCell account={row.account} showLastOpened />} className="col-span-2" />
-                      <MobileField label="Terms" value={<TermsFact terms={row.terms} />} className="col-span-2" />
-                      <MobileField label="Pay stubs" value={<AnswerCell fact={row.pay_statements} />} />
-                      <MobileField label="W-2GU" value={<AnswerCell fact={row.w2gu} />} />
+                      <MobileField label="Terms" value={<TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} />} className="col-span-2" />
+                      <MobileField label="Pay stubs" value={<AnswerCell fact={row.pay_statements} notAsked={!report.delivery_consent_enabled} />} />
+                      <MobileField label="W-2GU" value={<AnswerCell fact={row.w2gu} notAsked={!report.delivery_consent_enabled} />} />
                     </div>
                   </MobileRecordCard>
                 </li>
@@ -218,9 +230,9 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
                         </div>
                       </TableCell>
                       <TableCell className="whitespace-normal"><AccountCell account={row.account} showLastOpened /></TableCell>
-                      <TableCell><TermsFact terms={row.terms} /></TableCell>
-                      <TableCell><AnswerCell fact={row.pay_statements} /></TableCell>
-                      <TableCell><AnswerCell fact={row.w2gu} /></TableCell>
+                      <TableCell><TermsFact terms={row.terms} notInvited={row.account.status === 'not_invited'} /></TableCell>
+                      <TableCell><AnswerCell fact={row.pay_statements} notAsked={!report.delivery_consent_enabled} /></TableCell>
+                      <TableCell><AnswerCell fact={row.w2gu} notAsked={!report.delivery_consent_enabled} /></TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -236,7 +248,7 @@ function CompanyAppStatus({ companyId, audience }: { companyId: number; audience
 function FilterChip({ label, count, pressed, onClick }: { label: string; count: number; pressed: boolean; onClick: () => void }) {
   return (
     <button type="button" aria-pressed={pressed} onClick={onClick}
-      className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-4 text-sm font-semibold transition-colors ${pressed
+      className={`inline-flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-full border px-4 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2 ${pressed
         ? 'border-primary-700 bg-primary-700 text-white'
         : 'border-neutral-300 bg-white text-neutral-800 hover:border-primary-300'}`}>
       {label}{' '}

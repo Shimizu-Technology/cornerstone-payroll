@@ -43,7 +43,9 @@ module EmployeeAppSwitch
     def preflight!
       reason = EmployeeAppSwitch.reason!(@raw_reason)
       authorize!(actor)
-      plan(*state)
+      before, on_anywhere = state
+      require_entitled!(before)
+      plan(before, on_anywhere)
       reason
     end
 
@@ -80,10 +82,12 @@ module EmployeeAppSwitch
 
     def apply_locked!(reason:, demo_only:)
       Company.transaction(requires_new: true) do
-        # Lock the organization before the company (matching DemoStop's lock
-        # order) so AuditLog's organization FK FOR KEY SHARE never deadlocks
-        # with DemoStop's organization FOR UPDATE -> company FOR UPDATE.
-        Organization.lock("FOR KEY SHARE").find(company.organization_id)
+        # Lock the organization FOR SHARE before the company (matching
+        # DemoStop's and the entitlement writers' lock order) so AuditLog's
+        # organization FK FOR KEY SHARE never deadlocks with DemoStop's
+        # organization FOR UPDATE -> company FOR UPDATE, and an entitlement
+        # write is either visible to the re-read below or waits for it.
+        OrganizationLock.acquire!(company.organization_id, mode: "FOR SHARE")
         locked_company = Company.lock.find(company.id)
         if demo_only && !(locked_company.demo? && !locked_company.practice_copy?)
           raise Forbidden, ModuleSwitch::DEMO_ONLY_ACTIVATION_ERROR
@@ -94,14 +98,17 @@ module EmployeeAppSwitch
         company.company_assignments.where(user_id: fresh_actor&.id).lock.load
         authorize!(fresh_actor)
 
+        before, on_anywhere = state
+        require_entitled!(before)
         @readiness&.refresh_w4_checks! if changes[W4_REQUESTS]
-        after, turned_on, turned_off = plan(*state)
+        after, turned_on, turned_off = plan(before, on_anywhere)
         ProfileWriter.apply!(company: company, actor: fresh_actor, values: after.slice(*(turned_on + turned_off)),
           reason: "Employee app switch: #{reason}", today: @today)
         window = early_access_window(turned_on)
         turned_on.each do |key|
-          EmployeeAppActivation.activate!(company: company, part: key, actor: fresh_actor, early_access_window: window,
+          activation = EmployeeAppActivation.activate!(company: company, part: key, actor: fresh_actor, early_access_window: window,
             checks: readiness.checks_for(key).map { |check| check.as_json.slice(:key, :status) })
+          alert_web_address(activation) if key == SUBDOMAIN
         end
         audit!(fresh_actor, reason, turned_on, turned_off, window, demo_only: demo_only)
         { turned_on: turned_on, turned_off: turned_off, values: after }
@@ -129,6 +136,12 @@ module EmployeeAppSwitch
         MfaPolicy.recently_step_up_verified?(@session_claims)
       end
       raise StepUpRequired unless valid
+    end
+
+    # Turning a part on needs Portals & HR while the company's plan is
+    # enforced; turning off, or keeping on what's already on, never does.
+    def require_entitled!(before)
+      changes.each { |key, value| PlatformEntitlements.require_switch!(company, key) if value && !before[key] }
     end
 
     def authorize!(user)
@@ -168,6 +181,13 @@ module EmployeeAppSwitch
         raise NotReady, failures if failures.any?
       end
       [ after, turned_on, turned_off ]
+    end
+
+    # Someone still has to set the address up by hand, so operations hears about it.
+    def alert_web_address(activation)
+      return unless company.live_payroll?
+
+      ActiveRecord.after_all_transactions_commit { NewWebAddressAlertJob.enqueue_for(activation) }
     end
 
     def early_access_window(turned_on)

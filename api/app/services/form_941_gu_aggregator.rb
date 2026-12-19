@@ -44,7 +44,8 @@ class Form941GuAggregator
   ADD_MEDICARE_THRESHOLD = 200_000.00
   SS_WAGE_BASE_BY_YEAR = {
     2025 => 176_100.00,
-    2026 => 184_500.00
+    2026 => 184_500.00,
+    2027 => 192_300.00
   }.freeze
 
   attr_reader :company, :year, :quarter, :include_historical

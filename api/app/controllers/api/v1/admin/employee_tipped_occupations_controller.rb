@@ -85,7 +85,7 @@ module Api
           use_role_code = params[:use_role_code] == true
           code = validated_code unless use_role_code
           year = Integer(params.require(:tax_year).to_s, 10, exception: false)
-          unless year && year >= 2026 && (W2GuAggregator::SS_WAGE_BASE_BY_YEAR.key?(year) || AnnualTaxConfig.for_year(year)&.ss_wage_base)
+          unless year && year >= 2026 && (AnnualTaxConfig.historical_ss_wage_base(year) || W2GuAggregator::SS_WAGE_BASE_BY_YEAR.key?(year))
             raise InvalidInput, "Choose a supported tax year."
           end
 

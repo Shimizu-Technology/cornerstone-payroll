@@ -11,6 +11,9 @@ const fields = [
   ['medicare_rate', 'Medicare rate', 'percent'],
   ['additional_medicare_rate', 'Additional Medicare rate', 'percent'],
   ['additional_medicare_threshold', 'Additional Medicare threshold', 'money'],
+  ['supplemental_flat_rate', 'Supplemental flat rate (bonus runs)', 'percent'],
+  ['supplemental_mandatory_rate', 'Mandatory supplemental rate', 'percent'],
+  ['supplemental_mandatory_threshold', 'Mandatory supplemental threshold', 'money'],
 ] as const;
 
 export function TaxYearVerification({ config, previous, onSaved, onReload }: {
@@ -21,9 +24,10 @@ export function TaxYearVerification({ config, previous, onSaved, onReload }: {
   const [saving, setSaving] = useState(false);
   const [editingTables, setEditingTables] = useState(false);
   const [needsReviewRefresh, setNeedsReviewRefresh] = useState(false);
-  const format = (value: number, kind: string) => kind === 'percent'
-    ? value.toLocaleString('en-US', { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 3 })
-    : value.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+  // Supplemental values arrive as decimal strings.
+  const format = (value: number | string, kind: string) => kind === 'percent'
+    ? Number(value).toLocaleString('en-US', { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 3 })
+    : Number(value).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
   const act = async (action: () => Promise<unknown>) => {
     setSaving(true); setError('');
     try { await action(); setSourceNote(''); setEditingTables(false); await onSaved(); }

@@ -37,7 +37,8 @@ export interface EmployeeAppSettings {
   company_name: string;
   branding: EmployeeAppBranding;
   main_phone: string | null;
-  subdomain: { slug: string | null; host: string | null };
+  /** ready: null while the address is off, false until it opens the employee app. */
+  subdomain: { slug: string | null; host: string | null; ready?: boolean | null };
   help_contacts: HelpContact[];
   max_help_contacts: number;
   logo_limits: { max_bytes: number; content_types: string[] };

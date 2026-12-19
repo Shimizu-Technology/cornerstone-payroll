@@ -23,6 +23,9 @@ class PayPeriodDefaultRoster
     else
       saved_ids
     end
+    # Employees with certified hours on the run are paid on it unless staff
+    # removed them (docs/certified-payroll/CALCULATION_DESIGN.md §3.4 roster).
+    ids += CertifiedPayrollTimeEntry.where(pay_period_id: @pay_period.id).distinct.pluck(:employee_id)
 
     additional_employee_ids = [] if @pay_period.correction_run?
     candidate_ids = (ids + additional_employee_ids).map(&:to_i).uniq - (excluded_employee_ids || @pay_period.pay_period_excluded_employees.pluck(:employee_id))

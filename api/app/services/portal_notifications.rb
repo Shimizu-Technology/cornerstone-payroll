@@ -103,6 +103,10 @@ module PortalNotifications
       audience: "client", default_mode: "immediate", label: "Pay period updates",
       description: "Cornerstone confirms your payroll files arrived or posts a draft for your review."
     },
+    "payroll_commit_receipts" => {
+      audience: "staff", default_mode: "immediate", label: "Payroll commit receipts",
+      description: "A payroll run was committed and its firm receipt is ready."
+    },
     "credential_reminders_staff" => {
       audience: "staff", default_mode: "digest", label: "Credential expiration reminders",
       description: "Employee credentials or health certificates are expiring soon or expired."
@@ -110,6 +114,10 @@ module PortalNotifications
     "credential_reminders_client" => {
       audience: "client", default_mode: "digest", label: "Credential expiration reminders",
       description: "Employee credentials or health certificates are expiring soon or expired."
+    },
+    "timekeeping_kiosk_alerts" => {
+      audience: "staff", default_mode: "immediate", label: "Site kiosk alerts",
+      description: "A site kiosk was paused after many wrong PINs, or its setup ends soon and needs renewing."
     }
   }.freeze
 
@@ -154,6 +162,9 @@ module PortalNotifications
     "w4_status_changed" => { category: "payroll_updates", client_managers_only: true },
     "w9_submitted" => { category: "employee_changes" },
     "w9_status_changed" => { category: "payroll_updates", client_managers_only: true },
+    "w9_link_reported" => { category: "employee_changes", scopes: {
+      "account_team" => "employee_changes", "client_managers" => "payroll_updates"
+    } },
     "w9_applied" => { category: "employee_address_decisions" },
     "w9_invalid" => { category: "employee_address_decisions" },
     "employee_address_decided" => { category: "employee_address_decisions" },
@@ -165,13 +176,16 @@ module PortalNotifications
     "payroll_submission_acknowledged" => { category: "payroll_updates" },
     "payroll_review_published" => { category: "payroll_updates", client_managers_only: true },
     "payroll_review_decided" => { category: "payroll_submissions" },
+    "payroll_commit_receipt" => { category: "payroll_commit_receipts" },
     "payroll_draft_posted" => { category: "payroll_updates" },
     # File requests ride the conversation alerts, one alert per unread burst.
     "file_requested" => { category: "portal_replies", message: true },
     "file_request_reviewed" => { category: "portal_replies", message: true },
     "file_request_responded" => { category: "client_messages", message: true },
     "credential_expiry_reminder_staff" => { category: "credential_reminders_staff" },
-    "credential_expiry_reminder_client" => { category: "credential_reminders_client", client_managers_only: true }
+    "credential_expiry_reminder_client" => { category: "credential_reminders_client", client_managers_only: true },
+    "timekeeping_kiosk_paused" => { category: "timekeeping_kiosk_alerts" },
+    "timekeeping_kiosk_renewal_due" => { category: "timekeeping_kiosk_alerts" }
   }.freeze
 
   class << self
@@ -295,6 +309,20 @@ module PortalNotifications
         metadata: { status: change_request.status })
     end
 
+    # The person who opened a W-9 link said it wasn't meant for them. The link
+    # is already closed and stays closed even if this alert can't be written.
+    def w9_link_reported!(invite)
+      ApplicationRecord.transaction(requires_new: true) do
+        %w[account_team client_managers].each do |scope|
+          record!(event_type: "w9_link_reported", company: invite.company, actor: nil, subject: invite,
+            dedupe_key: "w9_link_reported:#{invite.id}:#{scope}", metadata: { recipient_scope: scope, employee_id: invite.employee_id })
+        end
+      end
+    rescue StandardError => error
+      Rails.logger.error("W-9 link report notification failed: invite=#{invite.id} error=#{error.class}")
+      nil
+    end
+
     def employee_address_decided!(change_request, actor:)
       record!(event_type: "employee_address_decided", company: change_request.company, actor: actor,
         subject: change_request, dedupe_key: "employee_address_decided:#{change_request.id}:#{change_request.status}")
@@ -324,6 +352,37 @@ module PortalNotifications
       Rails.logger.error("Payroll commit notification failed: period=#{period.id} error=#{error.class}")
     end
 
+    def enqueue_commit_receipt_after_commit!(receipt, actor:)
+      return if receipt.nil?
+
+      if ApplicationRecord.connection.current_transaction.joinable?
+        ActiveRecord.after_all_transactions_commit do
+          payroll_commit_receipt!(receipt, actor: actor)
+        end
+      else
+        payroll_commit_receipt!(receipt, actor: actor)
+      end
+    end
+
+    def payroll_commit_receipt!(receipt, actor:)
+      record!(
+        event_type: "payroll_commit_receipt",
+        company: receipt.company,
+        actor: actor,
+        subject: receipt,
+        dedupe_key: "payroll_commit_receipt:#{receipt.id}",
+        occurred_at: receipt.issued_at || Time.current,
+        metadata: {
+          pay_period_id: receipt.pay_period_id,
+          receipt_number: receipt.receipt_number,
+          run_kind: receipt.run_kind
+        },
+        module_switch_id: nil
+      )
+    rescue StandardError => error
+      Rails.logger.error("Payroll commit receipt notification failed: receipt=#{receipt.id} error=#{error.class}")
+    end
+
     # Record the alert in the rollback transaction with its immutable action ID.
     # Let ledger errors propagate so the rollback and its audit writes fail.
     def admin_override!(entry, client_managers: false)
@@ -345,6 +404,34 @@ module PortalNotifications
       record!(event_type: event_type, company: link.company, actor: nil, subject: link,
         dedupe_key: "#{event_type}:#{link.id}:#{generation.utc.iso8601(6)}",
         metadata: { generation: generation.utc.iso8601(6) }, occurred_at: now)
+    end
+
+    # Possible PIN guessing (kiosk spec 7.2): a company-budget trip or any
+    # manager-only pause. The pause itself never waits on this alert.
+    def timekeeping_kiosk_paused!(company:, lock_event:, site_name:, failures:, window_minutes:)
+      ApplicationRecord.transaction(requires_new: true) do
+        record!(event_type: "timekeeping_kiosk_paused", company: company, actor: nil, subject: company,
+          dedupe_key: "timekeeping_kiosk_paused:#{lock_event.id}", occurred_at: lock_event.occurred_at,
+          metadata: { lock_event_id: lock_event.id, scope: lock_event.scope, trigger: lock_event.trigger,
+                      requires_manager: lock_event.requires_manager, site_name: site_name,
+                      failures: failures, window_minutes: window_minutes })
+      end
+    rescue StandardError => error
+      Rails.logger.error("Kiosk pause notification failed: lock_event=#{lock_event.id} error=#{error.class}")
+      nil
+    end
+
+    # A tablet's pairing ends in 7 days or 1 day (kiosk spec 8.8). Written in
+    # the reminder job's transaction with the device's reminded-at column, so
+    # a failure leaves the reminder due for the next run. A renewed pairing
+    # has a new end, so its reminders are new events.
+    def timekeeping_kiosk_renewal_due!(device:, window:, site_name:)
+      record!(event_type: "timekeeping_kiosk_renewal_due", company: device.company, actor: nil, subject: device.company,
+        dedupe_key: "timekeeping_kiosk_renewal_due:#{device.id}:#{window}:#{device.expires_at.utc.iso8601(6)}",
+        metadata: { kiosk_device_id: device.id, device_name: device.name, site_name: site_name, window: window,
+                    expires_at: device.expires_at.utc.iso8601,
+                    # At paired_at + 1 year a tablet can't be renewed and must be paired again to rotate its token.
+                    renewable: !(device.paired_at && device.expires_at >= device.paired_at + Timekeeping::Kiosk::MAX_PAIRING_AGE) })
     end
 
     def w2_ready_to_post!(filing, actor:)
@@ -403,17 +490,30 @@ module PortalNotifications
       )
       targets, event.recipient_status = Recipients.resolve(event, now: event.occurred_at, w2_posting_availability: w2_posting_availability)
       begin
-        PortalNotificationEvent.transaction(requires_new: true) { event.save! }
+        PortalNotificationEvent.transaction(requires_new: true) do
+          event.save!
+          if targets.empty?
+            # Never silently dropped: the ledger shows there was nobody to notify.
+            PortalNotificationDelivery.create!(
+              portal_notification_event: event,
+              company_id: event.company_id,
+              channel: delivery_channel_for(event),
+              recipient_key: "none",
+              delivery_mode: CATEGORIES.dig(event.category, :default_mode),
+              status: "skipped",
+              skip_reason: event.recipient_status,
+              deliver_after: event.occurred_at,
+              completed_at: Time.current
+            )
+          end
+          targets.each { |target| create_delivery!(event, target) }
+        end
       rescue ActiveRecord::RecordNotUnique
-        return PortalNotificationEvent.find_by!(dedupe_key: dedupe_key)
+        existing = PortalNotificationEvent.find_by(dedupe_key: dedupe_key)
+        return existing if existing
+
+        raise
       end
-      if targets.empty?
-        # Never silently dropped: the ledger shows there was nobody to notify.
-        PortalNotificationDelivery.create!(portal_notification_event: event, company_id: event.company_id, channel: "email",
-          recipient_key: "none", delivery_mode: CATEGORIES.dig(event.category, :default_mode), status: "skipped",
-          skip_reason: event.recipient_status, deliver_after: event.occurred_at, completed_at: Time.current)
-      end
-      targets.each { |target| create_delivery!(event, target) }
       event
     end
 
@@ -426,6 +526,10 @@ module PortalNotifications
 
     def deliver_after_for(mode, occurred_at)
       mode == "digest" ? next_digest_at(occurred_at) : occurred_at + BATCH_WINDOW
+    end
+
+    def delivery_channel_for(event)
+      event.event_type == "payroll_commit_receipt" ? "receipt_email" : "email"
     end
 
     private
@@ -456,7 +560,9 @@ module PortalNotifications
       ledger_mode = mode == "off" ? CATEGORIES.dig(event.category, :default_mode) : mode
       intended_email = PortalNotificationRecipient.normalize_email(target.user&.email || target.email)
       attrs = { portal_notification_event: event, user: target.user, recipient_email: target.email,
-                intended_recipient_email: intended_email, recipient_key: target.key, company_id: event.company_id, channel: "email" }
+                intended_recipient_email: intended_email, recipient_key: target.key,
+                recipient_source: target.recipient_source, company_id: event.company_id,
+                channel: delivery_channel_for(event) }
       skipped = ->(reason, delivery_mode = ledger_mode, deliver_after: event.occurred_at) do
         PortalNotificationDelivery.create!(attrs.merge(delivery_mode: delivery_mode, status: "skipped", skip_reason: reason,
           deliver_after: deliver_after, completed_at: Time.current))

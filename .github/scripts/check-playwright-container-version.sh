@@ -20,7 +20,7 @@ fi
 lockfile_version="$(node -e "const fs = require('node:fs'); const lock = JSON.parse(fs.readFileSync(process.argv[1], 'utf8')); const v = lock.packages && lock.packages['node_modules/@playwright/test'] && lock.packages['node_modules/@playwright/test'].version; if (!v) { console.error('Could not resolve @playwright/test version'); process.exit(1); } console.log(v);" "$lockfile")"
 
 if [ "$lockfile_version" != "$expected_version" ]; then
-  echo "::error::Playwright version drift: web/package-lock.json has @playwright/test@$lockfile_version, but frontend-e2e container is pinned to v$expected_version. Update container.image and PLAYWRIGHT_IMAGE_VERSION in .github/workflows/quality.yml." >&2
+  echo "::error::Playwright version drift: web/package-lock.json has @playwright/test@$lockfile_version, but the Playwright E2E image is pinned to v$expected_version. Update PLAYWRIGHT_IMAGE and PLAYWRIGHT_IMAGE_VERSION in .github/workflows/quality.yml." >&2
   exit 1
 fi
 

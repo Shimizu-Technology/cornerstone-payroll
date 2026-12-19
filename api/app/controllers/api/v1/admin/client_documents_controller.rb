@@ -7,7 +7,7 @@ module Api
         include PortalDocumentTracking
         include SheetPreviewResponse
         include ClientDocumentUploadRateLimit
-        rescue_from ClientDocument::SharedForReview do |error|
+        rescue_from ClientDocument::SharedForReview, ClientDocument::RetainedEvidenceError do |error|
           render json: { error: error.message }, status: :unprocessable_entity
         end
         rescue_from ClientDocumentScanner::Blocked do |error|
@@ -30,12 +30,12 @@ module Api
           documents = documents.where(employee_id: params[:employee_id]) if params[:employee_id].present?
           documents = documents.where(uploaded_by_id: params[:uploaded_by_id]) if params[:uploaded_by_id].present?
           # The message file picker: only files the client can already see.
-          documents = documents.attachable if ActiveModel::Type::Boolean.new.cast(params[:attachable])
+          documents = client_access.scope(documents).attachable if ActiveModel::Type::Boolean.new.cast(params[:attachable])
 
           stats = { employee_linked_count: documents.where.not(employee_id: nil).count,
                     unique_uploaders_count: documents.unscope(:order).distinct.count(:uploaded_by_id) }
           documents = bounded_page(documents)
-          render json: { data: documents.map { |document| serialize_document(document) }, meta: bounded_page_meta(documents).merge(stats) }
+          render json: { data: documents.map { |document| serialize_document(document) }, meta: bounded_page_meta(documents).merge(stats, sensitive_documents_visible: client_access.sensitive_documents_visible?) }
         end
 
         def show
@@ -43,13 +43,17 @@ module Api
         end
 
         def review
-          @document.with_lock do
-            revalidate_current_company_write_access!
-            unless @document.reviewed_at
-              @document.ensure_usable_for!(:preview)
-              @document.update!(reviewed_at: Time.current, reviewed_by: current_user)
-              PortalActivity.record!(user: current_user, record: @document, action: "portal_documents#reviewed",
-                metadata: PortalActivity.document_metadata(@document), ip_address: request.remote_ip, user_agent: request.user_agent)
+          ModuleSwitch.with_open_locks(@document.company, [],
+            expected_organization_id: authorized_company_organization_id,
+            company_lock: "FOR NO KEY UPDATE") do
+            @document.with_lock do
+              revalidate_current_company_write_access!
+              unless @document.reviewed_at
+                @document.ensure_usable_for!(:preview)
+                @document.update!(reviewed_at: Time.current, reviewed_by: current_user)
+                PortalActivity.record!(user: current_user, record: @document, action: "portal_documents#reviewed",
+                  metadata: PortalActivity.document_metadata(@document), ip_address: request.remote_ip, user_agent: request.user_agent)
+              end
             end
           end
           skip_default_audit_log!
@@ -59,7 +63,8 @@ module Api
         def create
           result = AuditedClientDocumentUpload.call(
             company_id: current_company_id, current_user: current_user,
-            params: params
+            params: params,
+            expected_organization_id: authorized_company_organization_id
           ) do |uploaded|
             next if uploaded.replayed
 
@@ -75,7 +80,7 @@ module Api
 
           render json: {
             data: documents.map { |document| serialize_document(document) },
-            message: documents.count == 1 ? "Document shared successfully" : "#{documents.count} documents shared successfully"
+            message: upload_message(documents)
           }, status: result.replayed ? :ok : :created
         rescue ClientDocumentUploadService::RetryConflict, ClientDocumentUploadService::RequirementAlreadyReviewed => e
           render json: { error: e.message }, status: :conflict
@@ -121,12 +126,16 @@ module Api
         end
 
         def unarchive
-          @document.with_lock do
-            if @document.archived?
-              PortalActivity.record!(user: current_user, record: @document, action: "admin_client_documents#unarchive",
-                metadata: PortalActivity.document_metadata(@document).merge(archived_at: @document.archived_at.iso8601, archived_by_id: @document.archived_by_id),
-                ip_address: request.remote_ip, user_agent: request.user_agent)
-              @document.update!(archived_at: nil, archived_by_id: nil)
+          ModuleSwitch.with_open_locks(@document.company, [],
+            expected_organization_id: authorized_company_organization_id,
+            company_lock: "FOR NO KEY UPDATE") do
+            @document.with_lock do
+              if @document.archived?
+                PortalActivity.record!(user: current_user, record: @document, action: "admin_client_documents#unarchive",
+                  metadata: PortalActivity.document_metadata(@document).merge(archived_at: @document.archived_at.iso8601, archived_by_id: @document.archived_by_id),
+                  ip_address: request.remote_ip, user_agent: request.user_agent)
+                @document.update!(archived_at: nil, archived_by_id: nil)
+              end
             end
           end
           render json: { data: serialize_document(@document), message: "File unarchived." }
@@ -135,13 +144,17 @@ module Api
         def destroy
           file_keys = nil
           disposition = nil
-          @document.with_lock do
-            file_keys = [ @document.preview_file_key, @document.file_key ].compact
-            disposition = @document.archive_or_destroy!(actor: current_user)
-            PortalActivity.record!(user: current_user, record: @document,
-              action: "admin_client_documents##{disposition == :archived ? 'archive' : 'destroy'}",
-              metadata: PortalActivity.document_metadata(@document),
-              ip_address: request.remote_ip, user_agent: request.user_agent)
+          ModuleSwitch.with_open_locks(@document.company, [],
+            expected_organization_id: authorized_company_organization_id,
+            company_lock: "FOR NO KEY UPDATE") do
+            @document.with_lock do
+              file_keys = [ @document.preview_file_key, @document.file_key ].compact
+              disposition = @document.archive_or_destroy!(actor: current_user)
+              PortalActivity.record!(user: current_user, record: @document,
+                action: "admin_client_documents##{disposition == :archived ? 'archive' : 'destroy'}",
+                metadata: PortalActivity.document_metadata(@document),
+                ip_address: request.remote_ip, user_agent: request.user_agent)
+            end
           end
           if disposition == :archived
             render json: { data: serialize_document(@document), message: "File archived. It is kept with the messages or evidence that reference it." }
@@ -189,6 +202,7 @@ module Api
             uploaded_by_id: document.uploaded_by_id,
             uploaded_by_name: document.uploaded_by&.name,
             visible_to_client: document.visible_to_client,
+            client_visibility: client_visibility(document),
             shared_by_staff: document.shared_by_staff,
             created_at: document.created_at,
             reviewed_at: document.reviewed_at,
@@ -202,6 +216,25 @@ module Api
             preview_content_type: document.preview_content_type,
             preview_error: document.preview_error
           }
+        end
+
+        def upload_message(documents)
+          noun = documents.one? ? "Document" : "#{documents.count} documents"
+          return "#{noun} shared successfully" if documents.all?(&:visible_to_client?)
+
+          "#{noun} saved. Client users can't see #{documents.one? ? 'it' : 'them'}."
+        end
+
+        # What everyone at the client may see, whoever is looking.
+        def client_access
+          @client_access ||= ClientDocumentAccess.new(company: current_company)
+        end
+
+        # A private file a client user uploaded stays visible to that person.
+        def client_visibility(document)
+          return "shared" if client_access.visible?(document)
+
+          document.visible_to_client? && !document.shared_by_staff? ? "uploader_only" : "staff_only"
         end
 
         def ensure_generated_preview!(document)

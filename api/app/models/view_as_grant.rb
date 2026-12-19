@@ -14,6 +14,12 @@ class ViewAsGrant < ApplicationRecord
   validates :mode, inclusion: { in: %w[view_only] }
   validates :reason, presence: true, length: { maximum: 500 }
 
+  def self.feature_ready?
+    return true unless Rails.env.production?
+
+    ENV["VIEW_AS_READY"] == "true" && ENV["CLERK_AUTHORIZED_PARTIES"].present?
+  end
+
   def self.ready?
     return true unless Rails.env.production?
 
@@ -21,12 +27,15 @@ class ViewAsGrant < ApplicationRecord
     # pass, including the employee web health and published terms checks.
     # It doesn't wait for REQUIRE_MFA: starting a view needs a fresh step-up
     # either way (RecentVerification), a first factor while MFA is off.
-    ENV["VIEW_AS_READY"] == "true" &&
-      RlsContextGuard.mode == "raise" && ENV["CLERK_AUTHORIZED_PARTIES"].present?
+    feature_ready? && RlsContextGuard.mode == "raise"
+  end
+
+  def self.permitted_staff?(user)
+    user&.super_admin? && user.view_as_allowed? && user.payroll_access_allowed?
   end
 
   def self.allowed_staff?(user)
-    ready? && user&.super_admin? && user.view_as_allowed? && user.payroll_access_allowed?
+    ready? && permitted_staff?(user)
   end
 
   def self.allowed_company?(user, company)

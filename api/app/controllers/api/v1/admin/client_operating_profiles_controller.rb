@@ -15,13 +15,17 @@ module Api
         end
 
         def update
+          return update_primary_hours_source if params.key?(:primary_hours_source)
+
           profile = ClientOperatingProfiles::UpdateService.new(
             company: @target_company,
             actor: current_user,
             effective_on: params[:effective_on],
             changes: params[:changes].try(:to_unsafe_h),
             reason: params[:reason],
-            lock_version: params[:lock_version]
+            lock_version: params[:lock_version],
+            reset_override_keys: params[:reset_override_keys],
+            adopt_firm_defaults: adopt_firm_defaults_param
           ).call
 
           render json: profile_payload(PayrollBusinessClock.today).merge(saved: serialize_profile(profile))
@@ -66,6 +70,54 @@ module Api
 
         private
 
+        def adopt_firm_defaults_param
+          case params[:adopt_firm_defaults]
+          when nil, false, "false" then false
+          when true, "true" then true
+          else params[:adopt_firm_defaults]
+          end
+        end
+
+        def update_primary_hours_source
+          @target_company.with_lock(requires_new: true) do
+            actor = revalidate_current_company_write_access!(company: @target_company, capability: :manage_organization)
+            editable = OperatingProfileCatalog.editable_keys_for(user: actor, company: @target_company)
+            unless StaffRolePolicy.allowed?(actor, :payroll_operations) && editable.include?("hours_source")
+              raise ClientOperatingProfiles::UpdateService::Forbidden, "You do not have permission to change the hours source."
+            end
+            if params.key?(:changes) || params.key?(:reset_override_keys) || params.key?(:adopt_firm_defaults)
+              raise ClientOperatingProfiles::UpdateService::Invalid, "Save the primary hours source separately from payroll rules."
+            end
+
+            current = HoursSources::Configuration.new(@target_company)
+            key = params[:primary_hours_source]
+            reason = params[:reason].is_a?(String) && params[:reason].strip
+            unless reason.present? && reason.length <= 2000
+              raise ClientOperatingProfiles::UpdateService::Invalid, "Enter a reason for changing the primary hours source."
+            end
+            unless current.available_primary_keys.include?(key)
+              raise ClientOperatingProfiles::UpdateService::Invalid, "Choose an enabled hours source."
+            end
+            unless current.primary == params[:expected_primary_hours_source]
+              raise ClientOperatingProfiles::UpdateService::Conflict, "The primary hours source changed. Reload the operating profile."
+            end
+            unless current.primary == key
+              @target_company.update!(
+                primary_hours_source: key,
+                legacy_run_hours_source: @target_company.legacy_run_hours_source || current.primary
+              )
+              AuditLog.record!(
+                user: actor, company_id: @target_company.id, organization_id: @target_company.organization_id,
+                action: "company.primary_hours_source", record_type: "Company", record_id: @target_company.id,
+                subject_name: @target_company.name, event_category: "configuration",
+                metadata: { before: params[:expected_primary_hours_source], after: key, reason: reason }
+              )
+            end
+          end
+
+          render json: profile_payload(PayrollBusinessClock.today)
+        end
+
         def rls_company_id
           raw_id = params[:company_id].to_s
           return unless raw_id.match?(/\A[1-9]\d{0,18}\z/) && raw_id.to_i <= 2**63 - 1
@@ -78,6 +130,7 @@ module Api
           effective = serialize_profile(features.profile, on: as_of)
           profiles = @target_company.client_operating_profiles.history_order.to_a
           available_dates = ClientOperatingProfiles::EffectiveDates.new(company: @target_company, latest: profiles.first).available
+          scheduled = profiles.first if profiles.first && profiles.first.effective_on > as_of
 
           {
             as_of: as_of.iso8601,
@@ -85,8 +138,10 @@ module Api
             history: profiles.map { |profile| profile.id == features.profile.id ? effective : serialize_profile(profile) },
             lock_version: profiles.first&.lock_version || 0,
             available_effective_dates: available_dates.map(&:iso8601),
+            today_forward_keys: ClientOperatingProfiles::TodayForwardWriter::KEYS,
             workbook_overtime_defaults: workbook_overtime_defaults(available_dates),
             workbook_setup: workbook_setup,
+            hours_sources: HoursSources::Configuration.new(@target_company, on: as_of).payload,
             catalog: OperatingProfileCatalog.serialize,
             client_name: @target_company.name,
             offering_presets: OperatingProfileCatalog::OFFERING_PRESETS,
@@ -94,7 +149,53 @@ module Api
             connected_source_active: @target_company.time_tracking_sources.active.where(source_type: "aire_services").exists?,
             payroll_intake_source_types: @target_company.payroll_intake_source_types,
             editable_keys: OperatingProfileCatalog.editable_keys_for(user: current_user, company: @target_company),
+            layered_settings: layered_settings(features, as_of),
+            # The scheduled version as payroll will resolve it from its start,
+            # so editing it starts from what a reset key inherits then, not the
+            # option value it still stores (see explicit_override_keys).
+            scheduled_layered_settings: scheduled &&
+              layered_settings(CompanyFeatures.for(@target_company, on: scheduled.effective_on), scheduled.effective_on),
             employee_lifecycle_preflight: lifecycle_mode_locked? ? nil : ClientOperatingProfiles::LifecycleModePreflight.summary_for(@target_company, as_of: as_of)
+          }
+        end
+
+        # The firm-defaultable settings with the layer each value comes from,
+        # matching what payroll resolves: the pay-calculation settings through
+        # the profile's intake format (PayrollIntake::EffectiveSettings), the
+        # portal preferences through CompanyFeatures. inherited_value is what a
+        # reset would resolve to, by the same route.
+        def layered_settings(features, as_of)
+          resolver = features.config_resolver
+          format = features.profile.effective_intake_rules_format
+          intake = if format.present? && PayrollIntake::Registry.keys.include?(format)
+            PayrollIntake::EffectiveSettings.for(company: @target_company, source_type: format, on: as_of,
+              preloaded_profile: features.persisted? ? features.profile : nil)
+          end
+          firm_default = resolver.organization_default
+          {
+            legacy_pinned: !resolver.layered?,
+            intake_format: intake&.source_type,
+            firm_default: firm_default&.serialize,
+            settings: PlatformConfigCatalog::SETTING_KEYS.map do |key|
+              option = PlatformConfigCatalog.option_for(key)
+              resolution = resolver.resolve(key)
+              intake_field = ClientOperatingProfiles::ResolvedSettings::INTAKE_FIELDS[key]
+              value, provenance, inherited = if intake_field && intake
+                [ intake.public_send(intake_field), intake.provenance.fetch(key),
+                  PayrollIntake::EffectiveSettings.inherited_value(company: @target_company, source_type: intake.source_type,
+                    resolver: resolver, key: key, on: as_of) ]
+              else
+                [ resolution.value, resolution.provenance, resolver.inherited(key).value ]
+              end
+              {
+                key: key, label: OperatingProfileCatalog.fetch(key).label, option_key: option.key,
+                owning_module: option.owning_module, pay_calc: option.pay_calc, value: value,
+                provenance: PlatformConfigCatalog.label(provenance), provenance_key: provenance.to_s,
+                explicit_override: resolver.layered? && resolver.explicit?(key), inherits: resolver.inherits?(key),
+                firm_default_value: firm_default&.defines?(key) ? firm_default.value_for(key) : nil,
+                inherited_value: inherited
+              }
+            end
           }
         end
 

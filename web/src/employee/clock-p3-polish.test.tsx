@@ -1,0 +1,268 @@
+// @vitest-environment jsdom
+// Polish on the employee phone clock: review badges, plain words, the job and
+// site the next clock-in starts on, and a refresh that never blanks the page.
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.hoisted(() => {
+  vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', '');
+});
+
+import EmployeeApp from '../EmployeeApp';
+
+type Json = Record<string, unknown>;
+
+function respond(routes: Record<string, () => Response | Promise<Response>>): typeof fetch {
+  return vi.fn<typeof fetch>(async (input, init) => {
+    const path = new URL(String(input), 'http://localhost').pathname.replace(/^\/api\/v1/, '');
+    const handler = routes[`${(init?.method ?? 'GET').toUpperCase()} ${path}`];
+    return handler ? handler() : new Response(null, { status: 404 });
+  });
+}
+
+const baseRoutes = {
+  'GET /employee/links': () => Response.json({ links: [{ id: 40, company_name: 'Demo Bakery Co', status: 'active', demo: true }] }),
+  'GET /employee/context': () => Response.json({ first_name: 'Ana', status: 'active', demo: true, features: { stubs: false, phone_clock: true } }),
+};
+
+function shift(overrides: Json = {}): Json {
+  return {
+    id: '801', status: 'completed', entry_source: 'phone', timezone: 'Pacific/Guam',
+    clocked_in_at: '2026-12-05T08:05:00+10:00', clocked_out_at: '2026-12-05T12:05:00+10:00',
+    clock_in_work_date: '2026-12-05', clock_out_work_date: '2026-12-05', workweek_started_on: '2026-11-29',
+    crosses_midnight: false, worked_seconds: 14_400, paid_break_seconds: 0, unpaid_break_seconds: 0,
+    active_break: null, punches: [], breaks: [], exceptions: [], recoveries: [],
+    ...overrides,
+  };
+}
+
+function recovery(overrides: Json = {}): Json {
+  return {
+    id: '31', recovery_kind: 'outage_shift', recovery_source: 'missed_punch', entry_kind: 'completed_work', reason: 'Stayed to close',
+    occurred_at: '2026-12-05T18:00:00+10:00', work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam', actor_name: 'Ana Cruz',
+    changes_summary: { summary: 'Logged completed work', before: null, after: {} },
+    ...overrides,
+  };
+}
+
+const logged = (overrides: Json = {}): Json => shift({ entry_source: 'manual_recovery', recoveries: [recovery()], ...overrides });
+
+const sites = [
+  { id: '101', name: 'Harbor Kitchen', code: 'HK', timezone: 'Pacific/Guam', is_primary: false },
+  { id: '102', name: 'Main Line', code: 'ML', timezone: 'Pacific/Guam', is_primary: true },
+];
+const categories = [
+  { id: '201', name: 'Prep line', code: 'P' },
+  { id: '202', name: 'Dish station', code: 'D' },
+];
+const workChoice = {
+  id: '1', shift_id: '801', punch_id: '1', worker_assignment_id: '1', assignment_version: 3,
+  site_id: '101', site_name: 'Harbor Kitchen', site_status: 'active',
+  work_category_id: '201', work_category_name: 'Prep line', work_category_status: 'active',
+  recorded_at: '2026-12-05T08:05:00+10:00', work_date: '2026-12-05', timezone: 'Pacific/Guam',
+};
+const toDish = {
+  id: '9', sequence_number: 1, from_work_category_name: 'Prep line', to_work_category_id: '202', to_work_category_name: 'Dish station',
+  switched_at: '2026-12-05T10:00:00+10:00', capture_channel: 'phone',
+};
+
+function clockState(recent: Json[], overrides: Json = {}): Json {
+  return {
+    status: 'clocked_out', can_clock: true, timezone: 'Pacific/Guam', server_now: '2026-12-06T10:00:00+10:00', local_date: '2026-12-06',
+    active_shift: null, recent_shifts: recent,
+    work_choices: { assignment_version: 3, allowed_sites: sites, allowed_work_categories: categories },
+    ...overrides,
+  };
+}
+
+function show(recent: Json[], overrides: Json = {}): void {
+  vi.stubGlobal('fetch', respond({ ...baseRoutes, 'GET /employee/clock': () => Response.json(clockState(recent, overrides)) }));
+  render(<EmployeeApp />);
+}
+
+beforeEach(() => {
+  window.history.pushState({}, '', '/clock');
+  sessionStorage.setItem('employee-dev-preview-signed-in', 'true');
+});
+afterAll(() => { vi.unstubAllEnvs(); });
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+describe('the badge on a finished shift', () => {
+  it.each([
+    ['logged work still pending', logged({ review_status: 'pending' }), 'Waiting for approval'],
+    ['logged work sent back', logged({ review_status: 'needs_correction' }), 'Waiting for approval'],
+    ['approved logged work', logged({ review_status: 'approved' }), 'Approved'],
+    ['logged work turned down', logged({ review_status: 'denied' }), 'Not approved'],
+    ['an ordinary punched shift', shift({ review_status: 'pending' }), 'Saved'],
+    ['a server that does not say', logged(), 'Saved'],
+  ])('%s', async (_name, row, label) => {
+    show([row]);
+    const list = await screen.findByRole('list', { name: 'Recent shifts' });
+    expect(within(list).getByText(label)).toBeTruthy();
+    for (const other of ['Waiting for approval', 'Approved', 'Not approved', 'Saved'].filter((text) => text !== label)) {
+      expect(within(list).queryByText(other)).toBeNull();
+    }
+  });
+});
+
+describe('where the next clock-in starts', () => {
+  const picked = async (): Promise<{ site: string; category: string | null }> => {
+    const site = await screen.findByRole('combobox', { name: 'Site' }) as HTMLSelectElement;
+    const chips = within(screen.getByTestId('clock-work-chips')).getAllByRole('button');
+    return { site: site.value, category: chips.find((chip) => chip.getAttribute('aria-pressed') === 'true')?.textContent ?? null };
+  };
+  const starts = async (expected: { site: string; category: string | null }): Promise<void> => {
+    await screen.findByTestId('clock-work-chips');
+    await waitFor(async () => expect(await picked()).toEqual(expected));
+  };
+
+  it('is the job the last shift ended on, not the one it started on', async () => {
+    show([shift({ work_choice: workChoice, work_category_switches: [toDish] })]);
+    await starts({ site: '101', category: 'Dish station' });
+  });
+
+  it('falls back to the usual site when the last job is no longer theirs, rather than an earlier job', async () => {
+    show([shift({ work_choice: workChoice, work_category_switches: [{ ...toDish, to_work_category_id: '299', to_work_category_name: 'Night bake' }] })]);
+    await starts({ site: '102', category: null });
+  });
+
+  it('is the primary site with a job picked up only after clocking in', async () => {
+    show([shift({ work_category_switches: [toDish] })]);
+    await starts({ site: '102', category: 'Dish station' });
+  });
+
+  it('is the primary site for a worker whose only history is time they logged without a job', async () => {
+    show([logged({ review_status: 'pending' })]);
+    await starts({ site: '102', category: null });
+  });
+
+  it('stays blank after a real punch with no job, even with logged time since', async () => {
+    show([
+      logged({ id: '802', clocked_in_at: '2026-12-05T18:00:00+10:00', clocked_out_at: '2026-12-05T19:00:00+10:00' }),
+      shift(),
+    ]);
+    await starts({ site: '', category: null });
+  });
+});
+
+describe('plain words', () => {
+  const meal = (overrides: Json): Json => ({
+    id: '71', break_type: 'unpaid_meal', status: 'completed', start_work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam',
+    started_at: '2026-12-05T10:00:00+10:00', ended_at: '2026-12-05T10:12:00+10:00', duration_seconds: 720,
+    minimum_unpaid_meal_seconds: 1800, paid: true, qualifying_unpaid_meal: false, fully_relieved: false, notes: null,
+    ...overrides,
+  });
+
+  it('gives the length as the reason a short meal was paid, and Interrupted only for a long one', async () => {
+    show([shift({ breaks: [
+      meal({}),
+      meal({ id: '72', duration_seconds: 2400, ended_at: '2026-12-05T10:40:00+10:00' }),
+      meal({ id: '73', duration_seconds: 2400, fully_relieved: true, qualifying_unpaid_meal: true, paid: false }),
+    ] })]);
+    const breaks = within(await screen.findByRole('list', { name: 'Recorded breaks' })).getAllByRole('listitem').map((row) => row.textContent);
+    expect(breaks[0]).toContain('Meal break · 12m (Paid · under 30 min)');
+    expect(breaks[1]).toContain('(Paid · interrupted)');
+    expect(breaks[2]).toContain('(Unpaid · 30+ min off duty)');
+  });
+
+  it('puts the punch time in the badge and labels the time now', async () => {
+    const active = shift({ status: 'working', clocked_in_at: '2026-12-06T08:05:00+10:00', clocked_out_at: null, clock_in_work_date: '2026-12-06', clock_out_work_date: null, worked_seconds: null });
+    show([active], { status: 'working', active_shift: active });
+    expect((await screen.findByTestId('clock-status-chip')).textContent).toBe('Clocked in at 8:05 AM');
+    expect(screen.getByTestId('clock-live-time').textContent).toMatch(/^Now Sun, Dec 6, 10:00 AM ChST$/);
+  });
+
+  it('says what staff changed without audit words, and never a raw time zone name', async () => {
+    show([shift({ recoveries: [recovery({
+      entry_kind: 'recovery', recovery_kind: 'missed_clock_out', reason: 'Left without clocking out',
+      changes_summary: { summary: 'Staff clocked the worker out', before: null, after: {} },
+    })] })]);
+    expect(await screen.findByText('Your manager or office clocked you out.')).toBeTruthy();
+    expect(screen.getByText('Time added or changed')).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Add missed time' }));
+    expect(document.body.textContent).not.toMatch(/Pacific\/Guam|audit|Manual|recover|flight|lesson/i);
+  });
+});
+
+describe('refreshing after a withdrawal', () => {
+  it('keeps the page on screen while the fresh lists load, then leaves a note in the same place', async () => {
+    let withdrawn = false;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const entry = (id: string, canWithdraw: boolean): Json => ({
+      shift_id: id, can_withdraw: canWithdraw, withdraw_blocked_reason: null, can_request_change: true, change_blocked_reason: null,
+      effective: { clocked_in_at: '2026-12-04T22:05:00.000000Z', clocked_out_at: '2026-12-05T02:05:00.000000Z', unpaid_break_seconds: 0 }, change_request: null,
+    });
+    const before = shift({ id: '803', clocked_in_at: '2026-12-05T14:00:00+10:00', clocked_out_at: '2026-12-05T15:00:00+10:00' });
+    const after = shift({ id: '790', clocked_in_at: '2026-12-04T08:00:00+10:00', clocked_out_at: '2026-12-04T12:00:00+10:00', clock_in_work_date: '2026-12-04', clock_out_work_date: '2026-12-04' });
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': async () => {
+        if (withdrawn) await held;
+        return Response.json(clockState(withdrawn ? [before, after] : [before, logged({ review_status: 'pending' }), after]));
+      },
+      'GET /employee/clock/entry_changes': async () => {
+        if (withdrawn) await held;
+        return Response.json({ shifts: withdrawn ? [entry('803', false)] : [entry('803', false), entry('801', true)], withdrawn_entries: [] });
+      },
+      'POST /employee/clock/entry_changes/withdrawals': () => {
+        withdrawn = true;
+        return Response.json({ withdrawal: {
+          id: '56', shift_id: '801', kind: 'withdrawal', status: 'withdrawn', reason: 'Wrong day', requested_clocked_in_at: null, requested_clocked_out_at: null,
+          requested_unpaid_break_seconds: null, requested_at: '2026-12-06T00:00:00.000000Z', decided_at: null, decision_reason: null,
+        } }, { status: 201 });
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const row = await screen.findByTestId('entry-changes-801');
+    await user.click(within(row).getByRole('button', { name: 'Withdraw' }));
+    await user.keyboard('Wrong day{Enter}');
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Withdraw this entry' })).toBeNull());
+
+    // Both reads are still in flight: every shift and the clock stay up, with no loading rows.
+    const list = screen.getByRole('list', { name: 'Recent shifts' });
+    expect(list.children).toHaveLength(3);
+    expect(screen.getByRole('button', { name: 'Clock in' })).toBeTruthy();
+    expect(screen.queryByLabelText(/^Loading/)).toBeNull();
+
+    release();
+    const note = await screen.findByTestId('entry-just-withdrawn');
+    expect(Array.from(list.children).indexOf(note)).toBe(1);
+    expect(list.children).toHaveLength(3);
+    await waitFor(() => expect(document.activeElement).toBe(note));
+  });
+});
+
+describe('asking again after an approved change', () => {
+  it('steps back to a text button that still opens the form', async () => {
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState([shift({ review_status: 'pending' })])),
+      'GET /employee/clock/entry_changes': () => Response.json({
+        shifts: [{
+          shift_id: '801', can_withdraw: false, withdraw_blocked_reason: null, can_request_change: true, change_blocked_reason: null,
+          effective: { clocked_in_at: '2026-12-04T22:05:00.000000Z', clocked_out_at: '2026-12-05T02:05:00.000000Z', unpaid_break_seconds: 0 },
+          change_request: {
+            id: '55', shift_id: '801', kind: 'change', status: 'approved', reason: 'Left at 11:30', requested_clocked_in_at: null, requested_clocked_out_at: null,
+            requested_unpaid_break_seconds: null, requested_at: '2026-12-06T00:00:00.000000Z', decided_at: '2026-12-06T01:00:00.000000Z', decision_reason: null,
+          },
+        }],
+        withdrawn_entries: [],
+      }),
+    }));
+    render(<EmployeeApp />);
+    const row = await screen.findByTestId('entry-changes-801');
+    expect(within(row).queryByRole('button', { name: 'Request change' })).toBeNull();
+    const again = within(row).getByRole('button', { name: 'Need another change?' });
+    expect(again.classList.contains('emp-btn')).toBe(false);
+    await userEvent.setup().click(again);
+    expect(within(row).getByRole('form', { name: 'Request a change' })).toBeTruthy();
+  });
+});

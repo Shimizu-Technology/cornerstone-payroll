@@ -18,7 +18,8 @@
 #   mentions it separately.
 class EmployeeAppStatusReport
   FILTERS = %w[not_signed_up signed_up_no_opens invite_expired terms_not_accepted no_paperless_answer kept_paper].freeze
-  TERMS_ACTIONS = %w[employee_links#sign_up_started employee_links#claimed employee_links#reactivated].freeze
+  TERMS_ACTIONS = %w[employee_links#sign_up_started employee_links#claimed employee_links#reactivated
+    employee_links#terms_accepted].freeze
   APP_OPEN_ACTION = "employee_portal/context#show"
   # Employee app requests have been audited since #564 (employee link lifecycle).
   APP_OPENS_RECORDED_SINCE = Date.new(2026, 11, 25)
@@ -30,6 +31,8 @@ class EmployeeAppStatusReport
     DeliveryConsents::Answers::KEEP_PAPER => "Keep paper",
     DeliveryConsents::Answers::NOT_ANSWERED => "Not answered"
   }.freeze
+  # While paperless delivery is off nobody has been asked, so there's no answer to miss.
+  NOT_ASKED_LABEL = "Not applicable"
   HEADERS = [
     "Employee", "Department", "Role", "App account", "Invite sent", "Invite expires", "Signed up",
     "Last recorded app open (since #{APP_OPENS_RECORDED_SINCE.strftime('%b %-d, %Y')})",
@@ -231,7 +234,8 @@ class EmployeeAppStatusReport
     when "not_signed_up" then !row.dig(:account, :signed_up)
     when "signed_up_no_opens" then row.dig(:account, :signed_up) && row.dig(:account, :last_opened_at).nil?
     when "invite_expired" then row.dig(:account, :invite_expired)
-    when "terms_not_accepted" then !row.dig(:terms, :current)
+    # Only people who were invited or have an account: nobody else has been asked yet.
+    when "terms_not_accepted" then row.dig(:account, :status) != :not_invited && !row.dig(:terms, :current)
     when "no_paperless_answer" then answers.include?(DeliveryConsents::Answers::NOT_ANSWERED)
     when "kept_paper" then answers.include?(DeliveryConsents::Answers::KEEP_PAPER)
     end
@@ -243,10 +247,17 @@ class EmployeeAppStatusReport
       row[:name], row.dig(:department, :name), row[:role], account[:label],
       day(account[:invite_sent_at]), day(account[:invite_expires_at]), day(account[:signed_up_at]),
       day(account[:last_opened_at]) || "No recorded opens",
-      row.dig(:terms, :version) || "Not accepted", day(row.dig(:terms, :accepted_at)),
-      ANSWER_LABELS.fetch(row.dig(:pay_statements, :answer)), day(row.dig(:pay_statements, :answered_at)),
-      ANSWER_LABELS.fetch(row.dig(:w2gu, :answer)), day(row.dig(:w2gu, :answered_at))
+      row.dig(:terms, :version) || (account[:status] == :not_invited ? "Not asked yet" : "Not accepted"), day(row.dig(:terms, :accepted_at)),
+      answer_label(row.dig(:pay_statements, :answer)), day(row.dig(:pay_statements, :answered_at)),
+      answer_label(row.dig(:w2gu, :answer)), day(row.dig(:w2gu, :answered_at))
     ]
+  end
+
+  # An answer given while the feature was on still shows after it's turned off.
+  def answer_label(answer)
+    return NOT_ASKED_LABEL if answer == DeliveryConsents::Answers::NOT_ANSWERED && !delivery_consent_enabled?
+
+    ANSWER_LABELS.fetch(answer)
   end
 
   # Guam calendar day, the way the app shows dates.
@@ -261,6 +272,8 @@ class EmployeeAppStatusReport
   end
 
   def delivery_consent_enabled?
-    CompanyFeatures.for(@company).employee_portal_feature?(:delivery_consent)
+    return @delivery_consent_enabled if defined?(@delivery_consent_enabled)
+
+    @delivery_consent_enabled = CompanyFeatures.for(@company).employee_portal_feature?(:delivery_consent)
   end
 end

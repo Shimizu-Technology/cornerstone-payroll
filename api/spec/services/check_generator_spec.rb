@@ -116,6 +116,89 @@ RSpec.describe CheckGenerator do
     expect(generator.send(:cur_deds)).to eq(BigDecimal("550.00"))
   end
 
+  # A contractor check has no tax rows, but the deductions withheld from it
+  # print on both stubs, as on the earnings statement, so the summary adds up.
+  describe "contractor paychecks" do
+    let(:contractor) do
+      create(:employee, :contractor, company: company, first_name: "Reed", last_name: "Sample",
+        address_line1: "9 Test Ave", city: "Hagatna", state: "GU", zip: "96910")
+    end
+    let(:loan_field) do
+      PayrollFieldDefinition.create!(company: company, name: "Truck loan", kind: "deduction",
+        tax_treatment: "post_tax_deduction", category: "loan", amount_type: "fixed")
+    end
+
+    let!(:tax_table) { create(:tax_table) }
+    let(:draft_period) { create(:pay_period, company: company) }
+
+    # Calculated as payroll would be: the loan field mirrors into a deduction
+    # row, the custom deduction stays on the item, and net is gross less both.
+    def contractor_check(loan: nil, custom: nil)
+      if loan
+        EmployeePayrollField.create!(employee: contractor, payroll_field_definition: loan_field, amount: loan, active: true)
+      end
+      item = create(:payroll_item, pay_period: draft_period, employee: contractor, company: company,
+        employment_type: "contractor", salary_override: 2_500,
+        custom_deductions: custom ? [ { "label" => "Tool rental", "amount" => custom } ] : [])
+      item.calculate!
+      item.update!(check_number: "1043")
+      item.reload
+    end
+
+    def amount(text)
+      BigDecimal(text.delete(","))
+    end
+
+    def expect_summary_to_reconcile!(payload, gross:, deductions:, net:)
+      summary = payload.fetch("summary")
+      expect(summary.values_at("gross", "taxes", "deductions", "net_pay")).to eq([ gross, "0.00", deductions, net ])
+      expect(amount(summary["gross"]) - amount(summary["taxes"]) - amount(summary["deductions"])).to eq(amount(summary["net_pay"]))
+    end
+
+    {
+      "bottom_check" => :generate,
+      "top_check" => :generate,
+      "bottom_check rehearsal preview" => :generate_rehearsal_preview,
+      "bottom_check void copy" => :generate_voided
+    }.each do |layout, render|
+      it "prints the withheld deductions on both stubs of a #{layout} so total pay less deductions is net pay" do
+        company.update!(check_stock_type: layout.split.first)
+        item = contractor_check(loan: 60)
+        generator = described_class.new(item)
+        payload = generator.render_input_payload
+
+        expect(payload.fetch("tax_rows")).to eq([])
+        expect(payload.fetch("deduction_rows").first).to eq([ "Truck loan", "60.00", "60.00" ])
+        expect(payload.fetch("deduction_rows").last.map { |cell| cell.fetch(:content) }).to eq([ "TOTAL", "60.00", "60.00" ])
+        expect_summary_to_reconcile!(payload, gross: "2,500.00", deductions: "60.00", net: "2,440.00")
+
+        text = PDF::Reader.new(StringIO.new(generator.public_send(render))).pages.map(&:text).join("\n")
+        expect(text.scan("Truck loan").size).to eq(2)
+        expect(text).to include("2,500.00", "2,440.00")
+        expect(text).not_to include("Social Security")
+      end
+    end
+
+    it "prints payroll field and custom deductions together" do
+      item = contractor_check(loan: 60, custom: 15)
+      payload = described_class.new(item).render_input_payload
+
+      expect(payload.fetch("deduction_rows").map(&:first)).to include("Truck loan", "Tool rental")
+      expect_summary_to_reconcile!(payload, gross: "2,500.00", deductions: "75.00", net: "2,425.00")
+    end
+
+    it "prints no deduction rows and net equal to total pay when nothing was withheld" do
+      item = contractor_check
+      generator = described_class.new(item)
+      payload = generator.render_input_payload
+
+      expect(payload.fetch("tax_rows")).to eq([])
+      expect(payload.fetch("deduction_rows")).to eq([])
+      expect_summary_to_reconcile!(payload, gross: "2,500.00", deductions: "0.00", net: "2,500.00")
+      expect(PDF::Reader.new(StringIO.new(generator.generate)).pages.map(&:text).join("\n")).to include("2,500.00")
+    end
+  end
+
   describe "captured prior-period work on paper stubs" do
     include PriorPeriodEarningsFixture
 

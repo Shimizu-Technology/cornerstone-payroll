@@ -51,7 +51,8 @@ module YearEnd
     # The 1099 decision, 1099 payee items and the 1099 sign-off never hold up
     # the W-2s.
     FORM_1099_ONLY_CODES = %w[FORM_1099_FILER_NOT_CHOSEN PAYEE_DETAILS_MISSING PAYEE_W9_MISSING PAYEES_UNAVAILABLE
-                              PAYEE_IDENTITY_UNRESOLVED PAYEE_DUPLICATE_TIN FORM_1099_NOT_MARKED_READY].freeze
+                              PAYEE_IDENTITY_UNRESOLVED PAYEE_DUPLICATE_TIN PAYEE_TIN_MISMATCH PAYEE_TIN_MATCH_UNAVAILABLE
+                              FORM_1099_NOT_MARKED_READY].freeze
     # Employer items only the W-2 filing needs; they never hold up the 1099s.
     W2_ONLY_EMPLOYER_CODES = %w[EMPLOYER_CONTACT_NAME_MISSING EMPLOYER_EFILE_INVALID].freeze
     # Expected preflight notices for demo identifiers and placeholder names.
@@ -145,9 +146,17 @@ module YearEnd
       end.map do |problem|
         field = if problem[:code].in?(%i[address_missing address_invalid state_invalid])
           "address"
+        elsif problem[:code] == :address_too_long
+          "ssa_address"
         end
-        issue("EMPLOYER_EFILE_INVALID", problem[:message], field: field)
-      end
+        issue("EMPLOYER_EFILE_INVALID", problem[:message], field: field, **problem.slice(:address_line))
+      end + wage_base_config_issues
+    end
+
+    # A stored Social Security wage base that differs from the published SSA value is a visible blocker.
+    def wage_base_config_issues
+      problem = Efw2W2GuGenerator.stored_wage_base_problem(year)
+      problem ? [ issue("EMPLOYER_EFILE_INVALID", problem[:message]) ] : []
     end
 
     def employer_ein_issues
@@ -188,6 +197,10 @@ module YearEnd
         employee = employees_by_id[problem[:employee_id]]
         if company.demo? && problem[:code] == :employee_name_invalid && employee&.first_name == "Employee" && employee.last_name.to_s.match?(/\A\d+\z/)
           next issue("DEMO_PLACEHOLDER_NAME_EXPECTED", "Expected demo e-file preflight error: #{message}.", employee_id: employee.id, expected_for_demo: true)
+        end
+
+        if problem[:code] == :address_too_long
+          next issue("EMPLOYEE_EFILE_INVALID", message, employee_id: problem[:employee_id], field: "ssa_address", address_line: problem[:address_line])
         end
 
         issue("EMPLOYEE_EFILE_INVALID", message, employee_id: problem[:employee_id])
@@ -390,6 +403,8 @@ module YearEnd
         data: {
           name: company.name, ein: company.ein,
           address_line1: company.address_line1, address_line2: company.address_line2,
+          ssa_address_line1: company.ssa_address_line1, ssa_address_line2: company.ssa_address_line2,
+          efile_address_changes: efile_preflight? ? Efw2Formatting.filing_address_changes(company) : [],
           city: company.city, state: company.state, zip: company.zip,
           phone: company.phone, email: company.email,
           filing_contact_name: company.filing_contact_name, kind_of_employer: company.kind_of_employer, employment_code: company.employment_code, establishment_number: company.establishment_number
@@ -460,6 +475,32 @@ module YearEnd
         issue("PAYEE_DUPLICATE_TIN", "#{group.map(&:full_name).to_sentence} have the same TIN, so they would get #{group.length} separate 1099s. " \
                                     "Correct the wrong TIN, or ask for help combining the records.", employee_id: group.first.id, employee_ids: group.map(&:id))
       end
+      # IRS TIN Matching (onboarding spec v5 §8.1): a recorded mismatch for the
+      # current name and TIN blocks the 1099 sign-off, and so do recorded
+      # results that can't be compared right now (one may be a mismatch).
+      # "Not checked" is only a warning, listed while form requests are on for
+      # this client. One query for every payee (TinMatchStatus.for_many).
+      tin_statuses = if files?("form_1099")
+        by_id = TinMatchStatus.for_many(reportable_contractors)
+        reportable_contractors.index_with { |employee| by_id.fetch(employee.id) }
+      else
+        {}
+      end
+      issues += tin_statuses.filter_map do |employee, status|
+        case status
+        when "mismatch"
+          issue("PAYEE_TIN_MISMATCH", "The IRS said #{employee.full_name}'s name and TIN don't match. Get a corrected W-9, " \
+                                      "apply it, then record a new IRS check.", employee_id: employee.id)
+        when "unavailable"
+          issue("PAYEE_TIN_MATCH_UNAVAILABLE", "#{employee.full_name}'s IRS TIN check results can't be read right now, so " \
+                                               "the 1099s can't be signed off. Ask for help; nothing needs to change on the record.",
+                employee_id: employee.id)
+        end
+      end
+      tin_not_checked = if ModuleSwitch.on?(company, ModuleSwitch::FORM_REQUESTS_KEY)
+        tin_statuses.select { |_employee, status| status == "not_checked" }.keys
+          .map { |employee| { employee_id: employee.id, name: employee.full_name } }
+      end
       issues << issue("PAYEES_UNAVAILABLE", @contractor_error) if files?("form_1099") && !contractors_available?
 
       has_actionable_issues = issues.any? { |entry| !entry[:code].in?(DEMO_EXPECTED_CODES) }
@@ -475,8 +516,10 @@ module YearEnd
             { employee_id: employee.id, name: employee.full_name, edit_path: "/companies/#{company.id}/employees/#{employee.id}/edit" }
           end,
           duplicate_tins: duplicates.map { |group| group.map { |employee| { employee_id: employee.id, name: employee.full_name } } },
+          **(tin_not_checked ? { tin_not_checked: tin_not_checked } : {}),
           link_candidates: files?("form_1099") ? link_candidates(payees + smaller) : [],
           linked_checks: files?("form_1099") ? linked_check_groups : [],
+          efile_address_changes: efile_address_changes,
           w2_employee_count: files?("w2_gu") ? w2_employees.size : 0,
           contractor_count: files?("form_1099") && contractors_available? ? reportable_contractors.size : 0,
           contractor_error: @contractor_error
@@ -599,6 +642,26 @@ module YearEnd
     def contractors_available?
       reportable_contractors
       @contractor_error.nil?
+    end
+
+    # W-2 employees whose e-file street lines differ from the stored address:
+    # USPS-abbreviated to fit, or replaced by an Address for SSA filing.
+    def efile_address_changes
+      return [] unless efile_preflight?
+
+      w2_employees.filter_map do |employee|
+        changes = Efw2Formatting.filing_address_changes(employee)
+        next if changes.empty?
+
+        {
+          employee_id: employee.id,
+          name: employee.full_name,
+          changes: changes,
+          ssa_address_line1: employee.ssa_address_line1,
+          ssa_address_line2: employee.ssa_address_line2,
+          edit_path: "/companies/#{company.id}/employees/#{employee.id}/edit"
+        }
+      end
     end
 
     def person_row(employee, w2:)
@@ -1115,6 +1178,8 @@ module YearEnd
     end
 
     def wage_filing_documents(final, unavailable)
+      # The EFW2 file and W-3SS template are 2026-only until the TY2027 layout is verified (see form_1099_filing_documents).
+      unavailable ||= "Only tax year 2026 is supported" unless year == 2026
       confirmation = "Test file only — review it, but don't upload it as your filing."
       [
         {

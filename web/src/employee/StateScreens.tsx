@@ -1,10 +1,17 @@
-import { useEffect, useRef, type ReactElement, type ReactNode } from 'react';
-import { CircleAlert, LoaderCircle, Lock, Power, RefreshCw, ShieldCheck, Timer, WifiOff, type LucideIcon } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { CircleAlert, LoaderCircle, Lock, Power, RefreshCw, ShieldCheck, Timer, UserX, WifiOff, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import {
+  SECOND_FACTOR_REVERIFICATION_HINT,
+  tokenShowsSecondFactorNotEnrolled,
+  tokenShowsUnfinishedSecondFactor,
+  waitForSecondFactorToken,
+} from '@/lib/secondFactorSession';
+import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError, StepUpRequiredError } from './api';
 import { askManager } from './brand';
-import { useBrand } from './contexts';
+import { useBrand, useEmployeeAuth } from './contexts';
 import { useDocumentTitle } from './hooks';
-import { SECURITY_PATH } from './security';
+import { SECURITY_PATH } from './routing';
 import { EmpButton, EmpButtonLink } from './ui';
 
 function StateIcon({ icon: Icon, tone = 'neutral' }: { icon: LucideIcon; tone?: 'neutral' | 'bad' }): ReactElement {
@@ -119,6 +126,14 @@ export function RateLimitedState(actions: StateActions): ReactElement {
   );
 }
 
+export function TemporarilyUnavailableState(actions: StateActions): ReactElement {
+  return (
+    <InlineState icon={CircleAlert} title="Temporarily unavailable" {...actions}>
+      <p>{EMPLOYEE_APP_UNAVAILABLE_MESSAGE}</p>
+    </InlineState>
+  );
+}
+
 /** A full-screen message outside the shell: the app is off, or access has ended. */
 function FullScreenState({ icon, title, children, actions, focusHeading = false }: {
   icon: LucideIcon;
@@ -173,10 +188,11 @@ export function SignInLoadErrorScreen(): ReactElement {
   );
 }
 
-export function UnavailableScreen({ onRetry, onSignOut }: { onRetry?: () => void; onSignOut?: () => void }): ReactElement {
+export function UnavailableScreen({ onRetry, onSignOut, staffConsoleUrl }: { onRetry?: () => void; onSignOut?: () => void; staffConsoleUrl?: string | null }): ReactElement {
   const brand = useBrand();
   return (
     <FullScreenState icon={Power} title="The employee app isn't available right now" actions={<>
+      {staffConsoleUrl && <a href={staffConsoleUrl} className="emp-btn emp-btn-primary emp-btn-block">Open staff console</a>}
       {onRetry && (
         <EmpButton block onClick={onRetry}>
           <RefreshCw aria-hidden="true" className="size-6" />
@@ -187,6 +203,31 @@ export function UnavailableScreen({ onRetry, onSignOut }: { onRetry?: () => void
     </>}>
       <p className="emp-lead">Your pay stubs still come the usual way.</p>
       <p className="text-neutral-600">{askManager(brand, 'Questions about your pay? Ask your manager')}</p>
+    </FullScreenState>
+  );
+}
+
+export function UnlinkedAccountScreen({ onRetry, onSignOut, staffConsoleUrl }: { onRetry?: () => void; onSignOut?: () => void; staffConsoleUrl?: string | null }): ReactElement {
+  const brand = useBrand();
+  return (
+    <FullScreenState icon={UserX} title="This login isn't connected here" actions={<>
+      {staffConsoleUrl && <a href={staffConsoleUrl} className="emp-btn emp-btn-primary emp-btn-block">Open staff console</a>}
+      {onSignOut && <EmpButton block onClick={onSignOut}>Sign out</EmpButton>}
+      {onRetry && (
+        <EmpButton block variant="quiet" onClick={onRetry}>
+          <RefreshCw aria-hidden="true" className="size-6" />
+          Try again
+        </EmpButton>
+      )}
+    </>}>
+      <p className="emp-lead">
+        {brand.isFallback
+          ? "This login isn't connected to a worker account."
+          : `This login isn't connected to a worker at ${brand.name}.`}
+      </p>
+      <p className="text-neutral-600">
+        Ask your manager for an invite to connect your account, or sign out to use a different login.
+      </p>
     </FullScreenState>
   );
 }
@@ -205,40 +246,129 @@ export function AccessEndedScreen({ onSignOut }: { onSignOut: () => void }): Rea
   );
 }
 
+/** What the two-step screens already did on their own, kept by the parent so a remount can't repeat it. */
+export interface TwoStepAuto {
+  /** The verify prompt opened by itself once. */
+  verify: boolean;
+  /** A just-finished setup was picked up and tried again once. */
+  setup: boolean;
+}
+
 /**
  * The API wants two-step sign-in before it shows pay (MfaEnforceable, every
  * login once REQUIRE_MFA is on). Never "access ended".
  * - setup (mfa_enrollment_required): the login has no second step yet; set it
- *   up on Sign-in & security, then try again.
- * - verify (mfa_required): it has one, but this sign-in didn't use it; sign in
- *   again. That's also where a login lands right after setting one up, since
- *   the sign-in it set it up from didn't use it.
+ *   up on Sign-in & security. Back here with it set up, it tries again by
+ *   itself (with a fresh token), which lands on verify.
+ * - verify (mfa_required): it has one, but this sign-in didn't use it. Clerk's
+ *   "verify it's you" prompt opens by itself, then it tries again.
  */
-export function TwoStepScreen({ kind, onRetry, onSignOut }: { kind: 'setup' | 'verify'; onRetry: () => void; onSignOut: () => void }): ReactElement {
-  const brand = useBrand();
-  if (kind === 'setup') {
-    return (
-      <FullScreenState icon={ShieldCheck} title="Set up two-step sign-in" actions={<>
-        <EmpButtonLink block to={SECURITY_PATH}>Set up two-step sign-in</EmpButtonLink>
-        <EmpButton block variant="secondary" onClick={onRetry}>I've set it up, try again</EmpButton>
-        <EmpButton block variant="quiet" onClick={onSignOut}>Sign out</EmpButton>
-      </>}>
-        <p className="emp-lead">Your account needs a second sign-in step, like a code from an app, before it can show pay.</p>
-        <p className="text-neutral-700">
-          Set it up on the next screen. When you're done, come back and try again. You may be asked to sign out and sign
-          in once more with your new code.
-        </p>
-        <p className="text-neutral-600">{askManager(brand, 'Need help? Ask your manager')}</p>
-      </FullScreenState>
-    );
-  }
+export function TwoStepScreen({ kind, onRetry, onSignOut, auto }: {
+  kind: 'setup' | 'verify';
+  onRetry: () => void;
+  onSignOut: () => void;
+  auto?: TwoStepAuto;
+}): ReactElement {
+  if (kind === 'setup') return <SetUpTwoStepScreen onRetry={onRetry} onSignOut={onSignOut} auto={auto} />;
+  return <VerifyTwoStepScreen onVerified={onRetry} onSignOut={onSignOut} auto={auto} />;
+}
+
+function TroubleLink({ onSignOut, disabled = false }: { onSignOut: () => void; disabled?: boolean }): ReactElement {
   return (
-    <FullScreenState icon={ShieldCheck} title="Complete two-step sign-in" actions={<>
-      <EmpButton block onClick={onSignOut}>Sign out and sign in again</EmpButton>
-      <EmpButton block variant="quiet" onClick={onRetry}>Try again</EmpButton>
+    <EmpButton block variant="quiet" onClick={onSignOut} disabled={disabled}>Having trouble? Sign out and start over</EmpButton>
+  );
+}
+
+function SetUpTwoStepScreen({ onRetry, onSignOut, auto }: { onRetry: () => void; onSignOut: () => void; auto?: TwoStepAuto }): ReactElement {
+  const brand = useBrand();
+  const { secondStepSetUp, getToken } = useEmployeeAuth();
+
+  // A fresh token carries the new setup; the cached one may not, and Clerk can
+  // take a moment to put a just-added phone in the token, so try a few times.
+  const retryFresh = useCallback((): void => {
+    const settled = (token: string | null): boolean => !tokenShowsSecondFactorNotEnrolled(token);
+    void waitForSecondFactorToken(() => getToken({ fresh: true }).catch(() => null), undefined, settled)
+      .catch(() => false)
+      .then(() => onRetry());
+  }, [getToken, onRetry]);
+
+  useEffect(() => {
+    if (!secondStepSetUp || !auto || auto.setup) return;
+    auto.setup = true;
+    retryFresh();
+  }, [secondStepSetUp, auto, retryFresh]);
+
+  return (
+    <FullScreenState icon={ShieldCheck} title="Set up two-step sign-in to keep your pay secure" actions={<>
+      <EmpButtonLink block to={SECURITY_PATH}>Set up now</EmpButtonLink>
+      <EmpButton block variant="secondary" onClick={retryFresh}>I've set it up</EmpButton>
+      <TroubleLink onSignOut={onSignOut} />
     </>}>
-      <p className="emp-lead">This account uses two-step sign-in. Sign in again and finish the second step to see your pay.</p>
-      <p className="text-neutral-600">{askManager(brand, 'Need help? Ask your manager')}</p>
+      <p className="emp-lead">Choose text codes on your mobile phone or an authenticator app (like Apple Passwords, Google Authenticator, or 1Password).</p>
+      <p className="text-neutral-700">Tap Set up now, open Two-step verification, and choose SMS code or Authenticator application.</p>
+      <p className="text-neutral-700">Copy or print your backup codes, and keep them somewhere safe.</p>
+      <p className="text-neutral-700">When you're done, tap Done and enter a code to finish signing in.</p>
+      <p className="text-neutral-600">{askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}</p>
+    </FullScreenState>
+  );
+}
+
+function VerifyTwoStepScreen({ onVerified, onSignOut, auto }: { onVerified: () => void; onSignOut: () => void; auto?: TwoStepAuto }): ReactElement {
+  const brand = useBrand();
+  const { stepUp, getToken } = useEmployeeAuth();
+  const [verifying, setVerifying] = useState(false);
+  // 'unfinished': the API still refused after the prompt; 'other': anything
+  // else, most often the connection.
+  const [failure, setFailure] = useState<'unfinished' | 'other' | null>(null);
+
+  const verifyNow = useCallback(async (): Promise<void> => {
+    setVerifying(true);
+    setFailure(null);
+    let asked = false;
+    try {
+      // The first attempt only asks for the prompt: this sign-in is known to
+      // lack the second step. After it, a fresh token must show it before the
+      // API is asked again; stepUp retries a few times while Clerk catches up.
+      await stepUp(async () => {
+        if (!asked) {
+          asked = true;
+          throw new StepUpRequiredError(SECOND_FACTOR_REVERIFICATION_HINT);
+        }
+        if (tokenShowsUnfinishedSecondFactor(await getToken({ fresh: true }))) {
+          throw new StepUpRequiredError(SECOND_FACTOR_REVERIFICATION_HINT);
+        }
+      });
+    } catch (error) {
+      setVerifying(false);
+      if (!(error instanceof StepUpCancelledError)) {
+        setFailure(error instanceof EmployeeApiError && error.status === 403 ? 'unfinished' : 'other');
+      }
+      return;
+    }
+    onVerified();
+  }, [stepUp, getToken, onVerified]);
+
+  useEffect(() => {
+    if (!auto || auto.verify) return;
+    auto.verify = true;
+    void verifyNow();
+  }, [auto, verifyNow]);
+
+  return (
+    <FullScreenState icon={ShieldCheck} title="One more step to keep your pay secure" actions={<>
+      <EmpButton block onClick={() => { void verifyNow(); }} disabled={verifying} aria-busy={verifying}>
+        {verifying ? 'Verifying…' : 'Verify now'}
+      </EmpButton>
+      <TroubleLink onSignOut={onSignOut} disabled={verifying} />
+    </>}>
+      <p className="emp-lead" role="status">
+        {failure === 'unfinished'
+          ? 'That didn’t finish signing in. Tap Verify now to try again, or sign out and start over below.'
+          : failure === 'other'
+            ? 'That didn’t finish signing in. Check your internet connection, then tap Verify now.'
+            : 'Tap Verify now to finish signing in.'}
+      </p>
+      <p className="text-neutral-600">{askManager(brand, 'Lost your phone? Use a backup code, or ask your manager')}</p>
     </FullScreenState>
   );
 }

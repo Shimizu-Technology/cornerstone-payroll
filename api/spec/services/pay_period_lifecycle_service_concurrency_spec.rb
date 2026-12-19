@@ -86,6 +86,8 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
   end
 
   it "does not deadlock commit against the check-number worksheet" do
+    # Renumbers below the next check number, so no counter confirmation is asked.
+    company.update_columns(next_check_number: 3000)
     commit_at_check_assignment, release_commit = pause_commit_at_check_assignment
     worksheet_at_company_lock = observe_worksheet_company_lock
     results = Queue.new
@@ -93,7 +95,7 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
     commit_thread = lifecycle_thread(results, :commit!)
     commit_at_check_assignment.pop
     worksheet_thread = check_number_worksheet_thread(results)
-    worksheet_at_company_lock.pop
+    Timeout.timeout(10) { worksheet_at_company_lock.pop }
     release_commit << true
     [ commit_thread, worksheet_thread ].each { |thread| Timeout.timeout(10) { thread.join } }
 
@@ -252,8 +254,8 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
     delivery = Thread.new do
       Thread.current[:delivery_race] = true
       ActiveRecord::Base.connection_pool.with_connection do
-        PayrollItem.find(payroll_item.id).mark_delivered!(user: User.find(actor.id),
-          delivered_on: PayrollBusinessClock.today, delivery_method: "hand_delivery", attestation: true)
+        PayrollItem.find(payroll_item.id).mark_delivered!(expected_fingerprint: PayrollItem.find(payroll_item.id).issue_fingerprint, expected_check_number: payroll_item.check_number, expected_net_pay: payroll_item.net_pay, user: User.find(actor.id),
+          delivered_on: PayrollItem.find(payroll_item.id).pay_period.pay_date, delivery_method: "hand_delivery", attestation: true)
         results << [ :ok, :delivered ]
       rescue StandardError => e
         results << [ :error, e ]
@@ -300,7 +302,7 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
           attachment_backend_pid << ActiveRecord::Base.connection.select_value("SELECT pg_backend_pid()")
           session = ActionDispatch::Integration::Session.new(Rails.application)
           session.patch "/api/v1/admin/non_employee_checks/#{payment.id}",
-            params: { non_employee_check: { pay_period_id: pay_period.id } }, as: :json
+            params: { **reviewed_check_params(payment), non_employee_check: { pay_period_id: pay_period.id } }, as: :json
           results << [ :ok, session.response.status ]
         rescue StandardError => e
           results << [ :error, e ]
@@ -405,11 +407,12 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
     [ commit_at_check_assignment, release_commit ]
   end
 
+  # The worksheet reaches the company lock through the check write lock.
   def observe_worksheet_company_lock
     worksheet_at_company_lock = Queue.new
-    allow_any_instance_of(Company).to receive(:lock!).and_wrap_original do |original, *args|
+    allow(CheckWriteLock).to receive(:lock!).and_wrap_original do |original, **kwargs|
       worksheet_at_company_lock << true if Thread.current[:check_number_worksheet]
-      original.call(*args)
+      original.call(**kwargs)
     end
     worksheet_at_company_lock
   end
@@ -464,7 +467,7 @@ RSpec.describe PayPeriodLifecycleService, :postgres_concurrency, type: :service 
     EmployeeCompensationChange.where(employee_id: employee_id).delete_all
     Employee.where(id: employee_id).delete_all
     Department.where(id: department.id).delete_all
-    AuditLog.where(company_id: company_id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company_id).delete_all }
     User.where(id: actor.id).delete_all
     Company.where(id: company_id).delete_all
     Organization.where(id: organization.id).delete_all

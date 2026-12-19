@@ -70,7 +70,7 @@ class W4EmployeeEntries
       validate_credit_total!(entries) unless entries["exempt_intent"]
     when "exempt"
       invalid!("Choose whether you claim exemption from withholding.") unless changes.key?("withholding_exempt")
-      invalid!("Nonresident aliens cannot claim exemption from withholding on Form W-4.") if entries["nonresident_alien"] && entries["withholding_exempt"]
+      invalid!("Under Notice 1392, nonresident aliens cannot claim exemption from withholding on Form W-4.") if entries["nonresident_alien"] && entries["withholding_exempt"]
       entries["exempt_intent"] = entries["withholding_exempt"]
     when "review"
       validate_identity!(entries)

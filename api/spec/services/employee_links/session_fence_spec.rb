@@ -30,6 +30,34 @@ RSpec.describe EmployeeLinks::SessionFence do
     expect(clerk).not_to have_received(:fetch_session)
   end
 
+  it "fences a dual-role time supervisor on the employee app and PhoneClock too" do
+    supervisor = build(:user, role: :time_supervisor, clerk_id: "user_riley", deactivated_at: closed_at)
+    allow(clerk).to receive(:fetch_session).with("sess_now")
+      .and_return(session(closed_at - 1.minute))
+
+    expect(described_class.fenced?(supervisor, payload, clerk: clerk)).to be(true)
+
+    verified = SharedIdentity::SessionFence::Evaluation.new(
+      fenced: false, user_id: supervisor.id, deactivated_at: closed_at,
+      session_created_at: closed_at - 1.minute, session_id: "sess_now"
+    )
+    expect(described_class.fenced_for_locked_user?(supervisor, verified_session: verified)).to be(true)
+  end
+
+  it "fences a tax_only login on the employee app, PhoneClock, and TimeOnly too" do
+    tax_staff = build(:user, role: :tax_only, organization: build(:organization), company: nil, clerk_id: "user_riley", deactivated_at: closed_at)
+    allow(clerk).to receive(:fetch_session).with("sess_now")
+      .and_return(session(closed_at - 1.minute))
+
+    expect(described_class.fenced?(tax_staff, payload, clerk: clerk)).to be(true)
+
+    verified = SharedIdentity::SessionFence::Evaluation.new(
+      fenced: false, user_id: tax_staff.id, deactivated_at: closed_at,
+      session_created_at: closed_at - 1.minute, session_id: "sess_now"
+    )
+    expect(described_class.fenced_for_locked_user?(tax_staff, verified_session: verified)).to be(true)
+  end
+
   describe "the clock-skew allowance" do
     let(:allowance) { described_class::SESSION_SKEW_ALLOWANCE }
 
@@ -117,5 +145,44 @@ RSpec.describe EmployeeLinks::SessionFence do
     allow(clerk).to receive(:fetch_session).with("sess_now").and_return(session(closed_at + 1.hour, user_id: "user_other"))
     other = build(:user, role: :portal_employee, clerk_id: "user_other", deactivated_at: closed_at)
     expect(described_class.fenced?(other, payload.merge("sub" => "user_other"), clerk: clerk)).to be(false)
+  end
+
+  describe ".fenced_for_locked_user?" do
+    let(:persisted_login) { build(:user, id: 42, role: :portal_employee, clerk_id: "user_riley", deactivated_at: nil) }
+
+    it "rejects an in-flight request without calling Clerk when deactivated_at appears or advances after auth" do
+      allow(clerk).to receive(:fetch_session)
+
+      auth_eval = described_class.evaluate(persisted_login, payload, clerk: clerk)
+      expect(auth_eval.fenced).to be(false)
+      expect(clerk).not_to have_received(:fetch_session)
+
+      # Unchanged nil generation stays allowed.
+      expect(described_class.fenced_for_locked_user?(persisted_login, verified_session: auth_eval)).to be(false)
+
+      # After deactivation+reactivation, deactivated_at is now populated: reject without calling Clerk.
+      persisted_login.deactivated_at = closed_at
+      expect(described_class.fenced_for_locked_user?(persisted_login, verified_session: auth_eval)).to be(true)
+      expect(clerk).not_to have_received(:fetch_session)
+    end
+
+    it "allows a preverified fresh session on the same deactivation generation and rejects if generation advances" do
+      persisted_login.deactivated_at = closed_at
+      allow(clerk).to receive(:fetch_session).with("sess_now").and_return(session(closed_at + 10.minutes))
+
+      auth_eval = described_class.evaluate(persisted_login, payload, clerk: clerk)
+      expect(auth_eval.fenced).to be(false)
+      expect(described_class.fenced_for_locked_user?(persisted_login, verified_session: auth_eval)).to be(false)
+
+      # Advancing deactivated_at to a newer closure fences even a previously eligible session.
+      persisted_login.deactivated_at = closed_at + 20.minutes
+      expect(described_class.fenced_for_locked_user?(persisted_login, verified_session: auth_eval)).to be(true)
+      expect(clerk).to have_received(:fetch_session).once
+    end
+
+    it "fails closed when no preverified evaluation was passed for a user with deactivated_at" do
+      persisted_login.deactivated_at = closed_at
+      expect(described_class.fenced_for_locked_user?(persisted_login, verified_session: nil)).to be(true)
+    end
   end
 end

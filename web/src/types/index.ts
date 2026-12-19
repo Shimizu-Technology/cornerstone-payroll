@@ -33,9 +33,35 @@ export interface Department {
 // User & Auth
 // ----------------
 
-export type UserRole = 'super_admin' | 'org_admin' | 'admin' | 'manager' | 'employee' | 'accountant' | 'client';
+export type UserRole = 'super_admin' | 'org_admin' | 'admin' | 'manager' | 'employee' | 'accountant' | 'client' | 'tax_only' | 'time_supervisor';
 /** A client portal login's access: Client manager (full) or Client viewer (read-only). */
 export type ClientAccessLevel = 'manager' | 'viewer';
+export type TaxStaffRole = 'admin' | 'employee';
+
+export interface ActiveTaxStaffAccessGrant {
+  id: number;
+  tax_role: TaxStaffRole;
+  tax_user_id: number | null;
+  status: 'active' | 'revoked';
+  granted_at: string | null;
+  updated_at?: string | null;
+}
+
+export interface TaxStaffAccessGrantRecord extends ActiveTaxStaffAccessGrant {
+  organization_id: number;
+  user_id: number;
+  user_email?: string | null;
+  user_name?: string | null;
+  user_role?: UserRole | null;
+  user_active?: boolean | null;
+  granted_by_id: number | null;
+  revoked_by_id: number | null;
+  revoked_at: string | null;
+  revocation_reason: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface AssignedCompanySummary {
   id: number;
@@ -64,6 +90,8 @@ export interface User {
   invite_email_status?: 'queued' | 'sent' | 'captured' | 'refused' | 'skipped' | 'failed' | null;
   invite_email_status_at?: string | null;
   can_recover_clerk_invitation?: boolean;
+  /** The signed-in admin may reset this person's two-step sign-in. */
+  can_reset_two_step?: boolean;
   invited_at?: string | null;
   invited_by_id?: number | null;
   invited_by_name?: string | null;
@@ -76,6 +104,8 @@ export interface User {
   practice_company_source_id?: number | null;
   /** Why the login's practice copy is closed (for example "archived"); null while it is open. */
   practice_copy_closed_reason?: string | null;
+  /** Active Cornerstone Tax staff access grant, if any. */
+  active_tax_staff_access_grant?: ActiveTaxStaffAccessGrant | null;
   created_at: string;
   updated_at: string;
 }
@@ -292,6 +322,218 @@ export interface PayPeriodPayrollFieldAssignment {
   skipped_reason?: string | null;
 }
 
+export type LoanDeductionSchedule = 'every_payday' | 'second_payday_of_month';
+export type LoanScheduleSlotStatus = 'scheduled' | 'not_scheduled' | 'collect_only' | 'needs_review' | 'blocked';
+export type LoanScheduleBlockedReason = 'already_recorded' | 'later_month_recorded' | 'missed_month' | 'duplicate_period';
+export type LoanScheduleDecisionType = 'scheduled_payday' | 'not_scheduled_payday' | 'take_missed_month' | 'collect_carried_on_run';
+
+export interface LoanCarriedOrigin {
+  pay_date: string;
+  amount: string | number;
+}
+
+export interface LoanScheduleMissedEntry {
+  month: string;
+  slot_pay_date: string;
+  amount: string | number;
+  covered: boolean;
+  decision_id?: number | null;
+}
+
+export interface LoanScheduleWarning {
+  code: 'carried_on_every_payday' | 'carried_not_eligible' | string;
+  message: string;
+}
+
+export interface LoanScheduleMonthHistoryEntry {
+  month: string;
+  slot_pay_date: string;
+  pay_period_id: number | null;
+  scheduled: string | number;
+  paid: string | number;
+  waived: string | number;
+  open: string | number;
+}
+
+export interface LoanScheduleLedgerEntry {
+  id: number;
+  entry_type: 'due' | 'payment' | 'payment_reversal' | 'waiver' | 'waiver_reversal' | string;
+  amount: string | number;
+  due_month: string | null;
+  slot_pay_date: string | null;
+  pay_period_id: number | null;
+  pay_date: string | null;
+  loan_transaction_id: number | null;
+  reason: string | null;
+  recorded_by: string | null;
+  created_at: string;
+}
+
+export interface EmployeeLoanScheduleDetail {
+  deduction_schedule: LoanDeductionSchedule;
+  switch_on: boolean;
+  carried_amount: string | number;
+  carried_from: LoanCarriedOrigin[];
+  next_scheduled_payday: string | null;
+  warnings: LoanScheduleWarning[];
+  months: LoanScheduleMonthHistoryEntry[];
+  entries: LoanScheduleLedgerEntry[];
+  can_manage?: boolean;
+}
+
+export interface LoanScheduleMonthPaydayRow {
+  period_end: string;
+  pay_on: string | null;
+  status: string;
+  pay_period_id?: number | null;
+  candidates?: string[];
+}
+
+export interface LoanScheduleYearEndInfo {
+  period_start: string;
+  period_end: string;
+  scheduled_on: string;
+  proposed_on: string;
+  closure: string;
+  question: string;
+}
+
+export interface LoanScheduleCardLoanRef {
+  employee_loan_id: number;
+  employee_id: number;
+  employee_name: string;
+  loan_name: string;
+}
+
+export interface LoanScheduleMissedCardLoan extends LoanScheduleCardLoanRef {
+  amount: string | number;
+  covered: boolean;
+  decision_id: number | null;
+}
+
+export type LoanScheduleRunCard =
+  | {
+      type: 'needs_review';
+      blocking: boolean;
+      answered_by_decision_id: number | null;
+      reason: string | null;
+      rows: LoanScheduleMonthPaydayRow[];
+      question: string;
+      message: string;
+      actions: string[];
+      uncreated_period_ends?: string[];
+      create_first?: string;
+      year_end?: LoanScheduleYearEndInfo;
+    }
+  | {
+      type: 'already_recorded';
+      blocking: boolean;
+      loans: LoanScheduleCardLoanRef[];
+      recorded_pay_period_id: number | null;
+      recorded_pay_date: string | null;
+      message: string;
+      actions: string[];
+    }
+  | {
+      type: 'later_month_recorded';
+      blocking: boolean;
+      loans: LoanScheduleCardLoanRef[];
+      recorded_pay_period_id: number | null;
+      recorded_pay_date: string | null;
+      message: string;
+      actions: string[];
+    }
+  | {
+      type: 'missed_month';
+      blocking: boolean;
+      month: string;
+      slot_pay_date: string;
+      message: string;
+      action_label: string;
+      loans: LoanScheduleMissedCardLoan[];
+      covers: Array<{ employee_loan_id: number; month: string }>;
+      actions: string[];
+    }
+  | {
+      type: 'duplicate_period';
+      blocking: boolean;
+      message: string;
+      duplicates: Array<{ period_end: string; pay_period_ids: number[] }>;
+    }
+  | {
+      type: 'calculation_error';
+      blocking: boolean;
+      message: string;
+    };
+
+export interface LoanScheduleDecisionRecord {
+  id: number;
+  pay_period_id?: number;
+  decision: LoanScheduleDecisionType;
+  covers: Array<{ employee_loan_id: number; month: string }>;
+  reason: string;
+  decided_by: string | null;
+  created_at: string;
+  revoked_at: string | null;
+  revoked_by: string | null;
+  revoke_reason: string | null;
+  applied?: boolean;
+}
+
+export interface LoanScheduleRunLine {
+  payroll_item_id: number;
+  employee_id: number;
+  employee_name: string;
+  employee_loan_id: number;
+  loan_name: string;
+  slot_status: LoanScheduleSlotStatus;
+  blocked_reason: LoanScheduleBlockedReason | null;
+  scheduled_amount: string | number;
+  missed: LoanScheduleMissedEntry[];
+  missed_amount: string | number;
+  carried_in: string | number;
+  carried_from: LoanCarriedOrigin[];
+  target: string | number;
+  taken: string | number | null;
+  calculated: boolean;
+  stale: boolean;
+}
+
+export interface LoanScheduleRunBoard {
+  enabled: boolean;
+  pay_period_id: number;
+  month: string;
+  payday_run: boolean;
+  editable: boolean;
+  can_manage: boolean;
+  slot: {
+    status: LoanScheduleSlotStatus;
+    basis: 'schedule' | 'staff_decision' | 'run_override';
+    decision_id: number | null;
+    blocked_reason: LoanScheduleBlockedReason | null;
+    calendar_status: string | null;
+    payday_position: number | null;
+    reason: string | null;
+    detail: Record<string, unknown>;
+    rows: LoanScheduleMonthPaydayRow[];
+  };
+  cards: LoanScheduleRunCard[];
+  collect: {
+    available: boolean;
+    active_decision_id: number | null;
+    applied: boolean;
+    carried: Array<{
+      employee_loan_id: number;
+      employee_name: string;
+      loan_name: string;
+      amount: string | number;
+    }>;
+  };
+  correction_notice: string | null;
+  decisions: LoanScheduleDecisionRecord[];
+  lines: LoanScheduleRunLine[];
+}
+
 export interface NamedLoanOption {
   employee_id: number;
   loan_id: number;
@@ -304,6 +546,18 @@ export interface NamedLoanOption {
   current_amount: number;
   mode: 'default' | 'override';
   requested_amount?: number | null;
+  deduction_schedule?: LoanDeductionSchedule;
+  slot_status?: LoanScheduleSlotStatus | null;
+  blocked_reason?: LoanScheduleBlockedReason | null;
+  line_scheduled_amount?: number | null;
+  carried_amount?: number | null;
+  carried_from?: LoanCarriedOrigin[];
+  missed?: LoanScheduleMissedEntry[];
+  missed_amount?: number | null;
+  target?: number;
+  taken?: number | null;
+  short?: number | null;
+  next_scheduled_payday?: string | null;
 }
 
 export interface PayPeriodPayrollFieldInputs {
@@ -499,8 +753,8 @@ export interface EmployeeDeliveryConsentsSummary {
   feature_enabled: boolean;
   paper_delivery_continues: boolean;
   items: EmployeeDeliveryConsentItem[];
-  /** How the company's active employees answered, per kind. */
-  company_counts?: Partial<Record<EmployeeDeliveryConsentItem['kind'], EmployeeDeliveryAnswerCounts>>;
+  /** How the company's active employees answered, per kind; null while the feature is off. */
+  company_counts?: Partial<Record<EmployeeDeliveryConsentItem['kind'], EmployeeDeliveryAnswerCounts>> | null;
 }
 
 export type EmployeeW4ElectionSource =
@@ -826,6 +1080,9 @@ export interface EmployeeFormData {
   w9_on_file?: boolean;
   address_line1?: string;
   address_line2?: string;
+  /** Address for SSA filing: replaces the stored line in the W-2 e-file only. */
+  ssa_address_line1?: string;
+  ssa_address_line2?: string;
   city?: string;
   state?: string;
   zip?: string;
@@ -841,12 +1098,42 @@ export interface EmployeeFormData {
 export type PayPeriodStatus = 'draft' | 'calculated' | 'approved' | 'committed' | 'retired_history';
 export type PayrollWageWarning = {
   key: string;
-  code: 'late_payday' | 'minimum_wage' | 'minimum_wage_unchecked';
+  code: 'late_payday' | 'minimum_wage' | 'minimum_wage_unchecked' | 'supplemental_standalone';
   message: string;
   review: { reason: string; owner: string; reviewed_at: string } | null;
 };
 
 export type PayRunPurpose = 'regular' | 'off_cycle_tips' | 'bonus' | 'commission' | 'correction' | 'final' | 'adjustment';
+
+export type SupplementalWithholdingMethod = 'flat_rate' | 'aggregate';
+
+// Issue #1057: how a bonus, commission, back-pay or off-cycle tips run withholds income tax.
+export interface PayPeriodSupplementalWithholding {
+  run_purpose: PayRunPurpose;
+  method_choice: boolean;
+  resolution: {
+    method: SupplementalWithholdingMethod;
+    source: string;
+    source_label: string;
+    since?: string | null;
+    reason?: string | null;
+    set_by?: string | null;
+    set_at?: string | null;
+  };
+  flat_rate?: string | null;
+  editable: boolean;
+  guam_confirmation: { confirmed: boolean; message: string };
+}
+
+export interface PayrollItemSupplementalWithholding {
+  method_used: 'flat_rate' | 'aggregate' | 'tips_combined' | 'standalone' | 'exempt' | 'regular_combined' | 'mandatory_only' | 'zero_wages';
+  requested_method: string;
+  warning?: string | null;
+  withholding: string;
+  mandatory_withholding: string;
+  lines: string[];
+  correction_entry?: boolean;
+}
 
 // CPR-71: Payroll correction lifecycle
 export type CorrectionStatus = 'voided' | 'correction';
@@ -1574,7 +1861,49 @@ export interface UnverifiedEmployeeChange {
   summary: string;
 }
 
+export interface PayRunWorksheetDraftPayloadEntry {
+  hours?: { regular?: number; overtime?: number; wage_rates?: PayrollItemWageRateHours[] };
+  salary_override?: number;
+  bonus?: number;
+  tips?: { amount: number; pool: string };
+  tips_paid_out?: number;
+  loan_deduction?: number;
+  named_loan_payments?: Record<string, { mode: 'default' | 'override'; amount?: number | null }>;
+  payroll_field_inputs?: Record<string, { mode: 'default' | 'override'; amount?: number | null; replace_request?: boolean }>;
+}
+
+export interface PayRunWorksheetDraftPayload {
+  employees: Record<string, PayRunWorksheetDraftPayloadEntry>;
+  additional_employee_ids: number[];
+}
+
+export interface PayRunWorksheetDraft {
+  payload: PayRunWorksheetDraftPayload;
+  lock_version: number;
+  pending: boolean;
+  updated_by_name: string | null;
+  updated_at: string | null;
+  base_calculation_fingerprint: string | null;
+}
+
+export interface PayRunWorksheetDraftState {
+  worksheet_revision: number;
+  worksheet_draft_enabled: boolean;
+  worksheet_draft: PayRunWorksheetDraft | null;
+}
+
 export interface PayPeriod {
+  // The schedule's nominal payday and why the payday rule moved it, when
+  // staff created or edited the period after the rule existed.
+  scheduled_pay_date?: string | null;
+  pay_date_shift_reason?: string | null;
+  // B-06 saved worksheet draft; absent from list payloads.
+  worksheet_revision?: number;
+  worksheet_draft_enabled?: boolean;
+  worksheet_draft?: PayRunWorksheetDraft | null;
+  hours_sources?: import('@/services/hours-source-choice').HoursSources | null;
+  native_hours_preview_available?: boolean;
+  native_time_pay_available?: boolean;
   rollback_review_required?: boolean;
   rollback_review_id?: string | null;
   can_retry_payroll_job?: boolean;
@@ -1614,6 +1943,7 @@ export interface PayPeriod {
   company_workweek_id?: number | null;
   compliance_warnings?: string[];
   wage_warnings?: PayrollWageWarning[] | null;
+  supplemental_withholding?: PayPeriodSupplementalWithholding | null;
   compensation_warnings?: string[];
   annual_fica_review_note?: string | null;
   annual_fica_review_path?: string | null;
@@ -1897,6 +2227,11 @@ export interface PayrollRateExplanation {
 }
 
 export interface PayrollItem {
+  hours_source_label?: string | null;
+  /** Regular and overtime hours came from certified hours; they change on the certified hours grid or after Reset. */
+  certified_hours?: boolean;
+  /** The worker has certified hours entered on this run (detail view only). */
+  certified_hours_entered?: boolean;
   pay_stub_available?: boolean;
   draft_earning_sources?: {
     custom_earnings?: string | null;
@@ -1971,6 +2306,7 @@ export interface PayrollItem {
   additional_withholding_override?: number | null;
   withholding_tax_adjustment?: number | null;
   withholding_tax_override?: number | null;
+  supplemental_withholding?: PayrollItemSupplementalWithholding | null;
   // Deductions
   retirement_payment?: number;
   roth_retirement_payment?: number;
@@ -2453,6 +2789,8 @@ export interface CheckPrintQueueItem {
   prepared_at: string | null;
   eligible: boolean;
   disabled_reason: string | null;
+  /** A standalone check's saved version, sent back with a check-number save. */
+  version?: string;
 }
 
 export interface CheckPrintQueueResponse {
@@ -2465,6 +2803,8 @@ export interface CheckPrintQueueResponse {
     printed: number;
     voided: number;
     check_stock_type: CheckStockType;
+    /** The client's next automatic check number; saving a number at or past it moves it forward, once confirmed. */
+    next_check_number: number;
     slot_count: number;
     printer_profile: {
       id: number;
@@ -2550,10 +2890,39 @@ export interface CheckSettings {
   active_printer_profile_id: number | null;
   active_printer_profile_name: string | null;
   active_printer_profile_lock_version: number | null;
+  /** Where the next check number came from: the highest number in use and the last recorded change. */
+  next_check_number_source?: NextCheckNumberSource;
+}
+
+export interface NextCheckNumberSource {
+  highest_used_check_number: string | null;
+  /** The number the next check number must stay above: issued, used or retired (voided, reissued, replaced). */
+  highest_blocked_check_number?: string | null;
+  highest_used_description: string | null;
+  highest_used_link: { path: string; label: string } | null;
+  last_change: {
+    at: string;
+    /** Only for staff who may read audit history. */
+    by?: string | null;
+    before: number | null;
+    after: number | null;
+    how: 'set_in_check_printing_setup' | 'confirmed_while_saving_a_check';
+    /** Only for staff who may read audit history. */
+    reason?: string | null;
+  } | null;
+}
+
+/** Confirms that saving check numbers may move the next check number from expected to confirmed. */
+export interface NextCheckNumberAdvanceConfirmation {
+  confirm_next_check_number_advance: true;
+  expected_next_check_number: number;
+  confirmed_next_check_number: number;
 }
 
 export type CheckRegisterSourceType = 'payroll_item' | 'non_employee_check';
-export type CheckPaymentStatus = 'unprepared' | 'prepared' | 'issued' | 'cleared' | 'replacement_required' | 'voided';
+export type CheckPaymentStatus = 'unprepared' | 'prepared' | 'issued' | 'cleared' | 'replacement_required' | 'voided'
+  // A paid catch-up check with no number: in the register, never reconcilable.
+  | 'not_reconcilable';
 
 export interface CheckReconciliationEvent {
   id: number;
@@ -2569,6 +2938,8 @@ export interface CheckReconciliationEvent {
 export interface CheckRegisterRow {
   source_type: CheckRegisterSourceType;
   source_id: number;
+  /** The payment's type for an other payment (GRT, vendor, ...); null for a paycheck. */
+  check_type?: NonEmployeeCheckType | null;
   pay_period_id: number | null;
   check_number: string;
   previous_check_numbers: string[];
@@ -2576,11 +2947,16 @@ export interface CheckRegisterRow {
   amount: string;
   register_date: string;
   status: CheckPaymentStatus;
-  reconciliation_status: 'reconciled' | 'outstanding' | 'action_required';
+  reconciliation_status: 'reconciled' | 'outstanding' | 'action_required' | 'not_reconcilable';
+  /** Planned until the check is issued; printed once printed but not yet issued. */
+  issue_state: 'planned' | 'printed' | 'issued';
+  issue_state_on: string | null;
   issued_on: string | null;
   issued_by: string | null;
   issuance_method: string | null;
   issuance_reference: string | null;
+  /** Recorded as paid through Catch up past payments, never printed here. */
+  issued_outside_app?: boolean;
   latest_reconciliation_event: CheckReconciliationEvent | null;
 }
 
@@ -2591,11 +2967,25 @@ export interface CheckRegister {
   summary: {
     count: number;
     amount: string;
+    /** Every check except voided ones: the total the page shows. */
+    active_amount?: string;
+    voided_count?: number;
     reconciled_count: number;
     outstanding_count: number;
     action_required_count: number;
     by_status: Record<CheckPaymentStatus, { count: number; amount: string }>;
   };
+  /** Present when a page was asked for: the summary still covers every matching row. */
+  pagination?: ListPagination;
+}
+
+/** One page of a server-paged list; total_count covers every match of its filters. */
+export interface ListPagination {
+  page: number;
+  per_page: number;
+  total_count: number;
+  total_pages: number;
+  next_page: number | null;
 }
 
 export interface CheckLayoutPageMetadata {
@@ -2881,6 +3271,8 @@ export interface EmployeeLoan {
   stopped_by_name?: string | null;
   status: LoanStatus;
   deduction_type_id?: number;
+  deduction_schedule?: LoanDeductionSchedule;
+  carried_amount?: string | number;
   notes?: string;
   created_at: string;
   updated_at: string;
@@ -2962,6 +3354,14 @@ export interface NonEmployeeCheck {
   confirmation_number?: string | null;
   payment_method: OutgoingPaymentMethod;
   paid_at?: string | null;
+  // Recorded through the paper-check catch-up: previews as a HISTORICAL RECORD.
+  caught_up?: boolean;
+  // The active catch-up. Its confirmed_by says who confirmed the payment;
+  // paid_by is then the staff member who recorded it.
+  catch_up?: { id: number; confirmed_by: 'client' | 'staff' } | null;
+  // A catch-up recorded it, even one reversed since: the server keeps the
+  // payment for that history, so it can be voided but not deleted.
+  catch_up_history?: boolean;
   paid_by_id?: number | null;
   paid_by_name?: string | null;
   liability_payment?: boolean;
@@ -2974,11 +3374,42 @@ export interface NonEmployeeCheck {
   void_reason?: string;
   voided_at?: string;
   check_status: string;
+  /** The page's one status vocabulary, worked out on the server. */
+  list_status?: PaymentListStatus;
+  /** Recorded through the catch-up without a print record. */
+  issued_outside_app?: boolean;
+  /** The pay run this payment came from. */
+  pay_period?: { id: number; start_date: string; end_date: string; pay_date: string } | null;
+  /** Who marked it printed, where the audit log has it. */
+  printed_by_name?: string | null;
+  /** Who paid, only when recorded proof establishes it. */
+  payer?: { kind: string; label: string; name: string } | null;
   edit_count?: number;
   created_by_id?: number;
   created_by_name?: string | null;
   created_at: string;
   updated_at: string;
+  /** The saved version (updated_at to the microsecond) sent back with what the page reviewed. */
+  version: string;
+}
+
+/**
+ * What a page shows for a standalone check it acts on: the number and the
+ * saved version. Print, check PDFs, vouchers, Mark Printed, Confirm Paid and
+ * edits send it back, and the server refuses (409 check_changed) if either
+ * moved since. Kept here, not in components/checks/checkChanged.ts, so the
+ * API client doesn't pull a checks component into the employee app.
+ */
+export type ReviewedCheck = Pick<NonEmployeeCheck, 'id' | 'check_number' | 'version'>;
+
+export type PaymentListStatus =
+  | 'draft' | 'prepared' | 'printed' | 'paid' | 'cleared' | 'replacement_needed' | 'superseded' | 'voided';
+
+/** A payments list page: the count and total cover the whole filtered set. */
+export interface PaymentListSummary {
+  count: number;
+  active_count: number;
+  active_amount: number;
 }
 
 export type PayrollLiabilityObligationStatus =
@@ -2999,6 +3430,7 @@ export interface PayrollLiabilityCenterObligation {
   period_end: string;
   pay_date: string;
   due_date?: string | null;
+  firm_date_from_draft_drt?: boolean;
   calculated_amount: number;
   prepared_amount: number;
   paid_amount: number;
@@ -3007,6 +3439,13 @@ export interface PayrollLiabilityCenterObligation {
   status: PayrollLiabilityObligationStatus;
   entry_ids: number[];
   categories: Array<{ category: string; amount: number; outstanding_amount?: number; unreserved_amount?: number }>;
+  /** Payments prepared or paid against it (not voided). */
+  payments?: Array<{
+    id: number; payable_to: string; check_number?: string | null; payment_method: OutgoingPaymentMethod;
+    payment_date?: string | null; paid_at?: string | null;
+    /** The Payments tab's status word for it. */
+    status: PaymentListStatus; amount: number;
+  }>;
 }
 
 export interface PayrollLiabilityCenterPayment {
@@ -3032,6 +3471,10 @@ export interface PayrollLiabilityCenterPayment {
 export interface PayrollLiabilityCenter {
   company_id: number;
   as_of: string;
+  /** False skips GET /admin/payroll_liability_center/estimates; true enables it and surfaces real 404s; omitted falls back for older APIs during web-first deploys. */
+  remittance_estimates_enabled?: boolean;
+  /** False skips GET /admin/remittance_recording; true enables it (or withdraw-only proof) and surfaces real 404s; omitted falls back for older APIs during web-first deploys. */
+  remittance_recording_enabled?: boolean;
   totals: {
     calculated_amount: number;
     prepared_amount: number;
@@ -3131,4 +3574,96 @@ export interface AirePaymentEvidenceReview {
   source_error?: string;
   resolution_access?: boolean;
   payment_resolutions?: ReportedPaymentResolution[];
+}
+
+// p2.10: whether a pay run's native time still matches what was approved or committed.
+export type PayrollSourceFreshnessState =
+  | 'not_applicable'
+  | 'awaiting_approval'
+  | 'awaiting_client_approval'
+  | 'fresh'
+  | 'covered'
+  | 'stale'
+  | 'unsealed';
+
+export interface PayrollSourceChange {
+  key: string;
+  kind: 'shift' | 'break' | 'correction' | 'review' | 'daily_record' | 'exception' | 'workweek';
+  label: string;
+  change: 'added' | 'changed' | 'removed';
+  employee_id: number | null;
+  employee_name: string | null;
+  work_date: string | null;
+}
+
+// A payroll that pays a late-correction plan: a later regular payroll, or a
+// corrective paycheck issued for this run.
+export interface PayrollLateCorrectionTarget {
+  id: number;
+  paying_path: 'next_regular_payroll' | 'corrective_paycheck';
+  start_date: string | null;
+  end_date: string | null;
+  pay_date: string | null;
+  status: string;
+  committed: boolean;
+  voided: boolean;
+}
+
+export interface PayrollLateCorrectionDisposition {
+  id: number;
+  paying_path: 'next_regular_payroll' | 'corrective_paycheck';
+  paying_path_label: string;
+  deliver_by: string;
+  reason: string;
+  approved_by_name: string | null;
+  approved_at: string;
+  target_pay_period_id: number | null;
+  target_pay_period?: PayrollLateCorrectionTarget | null;
+  delivered: boolean;
+  overdue?: boolean;
+  superseded?: boolean;
+  changes: PayrollSourceChange[];
+}
+
+export interface PayrollCorrectionAwaitingDelivery {
+  source: 'native_late_correction' | 'connected_time_tracking';
+  id: number;
+  disposition_id?: number;
+  label: string;
+  paying_path?: PayrollLateCorrectionDisposition['paying_path'];
+  paying_path_label?: string;
+  deliver_by?: string;
+  overdue?: boolean;
+  target_pay_period?: PayrollLateCorrectionTarget | null;
+  change_count?: number;
+  status?: 'pending' | 'error' | 'confirmed' | string;
+  employee_names: string[];
+}
+
+export interface PayrollSourceFreshness {
+  applies: boolean;
+  state: PayrollSourceFreshnessState;
+  code?: string | null;
+  message?: string;
+  stage?: 'staff_approval' | 'client_approval' | 'commit';
+  stage_label?: string;
+  commit_allowed?: boolean;
+  release_allowed?: boolean;
+  disposition_allowed?: boolean;
+  sealed_at?: string | null;
+  sealed_by_name?: string | null;
+  sealed_watermark_at?: string | null;
+  current_watermark_at?: string | null;
+  spanning_started_on?: string;
+  spanning_ended_on?: string;
+  material_ended_on?: string;
+  expected_source_digest?: string;
+  today?: string;
+  latest_deliver_by?: string;
+  paying_paths?: { key: PayrollLateCorrectionDisposition['paying_path']; label: string }[];
+  eligible_target_pay_periods?: PayrollLateCorrectionTarget[];
+  changes?: PayrollSourceChange[];
+  dispositions?: PayrollLateCorrectionDisposition[];
+  accepted_corrections_awaiting_delivery?: PayrollCorrectionAwaitingDelivery[];
+  awaiting_delivery_count?: number;
 }

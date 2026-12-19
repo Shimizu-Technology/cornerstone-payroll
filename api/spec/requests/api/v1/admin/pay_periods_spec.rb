@@ -2,7 +2,7 @@
 
 require "rails_helper"
 
-RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
+RSpec.describe "Api::V1::Admin::PayPeriods", :check_write_guard, type: :request do
   before { ensure_verified_test_tax_years(2024, 2025, 2026) }
   let(:anchor_date) { Date.new(2026, 6, 15) }
   let!(:organization) { create(:organization, name: "Pay Period Firm") }
@@ -346,7 +346,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
       company.update!(next_check_number: 8100)
     end
 
-    it "creates a numbered FIT check that is immediately available to print" do
+    it "creates the FIT check as a draft without a number, never using a number nobody saw" do
       create(:payroll_item,
         company: company,
         pay_period: pay_period,
@@ -360,17 +360,18 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
 
       expect(response).to have_http_status(:ok)
       fit_check = pay_period.non_employee_checks.find_by!(auto_generated_type: "fit_deposit")
-      expect(fit_check).to have_attributes(check_number: "8100", check_status: "unprinted")
+      expect(fit_check).to have_attributes(check_number: nil, check_status: "pending")
       expect(fit_check.payroll_liability_check_allocations.sum(:amount)).to eq(43.13)
-      expect(company.reload.next_check_number).to eq(8101)
+      expect(company.reload.next_check_number).to eq(8100)
       expect(response.parsed_body).to include(
-        "check_number" => "8100",
+        "check_number" => nil,
         "created" => true,
-        "number_assigned" => true
+        "number_assigned" => false
       )
+      expect(response.parsed_body.fetch("message")).to include("draft")
     end
 
-    it "repairs an existing unnumbered FIT check when generation is requested again" do
+    it "leaves an existing unnumbered FIT check a draft when generation is requested again" do
       create(:payroll_item,
         company: company,
         pay_period: pay_period,
@@ -395,13 +396,85 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
       post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check"
 
       expect(response).to have_http_status(:ok)
-      expect(fit_check.reload.check_number).to eq("8100")
+      expect(fit_check.reload.check_number).to be_nil
+      expect(company.reload.next_check_number).to eq(8100)
       expect(fit_check.payroll_liability_check_allocations.sum(:amount)).to eq(fit_check.amount)
       expect(response.parsed_body).to include(
-        "check_number" => "8100",
+        "check_id" => fit_check.id,
+        "check_number" => nil,
         "created" => false,
-        "number_assigned" => true
+        "number_assigned" => false
       )
+    end
+
+    it "reports an existing electronic FIT payment as existing, never as a draft to number" do
+      create(:payroll_item, company: company, pay_period: pay_period, employee: employee, employment_type: "hourly",
+        withholding_tax: 43.13, additional_withholding: 0, voided: false)
+      PayrollLiabilityPostingService.post!(pay_period: pay_period, actor: admin_user)
+      eftps = create(:non_employee_check, company: company, pay_period: pay_period, amount: 43.13,
+        payable_to: "Treasurer of Guam", payment_period_type: "pay_period", tax_year: nil, tax_month: nil,
+        auto_generated_type: "fit_deposit", check_type: "tax_deposit", payment_method: "ach", check_number: nil)
+
+      expect { post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check" }
+        .not_to change { [ NonEmployeeCheck.where(pay_period: pay_period).pluck(:id), company.reload.next_check_number ] }
+
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body).to include("outcome" => "existing", "check_id" => eftps.id, "check_number" => nil,
+        "created" => false, "number_assigned" => false)
+      expect(response.parsed_body.fetch("message")).to include("electronic payment")
+      expect(eftps.reload.check_number).to be_nil
+    end
+
+    it "says an already-paid FIT check with no number is paid, not a draft to number" do
+      create(:payroll_item, company: company, pay_period: pay_period, employee: employee, employment_type: "hourly",
+        withholding_tax: 43.13, additional_withholding: 0, voided: false)
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check"
+      fit_check = pay_period.non_employee_checks.find_by!(auto_generated_type: "fit_deposit")
+      expect(fit_check.payroll_liability_check_allocations).to exist
+      # Paid before this release, when a number could still be cleared.
+      fit_check.update_columns(printed_at: 2.days.ago, paid_at: 1.day.ago, paid_by_id: admin_user.id)
+
+      expect { post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check" }
+        .not_to change { [ NonEmployeeCheck.where(pay_period: pay_period).pluck(:id), company.reload.next_check_number ] }
+
+      # Refused like any paid FIT check (Phase A), with its own answer.
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("outcome" => "paid_without_number", "check_id" => fit_check.id,
+        "check_number" => nil, "created" => false, "number_assigned" => false)
+      expect(response.parsed_body.fetch("error")).to include("already paid without a check number")
+      expect(response.parsed_body.fetch("error")).not_to include("draft")
+      expect(fit_check.reload.check_number).to be_nil
+    end
+
+    it "records generating the FIT check in Activity only when one is generated, and numbering only when it is numbered" do
+      allow_any_instance_of(Api::V1::Admin::CheckNumbersController).to receive(:current_company_id).and_return(company.id)
+      allow_any_instance_of(Api::V1::Admin::CheckNumbersController).to receive(:current_user).and_return(admin_user)
+      create(:payroll_item, company: company, pay_period: pay_period, employee: employee, employment_type: "hourly",
+        withholding_tax: 43.13, additional_withholding: 0, voided: false)
+      generated = -> { AuditLog.where(company_id: company.id, action: "pay_periods#generate_fit_check").count }
+      numbered = -> { AuditLog.where(company_id: company.id, action: "non_employee_checks#updated").count }
+
+      post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check"
+      expect(response.parsed_body.fetch("created")).to be(true)
+      fit_check = pay_period.non_employee_checks.find_by!(auto_generated_type: "fit_deposit")
+      expect(generated.call).to eq(1)
+
+      # Asked again before the number is saved: nothing is generated, so
+      # Activity gains nothing, and no second check exists.
+      expect { post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check" }
+        .not_to change { [ generated.call, numbered.call, NonEmployeeCheck.where(pay_period: pay_period).pluck(:id) ] }
+      expect(response.parsed_body).to include("created" => false, "check_id" => fit_check.id)
+
+      patch "/api/v1/admin/pay_periods/#{pay_period.id}/check_numbers", params: {
+        changes: [ { source_type: "non_employee_check", source_id: fit_check.id, **reviewed_worksheet_row(fit_check), check_number: "8000" } ],
+        reason: "Saved from the non-employee Checks worksheet"
+      }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(fit_check.reload.check_number).to eq("8000")
+      expect(numbered.call).to eq(1)
+
+      # Asked again after numbering: still nothing recorded as generated.
+      expect { post "/api/v1/admin/pay_periods/#{pay_period.id}/generate_fit_check" }.not_to change { [ generated.call, numbered.call ] }
     end
 
     it "rechecks a committed payroll voided after request loading before creating or numbering a FIT payment" do
@@ -1451,7 +1524,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
 
     it "records whose hours a calculation changed, and nothing when they are unchanged" do
       post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll", params: { hours: { employee.id.to_s => { regular: 8 } } }
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       first = AuditLog.where(action: "pay_periods#run_payroll", record_id: pay_period.id).last
       expect(first.metadata.fetch("input_changes")).to eq([ {
         "employee_id" => employee.id, "employee_name" => "John Doe",
@@ -1473,7 +1546,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
 
     it "records hours cleared to zero even though the empty row is removed" do
       post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll", params: { hours: { employee.id.to_s => { regular: 8 } } }
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll", params: { hours: { employee.id.to_s => { regular: 0 } } }
 
@@ -1494,7 +1567,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll", params: { hours: { employee.id.to_s => { regular: 80 } } }
 
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(pay_period.payroll_items.sole.loan_payment).to eq(50)
       audit = AuditLog.where(action: "pay_periods#run_payroll", record_id: pay_period.id).last
       expect(audit.metadata).not_to have_key("input_changes")
@@ -1508,17 +1581,17 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
       post "/api/v1/admin/pay_periods/#{pay_period.id}/run_payroll", params: {
         hours: { employee.id.to_s => { regular: 80, overtime: 0 } }
       }
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(pay_period.reload).to be_calculated
       item = pay_period.payroll_items.sole
       expect(item.payroll_item_earnings.pluck(:company_id)).to eq([ company.id ])
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/approve"
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(pay_period.reload).to be_approved
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/commit"
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(pay_period.reload).to be_committed
       expect(item.check_events.assignments.sole.company_id).to eq(company.id)
       expect(EmployeeYtdTotal.find_by!(employee: employee, year: pay_period.pay_date.year).company_id).to eq(company.id)
@@ -1746,7 +1819,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
         salary_overrides: { employee.id.to_s => 9_500 }
       }
 
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(item.reload.salary_override).to eq(9_500.to_d)
       expect(item.custom_columns_data).not_to have_key("period_pay_evidence")
     end
@@ -1772,7 +1845,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
         salary_overrides: { employee.id.to_s => 9_000 }
       }
 
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(item.reload.custom_columns_data.fetch("period_pay_evidence")).to eq(evidence)
     end
 
@@ -1797,7 +1870,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
         salary_overrides: { employee.id.to_s => 0 }
       }
 
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(item.reload.salary_override).to be_nil
       expect(item.custom_columns_data).not_to have_key("period_pay_evidence")
     end
@@ -2345,7 +2418,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
       review_package = PayrollReview::RevisionService.new(pay_period: pay_period, actor: admin_user).issue!
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/approve"
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       post "/api/v1/admin/pay_periods/#{pay_period.id}/commit"
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body.fetch("error")).to include("Client approval is still required")
@@ -2360,7 +2433,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
         acknowledgement: PayrollReviewPackage::APPROVAL_ACKNOWLEDGEMENT
       )
       post "/api/v1/admin/pay_periods/#{pay_period.id}/commit"
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(review_package.reload).to be_approved
       expect(pay_period.reload).to be_committed
     end
@@ -2387,7 +2460,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
         notes: "Client approved by email."
       }
 
-      expect(response).to have_http_status(:ok), response.body
+      expect(response).to have_http_status(:ok)
       expect(response.parsed_body.fetch("payroll_review")).to include(
         "status" => "approved",
         "approval_method" => "email_attestation",
@@ -2639,6 +2712,7 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
     it "includes W-4 Step 4(c) extra withholding in the automatic Guam FIT deposit check" do
       company.update!(auto_create_fit_check: true)
       pay_period.payroll_items.first.update!(additional_withholding: 25)
+      counter_before_commit = company.reload.next_check_number
 
       post "/api/v1/admin/pay_periods/#{pay_period.id}/commit"
 
@@ -2646,6 +2720,11 @@ RSpec.describe "Api::V1::Admin::PayPeriods", type: :request do
       fit_check = pay_period.non_employee_checks.find_by!(auto_generated_type: "fit_deposit")
       expect(fit_check.amount).to eq(125.00)
       expect(fit_check.payroll_liability_check_allocations.sum(:amount)).to eq(125.00)
+      # Commit saves the FIT check as a draft: its number is confirmed
+      # later, so the counter moves only for the paychecks commit numbered.
+      expect(fit_check.check_number).to be_nil
+      paycheck_numbers = pay_period.payroll_items.where.not(check_number: nil).pluck(:check_number).map(&:to_i)
+      expect(company.reload.next_check_number).to eq(paycheck_numbers.any? ? paycheck_numbers.max + 1 : counter_before_commit)
 
       retained_check = fit_check.attributes
       retained_allocations = fit_check.payroll_liability_check_allocations.map(&:attributes)

@@ -77,11 +77,41 @@ describe('Hide amounts preference', () => {
     expect(readHideAmountsExplained(() => storage)).toBe(true);
   });
 
-  it('is the only place the employee app touches localStorage', () => {
+  it('limits persistent employee storage to display preferences, the kiosk device credential and the phone sign-in device mark', () => {
     const root = path.resolve(__dirname);
     const files = readdirSync(root).filter((name) => /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name));
     const users = files.filter((name) => readFileSync(path.join(root, name), 'utf8').includes('localStorage'));
-    expect(users).toEqual(['preferences.ts']);
+    expect(users.sort()).toEqual(['kiosk.tsx', 'phoneSignInDevice.ts', 'preferences.ts']);
     expect(readFileSync(path.resolve(root, '../EmployeeApp.tsx'), 'utf8')).not.toContain('localStorage');
+
+    // Only the opaque mark, never the number, password or ticket.
+    const phone = readFileSync(path.join(root, 'phoneSignInDevice.ts'), 'utf8');
+    expect([...phone.matchAll(/\blocalStorage\b[^\n;]*/g)].map(([call]) => call)).toEqual(['localStorage.getItem(DEVICE_KEY)', 'localStorage.setItem(DEVICE_KEY, token)']);
+
+    const kiosk = readFileSync(path.join(root, 'kiosk.tsx'), 'utf8');
+    const storageCalls = [...kiosk.matchAll(/\blocalStorage\.(getItem|setItem|removeItem)\(\s*([\w]+)\s*[,)]/g)];
+    expect(storageCalls).toHaveLength((kiosk.match(/\blocalStorage\b/g) ?? []).length);
+    expect(storageCalls.map(([, method, key]) => [method, key])).toEqual([
+      ['getItem', 'KIOSK_DEVICE_TOKEN_STORAGE_KEY'],
+      ['setItem', 'KIOSK_DEVICE_TOKEN_STORAGE_KEY'],
+      ['removeItem', 'KIOSK_DEVICE_TOKEN_STORAGE_KEY'],
+    ]);
+  });
+
+  it('keeps every time clock module under kiosk/ out of browser storage, at any depth', () => {
+    const kioskRoot = path.resolve(__dirname, 'kiosk');
+    const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = path.join(dir, entry.name);
+      return entry.isDirectory() ? walk(full) : [full];
+    });
+    const sources = walk(kioskRoot).filter((file) => /\.(tsx?|css)$/.test(file) && !/\.test\.tsx?$/.test(file));
+    // The scan must actually see the folder's modules, nested ones included.
+    expect(sources.map((file) => path.relative(kioskRoot, file))).toEqual(expect.arrayContaining([
+      'state.ts', 'useKioskController.ts', 'timers.ts', 'IdleScreen.tsx', 'StopScreen.tsx', 'Keypad.tsx', 'PinDots.tsx',
+      // W2: the delivery list and the tap guard live in memory only (4.15, 9).
+      'delivery.ts', 'tapGuard.ts', 'WorkerScreen.tsx', 'CountdownScreen.tsx', 'SaveFailedScreen.tsx', 'StillHereDialog.tsx',
+    ]));
+    const storageUsers = sources.filter((file) => /\b(localStorage|sessionStorage|indexedDB)\b/.test(readFileSync(file, 'utf8')));
+    expect(storageUsers).toEqual([]);
   });
 });

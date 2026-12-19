@@ -39,6 +39,28 @@ BEGIN
       REVOKE ALL ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) FROM PUBLIC;
       GRANT EXECUTE ON FUNCTION payroll_employee_login_link_decision(bigint, bigint, bigint[]) TO payroll_app;
     END IF;
+    -- Settings → Demo access: a yes or no for one demo company and address.
+    IF to_regprocedure('payroll_demo_email_approved(bigint, text)') IS NOT NULL THEN
+      REVOKE ALL ON FUNCTION payroll_demo_email_approved(bigint, text) FROM PUBLIC;
+      GRANT EXECUTE ON FUNCTION payroll_demo_email_approved(bigint, text) TO payroll_app;
+    END IF;
+    -- Demo organizations: a yes or no for one demo organization and address.
+    IF to_regprocedure('payroll_demo_organization_email_approved(bigint, text)') IS NOT NULL THEN
+      REVOKE ALL ON FUNCTION payroll_demo_organization_email_approved(bigint, text) FROM PUBLIC;
+      GRANT EXECUTE ON FUNCTION payroll_demo_organization_email_approved(bigint, text) TO payroll_app;
+    END IF;
+    -- audit_logs is append-only for the runtime role (WISP addendum G-8).
+    IF to_regclass('audit_logs') IS NOT NULL THEN
+      REVOKE UPDATE, DELETE, TRUNCATE ON TABLE audit_logs FROM payroll_app;
+    END IF;
+    IF to_regprocedure('rehome_company_audit_logs(bigint, bigint, bigint)') IS NOT NULL THEN
+      REVOKE ALL ON FUNCTION rehome_company_audit_logs(bigint, bigint, bigint) FROM PUBLIC;
+      GRANT EXECUTE ON FUNCTION rehome_company_audit_logs(bigint, bigint, bigint) TO payroll_app;
+    END IF;
+    -- No delete-and-reinsert company moves (#950).
+    IF to_regclass('companies') IS NOT NULL THEN
+      REVOKE DELETE ON TABLE companies FROM payroll_app;
+    END IF;
   END IF;
 END;
 $$;
@@ -51,14 +73,19 @@ $$;
 -- BEGIN install_company_policy
 CREATE OR REPLACE FUNCTION pg_temp.install_company_policy(
   target_schema text, child_table text, parent_table text DEFAULT NULL, foreign_key text DEFAULT NULL, shared_read boolean DEFAULT false,
-  policy_schema text DEFAULT NULL
+  policy_schema text DEFAULT NULL, org_scoped boolean DEFAULT false
 ) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE
   condition text;
   company_function text := format('%I.app_current_company_id()', target_schema);
   target text := format('%I.%I', coalesce(policy_schema, target_schema), child_table);
 BEGIN
-  IF parent_table IS NULL THEN
+  IF org_scoped THEN
+    condition := format(
+      'EXISTS (SELECT 1 FROM %I.companies AS org_company WHERE org_company.id = %s AND org_company.organization_id = %I.organization_id)',
+      target_schema, company_function, child_table
+    );
+  ELSIF parent_table IS NULL THEN
     condition := format('company_id = %s', company_function);
   ELSE
     condition := format(

@@ -167,6 +167,42 @@ RSpec.describe YearEnd::JudgmentWarnings do
       expect(warning.call[:employees].sole).not_to have_key(:history_review)
     end
 
+    it "resolves the 2027 $192,300 wage base when report metadata omits it, prefers DB overrides, and raises for unknown years" do
+      period_2027 = create(:pay_period, :committed, company: company,
+        start_date: Date.new(2027, 2, 1), end_date: Date.new(2027, 2, 14), pay_date: Date.new(2027, 2, 18))
+      create(:payroll_item, company: company, employee: employee, pay_period: period_2027, gross_pay: 2_000,
+        social_security_taxable_wages: 2_000, social_security_taxable_tips: 0, medicare_taxable_wages: 2_000,
+        additional_medicare_taxable_wages: 0, fit_taxable_wages: nil)
+      detector = PayrollHistoryReview::Detector.new(company: company, tax_year: 2027)
+      gap = detector.call.fetch(:items).sole.first
+      admin = create(:user, company: company, role: "admin")
+      PayrollHistoryReview::Resolution.new(company: company, tax_year: 2027,
+        subject_key: PayrollHistoryReview::Subject.key_for(gap).join("-"), user: admin, actor: AuditActor.for_user(admin))
+        .resolve!(code: "legacy_basis_accepted", reference: "Legacy wages tie to the reconciliation", expected_digest: gap.subject_digest)
+
+      report = W2GuAggregator.new(company, 2027).generate
+      report[:meta].delete(:ss_wage_base)
+      row = report.fetch(:employees).sole
+      warning = -> { described_class.new(company: company, year: 2027, w2_report: report).call.find { |entry| entry[:code] == "legacy_tax_bases" } }
+
+      row[:box3_social_security_wages] = 192_290.0
+      row[:box7_social_security_tips] = 0.0
+      expect(warning.call).to include(status: "reviewed")
+
+      row[:box3_social_security_wages] = 192_300.0
+      expect(warning.call).to include(status: "needs_review", details: [ a_string_including("annual wage base") ])
+
+      create(:annual_tax_config, tax_year: 2027, ss_wage_base: 195_000, verification_status: "draft")
+      expect(warning.call).to include(status: "reviewed")
+
+      row[:box3_social_security_wages] = 195_000.0
+      expect(warning.call).to include(status: "needs_review", details: [ a_string_including("annual wage base") ])
+
+      unknown_service = described_class.new(company: company, year: 2099, w2_report: { meta: {}, employees: [] })
+      expect { unknown_service.send(:legacy_bound_issue, { box3_social_security_wages: 100, box7_social_security_tips: 0 }) }
+        .to raise_error(KeyError)
+    end
+
     it "keeps an Additional Medicare-only gap out of the W-2 missing bases warning" do
       item.update_columns(additional_medicare_taxable_wages: nil)
       detector = PayrollHistoryReview::Detector.new(company: company, tax_year: 2026)

@@ -1,12 +1,16 @@
 import { Link } from 'react-router';
-import { LegalLayout, LegalList, LegalSection } from './LegalLayout';
+import { LegalLayout, LegalList, LegalSection, PRIVACY_LAST_UPDATED } from './LegalLayout';
 
 const serviceProviders = [
   { name: 'Clerk', purpose: 'Sign-in, invitations, and account security.' },
-  { name: 'Render', purpose: 'Runs the application servers, in Singapore.' },
-  { name: 'Neon', purpose: 'Hosts the database, in Singapore.' },
+  { name: 'Render', purpose: 'Runs the application servers, in the United States (Oregon).' },
+  { name: 'Neon', purpose: 'Hosts the database, in the United States (Oregon).' },
   { name: 'Cloudflare', purpose: 'Domain and network services, and storage for uploaded documents and generated files such as checks and reports.' },
   { name: 'Netlify', purpose: 'Hosts the website files your browser loads.' },
+  {
+    name: 'Amazon Web Services (AWS)',
+    purpose: 'Stores encrypted backup copies of uploaded documents and generated files, in the United States (Oregon), and runs uptime checks.',
+  },
   { name: 'Resend', purpose: 'Sends email, such as invitations and notifications.' },
   {
     name: 'Google',
@@ -28,6 +32,7 @@ export function PrivacyPolicy() {
   return (
     <LegalLayout
       title="Privacy Policy"
+      lastUpdated={PRIVACY_LAST_UPDATED}
       intro={
         <p>
           Cornerstone Payroll is payroll software for Guam businesses and the accounting firm that serves them. This
@@ -174,7 +179,7 @@ export function PrivacyPolicy() {
 
       <LegalSection id="location" title="Where it is stored">
         <p>
-          The application servers and database are in Singapore. Other service providers, such as Clerk, Cloudflare,
+          The application servers and database are in the United States (Oregon). Document backups are in the United States (Oregon). Other service providers, such as Clerk, Cloudflare,
           Netlify, Resend, Google, PostHog when it is turned on, and OpenRouter when it is turned on, may process or
           store information in the United States or other countries. Information may therefore be stored and processed
           outside Guam.

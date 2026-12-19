@@ -35,7 +35,7 @@ RSpec.describe "Payroll writes concurrent with a pay-rate change", :postgres_con
     PayrollItemDeduction.where(payroll_item_id: item_ids).delete_all
     PayrollItem.where(company: company).delete_all
     EmployeeCompensationChange.where(company: company).delete_all
-    AuditLog.where(company: company).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company: company).delete_all }
     period.delete
     CompanyWorkweek.where(company: company).delete_all
     employee.delete

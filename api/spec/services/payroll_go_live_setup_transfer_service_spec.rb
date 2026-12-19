@@ -357,4 +357,44 @@ RSpec.describe PayrollGoLiveSetupTransferService do
     end.to raise_error(ArgumentError, /Source or successor setup changed/)
     expect(target.reload.pay_rate).to eq(15.to_d)
   end
+
+  it "copies semimonthly_nth_weekdays columns during setup transfer" do
+    source_company.update!(pay_frequency: "semimonthly")
+    company.update!(pay_frequency: "semimonthly")
+    source_company.company_pay_schedules.find_by!(ends_on: nil).update!(
+      frequency: "semimonthly",
+      period_rule: "semimonthly_nth_weekdays",
+      period_start_weekday: nil,
+      period_anchor_date: nil,
+      semimonthly_weekday: 3,
+      semimonthly_first_ordinal: 2,
+      semimonthly_second_ordinal: 4,
+      pay_date_rule: "days_after_period_end",
+      pay_date_offset_days: 0
+    )
+
+    source = create(:employee, company: source_company, department: create(:department, company: source_company),
+      first_name: "Talia", last_name: "Reyes", pay_rate: 25)
+    create(:employee, company:, department: create(:department, company:),
+      first_name: "Talia", last_name: "Reyes", pay_rate: 15, ssn_encrypted: source.ssn_encrypted)
+
+    nth_effective_on = Date.new(2026, 9, 24)
+    review = described_class.preview!(company:, source_company:, batch:, effective_on: nth_effective_on, actor:)
+    expect(review.validation_errors).to be_empty
+
+    described_class.apply!(review:, actor:, acknowledgement: described_class::ACKNOWLEDGEMENT)
+
+    copied = CompanyPaySchedule.for_date(company.id, nth_effective_on)
+    expect(copied).to have_attributes(
+      frequency: "semimonthly",
+      period_rule: "semimonthly_nth_weekdays",
+      semimonthly_weekday: 3,
+      semimonthly_first_ordinal: 2,
+      semimonthly_second_ordinal: 4,
+      pay_date_rule: "days_after_period_end",
+      pay_date_offset_days: 0,
+      period_start_weekday: nil,
+      period_anchor_date: nil
+    )
+  end
 end

@@ -3,6 +3,7 @@
 class W9EvidenceCopy
   class AccessDenied < StandardError; end
   class Unavailable < StandardError; end
+  class Invalid < StandardError; end
 
   MAX_PDF_BYTES = 10.megabytes
 
@@ -27,9 +28,9 @@ class W9EvidenceCopy
     raise Unavailable, "The signed Form W-9 copy is unavailable."
   end
 
-  def agency!
+  def agency!(reason: nil)
     submission = review_request.submission
-    EmployeeTaxIdHistory.with_audited_w9_agency_tin(review_request, actor: actor) do |verified_tin|
+    EmployeeTaxIdHistory.with_audited_w9_agency_tin(review_request, actor: actor, reason: reason) do |verified_tin|
       W9OfficialPdf.new(
         form_revision: submission.form_revision,
         payload: submission.payload,
@@ -59,9 +60,14 @@ class W9EvidenceCopy
     return if actor&.payroll_access_allowed? && actor.can_access_company?(company.id) &&
       StaffRolePolicy.allowed?(actor, capability, company: company) &&
       (capability != :manage_client_configuration || Current.view_as_grant.nil?)
+    return if ClientManagerPolicy.allowed?(actor, CLIENT_ACTIONS.fetch(capability), company: company)
 
     raise AccessDenied, "You do not have access to this Form W-9 copy."
   end
+
+  # A client manager opens the masked copy with W-9 review allowed and the full
+  # copy with full copies allowed (ClientManagerPolicy).
+  CLIENT_ACTIONS = { payroll_operations: :review_w9, manage_client_configuration: :full_form_copy }.freeze
 
   def audit!(copy, submission)
     AuditLog.record!(

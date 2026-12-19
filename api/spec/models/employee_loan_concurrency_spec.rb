@@ -28,7 +28,7 @@ RSpec.describe EmployeeLoan, :postgres_concurrency, type: :model do
     EmployeeCompensationChange.where(employee_id: employee.id).delete_all
     Employee.where(id: employee.id).delete_all
     Department.where(id: department.id).delete_all
-    AuditLog.where(company_id: company.id).delete_all
+    with_audit_log_owner_escape_hatch { AuditLog.where(company_id: company.id).delete_all }
     Company.where(id: company.id).delete_all
     Organization.where(id: organization.id).delete_all
   end
@@ -176,7 +176,10 @@ RSpec.describe EmployeeLoan, :postgres_concurrency, type: :model do
       loans.last.loan_transactions.delete_all
       loans.last.destroy!
     end
-    actor&.destroy!
+    if actor
+      with_audit_log_owner_escape_hatch { AuditLog.where(user_id: actor.id).delete_all }
+      actor.destroy!
+    end
   end
 
   private

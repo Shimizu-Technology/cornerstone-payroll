@@ -21,7 +21,8 @@ module YearEnd
       decisions = @decisions || PayrollFilingResponsibility.where(company_id: @company.id, tax_year: @year, quarter: nil, responsible_party: "cornerstone").pluck(:filing_type)
       return [] if @company.practice_copy?
 
-      records = (@records || PayrollFilingRecord.where(company_id: @company.id, tax_year: @year, quarter: nil)).index_by { |r| [ r.filing_type, r.agency ] }
+      raw_records = @records || PayrollFilingRecord.originals.where(company_id: @company.id, tax_year: @year, quarter: nil).to_a
+      records = PayrollFilingRecord.preferred_originals_by(raw_records) { |r| [ r.filing_type, r.agency ] }
       identities = []
       identities += [ [ "w2_gu_w3_ss", "ssa", "W-2: SSA" ], [ "w2_gu_w3_ss", "drt", "W-2: DRT" ] ] if decisions.include?("w2_gu")
       identities << [ "form_1099_nec", "drt", "1099: DRT" ] if decisions.include?("form_1099") && (@form_1099_due || records.key?([ "form_1099_nec", "drt" ]))

@@ -1,0 +1,107 @@
+import { useEffect, useState, type ReactElement } from 'react';
+import { Link, useParams } from 'react-router';
+import { ArrowLeft, CircleAlert } from 'lucide-react';
+import { Alert } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { LoadingRegion, Skeleton } from '@/components/ui/skeleton';
+import { PortalDocuments } from '@/components/tax-portal/PortalDocuments';
+import { PortalReturnStepper } from '@/components/tax-portal/PortalReturnStepper';
+import { useActingLink } from '@/components/tax-portal/TaxPortalSession';
+import { JURISDICTION_LABELS, PORTAL_RETURNS_PATH, parseProfileId, portalPath, returnTitle } from '@/lib/tax-portal';
+import { ApiError } from '@/services/api';
+import { taxPortalApi, type TaxPortalReturn } from '@/services/tax-portal';
+
+export function TaxPortalReturnDetail(): ReactElement {
+  const link = useActingLink();
+  const { returnId: rawId } = useParams();
+  const returnId = parseProfileId(rawId ?? null);
+  const [loaded, setLoaded] = useState<TaxPortalReturn>();
+  const [problem, setProblem] = useState<{ missing: boolean } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const taxReturn = loaded?.id === returnId ? loaded : undefined;
+
+  useEffect(() => {
+    if (!returnId) return undefined;
+    const controller = new AbortController();
+    setProblem(null);
+    taxPortalApi.getReturn(link.id, returnId, controller.signal)
+      .then((value) => { if (!controller.signal.aborted) setLoaded(value); })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) setProblem({ missing: error instanceof ApiError && error.status === 404 });
+      });
+    return () => controller.abort();
+  }, [link.id, returnId, attempt]);
+
+  const back = (
+    <Link to={portalPath(PORTAL_RETURNS_PATH, link.id)} className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-neutral-700 hover:text-neutral-950">
+      <ArrowLeft aria-hidden="true" className="h-4 w-4" />All returns
+    </Link>
+  );
+
+  if (!returnId || problem?.missing) {
+    return (
+      <div className="space-y-4">
+        {back}
+        <Alert tone="warning">This return isn’t available. It may not be shared with you yet, or the link is out of date.</Alert>
+      </div>
+    );
+  }
+  if (problem) {
+    return (
+      <div className="space-y-4">
+        {back}
+        <Alert tone="error" className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <span>This return couldn’t be loaded. Check your internet connection and try again.</span>
+          <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
+        </Alert>
+      </div>
+    );
+  }
+  if (!taxReturn) {
+    return (
+      <LoadingRegion label="Loading your return" className="space-y-4">
+        <Skeleton className="h-8 w-2/3" />
+        <Skeleton className="h-16 w-full" />
+        <Skeleton className="h-32 w-full" />
+      </LoadingRegion>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {back}
+      <div>
+        <h1 className="font-display text-2xl font-extrabold text-neutral-950 sm:text-3xl">{returnTitle(taxReturn)}</h1>
+        <p className="mt-1 text-sm text-neutral-600">
+          {JURISDICTION_LABELS[taxReturn.jurisdiction] ?? taxReturn.jurisdiction}
+          {taxReturn.current_stage ? ` · ${taxReturn.current_stage.name}` : ''}
+        </p>
+        {taxReturn.current_stage?.description && <p className="mt-2 text-sm leading-6 text-neutral-700">{taxReturn.current_stage.description}</p>}
+      </div>
+
+      <section aria-labelledby="portal-progress-title" className="space-y-3 rounded-2xl border border-neutral-200 bg-white p-4 sm:p-5">
+        <h2 id="portal-progress-title" className="text-lg font-bold text-neutral-950">Progress</h2>
+        <PortalReturnStepper steps={taxReturn.progress} />
+      </section>
+
+      {taxReturn.action_items.length > 0 && (
+        <section aria-labelledby="portal-actions-title" className="space-y-2">
+          <h2 id="portal-actions-title" className="text-lg font-bold text-neutral-950">What you need to do</h2>
+          <ul className="space-y-2">
+            {taxReturn.action_items.map((item) => (
+              <li key={item.kind} className="flex gap-3 rounded-xl border border-warning-200 bg-warning-50 p-4 text-sm leading-6 text-warning-950">
+                <CircleAlert aria-hidden="true" className="mt-0.5 h-5 w-5 shrink-0" />
+                <span>
+                  {item.message}
+                  {item.kind === 'documents_needed' && item.upload_allowed && <span className="block">Use Send a document below.</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <PortalDocuments link={link} taxReturn={taxReturn} />
+    </div>
+  );
+}

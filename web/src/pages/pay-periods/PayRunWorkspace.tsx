@@ -22,9 +22,11 @@ import { useCompany } from '@/contexts/CompanyContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { PayRunRecordHeader } from './pay-run/PayRunRecordHeader';
 import { PayrollItemReviewDialog } from '@/components/payroll/PayrollItemReviewDialog';
+import { PayrollCommitReceiptCard } from '@/components/payroll/PayrollCommitReceiptCard';
 import type { PdfArtifact } from '@/components/documents/PdfPreview';
 import { WorkspaceTabs } from '@/components/records/WorkspaceTabs';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
+import { WorkspaceSkeleton } from '@/components/ui/skeleton';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -45,10 +47,12 @@ import { countActivePayrollChecks, parsePayRunId } from '@/lib/pay-run-filters';
 import { payRunPaymentDisplay } from '@/lib/payroll-payment-label';
 import { parsePositiveRouteId } from '@/lib/route-params';
 import { checksApi, payPeriodsApi } from '@/services/api';
+import { forgetPayRunWorksheet, prefetchPayRunStatusReads, prefetchPayRunWorksheet } from './pay-run/prefetchPayRun';
 import type { PromotedPaymentPreview } from '@/services/api';
 import type { NonEmployeeCheck, PayPeriod, PayrollItem } from '@/types';
 
-const PayPeriodDetail = lazy(() => import('@/pages/PayPeriodDetail').then((module) => ({ default: module.PayPeriodDetail })));
+const loadPayPeriodDetail = () => import('@/pages/PayPeriodDetail');
+const PayPeriodDetail = lazy(() => loadPayPeriodDetail().then((module) => ({ default: module.PayPeriodDetail })));
 // Checks, Reports and Activity panels load only when their tab is opened.
 const PayrollPreviewCard = lazy(() => import('@/components/payroll/PayrollPreviewCard').then((module) => ({ default: module.PayrollPreviewCard })));
 const ReportsDownloadPanel = lazy(() => import('@/components/reports/ReportsDownloadPanel').then((module) => ({ default: module.ReportsDownloadPanel })));
@@ -57,6 +61,7 @@ const PaymentMethodDialog = lazy(() => import('@/components/payroll/PaymentMetho
 const ChecksPanel = lazy(() => import('@/components/payroll/ChecksPanel').then((module) => ({ default: module.ChecksPanel })));
 const UnifiedCheckPrintDialog = lazy(() => import('@/components/checks/UnifiedCheckPrintDialog').then((module) => ({ default: module.UnifiedCheckPrintDialog })));
 const PdfPreview = lazy(() => import('@/components/documents/PdfPreview').then((module) => ({ default: module.PdfPreview })));
+const PayRunFulfillmentPanel = lazy(() => import('@/components/payroll/fulfillment/PayRunFulfillmentPanel').then((module) => ({ default: module.PayRunFulfillmentPanel })));
 const RecordActivityTimeline = lazy(() => import('@/components/records/RecordActivityTimeline').then((module) => ({ default: module.RecordActivityTimeline })));
 
 const tabs: Array<{ id: PayRunWorkspaceTab; label: string; mobileLabel: string; icon: typeof ClipboardList }> = [
@@ -97,6 +102,12 @@ export function PayRunWorkspace(): ReactElement {
   const [processingRefreshToken, setProcessingRefreshToken] = useState(0);
   const routeKey = `${companyId}:${payRunId}`;
   const hasValidRouteIds = [companyId, payRunId].every((value) => Number.isInteger(value) && value > 0);
+  // Read-only workspaces never open the processing worksheet, and only test
+  // workspaces hold locked baseline runs, so neither starts the worksheet's reads early.
+  const opensWorksheet = !(activeCompany?.id === companyId && !canWriteCompany(activeCompany));
+  const prefetchScope = { opensWorksheet, testWorkspace: activeCompany?.id === companyId && activeCompany.test_workspace === true, activeTab };
+  const prefetchScopeRef = useRef(prefetchScope);
+  useEffect(() => { prefetchScopeRef.current = prefetchScope; });
 
 
   const load = useCallback(async (): Promise<void> => {
@@ -115,13 +126,29 @@ export function PayRunWorkspace(): ReactElement {
     setResolvedRouteKey(null);
     setError(null);
     setPayRun(null);
+    const scope = prefetchScopeRef.current;
+    const prefetchedWorksheet = scope.opensWorksheet && !scope.testWorkspace;
+    if (prefetchedWorksheet) {
+      void loadPayPeriodDetail().catch(() => {});
+      prefetchPayRunWorksheet(payRunId);
+    }
     try {
       const response = await payPeriodsApi.get(payRunId, companyId);
+      // A replaced load never mounts its worksheet: drop what it started.
+      if (!isCurrentRequest() && prefetchedWorksheet) forgetPayRunWorksheet(payRunId);
       if (isCurrentRequest()) {
+        const run = response.pay_period;
+        const worksheet = scope.opensWorksheet && run.test_workspace_role !== 'baseline' && run.status !== 'retired_history';
+        // A retired or baseline run never opens the worksheet: drop what was started for it.
+        if (!worksheet && prefetchedWorksheet) forgetPayRunWorksheet(payRunId);
+        // Writers keep the Payroll section mounted (hidden) on every tab; read-only views show the receipt only there.
+        prefetchPayRunStatusReads(run, companyId, { worksheet, receipt: worksheet || scope.activeTab === 'work' });
         setPayRun(response.pay_period);
         setResolvedRouteKey(routeKey);
       }
     } catch (loadError) {
+      // A run that failed to open shows no worksheet.
+      if (prefetchedWorksheet) forgetPayRunWorksheet(payRunId);
       if (isCurrentRequest()) {
         setError(loadError instanceof Error ? loadError.message : 'Could not load this pay-run workspace.');
         setResolvedRouteKey(routeKey);
@@ -162,7 +189,7 @@ export function PayRunWorkspace(): ReactElement {
   const currentPath = currentAppPath(location.pathname, location.search);
 
   if (loading || resolvedRouteKey !== routeKey) {
-    return <WorkspaceLoader label="Loading pay-run workspace" />;
+    return <WorkspaceSkeleton label="Loading pay-run workspace" />;
   }
 
   if (!payRun || error) {
@@ -220,7 +247,7 @@ export function PayRunWorkspace(): ReactElement {
     </div>
   </div>;
 
-  return <Suspense fallback={<WorkspaceLoader label="Loading payroll processing tools" minHeightClassName="min-h-[24rem]" />}>
+  return <Suspense fallback={<WorkspaceSkeleton label="Loading payroll processing tools" />}>
     {payRun.prior_provider_history_available && <div className="px-4 pt-4 sm:px-6 lg:px-8"><PriorProviderHistoryNotice companyId={companyId} /></div>}
     <PayPeriodDetail key={`${companyId}:${payRunId}`} activeTab={activeTab} initialPayPeriod={payRun} onPayPeriodChange={handlePayRunChange} refreshToken={processingRefreshToken} navigation={navigation} checksContent={({ searchTerm, onChecksLoaded, refreshToken }) => <PayRunChecks readOnly={false} companyId={companyId} payRun={payRun} items={items} returnTo={currentPath} workspaceReturnTo={returnTo} onChanged={handleChecksChange} isRehearsal={isPracticeRehearsal} searchTerm={searchTerm} onChecksLoaded={onChecksLoaded} externalRefreshToken={refreshToken} showDraftPaymentControls={false} />} activityContent={activity} />
   </Suspense>;
@@ -252,6 +279,16 @@ function PayRunOverview({ companyId, payRun, items, returnTo, workspaceReturnTo,
   return (
     <>
       <PayrollItemReviewDialog companyId={companyId} payRunId={payRun.id} item={reviewingItem} returnTo={returnTo} onClose={() => setReviewingItem(null)} />
+      {payRun.status === 'committed' && (
+        <PayrollCommitReceiptCard
+          audience="staff"
+          companyId={companyId}
+          payPeriodId={payRun.id}
+          status={payRun.status}
+          correctionStatus={payRun.correction_status}
+          voidedAt={payRun.voided_at}
+        />
+      )}
 
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(280px,0.7fr)]">
@@ -501,9 +538,13 @@ function PayRunChecks({ externalRefreshToken = 0, showDraftPaymentControls = tru
 
   return (
     <>
+      {/* Not only committed runs: a run reopened unpaid keeps its cancelled
+          steps and proof history. The panel hides itself when there is none. */}
+      {!isRehearsal && (
+        <Suspense fallback={null}><PayRunFulfillmentPanel key={`${companyId}:${payRun.id}:${payRun.status}`} companyId={companyId} payPeriodId={payRun.id} /></Suspense>
+      )}
       <PayrollPreviewCard key={payRun.id} payPeriod={payRun} onDownloaded={refreshPayRunSummary} />
       <PayrollItemReviewDialog companyId={companyId} payRunId={payRun.id} item={reviewingItem} returnTo={returnTo} onClose={() => setReviewingItem(null)} />
-      {!readOnly && <Link to="/check-settings" className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-700">Check Settings ›</Link>}
       {mockPreview && <PdfPreview artifact={mockPreview} onClose={() => setMockPreview(null)} />}
       {paymentNotice && (
         <ActionFeedback tone="success" message={paymentNotice}><strong>Ready to print.</strong> {paymentNotice}</ActionFeedback>

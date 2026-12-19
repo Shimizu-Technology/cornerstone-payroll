@@ -30,7 +30,8 @@ module PortalFileRequestActions
 
   def file_request_actions
     @file_request_actions ||= PortalFileRequests::Actions.new(company: Company.find(current_company_id), actor: current_user,
-      request_context: { ip_address: request.remote_ip, user_agent: request.user_agent })
+      request_context: { ip_address: request.remote_ip, user_agent: request.user_agent },
+      expected_organization_id: authorized_company_organization_id)
   end
 
   def render_step(result)

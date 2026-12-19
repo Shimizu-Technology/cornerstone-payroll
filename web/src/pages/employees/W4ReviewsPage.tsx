@@ -2,7 +2,9 @@ import { W4ComparisonGrid } from '@/components/employees/W4WithholdingLetters';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
+import { PageContainer } from '@/components/layout/PageContainer';
 import { PdfPreviewProvider, useMountedPdfPreview } from '@/components/documents/PdfPreview';
+import { FullCopyReasonForm } from '@/components/employees/FullCopyReasonForm';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -14,8 +16,8 @@ import { saveBlob } from '@/lib/save-blob';
 import { formatCurrency } from '@/lib/utils';
 import { formatW4RunSummary, w4ReviewFlags } from '@/lib/w4-display';
 import { ApiError } from '@/services/api';
-import { signedFormUploadsApi } from '@/services/signed-form-uploads';
-import { w4ReviewsApi, type W4ReviewDetail, type W4ReviewRow, type W4ReviewTarget } from '@/services/w4-reviews';
+import { useScanDownload, useStepUpDownload } from '@/lib/useStepUpDownload';
+import { w4ReviewsApiFor, type FormReviewAudience, type W4ReviewDetail, type W4ReviewRow, type W4ReviewTarget } from '@/services/w4-reviews';
 
 const modeLabels = { paper: 'Paper', self_service: 'Self-service', assisted_in_person: 'Assisted in person' };
 const reasonLabels: Record<string, string> = {
@@ -32,30 +34,37 @@ const targetKey = (target: Pick<W4ReviewTarget, 'pay_date' | 'effective_on'>) =>
 
 const message = (error: unknown) => error instanceof Error ? error.message : 'The request could not be completed.';
 
-export function W4ReviewsPage() {
+/** Staff review W-4s through /admin; client managers through /client (onboarding slice 3). */
+export function W4ReviewsPage({ audience = 'staff' }: { audience?: FormReviewAudience }) {
   const { companyId, reviewId } = useParams();
   const company = Number(companyId);
   return reviewId
-    ? <PdfPreviewProvider key={`${companyId}:${reviewId}`}><Review companyId={company} id={Number(reviewId)} /></PdfPreviewProvider>
-    : <Queue key={companyId} companyId={company} />;
+    ? <PdfPreviewProvider key={`${companyId}:${reviewId}`}><Review audience={audience} companyId={company} id={Number(reviewId)} /></PdfPreviewProvider>
+    : <Queue key={companyId} audience={audience} companyId={company} />;
 }
 
-function Queue({ companyId }: { companyId: number }) {
+function Queue({ audience, companyId }: { audience: FormReviewAudience; companyId: number }) {
   const [rows, setRows] = useState<W4ReviewRow[]>();
   const [error, setError] = useState('');
   useEffect(() => {
     const controller = new AbortController();
-    void w4ReviewsApi.list(companyId, controller.signal).then(({ data }) => {
+    void w4ReviewsApiFor(audience).list(companyId, controller.signal).then(({ data }) => {
       if (!controller.signal.aborted) setRows(data);
     }).catch((failure: unknown) => {
       if (!controller.signal.aborted) setError(message(failure));
     });
     return () => controller.abort();
-  }, [companyId]);
+  }, [audience, companyId]);
 
   return (
-    <div className="space-y-5">
-      <Header title="W-4s to review" description="Review received forms in apply-by order." />
+    <div>
+      <Header
+        title="W-4s to review"
+        description={audience === 'client'
+          ? 'Review received forms in apply-by order. Cornerstone sees every W-4 you apply before payroll.'
+          : 'Review received forms in apply-by order.'}
+      />
+      <PageContainer className="space-y-5">
       <Link className="inline-block text-sm font-medium text-primary-700 underline" to={employeesPath(companyId)}>Back to Employees</Link>
       {error && <Alert tone="error">{error}</Alert>}
       {!rows && !error && <p role="status">Loading W-4 reviews…</p>}
@@ -76,6 +85,7 @@ function Queue({ companyId }: { companyId: number }) {
           </CardContent>
         </Card>
       ))}
+      </PageContainer>
     </div>
   );
 }
@@ -87,8 +97,12 @@ function Flags({ row, locked }: { row: W4ReviewRow; locked?: boolean }) {
   return <div className="mt-2 flex flex-wrap gap-2">{flags.map((flag) => <Badge key={flag} variant="warning">{flag}</Badge>)}</div>;
 }
 
-function Review({ companyId, id }: { companyId: number; id: number }) {
+function Review({ audience, companyId, id }: { audience: FormReviewAudience; companyId: number; id: number }) {
+  const reviewsApi = w4ReviewsApiFor(audience);
+  const stepUpDownload = useStepUpDownload();
+  const scans = useScanDownload(audience === 'client' ? 'client' : 'staff', companyId);
   const [review, setReview] = useState<W4ReviewDetail>();
+  const [askingCopyReason, setAskingCopyReason] = useState(false);
   const [selectedKey, setSelectedKey] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [invalidating, setInvalidating] = useState(false);
@@ -104,7 +118,7 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    void w4ReviewsApi.get(companyId, id, controller.signal).then(({ data }) => {
+    void w4ReviewsApiFor(audience).get(companyId, id, controller.signal).then(({ data }) => {
       if (controller.signal.aborted) return;
       setReview(data);
       const first = data.timing.targets.find((target) => target.effective_on === data.timing.default_effective_on
@@ -115,7 +129,7 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
       if (!controller.signal.aborted) setError(message(failure));
     });
     return () => controller.abort();
-  }, [companyId, id, reload]);
+  }, [audience, companyId, id, reload]);
 
   const target = review?.status === 'pending'
     ? review.timing.targets.find((choice) => targetKey(choice) === selectedKey)
@@ -129,8 +143,8 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
     setDecision(action);
     try {
       const { data } = action === 'apply' && target
-        ? await w4ReviewsApi.apply(companyId, id, target, confirmed)
-        : await w4ReviewsApi.invalid(companyId, id, reason, note.trim());
+        ? await reviewsApi.apply(companyId, id, target, confirmed)
+        : await reviewsApi.invalid(companyId, id, reason, note.trim());
       setReview(data);
       setInvalidating(false);
     } catch (failure) {
@@ -142,20 +156,22 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
     }
   }
 
-  async function openCopy(copy: 'masked' | 'agency', uploadId?: number) {
+  async function openCopy(copy: 'masked' | 'agency', uploadId?: number, copyReason?: string) {
     if (!review || inFlight.current) return;
     inFlight.current = true;
     setError('');
     setCopyBusy(true);
     try {
       if (uploadId) {
-        const result = await signedFormUploadsApi.download({ companyId, employeeId: review.employee_id, uploadId, audience: 'admin' });
-        saveBlob(result.blob, result.filename || 'signed-form-w4');
+        const result = await scans.download(review.employee_id, uploadId);
+        if (result) saveBlob(result.blob, result.filename || 'signed-form-w4');
       } else if (copy === 'agency') {
-        const result = await w4ReviewsApi.agencyCopy(companyId, id);
+        const { path, request } = reviewsApi.agencyCopyRequest(id, copyReason);
+        const result = await stepUpDownload(companyId, path, request);
         saveBlob(result.blob, result.filename || 'form-w4-tax-agency.pdf');
+        setAskingCopyReason(false);
       } else {
-        const result = await w4ReviewsApi.maskedCopy(companyId, id);
+        const result = await reviewsApi.maskedCopy(companyId, id);
         preview({ blob: result.blob, filename: result.filename || 'form-w4-masked.pdf', title: 'Masked Form W-4' });
       }
     } catch (failure) {
@@ -171,8 +187,9 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
       : review?.status === 'superseded' ? 'This W-4 was replaced by a newer submission.' : '';
 
   return (
-    <div className="space-y-5">
+    <div>
       <Header title={review?.employee_name || 'Review Form W-4'} description={review?.company_name} />
+      <PageContainer className="space-y-5">
       <Link className="inline-block text-sm font-medium text-primary-700 underline" to={w4ReviewsPath(companyId)}>Back to W-4 reviews</Link>
       {error && <Alert tone="error">{error}</Alert>}
       {!review && !error && <p role="status">Loading W-4 review…</p>}
@@ -196,18 +213,33 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
                 You facilitated this assisted W-4 signing, so a different Cornerstone reviewer must review and apply it.
               </Alert>
             )}
+            {review.status === 'pending' && review.can_review && review.can_apply === false && review.apply_blocked_reason && (
+              <Alert tone="info" className="mt-3">
+                {review.apply_blocked_reason} You can still open it, or mark it invalid if something is wrong.
+              </Alert>
+            )}
             {review.original_location && <p className="mt-2 break-words text-sm text-neutral-700">{review.original_location}</p>}
             <Flags row={review} locked={Boolean(lockInGrid)} />
             {review.rejection && <p className="mt-2 break-words text-sm">{reasonLabels[review.rejection.reason]}{review.rejection.note && ` · ${review.rejection.note}`}</p>}
             <div className="mt-4 flex flex-wrap gap-2">
               <Button variant="outline" disabled={busy} onClick={() => void openCopy('masked')}>View masked W-4</Button>
-              {review.scan_upload_ids.map((scan, index) => (
+              {review.can_download_scan !== false && review.scan_upload_ids.map((scan, index) => (
                 <Button key={scan} variant="outline" disabled={busy} onClick={() => void openCopy('masked', scan)}>
                   Download signed original{review.scan_upload_ids.length > 1 && ` ${index + 1}`}
                 </Button>
               ))}
-              {review.can_download_agency_copy && <Button variant="outline" disabled={busy} onClick={() => void openCopy('agency')}>Copy for tax agency</Button>}
+              {review.can_download_agency_copy && (
+                <Button variant="outline" disabled={busy} onClick={() => (audience === 'client' ? setAskingCopyReason(true) : void openCopy('agency'))}>
+                  Copy for tax agency
+                </Button>
+              )}
             </div>
+            {scans.reasonPrompt && <div className="mt-4">{scans.reasonPrompt}</div>}
+            {askingCopyReason && (
+              <div className="mt-4">
+                <FullCopyReasonForm busy={copyBusy} onCancel={() => setAskingCopyReason(false)} onSubmit={(copyReason) => void openCopy('agency', undefined, copyReason)} />
+              </div>
+            )}
           </CardContent>
         </Card>
         {review.status === 'pending' && (
@@ -265,7 +297,7 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
               <Select id="w4-invalid-reason" label="Reason" value={reason} onChange={(event) => setReason(event.target.value)} required
                 options={[ { value: '', label: 'Choose a reason' }, ...Object.entries(reasonLabels)
                   .map(([value, label]) => ({ value, label })) ]} />
-              <label className="block text-sm font-medium" htmlFor="w4-invalid-note">Staff note {reason === 'other' ? '(required)' : '(optional)'}</label>
+              <label className="block text-sm font-medium" htmlFor="w4-invalid-note">{audience === 'client' ? 'Note' : 'Staff note'} {reason === 'other' ? '(required)' : '(optional)'}</label>
               <textarea id="w4-invalid-note" className="w-full rounded-lg border border-neutral-300 p-2" value={note} onChange={(event) => setNote(event.target.value)}
                 maxLength={500} required={reason === 'other'} />
               <div className="flex flex-wrap gap-2">
@@ -275,14 +307,17 @@ function Review({ companyId, id }: { companyId: number; id: number }) {
             </form>
           ) : (
             <div className="flex flex-wrap gap-2">
-              <Button disabled={busy || !target || (target.needs_confirmation && !confirmed)} onClick={() => void decide('apply')}>
-                {decision === 'apply' ? 'Applying…' : target ? `Apply starting ${target.pay_date ? formatDate(target.pay_date) : 'next payroll'}` : 'Apply W-4'}
-              </Button>
+              {review.can_apply !== false && (
+                <Button disabled={busy || !target || (target.needs_confirmation && !confirmed)} onClick={() => void decide('apply')}>
+                  {decision === 'apply' ? 'Applying…' : target ? `Apply starting ${target.pay_date ? formatDate(target.pay_date) : 'next payroll'}` : 'Apply W-4'}
+                </Button>
+              )}
               <Button variant="outline" disabled={busy} onClick={() => setInvalidating(true)}>Treat as invalid</Button>
             </div>
           )}
         </CardContent></Card>}
       </>}
+      </PageContainer>
     </div>
   );
 }

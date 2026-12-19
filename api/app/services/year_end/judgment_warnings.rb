@@ -379,7 +379,7 @@ module YearEnd
     def legacy_bound_issue(row)
       return "Pre-tax benefits require rebuilding Social Security wages." if row[:rebuild_ss]
 
-      cap = w2_report.dig(:meta, :ss_wage_base) || AnnualTaxConfig.for_year(year)&.ss_wage_base || W2GuAggregator::SS_WAGE_BASE_BY_YEAR.fetch(year)
+      cap = w2_report.dig(:meta, :ss_wage_base) || AnnualTaxConfig.historical_ss_wage_base(year) || W2GuAggregator::SS_WAGE_BASE_BY_YEAR.fetch(year)
       wages_and_tips = row[:box3_social_security_wages].to_d + row[:box7_social_security_tips].to_d
       "Social Security wages and tips are at or above the annual wage base." if wages_and_tips >= cap.to_d
     end

@@ -176,7 +176,7 @@ export function PayrollFinalRecordPanel({ companyId, payPeriodId, refreshToken =
       </Card>
 
       <Dialog open={open} onOpenChange={value => setOpenFor(value ? context : null)}>
-        <DialogContent className="dialog-wide dialog-top max-h-[90vh] overflow-y-auto">
+        <DialogContent className="dialog-wide dialog-top max-h-[90dvh] overflow-y-auto">
           <div className="flex items-start justify-between gap-4">
             <DialogHeader>
               <DialogTitle>Final Payroll Record</DialogTitle>

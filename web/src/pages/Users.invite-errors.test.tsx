@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render as rtlRender, screen, waitFor, type RenderOptions } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompanyListItem } from '@/services/api';
 import { Users } from './Users';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
+const render = (ui: Parameters<typeof rtlRender>[0], options?: RenderOptions): ReturnType<typeof rtlRender> => rtlRender(ui, { wrapper: FeedbackProvider, ...options });
 
 const apiMocks = vi.hoisted(() => ({
   users: {
@@ -27,6 +29,7 @@ const ApiError = vi.hoisted(() => class ApiError extends Error {
 
 vi.mock('@/services/api', () => ({
   usersApi: apiMocks.users,
+  taxStaffAccessGrantsApi: { update: vi.fn() },
   companiesApi: apiMocks.companies,
   companyAssignmentsApi: { list: vi.fn(), updateClientManagement: vi.fn() },
   auditLogsApi: { list: vi.fn() },
@@ -102,6 +105,7 @@ describe('Invite User field errors', () => {
     await waitFor(() => expect(apiMocks.users.create).toHaveBeenCalledExactlyOnceWith({
       email: 'portal@example.test', name: 'portal', role: 'client', client_access_level: 'manager', company_ids: [1],
     }));
+    expect((await screen.findByRole('status')).textContent).toMatch(/Account created\./);
   });
 
   it('puts server refusals that name a field under that field', async () => {
@@ -145,5 +149,33 @@ describe('Invite email that never went out', () => {
     for (const badge of screen.getAllByText('Invite email not sent')) {
       expect(badge.closest('tr, li, article, [data-user-row]')?.textContent ?? badge.parentElement?.parentElement?.textContent).toContain('Pending Person');
     }
+  });
+
+  it('shows one status per login: Invited until they accept, then Active', async () => {
+    apiMocks.users.list.mockResolvedValue({ data: [
+      { id: 4, email: 'owner@example.test', name: 'Restaurant Owner', role: 'client', active: true, invitation_pending: true, invite_email_status: 'sent' },
+      { id: 5, email: 'admin@example.test', name: 'Payroll Admin', role: 'admin', active: true, invitation_pending: false },
+    ] });
+    render(<Users />);
+
+    const invited = await screen.findAllByText('Invited');
+    for (const badge of invited) {
+      const status = badge.parentElement?.parentElement as HTMLElement;
+      expect(status.textContent).not.toContain('Active');
+      expect(status.textContent).not.toContain('Pending invite');
+    }
+    expect(screen.getAllByText('Active').length).toBeGreaterThan(0);
+    expect(screen.queryByText('Pending invite')).toBeNull();
+  });
+
+  it.each(['sent', 'failed'])('shows only Inactive for a turned-off login with an unaccepted invite (email %s)', async (status) => {
+    apiMocks.users.list.mockResolvedValue({ data: [
+      { id: 4, email: 'former@example.test', name: 'Former Manager', role: 'manager', active: false, invitation_pending: true, invite_email_status: status },
+    ] });
+    render(<Users />);
+
+    expect((await screen.findAllByText('Inactive')).length).toBeGreaterThan(0);
+    expect(screen.queryByText('Invited')).toBeNull();
+    expect(screen.queryByText('Invite email not sent')).toBeNull();
   });
 });

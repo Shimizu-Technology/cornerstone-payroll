@@ -2,7 +2,7 @@ import { formatGuamDateTime } from '@/lib/utils';
 import { formatDate } from '@/lib/display-date';
 import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
-import { CheckCircle2, ChevronDown, CircleAlert, Lock, ShieldAlert, XCircle } from 'lucide-react';
+import { CheckCircle2, ChevronDown, CircleAlert, CircleMinus, Lock, ShieldAlert, XCircle } from 'lucide-react';
 import { Header } from '@/components/layout/Header';
 import { WorkspaceLoader } from '@/components/records/WorkspaceLoader';
 import { Alert } from '@/components/ui/alert';
@@ -22,7 +22,17 @@ import {
 
 const SELF_SERVICE_W4 = 'employee_portal.features.w4_requests';
 const TAX_FORMS = 'employee_portal.features.tax_forms';
+const DELIVERY_CONSENT = 'employee_portal.features.delivery_consent';
 const MASTER = 'employee_portal_enabled';
+const SUBDOMAIN = 'subdomain_enabled';
+
+// Turning the web address on doesn't set it up: DNS, hosting and sign-in are done by hand,
+// and invites wait until the address opens the employee app.
+function subdomainSetupNote(host: string | null | undefined): string {
+  return `Shimizu Technology also has to set up ${host ?? "the company's web address"} before employees can use it. `
+    + "Let Shimizu Technology know when you turn this on. They'll confirm when it's live, usually within a business day. "
+    + "Until then, invites and sign-up codes can't go out.";
+}
 
 function formatDateTime(value: string | null): string {
   if (!value) return 'Never';
@@ -99,7 +109,7 @@ function CompanySwitch({ companyId }: { companyId: number }) {
   if (loadError && !state) {
     return (
       <>
-        <Header title="Employee app switch" />
+        <Header title="Turn employee app on or off" />
         <div className="space-y-3 p-4 sm:p-6 lg:p-8">
           <Alert tone="error">{loadError}</Alert>
           <Button variant="outline" onClick={() => void load()}>Try again</Button>
@@ -110,13 +120,23 @@ function CompanySwitch({ companyId }: { companyId: number }) {
   if (!state) return <WorkspaceLoader label="Checking readiness" />;
 
   const checks = [...state.readiness.checks, state.readiness.counsel_checks.terms, state.readiness.counsel_checks.consent, ...(state.readiness.w4_checks ?? [])];
-  const names = Object.fromEntries(checks.map((check) => [check.key, plainName(check)]));
   const master = state.switches.find((item) => item.key === MASTER);
   const taxFormsOn = state.switches.some((item) => item.key === TAX_FORMS && item.on);
+  const featureOf = (check: ReadinessCheck): string | null =>
+    state.readiness.w4_checks?.includes(check) ? SELF_SERVICE_W4 : check.key === 'consent' ? DELIVERY_CONSENT : null;
+  // A check only one optional feature needs isn't a problem while that feature is off.
+  const offFeature = (check: ReadinessCheck): string | null => {
+    const feature = featureOf(check);
+    const row = feature ? state.switches.find((item) => item.key === feature) : undefined;
+    return row && !row.on ? row.label : null;
+  };
+  const names = Object.fromEntries(checks.map((check) => [check.key, checkTitle(check, isNotNeeded(check, offFeature(check)))]));
+  const featureByCheck = Object.fromEntries(checks.map((check) => [check.key, featureOf(check)]));
+  const inUse = checks.filter((check) => !offFeature(check));
 
   return (
     <>
-      <Header title="Employee app switch" description="Turn the employee app on for this company one part at a time." />
+      <Header title="Turn employee app on or off" description="Turn the employee app on for this company one part at a time." />
       <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6 lg:p-8">
         <p className="max-w-3xl text-sm leading-6 text-neutral-700">
           Each part turns on only when every check it needs passes. Turning anything off always works, and every change needs a reason and is recorded in the activity history.
@@ -128,7 +148,7 @@ function CompanySwitch({ companyId }: { companyId: number }) {
           </Alert>
         )}
 
-        {master && <ReadinessSummary master={master} checks={checks} names={names} />}
+        {master && <ReadinessSummary master={master} checks={inUse} names={names} />}
 
         <Card>
           <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -140,7 +160,8 @@ function CompanySwitch({ companyId }: { companyId: number }) {
           </CardHeader>
           <CardContent>
             <ul className="divide-y divide-neutral-100">
-              {checks.map((check) => <CheckRow key={check.key} check={check} scope={state.readiness.w4_checks?.includes(check) ? 'Needed for self-service Form W-4' : scopeOf(check.key)} showDiagnostics={isSuperAdmin} />)}
+              {checks.map((check) => <CheckRow key={check.key} check={check} scope={state.readiness.w4_checks?.includes(check) ? 'Needed for self-service Form W-4' : scopeOf(check.key)}
+                offFeature={offFeature(check)} showDiagnostics={isSuperAdmin} />)}
             </ul>
           </CardContent>
         </Card>
@@ -155,7 +176,8 @@ function CompanySwitch({ companyId }: { companyId: number }) {
           <CardContent>
             <ul className="divide-y divide-neutral-100">
               {state.switches.map((row) => (
-                <SwitchItem key={row.key} row={row} names={names}
+                <SwitchItem key={row.key} row={row} names={names} company={state.company}
+                  onlyOwnChecks={row.blocked_by.every((key) => featureByCheck[key] === row.key)}
                   masterOn={master?.on ?? false} taxFormsOn={taxFormsOn}
                   onChange={(on) => { setNotice(''); setChange({ row, on }); }} />
               ))}
@@ -211,7 +233,7 @@ type Owner = 'Cornerstone' | 'Shimizu Technology';
 
 // Plain names for the server's checks. The server's own wording, with its
 // setting names, stays under Technical details for whoever fixes it.
-const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boolean }> = {
+const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boolean; offLabel?: string; laterNote?: string; turnOnFirst?: string }> = {
   company: { label: 'This is an active client or a demo company', owner: 'Cornerstone' },
   mfa: { label: 'Two-step sign-in is turned on', owner: 'Shimizu Technology' },
   rls_guard: { label: "The employee app reads only this company's records", owner: 'Shimizu Technology' },
@@ -220,15 +242,32 @@ const CHECK_COPY: Record<string, { label: string; owner: Owner; showDetail?: boo
   subdomain: { label: "The company's web address is set", owner: 'Cornerstone' },
   employee_service: { label: "The employee app's server is running", owner: 'Shimizu Technology' },
   terms: { label: 'The employee app terms and privacy notice are ready', owner: 'Cornerstone' },
-  consent: { label: 'The electronic delivery consent wording is ready', owner: 'Cornerstone' },
-  w4_digital: { label: 'Digital W-4 is on', owner: 'Cornerstone' },
-  counsel_text: { label: 'Self-service signing text is ready', owner: 'Cornerstone' },
-  drt_answer: { label: 'Guam DRT answer is recorded', owner: 'Cornerstone' },
-  w4_mfa: { label: 'Self-service W-4 requires two-step sign-in', owner: 'Shimizu Technology', showDetail: true },
+  consent: { label: 'The electronic delivery consent wording is ready', owner: 'Cornerstone', offLabel: 'Electronic delivery consent wording',
+    laterNote: 'To use it later, Cornerstone loads the approved consent wording first.' },
+  // counsel_text has no laterNote: the server's detail also covers a year with no final W-4 edition.
+  // offLabel, laterNote and turnOnFirst: "Digital W-4 is on" reads as already done while it's off,
+  // and the server's details are a mix of instructions and statements.
+  w4_digital: { label: 'Digital W-4 is on', owner: 'Cornerstone', offLabel: 'Digital W-4',
+    laterNote: 'To use it later, turn on Digital W-4 for this company in Modules first.', turnOnFirst: "turn on Digital W-4 in Modules first. It's off now." },
+  counsel_text: { label: 'Self-service signing text is ready', owner: 'Cornerstone', offLabel: 'Self-service signing text' },
+  drt_answer: { label: 'Guam DRT answer is recorded', owner: 'Cornerstone', offLabel: 'Guam DRT answer',
+    laterNote: 'To use it later, Cornerstone records the Guam DRT answer first.' },
+  w4_mfa: { label: 'Self-service W-4 requires two-step sign-in', owner: 'Shimizu Technology', showDetail: true, offLabel: 'Two-step sign-in for self-service W-4',
+    laterNote: 'To use it later, Shimizu Technology turns on two-step sign-in first.' },
 };
 
 function plainName(check: ReadinessCheck): string {
   return CHECK_COPY[check.key]?.label ?? check.name;
+}
+
+// Unfinished, but only needed to turn on a feature that's off: not a problem today.
+function isNotNeeded(check: ReadinessCheck, offFeature: string | null): boolean {
+  return check.status === 'failed' && offFeature !== null;
+}
+
+// The checklist and the switches name a check the same way.
+function checkTitle(check: ReadinessCheck, notNeeded: boolean): string {
+  return (notNeeded && CHECK_COPY[check.key]?.offLabel) || plainName(check);
 }
 
 function ReadinessSummary({ master, checks, names }: { master: SwitchRow; checks: ReadinessCheck[]; names: Record<string, string> }) {
@@ -295,28 +334,36 @@ function hasPlainCheckDetail(check: ReadinessCheck): boolean {
   return copy?.owner === 'Cornerstone' || copy?.showDetail === true || check.status === 'waived';
 }
 
-function CheckRow({ check, scope, showDiagnostics }: { check: ReadinessCheck; scope: string | null; showDiagnostics: boolean }) {
+function CheckRow({ check, scope, offFeature, showDiagnostics }: {
+  check: ReadinessCheck; scope: string | null; offFeature: string | null; showDiagnostics: boolean;
+}) {
   const owner = CHECK_COPY[check.key]?.owner ?? 'Shimizu Technology';
+  const notNeeded = isNotNeeded(check, offFeature);
   // Cornerstone's own checks and waivers explain themselves in plain words;
   // the platform checks name server settings, so they stay in the details.
   const plainDetail = hasPlainCheckDetail(check);
+  const laterNote = notNeeded ? CHECK_COPY[check.key]?.laterNote : undefined;
   const icon = check.status === 'passed'
     ? <CheckCircle2 className="h-5 w-5 text-success-700" aria-hidden="true" />
-    : check.status === 'waived'
+    : notNeeded
+      ? <CircleMinus className="h-5 w-5 text-neutral-500" aria-hidden="true" />
+      : check.status === 'waived'
       ? <ShieldAlert className="h-5 w-5 text-warning-700" aria-hidden="true" />
       : <XCircle className="h-5 w-5 text-danger-700" aria-hidden="true" />;
-  const label = check.status === 'passed' ? 'Passed' : check.status === 'waived' ? waivedLabel(check.key) : 'Not ready';
+  const label = check.status === 'passed' ? 'Passed' : notNeeded ? 'Not needed' : check.status === 'waived' ? waivedLabel(check.key) : 'Not ready';
   return (
     <li className="flex gap-3 py-3">
       <span className="mt-0.5 shrink-0">{icon}</span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
-          <p className="font-medium text-neutral-900 [overflow-wrap:anywhere]">{plainName(check)}</p>
-          <Badge variant={check.status === 'passed' ? 'success' : check.status === 'waived' ? 'warning' : 'danger'}>{label}</Badge>
+          <p className="font-medium text-neutral-900 [overflow-wrap:anywhere]">{checkTitle(check, notNeeded)}</p>
+          <Badge variant={check.status === 'passed' ? 'success' : notNeeded ? 'default' : check.status === 'waived' ? 'warning' : 'danger'}>{label}</Badge>
         </div>
         {scope && <p className="text-xs font-medium text-neutral-500">{scope}</p>}
-        {check.status === 'failed' && <p className="mt-1 text-xs font-semibold text-neutral-600">{owner} fixes this</p>}
-        {check.detail && plainDetail && <p className="mt-1 text-sm text-neutral-700 [overflow-wrap:anywhere]">{check.detail}</p>}
+        {notNeeded && <p className="mt-1 text-sm text-neutral-700">Not needed while {offFeature} is off.</p>}
+        {check.status === 'failed' && !notNeeded && <p className="mt-1 text-xs font-semibold text-neutral-600">{owner} fixes this</p>}
+        {laterNote && <p className="mt-1 text-sm text-neutral-700">{laterNote}</p>}
+        {check.detail && plainDetail && !laterNote && <p className="mt-1 text-sm text-neutral-700 [overflow-wrap:anywhere]">{check.detail}</p>}
         {showDiagnostics && check.status !== 'passed' && check.detail && !plainDetail && (
           <details className="mt-1 text-sm">
             <summary className="cursor-pointer text-neutral-600 hover:text-neutral-900">Technical details</summary>
@@ -386,12 +433,21 @@ function Fact({ term, value, good }: { term: string; value: string; good: boolea
   );
 }
 
-function SwitchItem({ row, names, masterOn, taxFormsOn, onChange }: {
-  row: SwitchRow; names: Record<string, string>; masterOn: boolean; taxFormsOn: boolean; onChange: (on: boolean) => void;
+function SwitchItem({ row, names, company, onlyOwnChecks, masterOn, taxFormsOn, onChange }: {
+  row: SwitchRow; names: Record<string, string>; company: EmployeeAppSwitchState['company'];
+  onlyOwnChecks: boolean; masterOn: boolean; taxFormsOn: boolean; onChange: (on: boolean) => void;
 }) {
+  const subdomain = row.key === SUBDOMAIN;
+  const notLiveYet = subdomain && row.on && company.subdomain_ready === false;
   const needsMaster = row.feature && !masterOn;
   const needsTaxForms = row.key === SELF_SERVICE_W4 && !taxFormsOn;
   const blocked = row.blocked_by.length > 0;
+  // The checklist marks an optional feature's own checks "Not needed" while it's off,
+  // so the switch says the same instead of reading like an error.
+  const notWanted = !row.on && blocked && onlyOwnChecks;
+  const checkCount = `${row.blocked_by.length} ${row.blocked_by.length === 1 ? 'check' : 'checks'}`;
+  const onlyCheck = row.blocked_by.length === 1 ? ` (${names[row.blocked_by[0]] ?? row.blocked_by[0]})` : '';
+  const turnOnFirst = row.blocked_by.length === 1 ? CHECK_COPY[row.blocked_by[0]]?.turnOnFirst : undefined;
   return (
     <li className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
       <div className={`min-w-0 ${row.feature ? 'pl-4 sm:pl-6' : ''}`}>
@@ -399,17 +455,34 @@ function SwitchItem({ row, names, masterOn, taxFormsOn, onChange }: {
           <p className="font-semibold text-neutral-900">{row.label}</p>
           <Badge variant={row.on ? 'success' : 'default'}>{row.on ? 'On' : 'Off'}</Badge>
           {row.on && !row.open_today && <Badge variant="warning">Not open to employees yet</Badge>}
+          {notLiveYet && <Badge variant="warning">Not live yet</Badge>}
         </div>
         <p className="text-sm text-neutral-600">{row.description}</p>
+        {subdomain && !row.on && <p className="mt-1 text-sm text-neutral-700">{subdomainSetupNote(company.subdomain_host)}</p>}
+        {/* Stays mounted so "Check again" announces the address going live. */}
+        {subdomain && row.on && (
+          <div role="status">
+            {notLiveYet && (
+              <p className="mt-1 text-sm text-neutral-700">
+                {company.subdomain_host ?? "The company's web address"} doesn't open the employee app yet, so invites and sign-up codes can't go out. If you haven't already, let Shimizu Technology know.
+              </p>
+            )}
+            {company.subdomain_ready === true && company.subdomain_host && (
+              <p className="mt-1 text-sm text-neutral-700">Live. Invites and sign-up codes use {company.subdomain_host}.</p>
+            )}
+          </div>
+        )}
         {!row.on && !needsMaster && needsTaxForms && <p className="mt-1 text-sm text-neutral-700">Turn on Tax forms first.</p>}
         {!row.on && needsMaster && <p className="mt-1 text-sm text-neutral-600">Turn on the employee app first.</p>}
-        {!row.on && !needsMaster && blocked && (
+        {!needsMaster && notWanted && (
+          <p className="mt-1 text-sm text-neutral-700">
+            Not needed for this client. To use it later, {turnOnFirst ?? `finish ${checkCount}${onlyCheck} in the readiness checklist above.`}
+          </p>
+        )}
+        {!row.on && !needsMaster && blocked && !notWanted && (
           <p className="mt-1 flex gap-1.5 text-sm text-danger-800">
             <CircleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>
-              Can't turn on yet: {row.blocked_by.length} {row.blocked_by.length === 1 ? 'check' : 'checks'} to finish
-              {row.blocked_by.length === 1 ? ` (${names[row.blocked_by[0]] ?? row.blocked_by[0]})` : ''}. See the readiness checklist above.
-            </span>
+            <span>Can't turn on yet: {checkCount} to finish{onlyCheck}. See the readiness checklist above.</span>
           </p>
         )}
       </div>
@@ -434,7 +507,7 @@ function ChangeDialog({ row, on, state, names, mutate, showDiagnostics, onClose,
     <ReasonDialog
       title={`${on ? 'Turn on' : 'Turn off'} ${row.label}`}
       description={on
-        ? `${row.description} This takes effect today for ${state.company.name}.`
+        ? row.key === SUBDOMAIN ? `${row.description} ${subdomainSetupNote(state.company.subdomain_host)}` : `${row.description} This takes effect today for ${state.company.name}.`
         : `Employees lose this right away. ${alsoOff.length ? `This also turns off: ${alsoOff.join(', ')}.` : ''}`}
       confirmLabel={on ? 'Turn on' : 'Turn off'}
       danger={!on}

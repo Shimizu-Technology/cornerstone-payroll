@@ -12,7 +12,7 @@ RSpec.describe EmployeePlaceholderEmail, :postgres_concurrency do
 
   after do
     TenantScope.as_system(reason: "Clean placeholder lock spec") do
-      AuditLog.where(organization_id: organization.id).delete_all
+      with_audit_log_owner_escape_hatch { AuditLog.where(organization_id: organization.id).delete_all }
       described_class.where(organization_id: organization.id).delete_all
       User.where(id: staff.id).delete_all
       Company.where(id: company.id).delete_all

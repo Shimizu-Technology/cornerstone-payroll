@@ -27,6 +27,8 @@ export function FilingSubmitterCard() {
   const [loading, setLoading] = useState(true);
   const [problems, setProblems] = useState<string[]>([]);
   const [canEdit, setCanEdit] = useState(false);
+  const [containedCompany, setContainedCompany] = useState(false);
+  const [canManageOrganization, setCanManageOrganization] = useState(false);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -48,6 +50,8 @@ export function FilingSubmitterCard() {
           setProfile(r.profile);
           setMissing(r.missing_fields);
           setCanEdit(r.can_edit);
+          setContainedCompany(Boolean(r.contained_company));
+          setCanManageOrganization(Boolean(r.can_manage_organization));
         }
       })
       .catch((failure: unknown) => {
@@ -133,8 +137,10 @@ export function FilingSubmitterCard() {
           {canEdit ? (
             <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save submitter profile'}</Button>
           ) : (
-            <p className="text-sm">
-              An organization admin can edit this profile.
+            <p className="text-sm text-neutral-700">
+              {containedCompany && canManageOrganization
+                ? "Switch to a live client company to edit Cornerstone's organization-wide e-file details."
+                : 'An organization admin can edit this profile.'}
             </p>
           )}
           {saved && <p role="status">Submitter profile saved.</p>}

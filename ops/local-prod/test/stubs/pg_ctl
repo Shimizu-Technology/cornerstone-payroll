@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# pg_ctl stub: logs the call only.
+# clean_env drops the test's variables but keeps HOME (the test's $T/home).
+STUB_DIR="${STUB_DIR:-$HOME/../stub}" STUB_LOG="${STUB_LOG:-$HOME/../stub.log}"
+printf 'pg_ctl %s\n' "$*" >>"$STUB_LOG"

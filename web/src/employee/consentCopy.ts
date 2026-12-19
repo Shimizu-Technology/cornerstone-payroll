@@ -1,6 +1,6 @@
 // Wording shared by the consent cards (consent.tsx) and the "Go paperless?"
 // step (paperless.tsx), kept out of those files so they export only components.
-import { EmployeeApiError, StepUpCancelledError } from './api';
+import { EMPLOYEE_APP_UNAVAILABLE_MESSAGE, EmployeeApiError, StepUpCancelledError } from './api';
 import type { DeliveryConsentKind } from './contracts';
 
 export const KIND_COPY: Record<DeliveryConsentKind, { heading: string; shortLabel: string; agreeLabel: string }> = {
@@ -34,6 +34,8 @@ export function consentErrorMessage(error: unknown, fallback: string): string {
         return "We couldn't reach the server. Check your Wi-Fi or signal, then try again.";
       case 'rate_limited':
         return 'Too many tries. Wait a minute, then try again.';
+      case 'employee_app_unavailable':
+        return EMPLOYEE_APP_UNAVAILABLE_MESSAGE;
       default:
         break;
     }

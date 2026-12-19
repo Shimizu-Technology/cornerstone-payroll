@@ -20,6 +20,7 @@ class InvoiceAiPreviewService
 
   def call
     StagingOutboundPolicy.block!("AI/OCR")
+    ensure_attachments_allowed!
     return fallback_preview if api_key.blank?
 
     normalize_preview(call_openrouter)
@@ -158,7 +159,15 @@ class InvoiceAiPreviewService
   end
 
   def image_content_parts
-    InvoiceAiAttachmentContentService.new(references: image_urls).content_parts
+    attachment_content_service.content_parts
+  end
+
+  def ensure_attachments_allowed!
+    attachment_content_service.ensure_attachments_allowed!
+  end
+
+  def attachment_content_service
+    @attachment_content_service ||= InvoiceAiAttachmentContentService.new(references: image_urls)
   end
 
   def recipient_context
@@ -297,7 +306,7 @@ class InvoiceAiPreviewService
 
   def resolve_recipient(raw)
     recipient_id = raw["invoice_recipient_id"].presence
-    recipient = InvoiceRecipient.find_by(id: recipient_id, organization_id: company.organization_id, active: true) if recipient_id
+    recipient = InvoiceRecipient.payroll_visible.find_by(id: recipient_id, organization_id: company.organization_id, active: true) if recipient_id
     recipient || detect_recipient_from_name(raw["invoice_recipient_name"])
   end
 
@@ -351,8 +360,9 @@ class InvoiceAiPreviewService
     end
   end
 
+  # Tax Practice recipients never reach the model or its answers (#976).
   def active_recipients
-    InvoiceRecipient.where(finance_book_id: session.finance_book_id, active: true)
+    InvoiceRecipient.payroll_visible.where(finance_book_id: session.finance_book_id, active: true)
   end
 
   def active_billing_profiles

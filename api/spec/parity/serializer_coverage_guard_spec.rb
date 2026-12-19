@@ -45,18 +45,23 @@ module Parity
 
     # Non-controller surfaces explicitly outside the paycheck/report parity boundary.
     EXEMPT_SURFACES = {
+      "app/services/form_941x/serializer.rb" => "Staff Form 941-X correction worksheet JSON (quarter-level Column 1-4 line amounts entered and verified by staff against the filed return; no per-employee paycheck figures)",
+      "app/services/form_941x_worksheet_pdf_generator.rb" => "Staff Guam-adjusted Form 941-X worksheet PDF (quarter-level Column 1-4 amounts, Schedule B liabilities, and certifications entered and verified by staff; no calculated per-employee paycheck figures)",
       "app/services/deductions_contributions_report_pdf_generator.rb" => "Operational deductions/contributions workbook PDF (outside paycheck statement parity boundary)",
       "app/services/non_employee_check_generator.rb" => "Non-employee / FIT deposit vendor check PDF",
       "app/services/paycheck_history_pdf_generator.rb" => "QuickBooks-style paycheck history ledger PDF (outside paycheck statement parity boundary)",
       "app/services/payroll_register_pdf_generator.rb" => "Payroll register PDF (imported hours parity covered in spec/parity/imported_regular_hours_parity_spec.rb)",
+      "app/services/payroll_run_receipts/pdf_generator.rb" => "Immutable run-level commit & approval receipt PDF (reconciled run totals verified against PayrollFinalRecordService in spec/services/payroll_run_receipts/generator_spec.rb; no per-employee paycheck figures)",
       "app/services/transmittal_log_pdf_generator.rb" => "Operational check transmittal cover sheet (print/handover log)",
       "app/services/w2_gu_pdf_generator.rb" => "Internal W-2GU summary worksheet PDF (official Copy B/C W-2GU PDF is covered via W2GuPdfExtractor)",
+      "app/services/w2c_summary_pdf_generator.rb" => "Staff W-2c / W-3c correction summary PDF (staff-entered Previously Reported vs Correct Information deltas with masked SSNs; no calculated paycheck figures)",
       "app/services/w4_official_pdf.rb" => "Form W-4 election input PDF (additional_withholding is a W-4 election input, not a calculated paycheck result)"
     }.freeze
 
     # Entire operational/setup/import controllers outside the paycheck/report parity boundary.
     EXEMPT_CONTROLLERS = {
       "app/controllers/api/v1/admin/employee_bulk_imports_controller.rb" => "Admin employee bulk CSV import setup",
+      "app/controllers/api/v1/admin/form_941x_corrections_controller.rb" => "Staff Form 941-X correction intake (Column 1 suggestions come from Form941GuAggregator, whose 941-GU endpoints carry the payroll parity boundary)",
       "app/controllers/api/v1/admin/employee_tax_forms_controller.rb" => "Admin W-2GU posting/mailing workflow (official PDFs covered via W2GuPdfExtractor)",
       "app/controllers/api/v1/admin/employee_w4_paper_entries_controller.rb" => "Admin paper Form W-4 election input setup (additional_withholding is a W-4 input, not a calculated paycheck result)",
       "app/controllers/api/v1/admin/historical_imports_controller.rb" => "Admin historical import ingestion/preview",
@@ -68,7 +73,8 @@ module Parity
       "app/controllers/api/v1/admin/payroll_intake_imports_controller.rb" => "Universal payroll intake import",
       "app/controllers/api/v1/admin/payroll_items_controller.rb" => "Draft/edit payroll item mutations (committed view covered via PayPeriodsController#show)",
       "app/controllers/api/v1/admin/prior_provider_histories_controller.rb" => "Prior-provider onboarding wizard",
-      "app/controllers/api/v1/admin/timecards_controller.rb" => "Timecard OCR import preview"
+      "app/controllers/api/v1/admin/timecards_controller.rb" => "Timecard OCR import preview",
+      "app/controllers/api/v1/admin/w2c_correction_batches_controller.rb" => "Staff W-2c / W-3c correction intake, furnishing tracker, and summary PDF (staff-entered correction values; suggestions delegate to W2GuAggregator, covered via StaffApiExtractor on reports#w2_gu)"
     }.freeze
 
     # Per-action parity extractor mapping for every covered API v1 controller.
@@ -113,7 +119,7 @@ module Parity
     EXEMPT_CONTROLLER_ACTIONS = {}.merge(
       exempt_actions("app/controllers/api/v1/admin/checks_controller.rb", {
         "Check printing workflow list/status/mutations" => %w[
-          index confirm_direct_deposit_payment mark_all_printed mark_delivered mark_printed
+          index issue_review confirm_direct_deposit_payment mark_all_delivered mark_all_printed mark_delivered mark_printed
           replace_check replace_preview reprint reverse_paycheck update_check_number void
         ],
         "Check stock calibration, alignment, and rehearsal preview utilities" => %w[
@@ -137,8 +143,12 @@ module Parity
           create_correction_run generate_fit_check override_client_approval
           payroll_field_inputs prepare_promoted_payment promoted_payment_preview
           record_client_approval refresh_setup reopen_unpaid retry_stuck_job
-          review_wage_warning supplemental_pay_periods
-        ]
+          review_wage_warning supplemental_pay_periods supplemental_withholding_method
+          save_worksheet_draft discard_worksheet_draft
+        ],
+        # docs/certified-payroll/CALCULATION_DESIGN.md §1.4 step 8: removes certified hours input; returns a count and the
+        # pay period summary, no paycheck money figures.
+        "Certified hours removal (input only; figures covered via #show)" => %w[discard_certified_hours]
       }),
       exempt_actions("app/controllers/api/v1/admin/reports_controller.rb", {
         "Dashboard summary and saved-document index" => %w[dashboard saved_documents],

@@ -21,10 +21,11 @@ module PortalFileRequests
       end
     end
 
-    def initialize(company:, actor:, request_context: {})
+    def initialize(company:, actor:, request_context: {}, expected_organization_id: nil)
       @company = company
       @actor = actor
       @request_context = request_context.slice(:ip_address, :user_agent)
+      @expected_organization_id = expected_organization_id
     end
 
     # Staff ask for a file. With a pay period the request goes in that
@@ -35,8 +36,7 @@ module PortalFileRequests
       fingerprint = Digest::SHA256.hexdigest(JSON.generate(attrs.values_at(:title, :category, :employee_id, :period_ref, :due_on_text, :body, :thread_id)))
       request = nil
       replayed = false
-      PortalFileRequest.transaction do
-        Company.lock.find(@company.id)
+      PlatformEntitlements.with_portal_write_locks(@company, actor: @actor, expected_organization_id: expected_organization_id) do
         # Serializes this person's retries, including simultaneous ones.
         User.lock.find(@actor.id)
         if key && (request = PortalFileRequest.find_by(company_id: @company.id, requested_by_id: @actor.id, idempotency_key: key))
@@ -120,14 +120,17 @@ module PortalFileRequests
 
     private
 
+    def expected_organization_id
+      @expected_organization_id || @company.organization_id
+    end
+
     # Locks conversation then request, replays a retried step, and otherwise
     # saves the step's message before the block updates the request.
     def step!(request, params, kind:, body:, documents: [])
       key = idempotency_key(params)
       message = nil
       replayed = false
-      PortalFileRequest.transaction do
-        Company.lock.find(@company.id)
+      PlatformEntitlements.with_portal_write_locks(@company, actor: @actor, expected_organization_id: expected_organization_id) do
         request.client_portal_thread.lock!
         request.lock!
         if key && (message = request.client_portal_thread.messages.find_by(author_id: @actor.id, idempotency_key: key))
@@ -173,8 +176,18 @@ module PortalFileRequests
         documents.all? { |document| document.company_id == @company.id && document.visible_to_client? && !document.archived? }
       raise Conflict, "The file that was sent is no longer available. Ask the client again instead." unless usable
 
-      documents.each { |document| ClientDocumentScanner.ensure_allowed!(document, purpose: :download) }
-    rescue ClientDocumentScanner::Blocked
+      blocked = documents.select do |document|
+        ClientDocumentScanner.ensure_allowed!(document, purpose: :download)
+        false
+      rescue ClientDocumentScanner::Blocked
+        true
+      end
+      return if blocked.empty?
+
+      if blocked.all? { |document| document.upload_scan_status == "pending" }
+        raise Conflict, "The file that was sent is still being checked for safety. Try accepting again shortly."
+      end
+
       raise Conflict, "The file that was sent did not pass the safety check. Ask the client again instead."
     end
 

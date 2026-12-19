@@ -1,4 +1,5 @@
-import { clientPayrollStatus } from '@/lib/clientPayrollStatus';
+import { clientPeriodState } from '@/lib/clientPeriodState';
+import { useFeedback } from '@/components/ui/action-feedback';
 import { payRunPath } from '@/lib/routes';
 import { ApiError } from '@/services/api';
 import { useCallback, useEffect, useState, type ReactElement } from 'react';
@@ -16,6 +17,9 @@ import { formatDate, formatGuam, statusVariant } from '@/lib/payrollSubmissionFo
 import { SubmissionForm } from '@/components/payroll-submissions/SubmissionForm';
 import { PortalImportAction } from '@/components/payroll-submissions/PortalImportAction';
 import { PeriodConversation } from '@/components/payroll-submissions/PeriodConversation';
+import { FirmDeadlineOverrideForm, FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
+import { useOptionalSelectedCompanyCapability } from '@/hooks/useSelectedCompanyCapability';
+import { canWriteCompany } from '@/lib/company-write-access';
 import { adminPayrollSubmissionsApi, clientPayrollSubmissionsApi, type PeriodDetail, type SubmissionDraft } from '@/services/payrollSubmissions';
 
 type Audience = 'client' | 'staff';
@@ -50,20 +54,19 @@ function DraftFiles({ draft, api, audience }: { draft: SubmissionDraft; api: typ
 
 function StaffActions({ period, onDone, mode = 'draft', busy, setBusy }: { mode?: 'status' | 'draft'; period: PeriodDetail; onDone: (detail: PeriodDetail) => void; busy: boolean; setBusy: (busy: boolean) => void }) {
   const api = adminPayrollSubmissionsApi;
-  const [error, setError] = useState<string | null>(null);
+  const { notify } = useFeedback();
   const current = period.submissions.find(s => s.current);
   const can = (action: string) => period.allowed_actions.includes(action as never);
-  const run = async (work: () => Promise<{ data: PeriodDetail }>) => {
-    setBusy(true); setError(null);
-    try { onDone((await work()).data); } catch (err) { setError(err instanceof Error ? err.message : 'That did not save. Try again.'); } finally { setBusy(false); }
+  const run = async (work: () => Promise<{ data: PeriodDetail }>, success: string) => {
+    setBusy(true);
+    try { onDone((await work()).data); notify({ tone: 'success', message: success }); } catch (err) { notify({ tone: 'error', message: err instanceof Error ? err.message : 'That did not save. Try again.' }); } finally { setBusy(false); }
   };
   return <div className="space-y-4">
     {mode === 'status' && can('acknowledge') && current && <div className="space-y-2">
       <p className="text-sm text-neutral-700">Confirming tells the client you have revision {current.revision}.</p>
-      <Button type="button" disabled={busy} onClick={() => void run(() => api.acknowledge(period.ref, current.id))}>Confirm receipt of revision {current.revision}</Button>
+      <Button type="button" disabled={busy} onClick={() => void run(() => api.acknowledge(period.ref, current.id), `Receipt of revision ${current.revision} confirmed. The client can see it.`)}>Confirm receipt of revision {current.revision}</Button>
     </div>}
-    {mode === 'status' && can('start_review') && <Button type="button" variant="outline" disabled={busy} onClick={() => void run(() => api.startReview(period.ref))}>Start review</Button>}
-    {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
+    {mode === 'status' && can('start_review') && <Button type="button" variant="outline" disabled={busy} onClick={() => void run(() => api.startReview(period.ref), 'Review started. The client sees this period as in review.')}>Start review</Button>}
   </div>;
 }
 
@@ -82,6 +85,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [staffBusy, setStaffBusy] = useState(false);
+  const hasConfigurationAccess = useOptionalSelectedCompanyCapability('manage_client_configuration');
+  const canSetFirmDates = audience === 'staff' && hasConfigurationAccess && canWriteCompany(activeCompany, 'manage_client_configuration');
   const listPath = audience === 'client' ? '/payroll-files' : companyId ? `/companies/${companyId}/payroll-submissions` : '/settings/payroll-submissions';
 
   const accept = useCallback((detail: PeriodDetail) => {
@@ -127,9 +132,10 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
   const canSendFiles = period.accepts_files ?? hasPortalSubmittableAdapter(activeCompany);
   const canSubmit = !viewOnly && canSendFiles && period.allowed_actions.includes('submit');
   const reviewCompanyId = companyId ? Number(companyId) : activeCompanyId;
+  const state = clientPeriodState(period);
   const headerDescription = audience === 'client'
     ? period.pay_date
-      ? `${viewOnly ? 'Review' : 'Send and review'} files for this pay period · Pay date ${formatDate(period.pay_date)}`
+      ? `${viewOnly ? 'Review' : 'Send and review'} files for this pay period · ${state.payDateLabel} ${formatDate(period.pay_date)}`
       : `${viewOnly ? 'Review' : 'Send and review'} files for this pay period · Pay date set by Cornerstone`
     : period.pay_date
       ? `Pay date ${formatDate(period.pay_date)}`
@@ -140,7 +146,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
       <div className="mx-auto max-w-5xl space-y-5 p-4 sm:p-6 lg:p-8">
         {hasInboxReturn ? <InboxReturnLink /> : <Link to={listPath} className="inline-flex min-h-11 items-center text-sm font-semibold text-primary-800 underline">All pay periods</Link>}
         <section aria-labelledby="period-status" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
-          <div className="flex flex-wrap items-center gap-2"><h2 id="period-status" className="text-base font-semibold text-neutral-950">Status</h2><Badge variant={statusVariant(period.status)}>{audience === 'client' && period.client_payroll_status ? clientPayrollStatus(period.client_payroll_status) : !canSendFiles && period.status === 'waiting_for_files' ? 'Messages and drafts' : period.status_label}</Badge>
+          <div className="flex flex-wrap items-center gap-2"><h2 id="period-status" className="text-base font-semibold text-neutral-950">Status</h2><Badge variant={statusVariant(period.status)}>{audience === 'client' && (period.client_state || period.client_payroll_status) ? state.badge : !canSendFiles && period.status === 'waiting_for_files' ? 'Messages and drafts' : period.status_label}</Badge>
             {audience === 'staff' && period.pay_period_id && <Link className="text-sm font-medium text-primary-800 underline" to={`/companies/${companyId || activeCompanyId}/pay-runs/${period.pay_period_id}`}>Open pay run</Link>}</div>
           {audience === 'client' && period.review_pay_period_id && reviewCompanyId && (
             <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={payRunPath(reviewCompanyId, period.review_pay_period_id)}>
@@ -154,6 +160,18 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           {notice && <p role="status" className="rounded-lg bg-success-50 p-3 text-sm text-success-800">{notice}</p>}
           {error && <p role="alert" className="text-sm text-danger-700">{error}</p>}
         </section>
+
+        {period.firm_schedule && <section aria-labelledby="firm-schedule" className="space-y-3 rounded-xl border border-neutral-200 bg-white p-4">
+          <h2 id="firm-schedule" className="text-base font-semibold text-neutral-950">Firm schedule dates</h2>
+          <FirmScheduleDatesList dates={period.firm_schedule} payDateExpected={period.pay_date_expected} />
+          {canSetFirmDates && <details className="rounded-lg border border-neutral-200 p-3">
+            <summary className="flex min-h-11 cursor-pointer items-center text-sm font-semibold text-primary-800">Change dates for this period</summary>
+            <div className="mt-3">
+              <FirmDeadlineOverrideForm key={`${period.start_date}_${period.end_date}`} dates={period.firm_schedule} minDate={period.end_date}
+                onSave={async dates => accept((await adminPayrollSubmissionsApi.firmDeadlines(period.id ? String(period.id) : period.ref, dates)).data)} />
+            </div>
+          </details>}
+        </section>}
 
         <section aria-labelledby="revisions" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -173,8 +191,8 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
           <h2 id="draft-section" className="text-base font-semibold">Payroll preview review</h2>
           {audience === 'staff' ? (
             <p className="text-sm text-neutral-700">Review and approve the preview on the pay run. Payroll files finish when Cornerstone commits that run. Earlier uploaded drafts remain below as history.</p>
-          ) : !period.review_pay_period_id && period.client_payroll_status !== 'committed' && (
-            <p className="text-sm text-neutral-700">Cornerstone is preparing this payroll.</p>
+          ) : state.sentence && (
+            <p className="text-sm text-neutral-700">{state.sentence}</p>
           )}
           {audience === 'staff' && period.pay_period_link_error && <p role="alert" className="break-words text-sm text-warning-950">{period.pay_period_link_error}</p>}
           {audience === 'staff' && period.review_pay_period_id && <Link className="inline-flex min-h-11 items-center font-semibold text-primary-800 underline" to={`/companies/${companyId || activeCompanyId}/pay-runs/${period.review_pay_period_id}`}>Open payroll preview review</Link>}
@@ -196,7 +214,7 @@ export function PayrollPeriodPage({ audience }: { audience: Audience }): ReactEl
 
         {audience === 'client' && canSubmit && (!current || editing) && <section className="rounded-xl border border-neutral-200 bg-white p-4">
           <SubmissionForm period={period} current={current} onCancel={current ? () => setEditing(false) : undefined}
-            onSent={(detail, outcome, notices) => { setEditing(false); setNotice(outcome === 'duplicate' ? 'Nothing changed, so no new revision was made.' : submissionReceipt(detail, notices)); accept(detail); }} />
+            onSent={(detail, outcome, notices) => { setEditing(false); setNotice(outcome === 'duplicate' ? null : submissionReceipt(detail, notices)); accept(detail); }} />
         </section>}
         {audience === 'client' && canSendFiles && !canSubmit && !current && (
           <p className="rounded-xl border border-neutral-200 bg-white p-4 text-sm text-neutral-700">

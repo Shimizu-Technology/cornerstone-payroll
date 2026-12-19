@@ -9,7 +9,7 @@ module EmployeeW9Actions
     before_action :load_w9_contractor!
 
     rescue_from W9InviteService::Error, SignedFormUploadService::Error do |error|
-      render json: { error: error.message, details: { error.field => [ error.message ] } }, status: :unprocessable_entity
+      render json: { error: error.message, code: error.try(:code), details: { error.field => [ error.message ] } }.compact, status: :unprocessable_entity
     end
 
     rescue_from ModuleSwitch::Off do |error|
@@ -47,6 +47,11 @@ module EmployeeW9Actions
       .limit(10)
     uploads_enabled = ModuleSwitch.on?(current_company, EmployeeSignedFormUpload::SWITCH_KEY)
     read_only = Current.view_as_grant.present? || (client_audience? && current_user.client_viewer?)
+    blocked_invite = EmployeeW9Invite.blocking_delivery_for(
+      company_id: current_company_id,
+      employee_id: @contractor.id,
+      email: @contractor.email
+    )
 
     skip_default_audit_log!
     render json: {
@@ -54,11 +59,14 @@ module EmployeeW9Actions
         employee_id: @contractor.id,
         w9_on_file: @contractor.w9_on_file?,
         recipient_email_default: @contractor.email,
+        delivery_blocked: blocked_invite.present?,
+        delivery_blocked_status: blocked_invite&.delivery_status,
+        delivery_blocked_at: blocked_invite&.delivery_status_at&.utc&.iso8601,
         paper_uploads_enabled: uploads_enabled,
-        can_invite: !read_only && ceremony.usable_for_company?(current_company),
+        can_invite: !read_only && ceremony.usable_for_company?(current_company) && blocked_invite.nil?,
         ceremony_gate_blocked: !ceremony.usable_for_company?(current_company),
         can_upload_paper: !read_only && uploads_enabled,
-        can_download_paper: !(client_audience? && current_user.client_viewer?),
+        can_download_paper: can_download_paper_scan?,
         paper_retention_notice: SignedFormUploadActions::PAPER_RETENTION_NOTICE,
         invites: invites.map { |invite| serialize_invite(invite) },
         submissions: submissions.map { |sub| serialize_submission(sub) }
@@ -67,6 +75,7 @@ module EmployeeW9Actions
   end
 
   def create_invite
+    return if client_audience? && refuse_impersonated_client_form_write!
     if Current.view_as_grant || (client_audience? && current_user.client_viewer?)
       return render json: { error: "You do not have permission to send Digital W-9 invites." }, status: :forbidden
     end
@@ -82,12 +91,14 @@ module EmployeeW9Actions
     ) { revalidate_w9_write_access! }
 
     skip_default_audit_log!
-    payload = serialize_invite(result.invite).merge(delivery_status: result.delivery_status)
+    payload = serialize_invite(result.invite)
+    payload[:delivery_status] = result.delivery_status if result.invite.delivery_status == "unknown" && result.delivery_status.present?
     payload[:invite_url] = W9Notifications::InviteEmail.invite_url(result.raw_token) if current_company.demo?
     render json: { data: payload }, status: :created
   end
 
   def paper_upload
+    return if client_audience? && refuse_impersonated_client_form_write!
     if Current.view_as_grant || (client_audience? && current_user.client_viewer?)
       return render json: { error: "You do not have permission to upload signed paper W-9 forms." }, status: :forbidden
     end
@@ -120,6 +131,16 @@ module EmployeeW9Actions
 
   private
 
+  # Same rule as the scan download itself (SignedFormUploadActions#can_download_w4?):
+  # a client viewer never, and a client manager only while the full-copy rules
+  # allow it once the form gate is open (ClientManagerPolicy.scan_copy_denial).
+  def can_download_paper_scan?
+    return true unless client_audience?
+    return false if current_user.client_viewer?
+
+    ClientManagerPolicy.scan_copy_denial(current_user, current_company).nil?
+  end
+
   def set_private_headers!
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -141,11 +162,16 @@ module EmployeeW9Actions
     {
       id: invite.id,
       status: invite.status,
+      revoke_reason: invite.revoke_reason,
       masked_email: invite.masked_email,
       email_binding_confirmed_at: invite.email_binding_confirmed_at.utc.iso8601,
       expires_at: invite.expires_at.utc.iso8601,
       completed_at: invite.completed_at&.utc&.iso8601,
       access_events_count: Array(invite.access_events).size,
+      delivery_status: invite.delivery_status,
+      delivery_status_at: invite.delivery_status_at&.utc&.iso8601,
+      bounce_type: invite.bounce_type,
+      blocks_current_email: invite.delivery_blocked? && EmployeeLinks.same_email?(invite.recipient_email, @contractor.email),
       created_at: invite.created_at.utc.iso8601
     }
   end

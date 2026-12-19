@@ -41,6 +41,25 @@ module PayrollTelemetry
     end
   end
 
+  module SolidQueueFailureReporting
+    def failed_with(error)
+      job_class = job&.class_name
+      result = super
+      begin
+        Rails.error.report(
+          error,
+          handled: false,
+          severity: :error,
+          context: { job_class: job_class }.compact,
+          source: "application.solid_queue"
+        )
+      rescue StandardError => e
+        Rails.logger.error("[ErrorAlert] Solid Queue failure report error: #{e.class}")
+      end
+      result
+    end
+  end
+
   def self.log(level, event, **fields)
     Rails.logger.public_send(level, JSON.generate(event: event, process_role: ProcessRole.current, **fields))
   end
@@ -56,6 +75,16 @@ Rails.application.config.middleware.insert_before 0, PayrollTelemetry::Requests
 
 ActiveSupport.on_load(:active_record) do
   ActiveRecord::ConnectionAdapters::ConnectionPool.prepend(PayrollTelemetry::PoolCheckout)
+end
+
+Rails.application.config.to_prepare do
+  Rails.error.unsubscribe(ErrorAlertSubscriber)
+  Rails.error.subscribe(ErrorAlertSubscriber.new)
+
+  if defined?(SolidQueue) &&
+     !SolidQueue::ClaimedExecution.ancestors.include?(PayrollTelemetry::SolidQueueFailureReporting)
+    SolidQueue::ClaimedExecution.prepend(PayrollTelemetry::SolidQueueFailureReporting)
+  end
 end
 
 ActiveSupport::Notifications.monotonic_subscribe("sql.active_record") do |_, started, finished, _, payload|

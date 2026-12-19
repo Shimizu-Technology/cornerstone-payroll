@@ -38,8 +38,8 @@ RSpec.describe "Exact work correction after accepted financial succession" do
 
   def issue_successor(item)
     item.mark_package_prepared!(user: actor)
-    allow(CheckPackagePreparation).to receive(:current_for?).with(item).and_return(true)
-    item.mark_delivered!(user: actor, delivered_on: database_guam_today, delivery_method: "hand_delivery",
+    allow_any_instance_of(CheckIssueReview).to receive(:package_current?).with(item).and_return(true)
+    item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay, user: actor, delivered_on: item.pay_period.pay_date, delivery_method: "hand_delivery",
       attestation: true, evidence_reference: "Synthetic paid successor")
     item.reload
   end
@@ -429,13 +429,74 @@ RSpec.describe "Exact work correction after accepted financial succession" do
     legacy["version"] = 1
     legacy.delete("target_tax_year")
     legacy["target"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(current.attributes)))
-    legacy["target_period"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(period.attributes.except("rollback_review_required"))))
+    legacy["target_period"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(period.attributes.except("rollback_review_required", "worksheet_revision"))))
     retained = legacy.deep_dup
     period.update_columns(tax_sync_status: "synced", tax_sync_attempts: 1, tax_synced_at: Time.current, tax_sync_idempotency_key: "cpr-legacy-#{period.id}")
     expect(resolver.matches_saved_evidence?(legacy)).to be(true)
     expect(legacy).to eq(retained)
     legacy["target"].delete("withholding_tax")
     expect(resolver.matches_saved_evidence?(legacy)).to be(false)
+  end
+
+  it "verifies evidence saved before the supplemental withholding columns existed (#1057)" do
+    period, current = paid_successor
+    resolver = TimeTracking::PaidCorrectionTarget.new(allocation: allocation, source: source,
+      line: next_import.raw_payload["employees"].first["adjustments"].first)
+    saved = resolver.resolve.fetch(:evidence)
+    added = TimeTracking::PaidCorrectionTarget::SUPPLEMENTAL_WITHHOLDING_FIELDS
+    expect(saved.fetch("target_period").keys & added).to be_empty
+    expect(resolver.matches_saved_evidence?(saved)).to be(true)
+
+    legacy = saved.deep_dup
+    legacy["version"] = 1
+    legacy.delete("target_tax_year")
+    legacy["target"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(current.attributes)))
+    legacy["target_period"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(
+      period.attributes.except("rollback_review_required", *added))))
+    expect(resolver.matches_saved_evidence?(legacy)).to be(true)
+  end
+
+  it "verifies evidence saved before the certified payroll paycheck columns existed (CP-1.3a review round 1)" do
+    period, current = paid_successor
+    resolver = TimeTracking::PaidCorrectionTarget.new(allocation: allocation, source: source,
+      line: next_import.raw_payload["employees"].first["adjustments"].first)
+    added = %w[certified_calculated_at certified_calculated_switch_id]
+    saved = resolver.resolve.fetch(:evidence)
+    expect(saved.fetch("target").keys & added).to be_empty
+    expect(resolver.matches_saved_evidence?(saved)).to be(true)
+
+    with_nil_columns = saved.deep_dup
+    added.each { |field| with_nil_columns["target"][field] = nil }
+    expect(resolver.matches_saved_evidence?(with_nil_columns)).to be(true)
+
+    legacy = saved.deep_dup
+    legacy["version"] = 1
+    legacy.delete("target_tax_year")
+    legacy["target"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(current.attributes.except(*added))))
+    legacy["target_period"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(period.attributes.except("rollback_review_required", "worksheet_revision"))))
+    expect(resolver.matches_saved_evidence?(legacy)).to be(true)
+    legacy["target"].delete("withholding_tax")
+    expect(resolver.matches_saved_evidence?(legacy)).to be(false)
+  end
+
+  it "verifies evidence saved before the payday rule columns existed, alone or with the supplemental ones" do
+    period, current = paid_successor
+    resolver = TimeTracking::PaidCorrectionTarget.new(allocation: allocation, source: source,
+      line: next_import.raw_payload["employees"].first["adjustments"].first)
+    saved = resolver.resolve.fetch(:evidence)
+    payday = TimeTracking::PaidCorrectionTarget::PAYDAY_RULE_PERIOD_FIELDS
+    expect(saved.fetch("target_period").keys & payday).to be_empty
+    legacy = saved.deep_dup
+    legacy["version"] = 1
+    legacy.delete("target_tax_year")
+    legacy["target"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(current.attributes)))
+    period.update_columns(scheduled_pay_date: period.pay_date, pay_date_shift_reason: "Recorded later.")
+    expect(resolver.matches_saved_evidence?(saved)).to be(true)
+    [ payday, payday + TimeTracking::PaidCorrectionTarget::SUPPLEMENTAL_WITHHOLDING_FIELDS ].each do |missing|
+      legacy["target_period"] = JSON.parse(JSON.generate(TimeTracking::CanonicalPayload.canonicalize(
+        period.reload.attributes.except("rollback_review_required", *missing))))
+      expect(resolver.matches_saved_evidence?(legacy)).to be(true), missing.inspect
+    end
   end
 
   it "preserves saved paid target evidence and checksums when a rollback review flag is set" do

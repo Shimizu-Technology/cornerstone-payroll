@@ -3,10 +3,21 @@
 require "set"
 
 class Company < ApplicationRecord
+  include ScannedUpload
+
+  scans_uploads(status_column: "brand_logo_scan_status", key_column: "brand_logo_storage_key") { brand_logo_storage_key }
+
   validates :kind_of_employer, inclusion: { in: %w[N F S T Y] }
+  # no_shift for companies that predate the payday rule; nil for later ones
+  # (PaydayRule.unset_rule_for). It applies before payday_rule_baseline_until
+  # (nil: always), the effective date staff reset the rule or adopted firm
+  # defaults for this company.
+  validates :payday_rule_baseline, inclusion: { in: %w[no_shift] }, allow_nil: true
+  validates :payday_rule_baseline_until, absence: true, unless: :payday_rule_baseline?
   validates :employment_code, inclusion: { in: %w[R F A M] }
   validates :establishment_number, length: { maximum: 4 }, format: { with: /\A[ -~]*\z/ }, allow_blank: true
   include TracksRecordCreation
+  include SsaFilingAddress
 
   belongs_to :created_by, class_name: "User", optional: true
   CHECK_STOCK_TYPES = %w[bottom_check top_check first_hawaiian_4up].freeze
@@ -58,6 +69,7 @@ class Company < ApplicationRecord
            dependent: :restrict_with_error
 
   has_many :company_job_roles
+  has_many :company_entitlements, dependent: :restrict_with_error
   has_many :departments, dependent: :destroy
   has_many :company_assignments, dependent: :destroy
   before_destroy :purge_test_workspace_compensation_history, if: :contained?, prepend: true
@@ -66,6 +78,7 @@ class Company < ApplicationRecord
   has_many :time_tracking_delegations, dependent: :destroy
   has_many :aire_payroll_calendar_periods, dependent: :restrict_with_error
   has_many :pay_periods, dependent: :destroy
+  has_many :payroll_run_receipts, dependent: :restrict_with_error
   has_many :company_pay_schedules, dependent: :restrict_with_error
   has_many :company_workweeks, dependent: :restrict_with_error
   has_many :client_operating_profiles, dependent: :restrict_with_error
@@ -78,7 +91,6 @@ class Company < ApplicationRecord
   has_many :deduction_types, dependent: :destroy
   has_many :company_ytd_totals, dependent: :destroy
   has_many :users, dependent: :destroy
-  has_many :user_invitations, dependent: :destroy
   has_many :non_employee_checks, dependent: :destroy
   has_many :check_print_runs, dependent: :restrict_with_error
   has_many :check_print_generations, dependent: :restrict_with_error
@@ -114,8 +126,15 @@ class Company < ApplicationRecord
   has_many :year_end_acknowledgements, dependent: :restrict_with_error
   has_many :year_end_box12_classifications, dependent: :restrict_with_error
   has_many :payroll_filing_records, dependent: :restrict_with_error
+  has_many :agency_notices, dependent: :restrict_with_error
+  has_many :agency_notice_events, dependent: :restrict_with_error
+  has_many :agency_notice_documents, dependent: :restrict_with_error
+  has_many :form_941x_corrections, dependent: :restrict_with_error
+  has_many :w2c_correction_batches, dependent: :restrict_with_error
+  has_many :accounting_handoff_measurements, dependent: :restrict_with_error
+  has_many :w2c_correction_items, dependent: :restrict_with_error
   has_many :historical_import_batches, dependent: :restrict_with_error
-  has_one :prior_provider_history_draft, dependent: :delete
+  has_many :prior_provider_history_drafts, dependent: :delete_all
   has_many :historical_import_source_files, dependent: :restrict_with_error
   has_many :historical_workers, dependent: :restrict_with_error
   has_many :historical_pay_periods, dependent: :restrict_with_error
@@ -138,6 +157,7 @@ class Company < ApplicationRecord
   # Printer profiles are organization-scoped so every operator in the same
   # accounting firm can share the same physical printer calibration.
 
+  before_create :set_initial_primary_hours_source
   before_validation :normalize_blanks
   before_validation :default_test_workspace_purpose
 
@@ -171,6 +191,7 @@ class Company < ApplicationRecord
   validates :check_offset_x, numericality: { greater_than_or_equal_to: -2.0, less_than_or_equal_to: 2.0 }
   validates :check_offset_y, numericality: { greater_than_or_equal_to: -2.0, less_than_or_equal_to: 2.0 }
   validate :check_layout_config_must_be_hash
+  validates :primary_hours_source, inclusion: { in: ->(_company) { HoursSources::Configuration::PRIMARY_KEYS } }, allow_nil: true
   validate :payroll_intake_source_types_are_supported
   validate :payroll_intake_primary_portal_source_is_enabled
   validate :payroll_intake_settings_are_supported
@@ -277,7 +298,10 @@ class Company < ApplicationRecord
 
     assigned = 0
     self.class.transaction do
-      lock!  # SELECT … FOR UPDATE on this company row
+      # The check write lock (organization, company, the paychecks' pay
+      # periods), then the company's current next number.
+      CheckWriteLock.lock!(company_id: id, pay_period_ids: items.map(&:pay_period_id))
+      reload
       next_number = next_check_number
       window_size = [ items.size * 2, 100 ].max
       window_end = next_number + window_size - 1
@@ -334,10 +358,53 @@ class Company < ApplicationRecord
 
   # Reserve exactly one check number (for reprint flow).
   # @return [String] the newly reserved check number string
+  # Identities (CheckNumberIdentity) among numbers whose paper check was
+  # voided: voided, reissued, replaced, or retired for direct deposit. Each
+  # names a dead instrument, so no check may carry it again, padded or not.
+  def retired_check_numbers(numbers)
+    numbers = Array(numbers).compact
+    return Set.new if numbers.empty?
+
+    CheckNumberIdentity.identities(CheckEvent.where(company_id: id, event_type: "voided"), :check_number, numbers) +
+      CheckNumberIdentity.identities(PayrollItem.where(company_id: id), :reprint_of_check_number, numbers) +
+      CheckNumberIdentity.identities(PayrollItem.where(company_id: id), :replaced_check_number, numbers)
+  end
+
+  def retired_check_number?(number)
+    retired_check_numbers([ number ]).include?(CheckNumberIdentity.normalize(number))
+  end
+
+  # Why each of numbers can't be given to a check of this company, by
+  # identity: :retired (it belongs to a voided or replaced check), :payroll or
+  # :standalone (another paycheck or standalone check carries it, padded or
+  # not). Numbers that are fine are left out; the checks being renumbered are
+  # excluded.
+  def check_number_conflicts(numbers, excluding_payroll_item_ids: [], excluding_non_employee_check_ids: [])
+    numbers = Array(numbers).compact.reject { |number| number.to_s.strip.empty? }
+    return {} if numbers.empty?
+
+    retired = retired_check_numbers(numbers)
+    payroll = CheckNumberIdentity.identities(PayrollItem.where(company_id: id).where.not(id: excluding_payroll_item_ids), :check_number, numbers)
+    standalone = CheckNumberIdentity.identities(NonEmployeeCheck.where(company_id: id).where.not(id: excluding_non_employee_check_ids), :check_number, numbers)
+    numbers.each_with_object({}) do |number, conflicts|
+      identity = CheckNumberIdentity.normalize(number)
+      reason = if retired.include?(identity) then :retired
+      elsif payroll.include?(identity) then :payroll
+      elsif standalone.include?(identity) then :standalone
+      end
+      conflicts[number.to_s] = reason if reason
+    end
+  end
+
+  def self.retired_check_number_message(number)
+    "Check number #{number} belongs to a check that was voided or replaced. Use a new number."
+  end
+
   def next_check_number!
     reserved = nil
     self.class.transaction do
-      lock!
+      CheckWriteLock.lock!(company_id: id)
+      reload
       next_number = next_check_number
       window_size = 100
       window_end = next_number + window_size - 1
@@ -448,7 +515,20 @@ class Company < ApplicationRecord
     BRAND_LOGO_VARIANTS.filter_map { |name| brand_logo_variants[name].presence }
   end
 
+
+  # The payday rule baseline in effect on a date, or nil once it no longer applies.
+  def payday_rule_baseline_on(date)
+    return if payday_rule_baseline.blank?
+    return payday_rule_baseline if payday_rule_baseline_until.nil? || date.nil?
+
+    date < payday_rule_baseline_until ? payday_rule_baseline : nil
+  end
+
   private
+
+  def set_initial_primary_hours_source
+    self.primary_hours_source ||= HoursSources::Configuration.new(self).primary
+  end
 
   def normalize_blanks
     self.ein = nil if ein.blank?
@@ -628,17 +708,17 @@ class Company < ApplicationRecord
     end
   end
 
+  # Identities in the range already taken: by a paycheck or standalone check
+  # (padded or not), by any check history, or by a voided or replaced check.
   def issued_check_numbers_in_range(start_number, end_number)
     numbers = (start_number..end_number).map(&:to_s)
-    payroll_numbers = PayrollItem.where(company_id: id, check_number: numbers).pluck(:check_number)
-    non_employee_numbers = NonEmployeeCheck.where(company_id: id, check_number: numbers).pluck(:check_number)
-
-    historical_numbers = CheckEvent.joins(:payroll_item)
-      .where(payroll_items: { company_id: id }, check_number: numbers)
-      .pluck(:check_number)
-
-    Set.new(payroll_numbers + non_employee_numbers + historical_numbers)
+    taken = CheckNumberIdentity.identities(PayrollItem.where(company_id: id), :check_number, numbers)
+    taken += CheckNumberIdentity.identities(NonEmployeeCheck.where(company_id: id), :check_number, numbers)
+    taken += CheckNumberIdentity.identities(CheckEvent.joins(:payroll_item).where(payroll_items: { company_id: id }), :check_number, numbers)
+    taken + retired_check_numbers(numbers)
   end
+  # CheckNumberSuggestion offers the same next free number this skips past.
+  public :issued_check_numbers_in_range
   def purge_test_workspace_compensation_history
     EmployeeCompensationChangeService.purge_test_workspace_history!(self)
   end

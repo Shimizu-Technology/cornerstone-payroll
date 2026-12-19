@@ -3,6 +3,9 @@
 require "rails_helper"
 require Rails.root.join("db/migrate/20261122060003_expand_audit_log_actors")
 
+# This migration's backfill updates existing audit rows. It ran in production
+# long before audit_logs became append-only (20261206140000), so re-running it
+# here on the current schema goes through the owner-only escape hatch.
 RSpec.describe ExpandAuditLogActors do
   let(:migration) { described_class.new }
 
@@ -36,7 +39,7 @@ RSpec.describe ExpandAuditLogActors do
       AuditLog.insert!({ action: action, created_at: Time.current }.merge(attributes)).rows.first.first
     end
 
-    ActiveRecord::Migration.suppress_messages { migration.up }
+    with_audit_log_owner_escape_hatch { ActiveRecord::Migration.suppress_messages { migration.up } }
 
     expect(AuditLog.where(id: legacy_ids).pluck(:action, :actor_type, :actor_id, :actor_name)).to match_array([
       [ "users#staff", "staff_user", staff.id.to_s, staff.name ],
@@ -63,7 +66,7 @@ RSpec.describe ExpandAuditLogActors do
     action = "time_tracking_source#lock_rollout_configured"
 
     AuditLog.connection_pool.with_connection do |connection|
-      ActiveRecord::Migration.suppress_messages { migration.down }
+      with_audit_log_owner_escape_hatch { ActiveRecord::Migration.suppress_messages { migration.down } }
       expect(connection.column_exists?(:audit_logs, :actor_id)).to be(false)
       expect(connection.column_exists?(:audit_logs, :actor_type)).to be(false)
       expect(connection.index_exists?(:audit_logs, name: described_class::INDEX_NAME)).to be(false)
@@ -72,13 +75,13 @@ RSpec.describe ExpandAuditLogActors do
       logs = AuditLog.where(company: company, action: action)
       expect(logs.pluck(:actor_name)).to eq([ "Approved lock rollout" ])
 
-      ActiveRecord::Migration.suppress_messages { migration.up }
+      with_audit_log_owner_escape_hatch { ActiveRecord::Migration.suppress_messages { migration.up } }
       expect(logs.pluck(:actor_type)).to eq([ "system_job" ])
 
       source = create(:time_tracking_source, source_type: "aire_services")
       expect(AuditLog.where(action: action, record_id: source.id).pluck(:actor_type)).to eq([ "system_job" ])
 
-      expect { ActiveRecord::Migration.suppress_messages { migration.up } }
+      expect { with_audit_log_owner_escape_hatch { ActiveRecord::Migration.suppress_messages { migration.up } } }
         .not_to change { AuditLog.where(action: action).order(:id).pluck(:id, :actor_type, :actor_id) }
     end
   end

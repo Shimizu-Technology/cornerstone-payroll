@@ -1,7 +1,7 @@
 require "rails_helper"
 require "pdf/reader"
 
-RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
+RSpec.describe "Api::V1::Admin::NonEmployeeChecks", :check_write_guard, type: :request do
   let!(:company) { create(:company) }
   let!(:other_company) { create(:company) }
   let!(:pay_period) { create(:pay_period, company: company) }
@@ -62,15 +62,15 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
       expect(NonEmployeeCheck.last.payment_period_type).to eq("pay_period")
     end
 
-    it "automatically reserves the next safe check number when none is supplied" do
+    it "saves a paper check with no number as an unprintable draft and never assigns one" do
       company.update!(next_check_number: 4200)
 
       post "/api/v1/admin/non_employee_checks", params: valid_params, as: :json
 
       expect(response).to have_http_status(:created)
-      expect(NonEmployeeCheck.last.check_number).to eq("4200")
-      expect(company.reload.next_check_number).to eq(4201)
-      expect(response.parsed_body.dig("non_employee_check", "check_status")).to eq("unprinted")
+      expect(NonEmployeeCheck.last.check_number).to be_nil
+      expect(company.reload.next_check_number).to eq(4200)
+      expect(response.parsed_body.dig("non_employee_check", "check_status")).to eq("pending")
     end
 
     it "creates a standalone GRT check without a pay period" do
@@ -236,6 +236,9 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
   end
 
   describe "PATCH /api/v1/admin/non_employee_checks/:id" do
+    # Numbers below the counter save without the move-the-counter question.
+    before { company.update!(next_check_number: 5000) }
+
     let!(:check) do
       NonEmployeeCheck.create!(
         company: company,
@@ -265,6 +268,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
 
       patch "/api/v1/admin/non_employee_checks/#{check.id}",
         params: {
+          **reviewed_check_params(check),
           non_employee_check: { check_number: existing.check_number }
         },
         as: :json
@@ -292,7 +296,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
 
       # First blank-check edit — works.
       patch "/api/v1/admin/non_employee_checks/#{check.id}",
-        params: { non_employee_check: { check_number: "", memo: "first edit" } },
+        params: { **reviewed_check_params(check), non_employee_check: { check_number: "", memo: "first edit" } },
         as: :json
       expect(response).to have_http_status(:ok)
       expect(check.reload.check_number).to be_nil
@@ -301,7 +305,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
       # would previously raise ActiveRecord::RecordNotUnique on the partial
       # index. Now stays NULL on both rows and saves cleanly.
       patch "/api/v1/admin/non_employee_checks/#{other_check.id}",
-        params: { non_employee_check: { check_number: "", memo: "second edit" } },
+        params: { **reviewed_check_params(other_check), non_employee_check: { check_number: "", memo: "second edit" } },
         as: :json
       expect(response).to have_http_status(:ok)
       expect(other_check.reload.check_number).to be_nil
@@ -310,7 +314,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
 
     it "treats whitespace-only check_number as blank (coerced to nil)" do
       patch "/api/v1/admin/non_employee_checks/#{check.id}",
-        params: { non_employee_check: { check_number: "   " } },
+        params: { **reviewed_check_params(check), non_employee_check: { check_number: "   " } },
         as: :json
 
       expect(response).to have_http_status(:ok)
@@ -330,6 +334,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
 
       patch "/api/v1/admin/non_employee_checks/#{check.id}",
         params: {
+          **reviewed_check_params(check),
           non_employee_check: { check_number: "2002" }
         },
         as: :json
@@ -348,12 +353,14 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
 
       patch "/api/v1/admin/non_employee_checks/#{check.id}",
         params: {
+          **reviewed_check_params(check),
           non_employee_check: { check_number: "2468" }
         },
         as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to include("payroll check")
+      expect(response.parsed_body["error"]).to include("paycheck for #{employee.full_name} in pay run PPE #{pay_period.end_date.strftime('%m/%d/%Y')}")
+      expect(response.parsed_body.dig("conflict", "link", "path")).to eq("/pay-periods/#{pay_period.id}")
       expect(check.reload.check_number).to be_nil
     end
 
@@ -366,6 +373,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
 
       patch "/api/v1/admin/non_employee_checks/#{check.id}",
         params: {
+          **reviewed_check_params(check),
           non_employee_check: { check_number: "2469" },
           reason: "Actual non-employee check stock used"
         },
@@ -384,22 +392,32 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
       }.not_to raise_error
     end
 
-    it "advances next_check_number when assigning a higher non-employee check number" do
+    it "asks before a higher check number moves the next check number, and moves it once confirmed" do
       company.update!(next_check_number: 2000)
 
       patch "/api/v1/admin/non_employee_checks/#{check.id}",
-        params: {
-          non_employee_check: { check_number: "2469" }
-        },
-        as: :json
+        params: { **reviewed_check_params(check), non_employee_check: { check_number: "2469" } }, as: :json
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "next_check_number_advance_confirmation_required",
+        "current_next_check_number" => 2000, "proposed_next_check_number" => 2470)
+      expect(check.reload.check_number).to be_nil
+      expect(company.reload.next_check_number).to eq(2000)
+
+      patch "/api/v1/admin/non_employee_checks/#{check.id}",
+        params: { **reviewed_check_params(check), non_employee_check: { check_number: "2469" }, confirm_next_check_number_advance: true,
+                  expected_next_check_number: 2000, confirmed_next_check_number: 2470 }, as: :json
 
       expect(response).to have_http_status(:ok)
+      expect(check.reload.check_number).to eq("2469")
       expect(company.reload.next_check_number).to eq(2470)
+      expect(AuditLog.where(action: "checks#next_check_number_advanced", company_id: company.id).count).to eq(1)
     end
 
     it "rejects changing the pay period to another company" do
       patch "/api/v1/admin/non_employee_checks/#{check.id}",
         params: {
+          **reviewed_check_params(check),
           non_employee_check: { pay_period_id: other_pay_period.id }
         },
         as: :json
@@ -413,7 +431,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
         correction_status: "voided", voided_at: Time.current, void_reason: "Unpaid correction")
 
       patch "/api/v1/admin/non_employee_checks/#{check.id}",
-        params: { non_employee_check: { pay_period_id: voided_period.id } }, as: :json
+        params: { **reviewed_check_params(check), non_employee_check: { pay_period_id: voided_period.id } }, as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
       expect(response.parsed_body["error"]).to include("voided payroll")
@@ -423,6 +441,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
     it "can detach from a pay period and reclassify as a monthly standalone check in one update" do
       patch "/api/v1/admin/non_employee_checks/#{check.id}",
         params: {
+          **reviewed_check_params(check),
           non_employee_check: {
             pay_period_id: nil,
             payment_period_type: "month",
@@ -444,6 +463,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
       expect {
         patch "/api/v1/admin/non_employee_checks/#{check.id}",
           params: {
+            **reviewed_check_params(check),
             non_employee_check: { payable_to: "Island Vendor LLC", amount: 200.00 },
             reason: "Vendor renamed and invoice updated"
           },
@@ -466,6 +486,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
       expect {
         patch "/api/v1/admin/non_employee_checks/#{check.id}",
           params: {
+            **reviewed_check_params(check),
             non_employee_check: { check_number: "2469" },
             reason: "Actual non-employee check stock used"
           },
@@ -485,7 +506,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
     it "does not create an audit entry when no audited fields actually change" do
       expect {
         patch "/api/v1/admin/non_employee_checks/#{check.id}",
-          params: { non_employee_check: { payable_to: check.payable_to } },
+          params: { **reviewed_check_params(check), non_employee_check: { payable_to: check.payable_to } },
           as: :json
       }.not_to change(NonEmployeeCheckEdit, :count)
     end
@@ -505,6 +526,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
       expect {
         patch "/api/v1/admin/non_employee_checks/#{check.id}",
           params: {
+            **reviewed_check_params(check),
             non_employee_check: {
               payable_to:        check.payable_to,
               amount:            check.amount.to_s,
@@ -532,6 +554,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
     it "logs only real changes when blanks-vs-nils coexist with a genuine edit" do
       patch "/api/v1/admin/non_employee_checks/#{check.id}",
         params: {
+          **reviewed_check_params(check),
           non_employee_check: {
             payable_to:       "Updated Vendor Name",
             description:      "",
@@ -558,7 +581,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
 
       expect {
         patch "/api/v1/admin/non_employee_checks/#{check.id}",
-          params: { non_employee_check: { amount: 50.00 } },
+          params: { **reviewed_check_params(check), non_employee_check: { amount: 50.00 } },
           as: :json
       }.not_to change(NonEmployeeCheckEdit, :count)
 
@@ -569,14 +592,14 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
   describe "POST /api/v1/admin/non_employee_checks/batch_pdf" do
     it "packs pay-period First Hawaiian non-employee checks into one PDF" do
       company.update!(check_stock_type: "first_hawaiian_4up")
-      create(:non_employee_check,
+      fit = create(:non_employee_check,
         company: company,
         pay_period: pay_period,
         check_number: "7002",
         payable_to: "Treasurer of Guam",
         amount: 128.54,
         check_type: "tax_deposit")
-      create(:non_employee_check,
+      tour = create(:non_employee_check,
         company: company,
         pay_period: pay_period,
         check_number: "7001",
@@ -592,7 +615,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
         check_type: "vendor")
 
       post "/api/v1/admin/non_employee_checks/batch_pdf",
-        params: { pay_period_id: pay_period.id, starting_slot: 1 },
+        params: { pay_period_id: pay_period.id, starting_slot: 1, **reviewed_check_entries(fit, tour) },
         as: :json
 
       expect(response).to have_http_status(:ok)
@@ -607,18 +630,18 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
 
     it "honors the selected First Hawaiian starting slot for a batch" do
       company.update!(check_stock_type: "first_hawaiian_4up")
-      create(:non_employee_check, company: company, pay_period: pay_period, check_number: "7001", payable_to: "Vendor One", amount: 35.00)
-      create(:non_employee_check, company: company, pay_period: pay_period, check_number: "7002", payable_to: "Vendor Two", amount: 45.00)
+      one = create(:non_employee_check, company: company, pay_period: pay_period, check_number: "7001", payable_to: "Vendor One", amount: 35.00)
+      two = create(:non_employee_check, company: company, pay_period: pay_period, check_number: "7002", payable_to: "Vendor Two", amount: 45.00)
 
       post "/api/v1/admin/non_employee_checks/batch_pdf",
-        params: { pay_period_id: pay_period.id, starting_slot: 4 },
+        params: { pay_period_id: pay_period.id, starting_slot: 4, **reviewed_check_entries(one, two) },
         as: :json
 
       expect(response).to have_http_status(:ok)
       expect(PDF::Reader.new(StringIO.new(response.body)).page_count).to eq(2)
     end
 
-    it "filters requested ids to the current company" do
+    it "refuses a batch that names another company's check, without saying anything about it" do
       company.update!(check_stock_type: "first_hawaiian_4up")
       own_check = create(:non_employee_check,
         company: company,
@@ -634,29 +657,40 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
         amount: 45.00)
 
       post "/api/v1/admin/non_employee_checks/batch_pdf",
-        params: { ids: [ own_check.id, foreign_check.id ], starting_slot: 1 },
+        params: { ids: [ own_check.id, foreign_check.id ], starting_slot: 1,
+                  reviewed: [ { id: own_check.id, check_number: "7001", version: own_check.review_version },
+                              { id: foreign_check.id, check_number: "7002", version: foreign_check.review_version } ] },
         as: :json
 
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["changed"]).to eq([ { "id" => foreign_check.id, "shown_number" => "7002", "current_number" => nil } ])
+      expect(response.body).not_to include("Foreign Company Vendor")
+
+      post "/api/v1/admin/non_employee_checks/batch_pdf",
+        params: { ids: [ own_check.id ], starting_slot: 1, **reviewed_check_entries(own_check) }, as: :json
+
       expect(response).to have_http_status(:ok)
-      text = PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")
-      expect(text).to include("Current Company Vendor")
-      expect(text).not_to include("Foreign Company Vendor")
+      expect(PDF::Reader.new(StringIO.new(response.body)).pages.map(&:text).join("\n")).to include("Current Company Vendor")
     end
 
-    it "returns a clear error when no printable checks exist" do
-      create(:non_employee_check,
+    it "refuses a batch with nothing reviewed, and one whose reviewed check can no longer be printed" do
+      draft = create(:non_employee_check,
         company: company,
         pay_period: pay_period,
         check_number: nil,
         payable_to: "No Number Vendor",
         amount: 35.00)
 
-      post "/api/v1/admin/non_employee_checks/batch_pdf",
-        params: { pay_period_id: pay_period.id },
-        as: :json
+      post "/api/v1/admin/non_employee_checks/batch_pdf", params: { pay_period_id: pay_period.id, reviewed: [] }, as: :json
 
       expect(response).to have_http_status(:unprocessable_entity)
-      expect(response.parsed_body["error"]).to include("No printable")
+      expect(response.parsed_body["error"]).to include("Refresh the page")
+
+      post "/api/v1/admin/non_employee_checks/batch_pdf",
+        params: { pay_period_id: pay_period.id, **reviewed_check_entries(draft) }, as: :json
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["changed"]).to eq([ { "id" => draft.id, "shown_number" => nil, "current_number" => nil } ])
     end
   end
 
@@ -668,7 +702,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
       voided_check = create(:non_employee_check, company: company, pay_period: pay_period, check_number: "7004", payable_to: "Voided", amount: 65.00, voided: true)
 
       post "/api/v1/admin/non_employee_checks/mark_all_printed",
-        params: { pay_period_id: pay_period.id },
+        params: { pay_period_id: pay_period.id, **reviewed_check_entries(check_one, check_two) },
         as: :json
 
       expect(response).to have_http_status(:ok)
@@ -679,7 +713,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
       expect(voided_check.reload.printed_at).to be_nil
     end
 
-    it "filters requested ids to the current company before marking printed" do
+    it "refuses, and marks nothing, when the batch names another company's check" do
       own_check = create(:non_employee_check,
         company: company,
         pay_period: pay_period,
@@ -694,13 +728,21 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
         amount: 45.00)
 
       post "/api/v1/admin/non_employee_checks/mark_all_printed",
-        params: { ids: [ own_check.id, foreign_check.id ] },
+        params: { ids: [ own_check.id, foreign_check.id ],
+                  reviewed: [ { id: own_check.id, check_number: "7001", version: own_check.review_version },
+                              { id: foreign_check.id, check_number: "7002", version: foreign_check.review_version } ] },
         as: :json
+
+      expect(response).to have_http_status(:conflict)
+      expect(own_check.reload.printed_at).to be_nil
+      expect(foreign_check.reload.printed_at).to be_nil
+
+      post "/api/v1/admin/non_employee_checks/mark_all_printed",
+        params: { ids: [ own_check.id ], **reviewed_check_entries(own_check) }, as: :json
 
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body["marked_printed"]).to eq(1)
       expect(own_check.reload.printed_at).to be_present
-      expect(foreign_check.reload.printed_at).to be_nil
     end
   end
 
@@ -752,7 +794,7 @@ RSpec.describe "Api::V1::Admin::NonEmployeeChecks", type: :request do
     end
 
     it "returns a payment voucher PDF" do
-      get "/api/v1/admin/non_employee_checks/#{check.id}/voucher_pdf"
+      get "/api/v1/admin/non_employee_checks/#{check.id}/voucher_pdf", params: reviewed_check_params(check)
 
       expect(response).to have_http_status(:ok)
       expect(response.media_type).to eq("application/pdf")

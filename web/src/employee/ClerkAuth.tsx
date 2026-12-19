@@ -1,11 +1,15 @@
+import { AccountSecurityProfile } from '@/components/account/AccountSecurityProfile';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ComponentProps, type ReactNode, type ReactElement } from 'react';
-import { ClerkProvider, SignIn, SignUp, useAuth, useClerk, useUser, UserProfile, useReverification } from '@clerk/react';
+import { ClerkProvider, SignIn, SignUp, useAuth, useClerk, useUser, useReverification } from '@clerk/react';
 import { isReverificationCancelledError } from '@clerk/react/errors';
 import { beginStepUpOverlay } from '@/components/ui/dialog-overlay';
+import { duplicatePhoneClerkErrors, reverificationCopy } from '@/lib/clerkReverificationCopy';
+import { isPhoneLogin, PHONE_LOGIN_HIDDEN_SECTIONS } from '@/lib/phoneLoginSections';
 // Pinned so a Clerk CDN update can't change the sign-in markup our styles target.
 import { ui as clerkUi } from '@clerk/ui';
 import type { EmployeeBrand } from './brand';
 import { EmployeeApiError, StepUpCancelledError, StepUpRequiredError } from './api';
+import { beginClerkPhoneSignIn } from './clerkPhoneSignIn';
 import { EmployeeAuthContext, type EmployeeAuthValue } from './contexts';
 import { BootScreen, SignInLoadErrorScreen } from './StateScreens';
 
@@ -46,6 +50,9 @@ function appearanceFor(brand: EmployeeBrand): ClerkProviderProps['appearance'] {
       socialButtonsBlockButton: { minHeight: '52px', borderRadius: '999px' },
       socialButtonsBlockButtonText: { fontSize: '1.06rem', fontWeight: 700, color: '#0f172a' },
       footer: { background: 'transparent' },
+      // The account modal too: text codes are set up under Two-step
+      // verification instead (docs/EMPLOYEE_APP_PHONE_SIGN_IN.md).
+      profileSection__phoneNumbers: { display: 'none' },
     },
   };
 }
@@ -70,17 +77,6 @@ function ClerkSignUpForm({ redirectTo }: { redirectTo: string }): ReactElement {
   return <SignUp routing="hash" forceRedirectUrl={redirectTo} fallbackRedirectUrl={redirectTo} signInUrl="/sign-in" />;
 }
 
-// Clerk's account settings, where two-step sign-in is set up (Security →
-// Two-step verification), embedded on the Sign-in & security page.
-function ClerkAccountSecurityPanel(): ReactElement {
-  return (
-    <UserProfile
-      routing="hash"
-      appearance={{ elements: { rootBox: 'w-full max-w-full', cardBox: 'w-full max-w-full shadow-none border border-neutral-200 rounded-2xl' } }}
-    />
-  );
-}
-
 type Attempt = () => Promise<unknown>;
 interface StepUpOverlayState {
   reverified: boolean;
@@ -97,7 +93,9 @@ function waitStepUp(ms: number): Promise<void> {
 export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactElement {
   const { isSignedIn, getToken, signOut } = useAuth();
   const { user } = useUser();
-  const email = user?.primaryEmailAddress?.emailAddress ?? null;
+  // A phone sign-in login has no email: it is shown by its phone instead.
+  const email = user?.primaryEmailAddress?.emailAddress ?? user?.primaryPhoneNumber?.phoneNumber ?? null;
+  const secondStepSetUp = user?.twoFactorEnabled === true;
   const clerk = useClerk();
   const { openUserProfile } = clerk;
   // Clerk shows its "confirm it's you" prompt when the fetcher returns the
@@ -153,17 +151,21 @@ export function ClerkAuthBridge({ children }: { children: ReactNode }): ReactEle
       state.releaseOverlay = null;
     }
   }, [reverify]);
+  // A phone sign-in login keeps the account it was linked with (lib/phoneLoginSections).
+  const phoneLogin = isPhoneLogin(user);
   const value = useMemo<EmployeeAuthValue>(() => ({
     isSignedIn: Boolean(isSignedIn),
     email,
     getToken: (options) => getToken(options?.fresh ? { skipCache: true } : undefined),
+    secondStepSetUp,
     signOut: (redirectUrl = '/') => signOut({ redirectUrl }),
     SignInForm: ClerkSignInForm,
+    beginPhoneSignIn: (ticket) => beginClerkPhoneSignIn(clerk, ticket),
     SignUpForm: ClerkSignUpForm,
     stepUp,
-    openAccountSettings: () => openUserProfile(),
-    AccountSecurityPanel: ClerkAccountSecurityPanel,
-  }), [isSignedIn, email, getToken, signOut, stepUp, openUserProfile]);
+    openAccountSettings: () => openUserProfile(phoneLogin ? { appearance: { elements: PHONE_LOGIN_HIDDEN_SECTIONS } } : undefined),
+    AccountSecurityPanel: AccountSecurityProfile,
+  }), [isSignedIn, email, secondStepSetUp, getToken, signOut, stepUp, openUserProfile, phoneLogin, clerk]);
   return <EmployeeAuthContext.Provider value={value}>{children}</EmployeeAuthContext.Provider>;
 }
 
@@ -206,6 +208,8 @@ export function ClerkAuthProvider({ publishableKey, brand, children }: { publish
       emailCodeMfa: { subtitle: `to continue to ${brand.name}` },
       emailLink: { subtitle: `to continue to ${brand.name}` },
       emailLinkMfa: { subtitle: `to continue to ${brand.name}` },
+      phoneCode: { subtitle: `to continue to ${brand.name}` },
+      phoneCodeMfa: { subtitle: `to continue to ${brand.name}` },
     },
     signUp: {
       start: {
@@ -213,6 +217,8 @@ export function ClerkAuthProvider({ publishableKey, brand, children }: { publish
         subtitle: 'Choose how you want to sign in.',
       },
     },
+    reverification: reverificationCopy,
+    unstable__errors: duplicatePhoneClerkErrors,
   }), [brand]);
   return (
     <ClerkProvider

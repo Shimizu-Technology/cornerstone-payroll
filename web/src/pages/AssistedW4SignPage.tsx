@@ -256,7 +256,7 @@ function StepFields({
           {nra && (
             <>
               <p className="text-sm leading-6 text-neutral-700">
-                Follow {official('Notice 1392')} for your own jobs only. If you use Step 2(b), include “Nonresident Alien” on only one form. If you use Step 2(c), include it only on the form for your highest paying job. Otherwise, include it on your Form W-4.
+                Under {official('Notice 1392')}, Step 2 is for your own jobs only, not a spouse’s job. If you use Step 2(b), “Nonresident Alien” goes on only one Form W-4. If you use Step 2(c), which is for two jobs only, it goes only on the form for your highest paying job. Otherwise, it goes on your Form W-4.
               </p>
               <YesNoField
                 field="nra_notation"
@@ -273,7 +273,7 @@ function StepFields({
           <p className="text-sm leading-6 text-neutral-700">{official(copy.credits.intro)}</p>
           {nra && (
             <p className="text-sm leading-6 text-neutral-700">
-              {official('Notice 1392')} generally limits these credits to eligible nonresident aliens from Canada, Mexico, South Korea or India. Cornerstone reviews entries you make here.
+              See {official('Notice 1392')} for which nonresident aliens may claim credits in Step 3. Cornerstone reviews entries you make here.
             </p>
           )}
         </>
@@ -850,7 +850,7 @@ export function AssistedW4SignPage(): ReactElement {
                             onChange={(event) => setEntry('exempt_intent', event.target.checked)}
                           />
                           <span>
-                            I plan to claim exemption. I had no federal income tax liability last year and expect none this year.
+                            I plan to claim exemption from withholding. Form W-4 allows this only if you had no federal income tax liability last year and expect none this year; the “Exempt from withholding” step shows the full conditions.
                           </span>
                         </label>
                       )}

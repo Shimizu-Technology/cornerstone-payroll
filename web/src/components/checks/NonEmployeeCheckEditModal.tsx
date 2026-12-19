@@ -1,12 +1,18 @@
 import { formatGuamDate } from '@/lib/utils';
-import { ACTION_OVERLAY_LAYERS, useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
-import { useState, useEffect, useMemo } from 'react';
-import { createPortal } from 'react-dom';
+import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useState, useEffect, useMemo, useRef } from 'react';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { X } from 'lucide-react';
 import { controlClassName } from '@/components/ui/field-styles';
 import { Badge } from '@/components/ui/badge';
 import { NumericInput } from '@/components/ui/numeric-input';
-import { nonEmployeeChecksApi } from '@/services/api';
+import { nonEmployeeChecksApi, type PaymentSaveOptions } from '@/services/api';
+import { CheckNumberSuggestionField } from './CheckNumberSuggestionField';
+import { PaymentSaveQuestionPanel } from './PaymentSaveQuestionPanel';
+import { answerOptions, optionsForQuestion, counterChangedFromError, paymentSaveQuestionFromError, suggestionOption, type PaymentSaveQuestion } from './paymentSaveQuestions';
+import { useCheckNumberSuggestion } from './useCheckNumberSuggestion';
+import { changedChecksFromError, checkChangedMessage } from './checkChanged';
 import type { NonEmployeeCheck, NonEmployeeCheckType, PaymentPeriodType } from '@/types';
 import { VoucherLineItemsEditor } from '@/components/checks/VoucherLineItemsEditor';
 import { normalizeVoucherLineItems, type VoucherLineItemForm } from '@/components/checks/voucherLineItems';
@@ -147,30 +153,54 @@ function handlePeriodTypeChange(
   }
 }
 
-export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmployeeCheckEditModalProps) {
+export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved }: NonEmployeeCheckEditModalProps) {
+  // The check the form edits: as it was opened, or as saved when a save was
+  // refused because someone changed it first (409 check_changed). Saving
+  // sends this check's number and version, so a stale form is refused
+  // instead of putting back a number it never showed.
+  const [reloaded, setReloaded] = useState<{ opened: NonEmployeeCheck; current: NonEmployeeCheck; message: string } | null>(null);
+  const isReloaded = reloaded !== null && reloaded.opened === openedCheck;
+  const check = isReloaded ? reloaded.current : openedCheck;
+  const reloadedMessage = isReloaded ? reloaded.message : null;
   const [form, setForm] = useState<FormState | null>(null);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Warnings the person must acknowledge in place before saving (an edited
+  // FIT deposit amount, an already printed check).
+  const [pendingWarnings, setPendingWarnings] = useState<string[] | null>(null);
+  // What the server asked instead of saving, and the answers the retry carries.
+  const [question, setQuestion] = useState<{ question: PaymentSaveQuestion; options: PaymentSaveOptions } | null>(null);
+  const keepQuestionRef = useRef(false);
+  // The form as it is now: a save's question or replacement number belongs
+  // to the submitted values, and is dropped if the form changed meanwhile.
+  const formRef = useRef(form);
+  formRef.current = form;
+  const { suggested: suggestedNumber, setSuggested: setSuggestedNumber, refresh: refreshSuggestion, reset: resetSuggestion } = useCheckNumberSuggestion();
 
   // Reset form whenever the modal is opened with a (possibly different) check.
   useEffect(() => {
+    resetSuggestion();
+    setPendingWarnings(null);
+    setQuestion(null);
     if (check) {
       setForm(buildInitialState(check));
-      setError(null);
+      setError(reloadedMessage);
+      // A draft with no number is offered the next number (not filled in).
+      if (check.payment_method === 'check' && !check.check_number && !check.voided) void refreshSuggestion();
     } else {
       setForm(null);
     }
-  }, [check, setError]);
+  }, [check, reloadedMessage, refreshSuggestion, resetSuggestion, setError]);
 
-  // ESC closes the modal — matches the rest of the panel's modal behaviour.
+  // Editing the form drops any pending question; the answers were for other values.
   useEffect(() => {
-    if (!check) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) onClose();
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [check, saving, onClose]);
+    if (keepQuestionRef.current) {
+      keepQuestionRef.current = false;
+      return;
+    }
+    setPendingWarnings(null);
+    setQuestion(null);
+  }, [form]);
 
   // Track which fields have changed so we can show a clear summary of pending
   // edits and warn loudly when the amount is being changed.
@@ -212,34 +242,41 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
 
   const isPrinted = !!check.printed_at;
   const isFitDeposit = check.auto_generated_type === 'fit_deposit';
+  // Only a paper check has a check number; an electronic payment shows none.
+  const isPaperCheck = check.payment_method === 'check';
   const dirty = changedSummary.fields.length > 0;
+  const numberLockedReason = check.paid_at
+    ? 'This payment is paid, so its check number can’t change.'
+    : isPrinted
+      ? 'This check is printed, so its number can’t change. Void it and create a new check instead.'
+      : null;
+  const numberHint = !numberLockedReason && check.prepared_at && check.check_number
+    ? 'This check is prepared: you can renumber it to match the check stock (its old package stops counting), but not clear it.'
+    : null;
 
-  const handleSave = async () => {
+  const handleSave = async (options: PaymentSaveOptions = {}, acknowledged = false) => {
     if (!dirty) {
       onClose();
       return;
     }
 
-    // Confirm amount changes for FIT auto-deposits — overrides the
-    // calculated total that flows from the underlying PayrollItems.
+    // Asked in place, not with a browser prompt.
+    const warnings: string[] = [];
     if (changedSummary.amountChanged && isFitDeposit) {
-      const ok = window.confirm(
-        'You are changing the amount of the auto-generated FIT deposit. The new amount ' +
-        'will not be recalculated from payroll if you re-run the FIT generator. Continue?'
-      );
-      if (!ok) return;
+      warnings.push('You are changing the amount of the auto-generated FIT deposit. The new amount will not be recalculated from payroll if you re-run the FIT generator.');
     }
-
     if (isPrinted) {
-      const ok = window.confirm(
-        'This check has already been marked printed. Editing it will not reprint or void ' +
-        'the existing physical check — you may want to void and reissue instead. Continue?'
-      );
-      if (!ok) return;
+      warnings.push('This check has already been marked printed. Editing it will not reprint or void the physical check. For a new physical check, void this one and create a replacement.');
     }
+    if (warnings.length > 0 && !acknowledged) {
+      setPendingWarnings(warnings);
+      return;
+    }
+    setPendingWarnings(null);
 
     setError(null);
     setSaving(true);
+    let submitted: FormState | null = null;
 
     try {
       const amountNum = parseFloat(form.amount);
@@ -258,7 +295,9 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
         payable_to: form.payable_to,
         amount: amountNum,
         check_type: form.check_type,
-        check_number: checkNumberValue,
+        // Only a paper check has a check number: an electronic payment's
+        // edit leaves the number out (the server refuses one).
+        ...(isPaperCheck ? { check_number: checkNumberValue } : {}),
         ...(check.pay_period_id ? {} : periodPayload(form)),
         due_date: check.pay_period_id ? undefined : form.due_date || null,
         payment_date: check.pay_period_id ? undefined : form.payment_date || null,
@@ -292,26 +331,61 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
         ];
       }
 
-      const res = await nonEmployeeChecksApi.update(check.id, payload, form.reason || undefined);
+      const saveOptions = check.check_number ? options : { ...options, ...suggestionOption(form.check_number, suggestedNumber) };
+      submitted = form;
+      const res = await nonEmployeeChecksApi.update(check, payload, form.reason || undefined, saveOptions);
       onSaved(res.non_employee_check);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save check');
+      const changed = changedChecksFromError(err);
+      if (changed) {
+        // Someone saved this check after the form opened. Nothing was saved:
+        // show the check as saved now and say what changed.
+        const message = checkChangedMessage(changed, 'saved');
+        const current = (err as { data?: { non_employee_check?: NonEmployeeCheck } }).data?.non_employee_check;
+        setQuestion(null);
+        if (current && openedCheck && current.id === openedCheck.id) {
+          onSaved(current);
+          setReloaded({ opened: openedCheck, current, message });
+        } else {
+          setError(message);
+        }
+        return;
+      }
+      const asked = paymentSaveQuestionFromError(err);
+      if (asked && formRef.current !== submitted) {
+        // The question was about values the person has since changed.
+        setQuestion(null);
+        setError('Nothing was saved. The form changed while saving; review it and save again.');
+        return;
+      }
+      const counterChanged = asked ? null : counterChangedFromError(err);
+      if (asked?.kind === 'suggestion_changed') {
+        setSuggestedNumber(asked.suggested);
+        keepQuestionRef.current = true;
+        setForm(p => p && { ...p, check_number: asked.suggested });
+      }
+      if (asked) setQuestion({ question: asked, options: optionsForQuestion(asked, options) });
+      else if (counterChanged) {
+        setQuestion(null);
+        setError(counterChanged);
+      } else setError(err instanceof Error ? err.message : 'Failed to save check');
     } finally {
       setSaving(false);
     }
   };
 
-  return createPortal(
-    <div className={`fixed inset-0 ${ACTION_OVERLAY_LAYERS.legacyDialog} flex items-center justify-center bg-gray-900/70 p-4`}>
-      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-        <div className="flex items-start justify-between border-b px-6 py-4">
+  // The app's shared dialog: Escape and the backdrop close it unless a save is running.
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }} dismissOnEscape={!saving}>
+      <DialogContent aria-labelledby="non-employee-check-edit-title" className="dialog-wide mx-auto flex w-full max-w-2xl flex-col overflow-hidden p-0 sm:p-0">
+        <DialogHeader className="flex-row items-start justify-between space-y-0 border-b px-4 py-4 text-left sm:px-6">
           <div>
-            <h2 className="text-lg font-semibold text-gray-900">Edit Check</h2>
-            <p className="mt-1 text-sm text-gray-500">
+            <DialogTitle id="non-employee-check-edit-title" className="text-lg font-semibold text-neutral-900">Edit payment</DialogTitle>
+            <DialogDescription className="mt-1 text-sm text-neutral-600">
               {check.payable_to}
               {check.check_number && ` · #${check.check_number}`}
-            </p>
+            </DialogDescription>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {isFitDeposit && (
                 <Badge className="bg-amber-100 text-amber-800">Auto-generated FIT</Badge>
@@ -324,18 +398,17 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={saving}
-            className="rounded-md p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
             aria-label="Close"
           >
-            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-            </svg>
+            <X className="h-5 w-5" aria-hidden="true" />
           </button>
-        </div>
+        </DialogHeader>
 
-        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
           {isPrinted && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
               This check has been printed. Edits update the record and downstream reports
@@ -385,14 +458,16 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
               </select>
             </Field>
 
-            <Field label="Check Number">
-              <input
-                className={controlClassName()}
-                placeholder="e.g., 1234"
+            {isPaperCheck && (
+              <CheckNumberSuggestionField
+                label="Check Number"
                 value={form.check_number}
-                onChange={e => setForm(p => p && { ...p, check_number: e.target.value })}
+                suggested={check.check_number ? null : suggestedNumber}
+                disabled={Boolean(numberLockedReason)}
+                lockedReason={numberLockedReason ?? numberHint}
+                onChange={value => setForm(p => p && { ...p, check_number: value })}
               />
-            </Field>
+            )}
 
             {!check.pay_period_id && (
               <>
@@ -566,7 +641,34 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t bg-gray-50 px-6 py-3">
+        {(pendingWarnings || question) && (
+          <div className="space-y-3 border-t bg-white px-6 py-4">
+            {pendingWarnings && (
+              <section role="group" aria-label="Confirm before saving" className="rounded-xl border border-amber-400 bg-amber-50 p-4 text-sm leading-6 text-amber-950">
+                <p className="font-semibold">Before you save</p>
+                <ul className="mt-1 list-disc space-y-1 pl-5">
+                  {pendingWarnings.map(warning => <li key={warning}>{warning}</li>)}
+                </ul>
+                <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:justify-end">
+                  <Button variant="outline" size="sm" onClick={() => setPendingWarnings(null)} disabled={saving}>Go back</Button>
+                  <Button size="sm" onClick={() => void handleSave({}, true)} disabled={saving}>Save anyway</Button>
+                </div>
+              </section>
+            )}
+            {question && (
+              <PaymentSaveQuestionPanel
+                question={question.question}
+                saving={saving}
+                onAnswer={(reason) => void handleSave(answerOptions(question.question, question.options, reason), true)}
+                onCancel={() => setQuestion(null)}
+                onOpenLink={onClose}
+                action="edit"
+              />
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-col gap-2 border-t bg-neutral-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p className="text-xs text-gray-500">
             All edits are logged with your name and timestamp.
           </p>
@@ -574,14 +676,13 @@ export function NonEmployeeCheckEditModal({ check, onClose, onSaved }: NonEmploy
             <Button variant="outline" size="sm" onClick={onClose} disabled={saving}>
               Cancel
             </Button>
-            <Button size="sm" onClick={handleSave} disabled={saving || !dirty}>
+            <Button size="sm" onClick={() => void handleSave()} disabled={saving || !dirty || Boolean(pendingWarnings)}>
               {saving ? 'Saving…' : 'Save Changes'}
             </Button>
           </div>
         </div>
-      </div>
-    </div>,
-    document.body
+      </DialogContent>
+    </Dialog>
   );
 }
 

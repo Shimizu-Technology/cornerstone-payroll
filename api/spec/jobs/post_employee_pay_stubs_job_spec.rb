@@ -246,7 +246,7 @@ RSpec.describe PostEmployeePayStubsJob do
     expect { run_at(cutoff + 20.minutes) }.to change(EmployeeDocument, :count).by(1)
     travel_to(cutoff + 21.minutes) do
       item.update_columns(check_printed_at: Time.current, updated_at: Time.current)
-      item.mark_delivered!(user: actor, delivered_on: period.pay_date,
+      item.mark_delivered!(expected_fingerprint: item.issue_fingerprint, expected_check_number: item.check_number, expected_net_pay: item.net_pay, user: actor, delivered_on: period.pay_date,
         delivery_method: CheckEvent::DELIVERY_EVIDENCE_TYPES.first, attestation: true)
     end
     expect { run_at(cutoff + 25.minutes) }.not_to change(&frozen_state)

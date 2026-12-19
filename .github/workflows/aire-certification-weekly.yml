@@ -1,0 +1,97 @@
+name: AIRE certification (weekly)
+
+# Runs the local AIRE certification drill against both main branches so seed
+# or fixture drift shows up within a week. Not a required check: the release
+# gate stays in connected-payroll.yml, which pins exact SHAs and adds the
+# browser and independent-producer certificates.
+on:
+  schedule:
+    - cron: "23 19 * * 1"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/aire-certification-weekly.yml
+      - scripts/certify_aire_payroll_integration.sh
+      - scripts/local_certification/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aire-certification-weekly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  certify:
+    name: AIRE certification drill
+    runs-on: ${{ vars.PAYROLL_CI_RUNNER == 'asus' && fromJSON('["self-hosted","linux","x64","payroll"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGPASSWORD: postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: payroll
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Shimizu-Technology/aire-services
+          ref: main
+          path: aire
+          persist-credentials: false
+      - name: Record both revisions
+        run: |
+          echo "Payroll $(git -C payroll rev-parse HEAD)"
+          echo "AIRE $(git -C aire rev-parse HEAD)"
+      - name: Read pinned Ruby versions
+        id: versions
+        run: |
+          payroll_ruby="$(cat payroll/api/.ruby-version)"
+          aire_ruby="$(cat aire/backend/.ruby-version)"
+          [[ "$payroll_ruby" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$aire_ruby" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "payroll=$payroll_ruby" >> "$GITHUB_OUTPUT"
+          echo "aire=$aire_ruby" >> "$GITHUB_OUTPUT"
+      - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
+        with:
+          ruby-version: ${{ steps.versions.outputs.payroll }}
+          working-directory: payroll/api
+          bundler-cache: true
+      - name: Record payroll Ruby runtime
+        run: echo "PAYROLL_RUBY_BIN_DIR=$(dirname "$(command -v ruby)")" >> "$GITHUB_ENV"
+      - uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
+        with:
+          ruby-version: ${{ steps.versions.outputs.aire }}
+          working-directory: aire/backend
+          bundler-cache: true
+      - name: Record AIRE Ruby runtime
+        run: echo "AIRE_RUBY_BIN_DIR=$(dirname "$(command -v ruby)")" >> "$GITHUB_ENV"
+      - name: Install PostgreSQL client, libvips and listener inspection
+        if: runner.environment == 'github-hosted'
+        run: |
+          "$GITHUB_WORKSPACE/payroll/.github/scripts/apt-refresh.sh"
+          sudo apt-get install -y --no-install-recommends postgresql-client lsof libvips-tools
+      - name: Check the certification clock, policy fixture and server claims
+        run: |
+          ruby payroll/scripts/local_certification/test_clock.rb
+          ruby payroll/scripts/local_certification/test_runtime.rb
+      - name: Run the AIRE certification drill with disposable synthetic databases
+        env:
+          AIRE_REPO_PATH: ${{ github.workspace }}/aire
+        run: payroll/scripts/certify_aire_payroll_integration.sh

@@ -51,6 +51,7 @@ export function LiabilityDueDateEditor({ companyId, obligation, saving, disabled
         {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Save'}
       </Button>
     </div>
+    {savedDate && obligation.firm_date_from_draft_drt && <p className="text-xs text-warning-900">From draft DRT rule</p>}
     {canExplain && <Input label="Reason (optional)" value={reason} disabled={saving} maxLength={500}
       onChange={event => setReason(event.target.value)}
       helperText={`This date is later than the ${formatDate(estimate)} estimate. The reason is saved in the audit history.`} />}
