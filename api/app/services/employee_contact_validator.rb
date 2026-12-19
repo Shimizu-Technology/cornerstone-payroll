@@ -305,11 +305,7 @@ class EmployeeContactValidator
       new(employee: employee, company: employee.company).send(:login_name_matches_employee?, login_user)
     end
 
-    # check_login_identity: false runs only the address checks (format, demo
-    # list, placeholder, shared email); an invite runs them first, then the
-    # full check.
-    def validate_for_invite(employee, company: employee.company, allow_same_person_login: false, actor: nil,
-      check_login_identity: true)
+    def validate_for_invite(employee, company: employee.company, allow_same_person_login: false, actor: nil)
       result = new(
         employee: employee,
         company: company,
@@ -317,8 +313,7 @@ class EmployeeContactValidator
         phone: :unchanged,
         confirm_same_person_email: allow_same_person_login,
         actor: actor,
-        source: "staff",
-        check_login_identity: check_login_identity
+        source: "staff"
       ).call
 
       if result.normalized_email.blank?

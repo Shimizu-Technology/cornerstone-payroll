@@ -128,9 +128,6 @@ module EmployeeLinks
       end
 
       if @delivery == "email"
-        # The address checks (format, demo list, placeholder, shared email)
-        # come first, before anything names whose login an address is.
-        check_email!(login_identity: false)
         owner = email_owner
         if owner && earlier.include?(owner)
           route_to_earlier_address!(owner, earlier)
@@ -142,6 +139,11 @@ module EmployeeLinks
           check_email!
         end
       end
+
+      # As before, an earlier employee-only login an admin deactivated is
+      # reactivated under Users first, even when another earlier login is
+      # still on.
+      refuse_closed!(earlier) if employee_only_logins_closed?(earlier)
 
       login = earlier.find { |candidate| usable_login?(candidate) }
       return audit_route!(login, "invite_kept_earlier_login", earlier) if login
@@ -207,16 +209,15 @@ module EmployeeLinks
 
     # A different login than the earlier ones: only Cornerstone staff, for a
     # login that isn't their own, after confirming it as the same person.
-    # The actor's own login is refused at once. Otherwise the M4-3 guard
-    # runs as it always did, so whatever it refused before is refused with
-    # the same message (now audited); what it would let through is refused
-    # too, except a login Cornerstone staff confirmed as this person.
+    # The M4-3 guard runs first, as it always did, so whatever it refused
+    # before is refused with the same message (now audited). What it would
+    # let through is refused too, except a login Cornerstone staff
+    # confirmed as this person, and never the actor's own.
     def route_to_different_login!(owner, earlier)
+      matched = guarded_check_email!(owner, earlier, "different_login")
       if owner.id == @actor.id
         refuse!(staff_actor? ? DIFFERENT_LOGIN_OWN : DIFFERENT_LOGIN, "different_login", earlier, owner)
       end
-
-      matched = guarded_check_email!(owner, earlier, "different_login")
       return if staff_actor? && matched&.id == owner.id && @staff_confirmed_login
 
       refuse!(staff_actor? ? DIFFERENT_LOGIN_STAFF : DIFFERENT_LOGIN, "different_login", earlier, owner)
@@ -249,8 +250,18 @@ module EmployeeLinks
         record_id: @employee.id).where("metadata ->> 'routed_login_id' = ?", login.id.to_s).exists?
     end
 
+    # Every earlier employee-only login is unusable: the case that was
+    # always refused, with its message.
+    def employee_only_logins_closed?(earlier)
+      employee_only = earlier.select(&:portal_employee?)
+      employee_only.any? && employee_only.none? { |login| usable_login?(login) }
+    end
+
+    # The earlier rule's message wherever it applied; a client manager sees
+    # the other only for an earlier client or staff login.
     def refuse_closed!(earlier)
-      refuse!(staff_actor? ? EARLIER_LOGIN_CLOSED : EARLIER_LOGIN_CLOSED_CLIENT, "earlier_login_deactivated", earlier, nil)
+      message = staff_actor? || employee_only_logins_closed?(earlier) ? EARLIER_LOGIN_CLOSED : EARLIER_LOGIN_CLOSED_CLIENT
+      refuse!(message, "earlier_login_deactivated", earlier, nil)
     end
 
     # Closed with its last link, an employee-only login reactivates; one
@@ -292,10 +303,9 @@ module EmployeeLinks
 
     # Runs the M4-3 invite guard and routes an address that belongs to a login
     # already confirmed as this person to the claim path.
-    def check_email!(login_identity: true)
+    def check_email!
       validation = EmployeeContactValidator.validate_for_invite(
-        @employee, company: @employee.company, allow_same_person_login: @confirm_same_person_email, actor: @actor,
-        check_login_identity: login_identity
+        @employee, company: @employee.company, allow_same_person_login: @confirm_same_person_email, actor: @actor
       )
       unless validation.valid?
         messages = validation.errors.flat_map do |field, errors|
