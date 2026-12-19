@@ -11,7 +11,7 @@ import {
   type CheckPayee,
   type CheckPaymentTemplate,
 } from '@/services/check-payees';
-import { PERIOD_KIND_LABELS, paymentTypeLabel } from './savedPayeeLabels';
+import { PERIOD_KIND_LABELS, paymentTypeLabel, renderMemoPattern } from './savedPayeeLabels';
 import type { SavedPick } from './savedPaymentPrefill';
 
 export interface SavedPaymentPickerProps {
@@ -82,6 +82,21 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
     inFlight.current?.abort();
   }, []);
 
+  // Another client's lists and answers never apply here.
+  const shownCompany = useRef(companyId);
+  useEffect(() => {
+    if (shownCompany.current === companyId) return;
+    shownCompany.current = companyId;
+    cancelPick();
+    setLists(null);
+    setPickError(null);
+  }, [companyId, cancelPick]);
+
+  // Once the form is held (saving), a template still loading must not change it.
+  useEffect(() => {
+    if (disabled) cancelPick();
+  }, [disabled, cancelPick]);
+
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     setLoadError(null);
@@ -124,17 +139,22 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
     ];
   }, [lists, query, searching]);
 
+  // Opening the list or a new search starts on the chosen option, else the first.
+  const appliedKind = applied?.kind;
+  const appliedId = applied?.id;
   useLayoutEffect(() => {
     if (!open) return;
-    const chosen = applied ? options.findIndex((option) => option.kind === applied.kind && (option.kind === 'template' ? option.template.id : option.payee.id) === applied.id) : -1;
+    const chosen = appliedKind ? options.findIndex((option) => option.kind === appliedKind && (option.kind === 'template' ? option.template.id : option.payee.id) === appliedId) : -1;
     setActive(chosen >= 0 ? chosen : 0);
-  }, [open, options, applied]);
+  }, [open, options, appliedKind, appliedId]);
 
   useEffect(() => {
     if (!open || active < 0) return;
     const element = document.getElementById(`${listId}-${active}`);
     if (element && typeof element.scrollIntoView === 'function') element.scrollIntoView({ block: 'nearest' });
   }, [open, active, listId]);
+
+  const busy = pending !== null;
 
   const pickTemplate = async (template: CheckPaymentTemplate) => {
     cancelPick();
@@ -145,9 +165,18 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
     try {
       const result = await checkPaymentTemplatesApi.prefill(template.id, {}, { signal: controller.signal, companyId });
       if (seq !== pickSeq.current || controller.signal.aborted) return;
-      // The answer must be for this template and the payee it is listed under now.
+      // The answer must be for this template as it is listed now: its payee,
+      // type, period kind and memo pattern. Otherwise it changed since the list
+      // loaded, and the memo couldn't follow the period correctly.
       const listed = listsRef.current?.templates.find((item) => item.id === template.id);
-      if (!listed || result.prefill.check_payment_template_id !== template.id || result.prefill.check_payee_id !== listed.check_payee_id) {
+      const answer = result.prefill;
+      const matches = Boolean(listed)
+        && answer.check_payment_template_id === template.id
+        && answer.check_payee_id === listed!.check_payee_id
+        && answer.check_type === listed!.check_type
+        && answer.payment_period_type === listed!.payment_period_type
+        && (answer.memo || null) === (listed!.memo_pattern ? renderMemoPattern(listed!.memo_pattern, answer) || null : null);
+      if (!listed || !matches) {
         setPickError({
           message: 'This template changed since the list loaded, so nothing was filled in. Refresh the list and choose again.',
           needsRefresh: true,
@@ -187,6 +216,11 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    // While a template loads the field keeps focus but takes no input.
+    if (busy) {
+      if (event.key !== 'Tab') event.preventDefault();
+      return;
+    }
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       if (!open) setOpen(true);
@@ -212,7 +246,6 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
     }
   };
 
-  const busy = pending !== null;
   const activeOption = open && active >= 0 ? options[active] : undefined;
   const templateCount = options.filter((option) => option.kind === 'template').length;
   const empty = lists !== null && lists.templates.length === 0 && lists.payees.length === 0;
@@ -273,18 +306,22 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
             aria-activedescendant={activeOption ? `${listId}-${active}` : undefined}
             aria-describedby={describedBy}
             aria-busy={busy || undefined}
-            disabled={disabled || busy}
+            // Held rather than disabled while a template loads, so focus stays in the field.
+            aria-disabled={busy || undefined}
+            readOnly={busy}
+            disabled={disabled}
             placeholder={lists === null && !loadError ? 'Loading saved payees and templates…' : 'Search saved payees and templates'}
             value={query}
             className={controlClassName()}
-            onFocus={() => setOpen(true)}
-            onClick={() => setOpen(true)}
+            onFocus={() => { if (!busy) setOpen(true); }}
+            onClick={() => { if (!busy) setOpen(true); }}
             onBlur={() => {
               setOpen(false);
               if (!busy) setQuery(shownLabel());
             }}
             onKeyDown={onKeyDown}
             onChange={(event) => {
+              if (busy) return;
               setQuery(event.target.value);
               setOpen(true);
               setPickError(null);
@@ -298,7 +335,7 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
               className="absolute left-0 right-0 z-30 mt-1 max-h-72 overflow-y-auto rounded-xl border border-neutral-200 bg-white p-1 shadow-lg"
             >
               {lists === null && !loadError && <div role="presentation" className="px-3 py-2 text-sm text-neutral-600">Loading…</div>}
-              {loadError && <div role="presentation" className="px-3 py-2 text-sm text-danger-700">{loadError}</div>}
+              {loadError && <div role="presentation" className="px-3 py-2 text-sm text-neutral-600">The list didn’t load. Use Try again below.</div>}
               {empty && (
                 <div role="presentation" className="px-3 py-2 text-sm text-neutral-600">
                   No saved payees or templates yet.
@@ -346,7 +383,7 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
           )}
         </div>
       )}
-      {loadError && !open && (
+      {loadError && (
         <div id={`${inputId}-load-error`} role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-danger-700">
           <span>{loadError}</span>
           <Button type="button" variant="ghost" size="sm" onClick={() => { setLists(null); void load(); }}>Try again</Button>

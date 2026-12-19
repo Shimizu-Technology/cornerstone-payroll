@@ -136,6 +136,60 @@ describe('SavedPaymentPicker', () => {
     expect(screen.getByRole('button', { name: 'Refresh list' })).toBeTruthy();
   });
 
+  it('fills in nothing when the template was edited since the list loaded', async () => {
+    mocks.prefill.mockResolvedValue({ prefill: prefill({ memo: 'BPT November 2026' }) });
+    const user = userEvent.setup();
+    const { onPick } = renderPicker();
+    await user.click(field());
+    await user.click(await screen.findByRole('option', { name: /Monthly GRT/ }));
+    expect(await screen.findByText(/This template changed since the list loaded/)).toBeTruthy();
+    expect(onPick).not.toHaveBeenCalled();
+
+    mocks.prefill.mockResolvedValue({ prefill: prefill({ payment_period_type: 'quarter', tax_month: null, tax_quarter: 4 }) });
+    await user.click(field());
+    await user.click(await screen.findByRole('option', { name: /Monthly GRT/ }));
+    await waitFor(() => expect(mocks.prefill).toHaveBeenCalledTimes(2));
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it('keeps the highlighted option when the form re-renders with the same pick', async () => {
+    const user = userEvent.setup();
+    const props = { applied: { kind: 'payee' as const, id: 11, label: 'Island Power Co' } };
+    const { rerender, onPick, onClear } = renderPicker(props);
+    await waitFor(() => expect(mocks.payees).toHaveBeenCalled());
+    await user.click(field());
+    await waitFor(() => expect(screen.getAllByRole('option')).toHaveLength(3));
+    expect(screen.getAllByRole('option')[1].getAttribute('aria-selected')).toBe('true');
+    await user.keyboard('{ArrowDown}');
+    // A new object for the same pick, as a parent re-render passes.
+    rerender(
+      <MemoryRouter>
+        <SavedPaymentPicker companyId={7} applied={{ kind: 'payee', id: 11, label: 'Island Power Co' }} onPick={onPick} onClear={onClear} />
+      </MemoryRouter>,
+    );
+    expect(screen.getAllByRole('option')[2].getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('drops a template still loading once the form is held for saving', async () => {
+    let resolve!: (value: unknown) => void;
+    mocks.prefill.mockReturnValue(new Promise((done) => { resolve = done; }));
+    const user = userEvent.setup();
+    const { onPick, onClear, rerender } = renderPicker();
+    await user.click(field());
+    await user.click(await screen.findByRole('option', { name: /Monthly GRT/ }));
+    expect(await screen.findByText('Filling in from “Monthly GRT”…')).toBeTruthy();
+    expect(document.activeElement).toBe(field());
+    rerender(
+      <MemoryRouter>
+        <SavedPaymentPicker companyId={7} applied={null} onPick={onPick} onClear={onClear} disabled />
+      </MemoryRouter>,
+    );
+    resolve({ prefill: prefill() });
+    await new Promise((done) => setTimeout(done, 0));
+    expect(onPick).not.toHaveBeenCalled();
+    expect(screen.queryByText('Filling in from “Monthly GRT”…')).toBeNull();
+  });
+
   it('says nothing was filled in when the server refuses the template', async () => {
     mocks.prefill.mockRejectedValue(new ApiError('Unprocessable', 422, undefined, { errors: ["This template's saved payee is deactivated"] }));
     const user = userEvent.setup();

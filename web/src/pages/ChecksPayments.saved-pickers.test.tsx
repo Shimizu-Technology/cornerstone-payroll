@@ -11,7 +11,8 @@ import { ChecksPayments } from './ChecksPayments';
 // The new-payment form, filled in from a saved payee or template, then saved
 // through the same create request as a payment typed by hand. Fictional data.
 const fetchMock = vi.fn<(url: string, options?: RequestInit) => Promise<Response>>();
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 7, activeOrganizationId: 1 }) }));
+const company = vi.hoisted(() => ({ id: 7 }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: company.id, activeOrganizationId: 1 }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ hasCapability: () => false }) }));
 vi.mock('@/components/checks/CheckRegister', () => ({ CheckRegister: () => null }));
 const obligation = {
@@ -43,9 +44,20 @@ const prefill = {
 };
 const created = { id: 77, check_number: '3147', payable_to: 'Treasurer of Guam', amount: 1250, check_type: 'grt', payment_method: 'check', line_items: [], voided: false };
 
+// A listed payment to clone, and a hook to hold the template prefill back.
+const listedCheck = {
+  id: 55, company_id: 7, pay_period_id: null, check_number: '3100', payable_to: 'Harbor Finch Supply', amount: 500, check_type: 'vendor',
+  payment_method: 'check', payment_period_type: 'none', memo: 'October parts', payment_date: '2026-12-01', check_status: 'pending',
+  line_items: [], voided: false, print_count: 0, edit_count: 0, version: '2026-12-01T00:00:00.000000Z', ...stamp,
+};
+let listed: unknown[] = [];
+let prefillGate: Promise<void> | null = null;
 let createBodies: Array<Record<string, unknown>> = [];
 let createUrls: string[] = [];
 beforeEach(() => {
+  company.id = 7;
+  listed = [];
+  prefillGate = null;
   Element.prototype.scrollTo = vi.fn() as unknown as typeof Element.prototype.scrollTo;
   window.scrollTo = vi.fn() as unknown as typeof window.scrollTo;
   createBodies = [];
@@ -58,9 +70,12 @@ beforeEach(() => {
       createBodies.push(JSON.parse(String(options.body)));
       return json({ non_employee_check: created }, 201);
     }
-    if (url.includes('/admin/non_employee_checks')) return json({ non_employee_checks: [] });
+    if (url.includes('/admin/non_employee_checks')) return json({ non_employee_checks: listed });
     if (url.endsWith('/admin/payroll_liability_center')) return json({ payroll_liability_center: emptyCenter });
-    if (url.includes('/admin/check_payment_templates/1/prefill')) return json({ prefill });
+    if (url.includes('/admin/check_payment_templates/1/prefill')) {
+      if (prefillGate) await prefillGate;
+      return json({ prefill });
+    }
     if (url.includes('/admin/check_payment_templates')) return json({ check_payment_templates: templates, memo_placeholders: [], can_manage: true });
     if (url.includes('/admin/check_payees')) return json({ check_payees: payees, can_manage: true });
     return new Response(null, { status: 404 });
@@ -70,7 +85,15 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function renderPage() {
-  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+  const page = () => <MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>;
+  const view = render(page());
+  return { rerender: () => view.rerender(page()) };
+}
+
+function holdPrefill() {
+  let release!: () => void;
+  prefillGate = new Promise<void>((done) => { release = done; });
+  return () => release();
 }
 
 const picker = () => screen.getByRole('combobox', { name: 'Start from a saved payee or template' });
@@ -231,6 +254,81 @@ describe('ChecksPayments saved payee and template pickers', () => {
     await user.type(textbox('Memo'), 'Late GRT');
     await user.selectOptions(select('Tax month'), '9');
     expect(textbox('Memo').value).toBe('Late GRT');
+  });
+
+  it('closes the form when the client changes, so nothing picked for one client is saved for another', async () => {
+    const user = userEvent.setup();
+    const view = renderPage();
+    await openForm(user);
+    await pick(user, /Island Power Co/);
+    expect(textbox('Payable to').value).toBe('Island Power Co');
+
+    company.id = 8;
+    view.rerender();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Create Payment' })).toBeNull());
+    await user.click(screen.getByRole('button', { name: 'New Payment' }));
+    expect(textbox('Payable to').value).toBe('');
+    expect((picker() as HTMLInputElement).value).toBe('');
+  });
+
+  it('never fills a cloned payment with a template that was still loading', async () => {
+    listed = [listedCheck];
+    const release = holdPrefill();
+    const user = userEvent.setup();
+    renderPage();
+    await openForm(user);
+    await pick(user, /Monthly GRT/);
+    expect(await screen.findByText('Filling in from “Monthly GRT”…')).toBeTruthy();
+
+    await user.click(await screen.findByRole('button', { name: /Clone/ }));
+    await waitFor(() => expect(textbox('Payable to').value).toBe('Harbor Finch Supply'));
+    release();
+    await new Promise((done) => setTimeout(done, 20));
+    expect(textbox('Payable to').value).toBe('Harbor Finch Supply');
+    expect(textbox('Memo').value).toBe('October parts');
+    expect(select('Check type').value).toBe('vendor');
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('drops a template still loading when Create is pressed, so the save is not changed underneath', async () => {
+    const release = holdPrefill();
+    const user = userEvent.setup();
+    renderPage();
+    await openForm(user);
+    await user.type(textbox('Payable to'), 'Harbor Finch Supply');
+    await user.type(textbox('Amount'), '42');
+    await pick(user, /Monthly GRT/);
+    expect(await screen.findByText('Filling in from “Monthly GRT”…')).toBeTruthy();
+    // The picker keeps focus while it loads, held instead of disabled.
+    expect((picker() as HTMLInputElement).readOnly).toBe(true);
+    expect(picker().getAttribute('aria-disabled')).toBe('true');
+
+    await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+    release();
+    await waitFor(() => expect(createBodies).toHaveLength(1));
+    expect(createBodies[0].non_employee_check).toMatchObject({ payable_to: 'Harbor Finch Supply', amount: 42 });
+    await new Promise((done) => setTimeout(done, 20));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('picks a template with the keyboard and asks before replacing a month picked by hand', async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await openForm(user);
+    await user.selectOptions(select('Tax month'), '9');
+    picker().focus();
+    await user.keyboard('t');
+    await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(0));
+    await user.clear(picker());
+    await user.type(picker(), 'monthly');
+    await user.keyboard('{Enter}');
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/fills in Tax month, which you already typed/)).toBeTruthy();
+    expect(dialog.getAttribute('aria-describedby')).toBe('saved-pick-confirm-description');
+    await user.click(within(dialog).getByRole('button', { name: 'Replace' }));
+    await waitFor(() => expect(select('Tax month').value).toBe('11'));
+    expect(textbox('Memo').value).toBe('GRT November 2026');
   });
 
   it('offers no picker on a payment prepared from payroll liabilities', async () => {

@@ -1,13 +1,13 @@
 import type { NonEmployeeCheckType, PaymentPeriodType } from '@/types';
 import type { CheckPayee, CheckPaymentPrefill, CheckPaymentTemplate, TemplatePeriodKind } from '@/services/check-payees';
-import { MONTH_NAMES, periodLabel, renderMemoPattern } from './savedPayeeLabels';
+import { periodLabel, renderMemoPattern } from './savedPayeeLabels';
 
 // Prefilling the new-payment form from a saved payee or a payment template.
 // A pick only writes form fields: the payment is saved through the same
 // create request as one typed by hand. Nothing here talks to the server.
 
 /** The new-payment form fields a saved payee or template can fill in. */
-export interface PrefillableForm {
+export interface PrefillValues {
   payable_to: string;
   check_type: NonEmployeeCheckType;
   payment_period_type: PaymentPeriodType;
@@ -18,7 +18,16 @@ export interface PrefillableForm {
   description: string;
 }
 
-export type PrefillField = keyof PrefillableForm;
+/**
+ * The form, plus the memo a template last wrote into it (on the pick, or by
+ * following a period change), or null. Only a memo still equal to it follows
+ * the period; anything the user typed never does. It is never sent.
+ */
+export interface PrefillableForm extends PrefillValues {
+  template_memo: string | null;
+}
+
+export type PrefillField = keyof PrefillValues;
 
 export const PREFILL_FIELD_LABELS: Record<PrefillField, string> = {
   payable_to: 'Payable to',
@@ -49,18 +58,18 @@ export type PickSource =
 /** What the pick wrote, and what those fields held before it, so clearing can put them back. */
 export interface AppliedPick {
   source: PickSource;
-  wrote: Partial<PrefillableForm>;
-  before: Partial<PrefillableForm>;
+  wrote: Partial<PrefillValues>;
+  before: Partial<PrefillValues>;
 }
 
 export type SavedPick =
   | { kind: 'payee'; payee: Pick<CheckPayee, 'id' | 'name' | 'default_check_type'> }
   | { kind: 'template'; template: Pick<CheckPaymentTemplate, 'id' | 'name' | 'payee_name' | 'memo_pattern' | 'payment_period_type'>; prefill: CheckPaymentPrefill };
 
-const fieldsOf = (values: Partial<PrefillableForm>) => Object.keys(values) as PrefillField[];
+const fieldsOf = (values: Partial<PrefillValues>) => Object.keys(values) as PrefillField[];
 
 /** The source and the field values a pick fills in. Only what the payee or template stores is written. */
-export function pickFields(pick: SavedPick): { source: PickSource; fields: Partial<PrefillableForm> } {
+export function pickFields(pick: SavedPick): { source: PickSource; fields: Partial<PrefillValues> } {
   if (pick.kind === 'payee') {
     const { payee } = pick;
     return {
@@ -73,7 +82,7 @@ export function pickFields(pick: SavedPick): { source: PickSource; fields: Parti
   }
   const { template, prefill } = pick;
   const kind = prefill.payment_period_type;
-  const fields: Partial<PrefillableForm> = {
+  const fields: Partial<PrefillValues> = {
     payable_to: prefill.payable_to,
     check_type: prefill.check_type,
     payment_period_type: kind,
@@ -129,29 +138,19 @@ export function templateMemoFor(source: PickSource, form: PrefillableForm): stri
   return renderMemoPattern(source.memoPattern, period);
 }
 
-const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const TOKEN_SHAPES: Record<string, string> = {
-  '{Month}': `(?:${MONTH_NAMES.join('|')})`,
-  '{Quarter}': 'Q[1-4]',
-  '{Year}': '\\d{4}',
-};
-
-/**
- * The memo is the template's pattern for some complete period: what the
- * template wrote, or what it followed to. A memo the user rewrote doesn't fit.
- */
-function memoFitsPattern(source: PickSource, memo: string): boolean {
-  if (source.kind !== 'template' || !source.memoPattern) return false;
-  const pattern = source.memoPattern.replace(/\s+/g, ' ').trim();
-  const shape = pattern.split(/(\{[^{}]*\})/).map((part) => TOKEN_SHAPES[part] ?? escapeRegExp(part)).join('');
-  return new RegExp(`^${shape}$`).test(memo);
-}
-
-/** The pick's value is still in the field: never edited, or a memo that followed a period change. */
+/** The pick's value is still in the field: never edited, or a memo the template moved with the period. */
 function untouched(form: PrefillableForm, applied: AppliedPick, field: PrefillField): boolean {
   if (form[field] === applied.wrote[field]) return true;
-  return field === 'memo' && form.memo === templateMemoFor(applied.source, form);
+  return field === 'memo' && form.template_memo !== null && form.memo === form.template_memo;
 }
+
+const PERIOD_SUBFIELDS: Record<PaymentPeriodType, PrefillField[]> = {
+  none: [],
+  pay_period: [],
+  month: ['tax_year', 'tax_month'],
+  quarter: ['tax_year', 'tax_quarter'],
+  year: ['tax_year'],
+};
 
 /** Fields the pick filled in that the user has changed since. Clearing the pick would undo these. */
 export function editedSincePick(form: PrefillableForm, applied: AppliedPick): PrefillField[] {
@@ -164,15 +163,20 @@ export function editedSincePick(form: PrefillableForm, applied: AppliedPick): Pr
  */
 export function typedFieldsOverwritten(
   form: PrefillableForm,
-  baseline: PrefillableForm,
+  baseline: PrefillValues,
   applied: AppliedPick | null,
-  incoming: Partial<PrefillableForm>,
+  incoming: Partial<PrefillValues>,
 ): PrefillField[] {
-  return fieldsOf(incoming).filter((field) => {
+  const same = (left: unknown, right: unknown) => String(left).replace(/\s+/g, ' ').trim().toLowerCase() === String(right).replace(/\s+/g, ' ').trim().toLowerCase();
+  // A new period kind also hides the month, quarter or year the form shows now.
+  const hidden = incoming.payment_period_type !== undefined && incoming.payment_period_type !== form.payment_period_type
+    ? PERIOD_SUBFIELDS[form.payment_period_type].filter((field) => !(field in incoming) || !PERIOD_SUBFIELDS[incoming.payment_period_type!].includes(field))
+    : [];
+  const candidates = [...fieldsOf(incoming), ...hidden.filter((field) => !(field in incoming))];
+  return candidates.filter((field) => {
     const value = form[field];
-    const same = (left: unknown, right: unknown) => String(left).replace(/\s+/g, ' ').trim().toLowerCase() === String(right).replace(/\s+/g, ' ').trim().toLowerCase();
     // The same text in other capitals or spacing loses nothing.
-    if (same(value, incoming[field]) || String(value).trim() === '' || value === baseline[field]) return false;
+    if ((field in incoming && same(value, incoming[field])) || String(value).trim() === '' || value === baseline[field]) return false;
     if (applied && field in applied.wrote && untouched(form, applied, field)) return false;
     return true;
   });
@@ -188,10 +192,10 @@ export function applyPick<F extends PrefillableForm>(
   form: F,
   current: AppliedPick | null,
   source: PickSource,
-  incoming: Partial<PrefillableForm>,
+  incoming: Partial<PrefillValues>,
 ): { next: F; applied: AppliedPick } {
   const base = { ...form };
-  const before: Partial<PrefillableForm> = {};
+  const before: Partial<PrefillValues> = {};
   if (current) {
     for (const field of fieldsOf(current.wrote)) {
       if (!untouched(form, current, field)) continue;
@@ -202,12 +206,15 @@ export function applyPick<F extends PrefillableForm>(
   for (const field of fieldsOf(incoming)) {
     if (!(field in before)) before[field] = form[field] as never;
   }
-  return { next: { ...base, ...incoming }, applied: { source, wrote: { ...incoming }, before } };
+  const next = { ...base, ...incoming };
+  // The memo follows the period only while it is the one this pick wrote.
+  next.template_memo = source.kind === 'template' && incoming.memo !== undefined ? incoming.memo : null;
+  return { next, applied: { source, wrote: { ...incoming }, before } };
 }
 
 /** The form with the pick taken back: every field it filled in returns to what it held before. */
 export function clearPick<F extends PrefillableForm>(form: F, applied: AppliedPick): F {
-  return { ...form, ...applied.before };
+  return { ...form, ...applied.before, template_memo: null };
 }
 
 /**
@@ -220,9 +227,10 @@ export function followTemplateMemo<F extends PrefillableForm>(previous: F, next:
   const periodChanged = (['payment_period_type', 'tax_year', 'tax_month', 'tax_quarter'] as const)
     .some((field) => next[field] !== previous[field]);
   // A half-typed year leaves the memo as it was, so the memo is followed while it still fits the pattern.
-  if (!periodChanged || !(untouched(previous, applied, 'memo') || memoFitsPattern(applied.source, previous.memo))) return next;
+  // A half-typed year leaves the memo as it was, and it follows again once the period is complete.
+  if (!periodChanged || !untouched(previous, applied, 'memo')) return next;
   const memo = templateMemoFor(applied.source, next);
-  return memo === null || memo === next.memo ? next : { ...next, memo };
+  return memo === null || memo === next.memo ? next : { ...next, memo, template_memo: memo };
 }
 
 const PERIOD_FIELDS: PrefillField[] = ['payment_period_type', 'tax_year', 'tax_month', 'tax_quarter'];

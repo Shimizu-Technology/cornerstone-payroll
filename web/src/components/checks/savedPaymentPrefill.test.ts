@@ -9,7 +9,7 @@ import { renderMemoPattern } from './savedPayeeLabels';
 // Fictional client data only.
 const blank: PrefillableForm = {
   payable_to: '', check_type: 'grt', payment_period_type: 'month',
-  tax_year: '2026', tax_month: '12', tax_quarter: '4', memo: '', description: '',
+  tax_year: '2026', tax_month: '12', tax_quarter: '4', memo: '', description: '', template_memo: null,
 };
 
 const prefill = (overrides: Partial<CheckPaymentPrefill> = {}): CheckPaymentPrefill => ({
@@ -98,6 +98,17 @@ describe('applyPick and clearPick', () => {
     // Clearing the payee returns the form to before the first pick (except the hand edit).
     expect(clearPick(second.next, second.applied)).toEqual({ ...blank, description: 'Typed by hand' });
   });
+
+  it('takes back a memo the template moved with the period, even after the period kind changed', () => {
+    const first = pickInto(blank, templatePick());
+    const followed = followTemplateMemo(first.next, { ...first.next, tax_month: '10' }, first.applied);
+    expect(followed.memo).toBe('GRT October 2026');
+    const noPeriod = followTemplateMemo(followed, { ...followed, payment_period_type: 'none' }, first.applied);
+    expect(editedSincePick(noPeriod, first.applied)).toEqual(['payment_period_type', 'tax_month']);
+    const second = pickInto(noPeriod, payeePick(), first.applied);
+    expect(second.next.memo).toBe('');
+    expect(second.next.template_memo).toBeNull();
+  });
 });
 
 describe('typedFieldsOverwritten', () => {
@@ -105,6 +116,13 @@ describe('typedFieldsOverwritten', () => {
     const typed = { ...blank, memo: 'My own memo', payable_to: 'treasurer  of guam' };
     expect(typedFieldsOverwritten(typed, blank, null, pickFields(templatePick()).fields)).toEqual(['memo']);
   });
+  it('names a month picked by hand that a quarterly template would hide', () => {
+    const typed = { ...blank, tax_month: '9' };
+    const quarterly = pickFields(templatePick({ payment_period_type: 'quarter', tax_month: null, tax_quarter: 3, memo: 'SWICA Q3 2026' }, 'SWICA {Quarter} {Year}')).fields;
+    expect(typedFieldsOverwritten(typed, blank, null, quarterly)).toEqual(['tax_month']);
+    expect(typedFieldsOverwritten(blank, blank, null, quarterly)).toEqual([]);
+  });
+
   it('ignores blanks, the opening values and an earlier pick left as it wrote them', () => {
     const { next, applied } = pickInto(blank, payeePick());
     expect(typedFieldsOverwritten(next, blank, applied, pickFields(templatePick()).fields)).toEqual([]);
@@ -122,6 +140,12 @@ describe('followTemplateMemo', () => {
 
     const edited = { ...next, memo: 'Hand memo' };
     expect(followTemplateMemo(edited, { ...edited, tax_month: '9' }, applied).memo).toBe('Hand memo');
+  });
+
+  it('never moves a memo typed by hand, even one that looks like the template’s', () => {
+    const { next, applied } = pickInto(blank, templatePick());
+    const typed = { ...next, memo: 'GRT October 2026' };
+    expect(followTemplateMemo(typed, { ...typed, tax_month: '12' }, applied).memo).toBe('GRT October 2026');
   });
 
   it('keeps the memo while the year is half typed', () => {
@@ -146,9 +170,6 @@ describe('followTemplateMemo across a half-typed year', () => {
     const partial = followTemplateMemo(cleared, { ...cleared, tax_year: '202' }, applied);
     const complete = followTemplateMemo(partial, { ...partial, tax_year: '2025' }, applied);
     expect(complete.memo).toBe('GRT November 2025');
-    // A memo with special characters in the pattern still counts as the template's.
-    const special = pickInto(blank, templatePick({ memo: 'GRT (Nov.) 2026' }, 'GRT ({Month}.) {Year}'));
-    const moved = followTemplateMemo(special.next, { ...special.next, tax_year: '' }, special.applied);
-    expect(followTemplateMemo(moved, { ...moved, tax_year: '2025' }, special.applied).memo).toBe('GRT (November.) 2025');
+    expect(complete.template_memo).toBe('GRT November 2025');
   });
 });

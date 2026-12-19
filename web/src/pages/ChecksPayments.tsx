@@ -112,6 +112,8 @@ interface FormState {
   description: string;
   line_items: VoucherLineItemForm[];
   liability_entry_ids: number[];
+  // The memo a payment template last wrote, so it can follow the period. Never sent.
+  template_memo: string | null;
 }
 
 // Defaults follow the Guam business date, like the register export.
@@ -135,6 +137,7 @@ export function initialFormState(): FormState {
     description: '',
     line_items: [],
     liability_entry_ids: [],
+    template_memo: null,
   };
 }
 
@@ -173,6 +176,7 @@ export function cloneFormState(check: NonEmployeeCheck): FormState {
       amount: lineItem.amount != null ? String(lineItem.amount) : '',
     })),
     liability_entry_ids: [],
+    template_memo: null,
   };
 }
 
@@ -257,6 +261,9 @@ export function ChecksPayments() {
   const savedPickRef = useRef(savedPick);
   savedPickRef.current = savedPick;
   const formBaseline = useRef<FormState>(form);
+  // Each opening of the form gets its own picker, so a template still
+  // loading for an earlier one (before a Clone, say) can never fill this one.
+  const [formSession, setFormSession] = useState(0);
   // A pick or a clear that would lose what the person typed waits for their answer.
   const [savedConfirm, setSavedConfirm] = useState<
     { kind: 'replace'; pick: SavedPick; label: string; fields: PrefillField[] } | { kind: 'clear'; label: string; fields: PrefillField[] } | null
@@ -328,12 +335,19 @@ export function ChecksPayments() {
     companiesApi.get(activeCompanyId).then(res => setCompany(res.company)).catch(() => {});
   }, [activeCompanyId]);
 
+  // A new payment belongs to the client it was started for: switching clients
+  // closes the form, so nothing typed or picked for one is saved for another.
+  const formCompany = useRef(activeCompanyId);
   useEffect(() => {
     resetSuggestion();
     setQuestion(null);
-    // A pick belongs to the client it was made for.
     setSavedPick(null);
     setSavedConfirm(null);
+    if (formCompany.current !== activeCompanyId) {
+      formCompany.current = activeCompanyId;
+      setShowForm(false);
+      setForm(initialFormState());
+    }
   }, [activeCompanyId, resetSuggestion]);
 
   const visibleChecks = useMemo(() => {
@@ -455,12 +469,18 @@ export function ChecksPayments() {
     setShowForm(true);
     setForm(next);
     formBaseline.current = next;
+    setFormSession((session) => session + 1);
     setSavedPick(null);
     setSavedConfirm(null);
     if (next.payment_method !== 'check' || next.check_number !== '') return;
     if (fillSuggestion) void offerSuggestedNumber();
     else void refreshSuggestion();
   };
+
+  const appliedForPicker = useMemo(
+    () => (savedPick ? { kind: savedPick.source.kind, id: savedPick.source.id, label: savedPick.source.name } : null),
+    [savedPick],
+  );
 
   // Fills the form in from a saved payee or template. Saving it is the same
   // create request as a payment typed by hand; the pick is not sent.
@@ -819,13 +839,13 @@ export function ChecksPayments() {
                 <p className="mt-2 leading-5">This payment reserves the selected liability journal entries. It will not count as paid until you explicitly confirm it below.</p>
               </div>
             )}
-            {form.liability_entry_ids.length === 0 && activeCompanyId && (
+            {form.liability_entry_ids.length === 0 && form.pay_period_id === null && activeCompanyId && (
               <div className="mb-4">
                 <SavedPaymentPicker
-                  key={activeCompanyId}
+                  key={`${activeCompanyId}-${formSession}`}
                   companyId={activeCompanyId}
                   disabled={creating}
-                  applied={savedPick ? { kind: savedPick.source.kind, id: savedPick.source.id, label: savedPick.source.name } : null}
+                  applied={appliedForPicker}
                   onPick={(pick) => applySavedPick(pick)}
                   onClear={() => clearSavedPick()}
                   note={savedPick && <SavedPickNote pick={savedPick} />}
@@ -1217,16 +1237,16 @@ export function ChecksPayments() {
       </div>
 
       <Dialog open={savedConfirm !== null} onOpenChange={(open) => { if (!open) setSavedConfirm(null); }}>
-        {savedConfirm && <DialogContent>
+        {savedConfirm && <DialogContent aria-describedby="saved-pick-confirm-description">
           <DialogHeader>
             <DialogTitle>{savedConfirm.kind === 'replace' ? 'Replace what you typed?' : `Clear “${savedConfirm.label}”?`}</DialogTitle>
-            <DialogDescription>
+            <DialogDescription id="saved-pick-confirm-description">
               {savedConfirm.kind === 'replace'
                 ? `“${savedConfirm.label}” fills in ${fieldList(savedConfirm.fields)}, which you already typed. Replacing loses what you typed there.`
                 : `Clearing puts back what the form had before you chose it. Your changes to ${fieldList(savedConfirm.fields)} would be lost.`}
             </DialogDescription>
           </DialogHeader>
-          <DialogFooter className="mt-4">
+          <DialogFooter className="mt-4 gap-2 sm:gap-0">
             <Button type="button" variant="outline" onClick={() => setSavedConfirm(null)}>
               {savedConfirm.kind === 'replace' ? 'Keep what I typed' : 'Keep my changes'}
             </Button>
