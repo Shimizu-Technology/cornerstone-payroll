@@ -68,10 +68,31 @@ module W9TinFingerprint
     normalized = digits(value)
     return unless normalized
 
-    key = Rails.application.credentials[:"W9_TIN_FINGERPRINT_KEY_V#{Integer(version)}"]
-    raise KeyError, "W-9 TIN fingerprint key version #{Integer(version)} is unavailable" if key.blank?
+    OpenSSL::HMAC.hexdigest("SHA256", key(version), normalized)
+  end
 
-    OpenSSL::HMAC.hexdigest("SHA256", key, normalized)
+  # Every contractor taxpayer ID replacement needs this key (tax ID history),
+  # not only the Digital W-9 flow. Development and test derive a stable key
+  # from secret_key_base so a fresh checkout works without credentials, and so
+  # does the local production copy (ops/local-prod: RAILS_ENV=production with
+  # DEPLOYMENT_ENV=local, which LocalDeployment.validate! accepts). Hosted
+  # production and staging require the credential and fail closed without it.
+  def key(version, env: ENV)
+    configured = Rails.application.credentials[:"W9_TIN_FINGERPRINT_KEY_V#{Integer(version)}"]
+    return configured if configured.present?
+    return derived_key(version) if Rails.env.local? || local_production_copy?(env)
+
+    raise KeyError, "W-9 TIN fingerprint key version #{Integer(version)} is unavailable"
+  end
+
+  def derived_key(version)
+    Rails.application.key_generator.generate_key("w9-tin-fingerprint-v#{Integer(version)}", 32)
+  end
+
+  def local_production_copy?(env)
+    LocalDeployment.local?(env) && LocalDeployment.validate!(env: env)
+  rescue LocalDeployment::ConfigurationError
+    false
   end
 
   def matches?(value, fingerprint:, version:)

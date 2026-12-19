@@ -161,20 +161,70 @@ class EmployeeTaxIdHistory < ApplicationRecord
     version = payload.fetch("tin_fingerprint_key_version")
     fingerprint = payload.fetch("tin_fingerprint")
     key = [ built.tin_type, version, fingerprint ].join(":")
-    Rails.logger.silence do
-      with_access("w9_capture") do
-        insert_all!([ {
-          company_id: employee.company_id, employee_id: employee.id, tin_type: built.tin_type,
-          tin_fingerprint: fingerprint, tin_fingerprint_key_version: version, tin_encrypted: built.formatted_tin,
-          recorded_at: Time.current, w9_tin_key: key
-        } ], returning: false)
+    insert_keyed_version!(
+      company_id: employee.company_id, employee_id: employee.id, tin_type: built.tin_type,
+      tin_fingerprint: fingerprint, tin_fingerprint_key_version: version, tin_encrypted: built.formatted_tin,
+      recorded_at: Time.current, w9_tin_key: key
+    )
+    key
+  end
+
+  CONTRACTOR_TIN_ATTRIBUTES = %w[ssn_encrypted contractor_ein].freeze
+
+  # Contractors sign no W-4, so retain_replaced_ssn! keeps nothing for them.
+  # Every SSN, ITIN or EIN a contractor's record replaces is kept here as a
+  # keyed version (the same shape a signed W-9 writes) so 1099 filings can be
+  # traced to the taxpayer ID on file at the time. Insert only: a version the
+  # worker already has is left as it is. Runs inside the employee save, after
+  # taking the row lock, so concurrent edits cannot skip the value they replace.
+  def self.retain_replaced_contractor_tin!(employee)
+    company_id = employee.company_id_in_database
+    previous = Employee.where(id: employee.id, company_id: company_id).lock.pick(*CONTRACTOR_TIN_ATTRIBUTES)
+    return if previous.nil?
+
+    CONTRACTOR_TIN_ATTRIBUTES.zip(previous).each do |attribute, prior|
+      # A column this save doesn't write keeps its stored value, even one a
+      # concurrent save just changed, so it was not replaced here.
+      next unless employee.will_save_change_to_attribute?(attribute)
+
+      prior_digits = prior.to_s.gsub(/\D/, "")
+      next if prior_digits.empty? || prior_digits == employee[attribute].to_s.gsub(/\D/, "")
+
+      unless W9TinFingerprint::NINE_DIGITS.match?(prior_digits)
+        Rails.logger.warn("[EmployeeTaxIdHistory] replaced #{attribute} for employee #{employee.id} is not 9 digits; not retained")
+        next
       end
+
+      tin_type =
+        if attribute == "contractor_ein"
+          "ein"
+        elsif W9TinFingerprint.itin_digits?(prior_digits)
+          "itin"
+        else
+          "ssn"
+        end
+      version = W9TinFingerprint::CURRENT_VERSION
+      fingerprint = W9TinFingerprint.compute(prior_digits, version: version)
+      insert_keyed_version!(
+        company_id: company_id, employee_id: employee.id, tin_type: tin_type,
+        tin_fingerprint: fingerprint, tin_fingerprint_key_version: version,
+        tin_encrypted: W9TinFingerprint.format_tin(tin_type, prior_digits),
+        recorded_at: Time.current, w9_tin_key: [ tin_type, version, fingerprint ].join(":")
+      )
+    end
+  end
+
+  # Inserts one keyed (w9_tin_key) version in its own savepoint. A version the
+  # worker already has is kept untouched rather than updated.
+  def self.insert_keyed_version!(row)
+    Rails.logger.silence do
+      with_access("w9_capture") { insert_all!([ row ], returning: false) }
     rescue ActiveRecord::RecordNotUnique => error
       raise unless error.cause.respond_to?(:result) &&
         error.cause.result.error_field(PG::Result::PG_DIAG_CONSTRAINT_NAME) == "idx_w9_tin_version"
     end
-    key
   end
+  private_class_method :insert_keyed_version!
 
   def self.with_audited_w9_agency_tin(review, actor:)
     company = review.company
