@@ -55,19 +55,23 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
     it "writes no audit row under the actor's organization for requests that change nothing" do
       post "/api/v1/admin/check_payees", params: { check_payee: { name: "Treasurer of Guam" } }, as: :json
       expect(response).to have_http_status(:ok)
-      post "/api/v1/admin/check_payees/#{payee.id}/reactivate", as: :json
+      post "/api/v1/admin/check_payees/#{payee.id}/reactivate", params: { lock_version: payee.lock_version }, as: :json
       expect(response).to have_http_status(:ok)
-      post "/api/v1/admin/check_payment_templates/#{template.id}/reactivate", as: :json
+      post "/api/v1/admin/check_payment_templates/#{template.id}/reactivate", params: { lock_version: template.lock_version }, as: :json
       expect(response).to have_http_status(:ok)
-      before = [ payee.reload.slice(:updated_by_user_id, :updated_at), template.reload.slice(:updated_by_user_id, :updated_at) ]
+      before = [ payee.reload.slice(:updated_by_user_id, :updated_at, :lock_version),
+        template.reload.slice(:updated_by_user_id, :updated_at, :lock_version) ]
       travel 1.minute do
-        patch "/api/v1/admin/check_payees/#{payee.id}", params: { check_payee: { name: "Treasurer of Guam" } }, as: :json
+        patch "/api/v1/admin/check_payees/#{payee.id}",
+          params: { check_payee: { name: "Treasurer of Guam", lock_version: payee.lock_version } }, as: :json
         expect(response).to have_http_status(:ok)
-        patch "/api/v1/admin/check_payment_templates/#{template.id}", params: { check_payment_template: { name: "GRT monthly" } }, as: :json
+        patch "/api/v1/admin/check_payment_templates/#{template.id}",
+          params: { check_payment_template: { name: "GRT monthly", lock_version: template.lock_version } }, as: :json
         expect(response).to have_http_status(:ok)
       end
 
-      expect([ payee.reload.slice(:updated_by_user_id, :updated_at), template.reload.slice(:updated_by_user_id, :updated_at) ]).to eq(before)
+      expect([ payee.reload.slice(:updated_by_user_id, :updated_at, :lock_version),
+        template.reload.slice(:updated_by_user_id, :updated_at, :lock_version) ]).to eq(before)
       expect(AuditLog.where(organization_id: outside_org.id)).to be_empty
       expect(AuditLog.where(company_id: company.id)).to be_empty
     end
@@ -122,8 +126,10 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
     it "renames a payee without changing any past payment's payable_to" do
       check = create(:non_employee_check, company: company, payable_to: "Treasurer of Guam")
 
-      patch "/api/v1/admin/check_payees/#{payee.id}", params: { check_payee: { name: "Treasurer of Guam (DRT)" } }, as: :json
+      patch "/api/v1/admin/check_payees/#{payee.id}",
+        params: { check_payee: { name: "Treasurer of Guam (DRT)", lock_version: payee.lock_version } }, as: :json
       expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["check_payee"]["lock_version"]).to eq(1)
       expect(payee.reload.name).to eq("Treasurer of Guam (DRT)")
       expect(check.reload.payable_to).to eq("Treasurer of Guam")
       expect(AuditLog.where(action: "check_payees.updated", record_id: payee.id).sole.metadata)
@@ -131,25 +137,26 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
     end
 
     it "refuses deactivating a payee that active templates use, then deactivates and reactivates it" do
-      post "/api/v1/admin/check_payees/#{payee.id}/deactivate"
+      post "/api/v1/admin/check_payees/#{payee.id}/deactivate", params: { lock_version: payee.lock_version }, as: :json
       expect(response).to have_http_status(:unprocessable_entity)
       expect(errors).to include("GRT monthly")
       expect(payee.reload).to be_active
 
       template.update!(active: false, deactivated_at: Time.current)
-      post "/api/v1/admin/check_payees/#{payee.id}/deactivate"
+      post "/api/v1/admin/check_payees/#{payee.id}/deactivate", params: { lock_version: payee.lock_version }, as: :json
       expect(response).to have_http_status(:ok)
-      expect(payee.reload).to have_attributes(active: false, deactivated_at: be_present)
+      expect(payee.reload).to have_attributes(active: false, deactivated_at: be_present, lock_version: 1)
 
-      post "/api/v1/admin/check_payees/#{payee.id}/reactivate"
+      post "/api/v1/admin/check_payees/#{payee.id}/reactivate", params: { lock_version: payee.lock_version }, as: :json
       expect(response).to have_http_status(:ok)
-      expect(payee.reload).to have_attributes(active: true, deactivated_at: nil)
+      expect(payee.reload).to have_attributes(active: true, deactivated_at: nil, lock_version: 2)
     end
 
     it "never reaches another company's payee" do
-      patch "/api/v1/admin/check_payees/#{foreign_payee.id}", params: { check_payee: { name: "Taken" } }, as: :json
+      patch "/api/v1/admin/check_payees/#{foreign_payee.id}",
+        params: { check_payee: { name: "Taken", lock_version: foreign_payee.lock_version } }, as: :json
       expect(response).to have_http_status(:not_found)
-      post "/api/v1/admin/check_payees/#{foreign_payee.id}/deactivate"
+      post "/api/v1/admin/check_payees/#{foreign_payee.id}/deactivate", params: { lock_version: foreign_payee.lock_version }, as: :json
       expect(response).to have_http_status(:not_found)
       expect(foreign_payee.reload).to have_attributes(name: "Other Client Payee", active: true)
     end
@@ -177,14 +184,15 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
       created = CheckPaymentTemplate.find(response.parsed_body["check_payment_template"]["id"])
       expect(created).to have_attributes(company_id: company.id, check_payee_id: payee.id, created_by_user_id: admin.id)
 
-      patch "/api/v1/admin/check_payment_templates/#{created.id}", params: { check_payment_template: { memo_pattern: "SWICA {Quarter} {Year}" } }, as: :json
+      patch "/api/v1/admin/check_payment_templates/#{created.id}",
+        params: { check_payment_template: { memo_pattern: "SWICA {Quarter} {Year}", lock_version: created.lock_version } }, as: :json
       expect(response).to have_http_status(:ok)
-      expect(created.reload.memo_pattern).to eq("SWICA {Quarter} {Year}")
+      expect(created.reload).to have_attributes(memo_pattern: "SWICA {Quarter} {Year}", lock_version: 1)
 
-      post "/api/v1/admin/check_payment_templates/#{created.id}/deactivate"
-      expect(created.reload).not_to be_active
-      post "/api/v1/admin/check_payment_templates/#{created.id}/reactivate"
-      expect(created.reload).to be_active
+      post "/api/v1/admin/check_payment_templates/#{created.id}/deactivate", params: { lock_version: created.lock_version }, as: :json
+      expect(created.reload).to have_attributes(active: false, lock_version: 2)
+      post "/api/v1/admin/check_payment_templates/#{created.id}/reactivate", params: { lock_version: created.lock_version }, as: :json
+      expect(created.reload).to have_attributes(active: true, lock_version: 3)
       expect(AuditLog.where(record_type: "CheckPaymentTemplate", record_id: created.id).pluck(:action)).to contain_exactly(
         "check_payment_templates.created", "check_payment_templates.updated", "check_payment_templates.deactivated",
         "check_payment_templates.reactivated"
@@ -196,7 +204,8 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
       expect(errors).to include("this client's saved payees")
 
-      patch "/api/v1/admin/check_payment_templates/#{template.id}", params: { check_payment_template: { check_payee_id: foreign_payee.id } }, as: :json
+      patch "/api/v1/admin/check_payment_templates/#{template.id}",
+        params: { check_payment_template: { check_payee_id: foreign_payee.id, lock_version: template.lock_version } }, as: :json
       expect(response).to have_http_status(:unprocessable_entity)
       expect(template.reload.check_payee_id).to eq(payee.id)
 
@@ -228,9 +237,132 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
     it "never reaches another company's template" do
       get "/api/v1/admin/check_payment_templates/#{foreign_template.id}/prefill"
       expect(response).to have_http_status(:not_found)
-      patch "/api/v1/admin/check_payment_templates/#{foreign_template.id}", params: { check_payment_template: { name: "Taken" } }, as: :json
+      patch "/api/v1/admin/check_payment_templates/#{foreign_template.id}",
+        params: { check_payment_template: { name: "Taken", lock_version: foreign_template.lock_version } }, as: :json
       expect(response).to have_http_status(:not_found)
       expect(foreign_template.reload.name).to eq("Other template")
+    end
+  end
+
+  describe "optimistic locking" do
+    it "includes lock_version on payee and template payloads" do
+      get "/api/v1/admin/check_payees"
+      expect(response.parsed_body["check_payees"].first).to include("lock_version" => 0)
+
+      get "/api/v1/admin/check_payment_templates"
+      expect(response.parsed_body["check_payment_templates"].first).to include("lock_version" => 0)
+    end
+
+    it "refuses a stale payee edit with 409 and returns the latest saved payee" do
+      payee.update!(name: "Treasurer of Guam (DRT)", default_check_type: "tax_deposit")
+      expect(payee.lock_version).to eq(1)
+
+      patch "/api/v1/admin/check_payees/#{payee.id}",
+        params: { check_payee: { name: "Old Rename", default_check_type: "vendor", lock_version: 0 } }, as: :json
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "stale_object")
+      expect(response.parsed_body["error"]).to include("Someone else changed this saved payee")
+      expect(response.parsed_body["check_payee"]).to include(
+        "id" => payee.id,
+        "name" => "Treasurer of Guam (DRT)",
+        "default_check_type" => "tax_deposit",
+        "lock_version" => 1,
+        "active_template_count" => 1
+      )
+      expect(payee.reload).to have_attributes(name: "Treasurer of Guam (DRT)", default_check_type: "tax_deposit", lock_version: 1)
+      expect(AuditLog.where(action: "check_payees.updated", record_id: payee.id)).to be_empty
+
+      # Retrying with the latest lock_version succeeds.
+      patch "/api/v1/admin/check_payees/#{payee.id}",
+        params: { check_payee: { name: "Guam DRT", default_check_type: "tax_deposit", lock_version: 1 } }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["check_payee"]).to include("name" => "Guam DRT", "lock_version" => 2)
+    end
+
+    it "refuses a stale unchanged payee edit with 409" do
+      payee.update!(default_check_type: "tax_deposit")
+
+      patch "/api/v1/admin/check_payees/#{payee.id}",
+        params: { check_payee: { name: payee.name, default_check_type: "tax_deposit", lock_version: 0 } }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "stale_object")
+    end
+
+    it "refuses a stale template edit with 409 and returns the latest saved template" do
+      template.update!(name: "GRT monthly (updated)", memo_pattern: "GRT {Month} {Year}")
+      expect(template.lock_version).to eq(1)
+
+      patch "/api/v1/admin/check_payment_templates/#{template.id}",
+        params: { check_payment_template: { name: "My Rename", memo_pattern: "{Month} GRT", lock_version: 0 } }, as: :json
+
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "stale_object")
+      expect(response.parsed_body["error"]).to include("Someone else changed this payment template")
+      expect(response.parsed_body["check_payment_template"]).to include(
+        "id" => template.id,
+        "name" => "GRT monthly (updated)",
+        "memo_pattern" => "GRT {Month} {Year}",
+        "payee_name" => "Treasurer of Guam",
+        "lock_version" => 1
+      )
+      expect(template.reload).to have_attributes(name: "GRT monthly (updated)", lock_version: 1)
+      expect(AuditLog.where(action: "check_payment_templates.updated", record_id: template.id)).to be_empty
+
+      patch "/api/v1/admin/check_payment_templates/#{template.id}",
+        params: { check_payment_template: { name: "GRT monthly final", lock_version: 1 } }, as: :json
+      expect(response).to have_http_status(:ok)
+      expect(response.parsed_body["check_payment_template"]).to include("name" => "GRT monthly final", "lock_version" => 2)
+    end
+
+    it "refuses stale deactivate and reactivate on payees and templates with 409" do
+      template.update!(name: "GRT monthly v2")
+      post "/api/v1/admin/check_payment_templates/#{template.id}/deactivate", params: { lock_version: 0 }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body).to include("code" => "stale_object")
+      expect(response.parsed_body["check_payment_template"]).to include("name" => "GRT monthly v2", "lock_version" => 1, "active" => true)
+      expect(template.reload).to be_active
+
+      template.update!(active: false, deactivated_at: Time.current)
+      post "/api/v1/admin/check_payment_templates/#{template.id}/reactivate", params: { lock_version: 1 }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["check_payment_template"]).to include("lock_version" => 2, "active" => false)
+
+      payee.update!(name: "Treasurer of Guam v2")
+      post "/api/v1/admin/check_payees/#{payee.id}/deactivate", params: { lock_version: 0 }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["check_payee"]).to include("name" => "Treasurer of Guam v2", "lock_version" => 1, "active" => true)
+
+      payee.update!(active: false, deactivated_at: Time.current)
+      post "/api/v1/admin/check_payees/#{payee.id}/reactivate", params: { lock_version: 1 }, as: :json
+      expect(response).to have_http_status(:conflict)
+      expect(response.parsed_body["check_payee"]).to include("lock_version" => 2, "active" => false)
+    end
+
+    it "refuses missing or invalid lock_version with 422" do
+      patch "/api/v1/admin/check_payees/#{payee.id}", params: { check_payee: { name: "No Version" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "lock_version_required")
+
+      patch "/api/v1/admin/check_payees/#{payee.id}", params: { check_payee: { name: "Bad", lock_version: -1 } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      patch "/api/v1/admin/check_payment_templates/#{template.id}",
+        params: { check_payment_template: { name: "No Version" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "lock_version_required")
+
+      patch "/api/v1/admin/check_payment_templates/#{template.id}",
+        params: { check_payment_template: { name: "Bad", lock_version: "abc" } }, as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+
+      post "/api/v1/admin/check_payees/#{payee.id}/deactivate", as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "lock_version_required")
+
+      post "/api/v1/admin/check_payment_templates/#{template.id}/deactivate", as: :json
+      expect(response).to have_http_status(:unprocessable_entity)
+      expect(response.parsed_body).to include("code" => "lock_version_required")
     end
   end
 
@@ -274,7 +406,8 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
       it "may manage them with client management access for this client" do
         org_admin = create(:user, company: company, organization: company.organization, role: "org_admin")
         CompanyAssignment.create!(user: accountant, company: company, granted_by: org_admin, client_management: true)
-        patch "/api/v1/admin/check_payees/#{payee.id}", params: { check_payee: { name: "Treasurer of Guam (DRT)" } }, as: :json
+        patch "/api/v1/admin/check_payees/#{payee.id}",
+          params: { check_payee: { name: "Treasurer of Guam (DRT)", lock_version: payee.lock_version } }, as: :json
         expect(response).to have_http_status(:ok)
       end
     end
@@ -283,9 +416,11 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
       let(:acting_user) { manager }
 
       it "may manage saved payees and templates" do
-        patch "/api/v1/admin/check_payees/#{payee.id}", params: { check_payee: { default_check_type: "tax_deposit" } }, as: :json
+        patch "/api/v1/admin/check_payees/#{payee.id}",
+          params: { check_payee: { default_check_type: "tax_deposit", lock_version: payee.lock_version } }, as: :json
         expect(response).to have_http_status(:ok)
-        patch "/api/v1/admin/check_payment_templates/#{template.id}", params: { check_payment_template: { default_description: "GRT" } }, as: :json
+        patch "/api/v1/admin/check_payment_templates/#{template.id}",
+          params: { check_payment_template: { default_description: "GRT", lock_version: template.lock_version } }, as: :json
         expect(response).to have_http_status(:ok)
       end
     end
@@ -301,15 +436,25 @@ RSpec.describe "Saved payees and payment templates API", type: :request do
     def mutations
       {
         "add a payee" => -> { post "/api/v1/admin/check_payees", params: { check_payee: { name: "Guam Power Authority" } }, as: :json },
-        "rename a payee" => -> { patch "/api/v1/admin/check_payees/#{payee.id}", params: { check_payee: { name: "Renamed" } }, as: :json },
-        "deactivate a payee" => -> { post "/api/v1/admin/check_payees/#{payee.id}/deactivate" },
-        "reactivate a payee" => -> { post "/api/v1/admin/check_payees/#{payee.id}/reactivate" },
+        "rename a payee" => lambda {
+          patch "/api/v1/admin/check_payees/#{payee.id}",
+            params: { check_payee: { name: "Renamed", lock_version: payee.lock_version } }, as: :json
+        },
+        "deactivate a payee" => -> { post "/api/v1/admin/check_payees/#{payee.id}/deactivate", params: { lock_version: payee.lock_version }, as: :json },
+        "reactivate a payee" => -> { post "/api/v1/admin/check_payees/#{payee.id}/reactivate", params: { lock_version: payee.lock_version }, as: :json },
         "create a template" => lambda {
           post "/api/v1/admin/check_payment_templates", params: { check_payment_template: { name: "New", check_payee_id: payee.id, check_type: "grt" } }, as: :json
         },
-        "edit a template" => -> { patch "/api/v1/admin/check_payment_templates/#{template.id}", params: { check_payment_template: { name: "Renamed" } }, as: :json },
-        "deactivate a template" => -> { post "/api/v1/admin/check_payment_templates/#{template.id}/deactivate" },
-        "reactivate a template" => -> { post "/api/v1/admin/check_payment_templates/#{template.id}/reactivate" }
+        "edit a template" => lambda {
+          patch "/api/v1/admin/check_payment_templates/#{template.id}",
+            params: { check_payment_template: { name: "Renamed", lock_version: template.lock_version } }, as: :json
+        },
+        "deactivate a template" => lambda {
+          post "/api/v1/admin/check_payment_templates/#{template.id}/deactivate", params: { lock_version: template.lock_version }, as: :json
+        },
+        "reactivate a template" => lambda {
+          post "/api/v1/admin/check_payment_templates/#{template.id}/reactivate", params: { lock_version: template.lock_version }, as: :json
+        }
       }
     end
 

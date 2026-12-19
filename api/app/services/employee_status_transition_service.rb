@@ -83,6 +83,7 @@ class EmployeeStatusTransitionService
         source: source
       )
       EmployeeLinks::Retire.terminated!(@employee, termination_date: effective_date, actor: @actor)
+      W9Routes.close_others!(employee: @employee, reason: "terminated", actor: @actor) if @employee.contractor?
       event
     end
   end
@@ -118,6 +119,7 @@ class EmployeeStatusTransitionService
         source: data[:source].presence || "operator"
       )
       EmployeeLinks::Retire.deactivated!(@employee, actor: @actor)
+      W9Routes.close_others!(employee: @employee, reason: "deactivated", actor: @actor) if @employee.contractor?
       event
     end
   end

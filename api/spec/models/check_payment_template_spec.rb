@@ -105,4 +105,14 @@ RSpec.describe CheckPaymentTemplate do
       expect(build_template(payment_period_type: "pay_period", memo_pattern: nil)).not_to be_valid
     end
   end
+
+  it "uses optimistic locking so a stale instance raises StaleObjectError" do
+    template = build_template.tap(&:save!)
+    first = described_class.find(template.id)
+    second = described_class.find(template.id)
+
+    first.update!(name: "GRT monthly v2")
+    expect(first.lock_version).to eq(1)
+    expect { second.update!(name: "Conflicting Template") }.to raise_error(ActiveRecord::StaleObjectError)
+  end
 end
