@@ -6,6 +6,7 @@ RSpec.describe "Final pay rehearsal RLS isolation (p3.11)", :rls, type: :model d
   include EnforcedRlsHelpers
   include NativeTimePayFixture
   include FinalPayRehearsalFixture
+  include FinalPayRealCompanyHelpers
   include ActiveSupport::Testing::TimeHelpers
 
   let(:connection) { ActiveRecord::Base.connection }
@@ -69,5 +70,26 @@ RSpec.describe "Final pay rehearsal RLS isolation (p3.11)", :rls, type: :model d
         end
       end
     }.to raise_error(ActiveRecord::StatementInvalid, /row-level security/)
+  end
+
+  # AP-8: the insert guard reads companies and company_module_switches as payroll_app.
+  it "applies the real company switch guard in the company's own context under payroll_app NOBYPASSRLS" do
+    real = real_final_pay_company!(organization: org_a)
+    turn_real_phone_clock_on!(real, admin_a)
+    attributes = raw_final_pay_rehearsal_attributes(real, admin_a)
+    enforce_as_runtime_role!
+    insert = lambda do |context|
+      TenantScope.with_company(context.id) do
+        TimekeepingFinalPayRehearsal.transaction(requires_new: true) { TimekeepingFinalPayRehearsal.insert_all!([ attributes ]) }
+      end
+    end
+
+    expect { insert.call(real) }.to raise_error(ActiveRecord::CheckViolation, /only for a demo company, or an active live company/)
+    turn_module_on!(real, admin_a)
+    # Another company's context can't see the switches, so the guard refuses before the policy does.
+    expect { insert.call(company_b) }.to raise_error(ActiveRecord::StatementInvalid)
+    expect { insert.call(real) }.not_to raise_error
+    TenantScope.with_company(real.id) { expect(TimekeepingFinalPayRehearsal.count).to eq(1) }
+    TenantScope.with_company(company_b.id) { expect(TimekeepingFinalPayRehearsal.count).to eq(0) }
   end
 end

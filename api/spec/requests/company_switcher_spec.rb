@@ -57,6 +57,31 @@ RSpec.describe "Company switcher context", type: :request do
     )
   end
 
+  it "says where the Final pay rehearsal switch is on, to staff only, without touching the demo flag" do
+    organization = home_company.organization
+    opted_in = create(:company, organization: organization, name: "Opted In Co", payroll_environment: "live")
+    closed = create(:company, organization: organization, name: "Closed Co", payroll_environment: "live")
+    practice_copy = create(
+      :company, organization: organization, name: "Practice Copy", payroll_environment: "migration_rehearsal",
+      test_workspace_purpose: "sandbox", migration_source_company_id: home_company.id, migration_rehearsal_status: "ready"
+    )
+    [ opted_in, closed, practice_copy ].each do |company|
+      TenantScope.with_company(company.id) do
+        CompanyModuleSwitch.create!(company: company, key: ModuleSwitch::FINAL_PAY_REHEARSAL_KEY, turned_on_at: 2.days.ago, turned_on_by: platform_user,
+          **(company == closed ? { turned_off_at: 1.day.ago, turned_off_by: platform_user, off_reason: "Finished" } : {}))
+      end
+    end
+
+    get "/api/v1/companies"
+    flags = response.parsed_body.fetch("companies").to_h { |company| [ company.fetch("id"), company.values_at("final_pay_rehearsal_on", "final_pay_rehearsal_enabled") ] }
+    expect(flags).to include(opted_in.id => [ true, false ], closed.id => [ false, false ], practice_copy.id => [ false, false ], home_company.id => [ false, false ])
+
+    client_user = create(:user, role: "client", company: home_company, organization: organization)
+    allow_any_instance_of(Api::V1::CompaniesController).to receive(:current_user).and_return(client_user)
+    get "/api/v1/companies"
+    expect(response.parsed_body.fetch("companies")).to all(satisfy { |company| !company.key?("final_pay_rehearsal_on") })
+  end
+
   it "says which clients use time tracking, so the staff Time & shifts menu can hide the rest" do
     organization = home_company.organization
     clock_demo = create_demo_company(organization: organization)

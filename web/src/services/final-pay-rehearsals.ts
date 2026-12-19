@@ -225,9 +225,10 @@ export interface FinalPayRehearsalGateInput {
 const DISALLOWED_ROLES = new Set(['time_supervisor', 'employee', 'client', 'tax_only']);
 
 /**
- * Strict demo-only + phone-clock-on + admin-only dark gate for J5 Separation
- * Preview and Final-Pay Rehearsal UI. Mirrors FinalPayRehearsalAccess and
- * Timekeeping::FinalPayRehearsal.enabled_for? on the backend.
+ * Admin-only gate for the Separation Preview and Final-Pay Rehearsal UI, with
+ * the phone clock on: a demo company, or an active real company whose
+ * timekeeping.final_pay_rehearsal switch is on. Mirrors FinalPayRehearsalAccess
+ * and Timekeeping::FinalPayRehearsal.enabled_for? on the backend.
  */
 export function canAccessFinalPayRehearsal({
   company,
@@ -241,11 +242,11 @@ export function canAccessFinalPayRehearsal({
   if (!userRole || DISALLOWED_ROLES.has(userRole)) return false;
   if (!hasClientAdminCapability) return false;
   if (!canWriteCompany(company, 'manage_client_administration')) return false;
-  if (company.final_pay_rehearsal_enabled !== true) return false;
-  if (company.demo !== true) return false;
   if (isTestWorkspaceCompany(company) || company.payroll_environment !== 'live' || company.practice_portal === true) return false;
   if (company.phone_clock_on !== true) return false;
-  return true;
+  // A legacy demo is flagged demo without final_pay_rehearsal_enabled, and stays blocked.
+  if (company.demo === true) return company.final_pay_rehearsal_enabled === true;
+  return company.demo === false && company.active === true && company.final_pay_rehearsal_on === true;
 }
 
 /**

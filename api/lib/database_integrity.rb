@@ -198,7 +198,7 @@ module DatabaseIntegrity
       TimekeepingLeaveRequestGuards.schema_sql +
       PayrollSourceSealGuards.schema_sql +
       NativeTimePayGuards.schema_sql(allow_real_companies: true, schema: schema) +
-      FinalPayRehearsalGuards.schema_sql +
+      FinalPayRehearsalGuards.schema_sql(allow_real_companies: true) +
       TimekeepingClockRuleGuards.schema_sql +
       TimekeepingReviewBatchGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +

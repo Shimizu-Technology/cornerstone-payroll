@@ -207,6 +207,9 @@ module Api
           if key == ModuleSwitch::CLOCK_RULES_KEY && (blocker = ModuleSwitch.clock_rules_activation_blocker(@module_company))
             return blocker
           end
+          if key == ModuleSwitch::FINAL_PAY_REHEARSAL_KEY && (blocker = ModuleSwitch.final_pay_rehearsal_activation_blocker(@module_company))
+            return blocker
+          end
           if ModuleSwitch::NEW_SHAPE_DEMO_ONLY_KEYS.include?(key) && @module_company.legacy_demo?
             return ModuleSwitch::NEW_SHAPE_DEMO_ONLY_ACTIVATION_ERROR
           end
