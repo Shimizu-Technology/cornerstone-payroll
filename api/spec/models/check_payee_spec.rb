@@ -30,4 +30,14 @@ RSpec.describe CheckPayee do
     payee.update!(name: "Guam Department of Revenue and Taxation")
     expect(check.reload.payable_to).to eq("Treasurer of Guam")
   end
+
+  it "uses optimistic locking so a stale instance raises StaleObjectError" do
+    payee = described_class.create!(company: company, name: "Treasurer of Guam")
+    first = described_class.find(payee.id)
+    second = described_class.find(payee.id)
+
+    first.update!(name: "Treasurer of Guam (DRT)")
+    expect(first.lock_version).to eq(1)
+    expect { second.update!(name: "Conflicting Name") }.to raise_error(ActiveRecord::StaleObjectError)
+  end
 end

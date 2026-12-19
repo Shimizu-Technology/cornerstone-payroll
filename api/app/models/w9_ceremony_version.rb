@@ -50,22 +50,6 @@ class W9CeremonyVersion < ApplicationRecord
       latest_first.first
   end
 
-  def self.fallback_draft
-    edition = W9FormEdition.current
-    new(
-      version: DRAFT_VERSION,
-      form_revision: edition.revision,
-      certification_text: edition.certification_text,
-      program_notice: edition.draft_program_notice,
-      status: "draft",
-      digest: digest_for(
-        certification_text: edition.certification_text,
-        program_notice: edition.draft_program_notice,
-        form_revision: edition.revision
-      )
-    )
-  end
-
   def self.ensure_draft!
     current || begin
       edition = W9FormEdition.current

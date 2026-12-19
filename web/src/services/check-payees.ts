@@ -14,9 +14,10 @@ export interface CheckPayee {
   default_check_type: NonEmployeeCheckType | null;
   active: boolean;
   deactivated_at: string | null;
+  lock_version: number;
   created_at: string;
   updated_at: string;
-  /** Only on list responses. */
+  /** Only on list responses (and 409 stale_object responses). */
   active_template_count?: number;
 }
 
@@ -34,6 +35,7 @@ export interface CheckPaymentTemplate {
   default_description: string | null;
   active: boolean;
   deactivated_at: string | null;
+  lock_version: number;
   created_at: string;
   updated_at: string;
 }
@@ -56,6 +58,7 @@ export interface CheckPaymentPrefill {
 export interface CheckPayeeInput {
   name?: string;
   default_check_type?: NonEmployeeCheckType | '' | null;
+  lock_version?: number;
 }
 
 export interface CheckPaymentTemplateInput {
@@ -65,6 +68,7 @@ export interface CheckPaymentTemplateInput {
   payment_period_type?: TemplatePeriodKind;
   memo_pattern?: string;
   default_description?: string;
+  lock_version?: number;
 }
 
 export interface PrefillPeriod {
@@ -87,10 +91,12 @@ export const checkPayeesApi = {
   /** "Add new". Naming an active saved payee again returns it with `existing: true`. */
   create: (input: CheckPayeeInput) =>
     api.post<{ check_payee: CheckPayee; existing: boolean }>(PAYEES, { check_payee: input }),
-  update: (id: number, input: CheckPayeeInput) =>
+  update: (id: number, input: CheckPayeeInput & { lock_version: number }) =>
     api.patch<{ check_payee: CheckPayee }>(`${PAYEES}/${id}`, { check_payee: input }),
-  deactivate: (id: number) => api.post<{ check_payee: CheckPayee }>(`${PAYEES}/${id}/deactivate`),
-  reactivate: (id: number) => api.post<{ check_payee: CheckPayee }>(`${PAYEES}/${id}/reactivate`),
+  deactivate: (id: number, lockVersion: number) =>
+    api.post<{ check_payee: CheckPayee }>(`${PAYEES}/${id}/deactivate`, { lock_version: lockVersion }),
+  reactivate: (id: number, lockVersion: number) =>
+    api.post<{ check_payee: CheckPayee }>(`${PAYEES}/${id}/reactivate`, { lock_version: lockVersion }),
 };
 
 export const checkPaymentTemplatesApi = {
@@ -102,10 +108,12 @@ export const checkPaymentTemplatesApi = {
     ),
   create: (input: CheckPaymentTemplateInput) =>
     api.post<{ check_payment_template: CheckPaymentTemplate }>(TEMPLATES, { check_payment_template: input }),
-  update: (id: number, input: CheckPaymentTemplateInput) =>
+  update: (id: number, input: CheckPaymentTemplateInput & { lock_version: number }) =>
     api.patch<{ check_payment_template: CheckPaymentTemplate }>(`${TEMPLATES}/${id}`, { check_payment_template: input }),
-  deactivate: (id: number) => api.post<{ check_payment_template: CheckPaymentTemplate }>(`${TEMPLATES}/${id}/deactivate`),
-  reactivate: (id: number) => api.post<{ check_payment_template: CheckPaymentTemplate }>(`${TEMPLATES}/${id}/reactivate`),
+  deactivate: (id: number, lockVersion: number) =>
+    api.post<{ check_payment_template: CheckPaymentTemplate }>(`${TEMPLATES}/${id}/deactivate`, { lock_version: lockVersion }),
+  reactivate: (id: number, lockVersion: number) =>
+    api.post<{ check_payment_template: CheckPaymentTemplate }>(`${TEMPLATES}/${id}/reactivate`, { lock_version: lockVersion }),
   /** Reads only: creates no payment and reserves no check number. */
   prefill: (id: number, period: PrefillPeriod = {}, options: { signal?: AbortSignal; companyId?: number } = {}) =>
     api.get<{ prefill: CheckPaymentPrefill }>(`${TEMPLATES}/${id}/prefill`, {
@@ -121,10 +129,28 @@ export const ORGANIZATION_CHANGED_MESSAGE =
 export interface SavedPayeeError {
   /** One plain sentence for the form or row. */
   message: string;
-  /** The server refused because the client changed under the request: refresh and retry. */
+  /** The server refused because the client or record changed under the request: refresh and retry. */
   needsRefresh: boolean;
   /** 422 validation messages, one per line. */
   validation: string[];
+  /** Server error code when provided (e.g. 'organization_changed', 'stale_object'). */
+  code?: string;
+}
+
+/** The latest saved payee carried by a 409 stale_object answer, or null for any other error. */
+export function stalePayeeFromError(error: unknown): CheckPayee | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const data = error.data as { code?: unknown; check_payee?: CheckPayee } | undefined;
+  if (data?.code !== 'stale_object') return null;
+  return data.check_payee && typeof data.check_payee.id === 'number' ? data.check_payee : null;
+}
+
+/** The latest saved template carried by a 409 stale_object answer, or null for any other error. */
+export function staleTemplateFromError(error: unknown): CheckPaymentTemplate | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const data = error.data as { code?: unknown; check_payment_template?: CheckPaymentTemplate } | undefined;
+  if (data?.code !== 'stale_object') return null;
+  return data.check_payment_template && typeof data.check_payment_template.id === 'number' ? data.check_payment_template : null;
 }
 
 function stringList(value: unknown): string[] {
@@ -136,21 +162,37 @@ function stringList(value: unknown): string[] {
 export function savedPayeeError(error: unknown, fallback = 'That could not be saved. Try again.'): SavedPayeeError {
   if (error instanceof ApiError) {
     const data = (error.data && typeof error.data === 'object' ? error.data : {}) as Record<string, unknown>;
+    const code = typeof data.code === 'string' ? data.code : undefined;
     if (error.status === 409) {
-      return { message: ORGANIZATION_CHANGED_MESSAGE, needsRefresh: true, validation: [] };
+      if (code === 'stale_object') {
+        const message = typeof data.error === 'string' && data.error.trim()
+          ? data.error
+          : 'Someone else changed this record since you opened it. Nothing was saved. Refresh, then try again.';
+        return { message, needsRefresh: true, validation: [], code };
+      }
+      return { message: ORGANIZATION_CHANGED_MESSAGE, needsRefresh: true, validation: [], code: code ?? 'organization_changed' };
     }
     if (error.status === 422) {
       const validation = [...stringList(data.errors), ...stringList(data.error)];
+      if (code === 'lock_version_required') {
+        return {
+          message: validation.length ? validation.join(' ') : 'Refresh and try again: this request is missing the record’s current version.',
+          needsRefresh: true,
+          validation: [],
+          code,
+        };
+      }
       return {
         message: validation.length ? validation.join(' ') : 'Some values could not be accepted. Check the form and try again.',
         needsRefresh: false,
         validation,
+        ...(code ? { code } : {}),
       };
     }
     if (error.status === 404) {
-      return { message: 'This saved record is no longer here. Refresh the list.', needsRefresh: true, validation: [] };
+      return { message: 'This saved record is no longer here. Refresh the list.', needsRefresh: true, validation: [], ...(code ? { code } : {}) };
     }
-    return { message: error.message || fallback, needsRefresh: false, validation: [] };
+    return { message: error.message || fallback, needsRefresh: false, validation: [], ...(code ? { code } : {}) };
   }
   return { message: error instanceof Error && error.message ? error.message : fallback, needsRefresh: false, validation: [] };
 }

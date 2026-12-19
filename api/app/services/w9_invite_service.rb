@@ -13,9 +13,12 @@ class W9InviteService
 
   class GateBlocked < Error; end
   class LockedOut < Error; end
-  class Expired < Error; end
+  class Unavailable < Error; end
   class VerificationRequired < Error; end
   class AccessDenied < Error; end
+
+  LINK_UNAVAILABLE = "This Form W-9 link can't be used. It may have expired, been replaced or already been used. " \
+    "Ask the business that sent it for a new link, or give them a signed paper Form W-9."
 
   CreateResult = Data.define(:invite, :raw_token, :delivery_status)
   OtpVerifyResult = Data.define(:invite, :session_token)
@@ -48,6 +51,9 @@ class W9InviteService
       employee.lock!
       actor = revalidate_write_access ? revalidate_write_access.call : lock_inviter!(company, actor)
       raise Error.new("Digital W-9 invites apply only to contractors.", field: :employee_id) unless employee.contractor?
+      if employee.status == "terminated"
+        raise Error.new("This contractor's record is terminated. Use a signed paper Form W-9 instead.", field: :employee_id)
+      end
       email = EmployeeLinks.normalized_email(employee.email)
       unless EmployeeLinks.email_format?(email) &&
           EmployeeLinks.same_email?(email, recipient_email)
@@ -62,10 +68,7 @@ class W9InviteService
         )
       end
       ModuleSwitch.with_open!(company, W9Digital::KEY) do
-        EmployeeW9Invite.where(company_id: company.id, employee_id: employee.id, status: "pending")
-          .lock.find_each do |existing|
-            existing.update!(status: "revoked", revoked_at: now)
-          end
+        W9Routes.close_others!(employee: employee, reason: "reissued", actor: actor, at: now)
 
         invite = EmployeeW9Invite.create!(
           company: company,
@@ -110,107 +113,167 @@ class W9InviteService
     CreateResult.new(invite: invite, raw_token: raw_token, delivery_status: delivery_status)
   end
 
-  def self.send_otp!(invite:, ip_address: nil, user_agent: nil)
-    ensure_invite_usable!(invite)
+  # Trades the emailed token for a short link session. Nothing about the
+  # request is returned, and no code is sent.
+  def self.exchange!(invite:, token_digest:, ip_address: nil, user_agent: nil)
+    session_token = SecureRandom.urlsafe_base64(32)
+    on_link!(invite) do |link, _employee, now|
+      next unavailable unless link.token_digest == token_digest
 
+      link.update!(exchange_session_digest: EmployeeW9Invite.digest_token(session_token),
+        exchange_session_expires_at: now + W9Digital::EXCHANGE_LIFETIME)
+      link.append_access_event!(event: "link_opened", ip_address: ip_address, user_agent: user_agent, at: now)
+      session_token
+    end
+  end
+
+  def self.send_otp!(invite:, exchange_digest:, ip_address: nil, user_agent: nil)
     code = format("%06d", SecureRandom.random_number(1_000_000))
-    invite.with_lock do
-      now = Time.current
-      ensure_invite_usable!(invite, at: now)
-      if invite.delivery_blocked? || EmployeeW9Invite.blocking_delivery_for(
-        company_id: invite.company_id, employee_id: invite.employee_id, email: invite.recipient_email
-      ).present?
-        raise Error.new(
+    sent = on_link!(invite) do |link, _employee, now|
+      next unavailable unless link.usable_exchange_digest?(exchange_digest, at: now)
+
+      if link.delivery_blocked? || EmployeeW9Invite.blocking_delivery_for(
+        company_id: link.company_id, employee_id: link.employee_id, email: link.recipient_email
+      )
+        next Error.new(
           "This email address could not receive the W-9 email. Ask the requester to update your email address and send a new link.",
-          field: :base,
           code: "invite_delivery_blocked"
         )
       end
-      if invite.otp_locked_out?
-        raise LockedOut.new("Too many incorrect verification codes. Request a new W-9 invite from the requester.", code: "otp_locked")
+      if link.otp_sent_at && link.otp_sent_at > now - W9Digital::OTP_RESEND_COOLDOWN
+        next LockedOut.new("Wait one minute before sending another code.", code: "otp_resend_cooldown")
+      end
+      if link.otp_sends_since(now - W9Digital::OTP_SEND_WINDOW) >= W9Digital::OTP_SENDS_PER_WINDOW
+        next LockedOut.new("Too many codes sent. Wait 15 minutes before sending another.", code: "otp_resend_cooldown")
       end
 
-      if invite.otp_sent_at && invite.otp_sent_at > now - W9Digital::OTP_RESEND_COOLDOWN
-        raise LockedOut.new("Wait one minute before sending another code.", code: "otp_resend_cooldown")
-      end
-
-      invite.update!(
+      link.update!(
         otp_verified_at: nil,
         otp_session_digest: nil,
         w9_signing_preview: nil,
-        otp_digest: EmployeeW9Invite.digest_otp(code, token_digest: invite.token_digest),
+        otp_digest: EmployeeW9Invite.digest_otp(code, token_digest: link.token_digest),
         otp_sent_at: now,
         otp_expires_at: now + W9Digital::OTP_LIFETIME
       )
-      invite.append_access_event!(event: "otp_sent", ip_address: ip_address, user_agent: user_agent, at: now)
+      link.append_access_event!(event: "otp_sent", ip_address: ip_address, user_agent: user_agent, at: now)
+      link
     end
 
-    W9Notifications::InviteEmail.deliver_otp(invite: invite, code: code)
+    W9Notifications::InviteEmail.deliver_otp(invite: sent, code: code)
     code
   end
 
-  def self.verify_otp!(invite:, code:, ip_address: nil, user_agent: nil)
-    ensure_invite_usable!(invite)
+  def self.verify_otp!(invite:, exchange_digest:, code:, ip_address: nil, user_agent: nil)
     cleaned = code.to_s.strip
-    raise Error.new("Enter the 6-digit verification code sent to your email.", field: :code) unless cleaned.match?(/\A\d{6}\z/)
-
-    session_token = nil
-    failure = nil
-
-    invite.with_lock do
-      now = Time.current
-      ensure_invite_usable!(invite, at: now)
-      if invite.otp_locked_out?
-        failure = LockedOut.new("Too many incorrect verification codes. Ask the requester for a new Form W-9 link.", code: "otp_locked")
-        next
+    session_token = SecureRandom.urlsafe_base64(32)
+    on_link!(invite) do |link, _employee, now|
+      next unavailable unless link.usable_exchange_digest?(exchange_digest, at: now)
+      unless cleaned.match?(/\A\d{6}\z/)
+        next Error.new("Enter the 6-digit verification code sent to your email.", field: :code)
       end
-      if invite.otp_digest.blank? || invite.otp_expired?(at: now)
-        failure = Expired.new("That verification code expired. Send a new 6-digit code and try again.", code: "otp_expired")
-        next
+      if link.otp_digest.blank? || link.otp_expired?(at: now)
+        next Error.new("That verification code expired. Send a new 6-digit code and try again.", field: :code, code: "otp_expired")
       end
 
-      candidate = EmployeeW9Invite.digest_otp(cleaned, token_digest: invite.token_digest)
-      unless ActiveSupport::SecurityUtils.secure_compare(candidate, invite.otp_digest)
-        attempts = invite.otp_attempts + 1
-        invite.update!(otp_attempts: attempts)
-        if attempts >= W9Digital::OTP_MAX_ATTEMPTS
-          failure = LockedOut.new("Too many incorrect verification codes. Ask the requester for a new Form W-9 link.", code: "otp_locked")
-        else
-          remaining = W9Digital::OTP_MAX_ATTEMPTS - attempts
-          failure = Error.new("Incorrect verification code. #{remaining} #{remaining == 1 ? 'attempt' : 'attempts'} remaining.", field: :code, code: "otp_invalid")
-        end
-        next
+      candidate = EmployeeW9Invite.digest_otp(cleaned, token_digest: link.token_digest)
+      unless ActiveSupport::SecurityUtils.secure_compare(candidate, link.otp_digest)
+        link.update!(otp_attempts: link.otp_attempts + 1)
+        next unavailable if link.otp_locked_out?
+
+        next Error.new("That code isn't right. Check the newest email and try again.", field: :code, code: "otp_invalid")
       end
 
-      session_token = SecureRandom.urlsafe_base64(32)
-      invite.update!(
+      link.update!(
         otp_attempts: 0,
         otp_verified_at: now,
         otp_session_digest: EmployeeW9Invite.digest_token(session_token),
         otp_digest: nil,
-        otp_expires_at: nil
+        otp_expires_at: nil,
+        exchange_session_digest: nil,
+        exchange_session_expires_at: nil
       )
-      invite.append_access_event!(event: "otp_verified", ip_address: ip_address, user_agent: user_agent, at: now)
-    end
-
-    raise failure if failure
-
-    OtpVerifyResult.new(invite: invite, session_token: session_token)
-  end
-
-  def self.ensure_invite_usable!(invite, at: Time.current)
-    raise Expired.new("This Form W-9 link has already been used.", code: "invite_completed") if invite.status == "completed"
-    raise Expired.new("This Form W-9 link is no longer active.", code: "invite_revoked") if invite.status == "revoked"
-    if invite.expired?(at: at)
-      raise Expired.new("This Form W-9 link has expired. Ask the requester to send a new link.", code: "invite_expired")
+      link.append_access_event!(event: "otp_verified", ip_address: ip_address, user_agent: user_agent, at: now)
+      OtpVerifyResult.new(invite: link, session_token: session_token)
     end
   end
 
-  def self.ensure_verified_session!(invite, session_digest, at: Time.current)
-    ensure_invite_usable!(invite, at: at)
+  # The reader says the link reached the wrong person. It stops for good, and
+  # the people who can fix the address are told.
+  def self.report_misdirected!(invite:, exchange_digest:, ip_address: nil, user_agent: nil)
+    on_link!(invite) do |link, employee, now|
+      next unavailable unless link.usable_exchange_digest?(exchange_digest, at: now)
+
+      link.append_access_event!(event: "recipient_reported", ip_address: ip_address, user_agent: user_agent, at: now)
+      W9Routes.close_invite!(link, employee: employee, reason: "recipient_reported", at: now)
+      PortalNotifications.w9_link_reported!(link)
+      link
+    end
+  end
+
+  def self.record_step!(invite:, session_digest:, step:, ip_address: nil, user_agent: nil)
+    on_link!(invite) do |link, _employee, now|
+      refusal = session_refusal(link, session_digest, at: now)
+      next refusal if refusal
+      next Error.new("Choose a valid form step.", field: :step) unless W9Digital::STEP_NAMES.include?(step)
+
+      link.append_access_event!(event: "step_viewed", step: step, ip_address: ip_address, user_agent: user_agent, at: now)
+      link
+    end
+  end
+
+  # Every public action on a link runs in here: company, then employee, then
+  # invite (the EmployeeLinks order), with the link rechecked under those
+  # locks, before any answer about what was sent. A link that no longer fits
+  # its worker closes. The block returns its result, or an error to raise once
+  # what it wrote has committed. Callers send mail after this returns, never
+  # while the locks are held.
+  def self.on_link!(invite)
+    outcome = EmployeeW9Invite.transaction do
+      EmployeeLinks.lock_company!(invite.company_id)
+      company = Company.find(invite.company_id)
+      employee = Employee.where(company_id: company.id).lock("FOR NO KEY UPDATE").find_by(id: invite.employee_id)
+      next unavailable unless employee
+
+      ModuleSwitch.with_open!(company, W9Digital::KEY) do
+        link = EmployeeW9Invite.where(company_id: company.id, employee_id: employee.id).lock.find_by(id: invite.id)
+        now = Time.current
+        next unavailable unless link && open_link?(link, employee, at: now)
+
+        yield link, employee, now
+      end
+    end
+    raise outcome if outcome.is_a?(StandardError)
+
+    outcome
+  end
+  private_class_method :on_link!
+
+  # Whether a link, locked after its employee, can still be used. One whose
+  # worker changed since it was sent closes with the matching reason.
+  def self.open_link?(invite, employee, at: Time.current)
+    return false if !invite.usable?(at: at) || invite.otp_locked_out?
+
+    stale = if !employee.contractor? then "reclassified"
+    elsif employee.status == "terminated" then "terminated"
+    elsif !EmployeeLinks.same_email?(invite.recipient_email, employee.email) then "email_changed"
+    end
+    return true unless stale
+
+    W9Routes.close_invite!(invite, employee: employee, reason: stale, at: at)
+    false
+  end
+
+  # A lapsed session can verify again. Anything else gets the one answer every
+  # unusable link gets, so it never says whether a link exists or why it ended.
+  def self.session_refusal(invite, session_digest, at: Time.current)
+    return unavailable unless invite.session_digest?(session_digest)
     return if invite.usable_session_digest?(session_digest, at: at)
 
-    raise VerificationRequired.new("Verify your email with a new code before continuing.", code: "otp_verification_required")
+    VerificationRequired.new("Verify your email with a new code before continuing.", code: "otp_verification_required")
+  end
+
+  def self.unavailable
+    Unavailable.new(LINK_UNAVAILABLE, code: "link_unavailable")
   end
 
   def self.lock_inviter!(company, user)

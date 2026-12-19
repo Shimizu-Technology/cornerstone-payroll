@@ -13,7 +13,7 @@ vi.mock('@/services/check-payees', async (importOriginal) => ({
 const template = (id: number, name: string, payeeId: number, payeeName: string, kind = 'month', extra: Record<string, unknown> = {}) => ({
   id, name, check_payee_id: payeeId, payee_name: payeeName, payee_active: true, check_type: 'grt', payment_period_type: kind,
   memo_pattern: '{Month} {Year} GRT', memo_example: 'November 2026 GRT', default_description: 'Gross receipts tax',
-  active: true, deactivated_at: null, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', ...extra,
+  active: true, deactivated_at: null, lock_version: 0, created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', ...extra,
 });
 
 const prefill = (overrides: Record<string, unknown> = {}) => ({

@@ -43,6 +43,13 @@ RSpec.describe "Client subdomains", type: :request do
     [ "null", "https://www.shimizu-technology.com", *malformed_client_origins ]
   end
 
+  it "keeps public W-9 links on the one origin their emails use" do
+    origin = "https://#{enabled_host}"
+    %w[exchange send_otp verify_otp not_meant_for_me step preview sign].each do |action|
+      expect(preflight(origin, request_path: "/api/v1/public/w9_invites/#{action}", method: "POST")).to be_nil, action
+    end
+  end
+
   it "allows only the exact HTTPS enabled client origin in CORS preflights" do
     origin = "https://#{enabled_host}"
     expect(preflight(origin)).to eq(origin)

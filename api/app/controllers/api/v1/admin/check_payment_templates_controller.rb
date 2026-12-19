@@ -9,6 +9,12 @@ module Api
       # settings access (StaffRolePolicy). Prefill only reads: it creates no
       # payment and reserves no check number.
       class CheckPaymentTemplatesController < BaseController
+        include OptimisticLockVersion
+
+        rescue_from ActiveRecord::StaleObjectError do
+          render_stale_template
+        end
+
         before_action :set_template, only: %i[update deactivate reactivate prefill]
         # Real changes are audited explicitly under the client's organization.
         # A no-op (an unchanged update, a repeated deactivate or
@@ -53,10 +59,13 @@ module Api
         def update
           CheckPaymentTemplate.transaction do
             lock_company_and_revalidate_write_access!
+            expected_lock_version = expected_lock_version_param(:check_payment_template)
             @template.lock!
+            raise ActiveRecord::StaleObjectError.new(@template, "update") if @template.lock_version != expected_lock_version
+
             @template.assign_attributes(template_attributes)
-            changes = @template.changes_to_save.except("updated_by_user_id", "updated_at")
-            # An unchanged save writes nothing: no new editor, no timestamp.
+            changes = @template.changes_to_save.except("updated_by_user_id", "updated_at", "lock_version")
+            # An unchanged save writes nothing: no new editor, no timestamp, no version bump.
             if changes.any?
               @template.updated_by_user = current_user
               @template.save!
@@ -75,7 +84,10 @@ module Api
         def deactivate
           CheckPaymentTemplate.transaction do
             lock_company_and_revalidate_write_access!
+            expected_lock_version = expected_lock_version_param(:check_payment_template)
             @template.lock!
+            raise ActiveRecord::StaleObjectError.new(@template, "deactivate") if @template.lock_version != expected_lock_version
+
             if @template.active?
               @template.update!(active: false, deactivated_at: Time.current, updated_by_user: current_user)
               audit!(@template, "check_payment_templates.deactivated")
@@ -89,7 +101,10 @@ module Api
         def reactivate
           CheckPaymentTemplate.transaction do
             lock_company_and_revalidate_write_access!
+            expected_lock_version = expected_lock_version_param(:check_payment_template)
             @template.lock!
+            raise ActiveRecord::StaleObjectError.new(@template, "reactivate") if @template.lock_version != expected_lock_version
+
             unless @template.active?
               # Lock the payee too, so it can't be deactivated meanwhile.
               @template.check_payee.lock!
@@ -184,9 +199,22 @@ module Api
             default_description: template.default_description,
             active: template.active,
             deactivated_at: template.deactivated_at&.iso8601,
+            lock_version: template.lock_version,
             created_at: template.created_at.iso8601,
             updated_at: template.updated_at.iso8601
           }
+        end
+
+        def render_stale_template
+          latest = ActiveRecord::Base.uncached do
+            CheckPaymentTemplate.where(company_id: current_company_id).includes(:check_payee).find_by(id: @template&.id)
+          end
+          payload = {
+            error: "Someone else changed this payment template since you opened it. Nothing was saved. Review the latest saved details before trying again.",
+            code: "stale_object"
+          }
+          payload[:check_payment_template] = template_payload(latest) if latest
+          render json: payload, status: :conflict
         end
 
         def render_invalid(record)
