@@ -325,7 +325,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
               {!nra && <label className="flex min-h-11 items-start gap-3">
                 <input className="mt-1.5" type="checkbox" checked={entries.exempt_intent === true}
                   onChange={(event) => setEntry('exempt_intent', event.target.checked)} />
-                I plan to claim exemption from withholding (see the Form W-4 exemption conditions on the “Exempt from withholding” step).
+                I plan to claim exemption from withholding. Form W-4 allows this only if you had no federal income tax liability last year and expect none this year; the “Exempt from withholding” step shows the full conditions.
               </label>}
             </>}
             {referenceStep && <W4AnswerFields screen={referenceStep} copy={edition.text} entries={entries} setEntry={setEntry} />}

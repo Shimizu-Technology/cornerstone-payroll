@@ -850,7 +850,7 @@ export function AssistedW4SignPage(): ReactElement {
                             onChange={(event) => setEntry('exempt_intent', event.target.checked)}
                           />
                           <span>
-                            I plan to claim exemption from withholding (see the Form W-4 exemption conditions on the “Exempt from withholding” step).
+                            I plan to claim exemption from withholding. Form W-4 allows this only if you had no federal income tax liability last year and expect none this year; the “Exempt from withholding” step shows the full conditions.
                           </span>
                         </label>
                       )}

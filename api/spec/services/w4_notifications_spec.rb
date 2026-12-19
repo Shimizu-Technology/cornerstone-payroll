@@ -37,9 +37,9 @@ RSpec.describe "W-4 renewal and lapse notifications" do
       expect(reminder.subject).to include("Form W-4 exemption ending")
       expect(reminder.text).to include(
         "Your exemption from withholding ends after Feb 16, 2027. If your employer does not receive a new Form W-4 " \
-        "by Feb 16, 2027, income tax withholding will start."
+        "by Feb 16, 2027, income tax withholding will be figured with the standard calculation, and the amount depends on your pay."
       )
-      expect(reminder.text).not_to include("Renew your", "renew your exemption")
+      expect(reminder.text).not_to include("Renew your", "renew your exemption", "withholding will start")
     end
 
     travel_to(Time.iso8601("2027-02-09T07:00:00+10:00")) do
@@ -52,7 +52,8 @@ RSpec.describe "W-4 renewal and lapse notifications" do
       employee_notice = PortalNotificationEvent.find_by!(subject: employee, event_type: "w4_lapsed")
       lapsed = rendered(employee_notice)
       expect(lapsed.subject).to include("Form W-4 exemption ended")
-      expect(lapsed.text).to include("Your exemption from withholding ended. Income tax withholding started on Feb 17, 2027.")
+      expect(lapsed.text).to include("Your exemption from withholding ended. Starting Feb 17, 2027, income tax withholding is figured with the standard calculation, " \
+        "and the amount depends on your pay.")
       expect(lapsed.text).not_to include("renewal missed", "because no new Form W-4 arrived")
       expect(PortalNotificationEvent.where(subject: employee, event_type: %w[w4_lapsed_client w4_lapsed_staff]).count).to eq(2)
     end
@@ -67,12 +68,15 @@ RSpec.describe "W-4 renewal and lapse notifications" do
     expect(rendered(undated_reminder).subject).to include("Form W-4 exemption ending")
     expect(email(undated_reminder)).to include(
       "Your exemption from withholding is ending. If your employer does not receive a new Form W-4 by the deadline, " \
-      "income tax withholding will start."
+      "income tax withholding will be figured with the standard calculation, and the amount depends on your pay."
     )
     undated_lapse = PortalNotificationEvent.find_by!(subject: employee, event_type: "w4_lapsed")
     undated_lapse.metadata = undated_lapse.metadata.except("effective_on")
     expect(rendered(undated_lapse).subject).to include("Form W-4 exemption ended")
-    expect(email(undated_lapse)).to include("Your exemption from withholding ended, so income tax withholding started.")
+    expect(email(undated_lapse)).to include(
+      "Your exemption from withholding ended. Income tax withholding is now figured with the standard calculation, " \
+      "and the amount depends on your pay."
+    )
   end
   it "catches up missed reminder runs without repeating the employee reminder" do
     travel_to(Time.iso8601("2027-01-04T07:00:00+10:00")) do
