@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_18_200000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_18_235000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2994,13 +2994,19 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_200000) do
     t.datetime "revoked_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "provider_message_id"
+    t.string "delivery_status", default: "unknown", null: false
+    t.datetime "delivery_status_at"
+    t.string "bounce_type"
     t.index ["company_id", "employee_id", "created_at"], name: "idx_w9_invites_employee_created"
     t.index ["email_binding_confirmed_by_id"], name: "index_employee_w9_invites_on_email_binding_confirmed_by_id"
     t.index ["id", "company_id", "employee_id"], name: "idx_w9_invites_same_worker_key", unique: true
     t.index ["id", "company_id"], name: "idx_w9_invites_tenant_key", unique: true
     t.index ["invited_by_id"], name: "index_employee_w9_invites_on_invited_by_id"
     t.index ["otp_session_digest"], name: "index_employee_w9_invites_on_otp_session_digest", unique: true, where: "(otp_session_digest IS NOT NULL)"
+    t.index ["provider_message_id"], name: "idx_employee_w9_invites_provider_message", unique: true, where: "(provider_message_id IS NOT NULL)"
     t.index ["token_digest"], name: "index_employee_w9_invites_on_token_digest", unique: true
+    t.check_constraint "delivery_status::text = ANY (ARRAY['unknown'::character varying, 'sent'::character varying, 'captured'::character varying, 'skipped'::character varying, 'failed'::character varying, 'delivered'::character varying, 'delayed'::character varying, 'bounced'::character varying, 'complained'::character varying]::text[])", name: "w9_invites_delivery_status_check"
     t.check_constraint "jsonb_typeof(access_events) = 'array'::text", name: "w9_invites_access_events_check"
     t.check_constraint "otp_attempts >= 0 AND otp_attempts <= 5", name: "w9_invites_otp_attempts_check"
     t.check_constraint "otp_digest IS NULL OR otp_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_otp_digest_check"

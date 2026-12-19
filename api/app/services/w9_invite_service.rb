@@ -53,6 +53,14 @@ class W9InviteService
           EmployeeLinks.same_email?(email, recipient_email)
         raise Error.new("Use the contractor's email on file. Update it in their profile before sending an invite.", field: :recipient_email)
       end
+      if (blocked = EmployeeW9Invite.blocking_delivery_for(company_id: company.id, employee_id: employee.id, email: email))
+        reason = blocked.delivery_status == "complained" ? "marked a previous W-9 email as spam" : "bounced a previous W-9 email"
+        raise Error.new(
+          "This email address #{reason}. Update the contractor's email address in their profile before sending another W-9 invite.",
+          field: :recipient_email,
+          code: "recipient_delivery_blocked"
+        )
+      end
       ModuleSwitch.with_open!(company, W9Digital::KEY) do
         EmployeeW9Invite.where(company_id: company.id, employee_id: employee.id, status: "pending")
           .lock.find_each do |existing|
@@ -109,6 +117,15 @@ class W9InviteService
     invite.with_lock do
       now = Time.current
       ensure_invite_usable!(invite, at: now)
+      if invite.delivery_blocked? || EmployeeW9Invite.blocking_delivery_for(
+        company_id: invite.company_id, employee_id: invite.employee_id, email: invite.recipient_email
+      ).present?
+        raise Error.new(
+          "This email address could not receive the W-9 email. Ask the requester to update your email address and send a new link.",
+          field: :base,
+          code: "invite_delivery_blocked"
+        )
+      end
       if invite.otp_locked_out?
         raise LockedOut.new("Too many incorrect verification codes. Request a new W-9 invite from the requester.", code: "otp_locked")
       end

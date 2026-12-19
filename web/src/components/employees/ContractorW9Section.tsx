@@ -8,7 +8,13 @@ import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/display-date';
 import { w9ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
-import { statusLabels } from '@/lib/w9-status-labels';
+import {
+  inviteDeliveryBadgeVariant,
+  inviteDeliveryLabel,
+  inviteStatusBadgeVariant,
+  inviteStatusLabels,
+  statusLabels,
+} from '@/lib/w9-status-labels';
 import {
   SIGNED_FORM_ACCEPT,
   signedFormUploadsApi,
@@ -85,11 +91,21 @@ export function ContractorW9Section({
         email_binding_confirmed: bindingConfirmed,
       });
       setBindingConfirmed(false);
-      setInviteMessage(
-        data.invite_url
-          ? `Digital W-9 invite created for ${data.masked_email}. Demo link: ${data.invite_url}`
-          : `Digital W-9 invite sent to ${data.masked_email}.`,
-      );
+      if (data.delivery_status === 'bounced' || data.delivery_status === 'complained') {
+        setInviteError(
+          data.delivery_status === 'complained'
+            ? `The W-9 email to ${data.masked_email} was marked as spam. Update the contractor's email address before resending.`
+            : `The W-9 email to ${data.masked_email} bounced. Update the contractor's email address before resending.`,
+        );
+      } else if (data.delivery_status === 'failed') {
+        setInviteError(`Digital W-9 request created for ${data.masked_email}, but the email could not be sent right now.`);
+      } else {
+        setInviteMessage(
+          data.invite_url
+            ? `Digital W-9 invite created for ${data.masked_email}. Demo link: ${data.invite_url}`
+            : `Digital W-9 invite sent to ${data.masked_email}.`,
+        );
+      }
       await load();
     } catch (err) {
       setInviteError(msg(err));
@@ -189,10 +205,18 @@ export function ContractorW9Section({
                     value={recipientEmail}
                   />
                   <p className="text-xs text-neutral-600">To change the recipient, update the email in the contractor profile first.</p>
+                  {overview.delivery_blocked && (
+                    <Alert tone="error" role="alert">
+                      {overview.delivery_blocked_status === 'complained'
+                        ? 'A previous W-9 email to this address was marked as spam. Update the contractor\'s email address in their profile before sending another W-9 request.'
+                        : 'A previous W-9 email to this address bounced. Update the contractor\'s email address in their profile before sending another W-9 request.'}
+                    </Alert>
+                  )}
                   <label className="flex items-start gap-2 text-xs leading-5 text-neutral-700">
                     <input
                       type="checkbox"
                       className="mt-0.5 h-4 w-4 rounded border-neutral-300"
+                      disabled={Boolean(overview.delivery_blocked)}
                       checked={bindingConfirmed}
                       onChange={(e) => setBindingConfirmed(e.target.checked)}
                     />
@@ -203,7 +227,7 @@ export function ContractorW9Section({
                   <Button
                     type="button"
                     size="sm"
-                    disabled={inviting || !bindingConfirmed || !recipientEmail.trim()}
+                    disabled={inviting || Boolean(overview.delivery_blocked) || !bindingConfirmed || !recipientEmail.trim()}
                     onClick={() => void handleInvite()}
                   >
                     {inviting ? 'Sending…' : 'Send digital W-9 request'}
@@ -272,6 +296,51 @@ export function ContractorW9Section({
                   {uploading ? 'Uploading…' : 'Upload signed paper W-9'}
                 </Button>
               </div>
+            </div>
+          )}
+
+          {overview.invites.length > 0 && (
+            <div className="space-y-2">
+              <h4 className="text-sm font-semibold text-neutral-900">Recent W-9 invites</h4>
+              <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
+                {overview.invites.map((invite) => {
+                  const blocksCurrentEmail = Boolean(invite.blocks_current_email);
+                  const sentLike = Boolean(
+                    invite.delivery_status
+                    && ['sent', 'delivered', 'delayed', 'bounced', 'complained'].includes(invite.delivery_status),
+                  );
+                  const hasProviderUpdate = Boolean(
+                    invite.delivery_status_at
+                    && invite.delivery_status
+                    && ['delivered', 'delayed', 'bounced', 'complained', 'failed'].includes(invite.delivery_status),
+                  );
+                  return (
+                    <li key={invite.id} className="space-y-1.5 p-3 text-sm">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="min-w-0 break-all font-medium text-neutral-900">{invite.masked_email}</span>
+                        <Badge variant={inviteStatusBadgeVariant(invite.status)}>
+                          {inviteStatusLabels[invite.status]}
+                        </Badge>
+                        <Badge variant={inviteDeliveryBadgeVariant(invite.delivery_status)} wrap>
+                          {inviteDeliveryLabel(invite.delivery_status)}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-neutral-600">
+                        {sentLike ? 'Sent' : 'Created'} {formatDate(invite.created_at)}
+                        {invite.status === 'pending' ? ` · Expires ${formatDate(invite.expires_at)}` : ''}
+                        {invite.status === 'completed' && invite.completed_at ? ` · Signed ${formatDate(invite.completed_at)}` : ''}
+                        {invite.delivery_status === 'bounced' && invite.bounce_type ? ` · ${invite.bounce_type} bounce` : ''}
+                        {hasProviderUpdate && invite.delivery_status_at ? ` · Updated ${formatDate(invite.delivery_status_at)}` : ''}
+                      </p>
+                      {blocksCurrentEmail && (
+                        <p className="text-xs font-medium text-danger-700">
+                          Fix email address in contractor profile to resend.
+                        </p>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             </div>
           )}
 

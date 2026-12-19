@@ -4,6 +4,10 @@ class EmployeeW9Invite < ApplicationRecord
   self.filter_attributes += [ :token_digest, :otp_digest, :otp_session_digest ]
 
   STATUSES = %w[pending completed revoked expired].freeze
+  DELIVERY_STATUSES = %w[unknown sent captured skipped failed delivered delayed bounced complained].freeze
+  PROVIDER_DELIVERY_STATUSES = %w[delivered delayed bounced complained failed].freeze
+  FINAL_DELIVERY_STATUSES = %w[bounced complained].freeze
+  SOFT_BOUNCES = %w[transient soft].freeze
   ACCESS_EVENT_TYPES = %w[invite_sent link_opened otp_sent otp_verified step_viewed signed].freeze
 
   belongs_to :company
@@ -14,6 +18,7 @@ class EmployeeW9Invite < ApplicationRecord
 
   validates :recipient_email, :email_binding_confirmed_at, :token_digest, :expires_at, presence: true
   validates :status, inclusion: { in: STATUSES }
+  validates :delivery_status, inclusion: { in: DELIVERY_STATUSES }
   validates :token_digest, uniqueness: true, format: { with: /\A[0-9a-f]{64}\z/ }
   validates :otp_digest, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
   validates :otp_session_digest, uniqueness: true, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
@@ -23,6 +28,18 @@ class EmployeeW9Invite < ApplicationRecord
 
   scope :recent_first, -> { order(created_at: :desc, id: :desc) }
   scope :active_pending, -> { where(status: "pending").where("expires_at > ?", Time.current) }
+
+  def self.blocking_delivery_for(company_id:, employee_id:, email:)
+    normalized = EmployeeLinks.normalized_email(email)
+    return nil if normalized.blank?
+
+    where(company_id: company_id, employee_id: employee_id)
+      .where("LOWER(BTRIM(recipient_email)) = ?", normalized)
+      .where(delivery_status: FINAL_DELIVERY_STATUSES)
+      .where("delivery_status <> 'bounced' OR bounce_type IS NULL OR LOWER(BTRIM(bounce_type)) NOT IN (?)", SOFT_BOUNCES)
+      .recent_first
+      .first
+  end
 
   def self.digest_token(raw_token)
     return nil if raw_token.blank?
@@ -51,6 +68,13 @@ class EmployeeW9Invite < ApplicationRecord
 
   def usable?(at: Time.current)
     pending? && expires_at > at
+  end
+
+  def delivery_blocked?
+    return true if delivery_status == "complained"
+    return false unless delivery_status == "bounced"
+
+    !SOFT_BOUNCES.include?(bounce_type.to_s.strip.downcase)
   end
 
   def otp_locked_out?
