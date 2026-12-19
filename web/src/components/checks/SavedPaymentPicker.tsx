@@ -75,26 +75,43 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
     setPending(null);
   }, []);
 
+  // Read right after an answer arrives, so a form that was held (saving) or
+  // closed in the same moment never takes it, whatever order effects run in.
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const mounted = useRef(true);
+
   // Closing the form (or switching clients) drops any answer still on its way.
-  useEffect(() => () => {
-    loadSeq.current += 1;
-    pickSeq.current += 1;
-    inFlight.current?.abort();
+  // A layout effect, so it runs in the same commit as the click that closed it.
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      loadSeq.current += 1;
+      pickSeq.current += 1;
+      inFlight.current?.abort();
+    };
   }, []);
 
   // Another client's lists and answers never apply here.
   const shownCompany = useRef(companyId);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (shownCompany.current === companyId) return;
     shownCompany.current = companyId;
     cancelPick();
     setLists(null);
     setPickError(null);
+    setOpen(false);
+    setQuery(appliedRef.current?.label ?? '');
   }, [companyId, cancelPick]);
 
-  // Once the form is held (saving), a template still loading must not change it.
-  useEffect(() => {
-    if (disabled) cancelPick();
+  // Once the form is held (saving), a template still loading must not change
+  // it, and the field goes back to the pick the form holds.
+  useLayoutEffect(() => {
+    if (!disabled) return;
+    cancelPick();
+    setOpen(false);
+    setQuery(appliedRef.current?.label ?? '');
   }, [disabled, cancelPick]);
 
   const load = useCallback(async () => {
@@ -164,7 +181,11 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
     setPending(template.name);
     try {
       const result = await checkPaymentTemplatesApi.prefill(template.id, {}, { signal: controller.signal, companyId });
-      if (seq !== pickSeq.current || controller.signal.aborted) return;
+      if (seq !== pickSeq.current || controller.signal.aborted || !mounted.current) return;
+      if (disabledRef.current) {
+        setQuery(shownLabel());
+        return;
+      }
       // The answer must be for this template as it is listed now: its payee,
       // type, period kind and memo pattern. Otherwise it changed since the list
       // loaded, and the memo couldn't follow the period correctly.
@@ -216,9 +237,10 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    // While a template loads the field keeps focus but takes no input.
+    // While a template loads the field keeps focus and ignores picking keys;
+    // browser shortcuts still work.
     if (busy) {
-      if (event.key !== 'Tab') event.preventDefault();
+      if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey) event.preventDefault();
       return;
     }
     if (event.key === 'ArrowDown') {

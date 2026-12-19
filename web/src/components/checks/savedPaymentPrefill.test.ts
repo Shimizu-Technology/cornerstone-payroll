@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CheckPaymentPrefill } from '@/services/check-payees';
 import {
-  applyPick, clearPick, editedSincePick, fieldList, followTemplateMemo, pickFields, templateMemoFor, typedFieldsOverwritten,
+  applyPick, clearPick, editedSincePick, fieldList, followTemplateMemo, pickFields, templateMemoFor, typedFieldsOverwritten, withPrefillFields,
   type PrefillableForm, type SavedPick,
 } from './savedPaymentPrefill';
 import { renderMemoPattern } from './savedPayeeLabels';
@@ -142,6 +142,14 @@ describe('followTemplateMemo', () => {
     expect(followTemplateMemo(edited, { ...edited, tax_month: '9' }, applied).memo).toBe('Hand memo');
   });
 
+  it('treats a memo typed back to the first prefill, after the memo moved, as typed by hand', () => {
+    const { next, applied } = pickInto(blank, templatePick());
+    const moved = followTemplateMemo(next, { ...next, tax_month: '10' }, applied);
+    const retyped = { ...moved, memo: 'GRT November 2026' };
+    expect(editedSincePick(retyped, applied)).toContain('memo');
+    expect(followTemplateMemo(retyped, { ...retyped, tax_month: '9' }, applied).memo).toBe('GRT November 2026');
+  });
+
   it('never moves a memo typed by hand, even one that looks like the template’s', () => {
     const { next, applied } = pickInto(blank, templatePick());
     const typed = { ...next, memo: 'GRT October 2026' };
@@ -151,6 +159,14 @@ describe('followTemplateMemo', () => {
   it('keeps the memo while the year is half typed', () => {
     const { next, applied } = pickInto(blank, templatePick());
     expect(followTemplateMemo(next, { ...next, tax_year: '20' }, applied).memo).toBe('GRT November 2026');
+  });
+});
+
+describe('withPrefillFields', () => {
+  it('takes only the prefill fields, keeping others set meanwhile', () => {
+    const current = { ...blank, check_number: '3147' };
+    const computed = { ...blank, payable_to: 'Island Power Co', check_number: '' };
+    expect(withPrefillFields(current, computed)).toEqual({ ...blank, payable_to: 'Island Power Co', check_number: '3147' });
   });
 });
 

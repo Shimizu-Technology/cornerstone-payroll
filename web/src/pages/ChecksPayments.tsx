@@ -42,7 +42,7 @@ import { useCheckNumberSuggestion } from '@/components/checks/useCheckNumberSugg
 import { hasNoCheckToPreview, previewBlockedReason } from '@/components/checks/checkPreview';
 import { SavedPaymentPicker } from '@/components/checks/SavedPaymentPicker';
 import {
-  applyPick, clearPick, editedSincePick, fieldList, followTemplateMemo, pickFields, typedFieldsOverwritten,
+  applyPick, clearPick, editedSincePick, fieldList, followTemplateMemo, pickFields, typedFieldsOverwritten, withPrefillFields,
   type AppliedPick, type PrefillField, type SavedPick,
 } from '@/components/checks/savedPaymentPrefill';
 
@@ -485,6 +485,11 @@ export function ChecksPayments() {
   // Fills the form in from a saved payee or template. Saving it is the same
   // create request as a payment typed by hand; the pick is not sent.
   const applySavedPick = (pick: SavedPick, { force = false }: { force?: boolean } = {}) => {
+    // A form being saved is never changed underneath the save.
+    if (creating) {
+      setSavedConfirm(null);
+      return;
+    }
     const { source, fields } = pickFields(pick);
     const typed = typedFieldsOverwritten(form, formBaseline.current, savedPick, fields);
     if (typed.length > 0 && !force) {
@@ -494,7 +499,8 @@ export function ChecksPayments() {
     const { next, applied } = applyPick(form, savedPick, source, fields);
     setQuestion(null);
     setSavedConfirm(null);
-    setForm(next);
+    // Only the prefill fields change; a check number filled in meanwhile stays.
+    setForm((current) => withPrefillFields(current, next));
     setSavedPick(applied);
   };
 
@@ -508,7 +514,8 @@ export function ChecksPayments() {
     }
     setQuestion(null);
     setSavedConfirm(null);
-    setForm(clearPick(form, savedPick));
+    const cleared = clearPick(form, savedPick);
+    setForm((current) => withPrefillFields(current, cleared));
     setSavedPick(null);
   };
 

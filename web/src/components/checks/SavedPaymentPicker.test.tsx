@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -188,6 +188,20 @@ describe('SavedPaymentPicker', () => {
     await new Promise((done) => setTimeout(done, 0));
     expect(onPick).not.toHaveBeenCalled();
     expect(screen.queryByText('Filling in from “Monthly GRT”…')).toBeNull();
+    // The dropped template's name doesn't stay in the field.
+    expect((field() as HTMLInputElement).value).toBe('');
+  });
+
+  it('lets browser shortcuts through while a template loads, and holds Enter', async () => {
+    mocks.prefill.mockReturnValue(new Promise(() => {}));
+    const user = userEvent.setup();
+    renderPicker();
+    await user.click(field());
+    await user.click(await screen.findByRole('option', { name: /Monthly GRT/ }));
+    expect(await screen.findByText('Filling in from “Monthly GRT”…')).toBeTruthy();
+    expect(fireEvent.keyDown(field(), { key: 'r', metaKey: true })).toBe(true);
+    expect(fireEvent.keyDown(field(), { key: 'Escape' })).toBe(true);
+    expect(fireEvent.keyDown(field(), { key: 'Enter' })).toBe(false);
   });
 
   it('says nothing was filled in when the server refuses the template', async () => {

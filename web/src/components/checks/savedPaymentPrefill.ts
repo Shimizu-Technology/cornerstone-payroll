@@ -140,8 +140,11 @@ export function templateMemoFor(source: PickSource, form: PrefillableForm): stri
 
 /** The pick's value is still in the field: never edited, or a memo the template moved with the period. */
 function untouched(form: PrefillableForm, applied: AppliedPick, field: PrefillField): boolean {
-  if (form[field] === applied.wrote[field]) return true;
-  return field === 'memo' && form.template_memo !== null && form.memo === form.template_memo;
+  // A template's memo is the template's only while it equals the memo the template last wrote.
+  if (field === 'memo' && applied.source.kind === 'template' && 'memo' in applied.wrote) {
+    return form.template_memo !== null && form.memo === form.template_memo;
+  }
+  return form[field] === applied.wrote[field];
 }
 
 const PERIOD_SUBFIELDS: Record<PaymentPeriodType, PrefillField[]> = {
@@ -226,7 +229,6 @@ export function followTemplateMemo<F extends PrefillableForm>(previous: F, next:
   if (next.memo !== previous.memo) return next;
   const periodChanged = (['payment_period_type', 'tax_year', 'tax_month', 'tax_quarter'] as const)
     .some((field) => next[field] !== previous[field]);
-  // A half-typed year leaves the memo as it was, so the memo is followed while it still fits the pattern.
   // A half-typed year leaves the memo as it was, and it follows again once the period is complete.
   if (!periodChanged || !untouched(previous, applied, 'memo')) return next;
   const memo = templateMemoFor(applied.source, next);
@@ -234,6 +236,20 @@ export function followTemplateMemo<F extends PrefillableForm>(previous: F, next:
 }
 
 const PERIOD_FIELDS: PrefillField[] = ['payment_period_type', 'tax_year', 'tax_month', 'tax_quarter'];
+
+const PREFILL_KEYS: Array<keyof PrefillableForm> = [
+  'payable_to', 'check_type', 'payment_period_type', 'tax_year', 'tax_month', 'tax_quarter', 'memo', 'description', 'template_memo',
+];
+
+/**
+ * The form now, with the prefill fields of `computed`. Other fields (a check
+ * number the suggestion filled in while the pick was applied) stay as they are.
+ */
+export function withPrefillFields<F extends PrefillableForm>(current: F, computed: PrefillableForm): F {
+  const next = { ...current };
+  for (const key of PREFILL_KEYS) (next as PrefillableForm)[key] = computed[key] as never;
+  return next;
+}
 
 /** "Payable to, Check type and Memo". `collapsePeriod` names the period fields once, as "the period". */
 export function fieldList(fields: PrefillField[], { collapsePeriod = false }: { collapsePeriod?: boolean } = {}): string {
