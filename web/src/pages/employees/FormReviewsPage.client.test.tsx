@@ -107,6 +107,19 @@ describe('client manager form reviews', () => {
     await waitFor(() => expect(api.postBlob).toHaveBeenCalledWith('/client/w4_reviews/41/agency_copy', { reason: 'Tax agency asked for it' }, { companyId: 7 }));
   });
 
+  it('hides the signed scans when the client may not download them', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: { ...w4, scan_upload_ids: [91], can_download_scan: false } });
+    renderAt('/companies/7/employees/w4-reviews/41', <W4ReviewsPage audience="client" />, '/companies/:companyId/employees/w4-reviews/:reviewId?');
+
+    expect(await screen.findByRole('button', { name: 'View masked W-4' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Download signed original/ })).toBeNull();
+    cleanup();
+
+    vi.mocked(api.get).mockResolvedValue({ data: { ...w4, scan_upload_ids: [91], can_download_scan: true } });
+    renderAt('/companies/7/employees/w4-reviews/41', <W4ReviewsPage audience="client" />, '/companies/:companyId/employees/w4-reviews/:reviewId?');
+    expect(await screen.findByRole('button', { name: /Download signed original/ })).toBeTruthy();
+  });
+
   it('keeps the staff full copy one click, through the admin API', async () => {
     vi.mocked(api.get).mockResolvedValue({ data: { ...w4, can_apply: true, apply_blocked_reason: null } });
     vi.mocked(api.postBlob).mockResolvedValue({ blob: new Blob(['%PDF']), filename: 'form-w4-full.pdf' });

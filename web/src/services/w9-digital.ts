@@ -186,6 +186,8 @@ export interface W9ReviewDetail extends W9ReviewRow {
   /** IRS TIN Matching result for the current name and TIN (staff only). */
   tin_match_status?: 'match' | 'mismatch' | 'not_checked' | 'no_tin';
   can_download_agency_copy: boolean;
+  /** False when this login may not open the signed paper scan (client full-copy rules). */
+  can_download_scan?: boolean;
   signed_form_upload_id: number | null;
   typed_name: string | null;
   signer_title: string | null;

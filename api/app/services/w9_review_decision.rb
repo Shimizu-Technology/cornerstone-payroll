@@ -23,9 +23,9 @@ class W9ReviewDecision
 
     now = Time.current
     EmployeeW9ReviewRequest.transaction(requires_new: true) do
-      company = Company.lock.find(company.id)
+      company = lock_company!(company)
       employee = Employee.where(company_id: company.id).lock.find(@review_request.employee_id)
-      review = EmployeeW9ReviewRequest.where(company_id: company.id).lock.find(@review_request.id)
+      review = locked_review(company)
       raise Conflict, "This W-9 review has already been decided." unless review.pending?
       revalidate_actor!(company, review, approve: true, &revalidate_write_access)
 
@@ -63,9 +63,9 @@ class W9ReviewDecision
 
     now = Time.current
     EmployeeW9ReviewRequest.transaction(requires_new: true) do
-      company = Company.lock.find(company.id)
+      company = lock_company!(company)
       Employee.where(company_id: company.id).lock.find(@review_request.employee_id)
-      review = EmployeeW9ReviewRequest.where(company_id: company.id).lock.find(@review_request.id)
+      review = locked_review(company)
       raise Conflict, "This W-9 review has already been decided." unless review.pending?
       revalidate_actor!(company, review, &revalidate_write_access)
 
@@ -181,6 +181,30 @@ class W9ReviewDecision
       ActiveRecord.after_all_transactions_commit { W9Notifications::TinReplacedEmail.deliver(employee: employee, review: review) }
     end
     record_decision_notifications!(review, event_type: "w9_applied", status_label: "on_file")
+  end
+
+  # The company row, locked. A client manager's decision first takes the
+  # organization lock FOR SHARE and checks the client portal entitlement again
+  # inside it (PlatformEntitlements.with_portal_write_locks), so a plan change
+  # that removes the portal can't land between the check and the write.
+  def lock_company!(company)
+    return Company.lock.find(company.id) unless @actor&.client?
+
+    OrganizationLock.lock_all!([ company.organization_id ], mode: "FOR SHARE", return_records: false)
+    locked = Company.lock.find(company.id)
+    if locked.organization_id != company.organization_id
+      raise ModuleSwitch::OrganizationChanged, "Company ##{locked.id} organization changed while acquiring locks"
+    end
+    PlatformEntitlements.require_module!(locked, PlatformEntitlements::CLIENT_PORTAL_MODULE)
+    locked
+  end
+
+  # The review row, locked, bound to the locked company so every check after
+  # this reads the company it locked.
+  def locked_review(company)
+    review = EmployeeW9ReviewRequest.where(company_id: company.id).lock.find(@review_request.id)
+    review.association(:company).target = company
+    review
   end
 
   # Asked again under the company, employee and review locks. Marking a W-9

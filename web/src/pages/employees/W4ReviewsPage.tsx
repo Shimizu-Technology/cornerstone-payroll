@@ -222,7 +222,7 @@ function Review({ audience, companyId, id }: { audience: FormReviewAudience; com
             {review.rejection && <p className="mt-2 break-words text-sm">{reasonLabels[review.rejection.reason]}{review.rejection.note && ` · ${review.rejection.note}`}</p>}
             <div className="mt-4 flex flex-wrap gap-2">
               <Button variant="outline" disabled={busy} onClick={() => void openCopy('masked')}>View masked W-4</Button>
-              {review.scan_upload_ids.map((scan, index) => (
+              {review.can_download_scan !== false && review.scan_upload_ids.map((scan, index) => (
                 <Button key={scan} variant="outline" disabled={busy} onClick={() => void openCopy('masked', scan)}>
                   Download signed original{review.scan_upload_ids.length > 1 && ` ${index + 1}`}
                 </Button>

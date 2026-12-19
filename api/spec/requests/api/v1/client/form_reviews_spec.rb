@@ -337,6 +337,108 @@ RSpec.describe "Client manager form reviews", type: :request do
     end
   end
 
+  describe "own records" do
+    it "refuses a manager's own paper W-9 in approval_first mode, matched by email, and lets another manager apply it" do
+      open_gates!
+      contractor.update_columns(email: manager.email.upcase)
+      review = upload_paper_w9!(contractor, actor: second_manager)
+
+      get "#{w9_endpoint}/#{review.id}", headers: headers(manager)
+      expect(response.parsed_body.dig("data", "can_apply")).to be(false)
+      post "#{w9_endpoint}/#{review.id}/apply", params: { profile_matches_scan: true }, headers: headers(manager), as: :json
+      expect(response).to have_http_status(:forbidden)
+      expect(TenantScope.with_company(company.id) { review.reload.status }).to eq("pending")
+
+      apply_paper_w9!(review, actor: second_manager)
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "refuses a manager's own W-4 in approval_first mode, matched by email" do
+      open_gates!
+      worker.update_columns(email: manager.email)
+      request = signed_w4_request!
+
+      TenantScope.with_company(company.id) do
+        expect(request.reload.reviewable_by?(manager)).to be(false)
+        expect(request.reviewable_by?(second_manager)).to be(true)
+      end
+    end
+  end
+
+  describe "client decisions under the organization lock" do
+    it "takes the organization lock FOR SHARE and checks the client portal plan again inside it" do
+      open_gates!
+      review = upload_paper_w9!
+      expect(OrganizationLock).to receive(:lock_all!)
+        .with([ company.organization_id ], mode: "FOR SHARE", return_records: false).and_call_original
+      allow(PlatformEntitlements).to receive(:require_module!).and_call_original
+      allow(PlatformEntitlements).to receive(:require_module!)
+        .with(an_instance_of(Company), PlatformEntitlements::CLIENT_PORTAL_MODULE)
+        .and_raise(PlatformEntitlements::ModuleNotEntitled.new(module_key: PlatformEntitlements::CLIENT_PORTAL_MODULE))
+
+      TenantScope.with_company(company.id) do
+        expect {
+          W9ReviewDecision.new(review_request: review, actor: manager).reject!(reason: W9Digital::INVALID_REASONS.keys.first)
+        }.to raise_error(PlatformEntitlements::ModuleNotEntitled)
+        expect(review.reload.status).to eq("pending")
+      end
+    end
+
+    it "checks the plan again when a manager decides a W-4" do
+      open_gates!
+      request = signed_w4_request!
+      allow(PlatformEntitlements).to receive(:require_module!).and_call_original
+      allow(PlatformEntitlements).to receive(:require_module!)
+        .with(an_instance_of(Company), PlatformEntitlements::CLIENT_PORTAL_MODULE)
+        .and_raise(PlatformEntitlements::ModuleNotEntitled.new(module_key: PlatformEntitlements::CLIENT_PORTAL_MODULE))
+
+      TenantScope.with_company(company.id) do
+        expect { request.reject!(actor: manager, review_notes: nil, invalid_reason: "identity_doubt") }.to raise_error(PlatformEntitlements::ModuleNotEntitled)
+        expect(request.reload.status).to eq("pending")
+      end
+    end
+  end
+
+  describe "signed scans" do
+    def scan_download_path(review)
+      upload_id = TenantScope.with_company(company.id) { review.submission.signed_form_upload_id }
+      "/api/v1/client/employees/#{contractor.id}/signed_form_uploads/#{upload_id}/download"
+    end
+
+    it "leaves scan downloads as they were while the gate is closed" do
+      client_portal!
+      form_modules_on!
+      review = upload_paper_w9!
+
+      get scan_download_path(review), headers: headers(manager)
+      expect(response).to have_http_status(:ok), response.body
+    end
+
+    it "treats a scan as a full copy once the gate opens" do
+      open_gates!
+      review = upload_paper_w9!
+
+      get scan_download_path(review), headers: headers(manager)
+      expect(response).to have_http_status(:ok), response.body
+      get scan_download_path(review), headers: headers(manager, act: { "sub" => "user_staff_impersonator" })
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "client_manager_impersonated")
+    end
+
+    it "refuses the scan, and Apply of a paper W-9, when the full-copy setting is off" do
+      open_gates!(manager_actions: { full_form_copy: false })
+      review = upload_paper_w9!
+
+      get scan_download_path(review), headers: headers(manager)
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "client_manager_setting_off")
+
+      get "#{w9_endpoint}/#{review.id}", headers: headers(manager)
+      expect(response.parsed_body.fetch("data")).to include("can_download_scan" => false, "can_apply" => false,
+        "apply_blocked_reason" => W9ReviewDecision::STAFF_REVIEW_ONLY)
+    end
+  end
+
   describe "dashboard attention items" do
     it "counts forms a manager may review only while the gate is open, and never for viewers" do
       client_portal!

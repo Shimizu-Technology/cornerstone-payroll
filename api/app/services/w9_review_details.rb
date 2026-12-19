@@ -48,6 +48,7 @@ class W9ReviewDetails
       tin_replacement: tin_replacement,
       tin_match_status: (TinMatchStatus.for(@employee) if staff_viewer?),
       signed_form_upload_id: @submission.signed_form_upload_id,
+      can_download_scan: can_download_scan?,
       typed_name: @submission.typed_name,
       signer_title: @submission.signer_title,
       signed_at: @submission.signed_at&.utc&.iso8601,
@@ -85,6 +86,10 @@ class W9ReviewDetails
     return false if @submission.paper_upload?
 
     EmployeeTaxIdHistory.full_copy_allowed?(@actor, @review.company)
+  end
+
+  def can_download_scan?
+    !@actor&.client? || ClientManagerPolicy.scan_copy_denial(@actor, @review.company).nil?
   end
 
   def staff_viewer?

@@ -66,6 +66,8 @@ export interface W4ReviewDetail extends W4ReviewRow {
   can_download_agency_copy: boolean;
   assisted_details?: W4AssistedDetails | null;
   scan_upload_ids: number[];
+  /** False when this login may not download the signed scans (client full-copy rules). */
+  can_download_scan?: boolean;
   form_year: number;
   signed_on: string;
   original_location: string | null;

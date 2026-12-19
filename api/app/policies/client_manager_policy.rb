@@ -36,16 +36,14 @@ class ClientManagerPolicy
       denial_reason(actor, action, company: company).nil?
     end
 
-    # nil when allowed, otherwise one of REFUSALS' keys.
+    # nil when allowed, otherwise one of REFUSALS' keys. Reads fresh every
+    # time: no query cache and no request cache of operating profiles, so a
+    # caller asking again under its locks sees the rows it locked, not a read
+    # from earlier in the request.
     def denial_reason(actor, action, company:)
-      action = action.to_s
-      raise ArgumentError, "Unknown client manager action: #{action}" unless ACTIONS.include?(action)
-      return :not_client_manager unless company.is_a?(Company) && company.persisted? && client_manager?(actor, company)
-      return :impersonated if Current.impersonated_session?
-      return :gate_off unless gate_open?(company, action)
-      return :setting_off unless setting_on?(company, action)
-
-      nil
+      ActiveRecord::Base.uncached do
+        CompanyFeatures.without_cache { evaluate(actor, action.to_s, company) }
+      end
     end
 
     def refusal_message(reason)
@@ -54,14 +52,19 @@ class ClientManagerPolicy
 
     # A client login that can act for this company at all, before gates and
     # settings. Viewers never can.
+    # Read-only: a closed practice login is refused here, not deactivated.
     def client_manager?(actor, company)
       actor.is_a?(User) && actor.client? && !actor.client_viewer? &&
         actor.organization_id.present? && actor.organization_id == company.organization_id &&
-        actor.payroll_access_allowed? && actor.can_access_company?(company.id) &&
+        actor.payroll_access_allowed?(deactivate_closed_practice: false) && actor.can_access_company?(company.id) &&
         !company.test_workspace_read_only?
     end
 
+    # A practice copy never opens a gate, matching ModuleSwitch, which treats
+    # every switch in a practice copy as off.
     def gate_open?(company, action)
+      return false if company.practice_copy?
+
       features = CompanyFeatures.for(company)
       return false unless features.client_portal_enabled?
 
@@ -76,10 +79,32 @@ class ClientManagerPolicy
       CompanyFeatures.for(company).option("#{SETTING_PREFIX}#{action}") == true
     end
 
+    # A client login's raw W-4 or W-9 scan download. While the company's form
+    # gate is closed nothing changes (nil). Once it opens, a scan is a full
+    # copy: the full_form_copy action, which refuses View As, Sign in as,
+    # viewers and a client whose full-copy setting is off.
+    def scan_copy_denial(actor, company)
+      return unless company.is_a?(Company) && gate_open?(company, "full_form_copy")
+
+      denial_reason(actor, :full_form_copy, company: company)
+    end
+
     # Which actions the actor may take at this company, for showing or hiding
     # buttons. Display only: every write asks #allowed? again.
     def permissions(actor, company)
-      ACTIONS.index_with { |action| allowed?(actor, action, company: company) }
+      ACTIONS.index_with { |action| evaluate(actor, action, company).nil? }
+    end
+
+    private
+
+    def evaluate(actor, action, company)
+      raise ArgumentError, "Unknown client manager action: #{action}" unless ACTIONS.include?(action)
+      return :not_client_manager unless company.is_a?(Company) && company.persisted? && client_manager?(actor, company)
+      return :impersonated if Current.impersonated_session?
+      return :gate_off unless gate_open?(company, action)
+      return :setting_off unless setting_on?(company, action)
+
+      nil
     end
   end
 end

@@ -329,9 +329,11 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
             <CardHeader><h2 className="font-display text-lg font-bold tracking-tight text-neutral-950">Documents &amp; decision</h2></CardHeader>
             <CardContent className="space-y-4">
               <div className="flex flex-wrap gap-3">
-                <Button type="button" variant="outline" disabled={busy} onClick={() => void openMaskedCopy()}>
-                  {review.source === 'paper_upload' ? 'Open signed paper W-9 scan' : 'Open masked W-9 PDF'}
-                </Button>
+                {(review.source !== 'paper_upload' || review.can_download_scan !== false) && (
+                  <Button type="button" variant="outline" disabled={busy} onClick={() => void openMaskedCopy()}>
+                    {review.source === 'paper_upload' ? 'Open signed paper W-9 scan' : 'Open masked W-9 PDF'}
+                  </Button>
+                )}
                 {review.can_download_agency_copy && (
                   <Button
                     type="button"

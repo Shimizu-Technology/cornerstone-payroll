@@ -97,6 +97,35 @@ RSpec.describe ClientManagerPolicy do
     end
   end
 
+  it "reads fresh rows, not the request's query or profile cache" do
+    profile!
+    form_requests_on!
+    CompanyFeatures.with_cache do
+      ActiveRecord::Base.cache do
+        expect(described_class.allowed?(manager, :review_w9, company: company)).to be(true)
+        profile!(client_portal: { "manager_actions" => { "review_w9" => false } })
+        expect(described_class.denial_reason(manager, :review_w9, company: company)).to eq(:setting_off)
+      end
+    end
+  end
+
+  it "keeps every gate closed on a practice copy" do
+    profile!(client_portal: { "manager_app_access" => true })
+    form_requests_on!
+    expect(described_class.gate_open?(company, "review_w9")).to be(true)
+    expect(described_class.gate_open?(company, "print_codes")).to be(true)
+
+    allow(company).to receive(:practice_copy?).and_return(true)
+    expect(described_class::ACTIONS.map { |action| described_class.gate_open?(company, action) }).to all(be(false))
+  end
+
+  it "checks payroll access without deactivating a closed practice login" do
+    profile!
+    form_requests_on!
+    expect(manager).to receive(:payroll_access_allowed?).with(deactivate_closed_practice: false).and_call_original
+    described_class.allowed?(manager, :review_w9, company: company)
+  end
+
   it "rejects unknown actions" do
     expect { described_class.allowed?(manager, :approve_payroll, company: company) }.to raise_error(ArgumentError)
   end

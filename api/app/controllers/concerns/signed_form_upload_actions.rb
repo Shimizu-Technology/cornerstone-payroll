@@ -136,6 +136,10 @@ module SignedFormUploadActions
     if client_audience? && current_user.client_viewer?
       return render json: { error: "View-only users cannot download raw signed form scans.", code: "client_view_only" }, status: :forbidden
     end
+    if client_audience? && (denial = client_scan_copy_denial(upload))
+      return render json: { error: ClientManagerPolicy.refusal_message(denial), code: "client_manager_#{denial}" },
+        status: :forbidden
+    end
 
     result = SignedFormUploadDownloadService.new(upload: upload).fetch_verified_bytes!
     unless ModuleSwitch.on?(current_company, EmployeeSignedFormUpload::SWITCH_KEY) && form_switch_open?(upload.form_kind)
@@ -173,6 +177,13 @@ module SignedFormUploadActions
   end
 
   private
+
+  # A client's raw W-4 or W-9 scan (ClientManagerPolicy.scan_copy_denial).
+  def client_scan_copy_denial(upload)
+    return unless %w[w4 w9].include?(upload.form_kind)
+
+    ClientManagerPolicy.scan_copy_denial(current_user, current_company)
+  end
 
   def set_private_no_store_headers
     response.headers["Cache-Control"] = "private, no-store"

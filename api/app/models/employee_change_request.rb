@@ -135,10 +135,13 @@ class EmployeeChangeRequest < ApplicationRecord
       proposed_changes.values.all? { |value| value.nil? || value.is_a?(String) }
   end
 
+  # A client reviewer always gets the stronger check (email, name and the
+  # identity history), whatever the lifecycle mode: a manager who is also on
+  # the payroll must not decide their own W-4.
   def same_person_reviewer?(actor)
     return true if requested_by_id == actor.id || requested_by_link&.user_id == actor.id
 
-    if company.present? && CompanyFeatures.for(company).client_managed_employee_lifecycle?
+    if actor.client? || (company.present? && CompanyFeatures.for(company).client_managed_employee_lifecycle?)
       EmployeeProfileIdentity.own_record_for_client_managed?(employee, actor)
     else
       EmployeeProfileIdentity.own_record?(employee, actor)
@@ -265,9 +268,10 @@ class EmployeeChangeRequest < ApplicationRecord
   def with_w4_review_lock(actor, approve: false)
     Current.prevent_view_as_side_effects!
     self.class.transaction do
-      locked_company = Company.lock.find(company_id)
+      locked_company = lock_company_for_w4_review!(actor)
       employee.lock!
       lock!
+      association(:company).target = locked_company
       ModuleSwitch.with_open!(locked_company, W4PaperEntryService::KEY) do
         unless pending?
           message = superseded? ? "This W-4 was replaced by a newer submission." : "This W-4 was already decided."
@@ -285,6 +289,22 @@ class EmployeeChangeRequest < ApplicationRecord
     else
       PortalNotifications.employee_change_decided!(self, actor: actor)
     end
+  end
+
+  # A client manager's decision takes the organization lock FOR SHARE before
+  # the company row and checks the client portal entitlement again inside it
+  # (PlatformEntitlements.with_portal_write_locks).
+  def lock_company_for_w4_review!(actor)
+    return Company.lock.find(company_id) unless actor&.client?
+
+    expected_organization_id = Company.where(id: company_id).pick(:organization_id)
+    OrganizationLock.lock_all!([ expected_organization_id ], mode: "FOR SHARE", return_records: false)
+    locked_company = Company.lock.find(company_id)
+    if locked_company.organization_id != expected_organization_id
+      raise ModuleSwitch::OrganizationChanged, "Company ##{locked_company.id} organization changed while acquiring locks"
+    end
+    PlatformEntitlements.require_module!(locked_company, PlatformEntitlements::CLIENT_PORTAL_MODULE)
+    locked_company
   end
 
   def authorized_review_actor!(actor, approve: false)
