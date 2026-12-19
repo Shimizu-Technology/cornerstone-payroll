@@ -14,7 +14,7 @@ const payments = [
     payment_period_type: 'pay_period', liability_payment: true, liability_allocated_amount: 412.4, payment_date: '2026-12-15', check_status: 'paid', list_status: 'paid',
     printed_at: '2026-12-14T01:00:00Z', print_count: 1, printed_by_name: 'Demo Admin', paid_at: '2026-12-15T02:00:00Z', paid_by_name: 'Demo Admin',
     pay_period: { id: 5, start_date: '2026-11-16', end_date: '2026-11-30', pay_date: '2026-12-05' },
-    payer: { kind: 'client', label: 'Client paid', name: 'Harbor Finch Demo' } },
+    payer: { kind: 'client', label: 'Client', name: 'Harbor Finch Demo' } },
   { ...base, id: 62, pay_period_id: null, check_number: '04121', payable_to: 'Island Freight Demo', amount: 84.5, check_type: 'vendor',
     payment_period_type: 'none', payment_date: '2026-12-12', check_status: 'printed', list_status: 'printed',
     printed_at: '2026-12-12T01:00:00Z', print_count: 1, printed_by_name: null },
@@ -32,14 +32,20 @@ const register = {
     { source_type: 'non_employee_check', source_id: 62, pay_period_id: null, check_number: '04121', previous_check_numbers: [],
       payee: 'Island Freight Demo', amount: '84.50', register_date: '2026-12-12', status: 'prepared', reconciliation_status: 'outstanding',
       issue_state: 'printed', issue_state_on: '2026-12-12', issued_on: null, issued_by: null, issuance_method: 'payment_confirmation',
-      issuance_reference: null, latest_reconciliation_event: null },
+      issuance_reference: null, issued_outside_app: false, latest_reconciliation_event: null },
     { source_type: 'non_employee_check', source_id: 61, pay_period_id: null, check_number: '04120', previous_check_numbers: [],
       payee: 'Treasurer of Guam', amount: '412.40', register_date: '2026-12-15', status: 'issued', reconciliation_status: 'outstanding',
       issue_state: 'issued', issue_state_on: '2026-12-15', issued_on: '2026-12-15', issued_by: 'Demo Admin', issuance_method: 'payment_confirmation',
-      issuance_reference: null, latest_reconciliation_event: null },
+      issuance_reference: null, issued_outside_app: false, latest_reconciliation_event: null },
   ],
-  summary: { count: 2, amount: '496.90', reconciled_count: 0, outstanding_count: 2, action_required_count: 0, by_status: { outstanding: 2 } },
-  pagination: { page: 1, per_page: 25, total_count: 2, total_pages: 1 },
+  // As CheckRegisterService returns it: amounts are decimal strings, by_status covers every status.
+  summary: { count: 2, amount: '496.9', active_amount: '496.9', voided_count: 0, reconciled_count: 0, outstanding_count: 2, action_required_count: 0,
+    by_status: {
+      unprepared: { count: 0, amount: '0.0' }, prepared: { count: 1, amount: '84.5' }, issued: { count: 1, amount: '412.4' },
+      cleared: { count: 0, amount: '0.0' }, replacement_required: { count: 0, amount: '0.0' }, voided: { count: 0, amount: '0.0' },
+      not_reconcilable: { count: 0, amount: '0.0' },
+    } },
+  pagination: { page: 1, per_page: 25, total_count: 2, total_pages: 1, next_page: null },
 };
 const obligation = { entry_ids: [1], firm_date_from_draft_drt: false };
 const liabilities = {
@@ -80,7 +86,7 @@ async function mockApi(page: Page) {
       const rows = payments.filter((row) => !q || row.payable_to.toLowerCase().includes(q));
       return route.fulfill({ json: { non_employee_checks: rows,
         summary: { count: q ? rows.length : 26, active_count: q ? rows.length : 26, active_amount: q ? rows.reduce((sum, row) => sum + row.amount, 0) : 8412.37 },
-        pagination: { page: 1, per_page: 25, total_count: q ? rows.length : 26, total_pages: q ? 1 : 2 } } });
+        pagination: { page: 1, per_page: 25, total_count: q ? rows.length : 26, total_pages: q ? 1 : 2, next_page: q ? null : 2 } } });
     }
     const one = path.match(/\/non_employee_checks\/(\d+)$/);
     if (one) {
@@ -94,6 +100,23 @@ async function mockApi(page: Page) {
     return route.fulfill({ json: {} });
   });
   return listRequests;
+}
+
+// At desktop widths every filter is on screen; narrower, they scroll on one line.
+async function expectFiltersFit(page: Page, label: string) {
+  const row = page.getByRole('group', { name: label });
+  await expect(row).toHaveAttribute('data-scroll-row');
+  const width = page.viewportSize()?.width ?? 0;
+  const controls = row.locator('input, select, button');
+  const count = await controls.count();
+  expect(count).toBeGreaterThan(3);
+  if (width < 1024) return;
+  const rowBox = (await row.boundingBox())!;
+  for (let index = 0; index < count; index += 1) {
+    const box = (await controls.nth(index).boundingBox())!;
+    expect(box.x + box.width, `control ${index} inside the filter row`).toBeLessThanOrEqual(rowBox.x + rowBox.width + 1);
+    expect(box.x + box.width, `control ${index} on screen`).toBeLessThanOrEqual(width);
+  }
 }
 
 async function shot(page: Page, name: string) {
@@ -114,12 +137,13 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await expect(page.getByText(/26 payments · \$8,412\.37 total/)).toBeVisible();
       await expect(page.getByText('Page 1 of 2')).toBeVisible();
       expect(listRequests.at(-1)?.get('page')).toBe('1');
+      await expectFiltersFit(page, 'Filter payments');
       await shot(page, 'tab-payments');
 
       const paid = page.locator('[data-payment-id="61"]');
       await paid.getByRole('button', { name: 'Details' }).click();
       await expect(paid.getByText('Demo Admin, ', { exact: false }).first()).toBeVisible();
-      await expect(paid.getByText('Harbor Finch Demo (Client paid)')).toBeVisible();
+      await expect(paid.getByText('Harbor Finch Demo (Client)')).toBeVisible();
       await expect(paid.getByText(/by Demo Admin$/)).toBeVisible();
       await paid.scrollIntoViewIfNeeded();
       await shot(page, 'expanded-row');
@@ -133,6 +157,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await page.getByRole('tab', { name: 'Check register' }).click();
       await expect(page).toHaveURL(/tab=register/);
       await expect(page.getByText(/Printed .* · not issued yet/)).toBeVisible();
+      await expectFiltersFit(page, 'Filter the register');
       await shot(page, 'tab-register');
     });
 

@@ -119,10 +119,12 @@ class NonEmployeeCheckListQuery
   end
 
   # list_status for each id, read in one query.
-  def self.statuses_for(ids)
+  # Scoped to the company as well as the ids, so a stray id from another
+  # client never reads back.
+  def self.statuses_for(ids, company_id:)
     return {} if ids.empty?
 
-    NonEmployeeCheck.where(id: ids).pluck(:id, Arel.sql(STATUS_SQL)).to_h
+    NonEmployeeCheck.where(company_id:, id: ids).pluck(:id, Arel.sql(STATUS_SQL)).to_h
   end
 
   private

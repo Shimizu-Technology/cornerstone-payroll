@@ -13,6 +13,8 @@ vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompany
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ hasCapability: () => false }) }));
 vi.mock('@/components/checks/CheckRegister', () => ({ CheckRegister: () => <p>Register body</p> }));
 vi.mock('@/components/payroll/PayrollLiabilityCenter', () => ({ PayrollLiabilityCenter: () => <p>Taxes owed body</p> }));
+// The More menu as a firm admin sees it; which tab shows it is what's tested here.
+vi.mock('@/components/checks/CheckCatchUpLink', () => ({ CatchUpMenu: () => <button type="button">More</button> }));
 
 const json = (data: unknown, status = 200): Response => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 // Fictional demo payments.
@@ -182,4 +184,19 @@ it('explains every status word in one legend', async () => {
     'Not started', 'Partly prepared', 'Partly paid', 'Overdue', 'Credit']) {
     expect(within(legend).getAllByText(word).length).toBeGreaterThan(0);
   }
+});
+
+it('offers More only on the Payments tab', async () => {
+  const user = userEvent.setup();
+  renderPage();
+  expect(await screen.findByRole('button', { name: 'More' })).toBeTruthy();
+  await user.click(screen.getByRole('tab', { name: 'Taxes owed' }));
+  expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
+  await user.click(screen.getByRole('tab', { name: 'Check register' }));
+  expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
+});
+
+it('says the Payments total includes drafts and unpaid payments', async () => {
+  renderPage();
+  expect(await screen.findByText(/total, drafts and unpaid payments included; 1 voided or superseded not counted/)).toBeTruthy();
 });

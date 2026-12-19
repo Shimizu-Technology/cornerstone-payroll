@@ -40,7 +40,7 @@ class NonEmployeeCheckDetails
   attr_reader :company_id, :checks
 
   def statuses
-    @statuses ||= NonEmployeeCheckListQuery.statuses_for(checks.map(&:id))
+    @statuses ||= NonEmployeeCheckListQuery.statuses_for(checks.map(&:id), company_id:)
   end
 
   # Who made the first print of each printed check, only when an audit entry

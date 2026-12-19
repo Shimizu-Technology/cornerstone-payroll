@@ -22,6 +22,7 @@ import { useCompany } from '@/contexts/CompanyContext';
 import type { ListPagination, NonEmployeeCheck, NonEmployeeCheckType, OutgoingPaymentMethod, PaymentListSummary, PaymentPeriodType, PayrollLiabilityCenter as PayrollLiabilityCenterData, PayrollLiabilityCenterObligation } from '@/types';
 import { NonEmployeeCheckEditModal } from '@/components/checks/NonEmployeeCheckEditModal';
 import { PaymentDetails } from '@/components/checks/PaymentDetails';
+import { FilterRow } from '@/components/checks/FilterRow';
 import { PaymentStatusLegend } from '@/components/checks/PaymentStatusLegend';
 import { OUTSIDE_APP, PAYMENT_STATUS, PAYMENT_STATUS_FILTERS, paymentStatusWord } from '@/components/checks/paymentStatus';
 import { VoucherLineItemsEditor } from '@/components/checks/VoucherLineItemsEditor';
@@ -398,16 +399,22 @@ export function ChecksPayments() {
     if (focusedPaymentId) setExpandedIds(previous => (previous.has(focusedPaymentId) ? previous : new Set(previous).add(focusedPaymentId)));
   }, [focusedPaymentId]);
 
+  // Only the latest Taxes owed request may change what it shows: one for
+  // the client before a switch, or before a save's reload, is dropped.
+  const liabilityRequest = useRef(0);
   const loadLiabilities = useCallback(async () => {
+    const request = ++liabilityRequest.current;
     setLiabilityLoading(true);
     setLiabilityError(null);
     try {
       const response = await payrollLiabilityCenterApi.get();
+      if (request !== liabilityRequest.current) return;
       setLiabilityCenter(response.payroll_liability_center);
     } catch (err) {
+      if (request !== liabilityRequest.current) return;
       setLiabilityError(err instanceof Error ? err.message : 'Failed to load payroll liabilities');
     } finally {
-      setLiabilityLoading(false);
+      if (request === liabilityRequest.current) setLiabilityLoading(false);
     }
   }, []);
 
@@ -991,7 +998,7 @@ export function ChecksPayments() {
                 <Printer className="mr-1.5 h-4 w-4" aria-hidden="true" /> Check printing setup
               </Link>
             )}
-            <CatchUpMenu />
+            {tab === 'payments' && <CatchUpMenu />}
             {tab === 'payments' && <Button onClick={toggleCreateForm}>
               {showForm ? 'Cancel' : 'New Payment'}
             </Button>}
@@ -1232,7 +1239,7 @@ export function ChecksPayments() {
           </Card>
         )}
 
-        <div className="-mx-4 flex flex-nowrap items-end gap-2 overflow-x-auto px-4 py-0.5 [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
+        <FilterRow label="Filter payments">
           <label className="relative block w-64 sm:w-72">
             <span className="sr-only">Search payments</span>
             <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
@@ -1271,7 +1278,7 @@ export function ChecksPayments() {
           <Button type="button" variant="outline" onClick={() => void exportPaymentsCsv()} disabled={exporting || !summary || summary.count === 0}>
             <Download className="mr-1.5 h-4 w-4" aria-hidden="true" /> {exporting ? 'Exporting…' : 'Export CSV'}
           </Button>
-        </div>
+        </FilterRow>
 
         <PaymentStatusLegend />
 
@@ -1305,7 +1312,7 @@ export function ChecksPayments() {
         <Card className="overflow-hidden">
           <div className="border-b bg-white px-4 py-3 text-sm text-neutral-700" aria-live="polite">
             {summary
-              ? <>{summary.count} payment{summary.count === 1 ? '' : 's'}{filtering ? ' match' + (summary.count === 1 ? 'es' : '') + ' these filters' : ''} · <span className="font-semibold text-neutral-900">{formatCurrency(summary.active_amount)}</span> total{summary.active_count !== summary.count ? ` (${summary.count - summary.active_count} voided or superseded not counted)` : ''}</>
+              ? <>{summary.count} payment{summary.count === 1 ? '' : 's'}{filtering ? ' match' + (summary.count === 1 ? 'es' : '') + ' these filters' : ''} · <span className="font-semibold text-neutral-900">{formatCurrency(summary.active_amount)}</span> total, drafts and unpaid payments included{summary.active_count !== summary.count ? `; ${summary.count - summary.active_count} voided or superseded not counted` : ''}</>
               : loading ? 'Loading payments…' : '0 payments'}
           </div>
           {loading && checks.length === 0 ? (

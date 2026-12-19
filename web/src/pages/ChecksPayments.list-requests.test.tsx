@@ -14,7 +14,9 @@ const fetchMock = vi.fn<(url: string, options?: RequestInit) => Promise<Response
 vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 7, activeOrganizationId: 1 }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ hasCapability: () => false }) }));
 vi.mock('@/components/checks/CheckRegister', () => ({ CheckRegister: () => <p>Register body</p> }));
-vi.mock('@/components/payroll/PayrollLiabilityCenter', () => ({ PayrollLiabilityCenter: () => <p>Taxes owed body</p> }));
+vi.mock('@/components/payroll/PayrollLiabilityCenter', () => ({
+  PayrollLiabilityCenter: ({ center }: { center: { as_of: string } | null }) => <p>Taxes owed as of {center?.as_of ?? 'nothing yet'}</p>,
+}));
 
 const json = (data: unknown, status = 200): Response => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 function payment(id: number, payable_to: string, extra: Partial<NonEmployeeCheck> = {}): NonEmployeeCheck {
@@ -229,4 +231,32 @@ it('warns when the reload after a delete fails, and goes back a page when a dele
   await user.click(within(screen.getByRole('group', { name: 'Delete the payment to Harbor Supply Demo?' })).getByRole('button', { name: 'Delete payment' }));
   expect(await screen.findByText(/The change was saved, but the list and totals didn’t refresh/)).toBeTruthy();
   expect(screen.getAllByText('Check deleted.').length).toBeGreaterThan(0);
+});
+
+it('keeps the latest Taxes owed when an earlier load answers last', async () => {
+  const first = deferred();
+  let centers = 0;
+  const draft = payment(3, 'Harbor Supply Demo');
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/payroll_liability_center')) {
+      centers += 1;
+      return centers === 1 ? first.promise : json({ payroll_liability_center: { company_id: 7, as_of: '2026-12-19', obligations: [], payments: [], totals: {} } });
+    }
+    if (url.pathname.endsWith('/non_employee_checks/3/mark_printed') && options?.method === 'POST') {
+      return json({ non_employee_check: { ...draft, printed_at: '2026-12-18T01:00:00Z', list_status: 'printed' } });
+    }
+    if (isList(url)) return json(listBody([draft]));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage();
+  // Mark Printed reloads Taxes owed while the first load is still out.
+  await user.click(await screen.findByRole('button', { name: 'Mark Printed' }));
+  await waitFor(() => expect(centers).toBe(2));
+  await user.click(screen.getByRole('tab', { name: 'Taxes owed' }));
+  expect(await screen.findByText('Taxes owed as of 2026-12-19')).toBeTruthy();
+
+  await act(async () => { first.resolve(json({ payroll_liability_center: { company_id: 7, as_of: '2026-12-01', obligations: [], payments: [], totals: {} } })); });
+  expect(screen.getByText('Taxes owed as of 2026-12-19')).toBeTruthy();
+  expect(screen.queryByText('Taxes owed as of 2026-12-01')).toBeNull();
 });

@@ -12,12 +12,15 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
+import { FilterRow } from '@/components/checks/FilterRow';
 import { NOT_RECONCILABLE, OUTSIDE_APP, PAYMENT_STATUS, paymentLinkPath, registerStatusWord } from './paymentStatus';
 
-// The register's reconciliation filter, in the page's status words.
+// The register's reconciliation filter, in the page's status words. The
+// server files a printed check that isn't issued yet under prepared
+// (CheckReconciliationStatus), so the labels say so.
 const STATUS_FILTERS: Array<{ value: CheckPaymentStatus; label: string }> = [
-  { value: 'unprepared', label: 'Draft or printed, not issued' },
-  { value: 'prepared', label: 'Prepared' },
+  { value: 'unprepared', label: 'Draft, not prepared or printed' },
+  { value: 'prepared', label: 'Prepared or printed, not issued' },
   { value: 'issued', label: 'Paid or issued, not cleared' },
   { value: 'cleared', label: 'Cleared' },
   { value: 'replacement_required', label: 'Replacement needed' },
@@ -142,7 +145,7 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
       </div>
 
       <div className="space-y-4 p-4 sm:p-6">
-        <div className="-mx-4 flex flex-nowrap items-end gap-2 overflow-x-auto px-4 py-0.5 [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
+        <FilterRow label="Filter the register">
           <label className="relative block w-60 sm:w-64">
             <span className="sr-only">Search the register</span>
             <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
@@ -172,17 +175,27 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
           <Button variant="outline" onClick={() => void exportCsv()} disabled={exporting || !register || register.summary.count === 0}>
             <Download className="mr-2 h-4 w-4" aria-hidden="true" /> {exporting ? 'Exporting…' : 'Export CSV'}
           </Button>
-        </div>
+        </FilterRow>
         {register && (
           <p className="text-sm text-neutral-700" aria-live="polite">
-            {register.summary.count} check{register.summary.count === 1 ? '' : 's'} from {formatDate(register.from)} through {formatDate(register.to)} · <span className="font-semibold text-neutral-900">{formatCurrency(register.summary.amount)}</span>
+            {register.summary.count} check{register.summary.count === 1 ? '' : 's'} from {formatDate(register.from)} through {formatDate(register.to)} · <span className="font-semibold text-neutral-900">{formatCurrency(register.summary.active_amount ?? register.summary.amount)}</span> total
+            {register.summary.voided_count ? `, not counting ${register.summary.voided_count} voided` : ''}. Includes checks not issued yet and checks needing replacement.
           </p>
         )}
 
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
+        {/* A failed load (for example the reload after a reconciliation emptied the
+            last page) can be retried here, where the list was, whatever page it
+            was on and whether or not the pager still shows. */}
+        {error && !loading ? (
+          <div role="status" className="flex flex-col gap-2 rounded-xl border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-900 sm:flex-row sm:items-center sm:justify-between">
+            <span>The check register didn’t load, so the list below may be out of date.</span>
+            <Button size="sm" variant="outline" onClick={() => void loadRef.current()}>Try again</Button>
+          </div>
+        ) : null}
         {loading ? (
           <div className="py-8 text-center text-sm text-neutral-500">Loading check register…</div>
-        ) : rows.length === 0 ? (
+        ) : error && rows.length === 0 ? null : rows.length === 0 ? (
           <div className="rounded-xl border border-dashed border-neutral-300 py-8 text-center text-sm text-neutral-500">{query || status || source ? 'No checks match these filters.' : 'No paper checks fall in this date range.'}</div>
         ) : (
           <div className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
@@ -193,7 +206,7 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
                     <span className="font-mono text-sm font-semibold text-neutral-900">{row.check_number ? `#${row.check_number}` : 'No number'}</span>
                     <Badge variant={PAYMENT_STATUS[registerStatusWord(row)].tone}>{PAYMENT_STATUS[registerStatusWord(row)].label}</Badge>
                     {row.status === 'not_reconcilable' && <Badge variant="outline" wrap>{NOT_RECONCILABLE}</Badge>}
-                    {row.issuance_method === 'catch_up' && row.status !== 'not_reconcilable' && <Badge variant="outline">{OUTSIDE_APP.label}</Badge>}
+                    {row.issued_outside_app && row.status !== 'not_reconcilable' && <Badge variant="outline">{OUTSIDE_APP.label}</Badge>}
                     <Badge variant="outline">{row.source_type === 'payroll_item' ? 'Paycheck' : 'Other payment'}</Badge>
                   </div>
                   <p className="mt-2 truncate font-medium text-neutral-900">

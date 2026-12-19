@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CheckRegister as CheckRegisterData } from '@/types';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
+import { FeedbackProvider } from '@/components/ui/action-feedback';
 import { CheckRegister, issueLine } from './CheckRegister';
 import { formatDate } from '@/lib/display-date';
 
@@ -181,6 +182,87 @@ describe('CheckRegister', () => {
     expect(screen.getByText('Paid')).toBeTruthy();
     expect(screen.getAllByText('No check number — not reconcilable').some((element) => element.tagName === 'SPAN')).toBe(true);
     expect(screen.queryByRole('button', { name: 'Mark Cleared' })).toBeNull();
+  });
+
+  it('files a printed check that isn\u2019t issued yet under "Prepared or printed, not issued"', async () => {
+    const user = userEvent.setup();
+    // As the server reports it: printed, not issued, status prepared.
+    const printed = { ...register.rows[0], source_type: 'non_employee_check' as const, source_id: 41, pay_period_id: null, check_number: '3145',
+      payee: 'Harbor Supply Demo', status: 'prepared' as const, reconciliation_status: 'outstanding' as const, issue_state: 'printed' as const,
+      issue_state_on: '2026-12-10', issued_on: null, issued_by: null };
+    apiMocks.get.mockImplementation(async ({ status }: { status?: string }) => ({ check_register: { ...register,
+      rows: !status || status === 'prepared' ? [printed] : [] } }));
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    await screen.findByText('Harbor Supply Demo');
+
+    const filter = screen.getByRole('combobox', { name: 'Payment status' });
+    expect(screen.queryByRole('option', { name: /Draft or printed/ })).toBeNull();
+    await user.selectOptions(filter, screen.getByRole('option', { name: 'Prepared or printed, not issued' }));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'prepared' })));
+    expect(await screen.findByText('Harbor Supply Demo')).toBeTruthy();
+    await user.selectOptions(filter, screen.getByRole('option', { name: 'Draft, not prepared or printed' }));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'unprepared' })));
+    await waitFor(() => expect(screen.queryByText('Harbor Supply Demo')).toBeNull());
+  });
+
+  it('shows the total without voided checks and says what it includes', async () => {
+    apiMocks.get.mockResolvedValue({ check_register: { ...register,
+      summary: { ...register.summary, count: 3, amount: '2851.50', active_amount: '1425.75', voided_count: 1 } } });
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    const line = await screen.findByText(/3 checks from/);
+    expect(line.textContent).toContain('$1,425.75 total');
+    expect(line.textContent).toContain('not counting 1 voided');
+    expect(line.textContent).toContain('Includes checks not issued yet and checks needing replacement');
+    expect(line.textContent).not.toContain('$2,851.50');
+  });
+
+  it('says Issued outside the app only for checks recorded outside the app', async () => {
+    const caughtUp = { ...register.rows[0], source_type: 'non_employee_check' as const, source_id: 51, pay_period_id: null, payee: 'Reef Repairs Demo',
+      check_number: '3301', issuance_method: 'catch_up', status: 'issued' as const };
+    apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [
+      { ...caughtUp, issued_outside_app: true },
+      { ...caughtUp, source_id: 52, payee: 'Harbor Supply Demo', check_number: '3302', issued_outside_app: false },
+    ] } });
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    await screen.findByText('Reef Repairs Demo');
+    expect(screen.getAllByText('Issued outside the app')).toHaveLength(1);
+  });
+
+  it('offers a retry in place when the reload after an emptied last page fails', async () => {
+    const user = userEvent.setup();
+    let cleared = false;
+    let failPageOne = false;
+    apiMocks.get.mockImplementation(async ({ page }: { page: number }) => {
+      if (!cleared) {
+        return { check_register: { ...register, summary: { ...register.summary, count: 26 },
+          pagination: { page, per_page: 25, total_count: 26, total_pages: 2, next_page: page === 1 ? 2 : null } } };
+      }
+      if (page === 1 && failPageOne) {
+        failPageOne = false;
+        throw new Error('Service unavailable');
+      }
+      return { check_register: { ...register, rows: page === 1 ? register.rows : [], summary: { ...register.summary, count: 25 },
+        pagination: { page, per_page: 25, total_count: 25, total_pages: 1, next_page: null } } };
+    });
+    apiMocks.recordEvent.mockImplementation(async () => { cleared = true; failPageOne = true; return { event: {} }; });
+    render(<MemoryRouter><FeedbackProvider><CheckRegister companyId={7} /></FeedbackProvider></MemoryRouter>);
+    await user.click(await screen.findByRole('button', { name: /Older/ }));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 })));
+
+    await user.click(await screen.findByRole('button', { name: 'Mark Cleared' }));
+    fireEvent.change(screen.getByLabelText('Evidence reference'), { target: { value: 'December statement line 4' } });
+    const saveButton = screen.getByRole('button', { name: 'Save Evidence' });
+    await waitFor(() => expect((saveButton as HTMLButtonElement).disabled).toBe(false));
+    await user.click(saveButton);
+
+    // Page 2 came back empty, page 1 failed: the pager is gone, the retry is here.
+    expect(await screen.findByText(/The check register didn\u2019t load/)).toBeTruthy();
+    expect(screen.queryByRole('navigation', { name: 'Check register pages' })).toBeNull();
+    expect(screen.queryByText('No paper checks fall in this date range.')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 })));
+    expect(await screen.findByText(/25 checks from/)).toBeTruthy();
+    expect(screen.queryByText(/didn\u2019t load/)).toBeNull();
   });
 
   it('uses the Guam business date at the UTC day boundary', () => {

@@ -90,7 +90,8 @@ class PayrollLiabilityCenterService
     end
     # Linked payments use the Payments tab's status words, read in one query.
     @payment_statuses = NonEmployeeCheckListQuery.statuses_for(
-      entries.flat_map { |entry| entry.payroll_liability_check_allocations.map(&:non_employee_check_id) }.uniq
+      entries.flat_map { |entry| entry.payroll_liability_check_allocations.map(&:non_employee_check_id) }.uniq,
+      company_id: company.id
     )
     draft_drt_ids = if @include_due_date_provenance
       PayrollLiabilityObligationDueDate.draft_drt_ids(company:, records: due_dates.values)

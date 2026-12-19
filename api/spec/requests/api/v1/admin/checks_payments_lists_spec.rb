@@ -168,6 +168,13 @@ RSpec.describe "Checks & payments lists", :check_write_guard, type: :request do
     end
   end
 
+  it "reads statuses only for the company asked about" do
+    own = payment(payable_to: "Harbor Supply Co", check_number: "3500", amount: 10, payment_date: Date.new(2026, 12, 1))
+    other = create(:non_employee_check, company: other_company, payment_method: "check", payment_period_type: "none",
+      tax_year: nil, tax_month: nil, check_number: "3501", payable_to: "Reef Repairs")
+    expect(NonEmployeeCheckListQuery.statuses_for([ own.id, other.id ], company_id: company.id)).to eq(own.id => "draft")
+  end
+
   describe "who printed a payment" do
     let!(:check) { payment(payable_to: "Treasurer of Guam", check_number: "3201", amount: 120, payment_date: Date.new(2026, 12, 1)) }
     let!(:batch_one) { payment(payable_to: "Harbor Supply Co", check_number: "3202", amount: 40, payment_date: Date.new(2026, 12, 2)) }
@@ -293,6 +300,28 @@ RSpec.describe "Checks & payments lists", :check_write_guard, type: :request do
       rows = register.fetch("rows").index_by { |row| row["check_number"] }
       expect(rows.fetch("3301")).to include("issue_state" => "printed")
       expect(rows.fetch("3302")).to include("issue_state" => "planned", "issue_state_on" => "2026-12-02")
+    end
+
+    it "files a printed check that isn't issued yet under prepared, not unprepared" do
+      checks.first.mark_printed!
+      expect(register(status: "prepared").fetch("rows").pluck("check_number")).to eq(%w[3301])
+      expect(register(status: "unprepared").fetch("rows").pluck("check_number")).not_to include("3301")
+    end
+
+    it "totals every check except voided ones, so a void and its replacement count once" do
+      checks.second.update!(voided: true, voided_at: Time.current, void_reason: "Spoiled in the printer")
+      payment(payable_to: "Harbor Supply Co", check_number: "3306", amount: 20, payment_date: Date.new(2026, 12, 6))
+      summary = register.fetch("summary")
+      expect(summary).to include("count" => 6, "amount" => "170.0", "active_amount" => "150.0", "voided_count" => 1)
+    end
+
+    it "marks only checks recorded outside the app as issued outside the app" do
+      checks.third.update_columns(paid_at: Time.current, paid_by_id: staff.id, issued_outside_app: true)
+      checks.fourth.mark_printed!
+      checks.fourth.reload.mark_paid!(actor: staff, payment_date: "2026-12-04")
+      rows = register.fetch("rows").index_by { |row| row["check_number"] }
+      expect(rows.fetch("3303")).to include("issued_outside_app" => true)
+      expect(rows.fetch("3304")).to include("issued_outside_app" => false)
     end
 
     it "exports every matching row, newest first, ignoring the page" do

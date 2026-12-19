@@ -2951,6 +2951,8 @@ export interface CheckRegisterRow {
   issued_by: string | null;
   issuance_method: string | null;
   issuance_reference: string | null;
+  /** Recorded as paid through Catch up past payments, never printed here. */
+  issued_outside_app?: boolean;
   latest_reconciliation_event: CheckReconciliationEvent | null;
 }
 
@@ -2961,6 +2963,9 @@ export interface CheckRegister {
   summary: {
     count: number;
     amount: string;
+    /** Every check except voided ones: the total the page shows. */
+    active_amount?: string;
+    voided_count?: number;
     reconciled_count: number;
     outstanding_count: number;
     action_required_count: number;

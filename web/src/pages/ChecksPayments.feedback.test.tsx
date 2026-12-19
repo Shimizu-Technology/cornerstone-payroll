@@ -88,7 +88,13 @@ function routeFetch(checks: NonEmployeeCheck[], extra?: (url: string, options?: 
       const found = (linkable ?? checks).find((check) => check.id === Number(one[1]));
       return found ? json({ non_employee_check: found }) : json({ error: 'Not found' }, 404);
     }
-    if (url.includes('/admin/non_employee_checks')) return json({ non_employee_checks: checks });
+    // The paged list, as the API answers when the page asks for a page.
+    if (url.includes('/admin/non_employee_checks')) {
+      const active = checks.filter((check) => !check.voided && !check.supersession);
+      return json({ non_employee_checks: checks,
+        summary: { count: checks.length, active_count: active.length, active_amount: active.reduce((sum, check) => sum + Number(check.amount), 0) },
+        pagination: { page: 1, per_page: 25, total_count: checks.length, total_pages: 1, next_page: null } });
+    }
     if (url.endsWith('/admin/payroll_liability_center')) return json({ payroll_liability_center: { company_id: 7, obligations: [], payments: [], totals: { calculated_amount: 0, prepared_amount: 0, paid_amount: 0, outstanding_amount: 0, overdue_count: 0 } } });
     return new Response(null, { status: 404 });
   });

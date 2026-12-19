@@ -378,7 +378,7 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
   // The app's shared dialog: Escape and the backdrop close it unless a save is running.
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }} dismissOnEscape={!saving}>
-      <DialogContent aria-labelledby="non-employee-check-edit-title" className="flex w-full max-w-2xl flex-col overflow-hidden p-0 sm:p-0">
+      <DialogContent aria-labelledby="non-employee-check-edit-title" className="dialog-wide mx-auto flex w-full max-w-2xl flex-col overflow-hidden p-0 sm:p-0">
         <DialogHeader className="flex-row items-start justify-between space-y-0 border-b px-4 py-4 text-left sm:px-6">
           <div>
             <DialogTitle id="non-employee-check-edit-title" className="text-lg font-semibold text-neutral-900">Edit payment</DialogTitle>

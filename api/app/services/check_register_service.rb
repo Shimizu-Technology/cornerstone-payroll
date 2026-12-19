@@ -160,11 +160,12 @@ class CheckRegisterService
       issued_by: check.paid_by&.name,
       issuance_method: check.caught_up? ? "catch_up" : "payment_confirmation",
       issuance_reference: paid ? check.confirmation_number : nil,
-      previous_check_numbers: []
+      previous_check_numbers: [],
+      issued_outside_app: check.issued_outside_app?
     )
   end
 
-  def build_row(source:, source_type:, payee:, amount:, register_date:, planned_on:, printed_on:, issued_on:, issued_by:, issuance_method:, issuance_reference:, previous_check_numbers:)
+  def build_row(source:, source_type:, payee:, amount:, register_date:, planned_on:, printed_on:, issued_on:, issued_by:, issuance_method:, issuance_reference:, previous_check_numbers:, issued_outside_app: false)
     reconciliation_event = source.check_reconciliation_events
       .select { |event| event.check_number == source.check_number }
       .max_by { |event| [ event.created_at, event.id ] }
@@ -187,6 +188,8 @@ class CheckRegisterService
       issued_by: issued_by,
       issuance_method: issuance_method,
       issuance_reference: issuance_reference,
+      # Recorded as paid through Catch up past payments, never printed here.
+      issued_outside_app: issued_outside_app,
       latest_reconciliation_event: reconciliation_event && event_payload(reconciliation_event)
     }
   end
@@ -226,6 +229,11 @@ class CheckRegisterService
     {
       count: rows.size,
       amount: rows.sum { |row| row[:amount] },
+      # The total the page shows: every check except voided ones, so a
+      # voided check and the check that replaced it are not both counted.
+      # Planned, printed, issued and needs-replacement checks are included.
+      active_amount: rows.reject { |row| row[:status] == "voided" }.sum { |row| row[:amount] },
+      voided_count: rows.count { |row| row[:status] == "voided" },
       reconciled_count: rows.count { |row| row[:reconciliation_status] == "reconciled" },
       outstanding_count: rows.count { |row| row[:reconciliation_status] == "outstanding" },
       action_required_count: rows.count { |row| row[:reconciliation_status] == "action_required" },
