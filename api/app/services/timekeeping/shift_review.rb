@@ -768,17 +768,16 @@ module Timekeeping
         actual_corr = snapshot[:correction_revision]
         actual_dec = snapshot[:decision_number]
         if exp_corr != actual_corr || exp_dec != actual_dec || exp_token != snapshot[:revision_token]
-          raise ConflictError.new(
-            "stale_review_revision",
-            "This shift or its review evidence was updated. Refresh to inspect the latest evidence before saving.",
-            details: {
-              "current_correction_revision" => actual_corr,
-              "current_decision_number" => actual_dec,
-              "current_revision_token" => snapshot[:revision_token],
-              "expected_correction_revision" => exp_corr,
-              "expected_decision_number" => exp_dec,
-              "expected_revision_token" => exp_token
-            }
+          raise stale_review_conflict(
+            expected_correction_revision: exp_corr,
+            expected_decision_number: exp_dec,
+            expected_revision_token: exp_token,
+            current_correction_revision: actual_corr,
+            current_decision_number: actual_dec,
+            current_revision_token: snapshot[:revision_token],
+            latest_correction: latest_correction,
+            latest_decision: latest_decision,
+            timezone: shift.timezone
           )
         end
 
@@ -1421,17 +1420,16 @@ module Timekeeping
         actual_corr = snapshot[:correction_revision]
         actual_dec = snapshot[:decision_number]
         if exp_corr != actual_corr || exp_dec != actual_dec || exp_token != snapshot[:revision_token]
-          raise ConflictError.new(
-            "stale_review_revision",
-            "This shift or its review evidence was updated. Refresh to inspect the latest evidence before saving.",
-            details: {
-              "current_correction_revision" => actual_corr,
-              "current_decision_number" => actual_dec,
-              "current_revision_token" => snapshot[:revision_token],
-              "expected_correction_revision" => exp_corr,
-              "expected_decision_number" => exp_dec,
-              "expected_revision_token" => exp_token
-            }
+          raise stale_review_conflict(
+            expected_correction_revision: exp_corr,
+            expected_decision_number: exp_dec,
+            expected_revision_token: exp_token,
+            current_correction_revision: actual_corr,
+            current_decision_number: actual_dec,
+            current_revision_token: snapshot[:revision_token],
+            latest_correction: latest_correction,
+            latest_decision: latest_decision,
+            timezone: shift.timezone
           )
         end
 
@@ -2870,8 +2868,8 @@ module Timekeeping
       verb = status == "approved" ? "approved" : "sent back"
       raise ConflictError.new(
         "bulk_review_refused",
-        "Nothing was saved. #{refused.size} of #{rows.size} selected #{rows.size == 1 ? 'shift' : 'shifts'} can't be #{verb} right now. " \
-        "Refresh, then fix or unselect #{refused.size == 1 ? 'it' : 'them'} and try again.",
+        "Nothing was saved. #{refused.size} of #{rows.size} selected #{rows.size == 1 ? 'shift' : 'shifts'} can't be #{verb} as loaded. " \
+        "Refresh the list and check #{refused.size == 1 ? 'it' : 'them'} before trying again.",
         details: {
           "requested" => rows.size,
           "saved" => 0,
@@ -3505,6 +3503,59 @@ module Timekeeping
       }
     end
 
+    # A stale-revision refusal in plain words: what changed on the shift and, for an
+    # edit or a decision, who made it and when. Uses the rows the stale check already
+    # loaded, so it adds no query.
+    def stale_review_conflict(expected_correction_revision:, expected_decision_number:, expected_revision_token:,
+                              current_correction_revision:, current_decision_number:, current_revision_token:,
+                              latest_correction:, latest_decision:, timezone:)
+      change, actor, changed_at =
+        if expected_correction_revision != current_correction_revision && latest_correction
+          [ "times_edited", conflict_actor_name(latest_correction.actor_user_id), latest_correction.created_at ]
+        elsif expected_decision_number != current_decision_number && latest_decision
+          actor = latest_decision.auto_approval? ? "Auto-approval" : conflict_actor_name(latest_decision.actor_user_id)
+          [ latest_decision.batch_undo? ? "approval_undone" : "review_decision", actor, latest_decision.decided_at ]
+        else
+          [ "clock_details", nil, nil ]
+        end
+      zone = timezone.presence || "Pacific/Guam"
+      at = changed_at ? " at #{changed_at.in_time_zone(zone).strftime('%-l:%M %p')}" : ""
+      what =
+        case change
+        when "times_edited" then "#{actor || 'Another reviewer'} edited its times#{at}"
+        when "approval_undone" then "#{actor || 'Another reviewer'} undid its approval#{at}, so it is back in Waiting"
+        when "review_decision" then "#{actor || 'Another reviewer'} already reviewed it#{at}"
+        else "new clock, break or alert details came in"
+        end
+
+      ConflictError.new(
+        "stale_review_revision",
+        "This shift changed after you opened it: #{what}. Refresh the list to see the latest before saving.",
+        details: {
+          "change" => change,
+          "changed_by" => actor,
+          "changed_at" => changed_at&.utc&.iso8601,
+          "current_correction_revision" => current_correction_revision,
+          "current_decision_number" => current_decision_number,
+          "current_revision_token" => current_revision_token,
+          "expected_correction_revision" => expected_correction_revision,
+          "expected_decision_number" => expected_decision_number,
+          "expected_revision_token" => expected_revision_token
+        }
+      )
+    end
+
+    # Names in stale-review conflicts, read once per user for this service
+    # object, so a bulk refusal never looks up the same reviewer per row.
+    def conflict_actor_name(user_id)
+      return nil if user_id.blank?
+
+      @conflict_actor_names ||= {}
+      return @conflict_actor_names[user_id] if @conflict_actor_names.key?(user_id)
+
+      @conflict_actor_names[user_id] = User.where(id: user_id).pick(:name).presence
+    end
+
     def decision_actor_name(decision)
       return "System (auto-approval)" if decision.auto_approval?
 
@@ -3933,7 +3984,7 @@ module Timekeeping
           "unconfirmed_workweek" => full_policy_facts[:unconfirmed_workweek],
           "overtime_authorization_status" => current_ot_status,
           "compensable_regardless_of_ot_authorization" => true,
-          "notice" => "Known compensable worked time remains distinct from overtime authorization review."
+          "notice" => "All time worked is paid, even if the overtime is not approved."
         },
         "pay_policy" => {
           "workweek" => visible_policy_facts[:workweek],

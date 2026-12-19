@@ -47,7 +47,40 @@ describe('BulkReviewDialog', () => {
     await waitFor(() => expect(bulkDecide).toHaveBeenCalledTimes(2));
     expect(bulkDecide.mock.calls[1][0]).toEqual(bulkDecide.mock.calls[0][0]);
     expect(bulkDecide.mock.calls[0][0]).toMatchObject({ reason: 'Verified', review_status: 'approved' });
-    expect(await screen.findByText('1 saved, 0 already saved, 0 not saved.')).toBeTruthy();
+    expect(await screen.findByText('1 approved.')).toBeTruthy();
+  });
+
+  it('names what changed on a refused shift and offers Refresh list inside the dialog (row 13)', async () => {
+    const message = 'This shift changed after you opened it: Demo Reviewer edited its times at 2:41 PM. Refresh the list to see the latest before saving.';
+    const bulkDecide = vi.fn<BulkDecide>().mockRejectedValueOnce(new ApiError('Nothing was saved.', 409, undefined, {
+      code: 'bulk_review_refused',
+      refused: [{ shift_id: items[0].shift_id, code: 'stale_review_revision', message }],
+    }));
+    const onRefused = vi.fn();
+    const onRefreshList = vi.fn();
+    render(
+      <BulkReviewDialog open status="approved" items={items} bulkDecide={bulkDecide} onRefused={onRefused} onRefreshList={onRefreshList} onClose={() => {}} />,
+    );
+    submit('Verified');
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(onRefused).toHaveBeenCalledWith([{ shift_id: items[0].shift_id, label: items[0].label }]);
+    // The approve button gives way to Refresh list, so the same stale selection can't be sent again.
+    expect(screen.queryByRole('button', { name: 'Approve 1' })).toBeNull();
+    // Enter in the reason box can't resend it either: the box is locked and submitting does nothing.
+    const reasonBox = screen.getByLabelText('Bulk review reason') as HTMLInputElement;
+    expect(reasonBox.disabled).toBe(true);
+    fireEvent.submit(reasonBox.closest('form')!);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(bulkDecide).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh list' }));
+    expect(onRefreshList).toHaveBeenCalledTimes(1);
+  });
+
+  it('says in plain words when checked shifts are left out of Approve (row 15)', () => {
+    render(
+      <BulkReviewDialog open status="approved" items={items} skippedNote="1 already-approved shift won't be included in Approve." onClose={() => {}} />,
+    );
+    expect(screen.getByText("1 already-approved shift won't be included in Approve.")).toBeTruthy();
   });
 
   it('starts a new action key after any other refusal', async () => {
@@ -139,11 +172,16 @@ describe('ReviewBatchesPanel', () => {
       />,
     );
 
+    // Recent approvals opens as one short line; Show lists the batches.
+    const toggle = await screen.findByRole('button', { name: 'Show' });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: 'Undo batch' })).toBeNull();
+    fireEvent.click(toggle);
     fireEvent.click(await screen.findByRole('button', { name: 'Undo batch' }));
     fireEvent.change(screen.getByLabelText('Undo batch reason'), { target: { value: 'Recheck break times' } });
     fireEvent.click(screen.getByRole('button', { name: 'Confirm undo' }));
 
-    expect(await screen.findByText('2 returned to pending, 1 preserved.')).toBeTruthy();
+    expect(await screen.findByText('2 returned to waiting. 1 kept as it is, because it changed since.')).toBeTruthy();
     expect(screen.getByText('Ana Cruz · Fri, Dec 18')).toBeTruthy();
     expect(screen.getByText('Ben Diaz · Fri, Dec 18')).toBeTruthy();
     expect(screen.getByText('Shift #99')).toBeTruthy();

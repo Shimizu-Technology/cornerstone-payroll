@@ -224,6 +224,14 @@ function buildWorkspace(shifts: TimekeepingShiftReviewItem[]): TimekeepingReview
   };
 }
 
+/** Recent approvals opens collapsed to one line (row 46); this shows its list. */
+async function openRecentApprovals(): Promise<HTMLElement> {
+  const panel = await screen.findByTestId('recent-approvals');
+  const toggle = within(panel).getByRole('button', { name: /^(Show|Hide)$/ });
+  if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
+  return panel;
+}
+
 async function openDrawerFor(workerName: string, action?: 'Review' | 'Fix' | 'Details') {
   const escaped = workerName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const namePattern = action
@@ -3370,7 +3378,7 @@ describe('TimekeepingShiftReview', () => {
         reason: 'Verified weekly roster',
         items: [expect.objectContaining({ shift_id: '301' })],
       });
-      expect(await within(dialog).findByText('1 saved, 0 already saved, 0 not saved.')).toBeTruthy();
+      expect(await within(dialog).findByText('1 approved.')).toBeTruthy();
     });
 
     it('offers bulk approval and batch undo to company time supervisors but never period locks', async () => {
@@ -3437,7 +3445,7 @@ describe('TimekeepingShiftReview', () => {
       expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
       expect(screen.getByTestId('bulk-review-bar')).toBeTruthy();
       await waitFor(() => expect(supervisorApi.listBatches).toHaveBeenCalled());
-      expect(await screen.findByText(/Batch #42/)).toBeTruthy();
+      await openRecentApprovals();
       expect(screen.queryByText('Locked periods')).toBeNull();
       expect(timekeepingPeriodLocksApi.list).not.toHaveBeenCalled();
       expect(timekeepingReviewsApi.getWorkspace).not.toHaveBeenCalled();
@@ -3446,7 +3454,7 @@ describe('TimekeepingShiftReview', () => {
       const undoDialog = await screen.findByRole('dialog');
       fireEvent.change(within(undoDialog).getByLabelText('Undo batch reason'), { target: { value: 'Need to recheck meal breaks' } });
       fireEvent.click(within(undoDialog).getByRole('button', { name: 'Confirm undo' }));
-      expect(await within(undoDialog).findByText('1 returned to pending, 1 preserved.')).toBeTruthy();
+      expect(await within(undoDialog).findByText('1 returned to waiting. 1 kept as it is, because it changed since.')).toBeTruthy();
       expect(within(undoDialog).getByText(/Preserved newer decision \(#2: denied\) by Rita Reviewer/)).toBeTruthy();
       expect(supervisorApi.undoBatch).toHaveBeenCalledWith('42', expect.objectContaining({ reason: 'Need to recheck meal breaks' }));
     });
@@ -3488,6 +3496,129 @@ describe('TimekeepingShiftReview', () => {
       expect(within(refused).getByText(/Ben Diaz/)).toBeTruthy();
       expect(within(refused).getByText('This shift or its review evidence was updated.')).toBeTruthy();
       expect(within(refused).queryByText(/Ana Cruz/)).toBeNull();
+
+      // Refresh list sits in the dialog; the refresh unchecks the changed shift, keeps the other one
+      // checked, and says which shift to look at first.
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh list' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await waitFor(() => expect(api.getWorkspace).toHaveBeenCalledTimes(2));
+      const note = await screen.findByTestId('bulk-unchecked-note');
+      expect(note.textContent).toContain('Unchecked Ben Diaz');
+      expect(note.textContent).toContain('because it changed');
+      expect((screen.getByLabelText(/^Select Ben Diaz on/) as HTMLInputElement).checked).toBe(false);
+      expect((screen.getByLabelText(/^Select Ana Cruz on/) as HTMLInputElement).checked).toBe(true);
+      expect(within(screen.getByTestId('shift-row-102')).getByText('Changed, check first')).toBeTruthy();
+    });
+
+    describe('the "Unchecked ... because it changed" note after a refused bulk approval (row 14)', () => {
+      const ana = () => buildShift();
+      const ben = (overrides: Partial<TimekeepingShiftReviewItem> = {}) =>
+        buildCleanWaitingShift({ id: '102', employee: { id: 11, full_name: 'Ben Diaz', status: 'active' }, ...overrides });
+
+      async function refuseBenAndRefresh(api: { getWorkspace: ReturnType<typeof vi.fn> }) {
+        const bulkBar = await screen.findByTestId('bulk-review-bar');
+        fireEvent.click(within(bulkBar).getByLabelText('Select every eligible shift on this page'));
+        fireEvent.click(within(bulkBar).getByRole('button', { name: 'Approve selected' }));
+        const dialog = await screen.findByRole('dialog');
+        fireEvent.change(within(dialog).getByLabelText('Bulk review reason'), { target: { value: 'Verified' } });
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Approve 2' }));
+        await within(dialog).findByText(/Nothing was saved/);
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh list' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        await waitFor(() => expect(api.getWorkspace).toHaveBeenCalledTimes(2));
+        return screen.findByTestId('bulk-unchecked-note');
+      }
+
+      function apiWith(workspaces: TimekeepingShiftReviewItem[][]) {
+        const getWorkspace = vi.fn();
+        workspaces.forEach((shifts, index) => {
+          const value = { ...buildWorkspace(shifts), review_batches_available: true };
+          if (index === workspaces.length - 1) getWorkspace.mockResolvedValue(value);
+          else getWorkspace.mockResolvedValueOnce(value);
+        });
+        return {
+          getWorkspace,
+          getShiftDetail: vi.fn().mockResolvedValue({ shift: ben() }),
+          createDecision: vi.fn().mockResolvedValue({
+            decision: { id: '9', review_status: 'approved', decision_number: 1 },
+            shift: ben({ current_review_status: 'approved' }),
+          }),
+          createCorrection: vi.fn(),
+          attestException: vi.fn(),
+          bulkDecide: vi.fn().mockRejectedValue(new ApiError('Nothing was saved.', 409, undefined, {
+            code: 'bulk_review_refused', requested: 2, saved: 0,
+            refused: [{ shift_id: '102', code: 'stale_review_revision', message: 'This shift changed after you opened it.' }],
+          })),
+          listBatches: vi.fn().mockResolvedValue({ batches: [] }),
+          undoBatch: vi.fn(),
+        };
+      }
+
+      it('goes away once the changed shift is quick-approved', async () => {
+        const api = apiWith([[ana(), ben()]]);
+        render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} />);
+        await refuseBenAndRefresh(api);
+        fireEvent.click(screen.getByRole('button', { name: "Approve Ben Diaz's shift" }));
+        await waitFor(() => expect(screen.queryByTestId('bulk-unchecked-note')).toBeNull());
+        expect(within(screen.getByTestId('shift-row-102')).queryByText('Changed, check first')).toBeNull();
+      });
+
+      it('goes away once the changed shift is opened to check it', async () => {
+        const api = apiWith([[ana(), ben()]]);
+        render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} />);
+        await refuseBenAndRefresh(api);
+        const row = screen.getByTestId('shift-row-102');
+        const open = within(row).getAllByRole('button').find((button) => /Ben Diaz's shift$/.test(button.getAttribute('aria-label') ?? '')
+          && !(button.getAttribute('aria-label') ?? '').startsWith('Approve '));
+        fireEvent.click(open!);
+        await waitFor(() => expect(screen.queryByTestId('bulk-unchecked-note')).toBeNull());
+      });
+
+      it('goes away once Select every eligible shift checks it again', async () => {
+        const api = apiWith([[ana(), ben()]]);
+        render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} />);
+        await refuseBenAndRefresh(api);
+        const bulkBar = screen.getByTestId('bulk-review-bar');
+        const selectAll = within(bulkBar).getByLabelText('Select every eligible shift on this page') as HTMLInputElement;
+        expect(selectAll.checked).toBe(false);
+        fireEvent.click(selectAll);
+        expect((screen.getByLabelText(/^Select Ben Diaz on/) as HTMLInputElement).checked).toBe(true);
+        expect(screen.queryByTestId('bulk-unchecked-note')).toBeNull();
+      });
+
+      it('drops a shift another reviewer decided by the next reload', async () => {
+        const api = apiWith([[ana(), ben()], [ana(), ben()], [ana(), ben({ current_review_status: 'approved' })]]);
+        render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} />);
+        expect((await refuseBenAndRefresh(api)).textContent).toContain('Unchecked Ben Diaz');
+        fireEvent.click(screen.getByRole('button', { name: /^Refresh/ }));
+        await waitFor(() => expect(api.getWorkspace).toHaveBeenCalledTimes(3));
+        await waitFor(() => expect(screen.queryByTestId('bulk-unchecked-note')).toBeNull());
+      });
+    });
+
+    it('says when a checked, already-approved shift is left out of Approve (row 15)', async () => {
+      const waiting = buildShift();
+      const approved = buildShift({ id: '103', current_review_status: 'approved', employee: { id: 12, full_name: 'Cal Reyes', status: 'active' } });
+      const api = {
+        getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([waiting, approved]), review_batches_available: true }),
+        getShiftDetail: vi.fn().mockResolvedValue({ shift: waiting }),
+        createDecision: vi.fn(),
+        createCorrection: vi.fn(),
+        attestException: vi.fn(),
+        bulkDecide: vi.fn(),
+        listBatches: vi.fn().mockResolvedValue({ batches: [] }),
+        undoBatch: vi.fn(),
+      };
+      render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} />);
+      await screen.findByTestId('bulk-review-bar');
+      fireEvent.click(screen.getByLabelText(/^Select Ana Cruz on/));
+      fireEvent.click(screen.getByLabelText(/^Select Cal Reyes on/));
+      expect((await screen.findByTestId('bulk-approve-skip-note')).textContent)
+        .toBe("1 already-approved shift won't be included in Approve.");
+      fireEvent.click(screen.getByRole('button', { name: 'Approve selected' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(within(dialog).getByText("1 already-approved shift won't be included in Approve.")).toBeTruthy();
+      expect(within(dialog).getByRole('button', { name: 'Approve 1' })).toBeTruthy();
     });
 
     describe('cutoff card refresh', () => {
@@ -3595,12 +3726,49 @@ describe('TimekeepingShiftReview', () => {
         fireEvent.click(await within(dialog).findByRole('button', { name: 'Done' }));
         await waitFor(() => expect(cutoffApi.get).toHaveBeenCalledTimes(2));
 
+        await openRecentApprovals();
         fireEvent.click(within(await screen.findByLabelText('Recent approval batches')).getByRole('button', { name: 'Undo' }));
         dialog = await screen.findByRole('dialog');
         fireEvent.change(within(dialog).getByLabelText('Undo batch reason'), { target: { value: 'Check again' } });
         fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm undo' }));
         fireEvent.click(await within(dialog).findByRole('button', { name: 'Done' }));
         await waitFor(() => expect(cutoffApi.get).toHaveBeenCalledTimes(3));
+      });
+
+      it('recounts on the Refresh button (row 17)', async () => {
+        const { api, cutoffApi } = await setup();
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+        await waitFor(() => expect(cutoffApi.get).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(api.getWorkspace).toHaveBeenCalledTimes(2));
+      });
+
+      it('recounts after a worker change request is applied (row 17)', async () => {
+        const shift = buildCleanWaitingShift();
+        const request = {
+          id: '55', shift_id: shift.id, employee_id: '10', worker_name: 'Ana Cruz', status: 'pending' as const,
+          reason: 'Left early', original: { clocked_in_at: '2026-12-04T22:00:00Z', clocked_out_at: '2026-12-05T02:00:00Z' },
+          requested_clocked_in_at: '2026-12-04T22:00:00Z', requested_clocked_out_at: '2026-12-05T01:30:00Z',
+          requested_unpaid_break_seconds: null, requested_at: '2026-12-06T00:00:00Z', decided_at: null,
+          decided_by_name: null, decision_reason: null,
+          source_revision: { correction_revision: 0, decision_number: 0, revision_token: 'tok-1' },
+        };
+        const api = {
+          getWorkspace: vi.fn().mockResolvedValue({ ...buildWorkspace([shift]), cutoff_controls_enabled: true }),
+          getShiftDetail: vi.fn().mockResolvedValue({ shift }),
+          createDecision: vi.fn(),
+          createCorrection: vi.fn(),
+          attestException: vi.fn(),
+          listChangeRequests: vi.fn().mockResolvedValue({ status: 'pending', can_decide: true, requests: [request] }),
+          approveChangeRequest: vi.fn().mockResolvedValue({ change_request: { ...request, status: 'approved' }, shift }),
+          rejectChangeRequest: vi.fn(),
+        };
+        const cutoffApi = { get: vi.fn().mockResolvedValue({ enabled: false }), acknowledge: vi.fn(), change: vi.fn() };
+        render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} cutoffApi={cutoffApi} />);
+        await waitFor(() => expect(cutoffApi.get).toHaveBeenCalledTimes(1));
+        fireEvent.click(await screen.findByRole('button', { name: 'Approve change' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Apply change' }));
+        await waitFor(() => expect(api.approveChangeRequest).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(cutoffApi.get).toHaveBeenCalledTimes(2));
       });
 
       it('recounts after a saved time edit and after a drawer send-back', async () => {
@@ -3663,7 +3831,7 @@ describe('TimekeepingShiftReview', () => {
       fireEvent.change(within(notice).getByLabelText('Undo approval reason'), { target: { value: 'Wrong worker' } });
       fireEvent.click(within(notice).getByRole('button', { name: 'Confirm undo' }));
       await waitFor(() => expect(api.undoBatch).toHaveBeenCalledWith('77', expect.objectContaining({ reason: 'Wrong worker' })));
-      expect(await within(notice).findByText(/is back in pending review/)).toBeTruthy();
+      expect(await within(notice).findByText(/is back in Waiting/)).toBeTruthy();
     });
 
     it('shows the undo notice or the saved toast, never both', async () => {
@@ -3789,7 +3957,7 @@ describe('TimekeepingShiftReview', () => {
       };
       render(<TimekeepingShiftReview audience="supervisor" reviewsApi={mixed as never} />);
       expect(await screen.findByTestId('shift-row-101')).toBeTruthy();
-      expect(await screen.findByText(/Batch #7/)).toBeTruthy();
+      await openRecentApprovals();
       cleanup();
 
       const onlyNull = {
@@ -3819,7 +3987,7 @@ describe('TimekeepingShiftReview', () => {
         listBatches: vi.fn().mockResolvedValue({ batches: [batch] }),
       };
       render(<TimekeepingShiftReview audience="supervisor" reviewsApi={listOnly as never} />);
-      expect(await screen.findByText(/Batch #9/)).toBeTruthy();
+      await openRecentApprovals();
       expect(screen.queryByRole('button', { name: 'Undo batch' })).toBeNull();
       const before = listOnly.listBatches.mock.calls.length;
 
@@ -4031,7 +4199,7 @@ describe('TimekeepingShiftReview', () => {
 
       expect(await screen.findByText('Ana Cruz')).toBeTruthy();
       const chipRow = screen.getByTestId('review-filter-chips');
-      expect(within(chipRow).getByRole('button', { name: /^Needs review/ }).getAttribute('aria-pressed')).toBe('true');
+      expect(within(chipRow).getByRole('button', { name: /^To do/ }).getAttribute('aria-pressed')).toBe('true');
       expect((screen.getByLabelText('Filter by flag') as HTMLSelectElement).value).toBe('missing_category');
       expect(timekeepingReviewsApi.getWorkspace).toHaveBeenCalledWith(
         expect.objectContaining({ status: 'needs_review', flag: 'missing_category' }),
@@ -4209,12 +4377,13 @@ describe('TimekeepingShiftReview', () => {
       });
 
       render(<TimekeepingShiftReview />);
+      await openRecentApprovals();
       fireEvent.click(await screen.findByRole('button', { name: 'Undo batch' }));
       const undoDialog = await screen.findByRole('dialog');
       fireEvent.change(within(undoDialog).getByLabelText('Undo batch reason'), { target: { value: 'Recheck hours' } });
       fireEvent.click(within(undoDialog).getByRole('button', { name: 'Confirm undo' }));
 
-      expect(await within(undoDialog).findByText('1 returned to pending, 1 preserved.')).toBeTruthy();
+      expect(await within(undoDialog).findByText('1 returned to waiting. 1 kept as it is, because it changed since.')).toBeTruthy();
       expect(within(undoDialog).getByText('Ana Cruz · Fri, Dec 18')).toBeTruthy();
       expect(within(undoDialog).queryByText('Shift #101')).toBeNull();
       expect(within(undoDialog).getByText('Shift #999')).toBeTruthy();
@@ -4282,5 +4451,27 @@ describe('TimekeepingShiftReview', () => {
       const sendBackBtn = within(bulkBar).getByRole('button', { name: 'Send back for a fix' }) as HTMLButtonElement;
       expect(sendBackBtn.disabled).toBe(false);
     });
+  });
+});
+
+describe('still clocked in banner (row 19)', () => {
+  afterEach(() => cleanup());
+
+  it('names everyone still clocked in, not just the first', async () => {
+    const working = (id: string, name: string, employeeId: number) =>
+      buildShift({ id, status: 'working', employee: { id: employeeId, full_name: name, status: 'active' } });
+    const shifts = [working('301', 'Ana Cruz', 31), working('302', 'Ben Santos', 32), working('303', 'Cal Reyes', 33)];
+    const api = {
+      getWorkspace: vi.fn().mockResolvedValue(buildWorkspace(shifts)),
+      getShiftDetail: vi.fn().mockResolvedValue({ shift: shifts[0] }),
+      createDecision: vi.fn(),
+      createCorrection: vi.fn(),
+      attestException: vi.fn(),
+    };
+    const cutoffApi = { get: vi.fn().mockResolvedValue({ enabled: false }), acknowledge: vi.fn(), change: vi.fn() };
+    render(<TimekeepingShiftReview audience="supervisor" reviewsApi={api} cutoffApi={cutoffApi} />);
+    const names = await screen.findByTestId('still-clocked-in-names');
+    expect(names.textContent).toContain('Ana Cruz, Ben Santos and Cal Reyes');
+    expect(names.textContent).toContain('are still clocked in');
   });
 });

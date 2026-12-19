@@ -872,6 +872,10 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(response.parsed_body["refused"]).to match([
         { "shift_id" => s_stale.to_s, "code" => "stale_review_revision", "message" => a_string_including("Refresh") }
       ])
+      # No edit or decision is newer, so it says the clock details changed, never "review evidence".
+      expect(response.parsed_body["refused"].first["message"]).to eq(
+        "This shift changed after you opened it: new clock, break or alert details came in. Refresh the list to see the latest before saving."
+      )
       current_token = shift_detail(s_stale, user: org_admin)["source_revision"]["revision_token"]
       expect(refusal_body).not_to include(current_token)
       expect(refusal_body).not_to include("review_group_id")
@@ -937,6 +941,15 @@ RSpec.describe "Timekeeping ordinary-shift auto-approval and reversible review b
       expect(response).to have_http_status(:ok), response.body
       expect(response.parsed_body["results"].sole).to include("shift_id" => s1.to_s, "outcome" => "reverted")
       expect(shift_detail(s1)["current_review_status"]).to eq("pending")
+
+      # A reviewer still holding the pre-approval revision is told the approval was undone, not "already reviewed".
+      stale_params = JSON.parse(first_params).merge("action_key" => "single-1-stale").to_json
+      post "/api/v1/admin/timekeeping_reviews/shifts/#{s1}/decisions", params: stale_params, headers: staff_headers(org_admin)
+      expect(response).to have_http_status(:conflict), response.body
+      expect(response.parsed_body).to include("code" => "stale_review_revision", "change" => "approval_undone", "changed_by" => org_admin.name)
+      expect(response.parsed_body["error"]).to start_with("This shift changed after you opened it: #{org_admin.name} undid its approval at ")
+      expect(response.parsed_body["error"]).to include("so it is back in Waiting")
+      expect(response.parsed_body["error"]).not_to include("already reviewed")
 
       post "/api/v1/admin/timekeeping_reviews/shifts/#{s2}/decisions",
         params: bulk_item(s2).except(:shift_id).merge(action_key: "single-2", review_status: "approved").to_json,

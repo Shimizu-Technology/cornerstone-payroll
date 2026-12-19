@@ -10,6 +10,7 @@ import {
   formatCutoffPeriod,
   formatCutoffTime,
   newCutoffRequestId,
+  timeZoneLabel,
   toZonedLocalInput,
   zonedLocalToIso,
   type CutoffAction,
@@ -193,7 +194,7 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }:
     // The chosen wall time in the cutoff's own zone, with that date's offset (DST included).
     const cutoffIso = action === 'change' ? zonedLocalToIso(cutoffAt, cutoff.time_zone) : undefined;
     if (action === 'change' && !cutoffIso) {
-      setError(`Choose a time that exists in ${cutoff.time_zone}.`);
+      setError(`Choose a time that exists in ${timeZoneLabel(cutoff.time_zone)}.`);
       return;
     }
     setSaving(true);
@@ -234,7 +235,7 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }:
               <p className="text-sm text-neutral-700">
                 {formatCutoffPeriod(cutoff.period)} {cutoff.state === 'locked' ? 'cutoff passed' : 'cutoff is'}{' '}
                 <span className="font-medium">{formatCutoffTime(cutoff.cutoff_at, cutoff.time_zone)}</span>{' '}
-                <span className="text-neutral-500">({cutoff.time_zone})</span>
+                <span className="text-neutral-500">({timeZoneLabel(cutoff.time_zone, cutoff.cutoff_at)})</span>
               </p>
             ) : (
               <p className="text-sm text-neutral-700">No open pay period has a cutoff yet. Check the pay schedule.</p>
@@ -313,7 +314,7 @@ export function TimekeepingCutoffPanel({ cutoffApi, enabled, refreshToken = 0 }:
                   {action === 'change' && cutoff.window && (
                     <Input
                       type="datetime-local"
-                      label={`New cutoff (${cutoff.time_zone})`}
+                      label={`New cutoff (${timeZoneLabel(cutoff.time_zone)})`}
                       required
                       value={cutoffAt}
                       min={toZonedLocalInput(cutoff.window.earliest_at, cutoff.time_zone)}

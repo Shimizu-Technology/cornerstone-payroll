@@ -233,7 +233,8 @@ for (const viewport of VIEWPORTS) {
       });
 
       await page.goto('/companies/1/timekeeping-review');
-      await expect(page.getByText(/Batch #14/)).toBeVisible();
+      // Recent approvals opens as one line; Show lists the batches.
+      await page.getByTestId('recent-approvals').getByRole('button', { name: 'Show' }).click();
       await page.getByRole('button', { name: 'Undo batch' }).click();
 
       const dialog = page.getByRole('dialog');

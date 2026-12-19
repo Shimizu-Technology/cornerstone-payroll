@@ -20,7 +20,10 @@ module Api
                 name: company.name,
                 demo: company.demo?,
                 leave_requests_available: Timekeeping::LeaveRequests.available?(company),
-                today_available: Timekeeping::TodayAttention.available?(company)
+                today_available: Timekeeping::TodayAttention.available?(company),
+                # Pay stub links: the shell asks for pay stub requests only where this is on, so a
+                # company with them off never sees a refused (404) call.
+                statements_available: WorkerStatements.available?(company)
               }
             end,
             employee_app_url: employee_app_url,

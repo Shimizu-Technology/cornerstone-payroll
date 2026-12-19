@@ -377,6 +377,11 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
       expect(response.parsed_body).to include("code" => "bulk_review_refused", "requested" => 5, "saved" => 0)
       refused = response.parsed_body["refused"].to_h { |row| [ row["shift_id"], row["code"] ] }
       expect(refused).to eq(second => "stale_review_revision", bens => "review_group_unauthorized", raes => "self_review_forbidden")
+      # The refusal says, in plain words, what changed and who changed it (row 13).
+      stale_message = response.parsed_body["refused"].find { |row| row["shift_id"] == second }["message"]
+      expect(stale_message).to start_with("This shift changed after you opened it: #{org_admin.name} edited its times at ")
+      expect(stale_message).to end_with("Refresh the list to see the latest before saving.")
+      expect(stale_message).not_to include("evidence")
       TenantScope.with_company(demo_company.id) do
         expect(TimekeepingShiftReviewDecision.where(company_id: demo_company.id, shift_id: [ first, third ])).to be_empty
       end
@@ -397,7 +402,9 @@ RSpec.describe "Timekeeping stuck time, bulk review and period locks", type: :re
       decide(second, "approved", "Looks right", items[1].except(:shift_id))
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include("code" => "stale_review_revision", "current_correction_revision" => 1,
-        "expected_revision_token" => items[1][:expected_revision_token])
+        "expected_revision_token" => items[1][:expected_revision_token], "change" => "times_edited",
+        "changed_by" => org_admin.name)
+      expect(Time.iso8601(response.parsed_body["changed_at"])).to be_within(5.minutes).of(Time.current)
       TenantScope.with_company(demo_company.id) do
         expect(TimekeepingShiftReviewDecision.where(company_id: demo_company.id, shift_id: second)).to be_empty
         decision = TimekeepingShiftReviewDecision.find_by!(company_id: demo_company.id, shift_id: first)

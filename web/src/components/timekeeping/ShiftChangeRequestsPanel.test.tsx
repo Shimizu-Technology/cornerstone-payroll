@@ -226,4 +226,16 @@ describe('ShiftChangeRequestsPanel (AP-6)', () => {
       expect(document.activeElement).toBe(otherField);
     });
   });
+  it('says "Shift updated" with the new times after a change is applied, never internal wording', async () => {
+    const api = mockApi(true);
+    const onDecided = vi.fn();
+    render(<ShiftChangeRequestsPanel reviewsApi={asApi(api)} onDecided={onDecided} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Approve change' }));
+    await user.click(screen.getByRole('button', { name: 'Apply change' }));
+    const notice = await screen.findByText(/^Shift updated for Demo Worker: /);
+    expect(notice.textContent).toMatch(/–/);
+    expect(screen.queryByText(/as a correction/)).toBeNull();
+    expect(onDecided).toHaveBeenCalled();
+  });
 });

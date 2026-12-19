@@ -23,7 +23,7 @@ import { KioskSettingsCard } from './timekeeping-kiosks/KioskSettingsCard';
 import { KioskWorkersPanel } from './timekeeping-kiosks/KioskWorkersPanel';
 import { PinSlipsDialog } from './timekeeping-kiosks/PinSlipsDialog';
 import { UnsavedActionsPanel } from './timekeeping-kiosks/UnsavedActionsPanel';
-import { devicePause, errorText, isConflict, pinsMayHaveChanged, type KioskToastTone } from './timekeeping-kiosks/kiosk-admin';
+import { devicePause, errorText, isConflict, isManagerLock, pinsMayHaveChanged, type KioskToastTone } from './timekeeping-kiosks/kiosk-admin';
 
 type KioskTab = 'devices' | 'workers' | 'settings' | 'unsaved';
 const TABS: KioskTab[] = ['devices', 'workers', 'settings', 'unsaved'];
@@ -351,10 +351,19 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
   const activeSites = workspace.sites.filter((s) => s.status === 'active');
   const moduleOpen = workspace.module_open;
   const now = new Date();
-  const pausedCount = workspace.devices.filter((device) => devicePause(device, workspace.company_lock, now)).length;
+  const devicePauses = workspace.devices
+    .map((device) => devicePause(device, workspace.company_lock, now))
+    .filter((pause): pause is NonNullable<typeof pause> => pause !== null);
+  // A manager's Lock all is "locked"; "paused" is kept for wrong-PIN pauses only.
+  const lockedCount = devicePauses.filter((pause) => isManagerLock(pause)).length;
+  const pausedCount = devicePauses.length - lockedCount;
+  const devicesBadgeLabel = [
+    lockedCount > 0 ? `${lockedCount} locked` : '',
+    pausedCount > 0 ? `${pausedCount} paused` : '',
+  ].filter(Boolean).join(', ');
   const openCount = workspace.unsaved_open_count;
-  const tabLabels: Record<KioskTab, { label: string; count?: number; tone?: 'danger' | 'neutral' }> = {
-    devices: { label: 'Time clocks', count: pausedCount || undefined, tone: 'danger' },
+  const tabLabels: Record<KioskTab, { label: string; count?: number; countLabel?: string; tone?: 'danger' | 'neutral' }> = {
+    devices: { label: 'Time clocks', count: devicePauses.length || undefined, countLabel: devicesBadgeLabel, tone: 'danger' },
     workers: { label: 'Workers' },
     settings: { label: 'Settings' },
     unsaved: { label: 'Didn’t save', count: openCount || undefined, tone: 'danger' },
@@ -379,7 +388,7 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
       {/* One horizontal row that scrolls instead of wrapping (UI-01). */}
       <div role="tablist" aria-label="Site kiosks sections" data-scroll-row className="-mx-4 flex flex-nowrap gap-1 overflow-x-auto border-b border-neutral-200 px-4 sm:mx-0 sm:px-0">
         {TABS.map((key) => {
-          const { label, count } = tabLabels[key];
+          const { label, count, countLabel } = tabLabels[key];
           const selected = tab === key;
           return (
             <button
@@ -396,10 +405,12 @@ function KiosksPage({ audience = 'staff' }: ManagementProps) {
               {count !== undefined && (
                 <span
                   data-testid={`kiosk-tab-count-${key}`}
-                  aria-label={key === 'unsaved' ? `${count} open` : `${count} paused`}
+                  aria-label={key === 'unsaved' ? `${count} open` : countLabel || `${count} paused`}
+                  title={key === 'unsaved' ? `${count} open` : countLabel || `${count} paused`}
                   className="inline-flex min-w-5 items-center justify-center rounded-full bg-red-600 px-1.5 text-xs font-semibold text-white"
                 >
-                  {count}
+                  {/* A manager lock reads "1 locked" on the tab itself, never a bare count that looks like a PIN pause. */}
+                  {key === 'devices' && lockedCount > 0 ? countLabel : count}
                 </span>
               )}
             </button>
