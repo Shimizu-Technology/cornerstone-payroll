@@ -862,6 +862,13 @@ export function ChecksPayments() {
       setConfirmingDeleteId(null);
       setChecks(prev => prev.filter(c => c.id !== check.id));
       setLinkedCheck(previous => (previous?.id === check.id ? null : previous));
+      // Deleting the payment a link (or a create) opened closes that link:
+      // it is gone on purpose, so nothing reads it again or says it's missing.
+      if (focusedPaymentIdRef.current === check.id) {
+        focusedPaymentIdRef.current = null;
+        setCreatedPaymentId(null);
+        setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('payment'); return next; }, { replace: true });
+      }
       refreshRegister();
       await Promise.all([refreshAfterChange(), loadLiabilities()]);
     } catch (err) {
