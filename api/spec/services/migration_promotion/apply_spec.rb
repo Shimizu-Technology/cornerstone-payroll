@@ -407,6 +407,9 @@ RSpec.describe MigrationPromotion::Apply do
         ApplicationRecord.transaction { sync! }
       end.to raise_error(KeyError)
       expect(target_contractor.reload.ssn_encrypted).to eq("000-31-0001")
+      expect(target_business.reload.contractor_ein).to eq("00-0003101")
+      expect(target_employee.reload.last_name).to eq("Existing")
+      expect(target_company.employees.where(first_name: "New", last_name: "Employee")).to be_empty
       expect(EmployeeTaxIdHistory.count).to eq(0)
     end
 
