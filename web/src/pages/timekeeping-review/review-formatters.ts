@@ -7,6 +7,7 @@ import type {
   TimekeepingShiftExceptionItem,
   TimekeepingShiftReviewItem,
 } from '@/services/timekeeping-reviews';
+import { sameLocalSecond } from '@/lib/long-break-correction';
 
 export const QUALIFYING_UNPAID_MEAL_SECONDS = 30 * 60;
 
@@ -326,6 +327,44 @@ export function formatGuamDateTime(iso: string): string {
     minute: '2-digit',
     second: '2-digit',
   })} ChST`;
+}
+
+export interface WorkerEnteredStop {
+  statedAt: string;
+  recordedAt: string;
+  /** "2:43 PM", or "8:01 AM on Sun, Dec 6" when it was entered on another Guam day. */
+  recordedLabel: string;
+}
+
+/** The stop time the worker entered themselves ("I stopped earlier"), or null for a live clock-out. */
+export function workerEnteredStop(shift: TimekeepingShiftReviewItem): WorkerEnteredStop | null {
+  const punch = shift.punches.find((row) => row.punch_type === 'clock_out' && row.worker_entered_at);
+  if (!punch?.worker_entered_at) return null;
+  const recordedAt = punch.worker_entered_at;
+  const guamDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Pacific/Guam' });
+  const time = formatGuamClockTime(recordedAt);
+  const day = guamDay(recordedAt);
+  return {
+    statedAt: punch.occurred_at,
+    recordedAt,
+    recordedLabel: day === guamDay(punch.occurred_at) ? time : `${time} on ${formatGuamWorkDate(day)}`,
+  };
+}
+
+/** Whether the shift still ends at the time the worker entered, not at a reviewer's correction. */
+export function endsAtWorkerEnteredStop(shift: TimekeepingShiftReviewItem, stop: WorkerEnteredStop): boolean {
+  const end = shift.effective.clocked_out_at;
+  return end !== null && new Date(end).getTime() === new Date(stop.statedAt).getTime();
+}
+
+/** Whether a datetime-local value is a different time from the recorded one. */
+export function isClockInputChanged(value: string, recordedIso: string | null): boolean {
+  return !sameLocalSecond(value, toGuamLocalInput(recordedIso));
+}
+
+/** Whether a break-minutes value differs from the whole minutes the form started with. */
+export function isBreakInputChanged(value: string, recordedSeconds: number): boolean {
+  return parseValidBreakMinutes(value) !== parseValidBreakMinutes(formatBreakMinutesInput(recordedSeconds));
 }
 
 export function decisionReasonRequired(

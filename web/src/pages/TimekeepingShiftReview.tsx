@@ -17,6 +17,7 @@ import { ApiError } from '@/services/api';
 import {
   initialRealBreakDrafts,
   previewLongBreakCorrection,
+  realBreakDraftsChanged,
   type RealBreakDrafts,
 } from '@/lib/long-break-correction';
 import {
@@ -54,6 +55,7 @@ import {
   breakMinutesToSeconds,
   canOneClickApprove,
   decisionReasonRequired,
+  endsAtWorkerEnteredStop,
   exceptionTypeLabel,
   findPendingSplitPairedShiftId,
   formatBreakMinutesInput,
@@ -64,7 +66,9 @@ import {
   fromGuamLocalInput,
   humanizeStatus,
   isBulkApproveEligible,
+  isBreakInputChanged,
   isBulkReviewEligible,
+  isClockInputChanged,
   isShiftStillClockedIn,
   OT_STATUS_LABEL,
   parseValidBreakMinutes,
@@ -75,6 +79,7 @@ import {
   shiftSourceLabel,
   toGuamLocalInput,
   workerDisplayName,
+  workerEnteredStop,
   workerInitials,
 } from './timekeeping-review/review-formatters';
 
@@ -317,16 +322,16 @@ function TimekeepingShiftReviewContent({
   const [corrClockOut, setCorrClockOut] = useState('');
   const [corrPaidBreakMins, setCorrPaidBreakMins] = useState('0');
   const [corrUnpaidBreakMins, setCorrUnpaidBreakMins] = useState('0');
-  const [corrClockInEdited, setCorrClockInEdited] = useState(false);
-  const [corrClockOutEdited, setCorrClockOutEdited] = useState(false);
-  const [corrPaidBreakEdited, setCorrPaidBreakEdited] = useState(false);
-  const [corrUnpaidBreakEdited, setCorrUnpaidBreakEdited] = useState(false);
+  const [corrClockInTouched, setCorrClockInTouched] = useState(false);
+  const [corrClockOutTouched, setCorrClockOutTouched] = useState(false);
+  const [corrPaidBreakTouched, setCorrPaidBreakTouched] = useState(false);
+  const [corrUnpaidBreakTouched, setCorrUnpaidBreakTouched] = useState(false);
   // Time in a saved hours export is corrected only on the reviewer's confirmation; the server says when it applies.
   const [corrExportRequired, setCorrExportRequired] = useState(false);
   const [corrExportConfirmed, setCorrExportConfirmed] = useState(false);
   const [realBreakDrafts, setRealBreakDrafts] = useState<RealBreakDrafts>({});
   // Shown under the save-times button in reserved space, so feedback never moves the button (UI-07).
-  const [correctionStatus, setCorrectionStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
+  const [correctionStatus, setCorrectionStatus] = useState<string | null>(null);
 
   // Exception attestation form state
   const [attestType, setAttestType] = useState<'meal_waiver' | 'split_shift_emergency'>('meal_waiver');
@@ -416,10 +421,10 @@ function TimekeepingShiftReviewContent({
     setCorrClockOut(toGuamLocalInput(shift.effective.clocked_out_at));
     setCorrPaidBreakMins(formatBreakMinutesInput(shift.effective.paid_break_seconds));
     setCorrUnpaidBreakMins(formatBreakMinutesInput(shift.effective.unpaid_break_seconds));
-    setCorrClockInEdited(false);
-    setCorrClockOutEdited(false);
-    setCorrPaidBreakEdited(false);
-    setCorrUnpaidBreakEdited(false);
+    setCorrClockInTouched(false);
+    setCorrClockOutTouched(false);
+    setCorrPaidBreakTouched(false);
+    setCorrUnpaidBreakTouched(false);
     setCorrExportRequired(false);
     setCorrExportConfirmed(false);
     setRealBreakDrafts(initialRealBreakDrafts(shift));
@@ -776,6 +781,25 @@ function TimekeepingShiftReviewContent({
     }
   };
 
+  // A field counts as edited only while its value differs from the shift's current one, so typing
+  // a note, or putting a time back, is never sent as a time edit.
+  const realBreaksChanged = Boolean(selectedShift && realBreakDraftsChanged(selectedShift, realBreakDrafts));
+  const corrClockInEdited = Boolean(
+    selectedShift && corrClockInTouched && isClockInputChanged(corrClockIn, selectedShift.effective.clocked_in_at),
+  );
+  const corrClockOutEdited = Boolean(
+    selectedShift && corrClockOutTouched && isClockInputChanged(corrClockOut, selectedShift.effective.clocked_out_at),
+  );
+  // While real breaks change, the totals are recomputed, so a typed total stands even if it equals the old one.
+  const corrPaidBreakEdited = Boolean(
+    selectedShift && corrPaidBreakTouched
+      && (realBreaksChanged || isBreakInputChanged(corrPaidBreakMins, selectedShift.effective.paid_break_seconds)),
+  );
+  const corrUnpaidBreakEdited = Boolean(
+    selectedShift && corrUnpaidBreakTouched
+      && (realBreaksChanged || isBreakInputChanged(corrUnpaidBreakMins, selectedShift.effective.unpaid_break_seconds)),
+  );
+
   // The exact recorded clock time (microseconds kept) until the reviewer edits the field.
   const exactClockIso = (shift: TimekeepingShiftReviewItem, which: 'in' | 'out'): string => {
     const recorded = which === 'in' ? shift.effective.clocked_in_at : shift.effective.clocked_out_at;
@@ -786,16 +810,15 @@ function TimekeepingShiftReviewContent({
   const buildCorrectionPreview = (shift: TimekeepingShiftReviewItem) =>
     previewLongBreakCorrection({
       shift,
-      drafts: realBreakDrafts,
+      drafts: realBreaksChanged ? realBreakDrafts : initialRealBreakDrafts(shift),
       clockInIso: exactClockIso(shift, 'in'),
       clockOutIso: exactClockIso(shift, 'out'),
       paidOverrideSeconds: corrPaidBreakEdited ? breakMinutesToSeconds(corrPaidBreakMins) : null,
       unpaidOverrideSeconds: corrUnpaidBreakEdited ? breakMinutesToSeconds(corrUnpaidBreakMins) : null,
     });
 
-  const hasRealBreakTouched = Object.values(realBreakDrafts).some((draft) => draft.touched);
   const hasTimeEdits =
-    corrClockInEdited || corrClockOutEdited || corrPaidBreakEdited || corrUnpaidBreakEdited || hasRealBreakTouched;
+    corrClockInEdited || corrClockOutEdited || corrPaidBreakEdited || corrUnpaidBreakEdited || realBreaksChanged;
   const hasDecisionEdits = decisionStatusEdited || otStatusEdited || decisionReason.trim().length > 0;
   const hasAttestEdits = attestReason.trim().length > 0 || attestEvidence.trim().length > 0;
   const isDrawerDirty = drawerOpen && (hasTimeEdits || hasDecisionEdits || hasAttestEdits);
@@ -843,10 +866,7 @@ function TimekeepingShiftReviewContent({
       !preview.usingRealBreaks
       && (parseValidBreakMinutes(corrPaidBreakMins) === null || parseValidBreakMinutes(corrUnpaidBreakMins) === null)
     ) {
-      setCorrectionStatus({
-        tone: 'error',
-        message: 'Break minutes must be 0 or greater.',
-      });
+      setError('Break minutes must be 0 or greater.');
       return null;
     }
 
@@ -906,10 +926,7 @@ function TimekeepingShiftReviewContent({
       setSelectedShift(res.shift);
       hydrateFormsFromShift(res.shift);
       updateShiftInWorkspace(res.shift);
-      setCorrectionStatus({
-        tone: 'success',
-        message: `Saved time edits (edit #${res.correction.revision_number}). Original punch stays in history.`,
-      });
+      setCorrectionStatus(`Saved time edits (edit #${res.correction.revision_number}). Original punch stays in history.`);
       return res.shift;
     } catch (err) {
       if (targetSeq !== selectionSeqRef.current || selectedShiftIdRef.current !== targetShift.id) return null;
@@ -930,10 +947,7 @@ function TimekeepingShiftReviewContent({
         setCorrExportRequired(true);
         setError(`${err instanceof Error ? err.message : 'This time is in a saved export.'} Tick the box below the note, then save again.`);
       } else {
-        setCorrectionStatus({
-          tone: 'error',
-          message: err instanceof Error ? err.message : 'Failed to save shift time edits.',
-        });
+        setError(err instanceof Error ? err.message : 'Failed to save shift time edits.');
       }
       return null;
     }
@@ -943,7 +957,7 @@ function TimekeepingShiftReviewContent({
     if (!selectedShift || !decisionReason.trim() || !corrClockIn || !corrClockOut) return;
     if (refreshBlockedShiftId === selectedShift.id) return;
     if (staleCorrectionDraft && staleCorrectionDraft.shiftId === selectedShift.id) return;
-    if (hasInvalidBreakMinutes) return;
+    if (hasInvalidBreakMinutes || !hasTimeEdits) return;
 
     const targetShift = selectedShift;
     const targetSeq = selectionSeqRef.current;
@@ -1163,19 +1177,19 @@ function TimekeepingShiftReviewContent({
     if (!staleCorrectionDraft || !selectedShift || staleCorrectionDraft.shiftId !== selectedShift.id) return;
     if (staleCorrectionDraft.clockInEdited) {
       setCorrClockIn(staleCorrectionDraft.clockIn);
-      setCorrClockInEdited(true);
+      setCorrClockInTouched(true);
     }
     if (staleCorrectionDraft.clockOutEdited) {
       setCorrClockOut(staleCorrectionDraft.clockOut);
-      setCorrClockOutEdited(true);
+      setCorrClockOutTouched(true);
     }
     if (staleCorrectionDraft.paidBreakEdited) {
       setCorrPaidBreakMins(staleCorrectionDraft.paidBreakMins);
-      setCorrPaidBreakEdited(true);
+      setCorrPaidBreakTouched(true);
     }
     if (staleCorrectionDraft.unpaidBreakEdited) {
       setCorrUnpaidBreakMins(staleCorrectionDraft.unpaidBreakMins);
-      setCorrUnpaidBreakEdited(true);
+      setCorrUnpaidBreakTouched(true);
     }
     setRealBreakDrafts((current) => {
       const next = { ...current };
@@ -1189,7 +1203,8 @@ function TimekeepingShiftReviewContent({
     setConflictMessage('');
   };
 
-  const resetPriorOtApprovalOnTimeEdit = () => {
+  const handleTimeFieldEdit = () => {
+    setError('');
     // Changing shift times invalidates an earlier decision's OT approval until explicitly re-selected in this session.
     if (!otStatusEdited && otStatus === 'approved') {
       setOtStatus('pending');
@@ -1197,7 +1212,7 @@ function TimekeepingShiftReviewContent({
   };
 
   const updateRealBreak = (sourceBreakId: string, change: Partial<RealBreakDrafts[string]>) => {
-    resetPriorOtApprovalOnTimeEdit();
+    handleTimeFieldEdit();
     setRealBreakDrafts((current) => ({
       ...current,
       [sourceBreakId]: {
@@ -1870,6 +1885,7 @@ function TimekeepingShiftReviewContent({
                   const name = workerDisplayName(shift);
                   const stillClockedIn = isShiftStillClockedIn(shift);
                   const needsAttn = shiftNeedsAttention(shift);
+                  const enteredStop = workerEnteredStop(shift);
                   const canQuickApprove = canOneClickApprove(shift);
                   const isApproving = approvingShiftIds.has(shift.id);
                   const drawerActionLabel =
@@ -1968,6 +1984,14 @@ function TimekeepingShiftReviewContent({
                                   : shift.effective.clocked_out_at
                                     ? formatGuamClockTime(shift.effective.clocked_out_at)
                                     : humanizeStatus(shift.status)}
+                                {enteredStop && endsAtWorkerEnteredStop(shift, enteredStop) && (
+                                  <span
+                                    className="mt-0.5 block text-xs font-medium text-warning-800"
+                                    data-testid="shift-row-worker-entered-stop"
+                                  >
+                                    Worker-entered stop time (recorded at {enteredStop.recordedLabel})
+                                  </span>
+                                )}
                               </p>
 
                               <p className="text-xs text-neutral-500">
@@ -2121,16 +2145,21 @@ function TimekeepingShiftReviewContent({
         }}
         decisionStatus={decisionStatus}
         onDecisionStatusChange={(status) => {
+          setError('');
           setDecisionStatus(status);
           setDecisionStatusEdited(true);
         }}
         otStatus={otStatus}
         onOtStatusChange={(status) => {
+          setError('');
           setOtStatus(status);
           setOtStatusEdited(true);
         }}
         decisionReason={decisionReason}
-        onDecisionReasonChange={setDecisionReason}
+        onDecisionReasonChange={(value) => {
+          setError('');
+          setDecisionReason(value);
+        }}
         isDecisionReasonRequired={isDecisionReasonRequired}
         isDecisionSubmitDisabled={isDecisionSubmitDisabled}
         onDecisionSubmit={(e) => void handleDecisionSubmit(e)}
@@ -2144,24 +2173,24 @@ function TimekeepingShiftReviewContent({
         unpaidBreakError={unpaidBreakError}
         hasTimeEdits={hasTimeEdits}
         onCorrClockInChange={(value) => {
-          resetPriorOtApprovalOnTimeEdit();
+          handleTimeFieldEdit();
           setCorrClockIn(value);
-          setCorrClockInEdited(true);
+          setCorrClockInTouched(true);
         }}
         onCorrClockOutChange={(value) => {
-          resetPriorOtApprovalOnTimeEdit();
+          handleTimeFieldEdit();
           setCorrClockOut(value);
-          setCorrClockOutEdited(true);
+          setCorrClockOutTouched(true);
         }}
         onCorrPaidBreakChange={(value) => {
-          resetPriorOtApprovalOnTimeEdit();
+          handleTimeFieldEdit();
           setCorrPaidBreakMins(value);
-          setCorrPaidBreakEdited(true);
+          setCorrPaidBreakTouched(true);
         }}
         onCorrUnpaidBreakChange={(value) => {
-          resetPriorOtApprovalOnTimeEdit();
+          handleTimeFieldEdit();
           setCorrUnpaidBreakMins(value);
-          setCorrUnpaidBreakEdited(true);
+          setCorrUnpaidBreakTouched(true);
         }}
         realBreakDrafts={realBreakDrafts}
         onUpdateRealBreak={updateRealBreak}
@@ -2183,11 +2212,11 @@ function TimekeepingShiftReviewContent({
         attestWorkDate={attestWorkDate}
         onAttestWorkDateChange={setAttestWorkDate}
         attestRelatedShiftId={attestRelatedShiftId}
-        onAttestRelatedShiftIdChange={setAttestRelatedShiftId}
+        onAttestRelatedShiftIdChange={(value) => { setError(''); setAttestRelatedShiftId(value); }}
         attestReason={attestReason}
-        onAttestReasonChange={setAttestReason}
+        onAttestReasonChange={(value) => { setError(''); setAttestReason(value); }}
         attestEvidence={attestEvidence}
-        onAttestEvidenceChange={setAttestEvidence}
+        onAttestEvidenceChange={(value) => { setError(''); setAttestEvidence(value); }}
         onAttestSubmit={(e) => void handleAttestSubmit(e)}
         canCorrectLocked={canCorrectLocked}
         lockAcknowledged={lockAcknowledged}

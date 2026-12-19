@@ -70,6 +70,12 @@ export function isoFromGuamLocalInput(local: string): string {
   return /T\d{2}:\d{2}$/.test(local) ? `${local}:00+10:00` : `${local}+10:00`;
 }
 
+/** Same datetime-local second; browsers may write 18:00:00 as "18:00" or "18:00:00.000". */
+export function sameLocalSecond(a: string, b: string): boolean {
+  const normalize = (local: string) => (/T\d{2}:\d{2}$/.test(local) ? `${local}:00` : local.replace(/\.0+$/, ''));
+  return normalize(a) === normalize(b);
+}
+
 function wholeSecond(micros: number): number {
   return Math.floor(micros / 1_000_000);
 }
@@ -91,6 +97,21 @@ export function initialRealBreakDrafts(shift: TimekeepingShiftReviewItem): RealB
       touched: false,
     }];
   }));
+}
+
+/** Whether any real-break row now differs from what is saved; switching one on and off again does not count. */
+export function realBreakDraftsChanged(shift: TimekeepingShiftReviewItem, drafts: RealBreakDrafts): boolean {
+  const initial = initialRealBreakDrafts(shift);
+  return Object.entries(drafts).some(([id, draft]) => {
+    const start = initial[id];
+    if (!draft.touched || !start) return false;
+    if (draft.enabled !== start.enabled) return true;
+    return draft.enabled && (
+      !sameLocalSecond(draft.start, start.start)
+      || !sameLocalSecond(draft.end, start.end)
+      || draft.reliefBasis !== start.reliefBasis
+    );
+  });
 }
 
 interface CandidateRow {

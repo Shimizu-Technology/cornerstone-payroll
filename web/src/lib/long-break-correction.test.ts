@@ -7,6 +7,7 @@ import {
   microsFromIso,
   previewLongBreakCorrection,
   type RealBreakDraft,
+  realBreakDraftsChanged,
 } from '@/lib/long-break-correction';
 import type { TimekeepingShiftReviewItem } from '@/services/timekeeping-reviews';
 
@@ -60,6 +61,19 @@ function draft(change: Partial<RealBreakDraft> = {}): RealBreakDraft {
     startEdited: false, endEdited: false, reliefBasis: 'confirmed_with_worker', touched: true, ...change,
   };
 }
+
+describe('realBreakDraftsChanged', () => {
+  it('counts a real difference, not a switch turned on and off again', () => {
+    const shift = overnightShift();
+    const initial = initialRealBreakDrafts(shift);
+    const [id] = Object.keys(initial);
+    const change = (over: Partial<RealBreakDraft>) => ({ ...initial, [id]: { ...initial[id], touched: true, ...over } });
+    expect(realBreakDraftsChanged(shift, initial)).toBe(false);
+    expect(realBreakDraftsChanged(shift, change({ enabled: false, end: '2026-12-08T00:15:00' }))).toBe(initial[id].enabled);
+    expect(realBreakDraftsChanged(shift, change({}))).toBe(false);
+    expect(realBreakDraftsChanged(shift, change({ enabled: !initial[id].enabled }))).toBe(true);
+  });
+});
 
 describe('long-break correction preview', () => {
   it('reads every microsecond and shows whole seconds in the inputs', () => {
