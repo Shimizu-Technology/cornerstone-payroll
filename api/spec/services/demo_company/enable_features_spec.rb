@@ -524,7 +524,7 @@ RSpec.describe DemoCompany::EnableFeatures, :rls do
         expect(RemittanceSettlement.count).to eq(0)
       end
       TenantScope.with_company(kitchen.id) do
-        expect(CompanyModuleSwitch.count).to eq(15)
+        expect(CompanyModuleSwitch.count).to eq(described_class.ordered_demo_switch_keys.size)
         expect(W4CeremonyVersion.count).to eq(2)
       end
     end
