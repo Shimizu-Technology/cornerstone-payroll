@@ -1540,16 +1540,19 @@ module Timekeeping
         )
         if overlapping
           overlap_details = {}
+          overlap_message = "This overlaps another shift for this worker."
+          # Another review group's shift stays private: no time, date or ID.
           if self.class.shift_accessible_to_reviewer?(
             shift: overlapping,
             assigned_group_ids: assigned_group_ids,
             allow_unassigned: client_manager_company_scope?
           )
             overlap_details["conflicting_shift_id"] = overlapping.id.to_s
+            overlap_message = overlap_refusal_message(overlapping, work_date: in_cal[:work_date], now: now)
           end
           raise ConflictError.new(
             "overlapping_shift",
-            "The corrected interval overlaps another shift for this worker.",
+            overlap_message,
             details: overlap_details
           )
         end
@@ -2397,6 +2400,17 @@ module Timekeeping
         .includes(:work_choice_record)
         .order(:id)
         .first
+    end
+
+    # Names the shift in the way by the start time it counts with now, a
+    # reviewer's correction included. Only for a shift this reviewer can open.
+    def overlap_refusal_message(overlapping, work_date:, now:)
+      latest_correction = overlapping.corrections.where(company_id: overlapping.company_id).latest_first.first
+      effective = effective_shift_values(overlapping, latest_correction, now: now)
+      zone = overlapping.timezone.presence || PayrollBusinessClock::TIME_ZONE
+      started = effective[:clocked_in_at].in_time_zone(zone).strftime("%-I:%M %p")
+      started = "#{effective[:clock_in_work_date].strftime('%b %-d')}, #{started}" if effective[:clock_in_work_date] != work_date
+      "This overlaps their #{'active ' if effective[:clocked_out_at].nil?}#{started} shift."
     end
 
     def preload_historical_assignments(company_id, subject_ids)

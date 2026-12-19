@@ -268,6 +268,7 @@ export function previewLongBreakCorrection({
 
 /** "4 h 35 min", "45 min", "0 min": durations in words, never decimals. */
 export function formatDurationWords(seconds: number): string {
+  if (seconds > 0 && seconds < 60) return '< 1 min';
   const totalMinutes = Math.floor(Math.max(seconds, 0) / 60);
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;

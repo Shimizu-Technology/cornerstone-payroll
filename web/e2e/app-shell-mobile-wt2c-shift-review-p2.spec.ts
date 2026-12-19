@@ -15,7 +15,7 @@ const VIEWPORTS = [
   { width: 1280, height: 900 },
 ];
 const EVIDENCE_DIR = '../docs/evidence/wt2c-shift-review-p2';
-const OVERLAP = 'The corrected interval overlaps another shift for this worker.';
+const OVERLAP = 'This overlaps their 7:15 PM shift.';
 
 const stoppedEarlierShift = {
   ...cleanWaitingShift,

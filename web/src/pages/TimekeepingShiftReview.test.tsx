@@ -338,7 +338,7 @@ describe('TimekeepingShiftReview', () => {
         },
       ],
     });
-    expect(formatShiftBreakSummary(nearThirtyShift)).toBe('Meal break · Paid (under 30 min, 29m 59s)');
+    expect(formatShiftBreakSummary(nearThirtyShift)).toBe('Meal break · Paid (under 30 min, 29m)');
 
     // Corrected paid break totals do not assume break type is "rest"
     const correctedShift = buildCleanWaitingShift({
@@ -2250,7 +2250,7 @@ describe('TimekeepingShiftReview', () => {
   });
 
   describe('Dec 19 walkthrough fixes (WT2-C)', () => {
-    const OVERLAP = 'The corrected interval overlaps another shift for this worker.';
+    const OVERLAP = 'This overlaps their 7:15 PM shift.';
 
     async function open(shift: TimekeepingShiftReviewItem) {
       vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
@@ -2335,11 +2335,11 @@ describe('TimekeepingShiftReview', () => {
 
       set(dialog, 'Unpaid meal (minutes)', '45');
       expect(saveTimes(dialog).disabled).toBe(false);
-      set(dialog, 'Unpaid meal (minutes)', '31.001');
+      set(dialog, 'Unpaid meal (minutes)', '30.001');
       expect(saveTimes(dialog).disabled).toBe(true);
       set(dialog, 'Unpaid meal (minutes)', '');
       expect(saveTimes(dialog).disabled).toBe(false);
-      set(dialog, 'Unpaid meal (minutes)', '31');
+      set(dialog, 'Unpaid meal (minutes)', '30');
       expect(saveTimes(dialog).disabled).toBe(true);
 
       // With nothing changed, approving saves the note with the decision and no time edit.
@@ -4213,9 +4213,9 @@ describe('TimekeepingShiftReview', () => {
       vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
       vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
       vi.mocked(timekeepingReviewsApi.createCorrection).mockRejectedValueOnce(
-        new ApiError('The corrected interval overlaps another shift for this worker.', 409, undefined, {
+        new ApiError('This overlaps their 7:15 PM shift.', 409, undefined, {
           code: 'overlapping_shift',
-          error: 'The corrected interval overlaps another shift for this worker.',
+          error: 'This overlaps their 7:15 PM shift.',
         }),
       );
 
@@ -4229,7 +4229,7 @@ describe('TimekeepingShiftReview', () => {
       fireEvent.click(within(dialog).getByRole('button', { name: 'Save & approve' }));
 
       // Shows plain inline error alert inside the drawer
-      expect(await within(dialog).findByText('The corrected interval overlaps another shift for this worker.')).toBeTruthy();
+      expect(await within(dialog).findByText('This overlaps their 7:15 PM shift.')).toBeTruthy();
 
       // Must NOT treat overlapping_shift as a stale-shift conflict or discard the reviewer's draft
       expect(within(dialog).queryByText(/updated while you were reviewing it/i)).toBeNull();

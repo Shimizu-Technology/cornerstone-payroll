@@ -111,6 +111,25 @@ describe('the badge on a finished shift', () => {
   });
 });
 
+describe('the long-day badge', () => {
+  it.each([
+    [false, false, 'Long day (over 14h)'],
+    [true, false, 'Long day (over 14h)'],
+    [false, true, 'Long-day note saved'],
+    [true, true, 'Long-day note saved'],
+  ])('overnight %s, note saved %s: %s', async (overnight, noted, label) => {
+    show([shift({ policy_summary: {
+      split_shift_exceeds_14_hours: true, overnight_split_shift: overnight, split_shift_emergency_recorded: noted, workday_meal_waivers: {},
+    } })]);
+    const list = await screen.findByRole('list', { name: 'Recent shifts' });
+    expect(within(list).getByText(label)).toBeTruthy();
+    expect(list.textContent).not.toMatch(/split|>14h/i);
+    await userEvent.setup().click(within(list).getByRole('button', { name: 'Add a skipped-meal or long-day note' }));
+    await userEvent.setup().selectOptions(within(list).getByLabelText('What is this about?'), 'split_shift_emergency');
+    expect(within(list).getByLabelText('An emergency needed me to work shifts spread over more than 14 hours')).toBeTruthy();
+  });
+});
+
 describe('where the next clock-in starts', () => {
   const picked = async (): Promise<{ site: string; category: string | null }> => {
     const site = await screen.findByRole('combobox', { name: 'Site' }) as HTMLSelectElement;

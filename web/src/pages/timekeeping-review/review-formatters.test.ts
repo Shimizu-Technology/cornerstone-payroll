@@ -9,6 +9,7 @@ import {
   isBulkApproveEligible,
   isBulkReviewEligible,
   stillClockedInNames,
+  wholeBreakMinutes,
   workerAvatarTone,
   workerInitials,
 } from './review-formatters';
@@ -16,13 +17,13 @@ import {
 describe('recorded meal minimum', () => {
   const lunch = { break_type: 'unpaid_meal', paid: true, duration_seconds: 2699, qualifying_unpaid_meal: false, minimum_unpaid_meal_seconds: 2700 };
 
-  it('uses the original minimum and keeps the exact short duration in the summary', () => {
+  it('uses the original minimum and never rounds a short meal up to it in the summary', () => {
     expect(formatBreakLabel(lunch)).toBe('Meal break · Paid (under 45 min)');
     const shift = {
       effective: { corrected: false },
       breaks: [{ ...lunch, status: 'completed', ended_at: '2026-12-13T08:44:59Z' }],
     } as TimekeepingShiftReviewItem;
-    expect(formatShiftBreakSummary(shift)).toBe('Meal break · Paid (under 45 min, 44m 59s)');
+    expect(formatShiftBreakSummary(shift)).toBe('Meal break · Paid (under 45 min, 44m)');
     expect(formatBreakLabel({ ...lunch, duration_seconds: 2700 })).toBe('Meal break · Paid');
     expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: undefined, duration_seconds: 1799 })).toBe('Meal break · Paid (under 30 min)');
   });
@@ -33,24 +34,58 @@ describe('isBreakInputChanged', () => {
     expect(isBreakInputChanged('30', 1800)).toBe(false);
     expect(isBreakInputChanged('30.001', 1800)).toBe(false);
     expect(isBreakInputChanged('31', 1800)).toBe(true);
-    // 1845 s shows as 31: neither the shown minutes nor the exact recorded time is a change.
-    expect(isBreakInputChanged('31', 1845)).toBe(false);
+    // 1845 s shows as 30: neither the shown minutes nor the exact recorded time is a change.
+    expect(isBreakInputChanged('30', 1845)).toBe(false);
     expect(isBreakInputChanged('30.75', 1845)).toBe(false);
-    expect(isBreakInputChanged('30', 1845)).toBe(true);
+    expect(isBreakInputChanged('31', 1845)).toBe(true);
     expect(isBreakInputChanged('', 0)).toBe(false);
     expect(isBreakInputChanged('-5', 0)).toBe(true);
   });
 });
 
 describe('formatBreakMinutesInput', () => {
-  it('rounds fractional seconds to clean whole minutes instead of raw decimals', () => {
+  it('shows whole completed minutes, the same as the card, instead of raw decimals', () => {
     expect(formatBreakMinutesInput(2123)).toBe('35'); // 35.3833 min
     expect(formatBreakMinutesInput(23)).toBe('0'); // 0.3833 min
     expect(formatBreakMinutesInput(1800)).toBe('30');
-    expect(formatBreakMinutesInput(1830)).toBe('31');
+    expect(formatBreakMinutesInput(1830)).toBe('30');
+    expect(formatBreakMinutesInput(1900)).toBe('31');
     expect(formatBreakMinutesInput(0)).toBe('0');
     expect(formatBreakMinutesInput(-10)).toBe('0');
     expect(formatBreakMinutesInput(Number.NaN)).toBe('0');
+  });
+});
+
+describe('break minutes match the phone and the time clock', () => {
+  const lunch = (seconds: number) => ({
+    effective: { corrected: false },
+    breaks: [{
+      break_type: 'unpaid_meal', status: 'completed', ended_at: '2026-12-07T12:31:40Z', paid: false, qualifying_unpaid_meal: true,
+      duration_seconds: seconds,
+    }],
+  }) as TimekeepingShiftReviewItem;
+  const corrected = (unpaid: number, paid: number) => ({
+    effective: { corrected: true, unpaid_break_seconds: unpaid, paid_break_seconds: paid }, breaks: [],
+  }) as unknown as TimekeepingShiftReviewItem;
+
+  it('shows 31 min 40 sec as 31m, recorded or corrected', () => {
+    expect(wholeBreakMinutes(1900)).toBe('31');
+    expect(formatShiftBreakSummary(lunch(1900))).toBe('Meal break · Unpaid · Qualifying unpaid meal (31m)');
+    expect(formatShiftBreakSummary(corrected(1900, 0))).toBe('31m unpaid meal');
+    expect(formatShiftBreakSummary(corrected(1900, 1199))).toBe('31m unpaid meal · 19m paid breaks');
+  });
+
+  it('shows a break under a minute as < 1m instead of 0m or nothing', () => {
+    expect(formatShiftBreakSummary(lunch(40))).toBe('Meal break · Unpaid · Qualifying unpaid meal (< 1m)');
+    expect(formatShiftBreakSummary(corrected(40, 0))).toBe('< 1m unpaid meal');
+    expect(formatShiftBreakSummary(corrected(0, 40))).toBe('< 1m paid breaks');
+    const short = lunch(40);
+    short.breaks[0].paid = true;
+    expect(formatShiftBreakSummary(short)).toBe('Meal break · Paid (under 30 min, < 1m)');
+    expect(wholeBreakMinutes(59.9)).toBe('< 1');
+    expect(wholeBreakMinutes(60)).toBe('1');
+    expect(wholeBreakMinutes(0)).toBe('0');
+    expect(formatShiftBreakSummary(corrected(0, 0))).toBe('No breaks recorded');
   });
 });
 

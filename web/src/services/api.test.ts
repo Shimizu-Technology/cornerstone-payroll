@@ -783,7 +783,7 @@ describe('actionable API errors', () => {
     expect(apiErrorMessage({ code: 'sign_up_accepted', error: message }, 409)).toBe(message);
   });
   it('keeps non-stale shift-review 409 refusals plain without appending a reload hint', () => {
-    const overlap = 'The corrected interval overlaps another shift for this worker.';
+    const overlap = 'This overlaps their 7:15 PM shift.';
     expect(apiErrorMessage({ code: 'overlapping_shift', error: overlap }, 409)).toBe(overlap);
     expect(apiErrorMessage({ code: 'period_locked', error: 'This shift is in a locked period.' }, 409)).toBe(
       'This shift is in a locked period.',

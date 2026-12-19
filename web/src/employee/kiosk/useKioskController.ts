@@ -57,6 +57,7 @@ import {
 } from './state';
 import { INPUT_LOCK_MS } from './tapGuard';
 import { deadlineFromServer, monotonicNow, serverNowMs, SLEEP_GAP_MS, useSleepGap } from './timers';
+import { activeShiftPaidSeconds } from './view';
 
 export const HEARTBEAT_MS = 5 * 60_000;
 export const HEARTBEAT_RETRY_MS = 10_000;
@@ -1108,9 +1109,10 @@ export function useKioskController({
   const clockOut = useCallback(() => {
     const w = workerNow(modelRef.current);
     if (!w || w.worker.status !== 'working') return;
-    // A shift under 1 hour gets its own step before saving (4.21); the server's clock-in time decides.
+    // A shift under 1 paid hour gets its own step before saving (4.21); the server's times decide.
+    // Only from `working`: clocking out from a break goes through endBreak and its meal question.
     const inMs = isoMs(w.worker.active_shift?.clocked_in_at);
-    if (!w.s.shiftCheck && inMs !== null && w.serverMs !== null && w.serverMs - inMs < SHORT_SHIFT_MS) {
+    if (!w.s.shiftCheck && inMs !== null && w.serverMs !== null && activeShiftPaidSeconds(w.worker, w.serverMs) * 1000 < SHORT_SHIFT_MS) {
       send({ type: 'SHOW_VIEW', view: 'shortCheck' });
       return;
     }

@@ -207,6 +207,12 @@ export const WORKERS = {
     work_switch: { current_work_category: { id: '41', name: 'Prep' }, segment_started_at: '2026-12-07T07:29:00+10:00', min_segment_seconds: 60 },
     stop_earlier: { earliest_stop_at: '2026-12-07T08:30:00.000000+10:00' },
   },
+  // 36 min on the clock with a 31 min 40 sec unpaid meal ended: 4 paid minutes.
+  shortAfterMeal: {
+    status: 'working',
+    active_shift: shift('2026-12-07T08:24:00+10:00', { ended_unpaid_break_seconds: 1_900 }),
+    hours_summary: { today_date: '2026-12-07', week_start_date: '2026-12-06', today_completed_seconds: 0, week_completed_seconds: 0 },
+  },
   // Two jobs only, so the button names the other one; and the same worker seconds after clocking in.
   twoJobsEarly: {
     status: 'working',

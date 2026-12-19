@@ -266,10 +266,13 @@ export function formatBreakLabel(
   return `${humanizeStatus(type)} · ${shiftBreak.paid ? 'Paid' : 'Unpaid'}`;
 }
 
-function formatShortMealDuration(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const remSecs = seconds % 60;
-  return remSecs === 0 ? `${mins}m` : `${mins}m ${remSecs}s`;
+/**
+ * Break length in whole completed minutes, the rule the worker's phone and the time clock use, so
+ * 31 min 40 sec is 31 everywhere. A break under a minute reads "< 1", never 0.
+ */
+export function wholeBreakMinutes(seconds: number): string {
+  if (seconds > 0 && seconds < 60) return '< 1';
+  return String(Math.max(0, Math.floor(seconds / 60)));
 }
 
 export function formatShiftBreakSummary(shift: TimekeepingShiftReviewItem): string {
@@ -282,20 +285,19 @@ export function formatShiftBreakSummary(shift: TimekeepingShiftReviewItem): stri
       const minimum = shiftBreak.minimum_unpaid_meal_seconds ?? QUALIFYING_UNPAID_MEAL_SECONDS;
       const isMeal = shiftBreak.break_type === 'unpaid_meal' || shiftBreak.break_type === 'meal';
       if (isMeal && shiftBreak.paid && shiftBreak.duration_seconds !== null && seconds < minimum) {
-        return `Meal break · Paid (under ${minimum / 60} min, ${formatShortMealDuration(seconds)})`;
+        return `Meal break · Paid (under ${minimum / 60} min, ${wholeBreakMinutes(seconds)}m)`;
       }
-      const mins = Math.round(seconds / 60);
-      return mins > 0 ? `${formatBreakLabel(shiftBreak)} (${mins}m)` : formatBreakLabel(shiftBreak);
+      return seconds > 0 ? `${formatBreakLabel(shiftBreak)} (${wholeBreakMinutes(seconds)}m)` : formatBreakLabel(shiftBreak);
     });
     return labels.join(' · ');
   }
 
   const parts: string[] = [];
   if (shift.effective.unpaid_break_seconds > 0) {
-    parts.push(`${Math.round(shift.effective.unpaid_break_seconds / 60)}m unpaid meal`);
+    parts.push(`${wholeBreakMinutes(shift.effective.unpaid_break_seconds)}m unpaid meal`);
   }
   if (shift.effective.paid_break_seconds > 0) {
-    parts.push(`${Math.round(shift.effective.paid_break_seconds / 60)}m paid breaks`);
+    parts.push(`${wholeBreakMinutes(shift.effective.paid_break_seconds)}m paid breaks`);
   }
   return parts.length > 0 ? parts.join(' · ') : 'No breaks recorded';
 }
@@ -320,7 +322,7 @@ export function fromGuamLocalInput(localValue: string): string {
 
 export function formatBreakMinutesInput(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '0';
-  return String(Math.round(seconds / 60));
+  return String(Math.floor(seconds / 60));
 }
 
 export function parseValidBreakMinutes(raw: string): number | null {

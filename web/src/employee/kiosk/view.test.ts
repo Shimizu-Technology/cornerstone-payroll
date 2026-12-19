@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { KioskShiftSummary, KioskWorker } from '../kiosk-api';
-import { endedUnpaidBreakSeconds, sinceLine, tilesPerPage, workerHoursTotals } from './view';
+import type { WorkerState } from './state';
+import { activeShiftPaidSeconds, endedUnpaidBreakSeconds, shortShiftLength, sinceLine, tilesPerPage, workerHoursTotals } from './view';
 
 describe('tilesPerPage (4.7)', () => {
   const base = { phone: false, shortPhone: false, leaving: false, notice: false };
@@ -103,6 +104,27 @@ describe('workerHoursTotals and sinceLine leave out unpaid meals (Dec 19 QA)', (
       active_break: { id: '93', break_type: 'paid_rest', started_at: '2026-12-07T08:21:00+10:00' },
     });
     expect(workerHoursTotals(resting, now)).toEqual({ today: '1 h 31 min', week: '2 h 31 min' });
+  });
+
+  it.each([
+    ['36 min with a 31 min 40 sec meal', 36 * 60, 1_900, '4 min', '0:04:20'],
+    ['70 min with a 35 min meal', 70 * 60, 35 * 60, '35 min', '0:35:00'],
+    ['95 min with a 30 min meal', 95 * 60, 30 * 60, '1 h 5 min', '1:05:00'],
+    ['more meal than shift never goes below zero', 60, 120, '0 min', '0:00:00'],
+  ])('the short-shift length, Today and the running time agree: %s', (_name, elapsed, meal, length, live) => {
+    const clockedInAt = new Date(now - elapsed * 1000).toISOString();
+    const w = worker({ active_shift: shift({ clocked_in_at: clockedInAt, ended_unpaid_break_seconds: meal }) });
+    const state = { session: { data: { worker: w } } } as unknown as WorkerState;
+    expect(activeShiftPaidSeconds(w, now)).toBe(Math.max(0, elapsed - meal));
+    expect(shortShiftLength(state, now)).toBe(length);
+    expect(workerHoursTotals(w, now)?.today).toBe(length);
+    expect(sinceLine(clockedInAt, now, 'Pacific/Guam', endedUnpaidBreakSeconds(w))).toContain(live);
+  });
+
+  it('reads 0 paid seconds with no server time, no shift, or clocked out', () => {
+    expect(activeShiftPaidSeconds(worker({}), null)).toBe(0);
+    expect(activeShiftPaidSeconds(worker({ active_shift: null }), now)).toBe(0);
+    expect(activeShiftPaidSeconds(worker({ status: 'clocked_out' }), now)).toBe(0);
   });
 
   it('ignores the field once the worker is clocked out', () => {
