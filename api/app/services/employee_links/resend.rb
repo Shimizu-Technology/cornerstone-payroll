@@ -88,13 +88,29 @@ module EmployeeLinks
 
     # Every refusal that doesn't depend on Clerk, before Clerk's invitation
     # or phone sign-up is closed: a refused resend leaves both as they
-    # were. The routing runs here unlocked and its writes roll back; the
-    # locked run is the one that counts.
+    # were. The link and employee are checked first, then the new invite's
+    # routing (run here unlocked; its writes roll back) and its delivery.
+    # The locked run is the one that counts.
     def check_before_clerk!(employee)
+      @link.reload
+      check_link_state!(employee.reload)
+      check_routing!(employee)
+      check_delivery!(employee)
+    end
+
+    def check_link_state!(employee)
       raise Error, "Only an open invite can be resent" unless @link.invited?
       raise Error, "Only active employees can be invited" unless employee.active?
+    end
 
-      check_routing!(employee)
+    # The demo recipient rule Credentials.issue applies to an emailed
+    # invite. It writes nothing when the address may be sent to; a refusal
+    # is recorded once, here, as it would have been there.
+    def check_delivery!(employee)
+      return unless @delivery == "email"
+      return if DemoOutbound.permit?(company: @link.company, email: employee.email, channel: "employee_link_invite")
+
+      raise Error, Company::DEMO_RECIPIENT_REFUSED_MESSAGE
     end
 
     def check_routing!(employee)

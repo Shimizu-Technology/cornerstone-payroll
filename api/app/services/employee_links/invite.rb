@@ -155,12 +155,14 @@ module EmployeeLinks
 
       login = earlier.find { |candidate| usable_login?(candidate) }
       if login
-        # An emailed invite here would go to an address no earlier login
-        # uses (one that does was routed above), and a login finishes it
-        # only by signing in with the email on file
-        # (EmployeeLinks.claim_email_refusal). It is refused before
-        # anything is sent; a staff-printed code finishes with any login.
-        refuse!(staff_actor? ? EMAIL_CANT_FINISH_STAFF : EMAIL_CANT_FINISH_CLIENT, "email_cant_finish", earlier, nil) unless completable?(login)
+        # An emailed invite reaches this point only when no usable earlier
+        # login has the email on file (one that does was routed above), or
+        # the login signs in by phone. Either way that login couldn't
+        # finish it: a claim needs the email on file
+        # (EmployeeLinks.claim_email_refusal), and a phone login a
+        # staff-printed code. So it is refused before anything is sent; a
+        # staff-printed code finishes with any login.
+        refuse!(staff_actor? ? EMAIL_CANT_FINISH_STAFF : EMAIL_CANT_FINISH_CLIENT, "email_cant_finish", earlier, nil) if @delivery == "email"
         return audit_route!(login, "invite_kept_earlier_login", earlier)
       end
 
@@ -299,16 +301,6 @@ module EmployeeLinks
     # invite.
     def usable_login?(login)
       Reactivate.eligible_login?(login, @employee) || login.payroll_access_allowed?
-    end
-
-    # Whether the routed login can finish this invite: a staff-printed code
-    # always can (codes are staff-only); an emailed one only by a login
-    # with the email on file that isn't a phone login (phone logins take a
-    # staff-printed code).
-    def completable?(login)
-      return true if @delivery == "code"
-
-      !login.phone_sign_in? && EmployeeLinks.same_email?(login.email, @employee.email)
     end
 
     def record_chain_ids

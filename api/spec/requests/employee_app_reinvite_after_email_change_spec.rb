@@ -214,6 +214,119 @@ RSpec.describe "Employee app re-invite after an email change", type: :request do
     end
   end
 
+  describe "the new checks before Clerk" do
+    # Another login this person had on the record, at another address: an
+    # emailed invite would be refused for it.
+    def other_earlier_login!
+      other = create(:user, role: :client, company: company, name: "Riley Santos", email: "riley.work@example.net",
+        clerk_id: "user_riley_work", invitation_status: "accepted")
+      as_staff_in(company) do
+        EmployeeAccountLink.create!(employee: employee, company: company, user: other, status: "revoked", activated_at: 1.month.ago)
+      end
+      other
+    end
+
+    def reset!(link, delivery: "email")
+      as_staff_in(company) do
+        EmployeeLinks::ResetSignUp.call(link: link, actor: staff, reason: "Signed up on a shared phone", delivery: delivery)
+      end
+    end
+
+    def resend!(link, delivery: "email")
+      as_staff_in(company) { EmployeeLinks::Resend.call(link: link, actor: staff, delivery: delivery) }
+    end
+
+    def routing_refusals
+      AuditLog.where(action: "employee_links#invite_refused_earlier_login", record_id: employee.id)
+    end
+
+    def reset_audits
+      AuditLog.where(action: %w[employee_links#sign_up_reset_started employee_links#sign_up_reset])
+    end
+
+    let(:invite) { invite!(employee, actor: staff) }
+
+    it "keeps a reset's own refusal for a link that isn't an open invite, with no routing refusal written" do
+      link = invite.link
+      other_earlier_login!
+      link.update_columns(status: "revoked", revoked_at: Time.current)
+
+      expect { reset!(link) }.to raise_error(EmployeeLinks::Error, "Only an open invite can be reset")
+      expect(routing_refusals).to be_empty
+      expect(reset_audits).to be_empty
+    end
+
+    it "keeps a reset's own refusal for a login that is already set up, with no routing refusal written" do
+      link = invite.link
+      bound = other_earlier_login!
+      link.update_columns(user_id: bound.id)
+
+      expect { reset!(link) }.to raise_error(EmployeeLinks::Error, EmployeeLinks::ResetSignUp::BOUND)
+      expect(routing_refusals).to be_empty
+      expect(reset_audits).to be_empty
+    end
+
+    it "keeps a reset's own refusal for an employee who isn't active, with no routing refusal written" do
+      link = invite.link
+      other_earlier_login!
+      employee.update_columns(status: "terminated")
+
+      expect { reset!(link) }.to raise_error(EmployeeLinks::Error, "Only active employees can be invited")
+      expect(routing_refusals).to be_empty
+      expect(reset_audits).to be_empty
+    end
+
+    it "keeps a reset's own refusal when the employee app is off, with no routing refusal written" do
+      link = invite.link
+      other_earlier_login!
+      allow(EmployeeAccountLink).to receive(:portal_enabled_for?).and_return(false)
+
+      expect { reset!(link) }.to raise_error(EmployeeLinks::Error, "The employee app isn't turned on for this company")
+      expect(routing_refusals).to be_empty
+      expect(reset_audits).to be_empty
+    end
+
+    it "keeps a resend's own refusal for a link that isn't an open invite, with no routing refusal written" do
+      link = invite.link
+      other_earlier_login!
+      link.update_columns(status: "revoked", revoked_at: Time.current)
+
+      expect { resend!(link) }.to raise_error(EmployeeLinks::Error, "Only an open invite can be resent")
+      expect(routing_refusals).to be_empty
+    end
+
+    it "refuses an address the demo rules don't allow before closing the earlier sign-up, for a resend and a reset" do
+      post_activation(activation_params(employee, token: invite.token))
+      expect_sign_up_started
+      pending_login = invite.link.reload.user
+      nonce = pending_login.invite_nonce_digest
+      allow(DemoOutbound).to receive(:permit?).and_call_original
+      allow(DemoOutbound).to receive(:permit?).with(hash_including(channel: "employee_link_invite")).and_return(false)
+      allow(clerk).to receive(:revoke_invitation)
+      allow(clerk).to receive(:users_with_email)
+      allow(clerk).to receive(:delete_user)
+
+      expect { resend!(invite.link.reload) }.to raise_error(EmployeeLinks::Error, Company::DEMO_RECIPIENT_REFUSED_MESSAGE)
+      expect { reset!(invite.link.reload) }.to raise_error(EmployeeLinks::Error, Company::DEMO_RECIPIENT_REFUSED_MESSAGE)
+
+      expect(clerk).not_to have_received(:revoke_invitation)
+      expect(clerk).not_to have_received(:users_with_email)
+      expect(clerk).not_to have_received(:delete_user)
+      expect(pending_login.reload).to have_attributes(clerk_invitation_id: "inv_1", invite_nonce_digest: nonce)
+      expect(invite.link.reload).to have_attributes(invite_generation: 1, sign_up_reset_requested_at: nil, status: "invited")
+      expect(reset_audits).to be_empty
+    end
+
+    it "still resends and resets a printed code when only an email would be refused" do
+      invite
+      allow(DemoOutbound).to receive(:permit?).and_call_original
+      allow(DemoOutbound).to receive(:permit?).with(hash_including(channel: "employee_link_invite")).and_return(false)
+
+      expect(resend!(invite.link.reload, delivery: "code")).to have_attributes(path: "sign_up")
+      expect(reset!(invite.link.reload, delivery: "code")).to have_attributes(path: "sign_up")
+    end
+  end
+
   describe "flows that keep working" do
     it "lets a manager fix the email before anyone signed up, and the new address signs up" do
       invite = invite!(employee, actor: staff)
