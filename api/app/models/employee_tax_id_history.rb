@@ -178,8 +178,15 @@ class EmployeeTaxIdHistory < ApplicationRecord
   # worker already has is left as it is. Runs inside the employee save, after
   # taking the row lock, so concurrent edits cannot skip the value they replace.
   def self.retain_replaced_contractor_tin!(employee)
-    previous = Employee.where(id: employee.id, company_id: employee.company_id).lock.pick(*CONTRACTOR_TIN_ATTRIBUTES)
+    company_id = employee.company_id_in_database
+    previous = Employee.where(id: employee.id, company_id: company_id).lock.pick(*CONTRACTOR_TIN_ATTRIBUTES)
+    return if previous.nil?
+
     CONTRACTOR_TIN_ATTRIBUTES.zip(previous).each do |attribute, prior|
+      # A column this save doesn't write keeps its stored value, even one a
+      # concurrent save just changed, so it was not replaced here.
+      next unless employee.will_save_change_to_attribute?(attribute)
+
       prior_digits = prior.to_s.gsub(/\D/, "")
       next if prior_digits.empty? || prior_digits == employee[attribute].to_s.gsub(/\D/, "")
 
@@ -199,7 +206,7 @@ class EmployeeTaxIdHistory < ApplicationRecord
       version = W9TinFingerprint::CURRENT_VERSION
       fingerprint = W9TinFingerprint.compute(prior_digits, version: version)
       insert_keyed_version!(
-        company_id: employee.company_id, employee_id: employee.id, tin_type: tin_type,
+        company_id: company_id, employee_id: employee.id, tin_type: tin_type,
         tin_fingerprint: fingerprint, tin_fingerprint_key_version: version,
         tin_encrypted: W9TinFingerprint.format_tin(tin_type, prior_digits),
         recorded_at: Time.current, w9_tin_key: [ tin_type, version, fingerprint ].join(":")

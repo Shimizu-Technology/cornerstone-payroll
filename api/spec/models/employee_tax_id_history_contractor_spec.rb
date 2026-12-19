@@ -138,15 +138,49 @@ RSpec.describe EmployeeTaxIdHistory, "replaced contractor taxpayer IDs" do
     expect(history_for(contractor).sole).to have_attributes(id: captured.id, w9_tin_key: key, recorded_at: captured.recorded_at)
   end
 
+  it "skips a legacy prior value that is not 9 digits, saving and logging without the value" do
+    contractor = create(:employee, :contractor, company: company, ssn_encrypted: "000-12-0017")
+    contractor.update_column(:ssn_encrypted, "000-12-001")
+    logged = []
+    allow(Rails.logger).to receive(:warn) { |message| logged << message }
+
+    expect { contractor.reload.update!(ssn_encrypted: "000-12-0018") }.not_to change(described_class, :count)
+    expect(contractor.reload.ssn_encrypted).to eq("000-12-0018")
+    expect(logged.join).to include("ssn_encrypted", contractor.id.to_s)
+    expect(logged.join).not_to include("000-12-001", "00012001")
+  end
+
+  it "reuses a retained version when a W-9 is later signed with that same ID" do
+    contractor = create(:employee, :contractor, company: company, ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN)
+    contractor.update!(ssn_encrypted: "000-12-0019")
+    retained = history_for(contractor).sole
+
+    built = W9PayloadBuilder.new(synthetic_w9_entries("tin" => W9SpecHelpers::SYNTHETIC_SSN)).call!
+    expect { expect(described_class.capture_w9_version!(contractor, built)).to eq(retained.w9_tin_key) }
+      .not_to change(described_class, :count)
+    expect(retained.tin_encrypted).to eq(built.formatted_tin)
+    expect(W9TinFingerprint.matches?(retained.tin_encrypted, fingerprint: built.payload.fetch("tin_fingerprint"),
+      version: built.payload.fetch("tin_fingerprint_key_version"))).to be(true)
+  end
+
+  it "does not retain the other ID when only one is written and a concurrent save changed the other" do
+    contractor = create(:employee, :contractor, company: company, ssn_encrypted: "000-12-0020", contractor_ein: nil)
+    Employee.find(contractor.id).update!(contractor_ein: "00-0001001")
+
+    expect { contractor.update!(ssn_encrypted: "000-12-0021") }.to change(described_class, :count).by(1)
+    expect(history_for(contractor).pluck(:tin_type, :tin_encrypted)).to eq([ %w[ssn 000-12-0020] ])
+    expect(contractor.reload.contractor_ein).to eq("00-0001001")
+  end
+
   it "does not change W-2 employee history, which stays tied to signed W-4s" do
     employee = create(:employee, company: company, ssn_encrypted: "000-12-0013")
 
     expect { employee.update!(ssn_encrypted: "000-12-0014") }.not_to change(described_class, :count)
   end
 
-  it "rolls the contractor save back when the fingerprint key is unavailable" do
+  it "rolls the contractor save back when the fingerprint key is unavailable (hosted production)" do
     contractor = create(:employee, :contractor, company: company, ssn_encrypted: "000-12-0015")
-    allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return(nil)
+    allow(W9TinFingerprint).to receive(:key).and_raise(KeyError, "W-9 TIN fingerprint key version 1 is unavailable")
 
     expect { contractor.update!(ssn_encrypted: "000-12-0016") }.to raise_error(KeyError)
     expect(contractor.reload.ssn_encrypted).to eq("000-12-0015")

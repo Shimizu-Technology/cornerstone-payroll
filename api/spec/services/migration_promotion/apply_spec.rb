@@ -400,9 +400,8 @@ RSpec.describe MigrationPromotion::Apply do
       expect { sync! }.not_to change(EmployeeTaxIdHistory, :count)
     end
 
-    it "fails the sync, changing nothing, when the fingerprint key is missing" do
-      allow(Rails.application.credentials).to receive(:[]).and_call_original
-      allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return(nil)
+    it "fails the sync, changing nothing, when the fingerprint key is missing (hosted production)" do
+      allow(W9TinFingerprint).to receive(:key).and_raise(KeyError, "W-9 TIN fingerprint key version 1 is unavailable")
 
       expect do
         ApplicationRecord.transaction { sync! }
