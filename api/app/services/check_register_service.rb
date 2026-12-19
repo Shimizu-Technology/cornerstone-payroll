@@ -3,11 +3,23 @@
 class CheckRegisterService
   STATUSES = (CheckReconciliationStatus::STATUSES + %w[not_reconcilable]).freeze
 
-  def initialize(company:, from:, to:, status: nil)
+  SOURCES = %w[payroll_item non_employee_check].freeze
+  MAX_PER_PAGE = 100
+
+  # q: payee or check number. source: payroll_item (paychecks) or
+  # non_employee_check (other payments). page/per_page: one page of the
+  # filtered rows; the summary and pagination always describe every row the
+  # filters match. Without page, every row (the CSV export).
+  def initialize(company:, from:, to:, status: nil, q: nil, source: nil, page: nil, per_page: nil)
     @company = company
     @from = Date.iso8601(from.to_s)
     @to = Date.iso8601(to.to_s)
     @status = status.to_s.presence
+    @query = q.to_s.strip.downcase.presence
+    @source = source.to_s.presence
+    @page = whole_number(page, "page")
+    @per_page = (whole_number(per_page, "per_page") || 25).clamp(1, MAX_PER_PAGE)
+    raise ReportValidationError, "Check source is invalid" if @source && !SOURCES.include?(@source)
     raise ReportValidationError, "End date must be on or after start date" if @to < @from
     if @status && !STATUSES.include?(@status)
       raise ReportValidationError, "Check status is invalid"
@@ -17,21 +29,43 @@ class CheckRegisterService
   end
 
   def call
-    rows = employee_rows + non_employee_rows
+    rows = (source == "non_employee_check" ? [] : employee_rows) + (source == "payroll_item" ? [] : non_employee_rows)
     rows.select! { |row| row[:status] == status } if status
+    rows.select! { |row| matches_query?(row) } if query
+    # Newest first: latest register date, then the highest check number.
     rows.sort_by! { |row| [ row[:register_date], row[:check_number].to_i, row[:source_type], row[:source_id] ] }
+    rows.reverse!
 
+    total_pages = [ (rows.size.to_f / per_page).ceil, 1 ].max
     {
       from: from,
       to: to,
-      rows: rows,
-      summary: summary(rows)
-    }
+      rows: page ? rows.slice((page - 1) * per_page, per_page) || [] : rows,
+      summary: summary(rows),
+      pagination: page && { page:, per_page:, total_count: rows.size, total_pages:, next_page: (page + 1 if page < total_pages) }
+    }.compact
   end
 
   private
 
-  attr_reader :company, :from, :to, :status
+  attr_reader :company, :from, :to, :status, :query, :source, :page, :per_page
+
+  def matches_query?(row)
+    term = query.delete_prefix("#")
+    return true if row[:payee].to_s.downcase.include?(term)
+
+    numbers = [ row[:check_number], *row[:previous_check_numbers] ].compact.map(&:to_s)
+    numbers.any? { |number| number.include?(term) || (term.match?(/\A\d+\z/) && number.sub(/\A0+(?=\d)/, "") == term.sub(/\A0+(?=\d)/, "")) }
+  end
+
+  def whole_number(value, name)
+    return if value.blank?
+
+    number = Integer(value.to_s, exception: false)
+    raise ReportValidationError, "#{name} must be a positive whole number" unless number&.positive? && number < 2**31
+
+    number
+  end
 
   def employee_rows
     PayrollItem
@@ -126,11 +160,12 @@ class CheckRegisterService
       issued_by: check.paid_by&.name,
       issuance_method: check.caught_up? ? "catch_up" : "payment_confirmation",
       issuance_reference: paid ? check.confirmation_number : nil,
-      previous_check_numbers: []
+      previous_check_numbers: [],
+      issued_outside_app: check.issued_outside_app?
     )
   end
 
-  def build_row(source:, source_type:, payee:, amount:, register_date:, planned_on:, printed_on:, issued_on:, issued_by:, issuance_method:, issuance_reference:, previous_check_numbers:)
+  def build_row(source:, source_type:, payee:, amount:, register_date:, planned_on:, printed_on:, issued_on:, issued_by:, issuance_method:, issuance_reference:, previous_check_numbers:, issued_outside_app: false)
     reconciliation_event = source.check_reconciliation_events
       .select { |event| event.check_number == source.check_number }
       .max_by { |event| [ event.created_at, event.id ] }
@@ -153,6 +188,8 @@ class CheckRegisterService
       issued_by: issued_by,
       issuance_method: issuance_method,
       issuance_reference: issuance_reference,
+      # Recorded as paid through Catch up past payments, never printed here.
+      issued_outside_app: issued_outside_app,
       latest_reconciliation_event: reconciliation_event && event_payload(reconciliation_event)
     }
   end
@@ -192,6 +229,11 @@ class CheckRegisterService
     {
       count: rows.size,
       amount: rows.sum { |row| row[:amount] },
+      # The total the page shows: every check except voided ones, so a
+      # voided check and the check that replaced it are not both counted.
+      # Planned, printed, issued and needs-replacement checks are included.
+      active_amount: rows.reject { |row| row[:status] == "voided" }.sum { |row| row[:amount] },
+      voided_count: rows.count { |row| row[:status] == "voided" },
       reconciled_count: rows.count { |row| row[:reconciliation_status] == "reconciled" },
       outstanding_count: rows.count { |row| row[:reconciliation_status] == "outstanding" },
       action_required_count: rows.count { |row| row[:reconciliation_status] == "action_required" },

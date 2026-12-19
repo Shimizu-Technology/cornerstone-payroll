@@ -46,7 +46,8 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
 
     expect(response).to have_http_status(:ok)
     register = response.parsed_body.fetch("check_register")
-    expect(register.fetch("rows").map { |row| row.fetch("check_number") }).to eq(%w[8200 8201])
+    # Newest first: same date, so the higher check number leads.
+    expect(register.fetch("rows").map { |row| row.fetch("check_number") }).to eq(%w[8201 8200])
     expect(register.fetch("rows").map { |row| row.fetch("status") }).to contain_exactly("issued", "issued")
     expect(register.dig("summary", "amount")).to eq("1856.0")
     expect(register.dig("summary", "outstanding_count")).to eq(2)

@@ -84,8 +84,8 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-function renderPage() {
-  const page = () => <MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>;
+function renderPage(path = '/checks-payments') {
+  const page = () => <MemoryRouter initialEntries={[path]}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>;
   const view = render(page());
   return { rerender: () => view.rerender(page()) };
 }
@@ -333,7 +333,7 @@ describe('ChecksPayments saved payee and template pickers', () => {
 
   it('offers no picker on a payment prepared from payroll liabilities', async () => {
     const user = userEvent.setup();
-    renderPage();
+    renderPage('/checks-payments?tab=taxes-owed');
     await user.click(await screen.findByRole('button', { name: 'Prepare the FIT obligation' }));
     await screen.findByRole('button', { name: 'Prepare Payment' });
     expect(screen.queryByRole('combobox', { name: 'Start from a saved payee or template' })).toBeNull();

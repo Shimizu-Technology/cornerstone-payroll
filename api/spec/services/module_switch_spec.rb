@@ -66,6 +66,12 @@ RSpec.describe ModuleSwitch do
     expect(described_class.on?(company, child.key)).to be(false)
   end
 
+  it "keeps Final pay rehearsal under cutoff notices, like clock rules, so Phone clock closes it too" do
+    expect(described_class::PARENTS.values_at("timekeeping.final_pay_rehearsal", "timekeeping.clock_rules", "timekeeping.cutoff_controls"))
+      .to eq(%w[timekeeping.cutoff_controls timekeeping.cutoff_controls timekeeping.phone_clock])
+    expect(described_class.family_root_key("timekeeping.final_pay_rehearsal")).to eq("timekeeping.phone_clock")
+  end
+
   it "rejects missing checks and opening a child without its parent" do
     expect { turn_on(key: "hr.credentials") }.to raise_error(described_class::Invalid, /Turn on Staff checklists first/)
     turn_on
@@ -540,7 +546,8 @@ RSpec.describe ModuleSwitch do
     it "leaves every other key's turn-on unchanged without session claims" do
       (described_class::KEYS - described_class::SECOND_FACTOR_KEYS - described_class::DEMO_ONLY_KEYS - %w[hr.w4_summary hr.pto_handoff hr.credentials
         payroll.remittance_estimates payroll.remittance_tax_dates payroll.remittance_queue
-        payroll.loan_deduction_schedules timekeeping.cutoff_controls timekeeping.clock_rules]).each do |module_key|
+        payroll.loan_deduction_schedules timekeeping.cutoff_controls timekeeping.clock_rules
+        timekeeping.final_pay_rehearsal]).each do |module_key|
         checks = described_class::CHECKS.fetch(module_key, {}).transform_values { "Verified fixture" }
         expect(described_class.turn_on!(company, module_key, actor: actor, expected_id: nil, checks: checks)).to be_persisted
       end

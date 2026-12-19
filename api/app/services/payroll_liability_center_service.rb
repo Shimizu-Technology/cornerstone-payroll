@@ -82,12 +82,17 @@ class PayrollLiabilityCenterService
 
   def obligations_for(scope, due_date_scope, as_of: PayrollBusinessClock.today)
     entries = scope.includes(
-      payroll_liability_check_allocations: :non_employee_check,
+      payroll_liability_check_allocations: { non_employee_check: :non_employee_check_supersession },
       payroll_liability_posting: :pay_period
     ).to_a
     due_dates = due_date_scope.index_by do |record|
       [ record.pay_period_id, record.authority ]
     end
+    # Linked payments use the Payments tab's status words, read in one query.
+    @payment_statuses = NonEmployeeCheckListQuery.statuses_for(
+      entries.flat_map { |entry| entry.payroll_liability_check_allocations.map(&:non_employee_check_id) }.uniq,
+      company_id: company.id
+    )
     draft_drt_ids = if @include_due_date_provenance
       PayrollLiabilityObligationDueDate.draft_drt_ids(company:, records: due_dates.values)
     else
@@ -146,6 +151,20 @@ class PayrollLiabilityCenterService
       unreserved_amount: unreserved.to_f,
       status: status_for(outstanding:, unreserved:, paid:, prepared:, due_date:, as_of:),
       entry_ids: entries.map(&:id),
+      # The payments prepared or paid against it (not voided), each opening
+      # its row on the Payments tab.
+      payments: allocations.group_by(&:non_employee_check).map do |payment, payment_allocations|
+        {
+          id: payment.id,
+          payable_to: payment.payable_to,
+          check_number: payment.check_number,
+          payment_method: payment.payment_method,
+          payment_date: payment.payment_date,
+          paid_at: payment.paid_at,
+          status: @payment_statuses.fetch(payment.id, "draft"),
+          amount: money(payment_allocations.sum { |allocation| allocation.amount.to_d }).to_f
+        }
+      end.sort_by { |row| [ row[:payment_date].to_s, row[:id] ] },
       categories: entries.group_by(&:category).map do |category, category_entries|
         category_allocations = category_entries.flat_map { |entry| allocations_by_entry.fetch(entry.id, []) }
         amount = money(category_entries.sum { |entry| entry.amount.to_d })

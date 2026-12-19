@@ -34,7 +34,9 @@ module DemoCompany
       ModuleSwitch::CERTIFIED_PAYROLL_KEY => "Certified payroll is turned on per demo company for its demo script, not by demo setup.",
       "timekeeping.cutoff_controls" => "Cutoff notices and approver reminders stay off until explicitly enabled for a test fixture company.",
       ModuleSwitch::CLOCK_RULES_KEY => "Demo companies already have clock rules with Phone clock (Timekeeping::ClockRules.demo_gate?); " \
-        "the switch is for real companies."
+        "the switch is for real companies.",
+      ModuleSwitch::FINAL_PAY_REHEARSAL_KEY => "Demo companies already have final pay rehearsals with Phone clock " \
+        "(Timekeeping::FinalPayRehearsal.demo_gate?); the switch is for real companies."
     }.freeze
 
     HARBOR_FINCH_FIXTURE_KEYS = [ Roster::KITCHEN, Roster::CATERING, Roster::MARKET ].freeze

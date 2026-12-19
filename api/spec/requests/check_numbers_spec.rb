@@ -302,7 +302,7 @@ RSpec.describe "Check-number worksheet", :check_write_guard, type: :request do
       expect(body.fetch("code")).to eq("check_number_conflict")
       expect(body.fetch("error")).to eq("Check number 3600 is already used by the GRT check for November 2026 (#03600). Use a different number.")
       expect(body.fetch("conflict")).to include("source_id" => other.id,
-        "link" => { "path" => "/checks-payments?payment=#{other.id}", "label" => "Open that check" })
+        "link" => { "path" => "/checks-payments?tab=payments&payment=#{other.id}", "label" => "Open that check" })
 
       # Swapping two numbers within one save is not a conflict.
       patch worksheet_path, params: { changes: [

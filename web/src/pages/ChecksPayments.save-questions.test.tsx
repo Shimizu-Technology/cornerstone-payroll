@@ -57,8 +57,8 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-function renderPage() {
-  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+function renderPage(path = '/checks-payments') {
+  render(<MemoryRouter initialEntries={[path]}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
 }
 
 async function openVendorForm(user: ReturnType<typeof userEvent.setup>, amount: string) {
@@ -71,7 +71,8 @@ async function openVendorForm(user: ReturnType<typeof userEvent.setup>, amount: 
 
 it('leaves the check number blank on liability Prepare, offering the suggestion without filling it in', async () => {
   const user = userEvent.setup();
-  renderPage();
+  // Prepare on Taxes owed opens the payment form on Payments.
+  renderPage('/checks-payments?tab=taxes-owed');
 
   await user.click(await screen.findByRole('button', { name: 'Prepare the FIT obligation' }));
 
