@@ -23,8 +23,8 @@ module PortalNotifications
     PAYROLL_REVIEW_EVENTS = %w[payroll_review_published payroll_review_decided].freeze
 
     CATALOG_COPY = {
-      "w4_renewal_reminder" => [ "Form W-4 exemption ending", "Your exemption from withholding ends unless your employer receives a new Form W-4." ],
-      "w4_lapsed" => [ "Form W-4 renewal missed", "Withholding started because no new Form W-4 arrived." ],
+      "w4_renewal_reminder" => [ "Form W-4 exemption ending", "Your exemption from withholding is ending. If your employer does not receive a new Form W-4 by the deadline, income tax withholding will start." ],
+      "w4_lapsed" => [ "Form W-4 exemption ended", "Your exemption from withholding ended, so income tax withholding started." ],
       "w4_renewal_client" => [ "Form W-4 renewals due", "Open the renewal list to see which employees need to submit a new form." ],
       "w4_renewal_staff" => [ "Form W-4 renewals due", "Open the renewal list to see which employees need to submit a new form." ],
       "w4_lapsed_client" => [ "Form W-4 renewal missed", "Open the renewal list to see the current status." ],
@@ -314,10 +314,10 @@ module PortalNotifications
       elsif events.one? && event.event_type == "w4_lapsed" && event.metadata["effective_on"]
         effective_on = Date.iso8601(event.metadata.fetch("effective_on"))
         verb = effective_on > PayrollBusinessClock.today ? "will start" : "started"
-        details = [ "Withholding #{verb} on #{effective_on.strftime('%b %-d, %Y')} because no new Form W-4 arrived." ]
+        details = [ "Your exemption from withholding ended. Income tax withholding #{verb} on #{effective_on.strftime('%b %-d, %Y')}." ]
       elsif events.one? && event.event_type == "w4_renewal_reminder" && event.metadata["deadline"]
         date = Date.iso8601(event.metadata.fetch("deadline")).strftime("%b %-d, %Y")
-        details = [ "Your exemption from withholding ends unless your employer receives a new Form W-4 by #{date}." ]
+        details = [ "Your exemption from withholding ends after #{date}. If your employer does not receive a new Form W-4 by #{date}, income tax withholding will start." ]
       elsif events.one? && event.event_type == "w4_status_changed" && event.metadata["status"] == "pending"
         name = safe_display_text(event.subject.employee.full_name)
         name = nil if HrTaskEvidence.normalize_for_scan(name)&.match?(HrTaskEvidence::SSN_PATTERN)

@@ -35,6 +35,8 @@ it('waits for Line 11 before applying a positive Line 10 and accepts an explicit
   expect(useAmount.disabled).toBe(false);
   fireEvent.click(useAmount);
   expect(onUseDeductions).toHaveBeenLastCalledWith('30000.00');
+  // Reports what the button filled in; never phrased as an instruction to choose the amount.
+  expect(screen.getByText('Step 4(b) is now $30,000.00.')).toBeTruthy();
 });
 
 it('skips Line 9 and uses zero for Line 10 when Line 4 is greater than Line 8a', () => {
