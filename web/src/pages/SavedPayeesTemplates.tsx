@@ -300,12 +300,20 @@ function SavedPayeesPage() {
     Object.entries(current).filter(([rowKey]) => !rowKey.startsWith('payee-')),
   ));
 
-  // One highlight timer at a time, cleared on unmount so it never updates state after the page is gone.
+  // One highlight timer at a time. Unmount clears it, and a save that finishes
+  // after unmount doesn't start a new one, so it never updates state after the page is gone.
+  const pageMounted = useRef(true);
   const flashTimerRef = useRef<number | null>(null);
-  useEffect(() => () => {
-    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+  useEffect(() => {
+    pageMounted.current = true;
+    return () => {
+      pageMounted.current = false;
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    };
   }, []);
   const flash = (rowKey: string) => {
+    if (!pageMounted.current) return;
     setHighlight(rowKey);
     if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
     flashTimerRef.current = window.setTimeout(() => {
@@ -465,12 +473,6 @@ function SavedPayeesPage() {
     await reload();
     flash(`payee-${payee.id}`);
   };
-
-  const pageMounted = useRef(true);
-  useEffect(() => {
-    pageMounted.current = true;
-    return () => { pageMounted.current = false; };
-  }, []);
 
   /**
    * "Add new" from the template form, saved through the page: a payee added
