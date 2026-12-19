@@ -155,3 +155,12 @@ export function changeRequestChip(request: EntryChangeRequest): { label: string;
     default: return { label: 'Withdrawn', tone: 'neutral' };
   }
 }
+
+/**
+ * Whole minutes of an unpaid break, rounded down the way the shift history
+ * shows it (31m 40s reads as 31m), so Request change starts from the number
+ * the worker already sees.
+ */
+export function unpaidBreakWholeMinutes(seconds: number): number {
+  return Math.max(0, Math.floor(seconds / 60));
+}

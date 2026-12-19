@@ -1306,6 +1306,23 @@ export interface ClockShift {
   exceptions: ClockShiftException[];
   recoveries: ClockRecoveryEvent[];
   policySummary: ClockPolicySummary | null;
+  /**
+   * The reviewer's latest correction (a supervisor edit or an approved change
+   * request): how the shift counts now. Null when the shift counts as recorded.
+   */
+  correction?: ClockShiftCorrection | null;
+}
+
+/** A shift's times and totals as a reviewer corrected them. */
+export interface ClockShiftCorrection {
+  revisionNumber: number;
+  clockedInAt: string;
+  clockedOutAt: string;
+  clockInWorkDate: string;
+  clockOutWorkDate: string;
+  workedSeconds: number;
+  paidBreakSeconds: number;
+  unpaidBreakSeconds: number;
 }
 
 export interface PhoneClockState {
@@ -1794,6 +1811,28 @@ function parseShiftCategorySwitch(value: unknown): ClockShiftCategorySwitch | nu
   };
 }
 
+function parseClockShiftCorrection(value: unknown): ClockShiftCorrection | null {
+  const row = record(value);
+  if (!row) return null;
+  const revisionNumber = nonNegativeInt(row.revision_number);
+  const clockedInAt = isoInstant(row.clocked_in_at);
+  const clockedOutAt = isoInstant(row.clocked_out_at);
+  const clockInWorkDate = isoDate(row.clock_in_work_date);
+  const clockOutWorkDate = isoDate(row.clock_out_work_date);
+  const workedSeconds = nonNegativeInt(row.worked_seconds);
+  if (!revisionNumber || !clockedInAt || !clockedOutAt || !clockInWorkDate || !clockOutWorkDate || workedSeconds === null) return null;
+  return {
+    revisionNumber,
+    clockedInAt,
+    clockedOutAt,
+    clockInWorkDate,
+    clockOutWorkDate,
+    workedSeconds,
+    paidBreakSeconds: nonNegativeInt(row.paid_break_seconds) ?? 0,
+    unpaidBreakSeconds: nonNegativeInt(row.unpaid_break_seconds) ?? 0,
+  };
+}
+
 export function parseClockShift(value: unknown): ClockShift | null {
   const row = record(value);
   const shiftId = id(row?.id);
@@ -1833,6 +1872,7 @@ export function parseClockShift(value: unknown): ClockShift | null {
     exceptions,
     recoveries,
     policySummary: parseClockPolicySummary(row.policy_summary),
+    correction: parseClockShiftCorrection(row.correction),
   };
 }
 

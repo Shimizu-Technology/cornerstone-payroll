@@ -421,6 +421,13 @@ function recoverySourceLabel(source: ClockRecoverySource): string {
 }
 
 function shiftDateLabel(shift: ClockShift): string {
+  // A reviewer's correction can move the shift's dates; the label follows it.
+  const { correction } = shift;
+  if (correction) {
+    return correction.clockOutWorkDate !== correction.clockInWorkDate
+      ? `${shortDate(correction.clockInWorkDate)} – ${shortDate(correction.clockOutWorkDate)}`
+      : shortDate(correction.clockInWorkDate);
+  }
   if (shift.crossesMidnight && shift.clockOutWorkDate) {
     return `${shortDate(shift.clockInWorkDate)} – ${shortDate(shift.clockOutWorkDate)}`;
   }
@@ -686,6 +693,10 @@ function usePhoneClock(refreshOnEntry = false) {
   const [recordSubmitting, setRecordSubmitting] = useState(false);
   const [recordRetryError, setRecordRetryError] = useState<string | null>(null);
   const [savedRecordKey, setSavedRecordKey] = useState<string | null>(null);
+  /** What the last saved record was, so its form can confirm it in place. */
+  const [savedRecordKind, setSavedRecordKind] = useState<'completed_work' | 'recovery' | 'exception' | null>(null);
+  /** Opening a record's form again retires its last in-place confirmation. */
+  const clearSavedRecordKind = useCallback(() => setSavedRecordKind(null), []);
   const [locating, setLocating] = useState(false);
   const [locationBlock, setLocationBlock] = useState<LocationBlockKind | null>(null);
   const activeLinkRef = useRef<string | null>(linkId);
@@ -706,6 +717,7 @@ function usePhoneClock(refreshOnEntry = false) {
     setRecordSubmitting(false);
     setRecordRetryError(null);
     setSavedRecordKey(null);
+    setSavedRecordKind(null);
     setLocating(false);
     locatingRef.current = false;
     setLocationBlock(null);
@@ -806,6 +818,8 @@ function usePhoneClock(refreshOnEntry = false) {
     setSubmitting(true);
     setErrorNotice(null);
     setSavedNotice(null);
+    // A punch's confirmation belongs to the clock, never to a record's form.
+    setSavedRecordKind(null);
     setLocationBlock(null);
     setPending(attempt);
     writePendingAttempt(linkId, attempt);
@@ -888,6 +902,7 @@ function usePhoneClock(refreshOnEntry = false) {
     setLocating(true);
     setErrorNotice(null);
     setSavedNotice(null);
+    setSavedRecordKind(null);
     setLocationBlock(null);
     try {
       const reading = await requestPunchLocation();
@@ -1026,6 +1041,7 @@ function usePhoneClock(refreshOnEntry = false) {
     setPendingRecord(attempt);
     setRecordRetryError(null);
     setSavedNotice(null);
+    setSavedRecordKind(null);
     writePendingRecord(linkId, attempt);
 
     const isCurrent = () => activeLinkRef.current === linkId && recordSubmissionRef.current === attempt;
@@ -1040,6 +1056,9 @@ function usePhoneClock(refreshOnEntry = false) {
         : await api.recordClockException(linkId, attempt.actionKey, attempt.payload);
       clearAttempt();
       if (isCurrent()) {
+        setSavedRecordKind(attempt.action === 'exception'
+          ? 'exception'
+          : attempt.payload.recoveryKind === 'completed_work' ? 'completed_work' : 'recovery');
         setSavedRecordKey(attempt.actionKey);
         await applyOrRefresh(result, isCurrent);
       }
@@ -1112,6 +1131,8 @@ function usePhoneClock(refreshOnEntry = false) {
     recordSubmitting,
     recordRetryError,
     savedRecordKey,
+    savedRecordKind,
+    clearSavedRecordKind,
     retryRecord,
     recordException,
     recoverTime,
@@ -1136,6 +1157,25 @@ function PracticeChoiceLine({ choice }: { choice: ClockPracticeChoice }): ReactE
 
 function BreakTotalsLine({ shift }: { shift: ClockShift }): ReactElement | null {
   const breakParts: string[] = [];
+  const correction = shift.correction;
+  if (correction) {
+    // A reviewer's correction sets the totals. The recorded paid breaks keep
+    // their kinds only while the corrected paid total still matches them.
+    const recordedPaid = shift.breakTotals.paidRestSeconds + shift.breakTotals.onDutyMealSeconds;
+    if (correction.paidBreakSeconds !== recordedPaid) {
+      const paid = formatDuration(correction.paidBreakSeconds);
+      if (correction.paidBreakSeconds > 0 && paid) breakParts.push(`Paid breaks ${paid}`);
+    } else {
+      const paidRest = formatDuration(shift.breakTotals.paidRestSeconds);
+      if (shift.breakTotals.paidRestSeconds > 0 && paidRest) breakParts.push(`Paid rest ${paidRest}`);
+      const onDuty = formatDuration(shift.breakTotals.onDutyMealSeconds);
+      if (shift.breakTotals.onDutyMealSeconds > 0 && onDuty) breakParts.push(`On-duty meal ${onDuty} (paid)`);
+    }
+    const unpaid = formatDuration(correction.unpaidBreakSeconds);
+    if (correction.unpaidBreakSeconds > 0 && unpaid) breakParts.push(`Unpaid meal ${unpaid}`);
+    if (breakParts.length === 0) return null;
+    return <p className="mt-1 text-sm font-medium text-neutral-800" data-testid="shift-break-totals">{breakParts.join(' · ')}</p>;
+  }
   const paidRest = formatDuration(shift.breakTotals.paidRestSeconds);
   if (shift.breakTotals.paidRestSeconds > 0 && paidRest) breakParts.push(`Paid rest ${paidRest}`);
   const onDuty = formatDuration(shift.breakTotals.onDutyMealSeconds);
@@ -1143,7 +1183,7 @@ function BreakTotalsLine({ shift }: { shift: ClockShift }): ReactElement | null 
   const unpaidMeal = formatDuration(shift.breakTotals.unpaidBreakSeconds);
   if (shift.breakTotals.unpaidBreakSeconds > 0 && unpaidMeal) breakParts.push(`Unpaid meal ${unpaidMeal}`);
   if (breakParts.length === 0) return null;
-  return <p className="mt-1 text-sm font-medium text-neutral-800">{breakParts.join(' · ')}</p>;
+  return <p className="mt-1 text-sm font-medium text-neutral-800" data-testid="shift-break-totals">{breakParts.join(' · ')}</p>;
 }
 
 /** The most recent shift's site and category, if that pair is still assigned. */
@@ -1208,13 +1248,29 @@ function StopCheckPanel({
       ? 'That is under an hour. Clock out now only if you meant to.'
       : `You've worked ${formatTimer(check.workedSeconds)} on this shift.`;
   // Only an unusual length is a warning; the everyday check stays calm.
-  const tone = long || short ? 'border-amber-300 bg-amber-50' : 'border-neutral-200 bg-neutral-50';
+  const tone = long || short ? 'border-amber-300 bg-amber-50' : 'border-neutral-200 bg-white';
+  // Escape answers "Keep working", the way tapping outside does.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') onCancel();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onCancel]);
+  // A sheet over the whole screen, above the phone's bottom menu, so all three
+  // answers are on screen the moment Clock out is tapped (Dec 19 QA #2).
   return (
     <div
+      className="emp-dialog-backdrop"
+      data-testid="clock-stop-check-backdrop"
+      onClick={(event) => { if (event.target === event.currentTarget) onCancel(); }}
+    >
+    <div
       role="alertdialog"
+      aria-modal="true"
       aria-labelledby="clock-stop-check-heading"
       aria-describedby="clock-stop-check-detail"
-      className={`space-y-2 rounded-lg border p-3 ${tone}`}
+      className={`emp-dialog emp-stop-check border ${tone}`}
       data-testid="clock-stop-check"
       data-check-kind={long ? 'long' : short ? 'short' : 'normal'}
     >
@@ -1240,6 +1296,7 @@ function StopCheckPanel({
       <EmpButton variant="secondary" block onClick={onCancel}>
         {check.endBreak ? 'Stay on break' : 'Keep working'}
       </EmpButton>
+    </div>
     </div>
   );
 }
@@ -1284,8 +1341,20 @@ function ClockActionControls({
   useEffect(() => {
     setStopCheck(null);
   }, [activeShiftKey, activeBreakId]);
+  // Keep working (or Escape) hands focus back to the button that asked.
+  const clockOutButtonRef = useRef<HTMLButtonElement | null>(null);
+  const returnFocusToClockOut = useRef(false);
+  const cancelStopCheck = useCallback(() => {
+    returnFocusToClockOut.current = true;
+    setStopCheck(null);
+  }, []);
   useEffect(() => {
-    if (stopCheck) stopCheckHeadingRef.current?.focus();
+    if (stopCheck) {
+      stopCheckHeadingRef.current?.focus();
+    } else if (returnFocusToClockOut.current) {
+      returnFocusToClockOut.current = false;
+      clockOutButtonRef.current?.focus();
+    }
   }, [stopCheck]);
 
   const [selectedSiteId, setSelectedSiteId] = useState('');
@@ -1656,11 +1725,11 @@ function ClockActionControls({
                   check={stopCheck}
                   headingRef={stopCheckHeadingRef}
                   onConfirm={() => submitClockOut(stopCheck)}
-                  onCancel={() => setStopCheck(null)}
+                  onCancel={cancelStopCheck}
                   onStoppedEarlier={stoppedEarlier}
                 />
               ) : (
-                <EmpButton variant="secondary" block disabled={submitting} onClick={() => requestClockOut(false)}>
+                <EmpButton ref={clockOutButtonRef} variant="secondary" block disabled={submitting} onClick={() => requestClockOut(false)}>
                   <LogOut aria-hidden="true" className="size-5" />
                   Clock out
                 </EmpButton>
@@ -1697,11 +1766,11 @@ function ClockActionControls({
                   check={stopCheck}
                   headingRef={stopCheckHeadingRef}
                   onConfirm={() => submitClockOut(stopCheck)}
-                  onCancel={() => setStopCheck(null)}
+                  onCancel={cancelStopCheck}
                   onStoppedEarlier={stoppedEarlier}
                 />
               ) : (
-                <EmpButton variant="secondary" block disabled={submitting} onClick={() => requestClockOut(true)}>
+                <EmpButton ref={clockOutButtonRef} variant="secondary" block disabled={submitting} onClick={() => requestClockOut(true)}>
                   <LogOut aria-hidden="true" className="size-5" />
                   End break &amp; clock out
                 </EmpButton>
@@ -2269,7 +2338,13 @@ function ShiftHistoryRow({
   onEntryChanged: (shiftId: string, kind: 'withdraw' | 'change') => void;
 }): ReactElement {
   const [showExceptionForm, setShowExceptionForm] = useState(false);
-  const duration = formatDuration(shift.workedSeconds);
+  const correction = shift.correction ?? null;
+  // How the shift counts now: a reviewer's correction wins over the punches.
+  const duration = formatDuration(correction ? correction.workedSeconds : shift.workedSeconds);
+  const shownIn = correction?.clockedInAt ?? shift.clockedInAt;
+  const shownOut = correction?.clockedOutAt ?? shift.clockedOutAt;
+  const recordedDuration = formatDuration(shift.workedSeconds);
+  const crossesMidnight = correction ? correction.clockOutWorkDate !== correction.clockInWorkDate : shift.crossesMidnight;
   const policy = shift.policySummary;
 
   return (
@@ -2282,7 +2357,7 @@ function ShiftHistoryRow({
               ? <Chip tone="warn">Logged work</Chip>
               : <Chip tone="warn">Manual recovery</Chip>
           )}
-          {shift.crossesMidnight && <Chip tone="brand">Overnight</Chip>}
+          {crossesMidnight && <Chip tone="brand">Overnight</Chip>}
           {policy?.splitShiftExceeds14Hours && (
             <Chip tone={policy.splitShiftEmergencyRecorded ? 'good' : 'warn'}>
               {policy.overnightSplitShift ? 'Overnight split >14h' : 'Split >14h'}
@@ -2296,12 +2371,20 @@ function ShiftHistoryRow({
         </div>
       </div>
 
-      <p className="mt-1 text-sm text-neutral-700">
-        {formatClockTime(shift.clockedInAt, shift.timezone)}
+      <p className="mt-1 text-sm text-neutral-700" data-testid="shift-times">
+        {formatClockTime(shownIn, shift.timezone)}
         {' – '}
-        {shift.clockedOutAt ? formatClockTime(shift.clockedOutAt, shift.timezone) : 'In progress'}
+        {shownOut ? formatClockTime(shownOut, shift.timezone) : 'In progress'}
         {duration ? ` · ${duration}` : ''}
       </p>
+      {correction && (
+        <p className="mt-0.5 text-xs text-neutral-500" data-testid="shift-recorded-times">
+          Updated by your reviewer. First recorded {formatClockTime(shift.clockedInAt, shift.timezone)}
+          {' – '}
+          {shift.clockedOutAt ? formatClockTime(shift.clockedOutAt, shift.timezone) : 'in progress'}
+          {recordedDuration ? ` · ${recordedDuration}` : ''}.
+        </p>
+      )}
       <ShiftWorkLine shift={shift} />
       {shift.practiceChoice && <PracticeChoiceLine choice={shift.practiceChoice} />}
 
@@ -2407,9 +2490,20 @@ function ManualRecoveryCard({
   const [choicesRefreshWarning, setChoicesRefreshWarning] = useState<string | null>(null);
   const [unconfirmedRefresh, setUnconfirmedRefresh] = useState(false);
   const lastChoiceContextRef = useRef<{ shiftStartIso: string | null; windowKey: string } | null>(null);
+  // A job and site a date change made unavailable, so changing the date back restores them.
+  const droppedChoiceRef = useRef<{ siteId: string; workCategoryId: string } | null>(null);
   const endTimeRef = useRef<HTMLInputElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const focusEndRef = useRef(presetMissedClockOut && !completedWork);
+  // "Send for approval" closes the form; its confirmation shows right here,
+  // in view, not only in the status card at the top (Dec 19 QA #10).
+  const completedSavedNotice = completedWork && clock.savedRecordKind === 'completed_work' ? clock.savedNotice : null;
+  const completedSavedRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!completedSavedNotice) return;
+    completedSavedRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+    completedSavedRef.current?.focus({ preventScroll: true });
+  }, [completedSavedNotice]);
 
   const readyWorkChoices = state.status === 'ready' ? state.data.workChoices : undefined;
   const recoveryShiftStartIso = recoveryKind === 'outage_shift'
@@ -2454,6 +2548,7 @@ function ManualRecoveryCard({
   useEffect(() => {
     if (!open) {
       lastChoiceContextRef.current = null;
+      droppedChoiceRef.current = null;
       setChoicesRefreshWarning(null);
       setUnconfirmedRefresh(false);
       return;
@@ -2485,22 +2580,45 @@ function ManualRecoveryCard({
     const windowChanged = prev.windowKey !== resolvedChoices.windowKey;
     lastChoiceContextRef.current = { shiftStartIso: recoveryShiftStartIso, windowKey: resolvedChoices.windowKey };
 
-    // Only reset refresh confirmation / re-seed single choices when the user
-    // moved the shift start into a different assignment window.
+    // The user moved the shift start into a different assignment window (for
+    // example a new date). The job and site they had stay whenever that date
+    // still offers them; a choice the date doesn't offer is never dropped
+    // quietly: the form says so and waits for a new pick or an explicit
+    // "Continue without" (Dec 19 QA #4).
     if (shiftStartChanged && windowChanged) {
       setChoicesRefreshWarning(null);
       setUnconfirmedRefresh(false);
-      if (resolvedChoices.status !== 'matched') {
+      // Each half is restored on its own: when only the category was unavailable,
+      // going back to a date that offers it brings the category back too.
+      const remembered = droppedChoiceRef.current;
+      const wantSite = selectedSiteId || remembered?.siteId || '';
+      const wantCategory = selectedWorkCategoryId || remembered?.workCategoryId || '';
+      const matched = resolvedChoices.status === 'matched';
+      const siteOk = matched && resolvedChoices.allowedSites.some((site) => site.id === wantSite);
+      const categoryOk = matched && resolvedChoices.allowedWorkCategories.some((cat) => cat.id === wantCategory);
+      const lostChoice = (wantSite !== '' && !siteOk) || (wantCategory !== '' && !categoryOk);
+      if (lostChoice) {
+        droppedChoiceRef.current = { siteId: wantSite, workCategoryId: wantCategory };
+        setSelectedSiteId(siteOk ? wantSite : '');
+        setSelectedWorkCategoryId(categoryOk ? wantCategory : '');
+        setChoicesRefreshWarning(matched
+          ? "The job or site you picked isn't available on that date. Pick one below, change the date back, or tap Continue without site & category."
+          : "The job and site you picked aren't listed for that date. Change the date back, or tap Continue without site & category.");
+        setUnconfirmedRefresh(true);
+        return;
+      }
+      droppedChoiceRef.current = null;
+      if (!matched) {
         setSelectedSiteId('');
         setSelectedWorkCategoryId('');
         return;
       }
-      const nextSite = selectedSiteId && resolvedChoices.allowedSites.some((site) => site.id === selectedSiteId)
-        ? selectedSiteId
-        : (selectedSiteId === '' && resolvedChoices.allowedSites.length === 1 ? resolvedChoices.allowedSites[0].id : '');
-      const nextCategory = selectedWorkCategoryId && resolvedChoices.allowedWorkCategories.some((cat) => cat.id === selectedWorkCategoryId)
-        ? selectedWorkCategoryId
-        : (selectedWorkCategoryId === '' && resolvedChoices.allowedWorkCategories.length === 1 ? resolvedChoices.allowedWorkCategories[0].id : '');
+      const nextSite = wantSite !== ''
+        ? wantSite
+        : (resolvedChoices.allowedSites.length === 1 ? resolvedChoices.allowedSites[0].id : '');
+      const nextCategory = wantCategory !== ''
+        ? wantCategory
+        : (resolvedChoices.allowedWorkCategories.length === 1 ? resolvedChoices.allowedWorkCategories[0].id : '');
       if (nextSite !== selectedSiteId) setSelectedSiteId(nextSite);
       if (nextCategory !== selectedWorkCategoryId) setSelectedWorkCategoryId(nextCategory);
       return;
@@ -2561,6 +2679,8 @@ function ManualRecoveryCard({
   };
 
   const openForm = (): void => {
+    // Opening (and then cancelling) the form never brings the last confirmation back.
+    if (completedWork) clock.clearSavedRecordKind();
     setStartDate((prev) => prev || defaultDate);
     setEndDate((prev) => prev || defaultDate);
     if (missedClockOut && !target) bindCurrentTarget();
@@ -2742,6 +2862,7 @@ function ManualRecoveryCard({
                   setSelectedWorkCategoryId('');
                   setUnconfirmedRefresh(false);
                   setChoicesRefreshWarning(null);
+                  droppedChoiceRef.current = null;
                 }}
               >
                 Continue without site &amp; category
@@ -2771,6 +2892,8 @@ function ManualRecoveryCard({
                     onChange={(e) => {
                       const nextSite = e.target.value;
                       setError(null);
+                      // A choice the worker makes replaces anything a date change set aside.
+                      droppedChoiceRef.current = null;
                       setSelectedSiteId(nextSite);
                       if (unconfirmedRefresh && nextSite !== '' && selectedWorkCategoryId !== '') {
                         setUnconfirmedRefresh(false);
@@ -2797,6 +2920,7 @@ function ManualRecoveryCard({
                     onChange={(e) => {
                       const nextCategory = e.target.value;
                       setError(null);
+                      droppedChoiceRef.current = null;
                       setSelectedWorkCategoryId(nextCategory);
                       if (unconfirmedRefresh && selectedSiteId !== '' && nextCategory !== '') {
                         setUnconfirmedRefresh(false);
@@ -2944,6 +3068,18 @@ function ManualRecoveryCard({
     return (
       <Card title="Log completed work">
         <div ref={cardRef}>
+          {!open && completedSavedNotice && (
+            <div
+              ref={completedSavedRef}
+              tabIndex={-1}
+              role="status"
+              className="mb-3 flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900 outline-none"
+              data-testid="completed-work-saved"
+            >
+              <CheckCircle2 aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
+              <span>{completedSavedNotice} It&apos;s listed under Recent shifts.</span>
+            </div>
+          )}
           {!open ? (
             <div className="space-y-3">
               <p className="text-sm text-neutral-700">

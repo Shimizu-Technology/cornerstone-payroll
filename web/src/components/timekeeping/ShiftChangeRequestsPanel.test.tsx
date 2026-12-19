@@ -38,6 +38,34 @@ const asApi = (value: ReturnType<typeof mockApi>): PanelApi => value as unknown 
 afterEach(() => cleanup());
 
 describe('ShiftChangeRequestsPanel (AP-6)', () => {
+  // Dec 19 QA (WT2-A #5): Math.round made a recorded 31m 40s and a requested 32 min both read "32 min".
+  it('never hides a break change behind rounding: a recorded 31m 40s reads apart from a requested 32 min', async () => {
+    const api = mockApi(true, [{
+      ...request,
+      original: { ...request.original!, unpaid_break_seconds: 1900 },
+      requested_unpaid_break_seconds: 1920,
+    }]);
+    render(<ShiftChangeRequestsPanel reviewsApi={asApi(api)} onDecided={() => undefined} />);
+    const row = await screen.findByTestId('change-request-55');
+    const [recorded, asked] = Array.from(row.querySelectorAll('dd')).map((node) => node.textContent ?? '');
+    expect(recorded).toContain('31 min 40 sec unpaid break');
+    expect(asked).toContain('32 min unpaid break');
+    expect(recorded).not.toContain('32 min');
+  });
+
+  it('shows a time-only request as no break change, next to the exact recorded break', async () => {
+    const api = mockApi(true, [{
+      ...request,
+      original: { ...request.original!, unpaid_break_seconds: 1900 },
+      requested_unpaid_break_seconds: null,
+    }]);
+    render(<ShiftChangeRequestsPanel reviewsApi={asApi(api)} onDecided={() => undefined} />);
+    const row = await screen.findByTestId('change-request-55');
+    const cells = Array.from(row.querySelectorAll('dd')).map((node) => node.textContent ?? '');
+    expect(cells[0]).toContain('31 min 40 sec unpaid break');
+    expect(cells[1]).toContain('No break change');
+  });
+
   it('shows a client viewer the requests without decision buttons', async () => {
     const api = mockApi(false);
     render(<ShiftChangeRequestsPanel reviewsApi={asApi(api)} onDecided={() => undefined} />);
