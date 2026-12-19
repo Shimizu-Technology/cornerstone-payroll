@@ -10,6 +10,25 @@ module Api
       # (StaffRolePolicy). A payment copies the name, so none of these ever
       # change a past payment's payable_to.
       class CheckPayeesController < BaseController
+        class InvalidLockVersion < StandardError
+          attr_reader :code
+
+          def initialize(message, code: nil)
+            @code = code
+            super(message)
+          end
+        end
+
+        rescue_from InvalidLockVersion do |error|
+          payload = { errors: [ error.message ] }
+          payload[:code] = error.code if error.code
+          render json: payload, status: :unprocessable_entity
+        end
+
+        rescue_from ActiveRecord::StaleObjectError do
+          render_stale_payee
+        end
+
         before_action :set_payee, only: %i[update deactivate reactivate]
         # Real changes are audited explicitly under the client's organization.
         # A no-op (an existing payee named again, a repeated deactivate or
@@ -65,10 +84,13 @@ module Api
         def update
           CheckPayee.transaction do
             lock_company_and_revalidate_write_access!
+            expected_lock_version = expected_lock_version_param(:check_payee)
             @payee.lock!
+            raise ActiveRecord::StaleObjectError.new(@payee, "update") if @payee.lock_version != expected_lock_version
+
             @payee.assign_attributes(payee_params)
-            changes = @payee.changes_to_save.except("updated_by_user_id", "updated_at")
-            # An unchanged save writes nothing: no new editor, no timestamp.
+            changes = @payee.changes_to_save.except("updated_by_user_id", "updated_at", "lock_version")
+            # An unchanged save writes nothing: no new editor, no timestamp, no version bump.
             if changes.any?
               @payee.updated_by_user = current_user
               @payee.save!
@@ -87,7 +109,10 @@ module Api
         def deactivate
           CheckPayee.transaction do
             lock_company_and_revalidate_write_access!
+            expected_lock_version = expected_lock_version_param(:check_payee)
             @payee.lock!
+            raise ActiveRecord::StaleObjectError.new(@payee, "deactivate") if @payee.lock_version != expected_lock_version
+
             names = @payee.templates.active.ordered.pluck(:name)
             if names.any?
               raise ArgumentError, "Deactivate the templates that use this payee first: #{names.join(', ')}"
@@ -108,7 +133,10 @@ module Api
         def reactivate
           CheckPayee.transaction do
             lock_company_and_revalidate_write_access!
+            expected_lock_version = expected_lock_version_param(:check_payee)
             @payee.lock!
+            raise ActiveRecord::StaleObjectError.new(@payee, "reactivate") if @payee.lock_version != expected_lock_version
+
             unless @payee.active?
               @payee.update!(active: true, deactivated_at: nil, updated_by_user: current_user)
               audit!(@payee, "check_payees.reactivated")
@@ -160,10 +188,55 @@ module Api
             default_check_type: payee.default_check_type,
             active: payee.active,
             deactivated_at: payee.deactivated_at&.iso8601,
+            lock_version: payee.lock_version,
             created_at: payee.created_at.iso8601,
             updated_at: payee.updated_at.iso8601
           }
           active_templates.nil? ? payload : payload.merge(active_template_count: active_templates)
+        end
+
+        def expected_lock_version_param(nested_key = nil)
+          nested = nested_key && params[nested_key].respond_to?(:key?) ? params[nested_key] : nil
+          raw = if nested&.key?(:lock_version)
+            nested[:lock_version]
+          elsif params.key?(:lock_version)
+            params[:lock_version]
+          end
+          parse_expected_lock_version!(raw)
+        end
+
+        def parse_expected_lock_version!(raw)
+          if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
+            raise InvalidLockVersion.new("Refresh and try again: this request is missing the record's current version.",
+              code: "lock_version_required")
+          end
+
+          case raw
+          when Integer
+            raise InvalidLockVersion, "Lock version must be a whole number zero or greater." if raw.negative?
+
+            raw
+          when String
+            raise InvalidLockVersion, "Lock version must be a whole number zero or greater." unless raw.match?(/\A\d+\z/)
+
+            raw.to_i
+          else
+            raise InvalidLockVersion, "Lock version must be a whole number zero or greater."
+          end
+        end
+
+        def render_stale_payee
+          latest, count = ActiveRecord::Base.uncached do
+            payee = CheckPayee.where(company_id: current_company_id).find_by(id: @payee&.id)
+            templates = payee ? CheckPaymentTemplate.active.where(company_id: current_company_id, check_payee_id: payee.id).count : nil
+            [ payee, templates ]
+          end
+          payload = {
+            error: "Someone else changed this saved payee since you opened it. Nothing was saved. Review the latest saved details before trying again.",
+            code: "stale_object"
+          }
+          payload[:check_payee] = payee_payload(latest, active_templates: count) if latest
+          render json: payload, status: :conflict
         end
 
         def render_invalid(record)

@@ -31,6 +31,8 @@ import {
   checkPayeesApi,
   checkPaymentTemplatesApi,
   savedPayeeError,
+  stalePayeeFromError,
+  staleTemplateFromError,
   type CheckPayee,
   type CheckPaymentTemplate,
   type CheckPaymentTemplateInput,
@@ -241,6 +243,24 @@ function SavedPayeesPage() {
     window.setTimeout(() => setHighlight((current) => (current === rowKey ? null : current)), 4000);
   };
 
+  const updatePayeeInList = useCallback((payee: CheckPayee) => {
+    setLists((current) => {
+      if (!current) return current;
+      const shown = current.payees.find((item) => item.id === payee.id);
+      return {
+        ...current,
+        payees: upsert(current.payees, {
+          ...payee,
+          active_template_count: payee.active_template_count ?? shown?.active_template_count,
+        }),
+      };
+    });
+  }, []);
+
+  const updateTemplateInList = useCallback((template: CheckPaymentTemplate) => {
+    setLists((current) => (current ? { ...current, templates: upsert(current.templates, template) } : current));
+  }, []);
+
   const toggleActive = async (target: { kind: 'payee'; record: CheckPayee } | { kind: 'template'; record: CheckPaymentTemplate }) => {
     const rowKey = `${target.kind}-${target.record.id}`;
     if (pendingRef.current.has(rowKey) || !gate.canWrite()) return;
@@ -250,9 +270,13 @@ function SavedPayeesPage() {
     clearRowProblem(rowKey);
     try {
       if (target.kind === 'payee') {
-        await (deactivating ? checkPayeesApi.deactivate(target.record.id) : checkPayeesApi.reactivate(target.record.id));
+        await (deactivating
+          ? checkPayeesApi.deactivate(target.record.id, target.record.lock_version)
+          : checkPayeesApi.reactivate(target.record.id, target.record.lock_version));
       } else {
-        await (deactivating ? checkPaymentTemplatesApi.deactivate(target.record.id) : checkPaymentTemplatesApi.reactivate(target.record.id));
+        await (deactivating
+          ? checkPaymentTemplatesApi.deactivate(target.record.id, target.record.lock_version)
+          : checkPaymentTemplatesApi.reactivate(target.record.id, target.record.lock_version));
       }
       notify({ tone: 'success', message: `${target.record.name} ${deactivating ? 'deactivated. Past payments keep it.' : 'reactivated.'}` });
       setConfirming(null);
@@ -260,8 +284,37 @@ function SavedPayeesPage() {
       await reload();
       flash(rowKey);
     } catch (err) {
-      const problem = savedPayeeError(err, `${target.record.name} could not be ${deactivating ? 'deactivated' : 'reactivated'}.`);
-      setRowProblems((current) => ({ ...current, [rowKey]: problem }));
+      const latestPayee = target.kind === 'payee' ? stalePayeeFromError(err) : null;
+      const latestTemplate = target.kind === 'template' ? staleTemplateFromError(err) : null;
+      if (latestPayee) {
+        updatePayeeInList(latestPayee);
+        if (!latestPayee.active) setShowInactive(true);
+        setRowProblems((current) => ({
+          ...current,
+          [rowKey]: {
+            message: 'Someone else changed this saved payee since you opened it. Nothing was saved. The row now shows the latest saved version; check it and try again.',
+            needsRefresh: true,
+            validation: [],
+            code: 'stale_object',
+          },
+        }));
+      } else if (latestTemplate) {
+        updateTemplateInList(latestTemplate);
+        if (!latestTemplate.active) setShowInactive(true);
+        setPayeeFilter((current) => (current && current !== latestTemplate.check_payee_id ? null : current));
+        setRowProblems((current) => ({
+          ...current,
+          [rowKey]: {
+            message: 'Someone else changed this payment template since you opened it. Nothing was saved. The row now shows the latest saved version; check it and try again.',
+            needsRefresh: true,
+            validation: [],
+            code: 'stale_object',
+          },
+        }));
+      } else {
+        const problem = savedPayeeError(err, `${target.record.name} could not be ${deactivating ? 'deactivated' : 'reactivated'}.`);
+        setRowProblems((current) => ({ ...current, [rowKey]: problem }));
+      }
       setConfirming(null);
     } finally {
       pendingRef.current.delete(rowKey);
@@ -273,11 +326,7 @@ function SavedPayeesPage() {
     setPayeeDialog(null);
     // A form opened again before the reload returns starts from what was saved.
     // (A save response has no template count, so the row keeps the one it showed.)
-    setLists((current) => {
-      if (!current) return current;
-      const shown = current.payees.find((item) => item.id === payee.id);
-      return { ...current, payees: upsert(current.payees, { ...payee, active_template_count: shown?.active_template_count ?? payee.active_template_count }) };
-    });
+    updatePayeeInList(payee);
     notify({
       tone: 'success',
       message: existing ? `“${payee.name}” is already a saved payee, so nothing new was added. It's highlighted below.` : `Saved ${payee.name}.`,
@@ -303,25 +352,36 @@ function SavedPayeesPage() {
     const result = await checkPayeesApi.create(input);
     if (pageMounted.current) {
       const added = result.check_payee;
-      setLists((current) => {
-        if (!current) return current;
-        const shown = current.payees.find((item) => item.id === added.id);
-        return { ...current, payees: upsert(current.payees, { ...added, active_template_count: shown?.active_template_count ?? added.active_template_count ?? 0 }) };
-      });
+      updatePayeeInList({ ...added, active_template_count: added.active_template_count ?? 0 });
     }
     return result;
-  }, []);
+  }, [updatePayeeInList]);
 
   const savedTemplate = async (template: CheckPaymentTemplate) => {
     setTemplateDialog(null);
     // A form opened again before the reload returns starts from what was saved.
-    setLists((current) => (current ? { ...current, templates: upsert(current.templates, template) } : current));
+    updateTemplateInList(template);
     // An edit can move a template to another payee.
     clearPayeeProblems();
     // A payee filter that would hide what was just saved (from a template count link, say) shows all payees again.
     setPayeeFilter((current) => (current && current !== template.check_payee_id ? null : current));
     notify({ tone: 'success', message: `Saved template ${template.name}.` });
     await reload();
+    flash(`template-${template.id}`);
+  };
+
+  const revealPayee = (payee: CheckPayee) => {
+    setPayeeDialog(null);
+    setQuery('');
+    if (!payee.active) setShowInactive(true);
+    flash(`payee-${payee.id}`);
+  };
+
+  const revealTemplate = (template: CheckPaymentTemplate) => {
+    setTemplateDialog(null);
+    setQuery('');
+    setPayeeFilter((current) => (current && current !== template.check_payee_id ? null : current));
+    if (!template.active) setShowInactive(true);
     flash(`template-${template.id}`);
   };
 
@@ -585,6 +645,8 @@ function SavedPayeesPage() {
           returnFocusRef={returnFocus}
           onClose={(unconfirmed) => { setPayeeDialog(null); if (unconfirmed) void reload(); }}
           onSaved={(payee, existing) => void savedPayee(payee, existing)}
+          onLatest={updatePayeeInList}
+          onReveal={revealPayee}
           onRefresh={refreshFromDialog}
         />
       )}
@@ -597,6 +659,8 @@ function SavedPayeesPage() {
           returnFocusRef={returnFocus}
           onClose={(unconfirmed) => { setTemplateDialog(null); if (unconfirmed) void reload(); }}
           onSaved={(template) => void savedTemplate(template)}
+          onLatest={updateTemplateInList}
+          onReveal={revealTemplate}
           createPayee={addPayeeFromTemplate}
           onRefresh={refreshFromDialog}
         />
@@ -696,22 +760,40 @@ function useDialogRefresh(onRefresh: FormDialogProps['onRefresh'], setProblem: (
   return { refreshing, refresh };
 }
 
+const unconfirmedText = (kind: 'payee' | 'template') => `Payroll couldn’t confirm whether the ${kind} was saved.`;
+
 /**
  * An edit's save got no answer, so it may have saved. An edit always sends
- * every field the form shows, so saving again stores exactly what the form
- * shows whatever the first save did; Cancel reloads the list to show what was saved.
+ * every field the form shows, so saving again stores what the form shows
+ * (or reloads the latest version if it changed); Cancel reloads the list.
  */
 function unconfirmedEditProblem(kind: 'payee' | 'template', addedPayeeName: string | null = null): SavedPayeeError {
   const added = addedPayeeName ? `“${addedPayeeName}” was added to saved payees.` : null;
   return {
-    message: [added, `Payroll couldn’t confirm whether the ${kind} was saved. Save again to save it as shown here, or Cancel to check the list.`].filter(Boolean).join(' '),
+    message: [added, `${unconfirmedText(kind)} Save again to save it as shown here, or Cancel to check the list.`].filter(Boolean).join(' '),
     needsRefresh: false,
     validation: [],
   };
 }
 
-const unconfirmedText = (kind: 'payee' | 'template') => `Payroll couldn’t confirm whether the ${kind} was saved.`;
-const TEMPLATE_UNCONFIRMED = unconfirmedText('template');
+/** A create got no answer, so it may have saved: offer Refresh to check in place, and Cancel reloads the list. */
+function unconfirmedCreateProblem(kind: 'payee' | 'template', addedPayeeName: string | null = null): SavedPayeeError {
+  const added = addedPayeeName ? `“${addedPayeeName}” was added to saved payees.` : null;
+  return {
+    message: [added, unconfirmedText(kind), 'Refresh to check before trying again.'].filter(Boolean).join(' '),
+    needsRefresh: true,
+    validation: [],
+  };
+}
+
+/** Strips "Nothing was saved" claims when an earlier save from this form may have succeeded. */
+function stripNothingSaved(message: string): string {
+  return message
+    .replace(/\s*Nothing was saved\.\s*/gi, ' ')
+    .replace(/\s*Your changes were not saved\.\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 /**
  * Only an answer from the server (a 4xx, or maintenance) means a save was
@@ -736,60 +818,146 @@ function NoLongerAllowed({ kind, addedPayeeName, unconfirmed = false }: { kind: 
 }
 
 /**
+ * A refused retry after an earlier unconfirmed save must never say
+ * "Nothing was saved" or "the template was not saved": keep the
+ * "couldn't confirm" wording so the earlier attempt isn't hidden.
+ */
+function refusedAfterUnconfirmed(
+  kind: 'payee' | 'template',
+  problem: SavedPayeeError,
+  addedPayeeName: string | null = null,
+): SavedPayeeError {
+  const added = addedPayeeName ? `“${addedPayeeName}” was added to saved payees.` : null;
+  if (problem.validation.length) {
+    const reminder = [added, unconfirmedText(kind), 'Refresh to check before trying again.'].filter(Boolean).join(' ');
+    return {
+      ...problem,
+      message: [reminder, ...problem.validation].join(' '),
+      needsRefresh: true,
+      validation: [...problem.validation, reminder],
+    };
+  }
+  const rest = stripNothingSaved(problem.message);
+  return {
+    ...problem,
+    message: [added, unconfirmedText(kind), rest].filter(Boolean).join(' '),
+  };
+}
+
+/** Message shown in an edit form when a 409 stale_object loads the latest saved record. */
+function staleRecordProblem(
+  kind: 'payee' | 'template',
+  active: boolean,
+  { unconfirmed, addedPayeeName = null }: { unconfirmed: boolean; addedPayeeName?: string | null },
+): SavedPayeeError {
+  const label = kind === 'payee' ? 'saved payee' : 'payment template';
+  const listName = kind === 'payee' ? 'Payees' : 'Templates';
+  const added = addedPayeeName ? `“${addedPayeeName}” was added to saved payees.` : null;
+  if (unconfirmed) {
+    const detail = active
+      ? `This ${label} changed since you opened it; the form now shows the latest saved version. Review it before saving again.`
+      : `This ${label} was deactivated since you opened it; the form now shows the latest saved version. Close this and check the ${listName} list if you still need it.`;
+    return { message: [added, unconfirmedText(kind), detail].filter(Boolean).join(' '), needsRefresh: false, validation: [], code: 'stale_object' };
+  }
+  if (addedPayeeName) {
+    const detail = active
+      ? `Someone else changed this ${label} since you opened it. The form now shows the latest saved version; review it and save again.`
+      : `Someone else deactivated this ${label} since you opened it. The form now shows the latest saved version; close this and reactivate it from the ${listName} list if you still need it.`;
+    return {
+      message: `“${addedPayeeName}” was added to saved payees, but the template was not saved. ${detail}`,
+      needsRefresh: false,
+      validation: [],
+      code: 'stale_object',
+    };
+  }
+  const message = active
+    ? `Someone else changed this ${label} since you opened it. Nothing was saved. The form now shows the latest saved version; review it and save again.`
+    : `Someone else deactivated this ${label} since you opened it. Nothing was saved. The form now shows the latest saved version; close this and reactivate it from the ${listName} list if you still need it.`;
+  return { message, needsRefresh: false, validation: [], code: 'stale_object' };
+}
+
+/**
  * A template save that didn't succeed. A refusal after a payee was added from
  * the same form says the payee is saved, so "Nothing was saved" would be
  * wrong. A lost answer never says the template wasn't saved: it might have been.
  */
 function templateNotSaved(problem: SavedPayeeError, addedPayeeName: string | null, unconfirmed: boolean): SavedPayeeError {
-  const added = addedPayeeName ? `“${addedPayeeName}” was added to saved payees.` : null;
-  if (unconfirmed) {
-    return { message: [added, TEMPLATE_UNCONFIRMED, 'Refresh to check before trying again.'].filter(Boolean).join(' '), needsRefresh: true, validation: [] };
-  }
+  if (unconfirmed) return unconfirmedCreateProblem('template', addedPayeeName);
   if (!addedPayeeName || problem.validation.length) return problem;
-  const rest = problem.message.replace(/\s*Nothing was saved\.\s*/, ' ').trim();
+  const rest = stripNothingSaved(problem.message);
   return { ...problem, message: `“${addedPayeeName}” was added to saved payees, but the template was not saved. ${rest}`.trim() };
 }
 
-function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClose, onSaved, onRefresh }: FormDialogProps & {
+function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClose, onSaved, onLatest, onReveal, onRefresh }: FormDialogProps & {
   payee: CheckPayee | null;
   onSaved: (payee: CheckPayee, existing: boolean) => void;
+  onLatest: (payee: CheckPayee) => void;
+  onReveal: (payee: CheckPayee) => void;
 }) {
+  const [currentPayee, setCurrentPayee] = useState<CheckPayee | null>(payee);
   const [name, setName] = useState(payee?.name ?? '');
   const [type, setType] = useState<NonEmployeeCheckType | ''>(payee?.default_check_type ?? '');
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
   // A save from this form got no answer, so it may have saved. It stays set: a later refusal doesn't undo that one.
   const [unconfirmed, setUnconfirmed] = useState(false);
+  const unconfirmedRef = useRef(false);
+  const unconfirmedNameRef = useRef<string | null>(null);
+  const [refreshCheck, setRefreshCheck] = useState<{ kind: 'found'; payee: CheckPayee } | { kind: 'missing'; name: string } | null>(null);
   const savingRef = useRef(false);
   const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
-  const close = () => onClose(unconfirmed);
+  const close = () => onClose(unconfirmedRef.current);
   const errors = fieldErrors(problem);
-  const locked = saving || !allowed;
+  const editable = allowed && (!currentPayee || currentPayee.active);
+  const locked = saving || !editable;
+
+  const refreshPayee = async () => {
+    setRefreshCheck(null);
+    const fresh = await refresh();
+    if (!fresh || currentPayee || !unconfirmedNameRef.current) return;
+    const target = unconfirmedNameRef.current;
+    const match = fresh.payees.find((item) => nameKey(item.name) === nameKey(target));
+    setRefreshCheck(match ? { kind: 'found', payee: match } : { kind: 'missing', name: target });
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (savingRef.current || !gate.canWrite()) return;
+    if (savingRef.current || !editable || !gate.canWrite()) return;
     if (!name.trim()) { setProblem({ message: 'Name can’t be blank', needsRefresh: false, validation: ['Name can’t be blank'] }); return; }
-    // An edit sends every field shown, changed or not: the server stores exactly what the form shows, and writes nothing when that's already saved.
+    // An edit sends every field shown, changed or not, plus its lock_version: the server stores exactly what the form shows, and refuses a stale version.
     const input: CheckPayeeInput = { name, default_check_type: type || null };
     savingRef.current = true;
     setSaving(true);
     setProblem(null);
+    setRefreshCheck(null);
     try {
-      if (payee) {
-        const result = await checkPayeesApi.update(payee.id, input);
+      if (currentPayee) {
+        const result = await checkPayeesApi.update(currentPayee.id, { ...input, lock_version: currentPayee.lock_version });
         onSaved(result.check_payee, false);
       } else {
         const result = await checkPayeesApi.create(input);
         onSaved(result.check_payee, result.existing);
       }
     } catch (err) {
-      if (payee && saveUnconfirmed(err)) {
+      const lost = saveUnconfirmed(err);
+      if (lost) {
+        unconfirmedRef.current = true;
         setUnconfirmed(true);
-        setProblem(unconfirmedEditProblem('payee'));
-      } else {
-        setProblem(savedPayeeError(err, 'The payee could not be saved.'));
+        if (!currentPayee) unconfirmedNameRef.current = name.replace(/\s+/g, ' ').trim();
+        setProblem(currentPayee ? unconfirmedEditProblem('payee') : unconfirmedCreateProblem('payee'));
+        return;
       }
+      const latest = currentPayee ? stalePayeeFromError(err) : null;
+      if (latest && currentPayee && latest.id === currentPayee.id) {
+        onLatest(latest);
+        setCurrentPayee(latest);
+        setName(latest.name);
+        setType(latest.default_check_type ?? '');
+        setProblem(staleRecordProblem('payee', latest.active, { unconfirmed: unconfirmedRef.current }));
+        return;
+      }
+      const base = savedPayeeError(err, 'The payee could not be saved.');
+      setProblem(unconfirmedRef.current ? refusedAfterUnconfirmed('payee', base) : base);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -801,9 +969,9 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
       <DialogContent className="w-full sm:max-w-lg">
         <form onSubmit={(event) => void submit(event)} className="space-y-4" noValidate>
           <DialogHeader>
-            <DialogTitle>{payee ? `Edit ${payee.name}` : 'Add a saved payee'}</DialogTitle>
+            <DialogTitle>{currentPayee ? `Edit ${currentPayee.name}` : 'Add a saved payee'}</DialogTitle>
             <DialogDescription>
-              {payee
+              {currentPayee
                 ? 'A new name is used on payments made from now on. Past payments keep the name they were made out to.'
                 : 'Staff can pick this name in “Payable to” on new payments.'}
             </DialogDescription>
@@ -814,10 +982,29 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
             {PAYMENT_TYPES.map((item) => <option key={item} value={item}>{paymentTypeLabel(item)}</option>)}
           </Select>
           {!allowed && <NoLongerAllowed kind="payee" unconfirmed={unconfirmed} />}
-          <Refusal problem={problem} onRefresh={() => void refresh()} refreshing={refreshing} fieldsShown={['name', 'default_check_type']} />
+          {refreshCheck && (
+            <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-primary-200 bg-primary-50 px-3 py-2 text-sm text-primary-950">
+              {refreshCheck.kind === 'found' ? (
+                <>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="font-semibold">
+                      “{refreshCheck.payee.name}” is already saved in Payees{refreshCheck.payee.active ? '' : ' (deactivated)'}.
+                    </p>
+                    <p className="text-primary-900">
+                      Default payment type: {paymentTypeLabel(refreshCheck.payee.default_check_type)}.
+                    </p>
+                  </div>
+                  <Button type="button" variant="outline" size="sm" onClick={() => onReveal(refreshCheck.payee)}>Show in list</Button>
+                </>
+              ) : (
+                <p className="min-w-0 flex-1">Refreshed: no saved payee named “{refreshCheck.name}” was found.{allowed ? ' You can try adding it again.' : ''}</p>
+              )}
+            </div>
+          )}
+          <Refusal problem={problem} onRefresh={() => void refreshPayee()} refreshing={refreshing} fieldsShown={['name', 'default_check_type']} />
           <DialogFooter className="gap-2">
-            <Button type="button" variant="outline" disabled={saving} onClick={close}>{allowed ? 'Cancel' : 'Close'}</Button>
-            {allowed && <Button type="submit" loading={saving} disabled={checking}>{payee ? 'Save changes' : 'Add payee'}</Button>}
+            <Button type="button" variant="outline" disabled={saving} onClick={close}>{editable ? 'Cancel' : 'Close'}</Button>
+            {editable && <Button type="submit" loading={saving} disabled={checking}>{currentPayee ? 'Save changes' : 'Add payee'}</Button>}
           </DialogFooter>
         </form>
       </DialogContent>
@@ -825,14 +1012,17 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
   );
 }
 
-function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef, onClose, onSaved, createPayee, onRefresh }: FormDialogProps & {
+function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef, onClose, onSaved, onLatest, onReveal, createPayee, onRefresh }: FormDialogProps & {
   template: CheckPaymentTemplate | null;
   onSaved: (template: CheckPaymentTemplate) => void;
+  onLatest: (template: CheckPaymentTemplate) => void;
+  onReveal: (template: CheckPaymentTemplate) => void;
   /** Saves a payee "Add new" from this form; it stays saved whatever happens to the template or the form. */
   createPayee: (input: CheckPayeeInput) => Promise<{ check_payee: CheckPayee; existing: boolean }>;
 }) {
   const today = useGuamToday();
   const descriptionId = useId();
+  const [currentTemplate, setCurrentTemplate] = useState<CheckPaymentTemplate | null>(template);
   const [name, setName] = useState(template?.name ?? '');
   const [payee, setPayee] = useState<PickedPayee | null>(template ? { id: template.check_payee_id, name: template.payee_name } : null);
   const [type, setType] = useState<NonEmployeeCheckType>(template?.check_type ?? 'grt');
@@ -848,6 +1038,9 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
   // A save from this form got no answer, so it may have saved. It stays set: a later refusal doesn't undo that one.
   const [unconfirmed, setUnconfirmed] = useState(false);
+  const unconfirmedRef = useRef(false);
+  const unconfirmedNameRef = useRef<string | null>(null);
+  const [refreshCheck, setRefreshCheck] = useState<{ kind: 'found'; template: CheckPaymentTemplate } | { kind: 'missing'; name: string } | null>(null);
   // The saved payees from the form's last successful refresh: the one list the chosen payee is checked against.
   const [checkedPayees, setCheckedPayees] = useState<CheckPayee[] | undefined>(undefined);
   // A refresh failed, so the chosen payee couldn't be checked: no save until one succeeds.
@@ -857,7 +1050,7 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
   // Where the cursor was when the memo field last lost focus; null until someone has been in it.
   const memoCaret = useRef<{ start: number; end: number } | null>(null);
   const { refreshing, refresh } = useDialogRefresh(onRefresh, setProblem);
-  const close = () => onClose(unconfirmed);
+  const close = () => onClose(unconfirmedRef.current);
   // The placeholders this period fills, in the order people write them.
   const memoTokens = Object.keys(MEMO_TOKENS).filter((token) => MEMO_TOKENS[token].includes(kind));
   /**
@@ -889,25 +1082,32 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
     });
   };
   const refreshAll = async () => {
+    setRefreshCheck(null);
     const fresh = await refresh();
     if (fresh === undefined) return;
     if (fresh === null) { setPayeeUnchecked(true); return; }
     setPayeeUnchecked(false);
     setCheckedPayees(fresh.payees);
+    if (!currentTemplate && unconfirmedNameRef.current) {
+      const target = unconfirmedNameRef.current;
+      const match = fresh.templates.find((item) => nameKey(item.name) === nameKey(target));
+      setRefreshCheck(match ? { kind: 'found', template: match } : { kind: 'missing', name: target });
+    }
   };
   const errors = fieldErrors(problem);
-  const locked = saving || !allowed;
+  const editable = allowed && (!currentTemplate || currentTemplate.active);
+  const locked = saving || !editable;
   const memoHint = memo.trim() ? memoPatternProblem(memo, kind) : null;
   const example = memo.trim() && !memoHint ? renderMemoPattern(memo, defaultTemplatePeriod(kind, today)) : null;
   const addedPayeeTypeDiffers = Boolean(addedPayee && payee && addedPayee.id === payee.id && addedPayee.type !== type);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (savingRef.current || payeeUnchecked || !gate.canWrite()) return;
+    if (savingRef.current || !editable || payeeUnchecked || !gate.canWrite()) return;
     const missing = [!name.trim() && 'Name can’t be blank', !payee && 'Check payee must be one of this client’s saved payees'].filter(Boolean) as string[];
     if (missing.length) { setProblem({ message: missing.join(' '), needsRefresh: false, validation: missing }); return; }
-    // An edit sends every field shown, changed or not (the payee too): the server stores exactly what
-    // the form shows, and writes nothing when that's already saved.
+    // An edit sends every field shown, changed or not (the payee too), plus its lock_version: the server stores
+    // what the form shows and refuses a stale version.
     const input: CheckPaymentTemplateInput = {
       name,
       check_payee_id: payee!.id,
@@ -919,17 +1119,40 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
     savingRef.current = true;
     setSaving(true);
     setProblem(null);
+    setRefreshCheck(null);
     try {
-      const result = template
-        ? await checkPaymentTemplatesApi.update(template.id, input)
+      const result = currentTemplate
+        ? await checkPaymentTemplatesApi.update(currentTemplate.id, { ...input, lock_version: currentTemplate.lock_version })
         : await checkPaymentTemplatesApi.create(input);
       onSaved(result.check_payment_template);
     } catch (err) {
       const lost = saveUnconfirmed(err);
-      if (lost) setUnconfirmed(true);
-      setProblem(lost && template
-        ? unconfirmedEditProblem('template', addedPayee?.name ?? null)
-        : templateNotSaved(savedPayeeError(err, 'The template could not be saved.'), addedPayee?.name ?? null, lost));
+      if (lost) {
+        unconfirmedRef.current = true;
+        setUnconfirmed(true);
+        if (!currentTemplate) unconfirmedNameRef.current = name.replace(/\s+/g, ' ').trim();
+        setProblem(currentTemplate
+          ? unconfirmedEditProblem('template', addedPayee?.name ?? null)
+          : unconfirmedCreateProblem('template', addedPayee?.name ?? null));
+        return;
+      }
+      const latest = currentTemplate ? staleTemplateFromError(err) : null;
+      if (latest && currentTemplate && latest.id === currentTemplate.id) {
+        onLatest(latest);
+        setCurrentTemplate(latest);
+        setName(latest.name);
+        setPayee({ id: latest.check_payee_id, name: latest.payee_name });
+        setType(latest.check_type);
+        setKind(latest.payment_period_type);
+        setMemo(latest.memo_pattern ?? '');
+        setDescription(latest.default_description ?? '');
+        setProblem(staleRecordProblem('template', latest.active, { unconfirmed: unconfirmedRef.current, addedPayeeName: addedPayee?.name ?? null }));
+        return;
+      }
+      const base = savedPayeeError(err, 'The template could not be saved.');
+      setProblem(unconfirmedRef.current
+        ? refusedAfterUnconfirmed('template', base, addedPayee?.name ?? null)
+        : templateNotSaved(base, addedPayee?.name ?? null, false));
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -941,13 +1164,14 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
       <DialogContent className="w-full sm:max-w-xl">
         <form onSubmit={(event) => void submit(event)} className="space-y-4" noValidate>
           <DialogHeader>
-            <DialogTitle>{template ? `Edit ${template.name}` : 'Add a payment template'}</DialogTitle>
+            <DialogTitle>{currentTemplate ? `Edit ${currentTemplate.name}` : 'Add a payment template'}</DialogTitle>
             <DialogDescription>
               Choosing this template on a new payment fills in the payee, type, period and memo. Staff still type the date and amount and confirm the check number.
             </DialogDescription>
           </DialogHeader>
           <Input label="Template name" value={name} maxLength={255} placeholder="GRT monthly" onChange={(event) => setName(event.target.value)} error={errors.name} disabled={locked} />
           <PayeePicker
+            key={currentTemplate ? `${currentTemplate.id}-${currentTemplate.lock_version}` : 'new'}
             label="Payee"
             value={payee}
             onChange={(next) => {
@@ -1040,6 +1264,29 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
             {errors.default_description && <p id={`${descriptionId}-error`} className="text-sm text-danger-600">{errors.default_description}</p>}
           </div>
           {!allowed && <NoLongerAllowed kind="template" addedPayeeName={addedPayee?.name} unconfirmed={unconfirmed} />}
+          {refreshCheck && (
+            <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-primary-200 bg-primary-50 px-3 py-2 text-sm text-primary-950">
+              {refreshCheck.kind === 'found' ? (
+                <>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <p className="font-semibold">
+                      “{refreshCheck.template.name}” is already saved in Templates{refreshCheck.template.active ? '' : ' (deactivated)'}.
+                    </p>
+                    <p className="text-primary-900">
+                      Payee: {refreshCheck.template.payee_name} · {paymentTypeLabel(refreshCheck.template.check_type)} · {PERIOD_KIND_LABELS[refreshCheck.template.payment_period_type]}
+                      {refreshCheck.template.memo_pattern ? ` · Memo: ${refreshCheck.template.memo_pattern}` : ''}
+                    </p>
+                    {refreshCheck.template.default_description && (
+                      <p className="text-primary-900">Description: {refreshCheck.template.default_description}</p>
+                    )}
+                  </div>
+                  <Button type="button" variant="outline" size="sm" onClick={() => onReveal(refreshCheck.template)}>Show in list</Button>
+                </>
+              ) : (
+                <p className="min-w-0 flex-1">Refreshed: no saved template named “{refreshCheck.name}” was found.{allowed ? ' You can try adding it again.' : ''}</p>
+              )}
+            </div>
+          )}
           <Refusal
             problem={problem}
             onRefresh={() => void refreshAll()}
@@ -1047,8 +1294,8 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
             fieldsShown={['name', 'check_payee', 'check_type', 'payment_period_type', 'memo_pattern', 'default_description']}
           />
           <DialogFooter className="gap-2">
-            <Button type="button" variant="outline" disabled={saving} onClick={close}>{allowed ? 'Cancel' : 'Close'}</Button>
-            {allowed && <Button type="submit" loading={saving} disabled={checking || payeeUnchecked}>{template ? 'Save changes' : 'Add template'}</Button>}
+            <Button type="button" variant="outline" disabled={saving} onClick={close}>{editable ? 'Cancel' : 'Close'}</Button>
+            {editable && <Button type="submit" loading={saving} disabled={checking || payeeUnchecked}>{currentTemplate ? 'Save changes' : 'Add template'}</Button>}
           </DialogFooter>
         </form>
       </DialogContent>
