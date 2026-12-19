@@ -41,7 +41,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(body.fetch("code")).to eq("check_number_conflict")
       expect(body.fetch("error")).to eq("Check number 3145 is already used by the GRT check for November 2026 (#03145). Use a different number.")
       expect(body.fetch("conflict")).to include("kind" => "payment", "live" => true, "source_id" => existing.id,
-        "link" => { "path" => "/checks-payments?payment=#{existing.id}", "label" => "Open that check" })
+        "link" => { "path" => "/checks-payments?tab=payments&payment=#{existing.id}", "label" => "Open that check" })
     end
 
     it "keeps a voided payment's number blocked and says why it can't be reused" do
@@ -660,7 +660,7 @@ RSpec.describe "Non-employee check numbering", :check_write_guard, type: :reques
       expect(body.fetch("code")).to eq("possible_duplicate_payment")
       expect(body.fetch("error")).to eq("A GRT check for November 2026 for $3,156.77 already exists (#03145).")
       expect(body.dig("existing", "id")).to eq(existing.id)
-      expect(body.dig("existing", "link")).to eq("path" => "/checks-payments?payment=#{existing.id}", "label" => "Open it")
+      expect(body.dig("existing", "link")).to eq("path" => "/checks-payments?tab=payments&payment=#{existing.id}", "label" => "Open it")
     end
 
     def duplicate_token(attrs = { check_number: "" })

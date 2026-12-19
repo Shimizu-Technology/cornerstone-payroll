@@ -78,7 +78,17 @@ async function mockApi(page: Page, createReplies: CreateReply[], listed: unknown
       if (reply.wait) await reply.wait;
       return route.fulfill({ status: reply.status, json: reply.json });
     }
-    if (path.endsWith('/non_employee_checks')) return route.fulfill({ json: { non_employee_checks: refused && reloaded ? reloaded : listed } });
+    if (path.endsWith('/non_employee_checks')) {
+      const rows = refused && reloaded ? reloaded : listed;
+      return route.fulfill({ json: { non_employee_checks: rows,
+        summary: { count: rows.length, active_count: rows.length, active_amount: (rows as { amount: number }[]).reduce((sum, row) => sum + row.amount, 0) },
+        pagination: { page: 1, per_page: 25, total_count: rows.length, total_pages: 1 } } });
+    }
+    const one = path.match(/\/non_employee_checks\/(\d+)$/);
+    if (one && request.method() === 'GET') {
+      const found = [...listed, grtNovember, draft].find((row) => (row as { id: number }).id === Number(one[1]));
+      return found ? route.fulfill({ json: { non_employee_check: found } }) : route.fulfill({ status: 404, json: { error: 'Not found' } });
+    }
     if (path.endsWith('/mark_printed') && request.method() === 'POST') {
       markPrinted.push(request.postDataJSON());
       refused = true;
@@ -118,7 +128,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       const conflict = 'Check number 3147 is already used by the GRT check for November 2026 (#03145). Use a different number.';
       const creates = await mockApi(page, [{ status: 422, json: { code: 'check_number_conflict', error: conflict, conflict: {
         number: '3147', kind: 'payment', live: true, description: 'the GRT check for November 2026 (#03145)', message: conflict,
-        link: { path: '/checks-payments?payment=31', label: 'Open that check' } } } }]);
+        link: { path: '/checks-payments?tab=payments&payment=31', label: 'Open that check' } } } }]);
       await page.goto('/checks-payments');
       await page.getByRole('button', { name: 'New Payment' }).click();
       const number = page.getByRole('textbox', { name: 'Check number' });
@@ -136,7 +146,10 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await shot(page, 'named-conflict');
 
       await page.getByRole('link', { name: 'Open that check' }).click();
-      await expect(page.getByText(/Showing one payment from a link: Treasurer of Guam/)).toBeVisible();
+      // The linked payment opens in the list, expanded.
+      const linked = page.locator('[data-payment-id="31"]');
+      await expect(linked).toHaveAttribute('data-linked-payment', 'true');
+      await expect(linked.getByRole('button', { name: /Hide details/ })).toBeVisible();
       await shot(page, 'opened-from-link');
     });
 
@@ -214,7 +227,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await mockApi(page, [], [opened], [renumbered]);
       await page.goto('/checks-payments');
       await page.getByRole('button', { name: 'Edit', exact: true }).click();
-      const dialog = page.getByRole('dialog', { name: 'Edit Check' });
+      const dialog = page.getByRole('dialog', { name: 'Edit payment' });
       await dialog.getByPlaceholder('e.g., May GRT payment').fill('Office supplies');
       await dialog.getByRole('button', { name: 'Save Changes' }).click();
 
@@ -241,13 +254,16 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
 
     test('delete asks in place; register says Printed and Planned; liability card says Payday', async ({ page }) => {
       await mockApi(page, []);
-      await page.goto('/checks-payments');
-      await expect(page.getByText('Payday Dec 5, 2026')).toBeAttached();
+      await page.goto('/checks-payments?tab=taxes-owed');
+      await expect(page.getByText('Payday Dec 5, 2026').first()).toBeAttached();
       await expect(page.getByText(/liability Dec/)).toHaveCount(0);
+      await page.getByRole('tab', { name: 'Check register' }).click();
       await expect(page.getByText(/Printed .* · not issued yet/)).toBeVisible();
       await expect(page.getByText(/Planned .* · not issued yet/)).toBeVisible();
       await page.getByText(/Planned .* · not issued yet/).scrollIntoViewIfNeeded();
       await shot(page, 'register-planned-printed');
+
+      await page.getByRole('tab', { name: 'Payments' }).click();
 
       await expect(page.getByText('Draft · no check number yet')).toBeVisible();
       await expect(page.getByRole('button', { name: 'Delete payment', exact: true })).toHaveAttribute('title', 'Delete the payment to Harbor Finch Supply');
@@ -309,7 +325,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
 
     test('liability Prepare leaves the check number blank and offers the suggestion', async ({ page }) => {
       const creates = await mockApi(page, []);
-      await page.goto('/checks-payments');
+      await page.goto('/checks-payments?tab=taxes-owed');
       await page.getByRole('button', { name: /^Prepare \$412\.40/ }).click();
       const number = page.getByRole('textbox', { name: 'Check number' });
       await expect(page.getByRole('button', { name: 'Use #3147' })).toBeVisible();

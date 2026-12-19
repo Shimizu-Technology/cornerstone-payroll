@@ -34,6 +34,12 @@ for (const width of [1280, 390]) {
     // Catch-ups the server has, reversed ones included (newest first).
     let history: (typeof records[number] & { reversed_at?: string; reversal_reason?: string })[] = [];
     const before = (id: number) => (id === 51 ? fit : contractor).before;
+    const listed = (entry: typeof active[number]) => ({
+      ...before(entry.non_employee_check_id), id: entry.non_employee_check_id, catch_up: entry, company_id: 7, payment_method: 'check',
+      payment_period_type: 'month', line_items: [], print_count: 0, voided: false, check_status: 'paid', caught_up: true,
+      list_status: 'paid', issued_outside_app: true,
+      payment_date: entry.assumed_date, paid_at: entry.created_at, paid_by_id: 1, paid_by_name: 'Firm admin', created_at: '2026-12-02T16:00:00Z',
+    });
     await page.route('**/api/v1/**', async route => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
@@ -44,12 +50,15 @@ for (const width of [1280, 390]) {
       else if (path.endsWith('/payroll_liability_center')) json = { payroll_liability_center: null };
       else if (path.endsWith('/check_register')) json = { rows: [], summary: {} };
       else if (path.endsWith('/non_employee_checks')) json = {
-        non_employee_checks: active.map(entry => ({
-          ...before(entry.non_employee_check_id), id: entry.non_employee_check_id, catch_up: entry, company_id: 7, payment_method: 'check',
-          payment_period_type: 'month', line_items: [], print_count: 0, voided: false, check_status: 'paid', caught_up: true,
-          payment_date: entry.assumed_date, paid_at: entry.created_at, paid_by_id: 1, paid_by_name: 'Firm admin', created_at: '2026-12-02T16:00:00Z',
-        })),
+        non_employee_checks: active.map(listed),
+        summary: { count: active.length, active_count: active.length, active_amount: 0 },
+        pagination: { page: 1, per_page: 25, total_count: active.length, total_pages: 1 },
       };
+      else if (/\/non_employee_checks\/\d+$/.test(path)) {
+        const entry = active.find(item => path.endsWith(`/non_employee_checks/${item.non_employee_check_id}`));
+        if (!entry) return route.fulfill({ status: 404, json: { error: 'Not found' } });
+        json = { non_employee_check: listed(entry) };
+      }
       else if (path.endsWith('/admin/check_catch_ups')) json = {
         check_catch_ups: [...history].reverse().map(entry => ({ ...entry, payment: before(entry.non_employee_check_id) })),
       };
@@ -110,7 +119,8 @@ for (const width of [1280, 390]) {
       expect(await submit.boundingBox()).toEqual(before);
     };
     await page.goto('/checks-payments');
-    await page.getByRole('link', { name: 'Catch up past payments' }).click();
+    await page.getByRole('button', { name: 'More' }).click();
+    await page.getByRole('menuitem', { name: 'Catch up past payments' }).click();
     await expect(page.getByText('No catch-ups yet.')).toBeVisible();
     await page.getByLabel('Cutoff date (Guam)').fill(cutoff);
     await page.keyboard.press('Tab');
@@ -149,7 +159,7 @@ for (const width of [1280, 390]) {
     await button('Mark as paid').click();
     await expect(page.getByRole('heading', { name: 'Recorded 2 payments as paid' })).toBeFocused();
     await expect(page.getByText(/Confirmed by Client/)).toHaveCount(2);
-    await expect(page.getByRole('link', { name: /#0081/ })).toHaveAttribute('href', '/checks-payments?payment=51');
+    await expect(page.getByRole('link', { name: /#0081/ })).toHaveAttribute('href', '/checks-payments?tab=payments&payment=51');
     await expect(page.getByText('No earlier catch-ups yet.')).toBeVisible();
     await capture('results');
     await page.reload();
@@ -181,13 +191,14 @@ for (const width of [1280, 390]) {
 
     // The payment link lands on the payment, which names the same confirmer.
     await page.getByRole('link', { name: /#0082/ }).click();
-    await expect(page).toHaveURL(/\/checks-payments\?payment=52$/);
-    const banner = page.getByText(/Showing one payment from a link: Demo Equipment Maintenance Services/);
-    await expect(banner).toBeInViewport();
+    await expect(page).toHaveURL(/\/checks-payments\?tab=payments&payment=52$/);
     const row = page.locator('[data-linked-payment]');
+    await expect(row).toHaveAttribute('data-payment-id', '52');
     await expect(row).toBeInViewport();
-    await expect(row.getByText('Confirmed by Client')).toBeVisible();
-    await expect(row.getByText('Recorded by Firm admin')).toBeVisible();
+    // The row opens expanded: who recorded it, and who confirmed it.
+    await expect(row.getByText(/Confirmed by Client through Catch up past payments/)).toBeVisible();
+    await expect(row.getByText(/^Firm admin, /)).toBeVisible();
+    const banner = row;
     // It lands below the sticky bars, not under them.
     const covered = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('[data-app-top-bar], [data-page-header]')]
       .filter(bar => getComputedStyle(bar).position === 'sticky').map(bar => bar.getBoundingClientRect().bottom)));

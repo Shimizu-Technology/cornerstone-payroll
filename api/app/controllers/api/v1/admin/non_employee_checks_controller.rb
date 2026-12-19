@@ -25,29 +25,25 @@ module Api
 
         before_action :require_supersession_access!, only: %i[supersede_with_payroll_item]
 
+        LIST_INCLUDES = [
+          :pay_period, :created_by, :paid_by, :current_catch_up, :line_items, :payroll_liability_check_allocations,
+          :non_employee_check_supersession, { remittance_settlement_applications: :settlement }
+        ].freeze
+
         # GET /api/v1/admin/non_employee_checks
+        # Filters (check_type, status, q, from, to, active, ...) apply on the
+        # server. With page (and per_page) it returns one page plus the count
+        # and total of the whole filtered set; without page, every match, as
+        # the pay-run panel and transmittals read it.
         def index
+          query = NonEmployeeCheckListQuery.new(company_id: current_company_id, params:)
           # Don't include `:edits` here — the index payload only needs
           # the *count* of edits per check, not the rows themselves, and
           # eager-loading them would pull every audit JSONB row into
           # memory just to call `.size` on the array. Instead, fetch
           # only an `id → count` map in a single grouped query, then pass
           # those counts into `check_payload` via `edit_count:`.
-          checks = NonEmployeeCheck.where(company_id: current_company_id)
-            .includes(:pay_period, :created_by, :paid_by, :current_catch_up, :line_items, :payroll_liability_check_allocations, :non_employee_check_supersession, :remittance_settlement_applications)
-
-          checks = checks.where(pay_period_id: params[:pay_period_id]) if params[:pay_period_id].present?
-          checks = checks.standalone if params[:standalone] == "true"
-          checks = checks.where(check_type: params[:check_type]) if params[:check_type].present?
-          checks = checks.where(payment_period_type: params[:payment_period_type]) if params[:payment_period_type].present?
-          checks = checks.where(tax_year: params[:tax_year]) if params[:tax_year].present?
-          checks = checks.where(tax_quarter: params[:tax_quarter]) if params[:tax_quarter].present?
-          checks = checks.where(tax_month: params[:tax_month]) if params[:tax_month].present?
-          checks = checks.where("COALESCE(payment_date, DATE(created_at)) >= ?", filter_date_param(:from)) if params[:from].present?
-          checks = checks.where("COALESCE(payment_date, DATE(created_at)) <= ?", filter_date_param(:to)) if params[:to].present?
-          checks = checks.active if params[:active] == "true"
-
-          checks = checks.order(Arel.sql("COALESCE(payment_date, DATE(created_at)) DESC"), created_at: :desc).to_a
+          checks = query.page_scope.includes(*LIST_INCLUDES).to_a
 
           edit_counts = NonEmployeeCheckEdit
             .where(non_employee_check_id: checks.map(&:id))
@@ -64,19 +60,42 @@ module Api
             .where("check_number IS NULL OR check_number NOT IN (?)",
               CheckEvent.deliveries.where(company_id: current_company_id).where.not(check_number: nil).select(:check_number))
             .pluck(:id).to_set
+          details = NonEmployeeCheckDetails.new(company_id: current_company_id, checks:)
 
-          render json: {
+          payload = {
             non_employee_checks: checks.map { |c|
-              check_payload(c, edit_count: edit_counts[c.id] || 0, confirm_destroyed_or_unsent: destroyable.include?(c.id))
+              check_payload(c, edit_count: edit_counts[c.id] || 0, confirm_destroyed_or_unsent: destroyable.include?(c.id), details:)
             }
           }
+          if query.paginated?
+            summary = query.summary
+            payload[:summary] = summary
+            payload[:pagination] = query.pagination(summary[:count])
+          end
+          render json: payload
+        rescue ArgumentError => e
+          render json: { error: e.message }, status: :unprocessable_entity
+        end
+
+        # GET /api/v1/admin/non_employee_checks/export
+        # The Payments list as CSV: every payment the same filters match,
+        # newest first, never just the page on screen.
+        def export
+          query = NonEmployeeCheckListQuery.new(company_id: current_company_id, params: params.except(:page, :per_page))
+          checks = query.scope.includes(*LIST_INCLUDES).to_a
+          details = NonEmployeeCheckDetails.new(company_id: current_company_id, checks:)
+          response.headers["Cache-Control"] = "no-store"
+          send_data NonEmployeeCheckCsv.new(checks:, details:).generate,
+            filename: "checks_payments_#{PayrollBusinessClock.today.iso8601}.csv",
+            type: "text/csv; charset=utf-8",
+            disposition: "attachment"
         rescue ArgumentError => e
           render json: { error: e.message }, status: :unprocessable_entity
         end
 
         # GET /api/v1/admin/non_employee_checks/:id
         def show
-          render json: { non_employee_check: check_payload(@check) }
+          render json: { non_employee_check: check_payload(@check, details: NonEmployeeCheckDetails.new(company_id: current_company_id, checks: [ @check ])) }
         end
 
         # POST /api/v1/admin/non_employee_checks
@@ -386,7 +405,9 @@ module Api
         # A check renumbered, cleared or edited since is refused with 409, so
         # a number they never saw is never certified as printed.
         def mark_printed
-          @check.mark_printed!(reviewed: ReviewedCheckState.single(params, id: @check.id))
+          @check.mark_printed!(reviewed: ReviewedCheckState.single(params, id: @check.id), actor: current_user)
+          # mark_printed! recorded who printed this check.
+          skip_default_audit_log!
           render json: { non_employee_check: check_payload(@check.reload) }
         rescue ReviewedCheckState::Changed => e
           render json: e.payload.merge(non_employee_check: check_payload(@check.reload)), status: :conflict
@@ -499,7 +520,7 @@ module Api
             checks = reviewed_batch!(reviewed, include_printed: false)
             raise ActiveRecord::Rollback if performed?
 
-            marked_count = NonEmployeeCheck.mark_all_printed!(checks, reviewed: reviewed.index_by(&:id))
+            marked_count = NonEmployeeCheck.mark_all_printed!(checks, reviewed: reviewed.index_by(&:id), actor: current_user)
           end
           return if performed?
 
@@ -834,12 +855,6 @@ module Api
           check_number memo description reference_number confirmation_number
         ].freeze
 
-        def filter_date_param(name)
-          Date.iso8601(params[name])
-        rescue ArgumentError
-          raise ArgumentError, "#{name} must be an ISO-8601 date"
-        end
-
         def resolve_pay_period(pay_period_id)
           pay_period = PayPeriod.find_by(id: pay_period_id, company_id: current_company_id)
           return pay_period if pay_period
@@ -848,8 +863,9 @@ module Api
           nil
         end
 
-        def check_payload(check, edit_count: nil, confirm_destroyed_or_unsent: nil)
+        def check_payload(check, edit_count: nil, confirm_destroyed_or_unsent: nil, details: nil)
           recorded = check.remittance_settlement_applications.find { |application| application.state == "active" }
+          details ||= NonEmployeeCheckDetails.new(company_id: check.company_id, checks: [ check ])
           {
             id: check.id,
             pay_period_id: check.pay_period_id,
@@ -889,6 +905,20 @@ module Api
             void_reason: check.void_reason,
             voided_at: check.voided_at,
             check_status: check.check_status,
+            # The page's one status vocabulary (NonEmployeeCheckListQuery).
+            list_status: details.status(check),
+            # Why it exists: the pay run it came from, with its dates.
+            pay_period: check.pay_period && {
+              id: check.pay_period.id,
+              start_date: check.pay_period.start_date,
+              end_date: check.pay_period.end_date,
+              pay_date: check.pay_period.pay_date
+            },
+            # Who marked it printed, where the audit log has it (nil: not recorded).
+            printed_by_name: details.printed_by(check),
+            # Who paid, only when recorded proof establishes it; paid_by_name is
+            # the staff member who recorded it as paid.
+            payer: details.payer(check),
             supersession: check.non_employee_check_supersession && {
               payroll_item_id: check.non_employee_check_supersession.payroll_item_id,
               payroll_check_number: check.non_employee_check_supersession.verified_facts["payroll_check_number"],

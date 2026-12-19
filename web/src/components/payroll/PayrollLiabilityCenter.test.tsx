@@ -186,7 +186,8 @@ describe('PayrollLiabilityCenter', () => {
     const onPrepare = vi.fn();
     render(<PayrollLiabilityCenter center={center} selectedCompanyId={7} loading={false} error={null} onPrepare={onPrepare} onUpdated={vi.fn()} />);
 
-    expect(screen.getByText('Prepared · not paid')).toBeTruthy();
+    expect(screen.getByText('Prepared')).toBeTruthy();
+    expect(screen.getAllByText('Not started')).toHaveLength(2);
     expect(screen.getByText('Employee Social Security · $62.00')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Prepare $124.00' }));
     expect(onPrepare).toHaveBeenCalledWith([center.obligations[1]]);

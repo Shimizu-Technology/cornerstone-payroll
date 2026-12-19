@@ -42,12 +42,17 @@ module Api
 
         private
 
-        def register
+        # The export reads every row the filters match; the list reads a page.
+        def register(paged: action_name == "index")
           CheckRegisterService.new(
             company: current_company,
             from: params[:from].presence || PayrollBusinessClock.today.beginning_of_year.iso8601,
             to: params[:to].presence || PayrollBusinessClock.today.iso8601,
-            status: params[:status]
+            status: params[:status],
+            q: params[:q],
+            source: params[:source],
+            page: (params[:page] if paged),
+            per_page: params[:per_page]
           ).call
         end
 
