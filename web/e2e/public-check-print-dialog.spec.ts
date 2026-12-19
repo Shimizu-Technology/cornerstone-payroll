@@ -302,7 +302,9 @@ test('a time-changed hold says who clears it and links to the pay run', async ({
     const banner = workspace.getByRole('alert', { name: /Printing is paused: payment is on hold for 2 paychecks/ });
     await expect(banner).toBeVisible();
     await expect(banner).toContainText('An Organization Admin clears it by opening the pay run and recording an approved late-correction plan there');
-    await expect(banner.getByRole('link', { name: 'Go to the pay run to clear the hold' })).toHaveAttribute('href', '/pay-periods/703');
+    // This viewer can't clear the hold, so the link doesn't tell them to.
+    await expect(banner.getByRole('link', { name: 'Go to the pay run', exact: true })).toHaveAttribute('href', '/pay-periods/703');
+    await expect(banner.getByRole('link', { name: /clear the hold/ })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     if (process.env.EVIDENCE_DIR) await page.screenshot({ path: `${process.env.EVIDENCE_DIR}/held-pay-run-${viewport.width}.png`, animations: 'disabled' });
   }

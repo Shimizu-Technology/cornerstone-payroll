@@ -62,6 +62,23 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
     expect(rows.fetch("8200")).to include("source_type" => "payroll_item", "check_type" => nil)
   end
 
+  it "counts only cleared checks as reconciled, never voided ones" do
+    other_payment.void!(reason: "Spoiled check", confirmed_destroyed_or_unsent: true)
+    CheckReconciliationEventService.new(company:, actor:, attributes: {
+      source_type: "payroll_item", source_id: payroll_item.id, event_type: "cleared", effective_on: "2026-08-25",
+      evidence_type: "bank_statement", evidence_reference: "August statement line 15", idempotency_key: SecureRandom.uuid
+    }).call
+
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    register = response.parsed_body.fetch("check_register")
+    expect(register.fetch("rows").map { |row| row.fetch("status") }).to contain_exactly("cleared", "voided")
+    expect(register.dig("summary", "reconciled_count")).to eq(1)
+    expect(register.dig("summary", "voided_count")).to eq(1)
+    # The totals banner still leaves the voided check out of the total.
+    expect(register.dig("summary", "active_amount")).to eq("1425.75")
+  end
+
   it "records clearing evidence and writes a human-readable audit event" do
     expect {
       post "/api/v1/admin/check_register/events", headers:, params: {
@@ -89,6 +106,17 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
     expect(response.body).to include("Register Date,Check Number,Payee,Amount")
     expect(response.body).to include("8200,Mo Shimizu III,1425.75")
     expect(response.body).to include("8201,Treasurer of Guam,430.25")
+  end
+
+  it "labels each CSV row's Type the way the register shows it" do
+    other_payment.update_columns(check_type: "grt")
+
+    get "/api/v1/admin/check_register/export", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    csv = CSV.parse(response.body, headers: true).index_by { |row| row["Check Number"] }
+    expect(csv.fetch("8201")["Type"]).to eq("GRT")
+    expect(csv.fetch("8200")["Type"]).to eq("Paycheck")
+    expect(Api::V1::Admin::CheckRegisterController::PAYMENT_TYPE_LABELS.keys).to match_array(NonEmployeeCheck::CHECK_TYPES)
   end
 
   it "neutralizes spreadsheet formulas in user-controlled CSV cells" do

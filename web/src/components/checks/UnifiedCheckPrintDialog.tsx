@@ -1110,7 +1110,7 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                           {staleHoldOnQueue && (
                             <p className="mt-2 text-sm">
                               <Link to={`/pay-periods/${payPeriodId}`} onClick={() => onOpenChange(false)} className="font-semibold text-amber-950 underline underline-offset-2 hover:text-amber-800">
-                                Go to the pay run to clear the hold
+                                {canClearStaleHold ? 'Go to the pay run to clear the hold' : 'Go to the pay run'}
                               </Link>
                             </p>
                           )}
