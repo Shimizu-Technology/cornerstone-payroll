@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router';
 import { Header } from '@/components/layout/Header';
 import { PageContainer } from '@/components/layout/PageContainer';
 import { PdfDocumentView, PdfPreviewProvider, useMountedPdfPreview } from '@/components/documents/PdfPreview';
+import { FullCopyReasonForm } from '@/components/employees/FullCopyReasonForm';
 import { Alert } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -14,7 +15,8 @@ import { employeesPath, w9ReviewsPath } from '@/lib/routes';
 import { saveBlob } from '@/lib/save-blob';
 import { statusLabels } from '@/lib/w9-status-labels';
 import { signedFormUploadsApi } from '@/services/signed-form-uploads';
-import { w9ReviewsApi, type W9NameFields, type W9ReviewDetail, type W9ReviewRow } from '@/services/w9-digital';
+import type { FormReviewAudience } from '@/services/w4-reviews';
+import { w9ReviewsApiFor, type W9NameFields, type W9ReviewDetail, type W9ReviewRow } from '@/services/w9-digital';
 
 const sourceLabels: Record<W9ReviewRow['source'], string> = {
   contractor_esigned: 'Contractor e-signed',
@@ -32,15 +34,23 @@ const reasonLabels: Record<string, string> = {
 
 const msg = (err: unknown) => (err instanceof Error ? err.message : 'The request could not be completed.');
 
-export function W9ReviewsPage() {
+const tinMatchLabels: Record<NonNullable<W9ReviewDetail['tin_match_status']>, string> = {
+  match: 'IRS TIN check: match',
+  mismatch: 'IRS TIN check: mismatch',
+  not_checked: 'IRS TIN check: not checked',
+  no_tin: 'IRS TIN check: no taxpayer ID yet',
+};
+
+/** Staff review W-9s through /admin; client managers through /client (onboarding slice 3). */
+export function W9ReviewsPage({ audience = 'staff' }: { audience?: FormReviewAudience }) {
   const { companyId, reviewId } = useParams();
   const company = Number(companyId);
   return reviewId
-    ? <PdfPreviewProvider key={`${companyId}:${reviewId}`}><ReviewDetail companyId={company} id={Number(reviewId)} /></PdfPreviewProvider>
-    : <ReviewQueue key={companyId} companyId={company} />;
+    ? <PdfPreviewProvider key={`${companyId}:${reviewId}`}><ReviewDetail audience={audience} companyId={company} id={Number(reviewId)} /></PdfPreviewProvider>
+    : <ReviewQueue key={companyId} audience={audience} companyId={company} />;
 }
 
-function ReviewQueue({ companyId }: { companyId: number }) {
+function ReviewQueue({ audience, companyId }: { audience: FormReviewAudience; companyId: number }) {
   const [filter, setFilter] = useState<'pending' | 'applied_for_pending_tin' | 'all'>('pending');
   const [rows, setRows] = useState<W9ReviewRow[]>();
   const [error, setError] = useState('');
@@ -49,7 +59,7 @@ function ReviewQueue({ companyId }: { companyId: number }) {
     const controller = new AbortController();
     setRows(undefined);
     setError('');
-    void w9ReviewsApi.list(companyId, filter, controller.signal)
+    void w9ReviewsApiFor(audience).list(companyId, filter, controller.signal)
       .then(({ data }) => {
         if (!controller.signal.aborted) setRows(data);
       })
@@ -57,11 +67,16 @@ function ReviewQueue({ companyId }: { companyId: number }) {
         if (!controller.signal.aborted) setError(msg(err));
       });
     return () => controller.abort();
-  }, [companyId, filter]);
+  }, [audience, companyId, filter]);
 
   return (
     <div>
-      <Header title="W-9s to review" description="Review contractor submissions and follow up on missing taxpayer IDs." />
+      <Header
+        title="W-9s to review"
+        description={audience === 'client'
+          ? 'Check each contractor W-9 and apply it to their record. Cornerstone sees every change you apply before payroll.'
+          : 'Review contractor submissions and follow up on missing taxpayer IDs.'}
+      />
       <PageContainer className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <Link className="inline-block text-sm font-medium text-primary-700 underline" to={employeesPath(companyId)}>
@@ -128,8 +143,12 @@ function ReviewQueue({ companyId }: { companyId: number }) {
   );
 }
 
-function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
+function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudience; companyId: number; id: number }) {
+  const reviewsApi = w9ReviewsApiFor(audience);
   const [review, setReview] = useState<W9ReviewDetail>();
+  const [replaceConfirmed, setReplaceConfirmed] = useState(false);
+  const [replaceReason, setReplaceReason] = useState('');
+  const [askingCopyReason, setAskingCopyReason] = useState(false);
   const [name, setName] = useState<W9NameFields>();
   const [profileMatches, setProfileMatches] = useState(false);
   const [paperScan, setPaperScan] = useState<{ blob: Blob; filename: string; imageUrl?: string }>();
@@ -144,7 +163,7 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    void w9ReviewsApi.get(companyId, id, controller.signal)
+    void w9ReviewsApiFor(audience).get(companyId, id, controller.signal)
       .then(({ data }) => {
         if (controller.signal.aborted) return;
         setReview(data);
@@ -155,7 +174,7 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
         if (!controller.signal.aborted) setError(msg(err));
       });
     return () => controller.abort();
-  }, [companyId, id]);
+  }, [audience, companyId, id]);
 
   useEffect(() => {
     return () => {
@@ -170,12 +189,13 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
     setError('');
     try {
       const response = action === 'apply'
-        ? await w9ReviewsApi.apply(companyId, id, {
+        ? await reviewsApi.apply(companyId, id, {
           name,
           profile_matches_scan: review.paper_profile ? profileMatches : undefined,
           profile_version: review.paper_profile?.version,
+          tin_replacement: review.tin_replacement ? { confirmed: replaceConfirmed, reason: replaceReason.trim() } : undefined,
         })
-        : await w9ReviewsApi.invalid(companyId, id, reason, note.trim());
+        : await reviewsApi.invalid(companyId, id, reason, note.trim());
       setReview(response.data);
       setInvalidating(false);
     } catch (err) {
@@ -196,7 +216,7 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
           companyId,
           employeeId: review.employee_id,
           uploadId: review.signed_form_upload_id,
-          audience: 'admin',
+          audience: audience === 'client' ? 'client' : 'admin',
         });
         setPaperScan({
           blob: download.blob,
@@ -204,7 +224,7 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
           imageUrl: /^image\/(?:jpeg|png|webp)$/.test(download.blob.type) ? URL.createObjectURL(download.blob) : undefined,
         });
       } else {
-        const download = await w9ReviewsApi.maskedCopy(companyId, id);
+        const download = await reviewsApi.maskedCopy(companyId, id);
         preview({
           title: `Form W-9 (masked) — ${review.employee_name}`,
           filename: download.filename || `form-w9-masked-${review.id}.pdf`,
@@ -218,13 +238,14 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
     }
   }
 
-  async function downloadAgencyCopy() {
+  async function downloadAgencyCopy(copyReason?: string) {
     if (!review) return;
     setCopyBusy(true);
     setError('');
     try {
-      const download = await w9ReviewsApi.agencyCopy(companyId, id);
+      const download = await reviewsApi.agencyCopy(companyId, id, copyReason);
       saveBlob(download.blob, download.filename || `form-w9-agency-${review.id}.pdf`);
+      setAskingCopyReason(false);
     } catch (err) {
       setError(msg(err));
     } finally {
@@ -233,6 +254,8 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
   }
 
   const busy = Boolean(decision) || copyBusy;
+  const canApply = review?.can_apply !== false;
+  const replacementReady = !review?.tin_replacement || (replaceConfirmed && Boolean(replaceReason.trim()));
 
   return (
     <div>
@@ -255,6 +278,11 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
               {statusLabels[review.status]}
             </Badge>
             {review.flags.map((flag) => <Badge key={flag} variant="warning">{flag}</Badge>)}
+            {review.tin_match_status && (
+              <Badge variant={review.tin_match_status === 'match' ? 'success' : review.tin_match_status === 'mismatch' ? 'danger' : 'outline'}>
+                {tinMatchLabels[review.tin_match_status]}
+              </Badge>
+            )}
           </div>
 
           {review.backup_withholding_item2_struck && (
@@ -305,11 +333,19 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
                   {review.source === 'paper_upload' ? 'Open signed paper W-9 scan' : 'Open masked W-9 PDF'}
                 </Button>
                 {review.can_download_agency_copy && (
-                  <Button type="button" variant="outline" disabled={busy} onClick={() => void downloadAgencyCopy()}>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => (audience === 'client' ? setAskingCopyReason(true) : void downloadAgencyCopy())}
+                  >
                     Download agency / payer copy (audit-logged)
                   </Button>
                 )}
               </div>
+              {askingCopyReason && (
+                <FullCopyReasonForm busy={copyBusy} onCancel={() => setAskingCopyReason(false)} onSubmit={(copyReason) => void downloadAgencyCopy(copyReason)} />
+              )}
 
               {review.paper_profile && (
                 <div className={paperScan ? "grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]" : undefined}>
@@ -333,13 +369,43 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
 
               {review.status === 'pending' && review.can_review && (
                 <div className="space-y-4 border-t border-neutral-200 pt-4">
-                  {review.paper_profile && (
+                  {!canApply && review.apply_blocked_reason && (
+                    <Alert tone="info">
+                      {review.apply_blocked_reason} You can still open it, or mark it invalid if something is wrong.
+                    </Alert>
+                  )}
+                  {canApply && review.tin_replacement && (
+                    <fieldset className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">
+                      <legend className="sr-only">Replace the taxpayer ID on file</legend>
+                      <p className="font-medium text-neutral-900">
+                        This W-9 replaces the taxpayer ID on file ({review.tin_replacement.current_masked_tin}) with {review.tin_replacement.proposed_masked_tin}.
+                      </p>
+                      <p className="text-neutral-700">The contractor gets an email when it changes. The email doesn&apos;t include either number.</p>
+                      <label className="flex items-start gap-2">
+                        <input className="mt-1" type="checkbox" checked={replaceConfirmed} disabled={busy} onChange={(e) => setReplaceConfirmed(e.target.checked)} />
+                        I checked that the new taxpayer ID is right and should replace the one on file.
+                      </label>
+                      <div>
+                        <label className="mb-1 block font-medium" htmlFor="w9-replace-reason">Reason for the change</label>
+                        <textarea
+                          id="w9-replace-reason"
+                          className="w-full rounded-lg border border-neutral-300 bg-white p-2 text-base sm:text-sm"
+                          rows={2}
+                          maxLength={500}
+                          value={replaceReason}
+                          disabled={busy}
+                          onChange={(e) => setReplaceReason(e.target.value)}
+                        />
+                      </div>
+                    </fieldset>
+                  )}
+                  {canApply && review.paper_profile && (
                     <label className="flex items-center gap-2 text-sm">
                       <input type="checkbox" checked={profileMatches} disabled={!paperScan} onChange={(e) => setProfileMatches(e.target.checked)} />
                       I checked the scan and confirmed it matches the contractor profile.
                     </label>
                   )}
-                  {name && (
+                  {canApply && name && (
                     <fieldset className="grid gap-3 sm:grid-cols-2">
                       <legend className="mb-2 text-sm font-medium">Confirm the name fields for Line 1: {review.form?.line1_name}</legend>
                       <Input label="First name" value={name.first_name} onChange={(e) => setName({ ...name, first_name: e.target.value })} />
@@ -355,13 +421,15 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
                     </fieldset>
                   )}
                   <div className="flex flex-wrap gap-3">
-                    <Button type="button" disabled={busy || Boolean(review.paper_profile && (!profileMatches || !review.paper_profile.masked_tin)) || Boolean(name && (!name.first_name.trim() || !name.last_name.trim()))} onClick={() => void decide('apply')}>
-                      {decision === 'apply'
-                        ? 'Applying…'
-                        : review.applied_for
-                          ? 'Record Applied For exception'
-                          : 'Apply W-9 to contractor'}
-                    </Button>
+                    {canApply && (
+                      <Button type="button" disabled={busy || !replacementReady || Boolean(review.paper_profile && (!profileMatches || !review.paper_profile.masked_tin)) || Boolean(name && (!name.first_name.trim() || !name.last_name.trim()))} onClick={() => void decide('apply')}>
+                        {decision === 'apply'
+                          ? 'Applying…'
+                          : review.applied_for
+                            ? 'Record Applied For exception'
+                            : 'Apply W-9 to contractor'}
+                      </Button>
+                    )}
                     <Button type="button" variant="outline" disabled={busy} onClick={() => setInvalidating((v) => !v)}>
                       Treat as invalid
                     </Button>
@@ -385,7 +453,7 @@ function ReviewDetail({ companyId, id }: { companyId: number; id: number }) {
                       </div>
                       <div>
                         <label className="mb-1 block text-sm font-medium text-neutral-700" htmlFor="w9-invalid-note">
-                          Staff note {reason === 'other' ? '(required)' : '(optional)'}
+                          {audience === 'client' ? 'Note' : 'Staff note'} {reason === 'other' ? '(required)' : '(optional)'}
                         </label>
                         <textarea
                           id="w9-invalid-note"

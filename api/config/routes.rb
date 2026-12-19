@@ -500,6 +500,24 @@ Rails.application.routes.draw do
         end
         resource :employee_intake_settings, only: :show
         resource :intake_profile, only: :show, controller: :intake_profiles
+        # Client manager form reviews (onboarding spec v5 §4): 404 while the
+        # company's hr.form_requests gate is off.
+        resources :w4_reviews, only: %i[index show] do
+          member do
+            post :apply
+            post :invalid
+            get :masked_copy
+            post :agency_copy
+          end
+        end
+        resources :w9_reviews, only: %i[index show] do
+          member do
+            post :apply
+            post :invalid
+            get :masked_copy
+            post :agency_copy
+          end
+        end
         get "employee_app_rollout/:company_id", to: "employee_app_rollouts#show"
         get "employee_app_status/:company_id", to: "employee_app_statuses#show"
         get "employee_app_status/:company_id/csv", to: "employee_app_statuses#csv"
@@ -1088,6 +1106,8 @@ Rails.application.routes.draw do
           end
         end
         resources :w4_exempt_renewals, only: :index, controller: :w4_exempt_renewals
+        get "employees/:employee_id/tin_match_results", to: "employee_tin_match_results#index"
+        post "employees/:employee_id/tin_match_results", to: "employee_tin_match_results#create"
 
         resources :employees, only: [ :index, :show, :create, :update, :destroy ] do
           get :readiness_override, to: "employee_readiness_overrides#show", on: :member

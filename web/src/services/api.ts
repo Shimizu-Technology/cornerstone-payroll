@@ -2472,7 +2472,7 @@ export interface ClientNextAction {
   pay_date_expected?: boolean;
 }
 
-export type ClientAttentionKind = 'payroll_approvals' | 'employee_change_requests' | 'returned_employee_updates';
+export type ClientAttentionKind = 'payroll_approvals' | 'employee_change_requests' | 'returned_employee_updates' | 'w4_reviews' | 'w9_reviews';
 
 export interface ClientAttentionItem {
   kind: ClientAttentionKind;

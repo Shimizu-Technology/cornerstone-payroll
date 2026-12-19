@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_18_235000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_19_100100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -1390,7 +1390,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_235000) do
     t.index ["turned_off_by_id"], name: "index_company_module_switches_on_turned_off_by_id"
     t.index ["turned_on_by_id"], name: "index_company_module_switches_on_turned_on_by_id"
     t.check_constraint "jsonb_typeof(checks) = 'array'::text", name: "company_module_switches_checks_array"
-    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying, 'payroll.filing_corrections_and_notices'::character varying, 'timekeeping.phone_clock'::character varying, 'payroll.firm_ops'::character varying, 'payroll.loan_deduction_schedules'::character varying, 'payroll.register_import'::character varying, 'company.website.publishing'::character varying, 'payroll.certified_payroll'::character varying, 'timekeeping.cutoff_controls'::character varying, 'timekeeping.clock_rules'::character varying]::text[])", name: "company_module_switches_key_check"
+    t.check_constraint "key::text = ANY (ARRAY['hr.checklists'::character varying, 'hr.checklists.client_view'::character varying, 'hr.i9_dates'::character varying, 'hr.new_hire_report'::character varying, 'hr.policies'::character varying, 'hr.credentials'::character varying, 'hr.final_pay_proof'::character varying, 'hr.w4_summary'::character varying, 'hr.w4_digital'::character varying, 'hr.pto_handoff'::character varying, 'payroll.remittance_estimates'::character varying, 'payroll.remittance_recording'::character varying, 'payroll.remittance_tax_dates'::character varying, 'payroll.remittance_client_view'::character varying, 'payroll.remittance_queue'::character varying, 'hr.signed_form_uploads'::character varying, 'hr.w9_digital'::character varying, 'hr.w4_assisted_signing'::character varying, 'payroll.filing_corrections_and_notices'::character varying, 'timekeeping.phone_clock'::character varying, 'payroll.firm_ops'::character varying, 'payroll.loan_deduction_schedules'::character varying, 'payroll.register_import'::character varying, 'company.website.publishing'::character varying, 'payroll.certified_payroll'::character varying, 'timekeeping.cutoff_controls'::character varying, 'timekeeping.clock_rules'::character varying, 'hr.form_requests'::character varying]::text[])", name: "company_module_switches_key_check"
     t.check_constraint "turned_off_at IS NULL AND turned_off_by_id IS NULL AND off_reason IS NULL OR turned_off_at IS NOT NULL AND turned_off_at >= turned_on_at AND turned_off_by_id IS NOT NULL AND off_reason IS NOT NULL AND btrim(off_reason) <> ''::text", name: "company_module_switches_close_fields"
   end
 
@@ -2734,6 +2734,29 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_235000) do
     t.index ["status", "published_at", "id"], name: "idx_employee_terms_versions_current"
     t.index ["version"], name: "idx_employee_terms_versions_version", unique: true
     t.check_constraint "status::text = ANY (ARRAY['draft'::character varying::text, 'approved'::character varying::text])", name: "employee_terms_versions_status_check"
+  end
+
+  create_table "employee_tin_match_results", force: :cascade do |t|
+    t.bigint "company_id", null: false
+    t.bigint "employee_id", null: false
+    t.string "tin_type", null: false
+    t.string "tin_fingerprint", null: false
+    t.integer "tin_fingerprint_key_version", null: false
+    t.string "name_hash", null: false
+    t.string "result", null: false
+    t.string "source", null: false
+    t.date "checked_on", null: false
+    t.bigint "recorded_by_user_id", null: false
+    t.datetime "created_at", null: false
+    t.index ["company_id", "employee_id", "created_at", "id"], name: "idx_tin_match_results_employee"
+    t.index ["id", "company_id"], name: "idx_tin_match_results_tenant_key", unique: true
+    t.index ["recorded_by_user_id"], name: "idx_tin_match_results_recorder"
+    t.check_constraint "name_hash::text ~ '^[0-9a-f]{64}$'::text", name: "tin_match_results_name_hash_check"
+    t.check_constraint "result::text = ANY (ARRAY['match'::character varying, 'mismatch'::character varying]::text[])", name: "tin_match_results_result_check"
+    t.check_constraint "source::text = ANY (ARRAY['irs_interactive'::character varying, 'irs_bulk'::character varying, 'irs_notice'::character varying]::text[])", name: "tin_match_results_source_check"
+    t.check_constraint "tin_fingerprint::text ~ '^[0-9a-f]{64}$'::text", name: "tin_match_results_fingerprint_check"
+    t.check_constraint "tin_fingerprint_key_version > 0", name: "tin_match_results_key_version_check"
+    t.check_constraint "tin_type::text = ANY (ARRAY['ssn'::character varying, 'itin'::character varying, 'ein'::character varying]::text[])", name: "tin_match_results_tin_type_check"
   end
 
   create_table "employee_tipped_occupations", force: :cascade do |t|
@@ -12207,6 +12230,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_235000) do
   add_foreign_key "employee_status_events", "users", column: "actor_id"
   add_foreign_key "employee_tax_id_history", "companies", on_delete: :restrict
   add_foreign_key "employee_tax_id_history", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], on_delete: :restrict
+  add_foreign_key "employee_tin_match_results", "companies", on_delete: :restrict
+  add_foreign_key "employee_tin_match_results", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_tin_match_results_employee", on_delete: :restrict
+  add_foreign_key "employee_tin_match_results", "users", column: "recorded_by_user_id", on_delete: :restrict
   add_foreign_key "employee_tipped_occupations", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_employee_tipped_occupations_company_parent", on_delete: :cascade
   add_foreign_key "employee_tipped_occupations", "employees", on_delete: :cascade
   add_foreign_key "employee_verification_items", "companies", on_delete: :restrict

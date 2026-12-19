@@ -10,7 +10,7 @@ const WRAPPER_COMPONENTS = new Set([
   'Route', 'ProtectedRoute', 'Layout', 'StaffOnlyRoute', 'ClientOnlyRoute', 'CapabilityRoute',
   'LegacyCompanyRedirect', 'CompanyScopedRoute', 'CompanyTimeRoute', 'AuditHistoryRoute', 'HistoricalPayrollRoute',
   'PayrollFilesRoute', 'AdminOnlyRoute', 'SuperAdminOnlyRoute', 'OrganizationAdminRoute',
-  'FinanceBookGate', 'Navigate', 'W4ExemptRenewalsRoute',
+  'FinanceBookGate', 'Navigate', 'W4ExemptRenewalsRoute', 'FormReviewRoute',
 ]);
 
 // Components that only redirect or delegate rendering to another padded workspace component.

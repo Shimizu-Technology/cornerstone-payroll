@@ -6,7 +6,7 @@ import { FirmScheduleDatesList } from '@/components/payroll/FirmSchedule';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { clientRunPurposeLabel } from '@/lib/clientPayrollStatus';
 import { clientPeriodState, type ClientPeriodState } from '@/lib/clientPeriodState';
-import { employeesPath, payRunPath, payRunsPath } from '@/lib/routes';
+import { employeesPath, payRunPath, payRunsPath, w4ReviewsPath, w9ReviewsPath } from '@/lib/routes';
 import type { ClientAttentionItem, ClientNextAction } from '@/services/api';
 
 const PRIMARY_LINK = 'inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-full bg-primary-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-primary-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 focus-visible:ring-offset-2';
@@ -175,6 +175,16 @@ function attentionRow(item: ClientAttentionItem, companyId: number): { text: str
       return {
         text: `${plural(item.count, 'employee update', 'employee updates')} sent back by Cornerstone`,
         link: { to: employeesPath(companyId, 'needs_attention=true'), label: item.can_act ? 'Fix employee updates' : 'View employees' },
+      };
+    case 'w4_reviews':
+      return {
+        text: `${plural(item.count, 'W-4', 'W-4s')} to review`,
+        link: { to: w4ReviewsPath(companyId), label: 'Review W-4s' },
+      };
+    case 'w9_reviews':
+      return {
+        text: `${plural(item.count, 'contractor W-9', 'contractor W-9s')} to review`,
+        link: { to: w9ReviewsPath(companyId), label: 'Review W-9s' },
       };
   }
 }

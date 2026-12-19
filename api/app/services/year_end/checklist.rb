@@ -51,7 +51,7 @@ module YearEnd
     # The 1099 decision, 1099 payee items and the 1099 sign-off never hold up
     # the W-2s.
     FORM_1099_ONLY_CODES = %w[FORM_1099_FILER_NOT_CHOSEN PAYEE_DETAILS_MISSING PAYEE_W9_MISSING PAYEES_UNAVAILABLE
-                              PAYEE_IDENTITY_UNRESOLVED PAYEE_DUPLICATE_TIN FORM_1099_NOT_MARKED_READY].freeze
+                              PAYEE_IDENTITY_UNRESOLVED PAYEE_DUPLICATE_TIN PAYEE_TIN_MISMATCH FORM_1099_NOT_MARKED_READY].freeze
     # Employer items only the W-2 filing needs; they never hold up the 1099s.
     W2_ONLY_EMPLOYER_CODES = %w[EMPLOYER_CONTACT_NAME_MISSING EMPLOYER_EFILE_INVALID].freeze
     # Expected preflight notices for demo identifiers and placeholder names.
@@ -474,6 +474,20 @@ module YearEnd
         issue("PAYEE_DUPLICATE_TIN", "#{group.map(&:full_name).to_sentence} have the same TIN, so they would get #{group.length} separate 1099s. " \
                                     "Correct the wrong TIN, or ask for help combining the records.", employee_id: group.first.id, employee_ids: group.map(&:id))
       end
+      # IRS TIN Matching (onboarding spec v5 §8.1): a recorded mismatch for the
+      # current name and TIN blocks the 1099 sign-off. "Not checked" is only a
+      # warning, listed while form requests are on for this client.
+      tin_statuses = files?("form_1099") ? reportable_contractors.index_with { |employee| TinMatchStatus.for(employee) } : {}
+      issues += tin_statuses.filter_map do |employee, status|
+        next unless status == "mismatch"
+
+        issue("PAYEE_TIN_MISMATCH", "The IRS said #{employee.full_name}'s name and TIN don't match. Get a corrected W-9, " \
+                                    "apply it, then record a new IRS check.", employee_id: employee.id)
+      end
+      tin_not_checked = if ModuleSwitch.on?(company, ModuleSwitch::FORM_REQUESTS_KEY)
+        tin_statuses.select { |_employee, status| status == "not_checked" }.keys
+          .map { |employee| { employee_id: employee.id, name: employee.full_name } }
+      end
       issues << issue("PAYEES_UNAVAILABLE", @contractor_error) if files?("form_1099") && !contractors_available?
 
       has_actionable_issues = issues.any? { |entry| !entry[:code].in?(DEMO_EXPECTED_CODES) }
@@ -489,6 +503,7 @@ module YearEnd
             { employee_id: employee.id, name: employee.full_name, edit_path: "/companies/#{company.id}/employees/#{employee.id}/edit" }
           end,
           duplicate_tins: duplicates.map { |group| group.map { |employee| { employee_id: employee.id, name: employee.full_name } } },
+          **(tin_not_checked ? { tin_not_checked: tin_not_checked } : {}),
           link_candidates: files?("form_1099") ? link_candidates(payees + smaller) : [],
           linked_checks: files?("form_1099") ? linked_check_groups : [],
           efile_address_changes: efile_address_changes,

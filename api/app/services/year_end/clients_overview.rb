@@ -296,6 +296,7 @@ module YearEnd
       issues = Array.new(details[:missing].to_i) { { code: "PAYEE_DETAILS_MISSING", label: "1099 payees missing a TIN or address" } } +
         Array.new(details[:w9_missing].to_i) { { code: "PAYEE_W9_MISSING", label: "W-9 not on file" } } +
         Array.new(details[:duplicate_tins].to_i) { { code: "PAYEE_DUPLICATE_TIN", label: "1099 payees sharing one TIN" } } +
+        Array.new(details[:tin_mismatches].to_i) { { code: "PAYEE_TIN_MISMATCH", label: "IRS name and TIN mismatch" } } +
         Array.new(unidentified_one_off_payees[company.id].to_i) { { code: "PAYEE_IDENTITY_UNRESOLVED", label: "One-off 1099 payees to resolve" } }
       issues << sign_off if form_1099_may_be_due?(company) && !form_1099_signed_off?(company)
       issues
@@ -394,7 +395,8 @@ module YearEnd
             reportable: employees.length,
             missing: employees.count { |employee| employee.form_1099_tin.nil? || [ employee.address_line1, employee.city, employee.state, employee.zip ].any?(&:blank?) },
             w9_missing: employees.count { |employee| !employee.w9_on_file? },
-            duplicate_tins: Form1099NecAggregator.duplicate_tin_groups(employees).length
+            duplicate_tins: Form1099NecAggregator.duplicate_tin_groups(employees).length,
+            tin_mismatches: employees.count { |employee| TinMatchStatus.for(employee) == "mismatch" }
           }
         end
       end

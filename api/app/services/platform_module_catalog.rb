@@ -56,7 +56,7 @@ module PlatformModuleCatalog
   HR_SWITCH_KEYS = %w[
     hr.checklists hr.checklists.client_view hr.i9_dates hr.new_hire_report hr.policies hr.credentials
     hr.final_pay_proof hr.w4_summary hr.w4_digital hr.w4_assisted_signing hr.w9_digital
-    hr.signed_form_uploads hr.pto_handoff
+    hr.signed_form_uploads hr.pto_handoff hr.form_requests
   ].freeze
 
   EMPLOYEE_APP_SWITCH_KEYS = %w[

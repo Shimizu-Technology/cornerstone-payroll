@@ -21,6 +21,10 @@ module Api
           render json: { error: error.message, data: review_detail }, status: :conflict
         end
 
+        rescue_from W4EvidenceCopy::Invalid do |error|
+          render json: { error: error.message }, status: :unprocessable_entity
+        end
+
         rescue_from W4PaperEntryService::Error do |error|
           render json: { error: error.message, details: { error.field => [ error.message ] } }, status: :unprocessable_entity
         end
@@ -64,7 +68,7 @@ module Api
         end
 
         def agency_copy
-          send_w4(W4EvidenceCopy.new(request: @review, actor: current_user).agency!, "tax-agency")
+          send_w4(W4EvidenceCopy.new(request: @review, actor: current_user).agency!(reason: params[:reason]), "tax-agency")
         end
 
         private

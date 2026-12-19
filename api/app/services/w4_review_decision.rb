@@ -4,6 +4,9 @@ class W4ReviewDecision
   class Conflict < StandardError; end
   class AccessDenied < StandardError; end
 
+  # What a client manager sees when a W-4 needs staff to apply it.
+  STAFF_REVIEW_ONLY = "Cornerstone will review this one."
+
   INVALID_REASONS = {
     "employee_says_false" => "The employee said this form was incorrect",
     "identity_doubt" => "The signer's identity could not be verified",
@@ -34,7 +37,9 @@ class W4ReviewDecision
     end
 
     source = request.employee_w4_signature_id ? "employee_esigned" : "paper"
+    before = current
     election = timing.append!(actor: actor, source: source, target: target)
+    ManagerActionVerification.w4_applied!(request: request, actor: actor, before: before, election: election)
     request.update!(status: :approved, reviewed_by: actor, reviewed_at: Time.current)
     W4HrTasks.complete!(request.employee, on: timing.received_on)
     PortalNotifications.w4_decided!(request, actor: actor, pay_date: target.pay_date, effective_on: election.effective_on)

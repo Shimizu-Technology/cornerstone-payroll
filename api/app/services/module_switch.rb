@@ -49,6 +49,11 @@ module ModuleSwitch
   CLOCK_RULES_KEY = "timekeeping.clock_rules"
   CLOCK_RULES_READINESS_BLOCKER =
     "Clock rules can be turned on only for an active company that runs live payroll."
+  # Onboarding form requests (spec v5 §5): sending, the tracker, reminders,
+  # client manager reviews, Engage and quarantine. Off by default, so the
+  # client manager settings in OperatingProfileCatalog do nothing until a
+  # company's switch is on (ClientManagerPolicy).
+  FORM_REQUESTS_KEY = "hr.form_requests"
   PHONE_CLOCK_REHEARSAL_ONLY_ERROR = "Rehearsal activation is allowed only for the practice company in the isolated rehearsal"
 
   KEYS = %w[
@@ -65,6 +70,7 @@ module ModuleSwitch
     hr.w9_digital
     hr.signed_form_uploads
     hr.pto_handoff
+    hr.form_requests
     payroll.remittance_estimates
     payroll.remittance_recording
     payroll.remittance_tax_dates
@@ -104,6 +110,7 @@ module ModuleSwitch
     "hr.final_pay_proof" => "hr.checklists",
     "hr.w4_digital" => "hr.w4_summary",
     "hr.w4_assisted_signing" => "hr.w4_digital",
+    "hr.form_requests" => "hr.checklists",
     "payroll.remittance_tax_dates" => "payroll.remittance_estimates",
     "payroll.remittance_client_view" => "payroll.remittance_recording",
     "payroll.remittance_queue" => "payroll.remittance_estimates",
@@ -113,7 +120,7 @@ module ModuleSwitch
 
   LABELS = KEYS.zip([
     "Staff checklists", "Client checklists", "Paper I-9 dates", "New-hire reporting", "Policies",
-    "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Remittance estimates",
+    "Credentials", "Final-pay proof", "Paper W-4 summary", "Digital W-4", "Assisted in-person W-4 signing", "Digital W-9", "Signed paper form uploads", "PTO handoff", "Form requests and client manager reviews", "Remittance estimates",
     "Remittance recording", "Tax deposit dates", "Client remittance view", "Remittance queue",
     "Corrected filings, notices & commit receipts", "Register import across tax years", "Phone clock",
     "Run deadlines & cycle reminders", "Scheduled loan deductions", "Website publishing", "Certified payroll",
@@ -140,7 +147,7 @@ module ModuleSwitch
   # REQUIRE_MFA is off. Not an activation blocker: the admin can verify and
   # retry (CompanyModuleSwitchesController answers with Clerk's prompt).
   SECOND_FACTOR_KEYS = %W[
-    hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads #{CERTIFIED_PAYROLL_KEY} #{PHONE_CLOCK_KEY}
+    hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads hr.form_requests #{CERTIFIED_PAYROLL_KEY} #{PHONE_CLOCK_KEY}
   ].freeze
 
   # Keys whose behaviour ships in a later update. They can be turned on, and
@@ -157,6 +164,10 @@ module ModuleSwitch
     "hr.new_hire_report" => { "submitter" => "Who submits new-hire reports for this employer?" },
     "hr.w4_digital" => { "staff_script" => "Staff paper W-4 and exempt walkthrough passed for this client" },
     "hr.w9_digital" => { "w9_walkthrough" => "Digital W-9 invite, paper upload, and review walkthrough passed for this client" },
+    "hr.form_requests" => {
+      "manager_two_step" => "Every client manager who will review forms has two-step sign-in set up",
+      "manager_walkthrough" => "Client manager review walkthrough passed for this client"
+    },
     "hr.signed_form_uploads" => {
       "upload_walkthrough" => "Signed paper form upload, download, private-bucket and role-restriction walkthrough passed for this client",
       "r2_private_bucket" => "Production bucket has no r2.dev or custom-domain public access",

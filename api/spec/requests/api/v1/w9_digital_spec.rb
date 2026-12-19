@@ -166,7 +166,12 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     expect(response).to have_http_status(:forbidden)
 
     # Admin applies and downloads agency copy containing full original ITIN.
+    # The ITIN replaces the TIN on file, so Apply needs a tick and a reason.
     post "/api/v1/admin/w9_reviews/#{review_id}/apply", headers: auth_headers(admin)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body["error"]).to match(/Tick the box and give a reason/)
+    post "/api/v1/admin/w9_reviews/#{review_id}/apply", params: { tin_replacement: { confirmed: true, reason: "New ITIN issued" } },
+      headers: auth_headers(admin), as: :json
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.dig("data", "status")).to eq("applied")
 

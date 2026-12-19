@@ -171,7 +171,7 @@ class EmployeeChangeRequest < ApplicationRecord
 
   def apply!(actor:, review_notes: nil, effective_on: nil, target_pay_date: nil, confirmed_election_id: nil)
     if w4?
-      return with_w4_review_lock(actor) do |reviewer|
+      return with_w4_review_lock(actor, approve: true) do |reviewer|
         W4ReviewDecision.new(self).apply!(actor: reviewer, effective_on: effective_on, target_pay_date: target_pay_date,
           confirmed_election_id: confirmed_election_id)
       end
@@ -229,10 +229,27 @@ class EmployeeChangeRequest < ApplicationRecord
   def reviewable_by?(actor)
     return false if w4? && Current.view_as_grant
     return false unless actor&.payroll_access_allowed? && actor.can_access_company?(company_id)
-    return false unless StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company) || client_address_reviewer?(actor)
+    return false unless staff_change_reviewer?(actor) || client_address_reviewer?(actor) || client_w4_reviewer?(actor)
     return false if (profile_address_origin? || w4?) && same_person_reviewer?(actor)
 
     !w4? || employee_w4_signature&.assisted_by_user_id != actor.id
+  end
+
+  # Applying a W-4 also needs evidence a client manager can rely on (onboarding
+  # spec v5 §6.3, §12). Staff apply any W-4 they can review. A client manager
+  # can apply only a W-4 signature that carries signer evidence (slice 4a);
+  # until then every W-4 stays with staff (test 19). Marking one invalid stays
+  # open to any reviewer.
+  def w4_approvable_by?(actor)
+    reviewable_by?(actor) && (staff_change_reviewer?(actor) || employee_w4_signature&.signer_evidence_recorded? == true)
+  end
+
+  def staff_change_reviewer?(actor)
+    StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company)
+  end
+
+  def client_w4_reviewer?(actor)
+    w4? && ClientManagerPolicy.allowed?(actor, :review_w4, company: company)
   end
 
   private
@@ -245,7 +262,7 @@ class EmployeeChangeRequest < ApplicationRecord
     end
   end
 
-  def with_w4_review_lock(actor)
+  def with_w4_review_lock(actor, approve: false)
     Current.prevent_view_as_side_effects!
     self.class.transaction do
       locked_company = Company.lock.find(company_id)
@@ -257,7 +274,7 @@ class EmployeeChangeRequest < ApplicationRecord
           raise W4ReviewDecision::Conflict, message
         end
 
-        yield authorized_review_actor!(actor)
+        yield authorized_review_actor!(actor, approve: approve)
       end
     end
   end
@@ -270,10 +287,13 @@ class EmployeeChangeRequest < ApplicationRecord
     end
   end
 
-  def authorized_review_actor!(actor)
+  def authorized_review_actor!(actor, approve: false)
     actor = User.lock.find_by(id: actor&.id)
     company.company_assignments.where(user_id: actor&.id).lock.load
-    return actor if reviewable_by?(actor)
+    return actor if (approve && w4?) ? w4_approvable_by?(actor) : reviewable_by?(actor)
+    if w4? && approve && reviewable_by?(actor)
+      raise W4ReviewDecision::AccessDenied, W4ReviewDecision::STAFF_REVIEW_ONLY
+    end
     raise W4ReviewDecision::AccessDenied, "You cannot review this W-4." if w4?
 
     if actor && profile_address_origin? && same_person_reviewer?(actor)

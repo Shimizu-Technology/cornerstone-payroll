@@ -11,6 +11,14 @@ class Current < ActiveSupport::CurrentAttributes
   # ClerkPhoneSignInGuard's answer for this request, so a later call under a
   # row lock never reaches Clerk.
   attribute :clerk_phone_sign_in_safe
+  # True when this request's Clerk token carries an `act` claim (Sign in as).
+  # Set once at authentication so a policy deep in a service (ClientManagerPolicy)
+  # can refuse an impersonated session without the controller passing it down.
+  attribute :clerk_impersonated
+
+  def self.impersonated_session?
+    view_as_grant.present? || clerk_impersonated == true
+  end
 
   def self.prevent_view_as_side_effects!
     raise ActiveRecord::ReadOnlyError, "Side effects are unavailable during a view-only support session" if view_as_grant

@@ -5,13 +5,19 @@ class W9ReviewDecision
   class Conflict < StandardError; end
   class Invalid < StandardError; end
 
+  # What a client manager sees when a W-9 needs staff to apply it.
+  STAFF_REVIEW_ONLY = "Cornerstone will review this one."
+
   def initialize(review_request:, actor:)
     @review_request = review_request
     @actor = actor
   end
 
-  def apply!(name: {}, profile_matches_scan: false, profile_version: nil, &revalidate_write_access)
+  # tin_replacement: { confirmed: true, reason: "..." } when the W-9's taxpayer
+  # ID replaces a different one on file (W9ApplyGuards).
+  def apply!(name: {}, profile_matches_scan: false, profile_version: nil, tin_replacement: nil, &revalidate_write_access)
     Current.prevent_view_as_side_effects!
+    @tin_replacement = tin_replacement.to_h.symbolize_keys
     company = @review_request.company
     raise ModuleSwitch::Off, "Digital W-9 is not enabled for this company" unless ModuleSwitch.on?(company, W9Digital::KEY)
 
@@ -21,7 +27,7 @@ class W9ReviewDecision
       employee = Employee.where(company_id: company.id).lock.find(@review_request.employee_id)
       review = EmployeeW9ReviewRequest.where(company_id: company.id).lock.find(@review_request.id)
       raise Conflict, "This W-9 review has already been decided." unless review.pending?
-      revalidate_actor!(company, review, &revalidate_write_access)
+      revalidate_actor!(company, review, approve: true, &revalidate_write_access)
 
       submission = review.submission
       ModuleSwitch.with_open!(company, W9Digital::KEY) do
@@ -96,8 +102,11 @@ class W9ReviewDecision
   private
 
   def apply_paper_upload!(employee:, review:, now:)
+    before_on_file = employee.w9_on_file?
     employee.update!(w9_on_file: true)
     complete_review!(employee, review, now)
+    ManagerActionVerification.w9_applied!(review: review, actor: @actor, changed_fields: %w[w9_on_file],
+      before_values: { w9_on_file: before_on_file }, after_values: { w9_on_file: true })
     audit_applied!(review, action: "employee_w9#applied", extra: { source: "paper_upload", profile_matches_scan: true })
     record_decision_notifications!(review, event_type: "w9_applied", status_label: "on_file")
   end
@@ -106,6 +115,7 @@ class W9ReviewDecision
   # complete W-9 was already on file, explicitly sets w9_on_file = false so
   # PAYEE_W9_MISSING re-raises and Form1099InputsFingerprint invalidates.
   def apply_applied_for!(employee:, review:, submission:, now:)
+    before_on_file = employee.w9_on_file?
     employee.update!(w9_on_file: false) if employee.w9_on_file?
     employee.employee_document_requirements.linked_contractor_tax_forms.find_each do |requirement|
       requirement.update!(status: "missing", employee_w9_submission: nil, reviewed_by: nil, reviewed_at: nil, review_note: nil)
@@ -122,6 +132,8 @@ class W9ReviewDecision
       tin_follow_up_due_on: due_on.iso8601,
       w9_on_file: false
     })
+    ManagerActionVerification.w9_applied!(review: review, actor: @actor, changed_fields: %w[w9_on_file],
+      before_values: { w9_on_file: before_on_file }, after_values: { w9_on_file: false })
     record_decision_notifications!(review, event_type: "w9_status_changed", status_label: "applied_for_pending_tin")
   end
 
@@ -147,8 +159,12 @@ class W9ReviewDecision
       attrs.merge!(contractor_type: "business", business_name: payload.fetch("line1_name"))
     end
 
+    replacement = nil
+    before_values = nil
     EmployeeTaxIdHistory.with_audited_w9_apply_tin(review, actor: @actor) do |verified_tin|
+      replacement = W9ApplyGuards.check!(employee: employee, verified_tin: verified_tin, replacement: @tin_replacement)
       attrs[tin_type == "ein" ? :contractor_ein : :ssn_encrypted] = verified_tin
+      before_values = Rails.logger.silence { attrs.keys.index_with { |field| employee.public_send(field) } }
       Rails.logger.silence { employee.update!(attrs) }
     end
     complete_review!(employee, review, now)
@@ -156,11 +172,21 @@ class W9ReviewDecision
       tin_type: tin_type,
       backup_withholding_item2_struck: submission.backup_withholding_item2_struck?,
       w9_on_file: true
-    })
+    }.merge(replacement ? { tin_replaced: true, previous_tin_last4: replacement[:previous_last4],
+      tin_replacement_reason: replacement[:reason] } : {}))
+    changed = attrs.keys.select { |field| before_values[field] != attrs[field] }
+    ManagerActionVerification.w9_applied!(review: review, actor: @actor, changed_fields: changed.map(&:to_s),
+      before_values: before_values.slice(*changed), after_values: attrs.slice(*changed))
+    if replacement
+      ActiveRecord.after_all_transactions_commit { W9Notifications::TinReplacedEmail.deliver(employee: employee, review: review) }
+    end
     record_decision_notifications!(review, event_type: "w9_applied", status_label: "on_file")
   end
 
-  def revalidate_actor!(company, review)
+  # Asked again under the company, employee and review locks. Marking a W-9
+  # invalid needs a reviewer; applying one also needs evidence a client manager
+  # can rely on (EmployeeW9ReviewRequest#approvable_by?).
+  def revalidate_actor!(company, review, approve: false)
     @actor = if block_given?
       yield
     else
@@ -168,7 +194,10 @@ class W9ReviewDecision
       company.company_assignments.where(user_id: actor&.id).lock.load
       actor
     end
-    raise AccessDenied, "Client configuration access required to decide Form W-9 reviews." unless review.reviewable_by?(@actor)
+    return if approve ? review.approvable_by?(@actor) : review.reviewable_by?(@actor)
+    raise AccessDenied, STAFF_REVIEW_ONLY if approve && review.reviewable_by?(@actor)
+
+    raise AccessDenied, "Client configuration access required to decide Form W-9 reviews."
   end
 
   def complete_review!(employee, review, now)
