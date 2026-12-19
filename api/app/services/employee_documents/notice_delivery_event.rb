@@ -85,6 +85,12 @@ module EmployeeDocuments
       EmployeeW9Invite.transaction do
         invites = EmployeeW9Invite.where(provider_message_id: message_id)
         invites = invites.where(company_id: company_id) if company_id
+        invite_company_id = invites.pick(:company_id)
+        next unless invite_company_id
+
+        # Company before invite, as every W-9 link action locks them. The
+        # audit row below also locks the company.
+        EmployeeLinks.lock_company!(invite_company_id)
         invite = invites.lock.first
         next unless invite
 

@@ -376,7 +376,10 @@ RSpec.describe "W-9 invite email delivery status and bounce handling", type: :re
       end
 
       # OTP send to the bounced invite address is also refused.
-      post "/api/v1/public/w9_invites/send_otp", headers: { "X-W9-Invite-Token" => raw_token }
+      post "/api/v1/public/w9_invites/exchange", params: { token: raw_token }, as: :json
+      expect(response).to have_http_status(:ok)
+      post "/api/v1/public/w9_invites/send_otp",
+        headers: { "X-W9-Link-Session" => response.parsed_body.dig("data", "link_session") }
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body["code"]).to eq("invite_delivery_blocked")
 
