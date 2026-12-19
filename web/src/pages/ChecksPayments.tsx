@@ -5,7 +5,7 @@ import { formatDate } from '@/lib/display-date';
 import { stagingFilename } from '../lib/staging';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, FileText, Printer, Search, Trash2 } from 'lucide-react';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
 import { Header } from '@/components/layout/Header';
@@ -284,6 +284,7 @@ export function ChecksPayments() {
   // tab with the payment open (?tab=payments&payment=<id>). An older link
   // with only ?payment=<id> opens Payments.
   const [searchParams, setSearchParams] = useSearchParams();
+  const { key: locationKey } = useLocation();
   const focusedPaymentId = Number(searchParams.get('payment')) || null;
   const tab = pageTab(searchParams.get('tab'));
   const tabRef = useRef(tab);
@@ -348,18 +349,20 @@ export function ChecksPayments() {
 
   // The linked payment loads on its own, apart from the list: only the
   // latest link's answer counts, and only a 404 means it isn't this client's.
+  // The caller names the payment to read (the one linked now), so a reload
+  // that runs before a new link renders never reads the link from before.
   const linkedRequest = useRef(0);
-  const loadLinked = useCallback(async () => {
+  const loadLinked = useCallback(async (paymentId: number | null) => {
     const request = ++linkedRequest.current;
-    if (!focusedPaymentId) {
+    if (!paymentId) {
       setLinkedCheck(null);
       setLinkedLoadedFor(null);
       setLinkedProblem(null);
       return;
     }
-    setLinkedProblem(previous => (previous?.id === focusedPaymentId ? previous : null));
+    setLinkedProblem(previous => (previous?.id === paymentId ? previous : null));
     try {
-      const response = await nonEmployeeChecksApi.get(focusedPaymentId);
+      const response = await nonEmployeeChecksApi.get(paymentId);
       if (request !== linkedRequest.current) return;
       setLinkedCheck(response.non_employee_check);
       setLinkedProblem(null);
@@ -367,12 +370,12 @@ export function ChecksPayments() {
       if (request !== linkedRequest.current) return;
       setLinkedCheck(null);
       setLinkedProblem(err instanceof ApiError && err.status === 404
-        ? { id: focusedPaymentId, kind: 'missing' }
-        : { id: focusedPaymentId, kind: 'failed', message: err instanceof Error ? err.message : undefined });
+        ? { id: paymentId, kind: 'missing' }
+        : { id: paymentId, kind: 'failed', message: err instanceof Error ? err.message : undefined });
     } finally {
-      if (request === linkedRequest.current) setLinkedLoadedFor(focusedPaymentId);
+      if (request === linkedRequest.current) setLinkedLoadedFor(paymentId);
     }
-  }, [focusedPaymentId]);
+  }, []);
 
   // A payment just created is already on its card from the create answer:
   // the link to it needs no read of its own, which could only repeat that
@@ -381,7 +384,7 @@ export function ChecksPayments() {
   useEffect(() => {
     if (focusedPaymentId !== null && seededLinkedId.current === focusedPaymentId) return;
     seededLinkedId.current = null;
-    void loadLinked();
+    void loadLinked(focusedPaymentId);
   }, [focusedPaymentId, loadLinked]);
 
   // Only the latest list request may change the rows, totals, pages,
@@ -420,13 +423,22 @@ export function ChecksPayments() {
   // After a saved change: reload the list, totals and linked payment, and
   // say so when the reload fails (the change itself was saved).
   // The payment a link opened, read again; nothing when no link is open.
-  // Through refs, like reloadChecks: a handler that finishes after the link
-  // changed reads the payment linked now, never the one linked when it started.
-  const loadLinkedRef = useRef(loadLinked);
-  loadLinkedRef.current = loadLinked;
+  // Through a ref, like reloadChecks: a handler that finishes after the link
+  // changed reads the payment linked now, never the one linked when it started,
+  // even before the new link has rendered (Create Payment sets the ref first).
+  // React Router sets the URL in a transition, so an urgent render (the form
+  // closing, the list loading) can run with the old link after Create Payment
+  // or Delete already moved the ref. Only a committed navigation moves the ref
+  // here, so such a render never puts the old link back; Back/Forward, a link,
+  // or the handler's own URL change still do, once they commit.
   const focusedPaymentIdRef = useRef(focusedPaymentId);
-  focusedPaymentIdRef.current = focusedPaymentId;
-  const reloadLinked = useCallback(async () => { if (focusedPaymentIdRef.current) await loadLinkedRef.current(); }, []);
+  useLayoutEffect(() => {
+    focusedPaymentIdRef.current = focusedPaymentId;
+  }, [focusedPaymentId, locationKey]);
+  const reloadLinked = useCallback(async () => {
+    const id = focusedPaymentIdRef.current;
+    if (id) await loadLinked(id);
+  }, [loadLinked]);
   // A saved answer for the linked payment is its newest copy: it goes on the
   // card at once, even while the first read is still loading, and that older
   // read is dropped so it can't put the copy from before the save back.
@@ -865,6 +877,9 @@ export function ChecksPayments() {
       // Deleting the payment a link (or a create) opened closes that link:
       // it is gone on purpose, so nothing reads it again or says it's missing.
       if (focusedPaymentIdRef.current === check.id) {
+        // Drop a first read of it still on its way, as a create or a saved
+        // copy does, so it can't put the deleted payment (or a 404) back.
+        linkedRequest.current += 1;
         focusedPaymentIdRef.current = null;
         setCreatedPaymentId(null);
         setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('payment'); return next; }, { replace: true });
@@ -1450,7 +1465,7 @@ export function ChecksPayments() {
               ? 'The linked payment isn’t in this client’s payments.'
               : `The linked payment couldn’t be loaded${linkedProblem.message ? `: ${linkedProblem.message}` : '.'}`}</span>
             <div className="flex gap-2">
-              {linkedProblem.kind === 'failed' && <Button size="sm" variant="outline" onClick={() => void loadLinked()}>Try again</Button>}
+              {linkedProblem.kind === 'failed' && <Button size="sm" variant="outline" onClick={() => void loadLinked(focusedPaymentId)}>Try again</Button>}
               <Button size="sm" variant="outline" onClick={closeLink}>Close</Button>
             </div>
           </div>

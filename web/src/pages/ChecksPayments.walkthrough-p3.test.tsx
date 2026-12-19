@@ -2,6 +2,7 @@
 
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { Suspense, use } from 'react';
 import { Link, MemoryRouter, useLocation } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FeedbackProvider } from '@/components/ui/action-feedback';
@@ -60,8 +61,8 @@ function deferred() {
   return { promise, resolve };
 }
 
-function renderPage(path = '/checks-payments', extra: React.ReactNode = null) {
-  return render(<MemoryRouter initialEntries={[path]}><FeedbackProvider><ChecksPayments />{extra}</FeedbackProvider></MemoryRouter>);
+function renderPage(path = '/checks-payments', extra: React.ReactNode = null, wrap: (page: React.ReactNode) => React.ReactNode = (page) => page) {
+  return render(<MemoryRouter initialEntries={[path]}><FeedbackProvider>{wrap(<ChecksPayments />)}{extra}</FeedbackProvider></MemoryRouter>);
 }
 
 function Location() {
@@ -483,4 +484,253 @@ it('closes the link, and never reads or calls missing, a linked payment that was
   await waitFor(() => expect(screen.queryByText('Tide Pool Demo')).toBeNull());
   expect(screen.queryByText(/isn’t in this client’s payments/)).toBeNull();
   expect(reads.length).toBe(readsBefore);
+});
+
+it('keeps the new payment’s card when another change’s reload runs before the new link renders', async () => {
+  const created = payment(77, 'Lagoon Paper Demo');
+  const draft = payment(1, 'Harbor Supply Demo');
+  const afterPrint = { ...draft, printed_at: '2026-12-18T01:00:00Z', check_status: 'printed', list_status: 'printed' } as NonEmployeeCheck;
+  const createAnswer = deferred();
+  const printAnswer = deferred();
+  const reads: number[] = [];
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/admin/non_employee_checks') && options?.method === 'POST') return createAnswer.promise;
+    if (url.pathname.endsWith('/non_employee_checks/1/mark_printed') && options?.method === 'POST') return printAnswer.promise;
+    const one = url.pathname.match(/\/non_employee_checks\/(\d+)$/);
+    if (one && options?.method !== 'POST') {
+      reads.push(Number(one[1]));
+      return json({ non_employee_check: Number(one[1]) === 77 ? created : afterPrint });
+    }
+    // The new payment is not on this page of the list.
+    if (isList(url)) return json(listBody([draft], { totalPages: 2, count: 26 }));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments?tab=payments', <Location />);
+  const listed = (await screen.findByText('Harbor Supply Demo')).closest('[data-payment-id]') as HTMLElement;
+  await user.click(within(listed).getByRole('button', { name: 'Mark Printed' }));
+  await createPayment(user, 'Lagoon Paper Demo');
+
+  // Both answers land before React renders the new link: the print's reload
+  // of the linked payment runs while the old link (none) is still rendered.
+  await act(async () => {
+    createAnswer.resolve(json({ non_employee_check: created }, 201));
+    await new Promise((done) => setTimeout(done, 0));
+    printAnswer.resolve(json({ non_employee_check: afterPrint }));
+    await new Promise((done) => setTimeout(done, 0));
+  });
+
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('payment=77'));
+  const pinned = await screen.findByRole('region', { name: 'Payment from a link' });
+  await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
+  expect(within(screen.getByRole('region', { name: 'Payment from a link' })).getAllByText('Lagoon Paper Demo').length).toBeGreaterThan(0);
+  expect(pinned).toBeTruthy();
+  // Any read is of the payment linked now, never of no link or the old one.
+  expect(reads.every((id) => id === 77)).toBe(true);
+});
+
+it('keeps the other query params when the deleted payment’s link closes', async () => {
+  let deleted = false;
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/non_employee_checks/94') && options?.method === 'DELETE') { deleted = true; return json({}); }
+    if (url.pathname.endsWith('/non_employee_checks/94')) return json({ non_employee_check: payment(94, 'Tide Pool Demo') });
+    if (isList(url)) return json(listBody(deleted ? [payment(1, 'Harbor Supply Demo')] : [payment(1, 'Harbor Supply Demo'), payment(94, 'Tide Pool Demo')]));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments?tab=payments&payment=94', <Location />);
+  const card = (await screen.findAllByText('Tide Pool Demo'))[0].closest('[data-payment-id]') as HTMLElement;
+  await user.click(within(card).getByRole('button', { name: 'Delete payment' }));
+  const confirm = await within(card).findByRole('group', { name: 'Delete the payment to Tide Pool Demo?' });
+  await user.click(within(confirm).getByRole('button', { name: 'Delete payment' }));
+
+  await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('payment='));
+  expect(screen.getByTestId('location').textContent).toContain('tab=payments');
+});
+
+it('keeps the open link when a different payment is deleted', async () => {
+  let deleted = false;
+  const reads: number[] = [];
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/non_employee_checks/1') && options?.method === 'DELETE') { deleted = true; return json({}); }
+    const one = url.pathname.match(/\/non_employee_checks\/(\d+)$/);
+    if (one && options?.method !== 'DELETE') {
+      reads.push(Number(one[1]));
+      return json({ non_employee_check: payment(94, 'Tide Pool Demo') });
+    }
+    // The linked payment is not on this page of the list.
+    if (isList(url)) return json(listBody(deleted ? [payment(2, 'Reef Repairs Demo')] : [payment(1, 'Harbor Supply Demo'), payment(2, 'Reef Repairs Demo')], { totalPages: 2, count: 26 }));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments?tab=payments&payment=94', <Location />);
+  await screen.findByRole('region', { name: 'Payment from a link' });
+  const card = screen.getByText('Harbor Supply Demo').closest('[data-payment-id]') as HTMLElement;
+  await user.click(within(card).getByRole('button', { name: 'Delete payment' }));
+  const confirm = await within(card).findByRole('group', { name: 'Delete the payment to Harbor Supply Demo?' });
+  await user.click(within(confirm).getByRole('button', { name: 'Delete payment' }));
+
+  await waitFor(() => expect(screen.queryByText('Harbor Supply Demo')).toBeNull());
+  expect(screen.getByTestId('location').textContent).toContain('payment=94');
+  expect(within(screen.getByRole('region', { name: 'Payment from a link' })).getAllByText('Tide Pool Demo').length).toBeGreaterThan(0);
+  expect(reads.every((id) => id === 94)).toBe(true);
+});
+
+it('keeps the link and the URL when deleting the linked payment fails', async () => {
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/non_employee_checks/94') && options?.method === 'DELETE') return json({ error: 'Check was printed meanwhile.' }, 422);
+    if (url.pathname.endsWith('/non_employee_checks/94')) return json({ non_employee_check: payment(94, 'Tide Pool Demo') });
+    if (isList(url)) return json(listBody([payment(1, 'Harbor Supply Demo'), payment(94, 'Tide Pool Demo')]));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments?tab=payments&payment=94', <Location />);
+  const card = (await screen.findAllByText('Tide Pool Demo'))[0].closest('[data-payment-id]') as HTMLElement;
+  await user.click(within(card).getByRole('button', { name: 'Delete payment' }));
+  const confirm = await within(card).findByRole('group', { name: 'Delete the payment to Tide Pool Demo?' });
+  await user.click(within(confirm).getByRole('button', { name: 'Delete payment' }));
+
+  expect(await screen.findByText('Check was printed meanwhile.')).toBeTruthy();
+  expect(screen.getByTestId('location').textContent).toContain('payment=94');
+  expect(screen.getByTestId('location').textContent).toContain('tab=payments');
+  expect(document.querySelector('[data-linked-payment]')?.getAttribute('data-payment-id')).toBe('94');
+  expect(screen.queryByText(/isn’t in this client’s payments/)).toBeNull();
+});
+
+it('drops a first read of the linked payment still on its way when that payment is deleted', async () => {
+  const firstRead = deferred();
+  let deleted = false;
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/non_employee_checks/94') && options?.method === 'DELETE') { deleted = true; return json({}); }
+    if (url.pathname.endsWith('/non_employee_checks/94')) return firstRead.promise;
+    if (isList(url)) return json(listBody(deleted ? [payment(1, 'Harbor Supply Demo')] : [payment(1, 'Harbor Supply Demo'), payment(94, 'Tide Pool Demo')]));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments?tab=payments&payment=94', <Location />);
+  const card = (await screen.findAllByText('Tide Pool Demo'))[0].closest('[data-payment-id]') as HTMLElement;
+  await user.click(within(card).getByRole('button', { name: 'Delete payment' }));
+  const confirm = await within(card).findByRole('group', { name: 'Delete the payment to Tide Pool Demo?' });
+  await user.click(within(confirm).getByRole('button', { name: 'Delete payment' }));
+  await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('payment='));
+
+  // The read started before the delete answers late, with a 404.
+  await act(async () => { firstRead.resolve(json({ error: 'Not found' }, 404)); });
+  expect(screen.queryByText('Tide Pool Demo')).toBeNull();
+  expect(screen.queryByText(/isn’t in this client’s payments/)).toBeNull();
+});
+
+// React Router sets the URL in a transition: the urgent render of a create or
+// delete runs first with the old link still in the URL, and must not put the
+// old link back where a later reload reads it. In a browser the transition
+// commits later; under act() it would commit at once, so this gate holds it
+// open: it suspends the transition's render while the URL matches, until
+// released (a suspended transition keeps the old URL on screen). It wraps
+// the page, so the held transition never renders the page itself: in a
+// browser the urgent render commits, and a reload can run, before the
+// transition renders the page at all.
+const tick = () => new Promise((done) => setTimeout(done, 0));
+function transitionGate(match: (search: string) => boolean) {
+  let release!: () => void;
+  const promise = new Promise<void>((done) => { release = done; });
+  let open = true;
+  function Gate({ children }: { children: React.ReactNode }) {
+    const { search } = useLocation();
+    if (open && match(search)) use(promise);
+    return children;
+  }
+  return {
+    wrap: (page: React.ReactNode) => <Suspense fallback={null}><Gate>{page}</Gate></Suspense>,
+    release: () => { open = false; release(); },
+  };
+}
+
+it('keeps the new payment’s card when the urgent render after Create Payment flushes before another change’s reload', async () => {
+  const created = payment(77, 'Lagoon Paper Demo');
+  const draft = payment(1, 'Harbor Supply Demo');
+  const afterPrint = { ...draft, printed_at: '2026-12-18T01:00:00Z', check_status: 'printed', list_status: 'printed' } as NonEmployeeCheck;
+  const createAnswer = deferred();
+  const printAnswer = deferred();
+  const reads: number[] = [];
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/admin/non_employee_checks') && options?.method === 'POST') return createAnswer.promise;
+    if (url.pathname.endsWith('/non_employee_checks/1/mark_printed') && options?.method === 'POST') return printAnswer.promise;
+    const one = url.pathname.match(/\/non_employee_checks\/(\d+)$/);
+    if (one && options?.method !== 'POST') {
+      const id = Number(one[1]);
+      reads.push(id);
+      return json({ non_employee_check: id === 77 ? created : id === 9 ? payment(9, 'Coral Office Supply Demo') : afterPrint });
+    }
+    if (isList(url)) return json(listBody([draft], { totalPages: 2, count: 26 }));
+    return undefined;
+  };
+  const gate = transitionGate((search) => search.includes('payment=77'));
+  const user = userEvent.setup();
+  renderPage('/checks-payments?tab=payments&payment=9', <Location />, gate.wrap);
+  await screen.findByRole('region', { name: 'Payment from a link' });
+  const listed = screen.getByText('Harbor Supply Demo').closest('[data-payment-id]') as HTMLElement;
+  await user.click(within(listed).getByRole('button', { name: 'Mark Printed' }));
+  await createPayment(user, 'Lagoon Paper Demo');
+  const readsBefore = reads.length;
+
+  // The create answers; its urgent render commits with payment=9 still in the URL.
+  await act(async () => { createAnswer.resolve(json({ non_employee_check: created }, 201)); await tick(); });
+  await act(async () => { await tick(); });
+  expect(screen.queryByRole('textbox', { name: 'Payable to' })).toBeNull();
+  expect(screen.getByTestId('location').textContent).toContain('payment=9');
+  // The print answers before the new link commits, and reloads the linked payment.
+  await act(async () => { printAnswer.resolve(json({ non_employee_check: afterPrint })); await tick(); });
+  await act(async () => { gate.release(); await tick(); });
+  await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
+
+  expect(screen.getByTestId('location').textContent).toContain('payment=77');
+  expect(reads.slice(readsBefore)).not.toContain(9);
+  const pinned = screen.getByRole('region', { name: 'Payment from a link' });
+  expect(within(pinned).getAllByText('Lagoon Paper Demo').length).toBeGreaterThan(0);
+  expect(screen.queryAllByText('Coral Office Supply Demo')).toHaveLength(0);
+});
+
+it('reads nothing for a deleted linked payment when the urgent render after the delete flushes before another change’s reload', async () => {
+  const draft = payment(1, 'Harbor Supply Demo');
+  const afterPrint = { ...draft, printed_at: '2026-12-18T01:00:00Z', check_status: 'printed', list_status: 'printed' } as NonEmployeeCheck;
+  const deleteAnswer = deferred();
+  const printAnswer = deferred();
+  let deleted = false;
+  const reads: number[] = [];
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/non_employee_checks/94') && options?.method === 'DELETE') return deleteAnswer.promise.then((answer) => { deleted = true; return answer; });
+    if (url.pathname.endsWith('/non_employee_checks/1/mark_printed') && options?.method === 'POST') return printAnswer.promise;
+    const one = url.pathname.match(/\/non_employee_checks\/(\d+)$/);
+    if (one && options?.method !== 'POST' && options?.method !== 'DELETE') {
+      const id = Number(one[1]);
+      reads.push(id);
+      if (id === 94) return deleted ? json({ error: 'Not found' }, 404) : json({ non_employee_check: payment(94, 'Tide Pool Demo') });
+      return json({ non_employee_check: afterPrint });
+    }
+    if (isList(url)) return json(listBody(deleted ? [draft] : [draft, payment(94, 'Tide Pool Demo')]));
+    return undefined;
+  };
+  const gate = transitionGate((search) => !search.includes('payment='));
+  const user = userEvent.setup();
+  renderPage('/checks-payments?tab=payments&payment=94', <Location />, gate.wrap);
+  const card = (await screen.findAllByText('Tide Pool Demo'))[0].closest('[data-payment-id]') as HTMLElement;
+  const listed = screen.getByText('Harbor Supply Demo').closest('[data-payment-id]') as HTMLElement;
+  await user.click(within(listed).getByRole('button', { name: 'Mark Printed' }));
+  await user.click(within(card).getByRole('button', { name: 'Delete payment' }));
+  const confirm = await within(card).findByRole('group', { name: 'Delete the payment to Tide Pool Demo?' });
+  await user.click(within(confirm).getByRole('button', { name: 'Delete payment' }));
+  const readsBefore = reads.length;
+
+  // The delete answers; its urgent render commits with payment=94 still in the URL.
+  await act(async () => { deleteAnswer.resolve(json({})); await tick(); });
+  await act(async () => { await tick(); });
+  expect(screen.getByTestId('location').textContent).toContain('payment=94');
+  // The print answers before the closed link commits, and reloads the linked payment.
+  await act(async () => { printAnswer.resolve(json({ non_employee_check: afterPrint })); await tick(); });
+  await act(async () => { gate.release(); await tick(); });
+  await act(async () => { await new Promise((done) => setTimeout(done, 50)); });
+
+  expect(screen.getByTestId('location').textContent).not.toContain('payment=');
+  expect(reads.slice(readsBefore)).not.toContain(94);
+  expect(screen.queryByText(/isn’t in this client’s payments/)).toBeNull();
 });
