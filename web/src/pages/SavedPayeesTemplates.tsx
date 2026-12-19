@@ -251,7 +251,7 @@ function SavedPayeesPage() {
         ...current,
         payees: upsert(current.payees, {
           ...payee,
-          active_template_count: payee.active_template_count ?? shown?.active_template_count,
+          active_template_count: payee.active_template_count ?? shown?.active_template_count ?? 0,
         }),
       };
     });
@@ -351,8 +351,7 @@ function SavedPayeesPage() {
   const addPayeeFromTemplate = useCallback(async (input: CheckPayeeInput) => {
     const result = await checkPayeesApi.create(input);
     if (pageMounted.current) {
-      const added = result.check_payee;
-      updatePayeeInList({ ...added, active_template_count: added.active_template_count ?? 0 });
+      updatePayeeInList(result.check_payee);
     }
     return result;
   }, [updatePayeeInList]);
@@ -645,7 +644,10 @@ function SavedPayeesPage() {
           returnFocusRef={returnFocus}
           onClose={(unconfirmed) => { setPayeeDialog(null); if (unconfirmed) void reload(); }}
           onSaved={(payee, existing) => void savedPayee(payee, existing)}
-          onLatest={updatePayeeInList}
+          onLatest={(latest) => {
+            updatePayeeInList(latest);
+            if (!latest.active) setShowInactive(true);
+          }}
           onReveal={revealPayee}
           onRefresh={refreshFromDialog}
         />
@@ -659,7 +661,11 @@ function SavedPayeesPage() {
           returnFocusRef={returnFocus}
           onClose={(unconfirmed) => { setTemplateDialog(null); if (unconfirmed) void reload(); }}
           onSaved={(template) => void savedTemplate(template)}
-          onLatest={updateTemplateInList}
+          onLatest={(latest) => {
+            updateTemplateInList(latest);
+            if (!latest.active) setShowInactive(true);
+            setPayeeFilter((current) => (current && current !== latest.check_payee_id ? null : current));
+          }}
           onReveal={revealTemplate}
           createPayee={addPayeeFromTemplate}
           onRefresh={refreshFromDialog}

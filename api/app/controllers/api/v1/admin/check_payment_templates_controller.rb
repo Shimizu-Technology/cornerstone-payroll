@@ -9,20 +9,7 @@ module Api
       # settings access (StaffRolePolicy). Prefill only reads: it creates no
       # payment and reserves no check number.
       class CheckPaymentTemplatesController < BaseController
-        class InvalidLockVersion < StandardError
-          attr_reader :code
-
-          def initialize(message, code: nil)
-            @code = code
-            super(message)
-          end
-        end
-
-        rescue_from InvalidLockVersion do |error|
-          payload = { errors: [ error.message ] }
-          payload[:code] = error.code if error.code
-          render json: payload, status: :unprocessable_entity
-        end
+        include OptimisticLockVersion
 
         rescue_from ActiveRecord::StaleObjectError do
           render_stale_template
@@ -216,36 +203,6 @@ module Api
             created_at: template.created_at.iso8601,
             updated_at: template.updated_at.iso8601
           }
-        end
-
-        def expected_lock_version_param(nested_key = nil)
-          nested = nested_key && params[nested_key].respond_to?(:key?) ? params[nested_key] : nil
-          raw = if nested&.key?(:lock_version)
-            nested[:lock_version]
-          elsif params.key?(:lock_version)
-            params[:lock_version]
-          end
-          parse_expected_lock_version!(raw)
-        end
-
-        def parse_expected_lock_version!(raw)
-          if raw.nil? || (raw.is_a?(String) && raw.strip.empty?)
-            raise InvalidLockVersion.new("Refresh and try again: this request is missing the record's current version.",
-              code: "lock_version_required")
-          end
-
-          case raw
-          when Integer
-            raise InvalidLockVersion, "Lock version must be a whole number zero or greater." if raw.negative?
-
-            raw
-          when String
-            raise InvalidLockVersion, "Lock version must be a whole number zero or greater." unless raw.match?(/\A\d+\z/)
-
-            raw.to_i
-          else
-            raise InvalidLockVersion, "Lock version must be a whole number zero or greater."
-          end
         end
 
         def render_stale_template
