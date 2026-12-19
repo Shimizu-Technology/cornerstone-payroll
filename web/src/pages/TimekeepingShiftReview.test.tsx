@@ -1207,7 +1207,7 @@ describe('TimekeepingShiftReview', () => {
     expect(timekeepingReviewsApi.createDecision).not.toHaveBeenCalled();
 
     // Valid non-negative value clears error and re-enables save
-    fireEvent.change(within(dialog).getByLabelText('Unpaid meal (minutes)'), { target: { value: '30' } });
+    fireEvent.change(within(dialog).getByLabelText('Unpaid meal (minutes)'), { target: { value: '45' } });
     expect(within(dialog).queryByText('Enter 0 or more minutes.')).toBeNull();
     expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save time edits only' }).disabled).toBe(false);
     expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save & approve' }).disabled).toBe(false);
@@ -2136,7 +2136,8 @@ describe('TimekeepingShiftReview', () => {
     render(<TimekeepingShiftReview />);
     const dialog = await openDrawerFor('Ana Cruz');
 
-    fireEvent.change(within(dialog).getByLabelText('Note for employee (optional)'), {
+    fireEvent.change(within(dialog).getByLabelText('Unpaid meal (minutes)'), { target: { value: '45' } });
+    fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), {
       target: { value: 'Rebased correction note' },
     });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save time edits only' }));
@@ -2156,7 +2157,7 @@ describe('TimekeepingShiftReview', () => {
           corrected_clocked_in_at: '2026-12-05T08:00:37.125000+10:00',
           corrected_clocked_out_at: '2026-12-05T18:30:49.500000+10:00',
           corrected_paid_break_seconds: 930,
-          corrected_unpaid_break_seconds: 1845,
+          corrected_unpaid_break_seconds: 2700,
           expected_correction_revision: 1,
           expected_revision_token: 's101:c1:d0',
         }),
@@ -2164,7 +2165,7 @@ describe('TimekeepingShiftReview', () => {
     });
   });
 
-  it('preserves full sub-minute timestamp and break-second precision when only changing the note without altering times', async () => {
+  it('preserves full sub-minute timestamp and break-second precision on every field the reviewer did not change', async () => {
     const preciseShift = buildShift({
       effective: {
         corrected: false,
@@ -2219,7 +2220,8 @@ describe('TimekeepingShiftReview', () => {
     render(<TimekeepingShiftReview />);
     const dialog = await openDrawerFor('Ana Cruz');
 
-    fireEvent.change(within(dialog).getByLabelText('Note for employee (optional)'), {
+    fireEvent.change(within(dialog).getByLabelText('Paid break (minutes)'), { target: { value: '20' } });
+    fireEvent.change(within(dialog).getByLabelText('Note for employee (required)'), {
       target: { value: 'Documented precision check without altering times' },
     });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save time edits only' }));
@@ -2230,11 +2232,154 @@ describe('TimekeepingShiftReview', () => {
         expect.objectContaining({
           corrected_clocked_in_at: '2026-12-05T08:00:37.125000+10:00',
           corrected_clocked_out_at: '2026-12-05T13:30:49.500000+10:00',
-          corrected_paid_break_seconds: 930,
+          corrected_paid_break_seconds: 1200,
           corrected_unpaid_break_seconds: 1845,
           reason: 'Documented precision check without altering times',
         }),
       );
+    });
+  });
+
+  describe('Dec 19 walkthrough fixes (WT2-C)', () => {
+    const OVERLAP = 'The corrected interval overlaps another shift for this worker.';
+
+    async function open(shift: TimekeepingShiftReviewItem) {
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+      render(<TimekeepingShiftReview />);
+      return openDrawerFor('Ana Cruz');
+    }
+    const set = (dialog: HTMLElement, label: string | RegExp, value: string) =>
+      fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
+    const saveTimes = (dialog: HTMLElement) =>
+      within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Save time edits only' });
+
+    it.each([
+      ['Save time edits only', 409, 'overlapping_shift'],
+      ['Save time edits only', 422, 'invalid_shift_interval'],
+      ['Save & approve', 409, 'overlapping_shift'],
+      ['Save & approve', 422, 'invalid_shift_interval'],
+    ])('%s: a %i refusal shows once, outside the scrolled body, and clears on the next edit', async (button, status, code) => {
+      vi.mocked(timekeepingReviewsApi.createCorrection).mockRejectedValueOnce(new ApiError(OVERLAP, status, undefined, { code }));
+      const dialog = await open(buildShift());
+      set(dialog, 'Clock out', '2026-12-05T19:15:00');
+      set(dialog, /Note for employee/, 'Stayed to close');
+      fireEvent.click(within(dialog).getByRole('button', { name: button }));
+
+      const alert = await within(dialog).findByRole('alert');
+      expect(alert.textContent).toBe(OVERLAP);
+      expect(within(dialog).getAllByText(OVERLAP)).toHaveLength(1);
+      expect(within(dialog).getByTestId('shift-fix-drawer-body').contains(alert)).toBe(false);
+      expect(alert.parentElement?.contains(within(dialog).getByRole('button', { name: 'Save & approve' }))).toBe(true);
+
+      set(dialog, 'Clock out', '2026-12-05T18:45:00');
+      expect(within(dialog).queryByRole('alert')).toBeNull();
+      expect(saveTimes(dialog).disabled).toBe(false);
+    });
+
+    it.each([
+      ['Attestation exception type', 'split_shift_emergency'],
+      ['Attestation work date', '2026-12-04'],
+    ])('clears a refused employer confirmation when %s changes', async (label, value) => {
+      vi.mocked(timekeepingReviewsApi.attestException).mockRejectedValueOnce(new ApiError('Not a valid waiver day.', 422));
+      const dialog = await open(buildShift());
+      set(dialog, 'Attestation reason', 'Signed form on file');
+      set(dialog, 'Attestation evidence summary', 'Form 12');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save employer confirmation' }));
+      expect((await within(dialog).findByRole('alert')).textContent).toBe('Not a valid waiver day.');
+      set(dialog, label, value);
+      expect(within(dialog).queryByRole('alert')).toBeNull();
+    });
+
+    it('does not carry a refusal over to the next shift opened', async () => {
+      vi.mocked(timekeepingReviewsApi.createCorrection).mockRejectedValueOnce(
+        new ApiError(OVERLAP, 409, undefined, { code: 'overlapping_shift' }),
+      );
+      const dialog = await open(buildShift());
+      set(dialog, 'Clock out', '2026-12-05T19:15:00');
+      set(dialog, /Note for employee/, 'Stayed to close');
+      fireEvent.click(saveTimes(dialog));
+      await within(dialog).findByRole('alert');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Close shift details' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      expect(screen.queryByText(OVERLAP)).toBeNull();
+      const reopened = await openDrawerFor('Ana Cruz');
+      expect(within(reopened).queryByRole('alert')).toBeNull();
+    });
+
+    it('keeps Save time edits only off for a note alone, and off again when a change is put back', async () => {
+      const base = buildShift();
+      const dialog = await open(buildShift({
+        effective: { ...base.effective, clocked_out_at: '2026-12-05T18:30:49.500000+10:00', unpaid_break_seconds: 1845 },
+      }));
+      set(dialog, /Note for employee/, 'Looks right to me');
+      expect(saveTimes(dialog).disabled).toBe(true);
+      expect(within(dialog).getByText(/No time or break changed yet/)).toBeTruthy();
+      expect(saveTimes(dialog).getAttribute('aria-describedby')).toBe(
+        within(dialog).getByText(/No time or break changed yet/).id,
+      );
+
+      set(dialog, 'Clock out', '2026-12-05T18:00:00');
+      expect(saveTimes(dialog).disabled).toBe(false);
+      set(dialog, 'Clock out', '2026-12-05T18:30:49');
+      expect(saveTimes(dialog).disabled).toBe(true);
+
+      set(dialog, 'Unpaid meal (minutes)', '45');
+      expect(saveTimes(dialog).disabled).toBe(false);
+      set(dialog, 'Unpaid meal (minutes)', '31.001');
+      expect(saveTimes(dialog).disabled).toBe(true);
+      set(dialog, 'Unpaid meal (minutes)', '');
+      expect(saveTimes(dialog).disabled).toBe(false);
+      set(dialog, 'Unpaid meal (minutes)', '31');
+      expect(saveTimes(dialog).disabled).toBe(true);
+
+      // With nothing changed, approving saves the note with the decision and no time edit.
+      vi.mocked(timekeepingReviewsApi.createDecision).mockRejectedValueOnce(new ApiError('Stop here.', 422));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save & approve' }));
+      await waitFor(() => expect(timekeepingReviewsApi.createDecision).toHaveBeenCalledTimes(1));
+      expect(timekeepingReviewsApi.createCorrection).not.toHaveBeenCalled();
+    });
+
+    const clockOutPunch = (over: Partial<TimekeepingShiftReviewItem['punches'][number]> = {}) => ({
+      id: '2', punch_type: 'clock_out', capture_channel: 'kiosk', occurred_at: '2026-12-05T18:30:00+10:00',
+      work_date: '2026-12-05', timezone: 'Pacific/Guam', notes: null, ...over,
+    });
+
+    it('says on the card, beside the clock-out and in the history that the worker entered the stop time, and when', async () => {
+      const base = buildShift();
+      const dialog = await open(buildShift({
+        punches: [...base.punches, clockOutPunch({ worker_entered_at: '2026-12-05T18:50:00+10:00' })],
+      }));
+      expect(screen.getByTestId('shift-row-worker-entered-stop').textContent).toBe(
+        'Worker-entered stop time (recorded at 6:50 PM)',
+      );
+      const hint = within(dialog).getByText('Worker entered 6:30 PM as their stop time (recorded at 6:50 PM)');
+      expect(within(dialog).getByLabelText('Clock out').getAttribute('aria-describedby')).toBe(hint.id);
+      openHistoryIn(dialog);
+      expect(within(dialog).getByText('Worker-entered clock-out (recorded at 6:50 PM)')).toBeTruthy();
+      expect(within(dialog).getByText(/Out: .* · Worker-entered \(recorded at 6:50 PM\)/)).toBeTruthy();
+      expect(within(dialog).queryByText(/clock out \(Time clock\)/i)).toBeNull();
+    });
+
+    it('drops the card line once a reviewer corrects the clock-out, and keeps what the worker entered in the drawer', async () => {
+      const base = buildShift();
+      const dialog = await open(buildShift({
+        effective: { ...base.effective, corrected: true, clocked_out_at: '2026-12-05T18:10:00+10:00' },
+        punches: [...base.punches, clockOutPunch({ worker_entered_at: '2026-12-06T08:01:00+10:00' })],
+      }));
+      expect(screen.queryByTestId('shift-row-worker-entered-stop')).toBeNull();
+      expect(
+        within(dialog).getByText('Worker entered 6:30 PM as their stop time (recorded at 8:01 AM on Sun, Dec 6)'),
+      ).toBeTruthy();
+    });
+
+    it('leaves a live clock-out unchanged', async () => {
+      const base = buildShift();
+      const dialog = await open(buildShift({ punches: [...base.punches, clockOutPunch({ worker_entered_at: null })] }));
+      expect(screen.queryByTestId('shift-row-worker-entered-stop')).toBeNull();
+      openHistoryIn(dialog);
+      expect(within(dialog).queryByText(/Worker.entered/i)).toBeNull();
+      expect(within(dialog).getByText('clock out (Time clock)')).toBeTruthy();
     });
   });
 
@@ -2728,7 +2873,7 @@ describe('TimekeepingShiftReview', () => {
       expect(within(dialog).getByRole('combobox', { name: 'How you know they did no work' })).toBeTruthy();
     });
 
-    it('UI-07: problems and the save result fill reserved space so the button never moves', async () => {
+    it('UI-07: problems and the saved line fill reserved space so the button never moves; a refusal shows in the footer', async () => {
       const shift = longBreakShift();
       vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
       vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
@@ -2763,8 +2908,11 @@ describe('TimekeepingShiftReview', () => {
       fireEvent.click(button);
 
       await waitFor(() =>
-        expect(statusLine.textContent).toBe('The real meal must fall inside the corrected shift.'),
+        expect(within(dialog).getByTestId('shift-fix-drawer-error').textContent).toBe(
+          'The real meal must fall inside the corrected shift.',
+        ),
       );
+      expect(statusLine.textContent).toBe('');
     });
   });
 
@@ -3081,6 +3229,7 @@ describe('TimekeepingShiftReview', () => {
     render(<TimekeepingShiftReview />);
     const dialog = await openDrawerFor('Ana Cruz', 'Review');
     expect(within(dialog).queryByLabelText(/I understand this time is in a saved export/)).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText('Clock out'), { target: { value: '2026-12-05T18:15:00' } });
     fireEvent.change(within(dialog).getByLabelText(/Note for employee/), { target: { value: 'Forgot to clock out' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save time edits only' }));
 

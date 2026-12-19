@@ -178,6 +178,43 @@ RSpec.describe "Kiosk I stopped earlier", type: :request do
       end
     end
 
+    it "tells the reviewer the worker entered the stop time, and when, and leaves a live clock-out as a kiosk punch" do
+      in_company do
+        group = TimekeepingReviewGroup.create!(company: company, name: "Front desk", status: "active", created_by_user: admin)
+        TimekeepingReviewGroupReviewer.create!(company: company, review_group: group, user: admin, status: "active",
+          assigned_by_user: admin, assigned_at: Time.current)
+        Timekeeping::Assignments.new.assign_worker!(company: company, employee_id: employee.id,
+          params: { site_ids: [ @site ], primary_site_id: @site, review_group_id: group.id }, authorize: auth)
+      end
+      shift_id = clock_in_at("2026-12-07 08:00")
+      at("2026-12-07 18:05") { stopped_earlier(shift_id, { action_key: "se-review", clocked_out_at: iso("2026-12-07 16:30") }) }
+      live_id = clock_in_at("2026-12-08 08:00")
+      at("2026-12-08 12:00") { expect(kiosk_post("clock/out", { action_key: "live-out" })).to have_http_status(:ok), response.body }
+      next_day_id = clock_in_at("2026-12-09 08:00")
+      at("2026-12-10 07:15") { stopped_earlier(next_day_id, { action_key: "se-next", clocked_out_at: iso("2026-12-09 17:00") }) }
+      expect(response).to have_http_status(:ok), response.body
+
+      read = lambda do |id|
+        get "/api/v1/admin/timekeeping_reviews/shifts/#{id}", headers: admin_headers
+        expect(response).to have_http_status(:ok), response.body
+        shift = response.parsed_body.fetch("shift")
+        [ shift["punches"].find { |row| row["punch_type"] == "clock_out" }, shift["history"].find { |row| row["kind"] == "clock_out" }, shift ]
+      end
+      at("2026-12-10 09:00") do
+        punch, event, shift = read.call(shift_id)
+        expect(punch).to include("occurred_at" => iso("2026-12-07 16:30"), "worker_entered_at" => iso("2026-12-07 18:05"))
+        expect(event).to include("channel" => "worker", "summary" => "Worker-entered clock-out (recorded at 6:05 PM)")
+        expect(shift["punches"].find { |row| row["punch_type"] == "clock_in" }["worker_entered_at"]).to be_nil
+
+        punch, event = read.call(live_id)
+        expect(punch["worker_entered_at"]).to be_nil
+        expect(event).to include("channel" => "kiosk", "summary" => "Clock-out")
+
+        _, event = read.call(next_day_id)
+        expect(event["summary"]).to eq("Worker-entered clock-out (recorded at 7:15 AM on Thu, Dec 10)")
+      end
+    end
+
     it "replays the same key and request, and refuses the key with another request" do
       shift_id = clock_in_at("2026-12-07 08:00")
       at("2026-12-07 17:00") { stopped_earlier(shift_id, { action_key: "se-replay", clocked_out_at: iso("2026-12-07 16:00") }) }
