@@ -136,7 +136,7 @@ function W4AnswerFields({ screen, copy, entries, setEntry }: {
       </label>
       <p>{official(copy.jobs.end)}</p>
       {nra && <>
-        <p>Follow {official('Notice 1392')} for your own jobs only. If you use Step 2(b), include “Nonresident Alien” on only one form. If you use Step 2(c), include it only on the form for your highest paying job. Otherwise, include it on your Form W-4.</p>
+        <p>Under {official('Notice 1392')}, Step 2 is for your own jobs only, not a spouse’s job. If you use Step 2(b), “Nonresident Alien” goes on only one Form W-4. If you use Step 2(c), which is for two jobs only, it goes only on the form for your highest paying job. Otherwise, it goes on your Form W-4.</p>
         <YesNo field="nra_notation" label="Should “Nonresident Alien” appear on this Form W-4?"
           value={typeof entries.nra_notation === 'boolean' ? entries.nra_notation : null}
           onChange={(checked) => setEntry('nra_notation', checked)} />
@@ -144,7 +144,7 @@ function W4AnswerFields({ screen, copy, entries, setEntry }: {
     </>}
     {screen === 'credits' && <>
       <p>{official(copy.credits.intro)}</p>
-      {nra && <p>{official('Notice 1392')} generally limits these credits to eligible nonresident aliens from Canada, Mexico, South Korea or India. Cornerstone reviews entries you make here.</p>}
+      {nra && <p>See {official('Notice 1392')} for which nonresident aliens may claim credits in Step 3. Cornerstone reviews entries you make here.</p>}
     </>}
     {screen === 'adjustments' && nra && <p>{official('Notice 1392')} explains limits on itemized deductions that may apply to you.</p>}
     {(screen === 'credits' || screen === 'adjustments') && amountFields[screen].map(([key, label]) => (
@@ -325,7 +325,7 @@ function W4Filling({ initial, reopen }: { initial: W4DraftState; reopen: () => v
               {!nra && <label className="flex min-h-11 items-start gap-3">
                 <input className="mt-1.5" type="checkbox" checked={entries.exempt_intent === true}
                   onChange={(event) => setEntry('exempt_intent', event.target.checked)} />
-                I plan to claim exemption. I had no federal income tax liability last year and expect none this year.
+                I plan to claim exemption from withholding. Form W-4 allows this only if you had no federal income tax liability last year and expect none this year; the “Exempt from withholding” step shows the full conditions.
               </label>}
             </>}
             {referenceStep && <W4AnswerFields screen={referenceStep} copy={edition.text} entries={entries} setEntry={setEntry} />}

@@ -2087,14 +2087,23 @@ module Timekeeping
       zone = shift.timezone
       events = punches.map do |punch|
         staff = punch.metadata&.dig("staff_assisted") == true
+        worker_entered_at = worker_entered_stop_recorded_at(punch, recovery_events)
+        channel, summary =
+          if staff
+            [ "staff_assisted", "Staff #{punch.punch_type.tr('_', '-')}" ]
+          elsif worker_entered_at
+            [ "worker", worker_entered_stop_summary(punch, worker_entered_at) ]
+          else
+            [ punch.capture_channel, punch.punch_type.tr("_", "-").capitalize ]
+          end
         {
           "kind" => punch.punch_type,
           "at" => punch.created_at || punch.occurred_at,
           "occurred_at" => self.class.format_precise_iso8601(punch.occurred_at, zone),
           "actor" => punch.capture_channel == "kiosk" ? "Kiosk" : actor_label(punch.actor_user),
-          "channel" => staff ? "staff_assisted" : punch.capture_channel,
+          "channel" => channel,
           "reason" => punch.metadata&.dig("reason"),
-          "summary" => staff ? "Staff #{punch.punch_type.tr('_', '-')}" : punch.punch_type.tr("_", "-").capitalize
+          "summary" => summary
         }
       end
       events += recovery_events.map do |event|
@@ -2166,6 +2175,31 @@ module Timekeeping
         end
       end
       events.sort_by { |event| event["at"] }.map { |event| event.except("at") }
+    end
+
+    # When the worker entered this clock-out time themselves ("I stopped
+    # earlier" on the kiosk, the missed clock-out recovery on the phone), the
+    # moment they entered it. nil for a live punch and for staff entries.
+    def worker_entered_stop_recorded_at(punch, recovery_events)
+      return nil unless punch.punch_type == "clock_out"
+
+      metadata = punch.metadata || {}
+      return nil if metadata["staff_assisted"] == true
+
+      if metadata["stopped_earlier"] == true
+        return Time.iso8601(metadata["reported_at"].to_s)
+      end
+      return nil unless punch.capture_channel == "manual_recovery"
+
+      recovery_events.find { |event| event.recovery_kind == "missed_clock_out" }&.occurred_at
+    rescue ArgumentError
+      punch.created_at
+    end
+
+    def worker_entered_stop_summary(punch, recorded_at)
+      recorded = recorded_at.in_time_zone(punch.timezone)
+      format = recorded.to_date == punch.occurred_at.in_time_zone(punch.timezone).to_date ? "%-l:%M %p" : "%-l:%M %p on %a, %b %-d"
+      "Worker-entered clock-out (recorded at #{recorded.strftime(format)})"
     end
 
     def actor_label(user)
@@ -3902,6 +3936,7 @@ module Timekeeping
             "work_date" => punch.work_date.iso8601,
             "timezone" => punch.timezone,
             "notes" => punch.metadata&.dig("notes"),
+            "worker_entered_at" => self.class.format_precise_iso8601(worker_entered_stop_recorded_at(punch, recovery_events), punch.timezone),
             "location_check" => punch.metadata&.dig("location_check")
           }
         end,
