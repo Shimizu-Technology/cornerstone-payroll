@@ -1,0 +1,81 @@
+# frozen_string_literal: true
+
+# Pre-engagement contractors (onboarding spec v5 §3.1, §8.2, §8.3; v3 §5.2).
+#
+# A row with w9_intake_pending exists so a W-9 can be requested before a
+# contractor is engaged. It is inactive at a zero rate, isn't readiness-gated
+# and carries no intake exception (employees_w9_intake_pending_check), so pay,
+# readiness, counts and checklists leave it out. Only Engage makes it an
+# ordinary contractor; Close intake ends the request and keeps the row.
+#
+# Every service here locks the company FOR UPDATE, then the employee FOR
+# UPDATE (the EmployeeLinks order), and asks OnboardingFormAccess again under
+# the company lock.
+module W9IntakeContractors
+  class Error < StandardError
+    attr_reader :field, :code, :details
+
+    def initialize(message, field: :base, code: nil, details: nil)
+      super(message)
+      @field = field
+      @code = code
+      @details = details
+    end
+  end
+
+  class Conflict < Error; end
+
+  # Pay, status and type change on a pre-engagement contractor only through
+  # Engage (spec v5 §10.2). Edits to them elsewhere get a clean 422.
+  ENGAGE_ONLY_FIELDS = %w[
+    status employment_type salary_type pay_rate pay_frequency contractor_pay_type wage_rates termination_date
+    compensation_effective_on effective_on
+  ].freeze
+  ENGAGE_FIRST = "Engage this contractor first"
+
+  NOT_INTAKE = "This contractor has already been engaged, or wasn't added for a W-9 request."
+  CLOSED = "This W-9 request was closed."
+
+  module_function
+
+  def lock_intake!(company, employee_id)
+    employee = Employee.where(company_id: company.id).lock.find_by(id: employee_id)
+    raise ActiveRecord::RecordNotFound, "Contractor not found" unless employee
+    raise Conflict.new(NOT_INTAKE, code: "not_w9_intake") unless employee.w9_intake_pending?
+
+    employee
+  end
+
+  # The submitted fields an edit outside Engage may not change on this row.
+  def engage_only_fields(employee, submitted_keys, extra: [])
+    return [] unless employee&.w9_intake_pending?
+
+    submitted_keys.map(&:to_s) & (ENGAGE_ONLY_FIELDS + extra.map(&:to_s))
+  end
+
+  def engage_first_payload(fields)
+    { error: ENGAGE_FIRST, code: "engage_first", details: fields.index_with { [ ENGAGE_FIRST ] } }
+  end
+
+  def audit!(actor:, company:, employee:, action:, metadata: {})
+    AuditLog.record!(
+      user: actor, company_id: company.id, organization_id: company.organization_id,
+      action: "w9_intake##{action}", record_type: "Employee", record_id: employee.id,
+      subject_name: employee.display_name, event_category: "compliance", metadata: metadata
+    )
+  end
+
+  def serialize(employee)
+    {
+      id: employee.id,
+      first_name: employee.first_name,
+      last_name: employee.last_name,
+      business_name: employee.business_name,
+      contractor_type: employee.contractor_type,
+      email: employee.email,
+      w9_intake_pending: employee.w9_intake_pending?,
+      w9_intake_closed_at: employee.w9_intake_closed_at&.utc&.iso8601,
+      status: employee.status
+    }
+  end
+end

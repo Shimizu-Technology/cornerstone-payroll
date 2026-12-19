@@ -1,5 +1,6 @@
 import api, { ApiError } from '@/services/api';
 import type { FormReviewAudience, FormReviewPermissions } from '@/services/w4-reviews';
+import type { ContractorOnboardingState } from '@/services/onboarding-requests';
 import { trackedFetch } from '@/lib/tracked-fetch';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api/v1').replace(/\/+$/, '');
@@ -134,6 +135,8 @@ export interface ContractorW9Overview {
   paper_retention_notice: string;
   invites: W9InviteSummary[];
   submissions: W9SubmissionSummary[];
+  /** Onboarding requests state; absent while hr.form_requests is off. */
+  onboarding?: ContractorOnboardingState;
 }
 
 export interface W9ReviewRow {
@@ -141,7 +144,7 @@ export interface W9ReviewRow {
   employee_id: number;
   employee_name: string;
   company_name: string;
-  status: 'pending' | 'applied' | 'applied_for_pending_tin' | 'rejected' | 'superseded';
+  status: 'pending' | 'applied' | 'applied_for_pending_tin' | 'rejected' | 'superseded' | 'quarantined';
   source: 'contractor_esigned' | 'paper_upload';
   form_revision: string;
   received_on: string;
@@ -166,6 +169,8 @@ export interface W9ReviewDetail extends W9ReviewRow {
   proposed_name?: W9NameFields | null;
   paper_profile?: { name: string; masked_tin: string | null; address: string; version: string } | null;
   can_review: boolean;
+  /** "This reached the wrong person" is offered (pending, and allowed). */
+  can_quarantine?: boolean;
   /** False when this reviewer may open the form but Cornerstone must apply it. */
   can_apply?: boolean;
   apply_blocked_reason?: string | null;
@@ -317,6 +322,9 @@ export function w9ReviewsApiFor(audience: FormReviewAudience) {
     /** A client manager must give a reason; it is kept in the audit log. */
     agencyCopy: (companyId: number, id: number, reason?: string) =>
       api.postBlob(`${reviewsRoot}/${id}/agency_copy`, reason ? { reason } : {}, { companyId }),
+    /** "This reached the wrong person": closes the W-9 to everyone (spec v5 §8.4). */
+    quarantine: (companyId: number, id: number) =>
+      api.post<{ data: { id: number; employee_id: number; status: 'quarantined' } }>(`${reviewsRoot}/${id}/quarantine`, {}, { companyId }),
   };
 }
 

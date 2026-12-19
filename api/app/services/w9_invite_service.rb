@@ -54,6 +54,10 @@ class W9InviteService
       if employee.status == "terminated"
         raise Error.new("This contractor's record is terminated. Use a signed paper Form W-9 instead.", field: :employee_id)
       end
+      if employee.w9_intake_closed?
+        raise Error.new("This W-9 request was closed. Add the contractor again to send a new one.", field: :employee_id,
+          code: "w9_intake_closed")
+      end
       email = EmployeeLinks.normalized_email(employee.email)
       unless EmployeeLinks.email_format?(email) &&
           EmployeeLinks.same_email?(email, recipient_email)
@@ -106,6 +110,7 @@ class W9InviteService
             email_binding_confirmed: true
           }
         )
+        OnboardingFormRequests.record_w9_sent!(employee: employee, invite: invite, actor: actor, at: now)
       end
     end
 
@@ -255,6 +260,7 @@ class W9InviteService
 
     stale = if !employee.contractor? then "reclassified"
     elsif employee.status == "terminated" then "terminated"
+    elsif employee.w9_intake_closed? then "cancelled"
     elsif !EmployeeLinks.same_email?(invite.recipient_email, employee.email) then "email_changed"
     end
     return true unless stale

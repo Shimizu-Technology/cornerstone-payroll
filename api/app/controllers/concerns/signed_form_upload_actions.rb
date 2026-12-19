@@ -34,6 +34,8 @@ module SignedFormUploadActions
       .includes(:uploaded_by, :employee_w4_election, :employee_i9_record)
       .recent_first
       .to_a
+    hidden = quarantined_w9_upload_ids
+    uploads.reject! { |item| hidden.include?(item.id) } if hidden.any?
     # Only uploads recorded as scannable have a scan state row to load.
     scannable = uploads.reject { |item| item.scan_status == "not_scanned" }
     ActiveRecord::Associations::Preloader.new(records: scannable, associations: :scan_state).call if scannable.any?
@@ -133,6 +135,7 @@ module SignedFormUploadActions
 
     return render_i9_forbidden if upload.form_kind == "i9" && !i9_access_allowed?
     return render_module_off unless form_switch_open?(upload.form_kind)
+    return render_quarantined_scan if quarantined_w9_upload_ids.include?(upload.id)
     if client_audience? && current_user.client_viewer?
       return render json: { error: "View-only users cannot download raw signed form scans.", code: "client_view_only" }, status: :forbidden
     end
@@ -149,6 +152,7 @@ module SignedFormUploadActions
       return render json: { error: ClientManagerPolicy.refusal_message(denial), code: "client_manager_#{denial}" },
         status: :forbidden
     end
+    return render_quarantined_scan if quarantined_w9_upload_ids.include?(upload.id)
 
     AuditLog.record!(
       user: current_user,
@@ -294,5 +298,20 @@ module SignedFormUploadActions
       retention_guidance: upload.retention_guidance,
       created_at: upload.created_at.iso8601
     }
+  end
+
+  # A paper W-9 whose review was quarantined (onboarding spec v5 §8.4). Scans
+  # are append-only, so the review's status decides, read fresh each time.
+  def quarantined_w9_upload_ids
+    ActiveRecord::Base.uncached do
+      EmployeeW9Submission.where(company_id: current_company_id, employee_id: @upload_employee.id)
+        .where.not(signed_form_upload_id: nil)
+        .where(id: EmployeeW9ReviewRequest.quarantined.where(company_id: current_company_id).select(:employee_w9_submission_id))
+        .pluck(:signed_form_upload_id).to_set
+    end
+  end
+
+  def render_quarantined_scan
+    render json: { error: W9EvidenceCopy::QUARANTINED, code: "w9_quarantined" }, status: :not_found
   end
 end

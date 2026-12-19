@@ -501,6 +501,15 @@ Rails.application.routes.draw do
         end
         resource :employee_intake_settings, only: :show
         resource :intake_profile, only: :show, controller: :intake_profiles
+        # Onboarding slice 2 (spec v5 §3.1, §8.2): pre-engagement contractors
+        # and W-9 requests. 404 while the company's hr.form_requests gate is off.
+        resources :w9_intake_contractors, only: :create
+        get "onboarding_permissions", to: "w9_intake_contractors#permissions"
+        post "employees/:employee_id/w9_intake/engage", to: "w9_intake_contractors#engage"
+        post "employees/:employee_id/w9_intake/close", to: "w9_intake_contractors#close"
+        post "employees/:employee_id/request_w9_first", to: "w9_intake_contractors#request_w9_first"
+        get "employees/:employee_id/onboarding_form_requests", to: "w9_intake_contractors#requests"
+        post "onboarding_form_requests/:id/cancel", to: "w9_intake_contractors#cancel_request"
         # Client manager form reviews (onboarding spec v5 §4): 404 while the
         # company's hr.form_requests gate is off.
         resources :w4_reviews, only: %i[index show] do
@@ -517,6 +526,7 @@ Rails.application.routes.draw do
             post :invalid
             get :masked_copy
             post :agency_copy
+            post :quarantine
           end
         end
         get "employee_app_rollout/:company_id", to: "employee_app_rollouts#show"
@@ -1104,9 +1114,20 @@ Rails.application.routes.draw do
             post :invalid
             get :masked_copy
             post :agency_copy
+            post :quarantine
+            post :release_quarantine
           end
         end
         resources :w4_exempt_renewals, only: :index, controller: :w4_exempt_renewals
+        # Onboarding slice 2 (spec v5 §3.1, §8.2): pre-engagement contractors
+        # and W-9 requests. 404 while the company's hr.form_requests gate is off.
+        resources :w9_intake_contractors, only: :create
+        get "onboarding_permissions", to: "w9_intake_contractors#permissions"
+        post "employees/:employee_id/w9_intake/engage", to: "w9_intake_contractors#engage"
+        post "employees/:employee_id/w9_intake/close", to: "w9_intake_contractors#close"
+        post "employees/:employee_id/request_w9_first", to: "w9_intake_contractors#request_w9_first"
+        get "employees/:employee_id/onboarding_form_requests", to: "w9_intake_contractors#requests"
+        post "onboarding_form_requests/:id/cancel", to: "w9_intake_contractors#cancel_request"
         get "employees/:employee_id/tin_match_results", to: "employee_tin_match_results#index"
         post "employees/:employee_id/tin_match_results", to: "employee_tin_match_results#create"
 

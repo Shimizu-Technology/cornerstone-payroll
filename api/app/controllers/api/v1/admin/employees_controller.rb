@@ -173,6 +173,9 @@ module Api
 
         # PATCH /api/v1/admin/employees/:id
         def update
+          blocked = W9IntakeContractors.engage_only_fields(@employee, employee_params.to_h.keys + params.keys)
+          return render json: W9IntakeContractors.engage_first_payload(blocked), status: :unprocessable_entity if blocked.any?
+
           w4_intake = W4IntakeCoordinator.new(company: current_company, actor: current_user, attributes: employee_params.to_h)
           attributes = w4_intake.employee_attributes
           compensation = compensation_change_params
@@ -689,6 +692,13 @@ module Api
 
         def apply_filters(scope)
           scope = scope.intake_incomplete if params[:intake_status] == "incomplete"
+          # Pre-engagement contractors (onboarding spec v5 §3.1) are hidden unless
+          # asked for: w9_intake=include shows them too, w9_intake=only shows just them.
+          scope = case params[:w9_intake].to_s
+          when "only" then scope.w9_intake
+          when "include" then scope
+          else scope.not_w9_intake
+          end
           scope = scope.where(department_id: params[:department_id]) if params[:department_id].present?
           scope = scope.where(status: params[:status]) if params[:status].present?
           scope = scope.where(employment_type: params[:employment_type]) if params[:employment_type].present?

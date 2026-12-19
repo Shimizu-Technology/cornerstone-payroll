@@ -48,6 +48,14 @@ class EmployeeStatusTransitionService
     @actor = actor
   end
 
+  ENGAGE_FIRST = "Engage this contractor first. A contractor added for a W-9 request changes status only through Engage or Close."
+
+  # A pre-engagement contractor (onboarding spec v5 §8.3) changes status only
+  # through Engage or Close intake.
+  def refuse_w9_intake!
+    raise Error, ENGAGE_FIRST if @employee.w9_intake_pending?
+  end
+
   def terminate!(attributes)
     data = attributes.to_h.symbolize_keys
     effective_date = parse_date!(data[:effective_date], "termination date")
@@ -60,6 +68,7 @@ class EmployeeStatusTransitionService
       authorize_terminate!(source)
       remove_runs = lock_remove_runs!(effective_date)
       @employee.lock!
+      refuse_w9_intake!
       if source == "client_portal" && EmployeeProfileIdentity.strong_own_record_for_client_managed?(@employee, @actor)
         raise SelfLifecycleForbidden, "You cannot terminate your own employee record."
       end
@@ -99,6 +108,7 @@ class EmployeeStatusTransitionService
       raise Forbidden, "Payroll staff access required to change a worker's status" unless StaffRolePolicy.allowed?(@actor, :manage_employee_status, company: @employee.company)
       remove_runs = lock_remove_runs!(effective_date)
       @employee.lock!
+      refuse_w9_intake!
       raise Error, "Only active workers can be marked inactive" unless @employee.status == "active"
       raise Error, "Inactive date cannot be before the hire date" if @employee.hire_date && effective_date < @employee.hire_date
       raise Error, "Inactive date cannot be before the worker's latest status change" if before_latest_status_event?(effective_date)
@@ -134,6 +144,7 @@ class EmployeeStatusTransitionService
       Company.lock.find(@employee.company_id)
       authorize_reactivate_entry!(source)
       @employee.lock!
+      refuse_w9_intake!
       if source == "client_portal"
         if EmployeeProfileIdentity.strong_own_record_for_client_managed?(@employee, @actor)
           raise SelfLifecycleForbidden, "You cannot rehire your own employee record."

@@ -5,8 +5,9 @@
 # open routes close here, so an older link or preview can't sign afterwards.
 #
 # Lock order, the same as EmployeeLinks: company, employee, invites by id, then
-# app links by id. The employee row is what serializes the routes, so every
-# caller locks the company and then the employee before it calls this.
+# app links by id, then open W-9 requests by id (onboarding slice 2). The
+# employee row is what serializes the routes, so every caller locks the
+# company and then the employee before it calls this.
 #
 # EmployeeLinks::EmailChange still closes links itself (#1420, slice 1b moves
 # it here as "email_changed").
@@ -34,12 +35,13 @@ module W9Routes
     # worker. A reason that adds neither (cancelled) needs its own check.
     links = EmployeeAccountLink.where(company_id: employee.company_id, employee_id: employee.id)
       .where.not(w9_signing_preview: nil).order(:id).lock("FOR UPDATE SKIP LOCKED").to_a
-    close!(employee, invites: invites, links: links, reason: reason, actor: actor, at: at)
+    requests = OnboardingFormRequests::ROUTE_OUTCOMES.key?(reason) ? OnboardingFormRequests.lock_open_w9(employee) : []
+    close!(employee, invites: invites, links: links, requests: requests, reason: reason, actor: actor, at: at)
   end
 
   # One link, already locked after its employee.
   def close_invite!(invite, employee:, reason:, actor: nil, at: Time.current)
-    close!(employee, invites: [ invite ], links: [], reason: reason, actor: actor, at: at)
+    close!(employee, invites: [ invite ], links: [], requests: [], reason: reason, actor: actor, at: at)
   end
 
   # Takes the lock the caller must already hold. It never waits, so a caller
@@ -53,9 +55,9 @@ module W9Routes
   end
   private_class_method :require_employee_lock!
 
-  def close!(employee, invites:, links:, reason:, actor:, at:)
+  def close!(employee, invites:, links:, requests:, reason:, actor:, at:)
     raise ArgumentError, "Unknown W-9 link close reason: #{reason}" unless EmployeeW9Invite::REVOKE_REASONS.include?(reason)
-    return if invites.empty? && links.empty?
+    return if invites.empty? && links.empty? && requests.empty?
 
     user = actor if actor.is_a?(User)
     # The row may no longer be valid (a worker who is no longer a contractor),
@@ -65,13 +67,15 @@ module W9Routes
         updated_at: at, **CLEARED)
     end
     EmployeeAccountLink.where(id: links.map(&:id)).update_all(w9_signing_preview: nil, updated_at: at) if links.any?
+    OnboardingFormRequests.apply_route_close!(requests, reason: reason, actor: actor, at: at)
 
     EmployeeLinks.side_effect_audit do
       AuditLog.record!(
         user: user, actor: user ? AuditActor.for_user(user) : actor || AuditActor.system_job("Form W-9 links"),
         company_id: employee.company_id, organization_id: employee.company.organization_id,
         action: "employee_w9#routes_closed", record_type: "Employee", record_id: employee.id, event_category: "compliance",
-        metadata: { reason: reason, invite_ids: invites.map(&:id), cleared_app_previews: links.size }
+        metadata: { reason: reason, invite_ids: invites.map(&:id), cleared_app_previews: links.size,
+                    request_ids: requests.map(&:id) }.reject { |key, value| key == :request_ids && value.empty? }
       )
     end
   end

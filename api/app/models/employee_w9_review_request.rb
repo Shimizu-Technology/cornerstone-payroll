@@ -1,26 +1,37 @@
 # frozen_string_literal: true
 
 class EmployeeW9ReviewRequest < ApplicationRecord
-  STATUSES = %w[pending applied applied_for_pending_tin rejected superseded].freeze
+  STATUSES = %w[pending applied applied_for_pending_tin rejected superseded quarantined].freeze
+  # A W-9 that reached the wrong person (onboarding spec v5 §8.4). Shown to
+  # nobody afterwards except through staff incident access (W9Quarantine).
+  QUARANTINED = "quarantined"
 
   belongs_to :company
   belongs_to :employee
   belongs_to :submission, class_name: "EmployeeW9Submission",
     foreign_key: :employee_w9_submission_id, inverse_of: :review_request
   belongs_to :reviewed_by, class_name: "User", optional: true
+  belongs_to :quarantined_by, class_name: "User", optional: true
 
   validates :status, inclusion: { in: STATUSES }
-  validates :review_reason_code, inclusion: { in: W9Digital::INVALID_REASONS.keys }, allow_nil: true
+  validates :review_reason_code, inclusion: { in: W9Digital::INVALID_REASONS.keys + [ W9Digital::QUARANTINE_REASON ] },
+    allow_nil: true
   validates :review_notes, length: { maximum: 500 }, allow_nil: true
   validate :same_company_and_contractor
   validate :review_notes_must_not_contain_identifiers
 
   scope :pending, -> { where(status: "pending") }
+  scope :not_quarantined, -> { where.not(status: QUARANTINED) }
+  scope :quarantined, -> { where(status: QUARANTINED) }
   scope :applied_for_follow_up, -> { where(status: "applied_for_pending_tin") }
   scope :recent_first, -> { order(created_at: :desc, id: :desc) }
 
   def pending?
     status == "pending"
+  end
+
+  def quarantined?
+    status == QUARANTINED
   end
 
   def applied_for_follow_up?

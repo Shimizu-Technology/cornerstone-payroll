@@ -19,6 +19,7 @@ class EmployeeClassificationTransitionService
     Employee.transaction do
       employee.company.lock!
       employee.lock!
+      raise Error, EmployeeStatusTransitionService::ENGAGE_FIRST if employee.w9_intake_pending?
       validate_transition!
 
       new_employee = Employee.new(new_employee_attributes.merge(initial_compensation_source: "classification_transition", initial_compensation_actor: actor))

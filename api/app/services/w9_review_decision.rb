@@ -28,6 +28,9 @@ class W9ReviewDecision
       review = locked_review(company, employee)
       raise Conflict, "This W-9 review has already been decided." unless review.pending?
       revalidate_actor!(company, review, approve: true, &revalidate_write_access)
+      # A client's new-hire request isn't a contractor until it's decided
+      # (onboarding spec v3 §5.2), e.g. a paper W-9 uploaded before approval.
+      raise Invalid, "Approve or reject the client's request first." if employee.portal_pending_approval?
 
       submission = review.submission
       ModuleSwitch.with_open!(company, W9Digital::KEY) do
