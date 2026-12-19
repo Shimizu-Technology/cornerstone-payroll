@@ -4,14 +4,14 @@ Your company uses one or both of these: the **phone clock** in the employee app,
 
 ## Phone clock (employee app → Clock)
 
-**Clock in.** If you work at more than one site or job, pick a **Site** and a **Work category** (both optional, but choose both or neither). With six or fewer categories you tap one; with more you pick from a list. Your last job is picked for you ("Your last job is picked. Tap another to change it."), and your primary site is marked **(Primary)**.
+**Clock in.** If you work at more than one site or job, pick a **Site** and a **Work category** (both optional, but choose both or neither). With six or fewer categories you tap one; with more you pick from a list. Returning workers start with their last job picked ("Your last job is picked. Tap another to change it."). On your first shift, your primary (or only) site is picked for you (plus your work category if you only have one), and your primary site is marked **(Primary)**.
 
-**While you work.** The timer shows **time worked** on this shift, less any unpaid lunch. To change jobs, choose a category under **Switch work category** and tap **Switch work**. You can switch once you've worked at least a minute on the current job.
+**While you work.** The timer shows **time worked** on this shift, less any unpaid lunch. To change jobs, choose a category under **Switch work category** and tap **Switch work**. You can switch once you've worked at least a minute on the current job. At companies with clock rules on, **Recent shifts** shows the full switched-work trail (for example, `Prep line → Dish station` and the time you changed work).
 
-**Breaks.** Tap **Rest break** (paid), **Lunch break** (unpaid if you take the full off-duty time, paid if shorter) or **On-duty meal** (paid, you stay on duty). On a lunch break, tick the box only if you were completely off duty. When you're done, tap **End break**. At the end of the day, **End break & clock out** does both in one tap.
+**Breaks.** Tap **Rest break** (paid), **Lunch break** (unpaid if you take the full off-duty time, paid if shorter) or **On-duty meal** (paid, you stay on duty). On a lunch break, tick the box only if you were completely off duty. When you're done, tap **End break**. At the end of the day, **End break & clock out** does both together.
 
-**Clock out.** If your shift is under an hour or has been open more than 12 hours, the app asks you to check first:
-- **Clock out now** if the time is right.
+**Clock out.** Every phone clock-out (including **End break & clock out**) opens a quick confirmation before ending your shift—with an extra amber warning if your shift is under an hour or open more than 12 hours:
+- **Clock out now** (or **End break & clock out now**) if the time is right.
 - **I stopped earlier** if you forgot to clock out. Enter the date and time you really stopped and a reason, then **Save recovered time**. It can't be before your clock-in, your last switch or a break you recorded, and your manager reviews it.
 - **Keep working** (or **Stay on break**) to change nothing.
 
@@ -21,7 +21,7 @@ Your company uses one or both of these: the **phone clock** in the employee app,
 - **Withdraw** removes a finished entry you logged yourself from your hours and the review queue. Give a reason, then **Withdraw entry**. It stays in your history as Withdrawn. You can't withdraw an entry once a manager has reviewed or corrected it, or once its period is locked or exported.
 - **Request change** asks for different times or break minutes on a completed shift that isn't approved or denied yet. Give a reason, then **Send request**. Your shift stays as it is until a reviewer approves the change. One open request per shift.
 
-**Meal waiver or split-shift emergency.** If you and your employer agreed to waive a meal (workday up to 6 hours), or a 14-hour split shift was an emergency, use **Document waiver or split-shift exception**. Pick the type, give a reason and the supporting details, then **Save exception**.
+**Skipped meal or emergency long day.** If you and your employer agreed to skip a meal (6-hour day or less), or an emergency caused a split shift over 14 hours, tap **Add a skipped-meal or long-day note** under **Recent shifts**. Pick what it's about, fill in what happened and who agreed (or a reference), then tap **Save note**.
 
 ## Shared time clock (tablet)
 
