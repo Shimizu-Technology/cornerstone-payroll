@@ -218,5 +218,8 @@ describe('long-break correction preview', () => {
     expect(formatDurationWords(16500)).toBe('4 h 35 min');
     expect(formatDurationWords(2700)).toBe('45 min');
     expect(formatDurationWords(3600)).toBe('1 h');
+    expect(formatDurationWords(1900)).toBe('31 min');
+    expect(formatDurationWords(40)).toBe('< 1 min');
+    expect(formatDurationWords(0)).toBe('0 min');
   });
 });

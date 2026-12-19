@@ -164,6 +164,48 @@ describe('#1 an approved change shows its times and hours in Recent shifts', () 
     expect(within(list).getByTestId('shift-times').textContent).toMatch(/1h 10m$/);
   });
 
+  const punch = (id: string, type: string, at: string) => ({
+    id, punch_type: type, capture_channel: 'manual_recovery', occurred_at: at, work_date: '2026-12-05', workweek_started_on: '2026-11-29', timezone: 'Pacific/Guam',
+    location_check: null,
+  });
+  const punches = [punch('1', 'clock_in', '2026-12-05T14:12:00+10:00'), punch('2', 'clock_out', '2026-12-05T15:45:00+10:00')];
+
+  it('tucks the first punches behind a closed, labelled line once a change is approved', async () => {
+    const corrected = completedShift({
+      punches,
+      correction: {
+        revision_number: 1, clocked_in_at: '2026-12-05T14:05:00+10:00', clocked_out_at: '2026-12-05T15:45:00+10:00',
+        clock_in_work_date: '2026-12-05', clock_out_work_date: '2026-12-05', worked_seconds: 6000, paid_break_seconds: 0, unpaid_break_seconds: 0,
+      },
+    });
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({ recent_shifts: [corrected] })),
+    }));
+    render(<EmployeeApp />);
+    const list = await screen.findByRole('list', { name: 'Recent shifts' });
+    expect(within(list).getByTestId('shift-times').textContent).toMatch(/2:05\sPM.*3:45\sPM/);
+    expect(within(list).getByTestId('shift-recorded-times').textContent).toContain('Updated by your reviewer. First recorded');
+    const original = within(list).getByTestId<HTMLDetailsElement>('shift-original-punches');
+    expect(original.open).toBe(false);
+    const saved = within(list).getByRole('list', { name: 'Saved punches', hidden: true });
+    expect(original.contains(saved)).toBe(true);
+    await userEvent.setup().click(within(original).getByText('Original punches (before change)'));
+    expect(original.open).toBe(true);
+    expect(saved.textContent).toMatch(/Clock in \(added later\).*2:12\sPM/);
+  });
+
+  it('keeps the punches in view on a shift with no correction', async () => {
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState({ recent_shifts: [completedShift({ punches })] })),
+    }));
+    render(<EmployeeApp />);
+    const list = await screen.findByRole('list', { name: 'Recent shifts' });
+    expect(within(list).getByRole('list', { name: 'Saved punches' }).textContent).toMatch(/2:12\sPM/);
+    expect(within(list).queryByTestId('shift-original-punches')).toBeNull();
+  });
+
   it('shows a shift with no correction exactly as recorded', async () => {
     vi.stubGlobal('fetch', respond({
       ...baseRoutes,

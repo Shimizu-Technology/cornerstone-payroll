@@ -72,23 +72,29 @@ export function endedUnpaidBreakSeconds(worker: KioskWorker): number {
 }
 
 /**
+ * Paid seconds so far on the open shift, by the server's clock: time since clock-in, less unpaid
+ * meals already ended (the server's ended_unpaid_break_seconds, the same rule clock-out uses) and
+ * an unpaid meal in progress. Paid rest breaks and meals that stay paid count. Every length the
+ * kiosk shows for the open shift comes from here, so no two screens disagree.
+ */
+export function activeShiftPaidSeconds(worker: KioskWorker, serverNow: number | null): number {
+  const start = worker.status !== 'clocked_out' ? isoMs(worker.active_shift?.clocked_in_at) : null;
+  if (start === null || serverNow === null) return 0;
+  const onUnpaidMeal = worker.status === 'on_break' && worker.active_break?.break_type === 'unpaid_meal';
+  const mealStart = onUnpaidMeal ? isoMs(worker.active_break?.started_at) : null;
+  const mealSec = mealStart !== null ? Math.max(0, (serverNow - mealStart) / 1000) : 0;
+  return Math.max(0, (serverNow - start) / 1000 - mealSec - endedUnpaidBreakSeconds(worker));
+}
+
+/**
  * Today and this-week totals from the server's completed hours_summary plus any active shift's
  * live paid seconds (computed from the server clock offset, never the tablet's wall clock).
- * Unpaid meals already ended on this shift (the server's ended_unpaid_break_seconds, the same
- * rule clock-out uses for paid time) and an unpaid meal in progress are left out; paid rest
- * breaks and meals that stay paid count.
  */
 export function workerHoursTotals(worker: KioskWorker, serverNow: number | null): { today: string; week: string } | null {
   const summary = worker.hours_summary;
   if (!summary) return null;
   const activeShift = worker.status !== 'clocked_out' ? worker.active_shift : null;
-  const shiftStart = isoMs(activeShift?.clocked_in_at);
-  const brk = worker.status === 'on_break' && worker.active_break?.break_type === 'unpaid_meal' ? worker.active_break : null;
-  const mealStart = isoMs(brk?.started_at);
-  const mealSec = mealStart !== null && serverNow !== null ? Math.max(0, (serverNow - mealStart) / 1000) : 0;
-  const activeSec = shiftStart !== null && serverNow !== null
-    ? Math.max(0, (serverNow - shiftStart) / 1000 - mealSec - endedUnpaidBreakSeconds(worker))
-    : 0;
+  const activeSec = activeShiftPaidSeconds(worker, serverNow);
   const activeCountsToday = !activeShift?.clock_in_work_date || activeShift.clock_in_work_date === summary.today_date;
   const activeCountsWeek = !activeShift?.workweek_started_on || activeShift.workweek_started_on === summary.week_start_date;
   return {
@@ -115,11 +121,9 @@ export function checkFact(state: WorkerState, serverNow: number | null, timeZone
   return t('check.shiftFact', { time, ago });
 }
 
-/** "This shift is only 12 min." (4.21). */
+/** "This shift is only 12 min." (4.21), in paid time like the screen before it. */
 export function shortShiftLength(state: WorkerState, serverNow: number | null): string {
-  const start = isoMs(state.session.data.worker.active_shift?.clocked_in_at);
-  if (start === null || serverNow === null) return durationShort(0);
-  return durationShort((serverNow - start) / 1000);
+  return durationShort(activeShiftPaidSeconds(state.session.data.worker, serverNow));
 }
 
 /** The meal question's eyebrow length, "34 min" or "1 h 15 min" past an hour, never "75 minutes" (4.9). */

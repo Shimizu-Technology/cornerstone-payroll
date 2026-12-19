@@ -517,6 +517,29 @@ describe('stale shift and short shift (4.20, 4.21, 11.2 #19)', () => {
     expect(api.clockOut).toHaveBeenCalledTimes(1);
     expect(heading("You're clocked out")).toBeTruthy();
   });
+
+  const hours_summary = { today_date: '2026-12-07', week_start_date: '2026-12-06', today_completed_seconds: 0, week_completed_seconds: 0 };
+
+  it.each([
+    ['36 min with a 31-minute unpaid meal', '2026-12-07T08:24:00+10:00', 31 * 60 + 40, '4 min', '0:04:'],
+    ['70 min with a 35-minute unpaid meal', '2026-12-07T07:50:00+10:00', 35 * 60, '35 min', '0:35:'],
+  ])('counts paid time, the same length the worker just saw: %s', async (_name, clockedInAt, meal, length, live) => {
+    await boot();
+    await signIn(session({ ...working(clockedInAt, { ended_unpaid_break_seconds: meal }), hours_summary }));
+    expect(document.querySelector('[data-kiosk-since]')?.textContent).toContain(live);
+    expect(document.body.textContent).toContain(`Today${length}`);
+    await tap('Clock out');
+    expect(heading(`This shift is only ${length}.`)).toBeTruthy();
+    expect(api.clockOut).not.toHaveBeenCalled();
+  });
+
+  it('does not ask about 95 min with a 30-minute unpaid meal (65 paid minutes)', async () => {
+    await boot();
+    await signIn(session(working('2026-12-07T07:25:00+10:00', { ended_unpaid_break_seconds: 30 * 60 })));
+    await tap('Clock out');
+    expect(screen.queryByText('Did you mean to take a break instead?')).toBeNull();
+    expect(api.clockOut).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Still here (4.13, 11.2 #11)', () => {

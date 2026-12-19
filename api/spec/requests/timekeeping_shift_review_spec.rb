@@ -734,7 +734,8 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
         headers: staff_headers(manager_north)
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("overlapping_shift")
-      expect(response.parsed_body).not_to have_key("conflicting_shift_id")
+      # Nothing about the other group's shift: no ID, time or date.
+      expect(response.parsed_body).to eq("code" => "overlapping_shift", "error" => "This overlaps another shift for this worker.")
     end
   end
 
@@ -2351,6 +2352,54 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
     expect(response.parsed_body["shifts"].map { |s| s["id"] } & unauthorized_ids).to be_empty
   end
 
+  it "names the overlapping shift by the start time it counts with now, with the date when it is another day" do
+    ctx = setup_groups_and_shifts!(shift_date: "2026-12-07")
+    evening_id = nil
+    travel_to Time.zone.parse("2026-12-09 09:00:00 +10:00") do
+      TenantScope.with_company(company.id) do
+        evening = TimekeepingShift.create!(
+          company: company, clock_subject: TimekeepingClockSubject.find_by!(company_id: company.id, employee_id: employee_a.id),
+          module_switch: CompanyModuleSwitch.open.find_by!(company_id: company.id, key: Timekeeping::PhoneClock::SWITCH_KEY),
+          status: "completed", entry_source: "manual_recovery",
+          clocked_in_at: Time.zone.parse("2026-12-07 19:22:00 +10:00").utc, clocked_out_at: Time.zone.parse("2026-12-07 23:30:00 +10:00").utc,
+          clock_in_work_date: Date.new(2026, 12, 7), clock_out_work_date: Date.new(2026, 12, 7),
+          workweek_started_on: Date.new(2026, 12, 6), timezone: "Pacific/Guam", worked_seconds: 14_880
+        )
+        evening_id = evening.id.to_s
+      end
+
+      correct = lambda do |shift_id, key, from, to, revision: 0|
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/corrections",
+          params: {
+            action_key: key, corrected_clocked_in_at: from, corrected_clocked_out_at: to, reason: "Overlap wording",
+            expected_correction_revision: revision, expected_decision_number: 0,
+            expected_revision_token: fetch_shift_revision_token(shift_id, manager_north)
+          }.to_json,
+          headers: staff_headers(manager_north)
+      end
+      refused = lambda do |message|
+        expect(response).to have_http_status(:conflict)
+        expect(response.parsed_body).to eq("code" => "overlapping_shift", "error" => message, "conflicting_shift_id" => evening_id)
+      end
+
+      # Same day, as first recorded.
+      correct.call(ctx[:shift_a_id], "name-raw", "2026-12-07T08:00:00+10:00", "2026-12-07T20:00:00+10:00")
+      refused.call("This overlaps their 7:22 PM shift.")
+
+      # A reviewer moves the evening shift: its corrected start is the one named.
+      correct.call(evening_id, "move-evening", "2026-12-07T19:15:00+10:00", "2026-12-07T23:30:00+10:00")
+      expect(response).to have_http_status(:created)
+      correct.call(ctx[:shift_a_id], "name-corrected", "2026-12-07T08:00:00+10:00", "2026-12-07T19:20:00+10:00")
+      refused.call("This overlaps their 7:15 PM shift.")
+
+      # Moved to the next day by a correction, and reached from an overnight edit: the date is named too.
+      correct.call(evening_id, "move-evening-next-day", "2026-12-08T01:05:00+10:00", "2026-12-08T05:00:00+10:00", revision: 1)
+      expect(response).to have_http_status(:created)
+      correct.call(ctx[:shift_a_id], "name-other-day", "2026-12-07T18:00:00+10:00", "2026-12-08T02:00:00+10:00")
+      refused.call("This overlaps their Dec 8, 1:05 AM shift.")
+    end
+  end
+
   it "prevents completed-shift corrections from overlapping an active shift while allowing exact past touching and clean phone clock-out" do
     ctx = setup_groups_and_shifts!(shift_date: "2026-12-07")
     past_shift_id = nil
@@ -2416,6 +2465,7 @@ RSpec.describe "Admin timekeeping shift review and corrections", type: :request 
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body["code"]).to eq("overlapping_shift")
       expect(response.parsed_body["conflicting_shift_id"]).to eq(active_shift_id)
+      expect(response.parsed_body["error"]).to eq("This overlaps their active 9:00 AM shift.")
 
       # Attempted correction 08:00-09:30 -> 409 overlapping_shift!
       post "/api/v1/admin/timekeeping_reviews/shifts/#{past_shift_id}/corrections",

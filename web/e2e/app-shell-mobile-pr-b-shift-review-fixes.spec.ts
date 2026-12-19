@@ -43,7 +43,7 @@ for (const viewport of VIEWPORTS) {
           contentType: 'application/json',
           body: JSON.stringify({
             code: 'overlapping_shift',
-            error: 'The corrected interval overlaps another shift for this worker.',
+            error: 'This overlaps their 7:15 PM shift.',
           }),
         }));
 
@@ -57,7 +57,7 @@ for (const viewport of VIEWPORTS) {
       await dialog.getByLabel('Note for employee (required)').fill('Extended closing time to cover handoff');
       await dialog.getByRole('button', { name: 'Save & approve' }).click();
 
-      await expect(dialog.getByText('The corrected interval overlaps another shift for this worker.', { exact: true })).toBeVisible();
+      await expect(dialog.getByText('This overlaps their 7:15 PM shift.', { exact: true })).toBeVisible();
       await expect(dialog.getByText(/Reload the record/i)).toHaveCount(0);
       await expect(dialog.getByText(/updated while you were reviewing it/i)).toHaveCount(0);
       await expect(dialog.getByText(/This shift changed before your time edit was saved/i)).toHaveCount(0);

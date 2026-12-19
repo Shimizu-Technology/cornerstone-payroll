@@ -2059,6 +2059,17 @@ function PunchEvidenceList({ punches }: { punches: ClockPunch[] }): ReactElement
   );
 }
 
+/** A corrected shift's first punches, closed by default so the old times never read as the current ones. */
+function OriginalPunches({ punches }: { punches: ClockPunch[] }): ReactElement | null {
+  if (punches.length === 0) return null;
+  return (
+    <details className="emp-details mt-1" data-testid="shift-original-punches">
+      <summary className="text-xs">Original punches (before change)</summary>
+      <PunchEvidenceList punches={punches} />
+    </details>
+  );
+}
+
 /** Why a break was paid or not. A short meal is paid for its length, whatever the off-duty answer was. */
 function breakPayTag(brk: ClockBreak): string {
   if (brk.status === 'active') return 'In progress';
@@ -2300,7 +2311,7 @@ function ShiftExceptionForm({
               checked={extraordinaryEmergency}
               onChange={(e) => setExtraordinaryEmergency(e.target.checked)}
             />
-            <span>An emergency needed me to work a split shift longer than 14 hours</span>
+            <span>An emergency needed me to work shifts spread over more than 14 hours</span>
           </label>
           <p className="text-xs text-neutral-600">
             We save your note. Your manager reviews it and approves it separately.
@@ -2420,7 +2431,7 @@ function ShiftHistoryRow({
           {crossesMidnight && <Chip tone="brand">Overnight</Chip>}
           {policy?.splitShiftExceeds14Hours && (
             <Chip tone={policy.splitShiftEmergencyRecorded ? 'good' : 'warn'}>
-              {policy.overnightSplitShift ? 'Overnight split >14h' : 'Split >14h'}
+              {policy.splitShiftEmergencyRecorded ? 'Long-day note saved' : 'Long day (over 14h)'}
             </Chip>
           )}
           {shift.status === 'completed'
@@ -2449,7 +2460,7 @@ function ShiftHistoryRow({
       {shift.practiceChoice && <PracticeChoiceLine choice={shift.practiceChoice} />}
 
       <BreakTotalsLine shift={shift} />
-      <PunchEvidenceList punches={shift.punches} />
+      {correction ? <OriginalPunches punches={shift.punches} /> : <PunchEvidenceList punches={shift.punches} />}
       <BreakEvidenceList breaks={shift.breaks} />
       <ExceptionEvidenceList exceptions={shift.exceptions} />
       <RecoveryEvidenceList recoveries={shift.recoveries} />

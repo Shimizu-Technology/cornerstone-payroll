@@ -47,7 +47,7 @@ export const EXTEND_BELOW_MS = 60_000;
 /** Before a countdown: extend when under GRACE + 15 s are left; at the cap, refuse a count without GRACE + 3 s (4.10). */
 export const COVER_MS = GRACE_MS + 15_000;
 export const COVER_MIN_MS = GRACE_MS + 3_000;
-/** Short-shift step (4.21) and the leaving offer (4.6) [J]. */
+/** Short-shift step (4.21), in paid time, and the leaving offer (4.6) [J]. */
 export const SHORT_SHIFT_MS = 60 * 60_000;
 /** Ask one minute early. The server still checks the exact, unrounded interval. */
 export function mealQuestionMs(worker: KioskWorker): number {

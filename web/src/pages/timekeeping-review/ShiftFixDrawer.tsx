@@ -48,6 +48,7 @@ import {
   shiftSourceLabel,
   shiftStatusBadge,
   shiftStatusLabel,
+  wholeBreakMinutes,
   WEEKDAY_NAMES,
   workerDisplayName,
   workerEnteredStop,
@@ -612,7 +613,7 @@ export function ShiftFixDrawer({
                 <div className="min-w-0">
                   <p className="text-[11px] font-medium text-neutral-500">Unpaid meal</p>
                   <p className="mt-0.5 text-base font-bold tabular-nums text-neutral-900">
-                    {Math.round(displayedUnpaidSeconds / 60)} min
+                    {wholeBreakMinutes(displayedUnpaidSeconds)} min
                   </p>
                 </div>
                 <div className="min-w-0">
