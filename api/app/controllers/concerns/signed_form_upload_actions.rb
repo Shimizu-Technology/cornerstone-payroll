@@ -3,6 +3,8 @@
 module SignedFormUploadActions
   extend ActiveSupport::Concern
 
+  class ScanCopyReasonInvalid < StandardError; end
+
   PAPER_RETENTION_NOTICE = "Uploaded scans are supplemental copies only. The employer must keep the original signed paper form per IRS/DRT and USCIS retention rules.".freeze
 
   included do
@@ -70,6 +72,7 @@ module SignedFormUploadActions
     if Current.view_as_grant
       return render json: { error: "Uploads are not allowed in View as mode." }, status: :forbidden
     end
+    return if client_audience? && refuse_impersonated_client_form_write!
 
     attrs = upload_params
     form_kind = attrs[:form_kind].to_s.strip.downcase
@@ -136,10 +139,36 @@ module SignedFormUploadActions
     if client_audience? && current_user.client_viewer?
       return render json: { error: "View-only users cannot download raw signed form scans.", code: "client_view_only" }, status: :forbidden
     end
+    if client_audience? && (denial = client_scan_copy_denial(upload))
+      return render json: { error: ClientManagerPolicy.refusal_message(denial), code: "client_manager_#{denial}" },
+        status: :forbidden
+    end
+    full_copy_reason = nil
+    if client_audience? && client_scan_full_copy?(upload)
+      begin
+        full_copy_reason = EmployeeTaxIdHistory.full_copy_reason!(current_user, scan_full_copy_reason_param, ScanCopyReasonInvalid)
+      rescue ScanCopyReasonInvalid => error
+        code = scan_full_copy_reason_param.to_s.strip.empty? ? "full_copy_reason_required" : "full_copy_reason_invalid"
+        return render json: { error: error.message, code: code }, status: :unprocessable_content
+      end
+      require_direct_second_factor_verification!(
+        impersonation_error: "Exit Sign in as before opening a full copy.",
+        enrollment_message: "Set up two-step sign-in on your own account before opening a full copy."
+      )
+      return if performed?
+    end
 
     result = SignedFormUploadDownloadService.new(upload: upload).fetch_verified_bytes!
     unless ModuleSwitch.on?(current_company, EmployeeSignedFormUpload::SWITCH_KEY) && form_switch_open?(upload.form_kind)
       return render_module_off
+    end
+    if client_audience? && (denial = client_scan_copy_denial(upload))
+      return render json: { error: ClientManagerPolicy.refusal_message(denial), code: "client_manager_#{denial}" },
+        status: :forbidden
+    end
+    if client_audience? && full_copy_reason.nil? && client_scan_full_copy?(upload)
+      return render json: { error: "Give a reason for opening the full copy.", code: "full_copy_reason_required" },
+        status: :unprocessable_content
     end
 
     AuditLog.record!(
@@ -157,6 +186,7 @@ module SignedFormUploadActions
         employee_id: @upload_employee.id,
         sha256: upload.sha256,
         audience: client_audience? ? "client" : "staff",
+        **({ full_copy_reason: full_copy_reason } if full_copy_reason).to_h,
         purpose: upload.form_kind == "i9" ? "i9_verification" : "#{upload.form_kind}_review"
       }
     )
@@ -173,6 +203,30 @@ module SignedFormUploadActions
   end
 
   private
+
+  # A client's raw W-4 or W-9 scan, once the form gate is open, is a full copy:
+  # spec v5 §2 ("Open a full W-4 or W-9 copy": reason, second sign-in step,
+  # audited) applies.
+  def client_scan_full_copy?(upload)
+    %w[w4 w9].include?(upload.form_kind) && ClientManagerPolicy.scan_copy_gate_open?(current_company)
+  end
+
+  # The manager's full-copy reason, read only from a POST body (the client
+  # route accepts POST for this), so proxy and CDN logs never see it. A reason
+  # in a query string counts as missing.
+  def scan_full_copy_reason_param
+    return unless request.post?
+
+    reason = request.request_parameters["reason"]
+    reason if reason.is_a?(String)
+  end
+
+  # A client's raw W-4 or W-9 scan (ClientManagerPolicy.scan_copy_denial).
+  def client_scan_copy_denial(upload)
+    return unless %w[w4 w9].include?(upload.form_kind)
+
+    ClientManagerPolicy.scan_copy_denial(current_user, current_company)
+  end
 
   def set_private_no_store_headers
     response.headers["Cache-Control"] = "private, no-store"
@@ -235,8 +289,14 @@ module SignedFormUploadActions
     }, status: :forbidden
   end
 
+  # W-4 and W-9 scans. A client login also needs the full-copy rules once the
+  # form gate is open (ClientManagerPolicy.scan_copy_denial).
   def can_download_w4?
-    !(client_audience? && current_user.client_viewer?)
+    return true unless client_audience?
+    return false if current_user.client_viewer?
+    return @client_scan_copy_allowed if defined?(@client_scan_copy_allowed)
+
+    @client_scan_copy_allowed = ClientManagerPolicy.scan_copy_denial(current_user, current_company).nil?
   end
 
   def serialize_upload(upload, replaced_by_id:)

@@ -552,7 +552,7 @@ RSpec.describe ModuleSwitch do
         expect(described_class.turn_on!(company, module_key, actor: actor, expected_id: nil, checks: checks)).to be_persisted
       end
       expect(described_class::SECOND_FACTOR_KEYS).to eq(
-        %w[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads payroll.certified_payroll timekeeping.phone_clock]
+        %w[hr.w4_digital hr.w4_assisted_signing hr.w9_digital hr.signed_form_uploads hr.form_requests payroll.certified_payroll timekeeping.phone_clock]
       )
     end
 

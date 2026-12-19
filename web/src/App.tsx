@@ -380,6 +380,18 @@ function RouteErrorBoundary({ children }: { children: ReactNode }): ReactElement
   );
 }
 
+/**
+ * Staff review W-4s and W-9s through /admin. A client manager gets the same
+ * screens through /client (onboarding slice 3); the API answers 404 while the
+ * company's form requests gate is off and 403 when the manager's setting is
+ * off, so this route shows nothing a manager isn't allowed to do.
+ */
+function FormReviewRoute({ page: Page }: { page: JSXElementConstructor<{ audience?: 'staff' | 'client' }> }) {
+  const { isClient, isClientViewer } = useAuth();
+  if (isClient) return isClientViewer ? <Navigate to="/app" replace /> : <Page audience="client" />;
+  return <StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><Page /></CapabilityRoute></StaffOnlyRoute>;
+}
+
 function W4ExemptRenewalsRoute() {
   const { isClient, isClientViewer } = useAuth();
   if (isClient) return isClientViewer ? <Navigate to="/app" replace /> : <ClientW4ExemptRenewalsPage />;
@@ -517,8 +529,8 @@ function AppRoutes() {
           <Route path="client-change-requests" element={<CapabilityRoute capability="manage_client_configuration" clientCapability="manage_client_configuration"><AdminEmployeeChangeRequestsPage /></CapabilityRoute>} />
           <Route path="employees" element={<EmployeeList />} />
           <Route path="employees/contact-details" element={isClient ? <EmployeeContactDetails /> : <StaffEmployeeContactDetails />} />
-          <Route path="employees/w4-reviews/:reviewId?" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><W4ReviewsPage /></CapabilityRoute></StaffOnlyRoute>} />
-          <Route path="employees/w9-reviews/:reviewId?" element={<StaffOnlyRoute><CapabilityRoute capability="payroll_operations"><W9ReviewsPage /></CapabilityRoute></StaffOnlyRoute>} />
+          <Route path="employees/w4-reviews/:reviewId?" element={<FormReviewRoute page={W4ReviewsPage} />} />
+          <Route path="employees/w9-reviews/:reviewId?" element={<FormReviewRoute page={W9ReviewsPage} />} />
           <Route path="employees/w4-exempt-renewals" element={<W4ExemptRenewalsRoute />} />
           <Route path="employees/new" element={<EmployeeForm />} />
           <Route path="employees/:id/edit" element={<EmployeeForm />} />

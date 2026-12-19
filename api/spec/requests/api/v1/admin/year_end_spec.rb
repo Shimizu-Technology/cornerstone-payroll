@@ -497,6 +497,44 @@ RSpec.describe "Year-end checklist", type: :request do
       expect(expect_parity["issue_summary"].map { |item| item["code"] }).to eq(%w[FORM_1099_NOT_MARKED_READY])
     end
 
+    it "agrees with the checklist on an IRS TIN mismatch, and stops counting it once the TIN changes" do
+      allow(Rails.application.credentials).to receive(:[]).and_call_original
+      allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return("synthetic-w9-spec-fingerprint-key")
+      record_decision(filing_types: %w[w2_gu], party: "client")
+      record_decision(filing_types: %w[form_1099], party: "cornerstone")
+      contractor = create(:employee, :contractor, company: company, department: department, ssn_encrypted: "900-70-3333", w9_on_file: true)
+      pay(company, Date.new(2026, 5, 8), worker: contractor, employment_type: "contractor", gross_pay: 2_500, withholding_tax: 0)
+      expect(checklist_step("people").dig("data")).not_to have_key("tin_not_checked")
+
+      TenantScope.with_company(company.id) do
+        TinMatchStatus.record!(employee: contractor, subject_version: TinMatchStatus.subject_version(contractor), actor: admin, result: "mismatch", source: "irs_interactive", checked_on: Date.new(2026, 6, 1))
+      end
+      row = expect_parity
+      expect(row["issue_summary"].map { |item| item["code"] }).to eq(%w[PAYEE_TIN_MISMATCH FORM_1099_NOT_MARKED_READY])
+      expect(checklist_step("people")["issues"].sole).to include("code" => "PAYEE_TIN_MISMATCH", "employee_id" => contractor.id)
+
+      contractor.update!(ssn_encrypted: "900-70-4444")
+      expect(expect_parity["issue_summary"].map { |item| item["code"] }).to eq(%w[FORM_1099_NOT_MARKED_READY])
+    end
+
+    it "blocks the 1099 sign-off when recorded TIN check results can't be compared, in the checklist and the list" do
+      allow(Rails.application.credentials).to receive(:[]).and_call_original
+      allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return("synthetic-w9-spec-fingerprint-key")
+      record_decision(filing_types: %w[w2_gu], party: "client")
+      record_decision(filing_types: %w[form_1099], party: "cornerstone")
+      contractor = create(:employee, :contractor, company: company, department: department, ssn_encrypted: "900-70-3333", w9_on_file: true)
+      pay(company, Date.new(2026, 5, 8), worker: contractor, employment_type: "contractor", gross_pay: 2_500, withholding_tax: 0)
+      TenantScope.with_company(company.id) do
+        TinMatchStatus.record!(employee: contractor, subject_version: TinMatchStatus.subject_version(contractor), actor: admin,
+          result: "mismatch", source: "irs_interactive", checked_on: Date.new(2026, 6, 1))
+      end
+      allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return(nil)
+
+      row = expect_parity
+      expect(row["issue_summary"].map { |item| item["code"] }).to eq(%w[PAYEE_TIN_MATCH_UNAVAILABLE FORM_1099_NOT_MARKED_READY])
+      expect(checklist_step("people")["issues"].sole).to include("code" => "PAYEE_TIN_MATCH_UNAVAILABLE", "employee_id" => contractor.id)
+    end
+
     it "counts the 1099 sign-off for a client whose W-2s are marked ready, and never the other way round" do
       record_decision(filing_types: %w[form_1099], party: "cornerstone")
       contractor = create(:employee, :contractor, company: company, department: department, w9_on_file: true)

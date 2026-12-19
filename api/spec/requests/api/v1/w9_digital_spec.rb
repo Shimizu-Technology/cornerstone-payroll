@@ -171,8 +171,29 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     post "/api/v1/admin/w9_reviews/#{review_id}/agency_copy", headers: auth_headers(accountant)
     expect(response).to have_http_status(:forbidden)
 
-    # Admin applies and downloads agency copy containing full original ITIN.
+    # Without the TIN fingerprint key the review can't tell whether the ITIN
+    # replaces the TIN on file: it says so, and Apply answers try-later (503)
+    # rather than asking for a tick the review couldn't show.
+    allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return(nil)
+    get "/api/v1/admin/w9_reviews/#{review_id}", headers: auth_headers(admin)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["data"]).to include("tin_replacement" => nil, "tin_replacement_unavailable" => true)
     post "/api/v1/admin/w9_reviews/#{review_id}/apply", headers: auth_headers(admin)
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body["error"]).to match(/can't check the taxpayer ID right now.*Try again later/)
+    stub_w9_fingerprint_key!
+
+    # Admin applies and downloads agency copy containing full original ITIN.
+    # The ITIN replaces the TIN on file, so Apply needs a tick and a reason.
+    post "/api/v1/admin/w9_reviews/#{review_id}/apply", headers: auth_headers(admin)
+    expect(response).to have_http_status(:unprocessable_content)
+    expect(response.parsed_body["error"]).to match(/Tick the box and give a reason/)
+    get "/api/v1/admin/w9_reviews/#{review_id}", headers: auth_headers(admin)
+    on_file_version = response.parsed_body.dig("data", "tin_replacement", "on_file_version")
+    expect(on_file_version).to be_present
+    post "/api/v1/admin/w9_reviews/#{review_id}/apply",
+      params: { tin_replacement: { confirmed: true, reason: "New ITIN issued", on_file_version: on_file_version } },
+      headers: auth_headers(admin), as: :json
     expect(response).to have_http_status(:ok)
     expect(response.parsed_body.dig("data", "status")).to eq("applied")
 

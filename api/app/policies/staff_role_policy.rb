@@ -150,6 +150,7 @@ class StaffRolePolicy
     "api/v1/admin/employee_hours_evidence" => :payroll_operations,
     "api/v1/admin/employee_w4_summaries" => :payroll_operations,
     "api/v1/admin/employee_withholding_letters" => :manage_client_configuration,
+    "api/v1/admin/employee_tin_match_results" => :manage_client_configuration,
     "api/v1/admin/employee_w4_paper_entries" => :payroll_operations,
     "api/v1/admin/employee_signed_form_uploads" => :payroll_operations,
     "api/v1/admin/w4_exempt_renewals" => :payroll_operations,

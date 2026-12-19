@@ -15,9 +15,9 @@ import {
   inviteStatusLabels,
   statusLabels,
 } from '@/lib/w9-status-labels';
+import { useScanDownload } from '@/lib/useStepUpDownload';
 import {
   SIGNED_FORM_ACCEPT,
-  signedFormUploadsApi,
   validateSignedFormFileClientSide,
 } from '@/services/signed-form-uploads';
 import { contractorW9Api, type ContractorW9Overview } from '@/services/w9-digital';
@@ -39,6 +39,7 @@ export function ContractorW9Section({
   readOnly = false,
   defaultEmail,
 }: ContractorW9SectionProps) {
+  const scans = useScanDownload(audience, companyId);
   const [overview, setOverview] = useState<ContractorW9Overview>();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -152,13 +153,8 @@ export function ContractorW9Section({
     setDownloadingId(uploadId);
     setUploadError('');
     try {
-      const download = await signedFormUploadsApi.download({
-        companyId,
-        employeeId,
-        uploadId,
-        audience: audience === 'staff' ? 'admin' : 'client',
-      });
-      saveBlob(download.blob, filename || download.filename || `signed-w9-${uploadId}.pdf`);
+      const download = await scans.download(employeeId, uploadId);
+      if (download) saveBlob(download.blob, filename || download.filename || `signed-w9-${uploadId}.pdf`);
     } catch (err) {
       setUploadError(msg(err));
     } finally {
@@ -383,7 +379,7 @@ export function ContractorW9Section({
                           type="button"
                           size="sm"
                           variant="outline"
-                          disabled={downloadingId === sub.signed_form_upload_id}
+                          disabled={downloadingId !== null}
                           onClick={() => void handleDownload(sub.signed_form_upload_id!, sub.original_filename)}
                         >
                           <Download className="mr-1.5 h-3.5 w-3.5" />
@@ -394,6 +390,7 @@ export function ContractorW9Section({
                   </li>
                 ))}
               </ul>
+              {scans.reasonPrompt}
             </div>
           )}
         </div>

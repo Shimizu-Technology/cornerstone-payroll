@@ -31,21 +31,73 @@ class EmployeeW9ReviewRequest < ApplicationRecord
     applied_for_follow_up? && tin_follow_up_due_on.present? && tin_follow_up_due_on < on
   end
 
-  # Single shared authorization predicate governing Apply, Mark invalid, and
-  # UI can_review (matching EmployeeChangeRequest#reviewable_by? in W4-3).
+  # Opening the review, marking it invalid, and the masked copy (onboarding
+  # spec v5 §4, §6.3): staff with client configuration, or a client manager
+  # ClientManagerPolicy allows to review W-9s. Never the signer's own login,
+  # and never a reviewer whose own contractor record this is (the same check as
+  # EmployeeChangeRequest#same_person_reviewer?).
   def reviewable_by?(actor)
     return false unless pending?
     return false unless Current.view_as_grant.nil?
     return false unless actor&.payroll_access_allowed? && actor.can_access_company?(company_id)
-    return false unless StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company)
+    return false unless staff_reviewer?(actor) || client_manager_reviewer?(actor)
 
+    !same_person_reviewer?(actor)
+  end
+
+  # Apply also needs evidence a client manager can rely on. Staff can apply any
+  # W-9 they can review. A client manager can apply a signed paper W-9, whose
+  # scan is the evidence, or a W-9 that carries signer evidence (slice 4a);
+  # until then every e-signed W-9 stays with staff (spec v5 §12, test 19).
+  def approvable_by?(actor)
+    reviewable_by?(actor) && (staff_reviewer?(actor) || client_manager_approval_evidence?(actor))
+  end
+
+  def staff_reviewer?(actor)
+    StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company)
+  end
+
+  def client_manager_reviewer?(actor)
+    ClientManagerPolicy.allowed?(actor, :review_w9, company: company)
+  end
+
+  # A paper W-9 is applied by confirming the profile matches the scan, so a
+  # manager who can't open the scan (the signed-form uploads switch is off, or
+  # they may not open full copies) leaves it to staff. Asked under the decision
+  # locks with fresh reads (W9ReviewDecision#revalidate_actor!).
+  def client_manager_approval_evidence?(actor)
+    return false if submission.nil?
+    if submission.paper_upload?
+      return false unless ModuleSwitch.on?(company, EmployeeSignedFormUpload::SWITCH_KEY)
+
+      return ClientManagerPolicy.allowed?(actor, :full_form_copy, company: company)
+    end
+
+    submission.signer_evidence_recorded?
+  end
+
+  def same_person_reviewer?(actor)
     signer_user_id = submission&.employee_account_link&.user_id
-    return false if signer_user_id.present? && signer_user_id == actor.id
+    return true if signer_user_id.present? && signer_user_id == actor.id
+    return true if actor.client? && invite_sent_to?(actor)
+    return false if employee.nil?
 
-    true
+    # A client reviewer always gets the stronger check (email, name and the
+    # identity history), whatever the lifecycle mode: a manager who is also a
+    # contractor must not apply their own W-9.
+    if actor.client? || CompanyFeatures.for(company).client_managed_employee_lifecycle?
+      EmployeeProfileIdentity.own_record_for_client_managed?(employee, actor)
+    else
+      EmployeeProfileIdentity.own_record?(employee, actor)
+    end
   end
 
   private
+
+  def invite_sent_to?(actor)
+    recipient = submission&.invite&.recipient_email
+    recipient.present? && EmployeeProfileIdentity.normalized_email_match?(recipient, actor.email)
+  end
 
   def same_company_and_contractor
     if employee.present?

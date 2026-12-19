@@ -215,6 +215,21 @@ it('lists live pending changes with deep links', async () => {
   expect(within(card).getByRole('link', { name: 'Fix employee updates' }).getAttribute('href')).toBe('/companies/2/employees?needs_attention=true');
 });
 
+it('links a client manager to the W-4 and W-9 reviews the API counts', async () => {
+  renderDashboard(enabled({ kind: 'none' }, {
+    pending_changes: 3,
+    attention_items: [
+      { kind: 'w4_reviews', count: 1, can_act: true },
+      { kind: 'w9_reviews', count: 2, can_act: true },
+    ],
+  }));
+  const card = await screen.findByRole('region', { name: 'Needs your attention' });
+  expect(within(card).getByText('1 W-4 to review')).toBeTruthy();
+  expect(within(card).getByRole('link', { name: 'Review W-4s' }).getAttribute('href')).toBe('/companies/2/employees/w4-reviews');
+  expect(within(card).getByText('2 contractor W-9s to review')).toBeTruthy();
+  expect(within(card).getByRole('link', { name: 'Review W-9s' }).getAttribute('href')).toBe('/companies/2/employees/w9-reviews');
+});
+
 it('says nothing needs attention when the count is zero', async () => {
   renderDashboard(enabled({ kind: 'none' }));
   const card = await screen.findByRole('region', { name: 'Needs your attention' });

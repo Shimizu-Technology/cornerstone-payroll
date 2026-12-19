@@ -27,6 +27,7 @@ module ClerkAuthenticatable
       render json: { error: "Invalid or expired token" }, status: :unauthorized
       return
     end
+    Current.clerk_impersonated = @clerk_token_payload.key?("act")
 
     if TenantSubdomainRegistry.client_origin?(@clerk_token_payload["azp"]) && !allow_client_subdomain_token?
       return render json: { error: "This sign-in is limited to the employee portal" }, status: :forbidden

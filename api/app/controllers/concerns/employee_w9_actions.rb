@@ -66,7 +66,7 @@ module EmployeeW9Actions
         can_invite: !read_only && ceremony.usable_for_company?(current_company) && blocked_invite.nil?,
         ceremony_gate_blocked: !ceremony.usable_for_company?(current_company),
         can_upload_paper: !read_only && uploads_enabled,
-        can_download_paper: !(client_audience? && current_user.client_viewer?),
+        can_download_paper: can_download_paper_scan?,
         paper_retention_notice: SignedFormUploadActions::PAPER_RETENTION_NOTICE,
         invites: invites.map { |invite| serialize_invite(invite) },
         submissions: submissions.map { |sub| serialize_submission(sub) }
@@ -75,6 +75,7 @@ module EmployeeW9Actions
   end
 
   def create_invite
+    return if client_audience? && refuse_impersonated_client_form_write!
     if Current.view_as_grant || (client_audience? && current_user.client_viewer?)
       return render json: { error: "You do not have permission to send Digital W-9 invites." }, status: :forbidden
     end
@@ -97,6 +98,7 @@ module EmployeeW9Actions
   end
 
   def paper_upload
+    return if client_audience? && refuse_impersonated_client_form_write!
     if Current.view_as_grant || (client_audience? && current_user.client_viewer?)
       return render json: { error: "You do not have permission to upload signed paper W-9 forms." }, status: :forbidden
     end
@@ -128,6 +130,16 @@ module EmployeeW9Actions
   end
 
   private
+
+  # Same rule as the scan download itself (SignedFormUploadActions#can_download_w4?):
+  # a client viewer never, and a client manager only while the full-copy rules
+  # allow it once the form gate is open (ClientManagerPolicy.scan_copy_denial).
+  def can_download_paper_scan?
+    return true unless client_audience?
+    return false if current_user.client_viewer?
+
+    ClientManagerPolicy.scan_copy_denial(current_user, current_company).nil?
+  end
 
   def set_private_headers!
     response.headers["Cache-Control"] = "private, no-store"

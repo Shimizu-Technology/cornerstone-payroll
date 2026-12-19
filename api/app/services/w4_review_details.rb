@@ -34,11 +34,12 @@ class W4ReviewDetails
   def detail
     default = review.default_target
     summary.merge(
-      can_review: request.pending? && request.reviewable_by?(actor), can_download_agency_copy: can_download_agency_copy?,
+      can_review: can_review?, can_apply: can_apply?, can_download_agency_copy: can_download_agency_copy?,
+      apply_blocked_reason: (W4ReviewDecision::STAFF_REVIEW_ONLY if can_review? && !can_apply?),
       assisted_details: assisted_details,
       lock_in_grid: lock_in_grid,
       comparison: comparison(request.pending? ? default_date : review.timing.today),
-      scan_upload_ids: scan_upload_ids, form_year: request.proposed_changes["w4_form_version"],
+      scan_upload_ids: scan_upload_ids, can_download_scan: can_download_scan?, form_year: request.proposed_changes["w4_form_version"],
       signed_on: request.proposed_changes["w4_signed_on"], original_location: request.proposed_changes["w4_source_reference"],
       rejection: (JSON.parse(request.review_notes) if request.rejected? && request.review_notes.present?),
       timing: {
@@ -76,9 +77,22 @@ class W4ReviewDetails
       .where.not(id: request.signed_form_uploads.where.not(replaces_upload_id: nil).select(:replaces_upload_id)).pluck(:id)
   end
 
+  def can_review?
+    return @can_review if defined?(@can_review)
+
+    @can_review = request.pending? && request.reviewable_by?(actor)
+  end
+
+  def can_apply?
+    can_review? && request.w4_approvable_by?(actor)
+  end
+
+  def can_download_scan?
+    !actor&.client? || ClientManagerPolicy.scan_copy_denial(actor, request.company).nil?
+  end
+
   def can_download_agency_copy?
-    signature.present? && Current.view_as_grant.nil? &&
-      StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: request.company)
+    signature.present? && EmployeeTaxIdHistory.full_copy_allowed?(actor, request.company)
   end
 
   def assisted_details

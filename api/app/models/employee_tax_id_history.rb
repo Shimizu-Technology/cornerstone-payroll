@@ -133,12 +133,42 @@ class EmployeeTaxIdHistory < ApplicationRecord
   end
   private_class_method :with_access
 
-  def self.with_audited_agency_ssn(request, actor:)
-    company = request.company
-    unless Current.view_as_grant.nil? && actor&.payroll_access_allowed? && actor.can_access_company?(company.id) &&
-        StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company)
-      raise W4EvidenceCopy::AccessDenied, "Client configuration access required"
+  # A full (agency or payer) copy: staff with client configuration, or a client
+  # manager ClientManagerPolicy allows full copies, never in View As or Sign in
+  # as (onboarding spec v5 §4, §5). A client manager also gives a reason, which
+  # the audit row keeps; the controller has already required their own fresh
+  # second factor.
+  def self.full_copy_allowed?(actor, company)
+    return false unless Current.view_as_grant.nil? && actor&.payroll_access_allowed? && actor.can_access_company?(company.id)
+
+    StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company) ||
+      ClientManagerPolicy.allowed?(actor, :full_form_copy, company: company)
+  end
+
+  FULL_COPY_REASON_MAX = 500
+
+  def self.full_copy_reason!(actor, reason, invalid)
+    reason = reason.to_s.strip
+    if reason.blank?
+      raise invalid, "Give a reason for opening the full copy." if actor.client?
+
+      return nil
     end
+    raise invalid, "The reason must be #{FULL_COPY_REASON_MAX} characters or fewer." if reason.length > FULL_COPY_REASON_MAX
+    raise invalid, "Remove taxpayer IDs from the reason." if W9Digital.full_tin?(reason)
+
+    begin
+      HrTaskEvidence.reject_identifiers!(reason)
+    rescue HrTaskWriter::Invalid => error
+      raise invalid, error.message
+    end
+    reason
+  end
+
+  def self.with_audited_agency_ssn(request, actor:, reason: nil)
+    company = request.company
+    raise W4EvidenceCopy::AccessDenied, "Client configuration access required" unless full_copy_allowed?(actor, company)
+    reason = full_copy_reason!(actor, reason, W4EvidenceCopy::Invalid)
     raise ModuleSwitch::Off, "This module is off" unless ModuleSwitch.on?(company, W4PaperEntryService::KEY)
 
     signature = request.employee_w4_signature
@@ -147,7 +177,7 @@ class EmployeeTaxIdHistory < ApplicationRecord
     transaction do
       AuditLog.record!(user: actor, company_id: company.id, action: "employee_w4#agency_copy",
         record_type: "EmployeeChangeRequest", record_id: request.id, event_category: "compliance",
-        metadata: { employee_id: signature.employee_id, signature_id: signature.id })
+        metadata: { employee_id: signature.employee_id, signature_id: signature.id, reason: reason }.compact)
       yield ssn_for_agency_copy(signature)
     end
   end
@@ -176,41 +206,42 @@ class EmployeeTaxIdHistory < ApplicationRecord
     key
   end
 
-  def self.with_audited_w9_agency_tin(review, actor:)
+  def self.with_audited_w9_agency_tin(review, actor:, reason: nil)
     company = review.company
-    unless Current.view_as_grant.nil? && actor&.payroll_access_allowed? && actor.can_access_company?(company.id) &&
-        StaffRolePolicy.allowed?(actor, :manage_client_configuration, company: company)
-      raise W9EvidenceCopy::AccessDenied, "Client configuration access required"
-    end
+    raise W9EvidenceCopy::AccessDenied, "Client configuration access required" unless full_copy_allowed?(actor, company)
+    reason = full_copy_reason!(actor, reason, W9EvidenceCopy::Invalid)
     raise ModuleSwitch::Off, "This module is off" unless ModuleSwitch.on?(company, W9Digital::KEY)
 
     submission = review.submission
     raise W9EvidenceCopy::Unavailable, "Use the employer's signed paper original." if submission.paper_upload?
 
     transaction do
-      audit_w9_read!(review, actor, "agency_copy")
+      audit_w9_read!(review, actor, "agency_copy", reason: reason)
       yield read_w9_tin(submission, purpose: "w9_agency_copy", unavailable: W9EvidenceCopy::Unavailable)
     end
   end
 
   def self.with_audited_w9_apply_tin(review, actor:)
-    raise W9ReviewDecision::AccessDenied, "Client configuration access required" unless review.reviewable_by?(actor)
+    raise W9ReviewDecision::AccessDenied, "Client configuration access required" unless review.approvable_by?(actor)
     raise ModuleSwitch::Off, "This module is off" unless ModuleSwitch.on?(review.company, W9Digital::KEY)
 
     transaction do
       audit_w9_read!(review, actor, "apply_tin_read")
-      yield read_w9_tin(review.submission, purpose: "w9_apply", unavailable: W9ReviewDecision::Invalid)
+      # A TIN that doesn't verify is refused (422); a key that can't be read
+      # is "try later" (503), since nothing about the W-9 is wrong.
+      yield read_w9_tin(review.submission, purpose: "w9_apply", unavailable: W9ReviewDecision::Invalid,
+        key_unavailable: W9ReviewDecision::Unavailable)
     end
   end
 
-  def self.audit_w9_read!(review, actor, action)
+  def self.audit_w9_read!(review, actor, action, reason: nil)
     AuditLog.record!(user: actor, company_id: review.company_id, organization_id: review.company.organization_id,
       action: "employee_w9##{action}", record_type: "EmployeeW9Submission", record_id: review.employee_w9_submission_id,
-      event_category: "compliance", metadata: { employee_id: review.employee_id, review_request_id: review.id })
+      event_category: "compliance", metadata: { employee_id: review.employee_id, review_request_id: review.id, reason: reason }.compact)
   end
   private_class_method :audit_w9_read!
 
-  def self.read_w9_tin(submission, purpose:, unavailable:)
+  def self.read_w9_tin(submission, purpose:, unavailable:, key_unavailable: unavailable)
     return if submission.applied_for?
 
     Rails.logger.silence do
@@ -225,7 +256,9 @@ class EmployeeTaxIdHistory < ApplicationRecord
         end
       end
     end
-  rescue KeyError, ActiveRecord::Encryption::Errors::Base
+  rescue KeyError
+    raise key_unavailable, "Payroll can't check the taxpayer ID right now, so this W-9 can't be used yet. Try again later."
+  rescue ActiveRecord::Encryption::Errors::Base
     raise unavailable, "The original taxpayer ID could not be verified against the signed W-9."
   end
   private_class_method :read_w9_tin

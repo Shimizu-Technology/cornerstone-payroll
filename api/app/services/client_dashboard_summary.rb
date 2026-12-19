@@ -17,7 +17,8 @@
 #   none                   nothing active or scheduled
 #
 # A client viewer, or anyone signed in through View As, gets the same answer
-# with can_act false; the client namespace refuses their writes anyway.
+# with can_act false; the client namespace refuses their writes anyway. The
+# W-4 and W-9 review counts are left out for them entirely.
 class ClientDashboardSummary
   TIME_ZONE = PayrollSubmissions::Catalog::TIME_ZONE
   TIME_ZONE_LABEL = "ChST"
@@ -83,7 +84,41 @@ class ClientDashboardSummary
     items << { kind: "employee_change_requests", count: changes, can_act: can_act? } if changes.positive?
     returned = returned_employee_updates
     items << { kind: "returned_employee_updates", count: returned, can_act: can_act? } if returned.positive?
+    w4_reviews = reviewable_w4_count
+    items << { kind: "w4_reviews", count: w4_reviews, can_act: true } if w4_reviews.positive?
+    w9_reviews = reviewable_w9_count
+    items << { kind: "w9_reviews", count: w9_reviews, can_act: true } if w9_reviews.positive?
     items
+  end
+
+  # Onboarding slice 3: W-4s and W-9s this client manager may review. None
+  # while the company's form requests gate is off or the policy refuses (a
+  # viewer, View As, Sign in as, the setting off), so nothing changes for a
+  # client until the gate opens.
+  def reviewable_w4_count
+    return 0 unless ClientManagerPolicy.allowed?(@user, :review_w4, company: @company)
+    return 0 unless ModuleSwitch.on?(@company, W4PaperEntryService::KEY)
+
+    EmployeeChangeRequest.w4.for_company(@company.id).where(status: :pending)
+      .includes(:company, :employee, :employee_w4_signature, :requested_by_link)
+      .count { |request| reviewable?(request) }
+  end
+
+  def reviewable_w9_count
+    return 0 unless ClientManagerPolicy.allowed?(@user, :review_w9, company: @company)
+    return 0 unless ModuleSwitch.on?(@company, W9Digital::KEY)
+
+    EmployeeW9ReviewRequest.where(company_id: @company.id).pending
+      .includes(:company, :employee, submission: %i[employee_account_link invite])
+      .count { |review| reviewable?(review) }
+  end
+
+  # The review screen explains an identity check it can't finish; the count
+  # still shows the form.
+  def reviewable?(record)
+    record.reviewable_by?(@user)
+  rescue EmployeeProfileIdentity::LinkCheckUnavailable
+    true
   end
 
   # Only the pending requests a client manager can decide: employee address

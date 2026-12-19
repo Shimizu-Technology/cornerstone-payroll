@@ -1,4 +1,5 @@
 import api, { ApiError } from '@/services/api';
+import type { FormReviewAudience, FormReviewPermissions } from '@/services/w4-reviews';
 import { trackedFetch } from '@/lib/tracked-fetch';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '/api/v1').replace(/\/+$/, '');
@@ -165,7 +166,19 @@ export interface W9ReviewDetail extends W9ReviewRow {
   proposed_name?: W9NameFields | null;
   paper_profile?: { name: string; masked_tin: string | null; address: string; version: string } | null;
   can_review: boolean;
+  /** False when this reviewer may open the form but Cornerstone must apply it. */
+  can_apply?: boolean;
+  apply_blocked_reason?: string | null;
+  /** Present when this W-9's taxpayer ID replaces a different one on file. */
+  /** on_file_version: sent back with the confirmation, so it applies only to the TIN shown. */
+  tin_replacement?: { current_masked_tin: string; proposed_masked_tin: string; on_file_version: string } | null;
+  /** The TIN fingerprint key can't be read, so the review can't tell whether this W-9 replaces the TIN on file. */
+  tin_replacement_unavailable?: boolean;
+  /** IRS TIN Matching result for the current name and TIN (staff only). */
+  tin_match_status?: 'match' | 'mismatch' | 'unavailable' | 'not_checked' | 'no_tin';
   can_download_agency_copy: boolean;
+  /** False when this login may not open the signed paper scan (client full-copy rules). */
+  can_download_scan?: boolean;
   signed_form_upload_id: number | null;
   typed_name: string | null;
   signer_title: string | null;
@@ -284,19 +297,36 @@ export const contractorW9Api = {
   },
 };
 
-const reviewsRoot = '/admin/w9_reviews';
+export interface W9ApplyBody {
+  name?: W9NameFields;
+  profile_matches_scan?: boolean;
+  profile_version?: string;
+  tin_replacement?: { confirmed: boolean; reason: string; on_file_version: string };
+}
 
-export const w9ReviewsApi = {
-  list: (companyId: number, status: 'pending' | 'applied_for_pending_tin' | 'all', signal?: AbortSignal) =>
-    api.get<{ data: W9ReviewRow[] }>(reviewsRoot, { status }, { companyId, signal }),
-  get: (companyId: number, id: number, signal?: AbortSignal) =>
-    api.get<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}`, undefined, { companyId, signal }),
-  apply: (companyId: number, id: number, body: { name?: W9NameFields; profile_matches_scan?: boolean; profile_version?: string }) =>
-    api.post<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}/apply`, body, { companyId }),
-  invalid: (companyId: number, id: number, reason: string, note: string) =>
-    api.post<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}/invalid`, { reason, note }, { companyId }),
-  maskedCopy: (companyId: number, id: number) =>
-    api.getBlobWithParams(`${reviewsRoot}/${id}/masked_copy`, undefined, { companyId }),
-  agencyCopy: (companyId: number, id: number) =>
-    api.postBlob(`${reviewsRoot}/${id}/agency_copy`, {}, { companyId }),
-};
+export function w9ReviewsApiFor(audience: FormReviewAudience) {
+  const reviewsRoot = audience === 'client' ? '/client/w9_reviews' : '/admin/w9_reviews';
+  return {
+    list: (companyId: number, status: 'pending' | 'applied_for_pending_tin' | 'all', signal?: AbortSignal) =>
+      api.get<{ data: W9ReviewRow[]; permissions?: FormReviewPermissions }>(reviewsRoot, { status }, { companyId, signal }),
+    get: (companyId: number, id: number, signal?: AbortSignal) =>
+      api.get<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}`, undefined, { companyId, signal }),
+    apply: (companyId: number, id: number, body: W9ApplyBody) =>
+      api.post<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}/apply`, body, { companyId }),
+    invalid: (companyId: number, id: number, reason: string, note: string) =>
+      api.post<{ data: W9ReviewDetail }>(`${reviewsRoot}/${id}/invalid`, { reason, note }, { companyId }),
+    maskedCopy: (companyId: number, id: number) =>
+      api.getBlobWithParams(`${reviewsRoot}/${id}/masked_copy`, undefined, { companyId }),
+    /**
+     * The full copy's request, for useStepUpDownload: it needs the person's own
+     * fresh second factor. A client manager must give a reason; it is kept in
+     * the audit log.
+     */
+    agencyCopyRequest: (id: number, reason?: string) => ({
+      path: `${reviewsRoot}/${id}/agency_copy`,
+      request: { method: 'POST' as const, body: reason ? { reason } : {} },
+    }),
+  };
+}
+
+export const w9ReviewsApi = w9ReviewsApiFor('staff');

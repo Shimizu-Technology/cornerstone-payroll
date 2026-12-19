@@ -455,6 +455,39 @@ RSpec.describe "Assisted in-person W-4 signing (W4-4b)", type: :request do
     end
   end
 
+  describe "client in-person copy under Clerk Sign in as" do
+    def sign_in_as_headers(actor)
+      bearer(actor.clerk_id, sid: "sess_#{actor.id}", fva: [ 0, 1 ], two_factor_enabled: true,
+        act: { "sub" => "user_staff_impersonator" }).merge("X-Company-Id" => company.id.to_s)
+    end
+
+    def request_in_person_copy(headers)
+      post "/api/v1/client/employees/#{employee.id}/w4_assisted_sessions/in_person_copy",
+        params: { election_id: 0, assisted_id_type: "guam_driver_license", id_checked_confirmed: true },
+        headers: headers, as: :json
+    end
+
+    it "is refused with the form gate off and on, and a real manager isn't refused for it" do
+      enable_assisted_w4!
+
+      request_in_person_copy(sign_in_as_headers(client_manager))
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "client_manager_impersonated")
+
+      request_in_person_copy(auth_headers(client_manager))
+      expect(response.parsed_body["code"]).not_to eq("client_manager_impersonated")
+
+      ModuleSwitch.turn_on!(company, "hr.checklists", actor: admin, expected_id: nil, checks: {})
+      ModuleSwitch.turn_on!(company, ModuleSwitch::FORM_REQUESTS_KEY, actor: admin, expected_id: nil,
+        checks: { "manager_two_step" => "Synthetic", "manager_walkthrough" => "Synthetic" }, session_claims: fresh_claims(admin))
+
+      request_in_person_copy(sign_in_as_headers(client_manager))
+      expect(response).to have_http_status(:forbidden)
+      expect(response.parsed_body).to include("code" => "client_manager_impersonated")
+      expect(AuditLog.where(action: "employee_w4#in_person_copy_issued")).to be_empty
+    end
+  end
+
   context "when hr.w4_assisted_signing is enabled on a demo company" do
     before do
       second_reviewer

@@ -41,9 +41,15 @@ class W9ReviewDetails
 
   def detail
     summary.merge(
-      can_review: @review.reviewable_by?(@actor),
+      can_review: can_review?,
+      can_apply: can_apply?,
+      apply_blocked_reason: (W9ReviewDecision::STAFF_REVIEW_ONLY if can_review? && !can_apply?),
       can_download_agency_copy: can_download_agency_copy?,
+      tin_replacement: tin_replacement,
+      tin_replacement_unavailable: tin_replacement_unavailable?,
+      tin_match_status: (TinMatchStatus.for(@employee) if staff_viewer?),
       signed_form_upload_id: @submission.signed_form_upload_id,
+      can_download_scan: can_download_scan?,
       typed_name: @submission.typed_name,
       signer_title: @submission.signer_title,
       signed_at: @submission.signed_at&.utc&.iso8601,
@@ -67,12 +73,60 @@ class W9ReviewDetails
 
   private
 
+  def can_review?
+    return @can_review if defined?(@can_review)
+
+    @can_review = @review.reviewable_by?(@actor)
+  end
+
+  def can_apply?
+    can_review? && @review.approvable_by?(@actor)
+  end
+
   def can_download_agency_copy?
     return false if @submission.paper_upload?
-    return false unless Current.view_as_grant.nil?
 
-    @actor&.payroll_access_allowed? && @actor.can_access_company?(@review.company_id) &&
-      StaffRolePolicy.allowed?(@actor, :manage_client_configuration, company: @review.company)
+    EmployeeTaxIdHistory.full_copy_allowed?(@actor, @review.company)
+  end
+
+  def can_download_scan?
+    !@actor&.client? || ClientManagerPolicy.scan_copy_denial(@actor, @review.company).nil?
+  end
+
+  def staff_viewer?
+    @actor.present? && !@actor.client?
+  end
+
+  # Both last fours when applying this W-9 would replace a different taxpayer
+  # ID on file (W9ApplyGuards). The comparison uses the W-9's keyed
+  # fingerprint, never its TIN.
+  def tin_replacement
+    return @tin_replacement if defined?(@tin_replacement)
+
+    @tin_replacement_unavailable = false
+    @tin_replacement = begin
+      if @review.pending? && !@submission.paper_upload? && !@submission.applied_for?
+        current = @employee.form_1099_tin
+        if current && W9ApplyGuards.replaces_tin?(@employee, @submission)
+          {
+            current_masked_tin: W9TinFingerprint.mask_tin(current[:type].downcase, current[:digits].last(4)),
+            proposed_masked_tin: @submission.masked_tin,
+            on_file_version: W9ApplyGuards.on_file_version(@employee)
+          }
+        end
+      end
+    rescue KeyError
+      # The fingerprint key can't be read, so the review can't tell whether
+      # this W-9 replaces the TIN on file. Staff are told; Apply refuses with
+      # 503 if it does (W9ApplyGuards).
+      @tin_replacement_unavailable = true
+      nil
+    end
+  end
+
+  def tin_replacement_unavailable?
+    tin_replacement
+    @tin_replacement_unavailable
   end
 
   def flags
