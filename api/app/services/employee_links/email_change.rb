@@ -91,9 +91,13 @@ module EmployeeLinks
       closed = W9Routes.close_others!(employee: employee, reason: "email_changed", actor: closer)
       return if closed.empty?
 
-      AuditLog.record!(user: user, actor: audit_actor, company_id: employee.company_id,
-        organization_id: employee.company.organization_id, action: "employee_w9#invites_revoked_after_email_change",
-        record_type: "Employee", record_id: employee.id, event_category: "compliance", metadata: { revoked_count: closed.size })
+      # A side effect, like every audit here, so the edit's own audit
+      # (employees#update) is still written.
+      EmployeeLinks.side_effect_audit do
+        AuditLog.record!(user: user, actor: audit_actor, company_id: employee.company_id,
+          organization_id: employee.company.organization_id, action: "employee_w9#invites_revoked_after_email_change",
+          record_type: "Employee", record_id: employee.id, event_category: "compliance", metadata: { revoked_count: closed.size })
+      end
     end
 
     def close_invite!(link, now, user, audit_actor)

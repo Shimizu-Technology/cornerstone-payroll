@@ -86,6 +86,27 @@ RSpec.describe "W-9 links after an employee's email changes", type: :request do
     end
   end
 
+  %i[staff client].each do |who|
+    it "still records the #{who} update's own audit, with the email and the other field changed" do
+      actor = public_send(who)
+      invite!
+      namespace = actor.client? ? "client" : "admin"
+      patch "/api/v1/#{namespace}/employees/#{contractor.id}",
+        params: { employee: { email: "jordan.new@example.test", job_title: "Lead Courier" } }, as: :json,
+        headers: bearer(actor.clerk_id).merge("X-Company-Id" => company.id.to_s)
+      expect(response).to have_http_status(:ok), response.body
+
+      update = in_company do
+        AuditLog.where(action: "#{actor.client? ? 'client_' : ''}employees#update", record_id: contractor.id).sole
+      end
+      expect(update.user_id).to eq(actor.id)
+      expect(update.metadata["changed_fields"]).to include("email", "job_title")
+      expect(update.metadata["before_values"]).to include("email" => "jordan.old@example.test")
+      expect(update.metadata["after_values"]).to include("email" => "jordan.new@example.test", "job_title" => "Lead Courier")
+      expect(audits("employee_w9#invites_revoked_after_email_change").size).to eq(1)
+    end
+  end
+
   it "leaves revoked_by empty when the worker changed their own email, and still names them" do
     invite = invite!
     login = create(:user, role: :portal_employee, company: company, organization: company.organization)
