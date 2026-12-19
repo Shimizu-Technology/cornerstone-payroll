@@ -4456,7 +4456,11 @@ module Timekeeping
     def worker_state_details(locked_company, shift, at)
       details = {
         "worker_status" => shift ? shift.status : "clocked_out",
-        "active_shift" => shift ? serialize_shift(shift) : nil
+        # Same ended-meal total as the session payload, so a refusal that hands the
+        # tablet a fresh active_shift doesn't put an ended lunch back into Today.
+        "active_shift" => shift ? serialize_shift(shift).merge(
+          "ended_unpaid_break_seconds" => ended_unpaid_break_seconds(locked_company, shift)
+        ) : nil
       }
       brk = active_break_for(locked_company, shift)
       details["active_break"] = serialize_active_break(brk, at: at) if brk
