@@ -191,6 +191,14 @@ export const WORKERS = {
     break_types: ['paid_rest', 'unpaid_meal', 'on_duty_meal'],
     stop_earlier: { earliest_stop_at: '2026-12-07T05:00:00.000000+10:00' },
   },
+  // Dec 19 QA: clocked in at 7:29 AM, a 31-minute unpaid meal already ended, back at work at 9:00 AM.
+  // 1 h 31 min on the clock, 1 h 0 min paid; Switch work and "I stopped earlier" offered as in Video 04.
+  workingAfterMeal: {
+    status: 'working',
+    active_shift: shift('2026-12-07T07:29:00+10:00', { ended_unpaid_break_seconds: 1_860 }),
+    work_switch: { current_work_category: { id: '41', name: 'Prep' }, segment_started_at: '2026-12-07T07:29:00+10:00', min_segment_seconds: 60 },
+    stop_earlier: { earliest_stop_at: '2026-12-07T08:30:00.000000+10:00' },
+  },
   // A meal of 28:50 at sign-in: no question, so the server's 422 opens it (W3's over-30 retry).
   meal28: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: breakAt('unpaid_meal', '2026-12-07T08:31:10+10:00') },
 } satisfies Record<string, Record<string, unknown>>;
