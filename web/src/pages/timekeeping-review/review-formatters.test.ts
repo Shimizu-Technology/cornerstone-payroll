@@ -5,6 +5,7 @@ import {
   formatBreakMinutesInput,
   formatShiftBreakSummary,
   formatShiftLabel,
+  isBreakInputChanged,
   isBulkApproveEligible,
   isBulkReviewEligible,
 } from './review-formatters';
@@ -21,6 +22,20 @@ describe('recorded meal minimum', () => {
     expect(formatShiftBreakSummary(shift)).toBe('Meal break · Paid (under 45 min, 44m 59s)');
     expect(formatBreakLabel({ ...lunch, duration_seconds: 2700 })).toBe('Meal break · Paid');
     expect(formatBreakLabel({ ...lunch, minimum_unpaid_meal_seconds: undefined, duration_seconds: 1799 })).toBe('Meal break · Paid (under 30 min)');
+  });
+});
+
+describe('isBreakInputChanged', () => {
+  it('compares at the whole seconds a correction submits', () => {
+    expect(isBreakInputChanged('30', 1800)).toBe(false);
+    expect(isBreakInputChanged('30.001', 1800)).toBe(false);
+    expect(isBreakInputChanged('31', 1800)).toBe(true);
+    // 1845 s shows as 31: neither the shown minutes nor the exact recorded time is a change.
+    expect(isBreakInputChanged('31', 1845)).toBe(false);
+    expect(isBreakInputChanged('30.75', 1845)).toBe(false);
+    expect(isBreakInputChanged('30', 1845)).toBe(true);
+    expect(isBreakInputChanged('', 0)).toBe(false);
+    expect(isBreakInputChanged('-5', 0)).toBe(true);
   });
 });
 

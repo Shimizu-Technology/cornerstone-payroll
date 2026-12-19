@@ -2208,9 +2208,9 @@ function TimekeepingShiftReviewContent({
         onReapplyStaleCorrection={reapplyStaleCorrectionDraft}
         onDismissStaleCorrection={() => setStaleCorrectionDraft(null)}
         attestType={attestType}
-        onAttestTypeChange={setAttestType}
+        onAttestTypeChange={(value) => { setError(''); setAttestType(value); }}
         attestWorkDate={attestWorkDate}
-        onAttestWorkDateChange={setAttestWorkDate}
+        onAttestWorkDateChange={(value) => { setError(''); setAttestWorkDate(value); }}
         attestRelatedShiftId={attestRelatedShiftId}
         onAttestRelatedShiftIdChange={(value) => { setError(''); setAttestRelatedShiftId(value); }}
         attestReason={attestReason}

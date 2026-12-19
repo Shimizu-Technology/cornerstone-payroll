@@ -76,6 +76,34 @@ describe('realBreakDraftsChanged', () => {
 });
 
 describe('long-break correction preview', () => {
+  it('keeps the exact saved times of a row put back to its original seconds while another row changes', () => {
+    const base = overnightShift();
+    const saved = {
+      started_at: '2026-12-07T23:30:00.412839+10:00', ended_at: '2026-12-08T00:15:00.654321+10:00',
+      duration_seconds: 2700, source_break_id: 2, relief_basis: 'confirmed_with_worker' as const,
+    };
+    const other = { started_at: '2026-12-08T04:30:00.100000+10:00', ended_at: '2026-12-08T05:30:00.200000+10:00', duration_seconds: 3600 };
+    const shift = overnightShift({
+      effective: { ...base.effective, corrected: true, unpaid_meal_intervals: [saved] },
+      breaks: [...base.breaks, { ...base.breaks[1], id: '3', ...other }],
+      long_break_corrections: [...base.long_break_corrections!, { ...base.long_break_corrections![0], source_break_id: '3', ...other }],
+    });
+    const initial = initialRealBreakDrafts(shift);
+    const preview = previewLongBreakCorrection({
+      ...recordedClock, shift,
+      drafts: {
+        // WebKit and jsdom may hand back the same second as "23:30" or with ".000".
+        2: { ...initial['2'], touched: true, startEdited: true, start: '2026-12-07T23:30', endEdited: true, end: '2026-12-08T00:15:00.000' },
+        3: { ...initial['3'], touched: true, enabled: true, endEdited: true, end: '2026-12-08T05:05:00' },
+      },
+    });
+    expect(preview.valid).toBe(true);
+    expect(preview.intervals).toEqual([
+      { started_at: saved.started_at, ended_at: saved.ended_at, source_break_id: 2, relief_basis: 'confirmed_with_worker' },
+      { started_at: other.started_at, ended_at: '2026-12-08T05:05:00+10:00', source_break_id: 3, relief_basis: 'confirmed_with_worker' },
+    ]);
+  });
+
   it('reads every microsecond and shows whole seconds in the inputs', () => {
     expect(microsFromIso(MEAL_START)! - microsFromIso('2026-12-07T23:30:00+10:00')!).toBe(412_839);
     expect(microsFromIso('2026-12-07T13:30:00Z')).toBe(Date.parse('2026-12-07T13:30:00Z') * 1000);

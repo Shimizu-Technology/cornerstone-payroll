@@ -129,8 +129,11 @@ function candidateRows(shift: TimekeepingShiftReviewItem, source: TimekeepingLon
       sourceBreakId: source.source_break_id, startIso: row.started_at, endIso: row.ended_at, reliefBasis: row.relief_basis,
     }));
   }
-  let startIso = draft.startEdited ? isoFromGuamLocalInput(draft.start) : (saved[0]?.started_at ?? source.started_at);
-  const endIso = draft.endEdited ? isoFromGuamLocalInput(draft.end) : (saved[0]?.ended_at ?? source.ended_at);
+  // A typed time put back to the second the form started with means the exact recorded time again.
+  const exactUnlessChanged = (edited: boolean, typed: string, recordedIso: string) =>
+    (edited && !sameLocalSecond(typed, guamLocalInputFromIso(recordedIso)) ? isoFromGuamLocalInput(typed) : recordedIso);
+  let startIso = exactUnlessChanged(draft.startEdited, draft.start, saved[0]?.started_at ?? source.started_at);
+  const endIso = exactUnlessChanged(draft.endEdited, draft.end, saved[0]?.ended_at ?? source.ended_at);
   // A typed start in the same second the break began means the break's start: the input can't hold
   // the recorded microseconds, and the whole second alone would fall just before the break.
   const typedStart = draft.startEdited ? microsFromIso(startIso) : null;

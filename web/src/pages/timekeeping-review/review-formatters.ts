@@ -362,9 +362,14 @@ export function isClockInputChanged(value: string, recordedIso: string | null): 
   return !sameLocalSecond(value, toGuamLocalInput(recordedIso));
 }
 
-/** Whether a break-minutes value differs from the whole minutes the form started with. */
+/**
+ * Whether a break-minutes value would submit different whole seconds from the recorded total, or from
+ * the whole minutes the form started with. An invalid value counts as changed.
+ */
 export function isBreakInputChanged(value: string, recordedSeconds: number): boolean {
-  return parseValidBreakMinutes(value) !== parseValidBreakMinutes(formatBreakMinutesInput(recordedSeconds));
+  if (parseValidBreakMinutes(value) === null) return true;
+  const seconds = breakMinutesToSeconds(value);
+  return seconds !== recordedSeconds && seconds !== breakMinutesToSeconds(formatBreakMinutesInput(recordedSeconds));
 }
 
 export function decisionReasonRequired(

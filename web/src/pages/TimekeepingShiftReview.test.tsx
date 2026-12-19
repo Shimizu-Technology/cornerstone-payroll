@@ -2277,6 +2277,20 @@ describe('TimekeepingShiftReview', () => {
       expect(saveTimes(dialog).disabled).toBe(false);
     });
 
+    it.each([
+      ['Attestation exception type', 'split_shift_emergency'],
+      ['Attestation work date', '2026-12-04'],
+    ])('clears a refused employer confirmation when %s changes', async (label, value) => {
+      vi.mocked(timekeepingReviewsApi.attestException).mockRejectedValueOnce(new ApiError('Not a valid waiver day.', 422));
+      const dialog = await open(buildShift());
+      set(dialog, 'Attestation reason', 'Signed form on file');
+      set(dialog, 'Attestation evidence summary', 'Form 12');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Save employer confirmation' }));
+      expect((await within(dialog).findByRole('alert')).textContent).toBe('Not a valid waiver day.');
+      set(dialog, label, value);
+      expect(within(dialog).queryByRole('alert')).toBeNull();
+    });
+
     it('does not carry a refusal over to the next shift opened', async () => {
       vi.mocked(timekeepingReviewsApi.createCorrection).mockRejectedValueOnce(
         new ApiError(OVERLAP, 409, undefined, { code: 'overlapping_shift' }),
@@ -2312,6 +2326,8 @@ describe('TimekeepingShiftReview', () => {
 
       set(dialog, 'Unpaid meal (minutes)', '45');
       expect(saveTimes(dialog).disabled).toBe(false);
+      set(dialog, 'Unpaid meal (minutes)', '31.001');
+      expect(saveTimes(dialog).disabled).toBe(true);
       set(dialog, 'Unpaid meal (minutes)', '');
       expect(saveTimes(dialog).disabled).toBe(false);
       set(dialog, 'Unpaid meal (minutes)', '31');
