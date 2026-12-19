@@ -46,10 +46,10 @@ const LINK_STATE: Record<StatementLinkSummary['state'], { label: string; variant
   used_up: { label: 'Used up', variant: 'default' },
 };
 
-function sentLabel(link: StatementLinkSummary): string {
-  const origin = link.origin === 'self' ? 'Sent by the worker' : 'Sent';
+function sentLabel(link: StatementLinkSummary): string | null {
   const date = link.sent_at ? new Date(link.sent_at) : null;
-  return date && !Number.isNaN(date.getTime()) ? `${origin} ${GUAM_TIME.format(date)}` : origin;
+  if (!date || Number.isNaN(date.getTime())) return null;
+  return `${link.origin === 'self' ? 'Sent by the worker' : 'Sent'} ${GUAM_TIME.format(date)}`;
 }
 
 function failureMessage(error: unknown, fallback: string): string {
@@ -60,7 +60,7 @@ function failureMessage(error: unknown, fallback: string): string {
     return 'This worker or request is no longer in your list. Refresh to see the current list.';
   }
   if (error instanceof ApiError && error.status === 403 && (error.data as { code?: unknown } | undefined)?.code === 'impersonated') {
-    return 'Exit Sign in as to send pay stubs.';
+    return 'Exit Sign in as to manage pay stub links.';
   }
   return error instanceof Error && error.message ? error.message : fallback;
 }
@@ -408,7 +408,7 @@ export function WorkerStatementsPanel({ statementsApi, audience }: {
                               Paid {dateLabel(link.pay_date)}
                               <Badge variant={state.variant}>{state.label}</Badge>
                             </p>
-                            <p className="text-sm text-neutral-600">{sentLabel(link)}</p>
+                            {sentLabel(link) && <p className="text-sm text-neutral-600">{sentLabel(link)}</p>}
                           </div>
                           {link.state === 'active' && !confirming && (
                             <Button

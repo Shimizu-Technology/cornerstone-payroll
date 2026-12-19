@@ -9,7 +9,7 @@
 ## Team and time clocks (Payroll staff and client timekeeping managers)
 
 - **Team** shows each worker's live status. If a worker forgot a break or a job change, use **Start break**, **End break**, **Switch work** (then **Record switch**) or **Clock out** for them. Each needs a reason, and each is recorded under your name.
-- **Lock all time clocks** (Time clocks page) stops every tablet from taking sign-ins right away and signs out anyone signed in. It needs a reason. Only **Unlock all time clocks** reopens them. Supervisors can't do this; ask an administrator.
+- **Lock all time clocks** (Time-clock kiosks page) stops every tablet from taking sign-ins right away and signs out anyone signed in. It needs a reason. Only **Unlock all time clocks** reopens them. Supervisors can't do this; ask an administrator.
 
 ## Review shifts
 

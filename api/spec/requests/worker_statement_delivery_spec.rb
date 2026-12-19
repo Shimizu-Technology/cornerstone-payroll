@@ -804,9 +804,13 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       expired = seed_link!(employee_k, stub_k, created_at: 2.hours.ago, emailed_at: 2.hours.ago, expires_at: 1.minute.ago)
       used_up = seed_link!(employee_k, stub_k, use_count: 3)
       failed = seed_link!(employee_k, stub_k, email_status: "failed", emailed_at: nil)
+      suppressed = seed_link!(employee_k, stub_k, email_status: "suppressed", emailed_at: nil)
       pending = seed_link!(employee_k, stub_k, email_status: "pending", emailed_at: nil)
 
-      { expired => "expired", used_up => "used the most times", failed => "didn't go out", pending => "still on its way" }.each do |link, words|
+      {
+        expired => "expired", used_up => "used the most times", failed => "didn't go out", suppressed => "didn't go out",
+        pending => "still on its way"
+      }.each do |link, words|
         expect(revoke(staff_base, link.id, headers: staff_headers)).to have_http_status(:conflict)
         expect(response.parsed_body.fetch("code")).to eq("link_not_active")
         expect(response.parsed_body.fetch("error")).to include(words)
@@ -825,9 +829,13 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       ben_link = seed_link!(employee_b, stub_b)
       own_link = seed_link!(employee_s, post_stub!(employee_s, Date.new(2026, 11, 27)))
 
+      # Out of their groups, their own record, and an ID that doesn't exist all get the same answer.
+      expect(revoke(supervisor_base, 9_999_999, headers: supervisor_headers)).to have_http_status(:not_found)
+      unknown = response.parsed_body
+      expect(unknown).to eq("code" => "link_not_found", "error" => "Link not found.")
       [ ben_link, own_link ].each do |outside|
         expect(revoke(supervisor_base, outside.id, headers: supervisor_headers)).to have_http_status(:not_found)
-        expect(response.parsed_body.fetch("code")).to eq("worker_not_found")
+        expect(response.parsed_body).to eq(unknown)
         expect(link_row(outside.id).revoked_at).to be_nil
       end
 
@@ -842,7 +850,24 @@ RSpec.describe "Worker statements and supervisor delivery", type: :request do
       EmployeeAccountLink.create!(user: admin, company: company, employee: rosa, status: "active")
       rosa_link = seed_link!(rosa, post_stub!(rosa, Date.new(2026, 11, 27)))
       expect(revoke(staff_base, rosa_link.id, headers: staff_headers)).to have_http_status(:not_found)
+      expect(response.parsed_body).to eq(unknown)
       expect(link_row(rosa_link.id).revoked_at).to be_nil
+
+      # A link in another company is the same not-found, for staff and supervisor alike.
+      other = create(:company, organization: organization, name: "Other Stub Co")
+      other_employee = create(:employee, company: other, department: nil, first_name: "Oli", last_name: "Mesa", email: "oli.stub@demo-stub.example")
+      other_link = TenantScope.with_company(other.id) do
+        WorkerStatementLink.create!(
+          company_id: other.id, employee_id: other_employee.id, origin: "staff", sent_by_user_id: admin.id, statement_ref: "1",
+          pay_date: Date.new(2026, 11, 27), recipient_digest: "c" * 64, token_digest: SecureRandom.hex(32),
+          expires_at: 1.day.from_now, max_uses: 3, email_status: "captured", emailed_at: Time.current
+        )
+      end
+      [ [ staff_base, staff_headers ], [ supervisor_base, supervisor_headers ] ].each do |base, headers|
+        expect(revoke(base, other_link.id, headers: headers)).to have_http_status(:not_found)
+        expect(response.parsed_body).to eq(unknown)
+      end
+      expect(TenantScope.with_company(other.id) { WorkerStatementLink.find(other_link.id).revoked_at }).to be_nil
     end
 
     it "refuses Sign in as, support view-as, roles without access, and a switched-off module" do

@@ -31,6 +31,7 @@ const ACTIVE_LINK: StatementLinkSummary = {
   email_status: 'captured', state: 'active', sent_at: '2026-12-07T23:00:00Z', expires_at: '2026-12-10T23:00:00Z', max_uses: 3, uses_left: 3,
 };
 const EXPIRED_LINK: StatementLinkSummary = { ...ACTIVE_LINK, id: '87', state: 'expired', uses_left: 3 };
+const FAILED_LINK: StatementLinkSummary = { ...ACTIVE_LINK, id: '86', email_status: 'failed', state: 'failed', sent_at: null };
 
 function fakeApi(): StatementsApi & { [K in keyof StatementsApi]: ReturnType<typeof vi.fn> } {
   return { getHelp: vi.fn(), getWorker: vi.fn(), send: vi.fn(), dismiss: vi.fn(), revoke: vi.fn() } as never;
@@ -111,7 +112,7 @@ describe('WorkerStatementsPanel (#880)', () => {
   });
 
   it('revokes an active link only with a reason and shows it Revoked at once, with nothing about the stub or address', async () => {
-    statementsApi.getWorker.mockResolvedValue({ ...KAI, recent_links: [ACTIVE_LINK, EXPIRED_LINK] });
+    statementsApi.getWorker.mockResolvedValue({ ...KAI, recent_links: [ACTIVE_LINK, EXPIRED_LINK, FAILED_LINK] });
     statementsApi.revoke.mockResolvedValue({ link: { ...ACTIVE_LINK, state: 'revoked' } });
     renderPanel(statementsApi);
 
@@ -121,6 +122,9 @@ describe('WorkerStatementsPanel (#880)', () => {
     const rows = within(links).getAllByRole('listitem');
     expect(within(rows[0]).getByText('Active')).toBeTruthy();
     expect(within(rows[1]).getByText('Expired')).toBeTruthy();
+    // A link whose email never went out says so, with no "Sent" line under it.
+    expect(within(rows[2]).getByText('Not sent')).toBeTruthy();
+    expect(within(rows[2]).queryByText(/^Sent/)).toBeNull();
     // Only the active link can be revoked.
     expect(within(links).getAllByRole('button', { name: 'Revoke the Nov 27, 2026 link' })).toHaveLength(1);
     expect(within(rows[1]).queryByRole('button')).toBeNull();

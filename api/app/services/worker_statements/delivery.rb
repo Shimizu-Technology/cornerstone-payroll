@@ -170,13 +170,21 @@ module WorkerStatements
 
       WorkerStatements.with_locked_company(company) do |locked_company|
         actor = authorize.call(locked_company)
+        # One answer for a link that doesn't exist, is in another company, or
+        # belongs to a worker outside the actor's reach (or their own record),
+        # so a link ID can't be probed for whose it is.
+        not_found = -> { NotFoundError.new("link_not_found", "Link not found.") }
         employee_id = WorkerStatementLink.where(company_id: locked_company.id, id: parsed).pick(:employee_id)
-        raise NotFoundError.new("link_not_found", "Link not found.") unless employee_id
+        raise not_found.call unless employee_id
 
-        employee = lock_reachable_worker!(locked_company, actor, employee_id, scope, require_current: false)
+        employee = begin
+          lock_reachable_worker!(locked_company, actor, employee_id, scope, require_current: false)
+        rescue NotFoundError
+          raise not_found.call
+        end
         WorkerStatements.lock_worker!(employee.id)
         link = WorkerStatementLink.where(company_id: locked_company.id, id: parsed).lock("FOR UPDATE").first
-        raise NotFoundError.new("link_not_found", "Link not found.") unless link
+        raise not_found.call unless link
 
         state = link.state
         if state == "revoked"
