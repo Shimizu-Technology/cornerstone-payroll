@@ -146,5 +146,56 @@ describe('ShiftChangeRequestsPanel (AP-6)', () => {
       await waitFor(() => expect(document.activeElement).toBe(notice));
       expect(document.activeElement).not.toBe(document.body);
     });
+
+    it('keeps the outcome notice and its focus when the list reload after a decision fails', async () => {
+      const api = mockApi(true);
+      api.listChangeRequests
+        .mockResolvedValueOnce({ status: 'pending', can_decide: true, requests: [request] })
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({ status: 'pending', can_decide: true, requests: [] });
+      const { rerender } = render(<ShiftChangeRequestsPanel reviewsApi={asApi(api)} refreshToken={0} onDecided={() => undefined} />);
+      const user = userEvent.setup();
+      const row = await screen.findByTestId('change-request-55');
+      await user.click(within(row).getByRole('button', { name: 'Reject' }));
+      await user.keyboard('Badge log shows 12:00{Enter}');
+      await waitFor(() => expect(api.listChangeRequests).toHaveBeenCalledTimes(2));
+      const notice = await screen.findByText('Change not approved. The shift stays as recorded.');
+      await waitFor(() => expect(document.activeElement).toBe(notice));
+      // The failed reload hides the list, not the outcome.
+      expect(screen.queryByTestId('change-request-55')).toBeNull();
+
+      rerender(<ShiftChangeRequestsPanel reviewsApi={asApi(api)} refreshToken={1} onDecided={() => undefined} />);
+      await waitFor(() => expect(api.listChangeRequests).toHaveBeenCalledTimes(3));
+      expect(await screen.findByText('No change requests are waiting.')).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByText('Change not approved. The shift stays as recorded.'));
+    });
+
+    it('leaves focus where the reviewer moved it while a decision was saving', async () => {
+      const second = { ...request, id: '56', worker_name: 'Second Worker' };
+      const api = mockApi(true, [request, second]);
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      api.rejectChangeRequest.mockImplementationOnce(async () => {
+        await held;
+        return { change_request: { ...request, status: 'rejected' as const } };
+      });
+      render(<ShiftChangeRequestsPanel reviewsApi={asApi(api)} onDecided={() => undefined} />);
+      const user = userEvent.setup();
+      const row = await screen.findByTestId('change-request-55');
+      await user.click(within(row).getByRole('button', { name: 'Reject' }));
+      await user.keyboard('Badge log shows 12:00{Enter}');
+      await waitFor(() => expect(api.rejectChangeRequest).toHaveBeenCalledTimes(1));
+
+      // While the rejection saves, the reviewer opens the next row's form.
+      const otherRow = screen.getByTestId('change-request-56');
+      await user.click(within(otherRow).getByRole('button', { name: 'Reject' }));
+      const otherField = within(otherRow).getByRole('textbox');
+      expect(document.activeElement).toBe(otherField);
+      release();
+
+      expect(await screen.findByText('Change not approved. The shift stays as recorded.')).toBeTruthy();
+      await waitFor(() => expect(api.listChangeRequests).toHaveBeenCalledTimes(2));
+      expect(document.activeElement).toBe(otherField);
+    });
   });
 });

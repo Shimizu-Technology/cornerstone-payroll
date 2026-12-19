@@ -360,4 +360,42 @@ describe('keyboard focus on the inline entry-change forms (AP-6)', () => {
     await waitFor(() => expect(document.activeElement).toBe(entry));
     expect(entry.textContent).toContain('Logged the wrong day');
   });
+
+  it('does not take focus back if the person moved to another control before the reload finished', async () => {
+    let requested = false;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState([loggedShift()])),
+      'GET /employee/clock/entry_changes': async () => {
+        if (requested) await held;
+        return Response.json({
+          shifts: [requested ? entryShift({ can_request_change: false, change_request: changeRequest() }) : entryShift()],
+          withdrawn_entries: [],
+        });
+      },
+      'POST /employee/clock/entry_changes/change_requests': () => {
+        requested = true;
+        return Response.json({ change_request: changeRequest() }, { status: 201 });
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const row = await screen.findByTestId('entry-changes-801');
+    await user.click(within(row).getByRole('button', { name: 'Request change' }));
+    const form = within(row).getByRole('form', { name: 'Request a change' });
+    await user.type(within(form).getByLabelText('Reason'), 'Left at 11:30');
+    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Request a change' })).toBeNull());
+
+    // While the shifts reload, the person starts something else.
+    const elsewhere = screen.getByRole('link', { name: 'Back to Home' });
+    elsewhere.focus();
+    release();
+
+    const status = await screen.findByTestId('entry-change-status');
+    expect(status.textContent).toContain('Change requested');
+    expect(document.activeElement).toBe(elsewhere);
+  });
 });

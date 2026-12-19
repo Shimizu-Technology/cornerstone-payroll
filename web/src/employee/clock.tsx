@@ -3292,6 +3292,10 @@ export function ClockScreen(): ReactElement {
     if (clock.state.status !== 'ready' || entryChanges.state.status !== 'ready') return;
     if (clock.state === request.staleClock || entryChanges.state === request.staleChanges) return;
     entryFocusRef.current = null;
+    // Focus only fell to the page when the form closed or its row remounted.
+    // If the person has since moved on to another control, leave them there.
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
     const controls = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="entry-changes-"]'))
       .find((element) => element.dataset.testid === `entry-changes-${request.shiftId}`);
     const target = request.kind === 'withdraw'

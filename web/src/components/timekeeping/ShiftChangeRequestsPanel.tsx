@@ -223,10 +223,17 @@ export function ShiftChangeRequestsPanel({ reviewsApi, refreshToken, onDecided }
   }, [load, refreshToken]);
 
   useEffect(() => {
-    if (decisionCount > 0) noticeRef.current?.focus();
+    if (decisionCount === 0) return;
+    // Focus only fell to the page when the decided row's form closed. If the
+    // reviewer moved on (another row, the search box) while it saved, leave them there.
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    noticeRef.current?.focus();
   }, [decisionCount]);
 
-  if (requests === null || (requests.length === 0 && !notice)) return null;
+  // A decision's outcome notice stays up (and keeps focus) even if the list
+  // reload after it fails; only the list itself hides on a refusal or outage.
+  if (!notice && (requests === null || requests.length === 0)) return null;
 
   const done = (approved: boolean): void => {
     setNotice(approved ? 'Change applied as a correction.' : 'Change not approved. The shift stays as recorded.');
@@ -245,7 +252,7 @@ export function ShiftChangeRequestsPanel({ reviewsApi, refreshToken, onDecided }
       </CardHeader>
       <CardContent>
         {notice && <Alert ref={noticeRef} tabIndex={-1} tone="success" className="mb-2">{notice}</Alert>}
-        {requests.length === 0 ? (
+        {requests === null ? null : requests.length === 0 ? (
           <p className="text-sm text-muted-foreground">No change requests are waiting.</p>
         ) : (
           <ul className="divide-y text-sm" aria-label="Change requests from workers">
