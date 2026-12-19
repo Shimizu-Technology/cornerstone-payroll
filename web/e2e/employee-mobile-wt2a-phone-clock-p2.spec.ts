@@ -157,6 +157,17 @@ for (const width of [390, 1280]) {
       await expect(page.getByRole('button', { name: 'Clock out' })).toBeFocused();
     });
 
+    test('#2 an under-an-hour check keeps its amber warning tint', async ({ page }) => {
+      const active = shift({ status: 'working', clocked_in_at: '2026-12-07T08:40:00+10:00', clocked_out_at: null, clock_in_work_date: '2026-12-07', clock_out_work_date: null, worked_seconds: null, punches: [] });
+      await mockClock(page, '2026-12-07T09:00:00+10:00', { state: { status: 'working', active_shift: active, recent_shifts: [active] } });
+      await page.goto(`/clock?${tenantQuery}`);
+      await page.getByRole('button', { name: 'Clock out' }).click();
+      const check = page.getByRole('alertdialog');
+      await expect(check).toHaveAttribute('data-check-kind', 'short');
+      await expect(check).toHaveCSS('background-color', 'rgb(255, 251, 235)');
+      await shot(page, 'wt2a-02b-short-shift-sheet-amber');
+    });
+
     test('#4 and #10 Log completed work keeps the job on yesterday and confirms in view', async ({ page }) => {
       const posts = await mockClock(page, '2026-12-07T09:00:00+10:00', {
         state: { recent_shifts: [] },

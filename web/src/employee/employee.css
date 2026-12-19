@@ -2183,3 +2183,10 @@ select.emp-input {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+
+/* .emp-dialog's white is unlayered, so it beats Tailwind's bg-amber-50; the
+   under-an-hour and over-12-hours checks keep their amber warning tint. */
+.emp-stop-check[data-check-kind="short"],
+.emp-stop-check[data-check-kind="long"] {
+  background: #fffbeb;
+}

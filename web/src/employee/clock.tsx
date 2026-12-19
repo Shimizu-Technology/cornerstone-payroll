@@ -695,6 +695,8 @@ function usePhoneClock(refreshOnEntry = false) {
   const [savedRecordKey, setSavedRecordKey] = useState<string | null>(null);
   /** What the last saved record was, so its form can confirm it in place. */
   const [savedRecordKind, setSavedRecordKind] = useState<'completed_work' | 'recovery' | 'exception' | null>(null);
+  /** Opening a record's form again retires its last in-place confirmation. */
+  const clearSavedRecordKind = useCallback(() => setSavedRecordKind(null), []);
   const [locating, setLocating] = useState(false);
   const [locationBlock, setLocationBlock] = useState<LocationBlockKind | null>(null);
   const activeLinkRef = useRef<string | null>(linkId);
@@ -715,6 +717,7 @@ function usePhoneClock(refreshOnEntry = false) {
     setRecordSubmitting(false);
     setRecordRetryError(null);
     setSavedRecordKey(null);
+    setSavedRecordKind(null);
     setLocating(false);
     locatingRef.current = false;
     setLocationBlock(null);
@@ -815,6 +818,8 @@ function usePhoneClock(refreshOnEntry = false) {
     setSubmitting(true);
     setErrorNotice(null);
     setSavedNotice(null);
+    // A punch's confirmation belongs to the clock, never to a record's form.
+    setSavedRecordKind(null);
     setLocationBlock(null);
     setPending(attempt);
     writePendingAttempt(linkId, attempt);
@@ -897,6 +902,7 @@ function usePhoneClock(refreshOnEntry = false) {
     setLocating(true);
     setErrorNotice(null);
     setSavedNotice(null);
+    setSavedRecordKind(null);
     setLocationBlock(null);
     try {
       const reading = await requestPunchLocation();
@@ -1035,6 +1041,7 @@ function usePhoneClock(refreshOnEntry = false) {
     setPendingRecord(attempt);
     setRecordRetryError(null);
     setSavedNotice(null);
+    setSavedRecordKind(null);
     writePendingRecord(linkId, attempt);
 
     const isCurrent = () => activeLinkRef.current === linkId && recordSubmissionRef.current === attempt;
@@ -1125,6 +1132,7 @@ function usePhoneClock(refreshOnEntry = false) {
     recordRetryError,
     savedRecordKey,
     savedRecordKind,
+    clearSavedRecordKind,
     retryRecord,
     recordException,
     recoverTime,
@@ -2336,6 +2344,7 @@ function ShiftHistoryRow({
   const shownIn = correction?.clockedInAt ?? shift.clockedInAt;
   const shownOut = correction?.clockedOutAt ?? shift.clockedOutAt;
   const recordedDuration = formatDuration(shift.workedSeconds);
+  const crossesMidnight = correction ? correction.clockOutWorkDate !== correction.clockInWorkDate : shift.crossesMidnight;
   const policy = shift.policySummary;
 
   return (
@@ -2348,7 +2357,7 @@ function ShiftHistoryRow({
               ? <Chip tone="warn">Logged work</Chip>
               : <Chip tone="warn">Manual recovery</Chip>
           )}
-          {shift.crossesMidnight && <Chip tone="brand">Overnight</Chip>}
+          {crossesMidnight && <Chip tone="brand">Overnight</Chip>}
           {policy?.splitShiftExceeds14Hours && (
             <Chip tone={policy.splitShiftEmergencyRecorded ? 'good' : 'warn'}>
               {policy.overnightSplitShift ? 'Overnight split >14h' : 'Split >14h'}
@@ -2579,7 +2588,9 @@ function ManualRecoveryCard({
     if (shiftStartChanged && windowChanged) {
       setChoicesRefreshWarning(null);
       setUnconfirmedRefresh(false);
-      const remembered = selectedSiteId === '' && selectedWorkCategoryId === '' ? droppedChoiceRef.current : null;
+      // Each half is restored on its own: when only the category was unavailable,
+      // going back to a date that offers it brings the category back too.
+      const remembered = droppedChoiceRef.current;
       const wantSite = selectedSiteId || remembered?.siteId || '';
       const wantCategory = selectedWorkCategoryId || remembered?.workCategoryId || '';
       const matched = resolvedChoices.status === 'matched';
@@ -2668,6 +2679,8 @@ function ManualRecoveryCard({
   };
 
   const openForm = (): void => {
+    // Opening (and then cancelling) the form never brings the last confirmation back.
+    if (completedWork) clock.clearSavedRecordKind();
     setStartDate((prev) => prev || defaultDate);
     setEndDate((prev) => prev || defaultDate);
     if (missedClockOut && !target) bindCurrentTarget();
@@ -2879,6 +2892,8 @@ function ManualRecoveryCard({
                     onChange={(e) => {
                       const nextSite = e.target.value;
                       setError(null);
+                      // A choice the worker makes replaces anything a date change set aside.
+                      droppedChoiceRef.current = null;
                       setSelectedSiteId(nextSite);
                       if (unconfirmedRefresh && nextSite !== '' && selectedWorkCategoryId !== '') {
                         setUnconfirmedRefresh(false);
@@ -2905,6 +2920,7 @@ function ManualRecoveryCard({
                     onChange={(e) => {
                       const nextCategory = e.target.value;
                       setError(null);
+                      droppedChoiceRef.current = null;
                       setSelectedWorkCategoryId(nextCategory);
                       if (unconfirmedRefresh && selectedSiteId !== '' && nextCategory !== '') {
                         setUnconfirmedRefresh(false);
