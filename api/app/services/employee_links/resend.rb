@@ -44,6 +44,7 @@ module EmployeeLinks
       AppUrl.require_live_address!(@link.company)
 
       employee = @link.employee
+      check_before_clerk!(employee)
       # Clerk first, outside the transaction; the locked block re-checks that
       # the login and its invitation are still the ones Clerk closed.
       closed = prepare_clerk!(current_pending_login)
@@ -78,9 +79,46 @@ module EmployeeLinks
       return result unless @delivery == "email"
 
       result.with(email_status: InviteEmail.deliver(link: result.link, token: result.token, path: result.path))
+    rescue Invite::EarlierLoginRefused => error
+      error.record_audit!
+      raise
     end
 
     private
+
+    # Every refusal that doesn't depend on Clerk, before Clerk's invitation
+    # or phone sign-up is closed: a refused resend leaves both as they
+    # were. The link and employee are checked first, then the new invite's
+    # routing (run here unlocked; its writes roll back) and its delivery.
+    # The locked run is the one that counts.
+    def check_before_clerk!(employee)
+      @link.reload
+      check_link_state!(employee.reload)
+      check_routing!(employee)
+      check_delivery!(employee)
+    end
+
+    def check_link_state!(employee)
+      raise Error, "Only an open invite can be resent" unless @link.invited?
+      raise Error, "Only active employees can be invited" unless employee.active?
+    end
+
+    # The demo recipient rule Credentials.issue applies to an emailed
+    # invite. It writes nothing when the address may be sent to; a refusal
+    # is recorded once, here, as it would have been there.
+    def check_delivery!(employee)
+      return unless @delivery == "email"
+      return if DemoOutbound.permit?(company: @link.company, email: employee.email, channel: "employee_link_invite")
+
+      raise Error, Company::DEMO_RECIPIENT_REFUSED_MESSAGE
+    end
+
+    def check_routing!(employee)
+      ApplicationRecord.transaction(requires_new: true) do
+        route_login(employee)
+        raise ActiveRecord::Rollback
+      end
+    end
 
     def current_pending_login
       user = User.find_by(id: EmployeeAccountLink.where(id: @link.id).pick(:user_id))

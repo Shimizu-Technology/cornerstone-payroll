@@ -44,15 +44,31 @@ module EmployeeLinks
 
       EmployeeLinks.require_staff!(@actor, @link.company)
       AppUrl.require_live_address!(@link.company)
+      # The link's state, then the new invite's routing and delivery, are
+      # checked before the old sign-up closes or anything is removed from
+      # Clerk, so a refused reset changes nothing.
+      check_before_clerk!(@link.employee)
       pending_id = close_old_sign_up!
       closed = remove_from_clerk!(pending_id)
       result = issue_new_invite!(closed)
       return result unless @delivery == "email"
 
       result.with(email_status: InviteEmail.deliver(link: result.link, token: result.token, path: result.path))
+    rescue Invite::EarlierLoginRefused => error
+      error.record_audit!
+      raise
     end
 
     private
+
+    # The checks lock_link_and_login! makes, in its order, read here without
+    # a lock (each runs again under the locks).
+    def check_link_state!(employee)
+      raise Error, "Only an open invite can be reset" unless @link.invited?
+      raise Error, BOUND if @link.user && !pending_sign_up?(@link.user)
+      raise Error, "Only active employees can be invited" unless employee.active?
+      raise Error, "The employee app isn't turned on for this company" unless @link.portal_enabled?
+    end
 
     # Phase 1. Returns the pending login's id (nil when the link has none).
     def close_old_sign_up!
