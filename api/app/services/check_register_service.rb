@@ -161,11 +161,12 @@ class CheckRegisterService
       issuance_method: check.caught_up? ? "catch_up" : "payment_confirmation",
       issuance_reference: paid ? check.confirmation_number : nil,
       previous_check_numbers: [],
-      issued_outside_app: check.issued_outside_app?
+      issued_outside_app: check.issued_outside_app?,
+      check_type: check.check_type
     )
   end
 
-  def build_row(source:, source_type:, payee:, amount:, register_date:, planned_on:, printed_on:, issued_on:, issued_by:, issuance_method:, issuance_reference:, previous_check_numbers:, issued_outside_app: false)
+  def build_row(source:, source_type:, payee:, amount:, register_date:, planned_on:, printed_on:, issued_on:, issued_by:, issuance_method:, issuance_reference:, previous_check_numbers:, issued_outside_app: false, check_type: nil)
     reconciliation_event = source.check_reconciliation_events
       .select { |event| event.check_number == source.check_number }
       .max_by { |event| [ event.created_at, event.id ] }
@@ -175,6 +176,9 @@ class CheckRegisterService
     {
       source_type: source_type,
       source_id: source.id,
+      # The other payment's type (grt, vendor, ...), so the register can say
+      # "GRT" rather than "Other payment"; nil for a paycheck.
+      check_type: check_type,
       pay_period_id: source.pay_period_id,
       check_number: source.check_number,
       previous_check_numbers: previous_check_numbers,

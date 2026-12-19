@@ -38,6 +38,12 @@ vi.mock('@/services/api', () => ({
   },
 }));
 
+const authMocks = vi.hoisted(() => ({ capabilities: new Set<string>() }));
+vi.mock('@/contexts/AuthContext', () => ({
+  // No signed-in user (null) unless a test grants capabilities, as before this mock.
+  useOptionalAuth: () => (authMocks.capabilities.size > 0 ? { hasCapability: (capability: string) => authMocks.capabilities.has(capability) } : null),
+}));
+
 const pdfMocks = vi.hoisted(() => ({ getDocument: vi.fn(), getPage: vi.fn(), destroy: vi.fn(), cancel: vi.fn() }));
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({ GlobalWorkerOptions: { workerSrc: '' }, getDocument: pdfMocks.getDocument }));
 
@@ -197,7 +203,7 @@ describe('UnifiedCheckPrintDialog', () => {
   describe('payment release hold', () => {
     const UNSEALED = 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.';
     const STALE = 'Time changed after this payroll was committed. Record an approved late-correction plan that pays the change through one later payroll before releasing payment.';
-    const UNSEALED_WORDS = /committed without a saved time record for its hours.*Ask an administrator to review those hours\. Printing can resume once the hold is cleared\./;
+    const UNSEALED_WORDS = /committed without a saved time record for its hours.*No one can clear this hold in the app, administrators included: contact support and give them this pay run’?'?s pay date\. Printing can resume once the hold is cleared\./;
     const paycheck = (id: number, reason: string | null, overrides: Partial<CheckPrintQueueResponse['items'][number]> = {}) => ({
       ...queue.items[0], key: `payroll_item:${id}`, source_id: id, check_number: String(4100 + id), payee: `Demo Worker ${id}`,
       eligible: reason === null, disabled_reason: reason, ...overrides,
@@ -251,9 +257,43 @@ describe('UnifiedCheckPrintDialog', () => {
       apiMocks.printQueue.mockResolvedValue(heldQueue(STALE));
       renderDialog();
       await screen.findByText('Demo Worker 8');
-      const banner = expectHeldButtons(/changed time after this payroll was committed.*approved late-correction plan.*Printing can resume once the hold is cleared/,
+      const banner = expectHeldButtons(/changed time after this payroll was committed.*An Organization Admin clears it by opening the pay run and recording an approved late-correction plan.*Printing can resume once the hold is cleared/,
         'Printing is paused: payment is on hold for 2 paychecks', 'Select all checks (0 of 2 can print)');
       expect(within(banner).getByText(`Payroll's note: ${STALE}`)).toBeTruthy();
+      // A way forward: a link to the pay run, where the plan is recorded.
+      expect(within(banner).getByRole('link', { name: 'Go to the pay run to clear the hold' }).getAttribute('href')).toBe('/pay-periods/9');
+    });
+
+    it('tells someone who can clear a time-changed hold that they can, rather than to ask an admin', async () => {
+      authMocks.capabilities = new Set(['approve_late_time_correction']);
+      try {
+        apiMocks.printQueue.mockResolvedValue(heldQueue(STALE));
+        const onOpenChange = vi.fn();
+        renderDialog({ onOpenChange });
+        await screen.findByText('Demo Worker 8');
+        const banner = screen.getByRole('alert', { name: 'Printing is paused: payment is on hold for 2 paychecks' });
+        expect(within(banner).getByText(/You can clear it: open the pay run and record an approved late-correction plan there/)).toBeTruthy();
+        expect(within(banner).queryByText(/Ask an administrator|An Organization Admin clears it/)).toBeNull();
+        fireEvent.click(within(banner).getByRole('link', { name: 'Go to the pay run to clear the hold' }));
+        expect(onOpenChange).toHaveBeenCalledWith(false);
+      } finally {
+        authMocks.capabilities = new Set();
+      }
+    });
+
+    it('never sends an admin to ask an admin about a hold no one can clear in the app', async () => {
+      authMocks.capabilities = new Set(['approve_late_time_correction']);
+      try {
+        apiMocks.printQueue.mockResolvedValue(heldQueue(UNSEALED));
+        renderDialog();
+        await screen.findByText('Demo Worker 8');
+        const banner = screen.getByRole('alert', { name: 'Printing is paused: payment is on hold for 2 paychecks' });
+        expect(within(banner).getByText(UNSEALED_WORDS)).toBeTruthy();
+        expect(within(banner).queryByText(/Ask an administrator/)).toBeNull();
+        expect(within(banner).queryByRole('link', { name: /clear the hold/ })).toBeNull();
+      } finally {
+        authMocks.capabilities = new Set();
+      }
     });
 
     it('says 1 paycheck for a single held paycheck', async () => {

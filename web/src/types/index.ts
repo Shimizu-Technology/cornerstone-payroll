@@ -2936,6 +2936,8 @@ export interface CheckReconciliationEvent {
 export interface CheckRegisterRow {
   source_type: CheckRegisterSourceType;
   source_id: number;
+  /** The payment's type for an other payment (GRT, vendor, ...); null for a paycheck. */
+  check_type?: NonEmployeeCheckType | null;
   pay_period_id: number | null;
   check_number: string;
   previous_check_numbers: string[];

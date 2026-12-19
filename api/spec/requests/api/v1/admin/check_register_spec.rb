@@ -53,6 +53,15 @@ RSpec.describe "Api::V1::Admin::CheckRegister", type: :request do
     expect(register.dig("summary", "outstanding_count")).to eq(2)
   end
 
+  it "names each other payment's type, so a GRT check isn't shown as just another payment" do
+    other_payment.update_columns(check_type: "grt")
+    get "/api/v1/admin/check_register", headers:, params: { from: "2026-08-01", to: "2026-08-31" }
+
+    rows = response.parsed_body.dig("check_register", "rows").index_by { |row| row.fetch("check_number") }
+    expect(rows.fetch("8201")).to include("source_type" => "non_employee_check", "check_type" => "grt")
+    expect(rows.fetch("8200")).to include("source_type" => "payroll_item", "check_type" => nil)
+  end
+
   it "records clearing evidence and writes a human-readable audit event" do
     expect {
       post "/api/v1/admin/check_register/events", headers:, params: {

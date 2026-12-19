@@ -63,6 +63,16 @@ class NonEmployeeCheckListQuery
       WHERE supersessions.non_employee_check_id = non_employee_checks.id)
   SQL
 
+  # The payment's date for filtering and ordering: its payment date, or the
+  # Guam calendar day it was saved on, the same rule as the check register and
+  # NonEmployeeCheck#effective_payment_date. created_at is stored in UTC, so a
+  # plain DATE(created_at) would put a payment saved before 10 AM in Guam on
+  # the previous day.
+  LIST_DATE_SQL = <<~SQL.squish
+    COALESCE(non_employee_checks.payment_date,
+      (non_employee_checks.created_at AT TIME ZONE 'UTC' AT TIME ZONE '#{PayrollBusinessClock::TIME_ZONE}')::date)
+  SQL
+
   attr_reader :page, :per_page
 
   def initialize(company_id:, params:)
@@ -87,13 +97,13 @@ class NonEmployeeCheckListQuery
       checks = checks.where(tax_year: @params[:tax_year]) if @params[:tax_year].present?
       checks = checks.where(tax_quarter: @params[:tax_quarter]) if @params[:tax_quarter].present?
       checks = checks.where(tax_month: @params[:tax_month]) if @params[:tax_month].present?
-      checks = checks.where("COALESCE(payment_date, DATE(created_at)) >= ?", date_param(:from)) if @params[:from].present?
-      checks = checks.where("COALESCE(payment_date, DATE(created_at)) <= ?", date_param(:to)) if @params[:to].present?
+      checks = checks.where("#{LIST_DATE_SQL} >= ?", date_param(:from)) if @params[:from].present?
+      checks = checks.where("#{LIST_DATE_SQL} <= ?", date_param(:to)) if @params[:to].present?
       checks = checks.active if @params[:active] == "true"
       checks = checks.where(issued_outside_app: true) if @params[:issued_outside_app] == "true"
       checks = filter_status(checks)
       checks = search(checks)
-      checks.order(Arel.sql("COALESCE(non_employee_checks.payment_date, DATE(non_employee_checks.created_at)) DESC"),
+      checks.order(Arel.sql("#{LIST_DATE_SQL} DESC"),
         created_at: :desc, id: :desc)
     end
   end

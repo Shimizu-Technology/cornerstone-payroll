@@ -132,6 +132,14 @@ function W9Link({ token }: { token: string }) {
   const [request, setRequest] = useState<PublicW9Request>();
   const [step, setStep] = useState<Step>('verify');
   const [otpSent, setOtpSent] = useState(false);
+  // "Send code" disappears once a code is sent: move focus to the code field
+  // that replaces it, rather than letting it fall to the page.
+  const otpCodeRef = useRef<HTMLInputElement>(null);
+  const otpWasSent = useRef(otpSent);
+  useEffect(() => {
+    if (otpSent && !otpWasSent.current) otpCodeRef.current?.focus();
+    otpWasSent.current = otpSent;
+  }, [otpSent]);
   const [otpCode, setOtpCode] = useState('');
   const [sessionToken, setSessionToken] = useState('');
   const [form, setForm] = useState<W9EntryInput>(initialForm);
@@ -370,6 +378,7 @@ function W9Link({ token }: { token: string }) {
                     Check the inbox this link was sent to. The newest code works for 10 minutes.
                   </p>
                   <Input
+                    ref={otpCodeRef}
                     label="6-digit verification code"
                     name="code"
                     inputMode="numeric"

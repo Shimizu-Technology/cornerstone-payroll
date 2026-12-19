@@ -11,7 +11,8 @@ import { ChecksPayments } from './ChecksPayments';
 // The Payments list and a linked payment against requests that answer late,
 // fail, or change what the list holds. Fictional demo payments only.
 const fetchMock = vi.fn<(url: string, options?: RequestInit) => Promise<Response>>();
-vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: 7, activeOrganizationId: 1 }) }));
+const companyState = vi.hoisted(() => ({ id: 7 }));
+vi.mock('@/contexts/CompanyContext', () => ({ useCompany: () => ({ activeCompanyId: companyState.id, activeOrganizationId: 1 }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuth: () => ({ hasCapability: () => false }) }));
 vi.mock('@/components/checks/CheckRegister', () => ({ CheckRegister: () => <p>Register body</p> }));
 vi.mock('@/components/payroll/PayrollLiabilityCenter', () => ({
@@ -49,7 +50,7 @@ beforeEach(() => {
   });
   vi.stubGlobal('fetch', fetchMock);
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); companyState.id = 7; });
 
 const isList = (url: URL) => url.pathname.endsWith('/admin/non_employee_checks');
 const listCalls = () => calls.filter(({ url, method }) => method === 'GET' && isList(url));
@@ -259,4 +260,89 @@ it('keeps the latest Taxes owed when an earlier load answers last', async () => 
   await act(async () => { first.resolve(json({ payroll_liability_center: { company_id: 7, as_of: '2026-12-01', obligations: [], payments: [], totals: {} } })); });
   expect(screen.getByText('Taxes owed as of 2026-12-19')).toBeTruthy();
   expect(screen.queryByText('Taxes owed as of 2026-12-01')).toBeNull();
+});
+
+it('offers a retry in place when the list fails to load, and never shows an old count or total as current', async () => {
+  let fail = false;
+  handler = (url) => {
+    if (!isList(url)) return undefined;
+    if (fail) return json({ error: 'Service unavailable' }, 503);
+    const page = Number(url.searchParams.get('page'));
+    return json(listBody([payment(page, page === 2 ? 'Island Freight Demo' : 'Harbor Supply Demo')], { page, totalPages: 2, count: 26 }));
+  };
+  const user = userEvent.setup();
+  renderPage();
+  await screen.findByText('Harbor Supply Demo');
+  expect(screen.getByText(/26 payments/)).toBeTruthy();
+
+  fail = true;
+  await user.click(screen.getByRole('button', { name: /Older/ }));
+  const problem = await screen.findByText(/The payments list didn’t load, so what’s below may be out of date/);
+  expect(screen.queryByText(/26 payments/)).toBeNull();
+  expect(screen.getByText('Count and total not available until the list loads.')).toBeTruthy();
+
+  fail = false;
+  await user.click(within(problem.parentElement as HTMLElement).getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('Island Freight Demo')).toBeTruthy();
+  expect(screen.getByText(/26 payments/)).toBeTruthy();
+  expect(screen.queryByText(/didn’t load/)).toBeNull();
+});
+
+it('says nothing was found only when the list actually loaded empty', async () => {
+  let fail = true;
+  handler = (url) => {
+    if (!isList(url)) return undefined;
+    return fail ? json({ error: 'Service unavailable' }, 503) : json(listBody([]));
+  };
+  const user = userEvent.setup();
+  renderPage();
+  const problem = await screen.findByText(/The payments list didn’t load/);
+  expect(screen.queryByText('No payments found.')).toBeNull();
+  expect(screen.queryByText('0 payments')).toBeNull();
+  fail = false;
+  await user.click(within(problem.parentElement as HTMLElement).getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('No payments found.')).toBeTruthy();
+});
+
+it('warns with Refresh the list when the reload after a void fails', async () => {
+  let voided = false;
+  const draft = payment(3, 'Harbor Supply Demo');
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/non_employee_checks/3/void_check') && options?.method === 'POST') {
+      voided = true;
+      return json({ non_employee_check: { ...draft, voided: true, list_status: 'voided' } });
+    }
+    if (isList(url)) return voided ? json({ error: 'Service unavailable' }, 503) : json(listBody([draft]));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage();
+  await screen.findByText('Harbor Supply Demo');
+  await user.click(screen.getByRole('button', { name: 'Void' }));
+  await user.type(screen.getByPlaceholderText('Void reason'), 'Spoiled');
+  await user.click(screen.getByRole('button', { name: 'Confirm' }));
+  expect(await screen.findByText(/The change was saved, but the list and totals didn’t refresh/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Refresh the list' })).toBeTruthy();
+});
+
+it('drops a payments CSV that answers after the client changed', async () => {
+  const exported = deferred();
+  handler = (url) => {
+    if (url.pathname.endsWith('/non_employee_checks/export')) return exported.promise;
+    if (isList(url)) return json(listBody([payment(1, 'Harbor Supply Demo')]));
+    return undefined;
+  };
+  const createObjectURL = vi.fn(() => 'blob:x');
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: () => undefined }));
+  const user = userEvent.setup();
+  const view = renderPage();
+  await screen.findByText('Harbor Supply Demo');
+  await user.click(screen.getByRole('button', { name: /Export CSV/ }));
+  await waitFor(() => expect(calls.some(({ url }) => url.pathname.endsWith('/non_employee_checks/export'))).toBe(true));
+
+  companyState.id = 8;
+  view.rerender(<MemoryRouter initialEntries={['/checks-payments']}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+  await act(async () => { exported.resolve(new Response('a,b\n', { status: 200, headers: { 'Content-Type': 'text/csv' } })); });
+  await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+  expect(createObjectURL).not.toHaveBeenCalled();
 });

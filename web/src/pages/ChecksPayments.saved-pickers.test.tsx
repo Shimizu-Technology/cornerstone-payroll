@@ -235,6 +235,12 @@ describe('ChecksPayments saved payee and template pickers', () => {
     await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Replace' }));
     await waitFor(() => expect(textbox('Memo').value).toBe('GRT November 2026'));
     expect(textbox('Payable to').value).toBe('Treasurer of Guam');
+    // Focus comes back to the picker, but its list stays closed over the filled fields.
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await new Promise((done) => setTimeout(done, 200));
+    expect(document.activeElement).toBe(picker());
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(picker().getAttribute('aria-expanded')).toBe('false');
   });
 
   it('moves the template memo with the period until the memo is edited', async () => {
