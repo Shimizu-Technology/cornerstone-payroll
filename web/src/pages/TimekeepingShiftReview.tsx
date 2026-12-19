@@ -1508,7 +1508,13 @@ function TimekeepingShiftReviewContent({
           aria-labelledby={showReportTab ? 'timekeeping-tab-review' : undefined}
           className="space-y-5"
         >
-      {cutoffApi && <TimekeepingCutoffPanel cutoffApi={cutoffApi} refreshToken={cutoffRefreshToken} />}
+      {cutoffApi && (
+        <TimekeepingCutoffPanel
+          cutoffApi={cutoffApi}
+          enabled={workspace === null ? false : workspace.cutoff_controls_enabled}
+          refreshToken={cutoffRefreshToken}
+        />
+      )}
 
       {/* Page-level error/conflict alerts when drawer is closed */}
       {!drawerOpen && error && <Alert tone="error">{error}</Alert>}

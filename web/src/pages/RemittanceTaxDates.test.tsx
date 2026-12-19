@@ -29,7 +29,7 @@ vi.mock('@/components/checks/CheckRegister', () => ({ CheckRegister: () => null 
 const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
 const centerBody = (companyId: number) => ({
   payroll_liability_center: {
-    company_id: companyId, obligations: [], payments: [],
+    company_id: companyId, remittance_estimates_enabled: true, obligations: [], payments: [],
     totals: { calculated_amount: companyId, prepared_amount: 0, paid_amount: 0, outstanding_amount: companyId, overdue_count: 0 },
   },
 });

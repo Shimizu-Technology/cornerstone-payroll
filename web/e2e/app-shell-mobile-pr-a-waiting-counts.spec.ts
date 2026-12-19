@@ -62,7 +62,7 @@ async function mockWaitingCounts(page: Page): Promise<void> {
       approved_count: shifts.filter((s) => s.current_review_status === 'approved').length,
       denied_count: 0, needs_correction_count: 0, exceptions_count: 0, overtime_flagged_count: 0,
     },
-    shifts, review_batches_available: true, can_correct_locked_time: true, pagination: { next_cursor: null },
+    shifts, review_batches_available: true, cutoff_controls_enabled: true, can_correct_locked_time: true, pagination: { next_cursor: null },
   }));
   await reply('**/api/v1/admin/timekeeping_reviews/batches', () => ({ batches: [] }));
   await reply('**/api/v1/admin/timekeeping_reviews/shifts/201/decisions', () => ({

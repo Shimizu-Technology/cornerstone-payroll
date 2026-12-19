@@ -17,12 +17,15 @@ RSpec.describe "Saved payee writes running at the same time", :postgres_concurre
   let!(:second_user) { create(:user, company: company, organization: company.organization, role: "admin") }
 
   before do
-    allow_any_instance_of(Api::V1::Admin::CheckPayeesController).to receive(:current_company_id).and_return(company.id)
-    allow_any_instance_of(Api::V1::Admin::CheckPayeesController).to receive(:current_user).and_return(second_user)
+    [ Api::V1::Admin::CheckPayeesController, Api::V1::Admin::CheckPaymentTemplatesController ].each do |controller|
+      allow_any_instance_of(controller).to receive(:current_company_id).and_return(company.id)
+      allow_any_instance_of(controller).to receive(:current_user).and_return(second_user)
+    end
   end
 
   after do
     NonEmployeeCheck.where(company: company).delete_all
+    CheckPaymentTemplate.where(company: company).delete_all
     CheckPayee.where(company: company).delete_all
     with_audit_log_owner_escape_hatch { AuditLog.where(company: company).delete_all }
     first_user.delete
@@ -81,7 +84,8 @@ RSpec.describe "Saved payee writes running at the same time", :postgres_concurre
     # The seeder now holds the company lock and has read the known names.
     Timeout.timeout(10) { after_snapshot.pop }
 
-    rename_thread = start_request(:patch, "/api/v1/admin/check_payees/#{other.id}", check_payee: { name: "island supply" })
+    rename_thread = start_request(:patch, "/api/v1/admin/check_payees/#{other.id}",
+      check_payee: { name: "island supply", lock_version: other.lock_version })
     wait_until_blocked_by(pid, rename_thread)
     expect(rename_thread).to be_alive
 
@@ -153,6 +157,52 @@ RSpec.describe "Saved payee writes running at the same time", :postgres_concurre
     expect(CheckPayee.where(company: company).pluck(:name)).to eq([ "Island Supply" ])
   ensure
     seeder_thread&.join(10)
+  end
+
+  it "refuses the second of two concurrent payee edits with 409 and returns the first edit's saved payee" do
+    payee = CheckPayee.create!(company: company, name: "Harbor Vendor", default_check_type: "vendor",
+      created_by_user: first_user, updated_by_user: first_user)
+
+    response = request_while_company_locked(:patch, "/api/v1/admin/check_payees/#{payee.id}",
+      check_payee: { name: "Harbor Vendor (Second)", default_check_type: "other", lock_version: payee.lock_version }) do
+      payee.update!(name: "Harbor Vendor (First)", default_check_type: "grt", updated_by_user: first_user)
+    end
+
+    expect(response).to have_http_status(:conflict), response.body
+    expect(response.parsed_body).to include("code" => "stale_object")
+    expect(response.parsed_body["check_payee"]).to include(
+      "id" => payee.id,
+      "name" => "Harbor Vendor (First)",
+      "default_check_type" => "grt",
+      "lock_version" => 1
+    )
+    expect(payee.reload).to have_attributes(name: "Harbor Vendor (First)", default_check_type: "grt", lock_version: 1)
+    expect(AuditLog.where(company: company, action: "check_payees.updated", record_id: payee.id)).to be_empty
+  end
+
+  it "refuses the second of two concurrent template edits with 409 and returns the first edit's saved template" do
+    payee = CheckPayee.create!(company: company, name: "Treasurer of Guam", default_check_type: "grt",
+      created_by_user: first_user, updated_by_user: first_user)
+    template = CheckPaymentTemplate.create!(company: company, check_payee: payee, name: "GRT monthly",
+      check_type: "grt", payment_period_type: "month", memo_pattern: "{Month} {Year} GRT",
+      default_description: "Gross receipts tax", created_by_user: first_user, updated_by_user: first_user)
+
+    response = request_while_company_locked(:patch, "/api/v1/admin/check_payment_templates/#{template.id}",
+      check_payment_template: { name: "GRT monthly (Second)", memo_pattern: "Second {Month} {Year}",
+        lock_version: template.lock_version }) do
+      template.update!(name: "GRT monthly (First)", memo_pattern: "First {Month} {Year}", updated_by_user: first_user)
+    end
+
+    expect(response).to have_http_status(:conflict), response.body
+    expect(response.parsed_body).to include("code" => "stale_object")
+    expect(response.parsed_body["check_payment_template"]).to include(
+      "id" => template.id,
+      "name" => "GRT monthly (First)",
+      "memo_pattern" => "First {Month} {Year}",
+      "lock_version" => 1
+    )
+    expect(template.reload).to have_attributes(name: "GRT monthly (First)", memo_pattern: "First {Month} {Year}", lock_version: 1)
+    expect(AuditLog.where(company: company, action: "check_payment_templates.updated", record_id: template.id)).to be_empty
   end
 
   # Runs the request on its own connection while this connection holds the

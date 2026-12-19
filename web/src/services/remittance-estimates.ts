@@ -1,4 +1,4 @@
-import api, { ApiError } from '@/services/api';
+import api from '@/services/api';
 
 interface Evidence {
   state: 'verified' | 'attested' | 'unverified';
@@ -74,13 +74,8 @@ export interface RemittanceEstimates {
 }
 
 export async function getRemittanceEstimates(companyId: number, signal: AbortSignal, page: number) {
-  try {
-    const response = await api.get<{ remittance_estimates: RemittanceEstimates }>(
-      '/admin/payroll_liability_center/estimates', { page }, { companyId, signal, notifyMaintenance: false },
-    );
-    return response.remittance_estimates;
-  } catch (error) {
-    if (error instanceof ApiError && [403, 404].includes(error.status)) return null;
-    throw error;
-  }
+  const response = await api.get<{ remittance_estimates: RemittanceEstimates }>(
+    '/admin/payroll_liability_center/estimates', { page }, { companyId, signal, notifyMaintenance: false },
+  );
+  return response.remittance_estimates;
 }

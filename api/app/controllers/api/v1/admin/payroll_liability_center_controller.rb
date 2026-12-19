@@ -128,7 +128,21 @@ module Api
         end
 
         def center_payload
-          PayrollLiabilityCenterService.new(company: current_company, include_due_date_provenance: true).call
+          PayrollLiabilityCenterService.new(company: current_company, include_due_date_provenance: true).call.merge(
+            remittance_estimates_enabled: remittance_estimates_enabled?,
+            remittance_recording_enabled: remittance_recording_enabled?
+          )
+        end
+
+        def remittance_estimates_enabled?
+          !Current.view_as_grant && ModuleSwitch.on?(current_company, RemittanceEstimateReadiness::KEY)
+        end
+
+        def remittance_recording_enabled?
+          return false unless current_company
+
+          ModuleSwitch.on?(current_company, RemittanceSettlement::SWITCH_KEY) ||
+            RemittanceSettlement.current.where(company_id: current_company.id).unapplied.exists?
         end
 
         def active_obligation_exists?(period, authority)

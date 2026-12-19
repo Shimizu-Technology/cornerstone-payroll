@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '@/services/api';
-import { savedPayeeError } from '@/services/check-payees';
+import { savedPayeeError, stalePayeeFromError, staleTemplateFromError } from '@/services/check-payees';
 import { defaultTemplatePeriod, memoPatternProblem, periodLabel, renderMemoPattern } from './savedPayeeLabels';
 
 describe('saved payee helpers', () => {
@@ -25,10 +25,17 @@ describe('saved payee helpers', () => {
   });
 
   it('turns refusals into inline messages', () => {
-    expect(savedPayeeError(new ApiError('x', 409, undefined, { code: 'organization_changed' }))).toMatchObject({ needsRefresh: true });
+    expect(savedPayeeError(new ApiError('x', 409, undefined, { code: 'organization_changed' }))).toMatchObject({ needsRefresh: true, code: 'organization_changed' });
+    expect(savedPayeeError(new ApiError('x', 409, undefined, { code: 'stale_object', error: 'Someone else changed this saved payee.' })))
+      .toMatchObject({ needsRefresh: true, code: 'stale_object', message: 'Someone else changed this saved payee.' });
+    expect(savedPayeeError(new ApiError('x', 422, undefined, { code: 'lock_version_required', errors: ['Refresh and try again.'] })))
+      .toMatchObject({ needsRefresh: true, code: 'lock_version_required', message: 'Refresh and try again.' });
     expect(savedPayeeError(new ApiError('x', 422, undefined, { errors: ['Name can\'t be blank'] })))
       .toEqual({ message: 'Name can\'t be blank', needsRefresh: false, validation: ['Name can\'t be blank'] });
     expect(savedPayeeError(new ApiError('Saved payee not found', 404, undefined, { error: 'Saved payee not found' }))).toMatchObject({ needsRefresh: true });
     expect(savedPayeeError(new Error('offline')).message).toBe('offline');
+    expect(stalePayeeFromError(new ApiError('x', 409, undefined, { code: 'stale_object', check_payee: { id: 2, name: 'A' } }))).toMatchObject({ id: 2, name: 'A' });
+    expect(stalePayeeFromError(new ApiError('x', 409, undefined, { code: 'organization_changed' }))).toBeNull();
+    expect(staleTemplateFromError(new ApiError('x', 409, undefined, { code: 'stale_object', check_payment_template: { id: 10, name: 'T' } }))).toMatchObject({ id: 10, name: 'T' });
   });
 });

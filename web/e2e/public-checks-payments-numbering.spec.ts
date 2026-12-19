@@ -39,6 +39,7 @@ const register = {
 };
 const liabilities = {
   company_id: 1, as_of: '2026-12-18',
+  remittance_estimates_enabled: false, remittance_recording_enabled: false,
   totals: { calculated_amount: 412.4, prepared_amount: 0, paid_amount: 0, outstanding_amount: 412.4, unreserved_amount: 412.4, overdue_count: 0 },
   obligations: [{
     key: 'drt-1', pay_period_id: 5, authority: 'Guam Department of Revenue and Taxation', liability_date: '2026-12-05',

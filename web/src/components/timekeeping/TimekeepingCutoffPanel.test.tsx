@@ -84,7 +84,7 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     expect(screen.getByText('Moved by an admin')).toBeTruthy();
   });
 
-  it('hides controls from managers and shows nothing while the switch is off', async () => {
+  it('hides controls from managers, skips fetching while the switch is off, and shows a real 404 error when on', async () => {
     const managerView = workspace({ can_manage: false });
     managerView.cutoff = { ...managerView.cutoff!, window: undefined, history: undefined, can_change: undefined };
     render(<TimekeepingCutoffPanel cutoffApi={apiWith(managerView)} />);
@@ -93,9 +93,22 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     cleanup();
 
     const off = apiWith(new ApiError('Cutoff notices are switched off for this company.', 404));
-    const { container } = render(<TimekeepingCutoffPanel cutoffApi={off} />);
-    await waitFor(() => expect(off.get).toHaveBeenCalled());
+    const { container, rerender } = render(<TimekeepingCutoffPanel cutoffApi={off} enabled={false} refreshToken={0} />);
+    rerender(<TimekeepingCutoffPanel cutoffApi={off} enabled={false} refreshToken={1} />);
+    expect(off.get).not.toHaveBeenCalled();
     expect(container.textContent).toBe('');
+    cleanup();
+
+    const real404 = apiWith(new ApiError('Cutoff notices are switched off for this company.', 404));
+    render(<TimekeepingCutoffPanel cutoffApi={real404} enabled />);
+    expect(await screen.findByText('Cutoff notices are switched off for this company.')).toBeTruthy();
+    expect(real404.get).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const legacy404 = apiWith(new ApiError('Cutoff notices are switched off for this company.', 404));
+    const legacyView = render(<TimekeepingCutoffPanel cutoffApi={legacy404} />);
+    await waitFor(() => expect(legacy404.get).toHaveBeenCalledTimes(1));
+    expect(legacyView.container.textContent).toBe('');
   });
 
   it('counts the whole company for operators and the review scope for everyone else', async () => {
@@ -252,6 +265,44 @@ describe('TimekeepingCutoffPanel (#879)', () => {
     await act(async () => {});
     expect(pendingText()).toContain('3 shifts');
     expect(screen.queryByText('Network down')).toBeNull();
+  });
+
+  it('clears the stale card and shows an error when a silent refresh returns 404', async () => {
+    const api = apiWith(withCount(3));
+    const { rerender } = render(<TimekeepingCutoffPanel cutoffApi={api} enabled refreshToken={0} />);
+    await screen.findByText('Time cutoff');
+    api.get.mockRejectedValueOnce(new ApiError('Cutoff notices are switched off for this company.', 404));
+    rerender(<TimekeepingCutoffPanel cutoffApi={api} enabled refreshToken={1} />);
+    expect(await screen.findByText('Cutoff notices are switched off for this company.')).toBeTruthy();
+    expect(screen.queryByText('Time cutoff')).toBeNull();
+  });
+
+  it('does not reload after disabling the panel even when in-flight acknowledge or change hits 409', async () => {
+    let rejectAck!: (error: Error) => void;
+    const api = apiWith(workspace());
+    api.acknowledge.mockReturnValueOnce(new Promise((_, reject) => { rejectAck = reject; }));
+    const { rerender } = render(<TimekeepingCutoffPanel cutoffApi={api} enabled />);
+    await screen.findByText('Time cutoff');
+    expect(api.get).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
+    rerender(<TimekeepingCutoffPanel cutoffApi={api} enabled={false} />);
+    await act(async () => { rejectAck(new ApiError('Notice changed', 409)); });
+    expect(api.get).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    let rejectChange!: (error: Error) => void;
+    const api2 = apiWith(workspace());
+    api2.change.mockReturnValueOnce(new Promise((_, reject) => { rejectChange = reject; }));
+    const view = render(<TimekeepingCutoffPanel cutoffApi={api2} enabled />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Move cutoff' }));
+    const form = screen.getByRole('form', { name: 'Move cutoff' });
+    fireEvent.change(within(form).getByLabelText('New cutoff (Pacific/Guam)'), { target: { value: '2026-12-18T09:00' } });
+    fireEvent.change(within(form).getByLabelText('Reason'), { target: { value: 'Holiday week' } });
+    fireEvent.click(within(form).getByRole('button', { name: 'Save' }));
+    view.rerender(<TimekeepingCutoffPanel cutoffApi={api2} enabled={false} />);
+    await act(async () => { rejectChange(new ApiError('Cutoff changed', 409)); });
+    expect(api2.get).toHaveBeenCalledTimes(1);
   });
 
   it('waits for an open cutoff form to close before it refreshes', async () => {

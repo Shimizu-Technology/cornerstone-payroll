@@ -135,15 +135,53 @@ RSpec.describe LocalProd::DemoGuards do
       FileUtils.mkdir_p([ data, File.join(home, "pg", "run") ])
       File.write(File.join(home, ".cornerstone-local-prod"), "test home\n")
       File.write(File.join(data, "postgresql.conf"), "port = 55432\n")
-      pid = Process.spawn("bash", "-c", "exec -a 'postgres -D #{data}' sleep 60", out: File::NULL, err: File::NULL)
-      File.write(File.join(data, "postmaster.pid"), "#{pid}\n#{data}\n0\n55432\n")
-      pid
+      # Spawn sleep directly with postgres -D <data> as argv[0] rather than via
+      # `bash -c "exec -a ..."`, which races stage1!'s `ps` check while bash is
+      # mid-execve (ps falls back to `(bash)`/`[bash]` or `(sleep)`/`[sleep]`).
+      @postgres_pid = Process.spawn([ "sleep", "postgres -D #{data}" ], "60", out: File::NULL, err: File::NULL)
+      pidfile = File.join(data, "postmaster.pid")
+      File.write(pidfile, "#{@postgres_pid}\n#{data}\n0\n55432\n")
+      wait_for_fake_postgres!(@postgres_pid, pidfile)
+      @postgres_pid
     end
 
     after do
-      Process.kill("TERM", postgres)
-      Process.wait(postgres)
+      if @postgres_pid
+        begin
+          Process.kill("TERM", @postgres_pid)
+        rescue Errno::ESRCH
+          # Already exited before teardown.
+        end
+        begin
+          Process.wait(@postgres_pid)
+        rescue Errno::ECHILD
+          # Already reaped during startup readiness check.
+        end
+      end
       FileUtils.rm_rf(home)
+    end
+
+    def wait_for_fake_postgres!(pid, pidfile, timeout: 5.0)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+      last_command = nil
+      loop do
+        if Process.waitpid(pid, Process::WNOHANG)
+          @postgres_pid = nil
+          raise "fake postgres pid #{pid} exited before becoming ready"
+        end
+        lines = File.readlines(pidfile, chomp: true)
+        last_command = LocalProd::ClusterIdentity.command_of(pid)
+        if lines[0].to_s.strip == pid.to_s && lines[1] == data &&
+            lines[3].to_s.strip == LocalProd::ClusterIdentity::PORT.to_s &&
+            LocalProd::ClusterIdentity.alive?(pid) &&
+            last_command.include?("postgres") && last_command.include?("-D #{data}")
+          return
+        end
+        if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+          raise "fake postgres pid #{pid} never reported `postgres -D #{data}` (last command: #{last_command.inspect})"
+        end
+        sleep 0.01
+      end
     end
 
     # A connection that answers the identity queries and records everything
@@ -173,17 +211,21 @@ RSpec.describe LocalProd::DemoGuards do
     end
 
     {
-      "another cluster's server settings" => { settings: ->(t) { [ "/other/pg/data", "55432", "/other/pg/run" ] }, row: ->(t) { t.mirror_row } },
+      "another cluster's server settings" => { settings: ->(t) { [ "/other/pg/data", "55432", "/other/pg/run" ] }, row: ->(t) { t.mirror_row },
+        error: /the server is another cluster/ },
       "a different database on 55432" => { settings: ->(t) { t.mirror_settings },
-        row: ->(t) { [ "cornerstone_decoy", "127.0.0.1", "55432", "cornerstone_owner", "cornerstone_owner", t.send(:data) ] } },
+        row: ->(t) { [ "cornerstone_decoy", "127.0.0.1", "55432", "cornerstone_owner", "cornerstone_owner", t.send(:data) ] },
+        error: /is not this mirror's cornerstone_payroll/ },
       "another owner" => { settings: ->(t) { t.mirror_settings },
-        row: ->(t) { [ "cornerstone_payroll", "127.0.0.1", "55432", "cornerstone_owner", "postgres", t.send(:data) ] } },
+        row: ->(t) { [ "cornerstone_payroll", "127.0.0.1", "55432", "cornerstone_owner", "postgres", t.send(:data) ] },
+        error: /is not this mirror's cornerstone_payroll/ },
       "another host or port" => { settings: ->(t) { t.mirror_settings },
-        row: ->(t) { [ "cornerstone_payroll", "10.0.0.5", "5432", "cornerstone_owner", "cornerstone_owner", t.send(:data) ] } }
+        row: ->(t) { [ "cornerstone_payroll", "10.0.0.5", "5432", "cornerstone_owner", "cornerstone_owner", t.send(:data) ] },
+        error: /is not this mirror's cornerstone_payroll/ }
     }.each do |label, answers|
       it "issues no DDL and no write for #{label}" do
         db = database_double(settings: answers[:settings].call(self), connection_row: answers[:row].call(self))
-        expect { install_with(db) }.to raise_error(described_class::Refused, /cluster identity/)
+        expect { install_with(db) }.to raise_error(described_class::Refused, answers[:error])
         expect_no_writes(db)
       end
     end
