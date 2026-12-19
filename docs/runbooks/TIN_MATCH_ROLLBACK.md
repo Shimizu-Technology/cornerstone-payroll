@@ -63,19 +63,37 @@ Drafts and previews are fine; they aren't filed.
 
 ## Other slice 3 items on rollback
 
-- **TIN replacement notices.** The release emails a contractor when an applied W-9 replaced their TIN, from a job with a recurring sweep (`retry_w9_tin_replaced_notices`). The older API has neither. To find notices still owed after a rollback, list applied replacements without a final outcome:
+- **TIN replacement notices.** The release emails a contractor when an applied W-9 replaced their TIN. The address is the contractor's email at Apply time, kept in the Apply's audit row (`tin_replaced_notice_to`). A job sends it and retries once; the recurring sweep (`retry_w9_tin_replaced_notices`) runs every 15 minutes and tries again once 10 minutes have passed since the last failure, up to 8 attempts in all, for 30 days after the Apply. The older API has neither. To see which notices are still owed after a rollback, list applied replacements that were never delivered, with their age and failure count:
 
   ```sql
-  SELECT a.company_id, a.record_id AS w9_review_id, a.created_at AS applied_at
+  SELECT a.company_id,
+         a.record_id AS w9_review_id,
+         a.created_at AS applied_at,
+         date_trunc('minute', now() - a.created_at) AS age,
+         count(o.id) FILTER (WHERE o.metadata ->> 'outcome' = 'failed') AS failed_attempts,
+         max(o.metadata ->> 'skip_reason') AS skip_reason,
+         CASE
+           WHEN count(o.id) FILTER (WHERE o.metadata ->> 'outcome' = 'skipped') > 0 THEN 'manual outreach (skipped)'
+           WHEN a.created_at <= now() - interval '30 days' THEN 'manual outreach (past 30 days)'
+           WHEN count(o.id) FILTER (WHERE o.metadata ->> 'outcome' = 'failed') >= 8 THEN 'manual outreach (out of attempts)'
+           ELSE 'roll-forward sends it'
+         END AS next_step
   FROM audit_logs a
-  WHERE a.action = 'employee_w9#applied' AND a.metadata ->> 'tin_replaced' = 'true'
-    AND a.created_at > now() - interval '30 days'
-    AND NOT EXISTS (
-      SELECT 1 FROM audit_logs o
-      WHERE o.action = 'employee_w9#tin_replaced_notice' AND o.record_id = a.record_id
-        AND o.metadata ->> 'outcome' IN ('sent', 'captured', 'skipped'))
-  ORDER BY a.company_id, a.created_at;
+  LEFT JOIN audit_logs o
+    ON o.action = 'employee_w9#tin_replaced_notice'
+   AND o.record_type = 'EmployeeW9ReviewRequest'
+   AND o.record_id = a.record_id
+   AND o.company_id = a.company_id
+  WHERE a.action = 'employee_w9#applied'
+    AND a.record_type = 'EmployeeW9ReviewRequest'
+    AND a.metadata ->> 'tin_replaced' = 'true'
+  GROUP BY a.id, a.company_id, a.record_id, a.created_at
+  HAVING count(o.id) FILTER (WHERE o.metadata ->> 'outcome' IN ('sent', 'captured')) = 0
+  ORDER BY next_step, a.company_id, a.created_at;
   ```
 
-  Rolling forward sends them, within 30 days of the Apply. Past that, contact the contractor directly.
+  Read `next_step`:
+  - **roll-forward sends it**: under 30 days old and fewer than 8 failed attempts. Once the current API is back, the sweep sends it within about 15 minutes, to the address recorded at Apply. Nothing to do unless the rollback will outlast the 30 days.
+  - **manual outreach**: the app won't send it. Contact the contractor directly and tell them a W-9 replaced their taxpayer ID on file (never include the TIN). That covers notices past 30 days, ones that failed 8 times, and skipped ones: `no_email` or `invalid_email` (no usable address at Apply), `email_not_sent` (email delivery was off), or `recipient_not_recorded` (an Apply from before the address was kept; the email on file now may not be the contractor's).
+
 - **Client manager reviews.** Both release gates (`hr.form_requests` and `client_portal.manager_app_access`) are off by default. Turn them off before a rollback if they were turned on.

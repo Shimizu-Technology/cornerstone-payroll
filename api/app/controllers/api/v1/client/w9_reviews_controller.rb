@@ -37,7 +37,7 @@ module Api
           render json: { error: "This Form W-9 copy is unavailable." }, status: :service_unavailable
         end
 
-        rescue_from EmployeeProfileIdentity::LinkCheckUnavailable do |error|
+        rescue_from EmployeeProfileIdentity::LinkCheckUnavailable, W9ReviewDecision::Unavailable do |error|
           render json: { error: error.message }, status: :service_unavailable
         end
 

@@ -379,6 +379,11 @@ function ReviewDetail({ audience, companyId, id }: { audience: FormReviewAudienc
                       {review.apply_blocked_reason} You can still open it, or mark it invalid if something is wrong.
                     </Alert>
                   )}
+                  {canApply && review.tin_replacement_unavailable && (
+                    <Alert tone="warning">
+                      Payroll can&apos;t compare this W-9&apos;s taxpayer ID with the one on file right now. If they differ, Apply will stop until it can. Try again later.
+                    </Alert>
+                  )}
                   {canApply && review.tin_replacement && (
                     <fieldset className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm">
                       <legend className="sr-only">Replace the taxpayer ID on file</legend>

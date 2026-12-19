@@ -227,7 +227,10 @@ class EmployeeTaxIdHistory < ApplicationRecord
 
     transaction do
       audit_w9_read!(review, actor, "apply_tin_read")
-      yield read_w9_tin(review.submission, purpose: "w9_apply", unavailable: W9ReviewDecision::Invalid)
+      # A TIN that doesn't verify is refused (422); a key that can't be read
+      # is "try later" (503), since nothing about the W-9 is wrong.
+      yield read_w9_tin(review.submission, purpose: "w9_apply", unavailable: W9ReviewDecision::Invalid,
+        key_unavailable: W9ReviewDecision::Unavailable)
     end
   end
 
@@ -238,7 +241,7 @@ class EmployeeTaxIdHistory < ApplicationRecord
   end
   private_class_method :audit_w9_read!
 
-  def self.read_w9_tin(submission, purpose:, unavailable:)
+  def self.read_w9_tin(submission, purpose:, unavailable:, key_unavailable: unavailable)
     return if submission.applied_for?
 
     Rails.logger.silence do
@@ -253,7 +256,9 @@ class EmployeeTaxIdHistory < ApplicationRecord
         end
       end
     end
-  rescue KeyError, ActiveRecord::Encryption::Errors::Base
+  rescue KeyError
+    raise key_unavailable, "Payroll can't check the taxpayer ID right now, so this W-9 can't be used yet. Try again later."
+  rescue ActiveRecord::Encryption::Errors::Base
     raise unavailable, "The original taxpayer ID could not be verified against the signed W-9."
   end
   private_class_method :read_w9_tin

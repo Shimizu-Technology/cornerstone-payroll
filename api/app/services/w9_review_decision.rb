@@ -4,6 +4,9 @@ class W9ReviewDecision
   class AccessDenied < StandardError; end
   class Conflict < StandardError; end
   class Invalid < StandardError; end
+  # A check Apply needs can't run right now (the TIN fingerprint key can't be
+  # read). Nothing changed; try again later (503).
+  class Unavailable < StandardError; end
 
   # What a client manager sees when a W-9 needs staff to apply it.
   STAFF_REVIEW_ONLY = "Cornerstone will review this one."
@@ -175,13 +178,14 @@ class W9ReviewDecision
       backup_withholding_item2_struck: submission.backup_withholding_item2_struck?,
       w9_on_file: true
     }.merge(replacement ? { tin_replaced: true, previous_tin_last4: replacement[:previous_last4],
-      tin_replacement_reason: replacement[:reason] } : {}))
+      tin_replacement_reason: replacement[:reason] }.merge(W9Notifications::TinReplacedNotice.recipient_metadata(employee)) : {}))
     changed = attrs.keys.select { |field| before_values[field] != attrs[field] }
     ManagerActionVerification.w9_applied!(review: review, actor: @actor, changed_fields: changed.map(&:to_s),
       before_values: before_values.slice(*changed), after_values: attrs.slice(*changed))
-    # The applied audit above (tin_replaced: true) is the durable record that
-    # the contractor's notice is owed; the job sends it, and its recurring
-    # sweep retries any the job missed (W9Notifications::TinReplacedNotice).
+    # The applied audit above (tin_replaced: true, with the recipient
+    # snapshotted) is the durable record that the contractor's notice is
+    # owed; the job sends it, and its recurring sweep retries any the job
+    # missed (W9Notifications::TinReplacedNotice).
     W9Notifications::TinReplacedNotice.enqueue_after_commit(review) if replacement
     record_decision_notifications!(review, event_type: "w9_applied", status_label: "on_file")
   end

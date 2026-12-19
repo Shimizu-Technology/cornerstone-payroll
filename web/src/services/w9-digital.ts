@@ -172,6 +172,8 @@ export interface W9ReviewDetail extends W9ReviewRow {
   /** Present when this W-9's taxpayer ID replaces a different one on file. */
   /** on_file_version: sent back with the confirmation, so it applies only to the TIN shown. */
   tin_replacement?: { current_masked_tin: string; proposed_masked_tin: string; on_file_version: string } | null;
+  /** The TIN fingerprint key can't be read, so the review can't tell whether this W-9 replaces the TIN on file. */
+  tin_replacement_unavailable?: boolean;
   /** IRS TIN Matching result for the current name and TIN (staff only). */
   tin_match_status?: 'match' | 'mismatch' | 'unavailable' | 'not_checked' | 'no_tin';
   can_download_agency_copy: boolean;

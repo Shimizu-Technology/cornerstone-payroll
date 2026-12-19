@@ -83,6 +83,7 @@ export function useScanDownload(audience: 'client' | 'staff', companyId: number)
 
   const reasonPrompt: ReactNode = pending ? (
     <FullCopyReasonForm
+      key={pending.path}
       busy={busy}
       onCancel={() => {
         if (submittingRef.current || pendingRef.current !== pending) return;

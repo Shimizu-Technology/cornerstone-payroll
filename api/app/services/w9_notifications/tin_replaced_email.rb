@@ -9,11 +9,13 @@ module W9Notifications
 
     module_function
 
-    def deliver(employee:, review:)
-      email = employee.email
-      return :skipped unless InviteEmail.delivery_ready?(employee.company, email, CHANNEL)
+    # Sends to `to`, the address snapshotted at Apply
+    # (TinReplacedNotice.recipient_metadata), never the one on file now.
+    def deliver(company:, to:, review:)
+      email = to.to_s.strip
+      return :skipped if skip_reason(company, email)
 
-      brand = EmployeeEmails::Brand.for(employee.company)
+      brand = EmployeeEmails::Brand.for(company)
       message = EmployeeEmails::Message.new(
         brand: brand,
         subject: "Your taxpayer ID on file changed — #{brand.name}",
@@ -26,11 +28,20 @@ module W9Notifications
         preheader: "A Form W-9 replaced the taxpayer ID #{brand.name} has on file for you.",
         ignorable: false
       )
-      InviteEmail.deliver_message(employee.company, message.payload(to: email),
+      InviteEmail.deliver_message(company, message.payload(to: email),
         channel: CHANNEL, idempotency_key: "w9-tin-replaced-#{review.id}")
     rescue StandardError => error
       Rails.logger.warn("[W9Notifications::TinReplacedEmail] Delivery failed: #{error.class}")
       :failed
+    end
+
+    # Why the notice can't be sent to this address, or nil.
+    def skip_reason(company, email)
+      return "no_email" if email.blank?
+      return "invalid_email" unless EmployeeLinks.email_format?(email)
+      return "email_not_sent" unless InviteEmail.delivery_ready?(company, email, CHANNEL)
+
+      nil
     end
   end
 end

@@ -91,6 +91,14 @@ describe('client manager form reviews', () => {
     });
   });
 
+  it("says when the taxpayer ID on file can't be compared right now", async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: { ...w9, tin_replacement: null, tin_replacement_unavailable: true } });
+    renderAt('/companies/7/employees/w9-reviews/31', <W9ReviewsPage audience="client" />, '/companies/:companyId/employees/w9-reviews/:reviewId?');
+
+    expect(await screen.findByText(/can.t compare this W-9.s taxpayer ID with the one on file right now/)).toBeTruthy();
+    expect(screen.queryByRole('checkbox', { name: /new taxpayer ID is right/ })).toBeNull();
+  });
+
   it('hides Apply on a form Cornerstone must review, and says why', async () => {
     vi.mocked(api.get).mockResolvedValue({ data: w4 });
     renderAt('/companies/7/employees/w4-reviews/41', <W4ReviewsPage audience="client" />, '/companies/:companyId/employees/w4-reviews/:reviewId?');

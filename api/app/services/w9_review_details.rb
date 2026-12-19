@@ -46,6 +46,7 @@ class W9ReviewDetails
       apply_blocked_reason: (W9ReviewDecision::STAFF_REVIEW_ONLY if can_review? && !can_apply?),
       can_download_agency_copy: can_download_agency_copy?,
       tin_replacement: tin_replacement,
+      tin_replacement_unavailable: tin_replacement_unavailable?,
       tin_match_status: (TinMatchStatus.for(@employee) if staff_viewer?),
       signed_form_upload_id: @submission.signed_form_upload_id,
       can_download_scan: can_download_scan?,
@@ -100,18 +101,32 @@ class W9ReviewDetails
   # ID on file (W9ApplyGuards). The comparison uses the W-9's keyed
   # fingerprint, never its TIN.
   def tin_replacement
-    return nil unless @review.pending? && !@submission.paper_upload? && !@submission.applied_for?
+    return @tin_replacement if defined?(@tin_replacement)
 
-    current = @employee.form_1099_tin
-    return nil unless current && W9ApplyGuards.replaces_tin?(@employee, @submission)
+    @tin_replacement_unavailable = false
+    @tin_replacement = begin
+      if @review.pending? && !@submission.paper_upload? && !@submission.applied_for?
+        current = @employee.form_1099_tin
+        if current && W9ApplyGuards.replaces_tin?(@employee, @submission)
+          {
+            current_masked_tin: W9TinFingerprint.mask_tin(current[:type].downcase, current[:digits].last(4)),
+            proposed_masked_tin: @submission.masked_tin,
+            on_file_version: W9ApplyGuards.on_file_version(@employee)
+          }
+        end
+      end
+    rescue KeyError
+      # The fingerprint key can't be read, so the review can't tell whether
+      # this W-9 replaces the TIN on file. Staff are told; Apply refuses with
+      # 503 if it does (W9ApplyGuards).
+      @tin_replacement_unavailable = true
+      nil
+    end
+  end
 
-    {
-      current_masked_tin: W9TinFingerprint.mask_tin(current[:type].downcase, current[:digits].last(4)),
-      proposed_masked_tin: @submission.masked_tin,
-      on_file_version: W9ApplyGuards.on_file_version(current[:digits])
-    }
-  rescue KeyError
-    nil
+  def tin_replacement_unavailable?
+    tin_replacement
+    @tin_replacement_unavailable
   end
 
   def flags

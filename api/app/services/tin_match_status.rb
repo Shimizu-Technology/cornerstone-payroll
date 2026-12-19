@@ -69,15 +69,20 @@ module TinMatchStatus
   end
 
   # An opaque version of the worker's current 1099 name and TIN: a hash of
-  # their keyed hashes, never the TIN or the name. Staff read it with the
-  # status and send it back with the result, so a result is recorded only for
-  # the identity they looked up (#record!).
+  # the company, the worker and their keyed hashes, never the TIN or the
+  # name. Staff read it with the status and send it back with the result, so
+  # a result is recorded only for the worker and identity they looked up
+  # (#record!); two contractors with the same name and TIN get different
+  # versions.
   def subject_version(employee)
     subject = subject_for(employee)
     return nil unless subject
 
     keys = keys_for(subject)
-    Digest::SHA256.hexdigest("#{SUBJECT_VERSION_DOMAIN}#{keys.values_at(:tin_type, :tin_fingerprint_key_version, :tin_fingerprint, :name_hash).join(':')}")
+    Digest::SHA256.hexdigest([
+      SUBJECT_VERSION_DOMAIN, employee.company_id, employee.id,
+      *keys.values_at(:tin_type, :tin_fingerprint_key_version, :tin_fingerprint, :name_hash)
+    ].join(":"))
   end
 
   def record!(employee:, actor:, result:, source:, checked_on:, subject_version:, &revalidate_write_access)

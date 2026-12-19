@@ -171,6 +171,18 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     post "/api/v1/admin/w9_reviews/#{review_id}/agency_copy", headers: auth_headers(accountant)
     expect(response).to have_http_status(:forbidden)
 
+    # Without the TIN fingerprint key the review can't tell whether the ITIN
+    # replaces the TIN on file: it says so, and Apply answers try-later (503)
+    # rather than asking for a tick the review couldn't show.
+    allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return(nil)
+    get "/api/v1/admin/w9_reviews/#{review_id}", headers: auth_headers(admin)
+    expect(response).to have_http_status(:ok)
+    expect(response.parsed_body["data"]).to include("tin_replacement" => nil, "tin_replacement_unavailable" => true)
+    post "/api/v1/admin/w9_reviews/#{review_id}/apply", headers: auth_headers(admin)
+    expect(response).to have_http_status(:service_unavailable)
+    expect(response.parsed_body["error"]).to match(/can't check the taxpayer ID right now.*Try again later/)
+    stub_w9_fingerprint_key!
+
     # Admin applies and downloads agency copy containing full original ITIN.
     # The ITIN replaces the TIN on file, so Apply needs a tick and a reason.
     post "/api/v1/admin/w9_reviews/#{review_id}/apply", headers: auth_headers(admin)

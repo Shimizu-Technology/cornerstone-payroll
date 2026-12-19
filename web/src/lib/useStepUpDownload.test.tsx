@@ -85,4 +85,21 @@ describe('useScanDownload', () => {
       '/client/employees/6/signed_form_uploads/92/download', { method: 'POST', body: { reason: 'Agency asked' } },
     ]);
   });
+
+  it('starts a replacing prompt empty, without the earlier scan\'s reason', async () => {
+    vi.mocked(sendDownloadRequest).mockResolvedValueOnce(reasonRequired()).mockResolvedValueOnce(reasonRequired());
+    let scan!: ReturnType<typeof useScanDownload>;
+    function Host() {
+      scan = useScanDownload('client', 7);
+      return <>{scan.reasonPrompt}</>;
+    }
+    render(<Host />);
+
+    act(() => { void scan.download(6, 91); });
+    await userEvent.type(await screen.findByLabelText('Why do you need the full copy?'), 'Reason for the first scan');
+    act(() => { void scan.download(6, 92); });
+
+    await waitFor(() => expect(sendDownloadRequest).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect((screen.getByLabelText('Why do you need the full copy?') as HTMLTextAreaElement).value).toBe(''));
+  });
 });

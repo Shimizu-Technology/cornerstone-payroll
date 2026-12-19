@@ -114,12 +114,12 @@ RSpec.describe W9ApplyGuards do
 
         audit = AuditLog.where(action: "employee_w9#applied", record_id: review.id).sole
         expect(audit.metadata).to include("tin_replaced" => true, "previous_tin_last4" => "1010",
-          "tin_replacement_reason" => "Contractor corrected a typo")
+          "tin_replacement_reason" => "Contractor corrected a typo", "tin_replaced_notice_to" => "jordan@example.test")
         expect(audit.metadata.to_json).not_to include("899432020", "899-43-2020", "899431010")
       end
       perform_enqueued_jobs(only: SendW9TinReplacedNoticeJob)
       expect(W9Notifications::TinReplacedEmail).to have_received(:deliver)
-        .with(employee: contractor, review: kind_of(EmployeeW9ReviewRequest)).once
+        .with(company: company, to: "jordan@example.test", review: kind_of(EmployeeW9ReviewRequest)).once
     end
 
     it "refuses a confirmation given for a TIN on file that changed since the review was opened" do
@@ -155,9 +155,12 @@ RSpec.describe W9ApplyGuards do
         W9ReviewDecision.new(review_request: review, actor: admin)
           .apply!(tin_replacement: { confirmed: true, reason: "Contractor corrected a typo", on_file_version: seen })
       end
-      # The process stops before the job runs: the sweep still finds it.
+      # The process stops before the job runs: the sweep still finds it, once
+      # the job's grace window has passed.
       clear_enqueued_jobs
       notice = W9Notifications::TinReplacedNotice
+      expect(notice.due_review_ids).to eq([])
+      travel(notice::PENDING_GRACE + 1.second)
       expect(notice.due_review_ids).to eq([ review.id ])
 
       expect { notice.deliver_pending!(review.id) }.to raise_error(notice::DeliveryError)
@@ -168,6 +171,7 @@ RSpec.describe W9ApplyGuards do
         expect(notice.due_review_ids).to eq([])
         expect(notice.deliver_pending!(review.id)).to eq(:done)
       end
+      travel_back
       expect(W9Notifications::TinReplacedEmail).to have_received(:deliver).twice
       outcomes = AuditLog.where(action: "employee_w9#tin_replaced_notice", record_id: review.id).order(:id)
       expect(outcomes.map { |row| row.metadata.values_at("outcome", "attempt") }).to eq([ [ "failed", 1 ], [ "sent", 2 ] ])
@@ -208,9 +212,186 @@ RSpec.describe W9ApplyGuards do
       captured = nil
       allow(W9Notifications::InviteEmail).to receive(:delivery_ready?).and_return(true)
       allow(W9Notifications::InviteEmail).to receive(:deliver_message) { |_company, payload, **| captured = payload }
-      W9Notifications::TinReplacedEmail.deliver(employee: contractor, review: instance_double(EmployeeW9ReviewRequest, id: 7))
+      W9Notifications::TinReplacedEmail.deliver(company: company, to: contractor.email, review: instance_double(EmployeeW9ReviewRequest, id: 7))
       expect(captured.fetch(:text)).to include("does not include your taxpayer ID")
       expect(captured.to_json).not_to include("1010", "8994", "899-43")
+    end
+  end
+
+  describe "the contractor's TIN-replaced notice" do
+    let(:notice) { W9Notifications::TinReplacedNotice }
+
+    def apply_replacement!
+      review = nil
+      TenantScope.with_company(company.id) do
+        enable_w9_digital!(company, admin)
+        review = sign_via_invite!(synthetic_w9_entries("tin" => W9SpecHelpers::SYNTHETIC_SSN_NEW))
+        seen = W9ReviewDetails.new(review, actor: admin).detail.dig(:tin_replacement, :on_file_version)
+        W9ReviewDecision.new(review_request: review, actor: admin)
+          .apply!(tin_replacement: { confirmed: true, reason: "Contractor corrected a typo", on_file_version: seen })
+      end
+      review
+    end
+
+    def failures_for(review)
+      AuditLog.where(action: notice::OUTCOME_ACTION, record_id: review.id).count { |row| row.metadata["outcome"] == "failed" }
+    end
+
+    it "retries once in the job, then leaves a longer outage to the sweep, which sends once the provider is back" do
+      expect(notice::JOB_ATTEMPTS).to be < notice::MAX_ATTEMPTS
+      allow(W9Notifications::TinReplacedEmail).to receive(:deliver).and_return(:failed, :failed, :failed, :failed, :sent)
+      review = apply_replacement!
+
+      # The job's two tries, seconds apart, both fail. It gives up quietly; the notice stays owed.
+      expect { 2.times { perform_enqueued_jobs(only: SendW9TinReplacedNoticeJob) } }.not_to raise_error
+      expect(failures_for(review)).to eq(notice::JOB_ATTEMPTS)
+      expect(enqueued_jobs.count { |job| job[:job] == SendW9TinReplacedNoticeJob }).to eq(0)
+      expect(notice.due_review_ids).to eq([])
+
+      # The outage lasts two more sweeps; the third sweep after it sends.
+      3.times do |index|
+        travel(notice::RETRY_AFTER + 1.minute)
+        expect(notice.due_review_ids).to eq([ review.id ])
+        expect(SendW9TinReplacedNoticeJob.perform_now).to eq(index == 2 ? 1 : 0)
+        expect(notice.due_review_ids).to eq([]) # never twice in one RETRY_AFTER
+      end
+      travel_back
+      outcomes = AuditLog.where(action: notice::OUTCOME_ACTION, record_id: review.id).order(:id).map(&:metadata)
+      expect(outcomes.map { |row| row.values_at("outcome", "attempt") })
+        .to eq([ [ "failed", 1 ], [ "failed", 2 ], [ "failed", 3 ], [ "failed", 4 ], [ "sent", 5 ] ])
+    end
+
+    it "waits out the grace window before the sweep sends a notice its own job may still be sending" do
+      allow(W9Notifications::TinReplacedEmail).to receive(:deliver).and_return(:sent)
+      review = apply_replacement!
+      clear_enqueued_jobs
+
+      expect(notice.due_review_ids).to eq([])
+      expect(notice.deliver_pending!(review.id, sweep: true)).to eq(:not_due)
+      travel(notice::PENDING_GRACE - 10.seconds) { expect(notice.retry_due!).to eq(0) }
+      expect(W9Notifications::TinReplacedEmail).not_to have_received(:deliver)
+
+      travel(notice::PENDING_GRACE + 1.second) do
+        expect(notice.due_review_ids).to eq([ review.id ])
+        expect(notice.retry_due!).to eq(1)
+      end
+      expect(W9Notifications::TinReplacedEmail).to have_received(:deliver).once
+    end
+
+    it "skips a review another worker holds instead of waiting, and rechecks under the lock" do
+      allow(W9Notifications::TinReplacedEmail).to receive(:deliver).and_return(:failed, :sent)
+      review = apply_replacement!
+      clear_enqueued_jobs
+      travel(notice::PENDING_GRACE + 1.second)
+      expect(notice.due_review_ids).to eq([ review.id ])
+
+      # The review's own job fails just as the sweep reaches it: the job's lock
+      # waits, the sweep's never does, and under its lock the sweep sees the
+      # fresh failure and leaves the review for RETRY_AFTER.
+      locks = []
+      callback = lambda do |*, payload|
+        sql = payload[:sql]
+        locks << sql if sql.include?("employee_w9_review_requests") && sql.include?("FOR UPDATE")
+      end
+      ActiveSupport::Notifications.subscribed(callback, "sql.active_record") do
+        expect { notice.deliver_pending!(review.id) }.to raise_error(notice::DeliveryError)
+        expect(notice.deliver_pending!(review.id, sweep: true)).to eq(:not_due)
+      end
+      expect(locks.first).not_to include("SKIP LOCKED")
+      expect(locks.last).to include("FOR UPDATE SKIP LOCKED")
+
+      # A review a worker holds (the SKIP LOCKED lookup returns nothing) is left alone.
+      travel(notice::RETRY_AFTER + 1.minute)
+      allow(EmployeeW9ReviewRequest).to receive(:lock).and_call_original
+      allow(EmployeeW9ReviewRequest).to receive(:lock).with("FOR UPDATE SKIP LOCKED").and_return(EmployeeW9ReviewRequest.none)
+      expect(notice.due_review_ids).to eq([ review.id ])
+      expect(notice.retry_due!).to eq(0)
+      expect(notice.deliver_pending!(review.id, sweep: true)).to eq(:busy)
+      expect(W9Notifications::TinReplacedEmail).to have_received(:deliver).once
+
+      # Released, the next sweep sends it.
+      allow(EmployeeW9ReviewRequest).to receive(:lock).with("FOR UPDATE SKIP LOCKED").and_call_original
+      expect(notice.retry_due!).to eq(1)
+      expect(W9Notifications::TinReplacedEmail).to have_received(:deliver).twice
+      travel_back
+    end
+
+    it "sends to the address on file at Apply, even if the email changes or is cleared afterwards" do
+      allow(W9Notifications::TinReplacedEmail).to receive(:deliver).and_return(:failed, :sent)
+      review = apply_replacement!
+      clear_enqueued_jobs
+
+      contractor.update_columns(email: "someone.else@example.test")
+      expect { notice.deliver_pending!(review.id) }.to raise_error(notice::DeliveryError)
+      contractor.update_columns(email: nil)
+      travel(notice::RETRY_AFTER + 1.minute) { expect(notice.retry_due!).to eq(1) }
+
+      expect(W9Notifications::TinReplacedEmail).to have_received(:deliver)
+        .with(company: company, to: "jordan@example.test", review: kind_of(EmployeeW9ReviewRequest)).twice
+    end
+
+    it "skips, for manual outreach, an Apply from before the recipient was recorded, and one with no email" do
+      allow(W9Notifications::TinReplacedEmail).to receive(:deliver).and_call_original
+      review = apply_replacement!
+      clear_enqueued_jobs
+      applied = AuditLog.where(action: notice::APPLIED_ACTION, record_id: review.id).sole
+      # An older row has no recipient key at all (audit rows are append-only, so stub the read).
+      legacy = applied.metadata.except(notice::RECIPIENT_KEY)
+      allow(notice).to receive(:applied_audit).and_wrap_original do |original, *args|
+        original.call(*args).tap { |row| row&.metadata = legacy }
+      end
+
+      expect(notice.deliver_pending!(review.id)).to eq(:skipped)
+      expect(W9Notifications::TinReplacedEmail).not_to have_received(:deliver)
+      outcome = AuditLog.where(action: notice::OUTCOME_ACTION, record_id: review.id).sole
+      expect(outcome.metadata).to include("outcome" => "skipped", "skip_reason" => "recipient_not_recorded")
+      expect(notice.deliver_pending!(review.id)).to eq(:done)
+
+      expect(W9Notifications::TinReplacedEmail.skip_reason(company, "")).to eq("no_email")
+      expect(W9Notifications::TinReplacedEmail.skip_reason(company, "not-an-email")).to eq("invalid_email")
+    end
+  end
+
+  describe "versions bound to the worker" do
+    it "gives two contractors with the same TIN different versions, and changes with the TIN type" do
+      twin = create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+        first_name: "Jordan", last_name: "Synthetic", email: "twin@example.test", ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN)
+      TenantScope.with_company(company.id) do
+        expect(W9ApplyGuards.on_file_version(twin)).to match(/\A[0-9a-f]{64}\z/)
+        expect(W9ApplyGuards.on_file_version(twin)).not_to eq(W9ApplyGuards.on_file_version(contractor))
+        expect(TinMatchStatus.subject_version(twin)).not_to eq(TinMatchStatus.subject_version(contractor))
+
+        ssn_version = W9ApplyGuards.on_file_version(contractor)
+        contractor.assign_attributes(contractor_type: "business", business_name: "Jordan Synthetic", contractor_ein: "89-9431010")
+        expect(contractor.form_1099_tin).to eq(type: "EIN", digits: "899431010")
+        expect(W9ApplyGuards.on_file_version(contractor)).not_to eq(ssn_version)
+      end
+    end
+  end
+
+  describe "when the TIN fingerprint key can't be read" do
+    it "says so on the review, and Apply answers try-later instead of asking for a tick" do
+      TenantScope.with_company(company.id) do
+        enable_w9_digital!(company, admin)
+        review = sign_via_invite!(synthetic_w9_entries("tin" => W9SpecHelpers::SYNTHETIC_SSN_NEW))
+        allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return(nil)
+
+        detail = W9ReviewDetails.new(review, actor: admin).detail
+        expect(detail).to include(tin_replacement: nil, tin_replacement_unavailable: true)
+        expect { W9ReviewDecision.new(review_request: review, actor: admin).apply! }
+          .to raise_error(W9ReviewDecision::Unavailable, /can't check the taxpayer ID right now.*Try again later/)
+        expect(contractor.reload.ssn_digits).to eq("899431010")
+        expect(review.reload).to be_pending
+
+        # The W-9's key reads but the one for the TIN on file doesn't (a key
+        # rotation): still try-later, never a request for a tick.
+        stub_w9_fingerprint_key!
+        allow(W9ApplyGuards).to receive(:on_file_version).and_raise(KeyError)
+        expect { W9ReviewDecision.new(review_request: review, actor: admin).apply! }
+          .to raise_error(W9ReviewDecision::Unavailable, /can't check the taxpayer ID on file right now/)
+        expect(contractor.reload.ssn_digits).to eq("899431010")
+        expect(review.reload).to be_pending
+      end
     end
   end
 

@@ -35,7 +35,7 @@ module W9ApplyGuards
     previous = employee.form_1099_tin&.dig(:digits)
     return nil if previous.blank? || previous == digits
 
-    confirm_replacement!(previous, digits, replacement)
+    confirm_replacement!(employee, previous, digits, replacement)
   end
 
   # Paper Apply: the profile's own TIN must not be another contractor's.
@@ -47,13 +47,21 @@ module W9ApplyGuards
       "#{other.full_name} already has this taxpayer ID at this company. Fix the other record before applying this W-9."
   end
 
-  # An opaque version of the TIN on file, shown with a replacement on the
-  # review and required back with the confirmation: a hash of its keyed
-  # fingerprint, never the TIN.
-  def on_file_version(digits)
-    return nil if digits.blank?
+  # An opaque version of the employee's TIN on file, shown with a replacement
+  # on the review and required back with the confirmation: a hash of the
+  # company, the employee, the TIN type and the TIN's keyed fingerprint, never
+  # the TIN. Bound to the record, so one contractor's version can't confirm
+  # another's replacement, and to the type, so an SSN re-entered as an EIN
+  # with the same digits counts as a change. Raises KeyError when the key
+  # can't be read.
+  def on_file_version(employee)
+    tin = employee.form_1099_tin
+    return nil if tin.blank? || tin[:digits].blank?
 
-    Digest::SHA256.hexdigest("#{ON_FILE_VERSION_DOMAIN}#{W9TinFingerprint::CURRENT_VERSION}:#{W9TinFingerprint.compute(digits)}")
+    Digest::SHA256.hexdigest([
+      ON_FILE_VERSION_DOMAIN, employee.company_id, employee.id, tin[:type].to_s.downcase,
+      W9TinFingerprint::CURRENT_VERSION, W9TinFingerprint.compute(tin[:digits])
+    ].join(":"))
   end
 
   # Another contractor at this company whose 1099 TIN has these digits.
@@ -68,16 +76,24 @@ module W9ApplyGuards
   # Whether this W-9's TIN differs from the one on file, without reading the
   # W-9's TIN: its keyed fingerprint is compared with the one on file.
   # Display only (W9ReviewDetails); #check! decides with the TIN itself.
+  # Raises KeyError when the key can't be read.
   def replaces_tin?(employee, submission)
     previous = employee.form_1099_tin&.dig(:digits)
     return false if previous.blank? || submission.tin_fingerprint.blank?
 
     !W9TinFingerprint.matches?(previous, fingerprint: submission.tin_fingerprint, version: submission.tin_fingerprint_key_version)
-  rescue KeyError
-    false
   end
 
-  def confirm_replacement!(previous, digits, replacement)
+  def confirm_replacement!(employee, previous, digits, replacement)
+    # Read first: without the key the replacement can't be confirmed at all,
+    # so staff get "try later" (503), not a request for a tick that the
+    # review couldn't show them.
+    current = begin
+      on_file_version(employee)
+    rescue KeyError
+      raise W9ReviewDecision::Unavailable,
+        "Payroll can't check the taxpayer ID on file right now, so this W-9 can't be applied yet. Try again later."
+    end
     reason = replacement.to_h.symbolize_keys[:reason].to_s.strip
     confirmed = ActiveModel::Type::Boolean.new.cast(replacement.to_h.symbolize_keys[:confirmed]) == true
     unless confirmed && reason.present?
@@ -86,11 +102,6 @@ module W9ApplyGuards
         "Tick the box and give a reason to replace it."
     end
     seen = replacement.to_h.symbolize_keys[:on_file_version].to_s
-    current = begin
-      on_file_version(previous)
-    rescue KeyError
-      raise W9ReviewDecision::Invalid, "The taxpayer ID on file can't be checked right now. Try again later."
-    end
     unless seen.present? && ActiveSupport::SecurityUtils.secure_compare(seen, current)
       raise W9ReviewDecision::Conflict,
         "The taxpayer ID on file changed after this review was opened. Reload the review and confirm the replacement again."
