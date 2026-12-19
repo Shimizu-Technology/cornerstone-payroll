@@ -29,10 +29,10 @@ RSpec.describe "Digital W-9 review regressions", type: :request do
     expect(W9TinFingerprint.valid_for_type?("ssn", "900-43-1010", demo: true)).to be(true)
   end
 
-  it "opens invites over a fixed path and accepts the invite credential only in a header" do
-    get "/api/v1/public/w9_invites", headers: { "X-W9-Invite-Token" => "synthetic-unknown" }
+  it "opens invites over a fixed path" do
+    post "/api/v1/public/w9_invites/exchange", params: { token: "synthetic-unknown" }, as: :json
     expect(response).to have_http_status(:not_found)
-    expect(response.parsed_body).to eq("error" => "Form W-9 invite not found")
+    expect(response.parsed_body).to eq("error" => W9InviteService::LINK_UNAVAILABLE, "code" => "link_unavailable")
     expect(W9Notifications::InviteEmail.invite_url("synthetic-example")).to end_with("/w9#t=synthetic-example")
   end
 

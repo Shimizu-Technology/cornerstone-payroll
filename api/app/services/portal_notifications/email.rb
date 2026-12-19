@@ -39,6 +39,10 @@ module PortalNotifications
       "w4_invalid" => [ "W-4 could not be used", "Please sign a new W-4 or give your manager a signed paper W-4." ],
       "w9_submitted" => [ "W-9 waiting for review", "A contractor Form W-9 is waiting for Cornerstone review." ],
       "w9_status_changed" => [ "W-9 status updated", "A contractor Form W-9 status changed. Open the portal for details." ],
+      "w9_link_reported" => [
+        "A W-9 link reached the wrong person",
+        "The person who opened a Form W-9 link said it wasn't meant for them, so the link was stopped. Check the contractor's email before sending a new one."
+      ],
       "w9_applied" => [ "Form W-9 on file", "Your Form W-9 was reviewed and placed on file." ],
       "w9_invalid" => [ "Form W-9 could not be used", "Please submit a new Form W-9 or give the requester a signed paper Form W-9." ],
       "payroll_committed" => [ "Payroll committed", "Payroll is final. Pay statements post on pay date." ],
@@ -221,6 +225,7 @@ module PortalNotifications
       return [ :w4_status, event.company_id ] if event.event_type.in?(%w[w4_status_changed w4_paper_status])
       return [ :w9_reviews, event.company_id ] if event.event_type == "w9_submitted"
       return [ :w9_status, event.company_id ] if event.event_type == "w9_status_changed"
+      return [ :w9_link_reported, event.metadata["employee_id"] ] if event.event_type == "w9_link_reported"
       return :file_requests if FILE_REQUEST_EVENTS.include?(event.event_type)
       return [ :contact_confirmation, event.company_id ] if event.event_type == "employee_contact_confirmation_requested"
       if event.event_type.in?(%w[credential_expiry_reminder_staff credential_expiry_reminder_client])
@@ -365,6 +370,7 @@ module PortalNotifications
       if group.is_a?(Array)
         return "#{base}/year-end?year=#{group.last}" if group.first.in?(%i[tax_form_paper w2_posting])
         return "#{base}/contact-changes-to-confirm" if group.first == :contact_confirmation
+        return "#{base}/employees/#{group.last}" if group.first == :w9_link_reported
 
         group = group.first
       end

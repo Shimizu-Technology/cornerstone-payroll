@@ -252,7 +252,7 @@ class Rack::Attack
   end
 
   W9_CREDENTIAL = /\A[A-Za-z0-9_-]{43}\z/
-  W9_INVITE_OTP_PATH = %r{\A/api/v1/public/w9_invites/(send_otp|verify_otp)/?\z}
+  W9_LINK_PATH = %r{\A/api/v1/public/w9_invites/(exchange|send_otp|verify_otp|not_meant_for_me)/?\z}
   W9_TIN_PATH = %r{\A/api/v1/(public/w9_invites|employee/w9)/(preview|sign)/?\z}
   ASSISTED_W4_PATH = %r{\A/api/v1/assisted_w4/sessions/(redeem|ack|abort|step|sign|cancel)/?\z}
 
@@ -268,14 +268,18 @@ class Rack::Attack
     end
   end
 
-  %w[send_otp verify_otp].each do |action|
-    throttle("w9/#{action}_ip", limit: action == "send_otp" ? 25 : 40, period: 15.minutes) do |request|
-      throttle_ip(request) if request.post? && throttle_path(request)[W9_INVITE_OTP_PATH, 1] == action
+  { "exchange" => 60, "send_otp" => 25, "verify_otp" => 40, "not_meant_for_me" => 40 }.each do |action, limit|
+    throttle("w9/#{action}_ip", limit: limit, period: 15.minutes) do |request|
+      throttle_ip(request) if request.post? && throttle_path(request)[W9_LINK_PATH, 1] == action
     end
+  end
 
-    throttle("w9/#{action}_invite", limit: action == "send_otp" ? 5 : 10, period: 15.minutes) do |request|
-      if request.post? && throttle_path(request)[W9_INVITE_OTP_PATH, 1] == action
-        token = request.get_header("HTTP_X_W9_INVITE_TOKEN").to_s[W9_CREDENTIAL]
+  # Opening the link again starts a new link session, so the limits on one
+  # invite (codes sent, wrong codes) are W9InviteService's, on the invite row.
+  { "send_otp" => 5, "verify_otp" => 10 }.each do |action, limit|
+    throttle("w9/#{action}_session", limit: limit, period: 15.minutes) do |request|
+      if request.post? && throttle_path(request)[W9_LINK_PATH, 1] == action
+        token = request.get_header("HTTP_X_W9_LINK_SESSION").to_s[W9_CREDENTIAL]
         Digest::SHA256.hexdigest(token) if token
       end
     end

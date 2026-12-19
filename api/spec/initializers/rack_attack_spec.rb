@@ -123,24 +123,34 @@ RSpec.describe Rack::Attack do
       end
     end
 
-    def w9_post(action, ip:, invite: "a" * 43, session: "b" * 43)
+    def w9_post(action, ip:, link: "a" * 43, session: "b" * 43)
       client.post("/api/v1/public/w9_invites/#{action}", "REMOTE_ADDR" => ip,
-        "HTTP_X_W9_INVITE_TOKEN" => invite, "HTTP_X_W9_SESSION_TOKEN" => session)
+        "HTTP_X_W9_LINK_SESSION" => link, "HTTP_X_W9_SESSION_TOKEN" => session)
     end
 
     %w[send_otp verify_otp].each do |action|
-      it "limits #{action} by invite across networks and by IP across invites" do
-        invite_limit = described_class.throttles.fetch("w9/#{action}_invite").limit
+      it "limits #{action} by link session across networks and by IP across sessions" do
+        session_limit = described_class.throttles.fetch("w9/#{action}_session").limit
         ip_limit = described_class.throttles.fetch("w9/#{action}_ip").limit
-        invite_limit.times do |i|
+        session_limit.times do |i|
           expect(w9_post(action, ip: "203.0.113.#{i + 1}").status).to eq(200)
         end
         expect(w9_post(action, ip: "198.51.100.1").status).to eq(429)
         ip_limit.times do |i|
-          invite = Digest::SHA256.base64digest("fixture-#{i}").tr("+/", "-_").delete("=")
-          expect(w9_post(action, ip: "192.0.2.12", invite: invite).status).to eq(200)
+          link = Digest::SHA256.base64digest("fixture-#{i}").tr("+/", "-_").delete("=")
+          expect(w9_post(action, ip: "192.0.2.12", link: link).status).to eq(200)
         end
-        expect(w9_post(action, ip: "192.0.2.12", invite: "c" * 43).status).to eq(429)
+        expect(w9_post(action, ip: "192.0.2.12", link: "c" * 43).status).to eq(429)
+      end
+    end
+
+    %w[exchange not_meant_for_me].each do |action|
+      it "limits #{action} by IP" do
+        described_class.throttles.fetch("w9/#{action}_ip").limit.times do
+          expect(w9_post(action, ip: "192.0.2.12").status).to eq(200)
+        end
+        expect(w9_post(action, ip: "192.0.2.12").status).to eq(429)
+        expect(w9_post(action, ip: "192.0.2.13").status).to eq(200)
       end
     end
 
