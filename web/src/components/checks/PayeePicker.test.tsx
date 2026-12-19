@@ -13,7 +13,7 @@ vi.mock('@/services/check-payees', async (importOriginal) => ({
 }));
 
 const payee = (id: number, name: string, extra: Record<string, unknown> = {}) => ({
-  id, name, default_check_type: null, active: true, deactivated_at: null,
+  id, name, default_check_type: null, active: true, deactivated_at: null, lock_version: 0,
   created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z', ...extra,
 });
 

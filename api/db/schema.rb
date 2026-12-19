@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_18_235000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_19_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -797,6 +797,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_235000) do
     t.bigint "updated_by_user_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "lock_version", default: 0, null: false
     t.index "company_id, lower((name)::text)", name: "idx_check_payees_company_name", unique: true
     t.index ["company_id", "active"], name: "idx_check_payees_company_active"
     t.index ["id", "company_id"], name: "idx_check_payees_tenant_key", unique: true
@@ -819,6 +820,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_235000) do
     t.bigint "updated_by_user_id"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.integer "lock_version", default: 0, null: false
     t.index "company_id, lower((name)::text)", name: "idx_check_payment_templates_company_name", unique: true
     t.index ["check_payee_id", "company_id"], name: "idx_check_payment_templates_payee"
     t.index ["company_id", "active"], name: "idx_check_payment_templates_company_active"
