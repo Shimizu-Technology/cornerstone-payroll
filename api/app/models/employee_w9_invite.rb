@@ -1,15 +1,20 @@
 # frozen_string_literal: true
 
 class EmployeeW9Invite < ApplicationRecord
-  self.filter_attributes += [ :token_digest, :otp_digest, :otp_session_digest ]
+  self.filter_attributes += [ :token_digest, :otp_digest, :otp_session_digest, :exchange_session_digest ]
 
   STATUSES = %w[pending completed revoked expired].freeze
-  ACCESS_EVENT_TYPES = %w[invite_sent link_opened otp_sent otp_verified step_viewed signed].freeze
+  ACCESS_EVENT_TYPES = %w[invite_sent link_opened otp_sent otp_verified step_viewed signed recipient_reported].freeze
+  REVOKE_REASONS = %w[
+    reissued cancelled email_changed signed_elsewhere paper_received
+    deactivated terminated reclassified recipient_reported
+  ].freeze
 
   belongs_to :company
   belongs_to :employee
   belongs_to :invited_by, class_name: "User"
   belongs_to :email_binding_confirmed_by, class_name: "User"
+  belongs_to :revoked_by, class_name: "User", optional: true
   has_one :submission, class_name: "EmployeeW9Submission", foreign_key: :invite_id, inverse_of: :invite, dependent: :restrict_with_error
 
   validates :recipient_email, :email_binding_confirmed_at, :token_digest, :expires_at, presence: true
@@ -17,6 +22,8 @@ class EmployeeW9Invite < ApplicationRecord
   validates :token_digest, uniqueness: true, format: { with: /\A[0-9a-f]{64}\z/ }
   validates :otp_digest, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
   validates :otp_session_digest, uniqueness: true, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
+  validates :exchange_session_digest, uniqueness: true, format: { with: /\A[0-9a-f]{64}\z/ }, allow_nil: true
+  validates :revoke_reason, inclusion: { in: REVOKE_REASONS }, allow_nil: true
   validates :otp_attempts, numericality: { only_integer: true, greater_than_or_equal_to: 0, less_than_or_equal_to: W9Digital::OTP_MAX_ATTEMPTS }
   validate :company_matches_employee
   validate :employee_must_be_contractor
@@ -61,11 +68,21 @@ class EmployeeW9Invite < ApplicationRecord
     otp_expires_at.nil? || otp_expires_at <= at
   end
 
-  def usable_session_digest?(digest, at: Time.current)
-    return false if digest.blank? || otp_session_digest.blank? || otp_verified_at.blank?
-    return false if otp_verified_at <= at - W9Digital::SESSION_LIFETIME
+  # The digest names this invite's verified session, current or lapsed.
+  def session_digest?(digest)
+    same_digest?(digest, otp_session_digest)
+  end
 
-    ActiveSupport::SecurityUtils.secure_compare(digest, otp_session_digest)
+  def usable_session_digest?(digest, at: Time.current)
+    session_digest?(digest) && otp_verified_at.present? && otp_verified_at > at - W9Digital::SESSION_LIFETIME
+  end
+
+  def usable_exchange_digest?(digest, at: Time.current)
+    same_digest?(digest, exchange_session_digest) && exchange_session_expires_at > at
+  end
+
+  def otp_sends_since(time)
+    Array(access_events).count { |event| event["event"] == "otp_sent" && Time.iso8601(event["at"]) > time }
   end
 
   def masked_email
@@ -87,12 +104,17 @@ class EmployeeW9Invite < ApplicationRecord
       "step" => step.to_s.presence
     }.compact
     with_lock do
-      W9InviteService.ensure_invite_usable!(self, at: Time.current)
+      raise W9InviteService.unavailable unless usable?
+
       update!(access_events: Array(access_events) + [ entry ])
     end
   end
 
   private
+
+  def same_digest?(given, stored)
+    given.present? && stored.present? && ActiveSupport::SecurityUtils.secure_compare(given, stored)
+  end
 
   def company_matches_employee
     return if company_id.blank? || employee.blank? || company_id == employee.company_id

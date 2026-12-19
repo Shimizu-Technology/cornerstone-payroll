@@ -46,9 +46,10 @@ Rails.application.routes.draw do
         # Legacy cornerstone-tax URLs from a migrated firm's static site (p4.06).
         get :legacy_tax_redirect, to: "legacy_tax_redirects#show", format: false if payroll_routes
         scope "w9_invites", controller: :w9_invites, format: false do
-          get "/", action: :show
+          post :exchange
           post :send_otp
           post :verify_otp
+          post :not_meant_for_me
           post :step, action: :record_step
           post :preview
           post :sign

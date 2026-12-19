@@ -181,6 +181,11 @@ export function ContractorW9Section({
                 </Alert>
               ) : (
                 <div className="space-y-3">
+                  {overview.invites[0]?.revoke_reason === 'recipient_reported' && (
+                    <Alert tone="warning">
+                      The last W-9 link reached the wrong person, so it was stopped. Check the contractor&apos;s email with them before you send a new one.
+                    </Alert>
+                  )}
                   <Input
                     label="Contractor email"
                     name="w9_recipient_email"

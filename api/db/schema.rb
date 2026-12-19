@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_18_200000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_19_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "btree_gist"
   enable_extension "pg_catalog.plpgsql"
@@ -2994,17 +2994,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_200000) do
     t.datetime "revoked_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "exchange_session_digest"
+    t.datetime "exchange_session_expires_at"
+    t.string "revoke_reason"
+    t.bigint "revoked_by_id"
     t.index ["company_id", "employee_id", "created_at"], name: "idx_w9_invites_employee_created"
     t.index ["email_binding_confirmed_by_id"], name: "index_employee_w9_invites_on_email_binding_confirmed_by_id"
+    t.index ["exchange_session_digest"], name: "index_employee_w9_invites_on_exchange_session_digest", unique: true, where: "(exchange_session_digest IS NOT NULL)"
     t.index ["id", "company_id", "employee_id"], name: "idx_w9_invites_same_worker_key", unique: true
     t.index ["id", "company_id"], name: "idx_w9_invites_tenant_key", unique: true
     t.index ["invited_by_id"], name: "index_employee_w9_invites_on_invited_by_id"
     t.index ["otp_session_digest"], name: "index_employee_w9_invites_on_otp_session_digest", unique: true, where: "(otp_session_digest IS NOT NULL)"
+    t.index ["revoked_by_id"], name: "index_employee_w9_invites_on_revoked_by_id"
     t.index ["token_digest"], name: "index_employee_w9_invites_on_token_digest", unique: true
+    t.check_constraint "(exchange_session_digest IS NULL) = (exchange_session_expires_at IS NULL)", name: "w9_invites_exchange_expiry_check"
+    t.check_constraint "exchange_session_digest IS NULL OR exchange_session_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_exchange_digest_check"
     t.check_constraint "jsonb_typeof(access_events) = 'array'::text", name: "w9_invites_access_events_check"
     t.check_constraint "otp_attempts >= 0 AND otp_attempts <= 5", name: "w9_invites_otp_attempts_check"
     t.check_constraint "otp_digest IS NULL OR otp_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_otp_digest_check"
     t.check_constraint "otp_session_digest IS NULL OR otp_session_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_session_digest_check"
+    t.check_constraint "revoke_reason IS NULL OR status::text = 'revoked'::text AND (revoke_reason::text = ANY (ARRAY['reissued'::character varying::text, 'cancelled'::character varying::text, 'email_changed'::character varying::text, 'signed_elsewhere'::character varying::text, 'paper_received'::character varying::text, 'deactivated'::character varying::text, 'terminated'::character varying::text, 'reclassified'::character varying::text, 'recipient_reported'::character varying::text]))", name: "w9_invites_revoke_reason_check"
     t.check_constraint "status::text = ANY (ARRAY['pending'::character varying::text, 'completed'::character varying::text, 'revoked'::character varying::text, 'expired'::character varying::text])", name: "w9_invites_status_check"
     t.check_constraint "token_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_token_digest_check"
   end
@@ -12233,6 +12242,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_18_200000) do
   add_foreign_key "employee_w9_invites", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_w9_invites_employee", on_delete: :restrict
   add_foreign_key "employee_w9_invites", "users", column: "email_binding_confirmed_by_id", on_delete: :restrict
   add_foreign_key "employee_w9_invites", "users", column: "invited_by_id", on_delete: :restrict
+  add_foreign_key "employee_w9_invites", "users", column: "revoked_by_id", on_delete: :restrict
   add_foreign_key "employee_w9_review_requests", "companies", on_delete: :restrict
   add_foreign_key "employee_w9_review_requests", "employee_w9_submissions", column: ["employee_w9_submission_id", "company_id", "employee_id"], primary_key: ["id", "company_id", "employee_id"], name: "fk_w9_review_requests_submission", on_delete: :restrict
   add_foreign_key "employee_w9_review_requests", "employees", column: ["employee_id", "company_id"], primary_key: ["id", "company_id"], name: "fk_w9_review_requests_employee", on_delete: :restrict

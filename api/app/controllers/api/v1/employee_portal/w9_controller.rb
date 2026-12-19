@@ -41,7 +41,7 @@ module Api
         end
 
         def show
-          ceremony = W9CeremonyVersion.current || W9CeremonyVersion.fallback_draft
+          ceremony = W9CeremonyVersion.ensure_draft!
           edition = W9FormEdition.fetch(ceremony.form_revision)
           submissions = EmployeeW9Submission
             .where(company_id: current_company_id, employee_id: current_employee.id)

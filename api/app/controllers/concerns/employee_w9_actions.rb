@@ -141,6 +141,7 @@ module EmployeeW9Actions
     {
       id: invite.id,
       status: invite.status,
+      revoke_reason: invite.revoke_reason,
       masked_email: invite.masked_email,
       email_binding_confirmed_at: invite.email_binding_confirmed_at.utc.iso8601,
       expires_at: invite.expires_at.utc.iso8601,
