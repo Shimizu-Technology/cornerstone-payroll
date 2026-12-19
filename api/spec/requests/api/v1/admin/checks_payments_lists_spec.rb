@@ -117,6 +117,19 @@ RSpec.describe "Checks & payments lists", :check_write_guard, type: :request do
       expect(response).to have_http_status(:unprocessable_entity)
     end
 
+    it "files a payment with no payment date under the Guam day it was saved, like the register" do
+      # 08:30 on Dec 21 in Guam is 22:30 UTC on Dec 20.
+      early = travel_to(Time.utc(2026, 12, 20, 22, 30)) do
+        payment(payable_to: "Early Bird Co", check_type: "vendor", check_number: "3600", amount: 5, payment_date: nil)
+      end
+      late = payment(payable_to: "Late Co", check_type: "vendor", check_number: "3601", amount: 5, payment_date: Date.new(2026, 12, 20))
+
+      expect(list(from: "2026-12-21", to: "2026-12-21").fetch("non_employee_checks").pluck("id")).to eq([ early.id ])
+      expect(list(from: "2026-12-20", to: "2026-12-20").fetch("non_employee_checks").pluck("id")).to eq([ late.id ])
+      ids = list(from: "2026-12-20", to: "2026-12-31").fetch("non_employee_checks").pluck("id")
+      expect(ids.first(2)).to eq([ early.id, late.id ])
+    end
+
     it "keeps the unpaged list for callers that read every payment" do
       get "/api/v1/admin/non_employee_checks", headers:, params: { active: "true" }
       body = response.parsed_body

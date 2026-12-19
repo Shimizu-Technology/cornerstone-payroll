@@ -227,6 +227,9 @@ export function ChecksPayments() {
   const [linkedProblem, setLinkedProblem] = useState<{ id: number; kind: 'missing' | 'failed'; message?: string } | null>(null);
   // A change was saved but the list and totals didn't reload after it.
   const [listWarning, setListWarning] = useState<string | null>(null);
+  // The last list load failed: the rows, count and total on screen are from
+  // an earlier load (or none), so the page offers a retry and hides them.
+  const [listFailed, setListFailed] = useState(false);
 
   const [voidingId, setVoidingId] = useState<number | null>(null);
   const [voidReason, setVoidReason] = useState('');
@@ -239,6 +242,11 @@ export function ChecksPayments() {
   const invalidatePreview = useCallback(() => { previewRequest.current++; }, []);
   const currentPreviewCompany = useRef(activeCompanyId);
   currentPreviewCompany.current = activeCompanyId;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [startingSlot, setStartingSlot] = useState(1);
   const [payingCheck, setPayingCheck] = useState<NonEmployeeCheck | null>(null);
   const [linkingCheck, setLinkingCheck] = useState<NonEmployeeCheck | null>(null);
@@ -367,12 +375,14 @@ export function ChecksPayments() {
       setSummary(response.summary ?? null);
       setPagination(response.pagination ?? null);
       setListWarning(null);
+      setListFailed(false);
       // A delete or a status change can empty the last page: go to the
       // last page there is (the page change loads it).
       const lastPage = Math.max(response.pagination?.total_pages ?? 1, 1);
       if (page > lastPage) setPage(lastPage);
     } catch (err) {
       if (request !== listRequest.current) return;
+      setListFailed(true);
       if (afterSave) throw err;
       setError(err instanceof Error ? err.message : 'Failed to load checks');
     } finally {
@@ -506,7 +516,7 @@ export function ChecksPayments() {
       setSavedPick(null);
       setSavedConfirm(null);
       refreshRegister();
-      await Promise.all([reloadChecks(), loadLiabilities()]);
+      await Promise.all([refreshAfterChange(), loadLiabilities()]);
     } catch (err) {
       const asked = paymentSaveQuestionFromError(err);
       if (asked && formRef.current !== submitted) {
@@ -744,7 +754,7 @@ export function ChecksPayments() {
       }
       notify({ tone: 'success', message: 'Check voided.' });
       refreshRegister();
-      await Promise.all([reloadChecks(), loadLiabilities()]);
+      await Promise.all([refreshAfterChange(), loadLiabilities()]);
       setVoidingId(null);
       setVoidReason('');
     } catch (err) {
@@ -820,9 +830,13 @@ export function ChecksPayments() {
 
   // Every payment the filters match, from the server: never just this page.
   const exportPaymentsCsv = async () => {
+    const scope = currentPreviewCompany.current;
     setExporting(true);
     try {
       const result = await nonEmployeeChecksApi.exportCsv(listFilters);
+      // Another client was chosen, or the page closed, while the file was
+      // coming: it is the old client's file, so it isn't saved.
+      if (!mounted.current || scope !== currentPreviewCompany.current) return;
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement('a');
       link.href = url;
@@ -832,9 +846,10 @@ export function ChecksPayments() {
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 100);
     } catch (err) {
+      if (!mounted.current || scope !== currentPreviewCompany.current) return;
       setError(err instanceof Error ? err.message : 'Could not export the payments');
     } finally {
-      setExporting(false);
+      if (mounted.current) setExporting(false);
     }
   };
 
@@ -1308,16 +1323,24 @@ export function ChecksPayments() {
             <Button size="sm" variant="outline" disabled={loading} onClick={() => void refreshAfterChange()}>Refresh the list</Button>
           </div>
         )}
+        {listFailed && !listWarning && !loading && (
+          <div role="status" className="flex flex-col gap-2 rounded-xl border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-900 sm:flex-row sm:items-center sm:justify-between">
+            <span>The payments list didn’t load, so what’s below may be out of date.</span>
+            <Button size="sm" variant="outline" onClick={() => void reloadChecks()}>Try again</Button>
+          </div>
+        )}
 
         <Card className="overflow-hidden">
           <div className="border-b bg-white px-4 py-3 text-sm text-neutral-700" aria-live="polite">
-            {summary
+            {listFailed
+              ? 'Count and total not available until the list loads.'
+              : summary
               ? <>{summary.count} payment{summary.count === 1 ? '' : 's'}{filtering ? ' match' + (summary.count === 1 ? 'es' : '') + ' these filters' : ''} · <span className="font-semibold text-neutral-900">{formatCurrency(summary.active_amount)}</span> total, drafts and unpaid payments included{summary.active_count !== summary.count ? `; ${summary.count - summary.active_count} voided or superseded not counted` : ''}</>
               : loading ? 'Loading payments…' : '0 payments'}
           </div>
           {loading && checks.length === 0 ? (
             <div className="p-6 text-sm text-neutral-500">Loading checks...</div>
-          ) : checks.length === 0 ? (
+          ) : checks.length === 0 ? (listFailed ? null :
             <div className="p-6 text-sm text-neutral-500">{filtering ? 'No payments match these filters.' : 'No payments found.'}</div>
           ) : (
             <div className={cn('divide-y', loading && 'opacity-60')}>

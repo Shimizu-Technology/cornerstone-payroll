@@ -121,5 +121,27 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       } });
       expect(JSON.stringify(creates[0])).not.toMatch(/template|check_payee/);
     });
+
+    test('keeps the saved list closed after Replace, so it never covers the filled fields', async ({ page }) => {
+      await mockApi(page);
+      await page.goto('/checks-payments');
+      await page.getByRole('button', { name: 'New Payment' }).click();
+      await page.getByRole('textbox', { name: 'Memo' }).fill('My own memo');
+      const picker = page.getByRole('combobox', { name: 'Start from a saved payee or template' });
+      await picker.click();
+      await page.getByRole('option', { name: /Monthly GRT/ }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByText('Replace what you typed?')).toBeVisible();
+      await dialog.getByRole('button', { name: 'Replace' }).click();
+      await expect(page.getByRole('textbox', { name: 'Memo' })).toHaveValue('GRT November 2026');
+      await expect(dialog).toBeHidden();
+      await expect(picker).toBeFocused();
+      // Give a reopen time to happen before checking it didn't.
+      await page.waitForTimeout(400);
+      await expect(page.getByRole('listbox', { name: 'Saved payees and templates' })).toBeHidden();
+      await expect(picker).toHaveAttribute('aria-expanded', 'false');
+      await expect(page.getByRole('textbox', { name: 'Payable to' })).toBeVisible();
+      await shot(page, '04-after-replace-list-closed');
+    });
   });
 }

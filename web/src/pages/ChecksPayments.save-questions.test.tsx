@@ -168,3 +168,19 @@ it('clears the counter question and its confirmation when the next check number 
   expect(createBodies[2].confirm_next_check_number_advance).toBeUndefined();
   expect(createBodies[2].expected_next_check_number).toBeUndefined();
 });
+
+it('warns with Refresh the list when the reload after a create fails, like every other saved change', async () => {
+  let saved = false;
+  const listing = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, options) => {
+    if (url.endsWith('/admin/non_employee_checks') && options?.method === 'POST') saved = true;
+    else if (saved && /\/admin\/non_employee_checks(\?|$)/.test(url) && (options?.method ?? 'GET') === 'GET') return json({ error: 'Service unavailable' }, 503);
+    return listing(url, options);
+  });
+  const user = userEvent.setup();
+  renderPage();
+  await openVendorForm(user, '50');
+  await user.click(screen.getByRole('button', { name: 'Create Payment' }));
+  expect(await screen.findByText(/The change was saved, but the list and totals didn’t refresh/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Refresh the list' })).toBeTruthy();
+});

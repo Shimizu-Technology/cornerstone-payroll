@@ -56,6 +56,13 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
   const [pending, setPending] = useState<string | null>(null);
   const [pickError, setPickError] = useState<{ message: string; needsRefresh: boolean } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // Set by a pick. The form may ask about it in a dialog (Replace what you
+  // typed?), and closing that dialog puts focus back here: that focus must
+  // not reopen the list over the fields the pick just filled in. It lasts
+  // until the person types, clicks or presses a key here, or moves on to
+  // another field; focus coming and going with a dialog doesn't end it.
+  const quietFocus = useRef(false);
+  const fromElsewhere = (target: EventTarget | null) => target instanceof Element && target.closest('[role="dialog"]') === null;
   const loadSeq = useRef(0);
   const pickSeq = useRef(0);
   const inFlight = useRef<AbortController | null>(null);
@@ -223,6 +230,7 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
 
   const pick = (option: Option | undefined) => {
     if (!option) return;
+    quietFocus.current = true;
     setOpen(false);
     setPickError(null);
     if (option.kind === 'payee') {
@@ -237,6 +245,7 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    quietFocus.current = false;
     // While a template loads the field keeps focus and ignores picking keys;
     // browser shortcuts still work.
     if (busy) {
@@ -335,15 +344,23 @@ export function SavedPaymentPicker({ companyId, applied, onPick, onClear, disabl
             placeholder={lists === null && !loadError ? 'Loading saved payees and templates…' : 'Search saved payees and templates'}
             value={query}
             className={controlClassName()}
-            onFocus={() => { if (!busy) setOpen(true); }}
-            onClick={() => { if (!busy) setOpen(true); }}
-            onBlur={() => {
+            onFocus={(event) => {
+              // Tabbing in from another field opens the list; focus handed back by a dialog, or after a pick, doesn't.
+              if (quietFocus.current && fromElsewhere(event.relatedTarget)) quietFocus.current = false;
+              if (!quietFocus.current && !busy) setOpen(true);
+            }}
+            onClick={() => { quietFocus.current = false; if (!busy) setOpen(true); }}
+            onBlur={(event) => {
+              // Focus leaving for the form's question keeps the pick's quiet
+              // return; leaving anywhere else ends it.
+              if (fromElsewhere(event.relatedTarget)) quietFocus.current = false;
               setOpen(false);
               if (!busy) setQuery(shownLabel());
             }}
             onKeyDown={onKeyDown}
             onChange={(event) => {
               if (busy) return;
+              quietFocus.current = false;
               setQuery(event.target.value);
               setOpen(true);
               setPickError(null);

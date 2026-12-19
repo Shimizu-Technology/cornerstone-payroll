@@ -74,19 +74,25 @@ function fieldErrors(problem: SavedPayeeError | null): Record<string, string> {
 }
 
 /** A refusal shown in place: the message, and a refresh button when the list is out of date. */
-function Refusal({ problem, onRefresh, refreshing = false, fieldsShown = [] }: {
+function Refusal({ problem, onRefresh, refreshing = false, fieldsShown = [], focusKey = 0 }: {
   problem: SavedPayeeError | null;
   onRefresh: () => void;
   refreshing?: boolean;
   fieldsShown?: string[];
+  /** Bumped to move focus to the message, e.g. after a stale-edit conflict, where the Save button that had focus is held or gone. */
+  focusKey?: number;
 }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focusKey > 0) box.current?.focus();
+  }, [focusKey]);
   if (!problem) return null;
   const leftover = problem.validation.length
     ? problem.validation.filter((message) => !fieldsShown.includes(fieldFor(message)))
     : [problem.message];
   if (leftover.length === 0) return null;
   return (
-    <div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-danger-200 bg-danger-50 px-3 py-2 text-sm text-danger-800">
+    <div ref={box} tabIndex={-1} role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-danger-200 bg-danger-50 px-3 py-2 text-sm text-danger-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-danger-300">
       <span className="min-w-0 flex-1">{leftover.join(' ')}</span>
       {problem.needsRefresh && (
         <Button type="button" variant="outline" loading={refreshing} onClick={onRefresh}>Refresh</Button>
@@ -1035,6 +1041,8 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
   const [type, setType] = useState<NonEmployeeCheckType | ''>(payee?.default_check_type ?? '');
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
+  // Bumped after a stale-edit conflict, so focus goes to the conflict message.
+  const [conflictFocus, setConflictFocus] = useState(0);
   // A save from this form got no answer, so it may have saved. It stays set: a later refusal doesn't undo that one.
   const [unconfirmed, setUnconfirmed] = useState(false);
   const unconfirmedRef = useRef(false);
@@ -1099,6 +1107,7 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
         setName(latest.name);
         setType(latest.default_check_type ?? '');
         setProblem(staleRecordProblem('payee', latest.active, { unconfirmed: unconfirmedRef.current }));
+        setConflictFocus((value) => value + 1);
         return;
       }
       const base = savedPayeeError(err, 'The payee could not be saved.');
@@ -1162,7 +1171,7 @@ function PayeeFormDialog({ payee, allowed, checking, gate, returnFocusRef, onClo
               )}
             </div>
           )}
-          <Refusal problem={problem} onRefresh={() => void refreshPayee()} refreshing={refreshing} fieldsShown={['name', 'default_check_type']} />
+          <Refusal problem={problem} onRefresh={() => void refreshPayee()} refreshing={refreshing} fieldsShown={['name', 'default_check_type']} focusKey={conflictFocus} />
           <DialogFooter className="gap-2">
             <Button type="button" variant="outline" disabled={saving} onClick={close}>{editable ? 'Cancel' : 'Close'}</Button>
             {editable && <Button type="submit" loading={saving} disabled={checking}>{currentPayee ? 'Save changes' : 'Add payee'}</Button>}
@@ -1197,6 +1206,8 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
   const [addedPayee, setAddedPayee] = useState<{ id: number; name: string; type: NonEmployeeCheckType | null } | null>(null);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<SavedPayeeError | null>(null);
+  // Bumped after a stale-edit conflict, so focus goes to the conflict message.
+  const [conflictFocus, setConflictFocus] = useState(0);
   // A save from this form got no answer, so it may have saved. It stays set: a later refusal doesn't undo that one.
   const [unconfirmed, setUnconfirmed] = useState(false);
   const unconfirmedRef = useRef(false);
@@ -1317,6 +1328,7 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
         setMemo(latest.memo_pattern ?? '');
         setDescription(latest.default_description ?? '');
         setProblem(staleRecordProblem('template', latest.active, { unconfirmed: unconfirmedRef.current, addedPayeeName: addedPayee?.name ?? null }));
+        setConflictFocus((value) => value + 1);
         return;
       }
       const base = savedPayeeError(err, 'The template could not be saved.');
@@ -1478,6 +1490,7 @@ function TemplateFormDialog({ template, allowed, checking, gate, returnFocusRef,
             onRefresh={() => void refreshAll()}
             refreshing={refreshing}
             fieldsShown={['name', 'check_payee', 'check_type', 'payment_period_type', 'memo_pattern', 'default_description']}
+            focusKey={conflictFocus}
           />
           <DialogFooter className="gap-2">
             <Button type="button" variant="outline" disabled={saving} onClick={close}>{editable ? 'Cancel' : 'Close'}</Button>

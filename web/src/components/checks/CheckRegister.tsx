@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import { FilterRow } from '@/components/checks/FilterRow';
+import { PAYMENT_TYPE_LABELS } from './savedPayeeLabels';
 import { NOT_RECONCILABLE, OUTSIDE_APP, PAYMENT_STATUS, paymentLinkPath, registerStatusWord } from './paymentStatus';
 
 // The register's reconciliation filter, in the page's status words. The
@@ -42,6 +43,13 @@ function guamYearStart(): string {
   return `${guamBusinessDate().slice(0, 4)}-01-01`;
 }
 
+// A paycheck, or the other payment's own type (GRT, Vendor, ...), the word
+// the Payments list shows for it.
+function sourceLabel(row: CheckRegisterRow): string {
+  if (row.source_type === 'payroll_item') return 'Paycheck';
+  return (row.check_type && PAYMENT_TYPE_LABELS[row.check_type]) || 'Other payment';
+}
+
 function formatCurrency(value: string | number): string {
   return Number(value).toLocaleString(undefined, { style: 'currency', currency: 'USD' });
 }
@@ -59,6 +67,9 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [error, setError, errorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  // A failed CSV export, kept apart from a failed list load: the list on
+  // screen is still current, so its retry exports again rather than reloads.
+  const [exportError, setExportError] = useState<string | null>(null);
   const [target, setTarget] = useState<CheckRegisterRow | null>(null);
   const [action, setAction] = useState<ReconciliationAction>('cleared');
 
@@ -108,12 +119,28 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
     void load();
   }, [companyId, load, refreshVersion]);
 
+  // The client the register shows now, and whether it is still on screen:
+  // an export that answers after either changed is dropped, never saved.
+  const currentCompany = useRef(companyId);
+  currentCompany.current = companyId;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  useEffect(() => {
+    void companyId;
+    setExportError(null);
+  }, [companyId]);
+
   const exportCsv = async (): Promise<void> => {
+    const scope = companyId;
     setExporting(true);
-    setError(null);
+    setExportError(null);
     try {
       // Every row the filters match, never just this page.
       const result = await checkRegisterApi.exportCsv(filters);
+      if (!mounted.current || scope !== currentCompany.current) return;
       const url = URL.createObjectURL(result.blob);
       const link = document.createElement('a');
       link.href = url;
@@ -121,9 +148,10 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 100);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not export the check register.');
+      if (!mounted.current || scope !== currentCompany.current) return;
+      setExportError(err instanceof Error ? err.message : 'Could not export the check register.');
     } finally {
-      setExporting(false);
+      if (mounted.current) setExporting(false);
     }
   };
 
@@ -184,6 +212,12 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
         )}
 
         {error && <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />}
+        {exportError && !exporting ? (
+          <div role="alert" className="flex flex-col gap-2 rounded-xl border border-danger-200 bg-danger-50 px-4 py-3 text-sm text-danger-900 sm:flex-row sm:items-center sm:justify-between">
+            <span>The CSV export didn’t finish, so nothing was downloaded. {exportError}</span>
+            <Button size="sm" variant="outline" onClick={() => void exportCsv()}>Try the export again</Button>
+          </div>
+        ) : null}
         {/* A failed load (for example the reload after a reconciliation emptied the
             last page) can be retried here, where the list was, whatever page it
             was on and whether or not the pager still shows. */}
@@ -207,7 +241,7 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
                     <Badge variant={PAYMENT_STATUS[registerStatusWord(row)].tone}>{PAYMENT_STATUS[registerStatusWord(row)].label}</Badge>
                     {row.status === 'not_reconcilable' && <Badge variant="outline" wrap>{NOT_RECONCILABLE}</Badge>}
                     {row.issued_outside_app && row.status !== 'not_reconcilable' && <Badge variant="outline">{OUTSIDE_APP.label}</Badge>}
-                    <Badge variant="outline">{row.source_type === 'payroll_item' ? 'Paycheck' : 'Other payment'}</Badge>
+                    <Badge variant="outline">{sourceLabel(row)}</Badge>
                   </div>
                   <p className="mt-2 truncate font-medium text-neutral-900">
                     {row.source_type === 'non_employee_check'

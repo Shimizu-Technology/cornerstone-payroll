@@ -173,6 +173,65 @@ describe('CheckRegister', () => {
     expect(await screen.findByText(/25 checks from/)).toBeTruthy();
   });
 
+  it('names an other payment by its type, so a GRT check reads GRT, not Other payment', async () => {
+    const grt = { ...register.rows[0], source_type: 'non_employee_check' as const, source_id: 61, pay_period_id: null, check_number: '1039',
+      check_type: 'grt' as const, payee: 'Saltwind Tax Office (demo)', status: 'unprepared' as const, issue_state: 'planned' as const };
+    const untyped = { ...grt, source_id: 62, check_number: '1040', check_type: undefined, payee: 'Older Row Demo' };
+    apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [grt, untyped, register.rows[0]] } });
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    expect(await screen.findByText('Saltwind Tax Office (demo)')).toBeTruthy();
+    expect(screen.getByText('GRT')).toBeTruthy();
+    expect(screen.getByText('Paycheck')).toBeTruthy();
+    // A row from a server without the type still says what it is.
+    expect(screen.getAllByText('Other payment')).toHaveLength(1);
+  });
+
+  it('keeps a failed export apart from the list: its own message, and a retry that exports again', async () => {
+    const user = userEvent.setup();
+    apiMocks.exportCsv.mockRejectedValueOnce(new Error('Service unavailable')).mockResolvedValueOnce({ blob: new Blob(['x']), filename: 'register.csv' });
+    const createObjectURL = vi.fn(() => 'blob:x');
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: () => undefined }));
+    render(<MemoryRouter><FeedbackProvider><CheckRegister companyId={7} /></FeedbackProvider></MemoryRouter>);
+    await screen.findByText('Mo Shimizu');
+    const loads = apiMocks.get.mock.calls.length;
+
+    await user.click(screen.getByRole('button', { name: /Export CSV/ }));
+    expect(await screen.findByText(/The CSV export didn’t finish, so nothing was downloaded\. Service unavailable/)).toBeTruthy();
+    // The list loaded fine and stays on screen; nothing says it didn't.
+    expect(screen.queryByText(/The check register didn’t load/)).toBeNull();
+    expect(screen.getByText('Mo Shimizu')).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: 'Try the export again' }));
+    await waitFor(() => expect(apiMocks.exportCsv).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/The CSV export didn’t finish/)).toBeNull();
+    // Retrying the export never reloads the list.
+    expect(apiMocks.get.mock.calls.length).toBe(loads);
+  });
+
+  it('drops an export that answers after the client changed or the register closed', async () => {
+    const user = userEvent.setup();
+    let answer!: (value: { blob: Blob; filename: string }) => void;
+    apiMocks.exportCsv.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const createObjectURL = vi.fn(() => 'blob:x');
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: () => undefined }));
+    const view = render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    await screen.findByText('Mo Shimizu');
+    await user.click(screen.getByRole('button', { name: /Export CSV/ }));
+    await waitFor(() => expect(apiMocks.exportCsv).toHaveBeenCalledTimes(1));
+    view.rerender(<MemoryRouter><CheckRegister companyId={8} /></MemoryRouter>);
+    await act(async () => { answer({ blob: new Blob(['x']), filename: 'register.csv' }); });
+    expect(createObjectURL).not.toHaveBeenCalled();
+
+    // Closed while the file was on its way.
+    await screen.findByText('Mo Shimizu');
+    await user.click(screen.getByRole('button', { name: /Export CSV/ }));
+    await waitFor(() => expect(apiMocks.exportCsv).toHaveBeenCalledTimes(2));
+    view.unmount();
+    await act(async () => { answer({ blob: new Blob(['x']), filename: 'register.csv' }); });
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
   it('shows a paid catch-up check with no number as paid and not reconcilable', async () => {
     apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [{ ...register.rows[0], source_type: 'non_employee_check', source_id: 50,
       check_number: null as unknown as string, payee: 'Treasurer of Guam', status: 'not_reconcilable', reconciliation_status: 'not_reconcilable',

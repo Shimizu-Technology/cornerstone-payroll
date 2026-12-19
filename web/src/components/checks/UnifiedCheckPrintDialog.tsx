@@ -1,6 +1,8 @@
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
+import { Link } from 'react-router';
+import { useOptionalAuth } from '@/contexts/AuthContext';
 import { CheckCircle2, Clock3, Download, FileLock2, ListOrdered, Loader2, Maximize2, Plus, Printer, Settings2, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { controlClassName } from '@/components/ui/field-styles';
@@ -112,21 +114,40 @@ const SINGLE_CHECK_REASONS: ReadonlySet<string> = new Set([
 ]);
 
 // The release holds PayrollSourceFreshness puts on a whole committed pay run,
-// in plain words. Package generation checks them for the whole pay run, so
-// while one is on the queue no check on it can be packaged. Any other hold
-// belongs to one paycheck and shows the server's own message.
-const PERIOD_HOLD_WORDS: Record<string, string> = {
-  'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.':
-    'This payroll was committed without a saved time record for its hours. To keep pay correct, these paychecks can\'t be printed yet. Ask an administrator to review those hours. Printing can resume once the hold is cleared.',
-  'Time changed after this payroll was committed. Record an approved late-correction plan that pays the change through one later payroll before releasing payment.':
-    'Someone changed time after this payroll was committed. To keep pay correct, these paychecks can\'t be printed yet. Ask an administrator to record an approved late-correction plan, which pays the change on one later payroll. Printing can resume once the hold is cleared.',
-};
+// in plain words, with who can clear each and where. Package generation
+// checks them for the whole pay run, so while one is on the queue no check on
+// it can be packaged. Any other hold belongs to one paycheck and shows the
+// server's own message.
+//
+// A stale hold is cleared on the pay run's page by someone allowed to approve
+// a late-correction plan (StaffRolePolicy approve_late_time_correction:
+// Organization Admin or Super Admin). An unsealed hold has no step in the app
+// that clears it, so the words say so instead of sending an admin to an admin.
+const UNSEALED_HOLD = 'This payroll was committed without a time record for its native hours. Review the native hours with an admin before releasing payment.';
+const STALE_HOLD = 'Time changed after this payroll was committed. Record an approved late-correction plan that pays the change through one later payroll before releasing payment.';
+const HOLD_RESUMES = 'Printing can resume once the hold is cleared.';
+function periodHoldWords(reason: string, canClear: boolean): string | undefined {
+  if (reason === UNSEALED_HOLD) {
+    return 'This payroll was committed without a saved time record for its hours. To keep pay correct, these paychecks can\'t be printed yet. '
+      + 'No one can clear this hold in the app, administrators included: contact support and give them this pay run\'s pay date. '
+      + HOLD_RESUMES;
+  }
+  if (reason === STALE_HOLD) {
+    return 'Someone changed time after this payroll was committed. To keep pay correct, these paychecks can\'t be printed yet. '
+      + (canClear
+        ? 'You can clear it: open the pay run and record an approved late-correction plan there, which pays the change on one later payroll. '
+        : 'An Organization Admin clears it by opening the pay run and recording an approved late-correction plan there, which pays the change on one later payroll. ')
+      + HOLD_RESUMES;
+  }
+  return undefined;
+}
+const PERIOD_HOLD_REASONS: ReadonlySet<string> = new Set([UNSEALED_HOLD, STALE_HOLD]);
 const PERIOD_HOLD_ROW_NOTE = 'Waiting for this pay run\'s payment hold. See the note at the top.';
 
 // A pay-run hold makes every check on the queue unselectable, whatever the
 // filters, so nothing the server would refuse can be chosen.
 function withPeriodHold(data: CheckPrintQueueResponse): CheckPrintQueueResponse {
-  if (!data.items.some((item) => item.disabled_reason && PERIOD_HOLD_WORDS[item.disabled_reason])) return data;
+  if (!data.items.some((item) => item.disabled_reason && PERIOD_HOLD_REASONS.has(item.disabled_reason))) return data;
   return {
     ...data,
     items: data.items.map((item) => item.eligible ? { ...item, eligible: false, disabled_reason: PERIOD_HOLD_ROW_NOTE } : item),
@@ -159,6 +180,7 @@ function newIdempotencyKey(): string {
 }
 
 export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPackageGenerated, printerStepTimeoutMs = PRINTER_STEP_TIMEOUT_MS }: UnifiedCheckPrintDialogProps) {
+  const canClearStaleHold = useOptionalAuth()?.hasCapability('approve_late_time_correction') === true;
   const [mobileCheckList, setMobileCheckList] = useState(() => typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
     && window.matchMedia('(max-width: 767px)').matches);
@@ -565,7 +587,9 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
       reasons,
     };
   }, [queue]);
-  const releaseHoldWords = releaseHolds.reasons.map((reason) => PERIOD_HOLD_WORDS[reason] ?? reason).join(' ');
+  const releaseHoldWords = releaseHolds.reasons.map((reason) => periodHoldWords(reason, canClearStaleHold) ?? reason).join(' ');
+  // The stale hold is cleared on the pay run's page, so the banner links there.
+  const staleHoldOnQueue = releaseHolds.reasons.includes(STALE_HOLD);
   const visibleHeldCount = visibleItems.filter((item) => heldReason(item) !== null).length;
   // The hold explains a disabled button only when nothing else could be chosen.
   const selectAllHeld = visibleHeldCount > 0 && allSelectableItems.length === 0;
@@ -1083,7 +1107,14 @@ export function UnifiedCheckPrintDialog({ open, payPeriodId, onOpenChange, onPac
                           <p id="check-print-hold-title" className="text-base font-semibold">Printing is paused: payment is on hold for {releaseHolds.paychecks === 1 ? '1 paycheck' : `${releaseHolds.paychecks} paychecks`}</p>
                           <p id="check-print-hold-reason" className="mt-1 text-sm leading-6">{releaseHoldWords}</p>
                           {releaseHolds.waiting > 0 && <p className="mt-2 text-sm leading-6">{releaseHolds.waiting === 1 ? 'The other check on this pay run waits too' : `The other ${releaseHolds.waiting} checks on this pay run wait too`}: a print package covers the whole pay run, so none can be printed until the hold is cleared.</p>}
-                          {releaseHolds.reasons.some((reason) => PERIOD_HOLD_WORDS[reason]) && <p className="mt-2 text-xs leading-5 text-amber-900">Payroll's note: {releaseHolds.reasons.filter((reason) => PERIOD_HOLD_WORDS[reason]).join(' ')}</p>}
+                          {staleHoldOnQueue && (
+                            <p className="mt-2 text-sm">
+                              <Link to={`/pay-periods/${payPeriodId}`} onClick={() => onOpenChange(false)} className="font-semibold text-amber-950 underline underline-offset-2 hover:text-amber-800">
+                                Go to the pay run to clear the hold
+                              </Link>
+                            </p>
+                          )}
+                          {releaseHolds.reasons.some((reason) => PERIOD_HOLD_REASONS.has(reason)) && <p className="mt-2 text-xs leading-5 text-amber-900">Payroll's note: {releaseHolds.reasons.filter((reason) => PERIOD_HOLD_REASONS.has(reason)).join(' ')}</p>}
                         </div>
                       </div>
                     </div>
