@@ -253,7 +253,7 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
                   </p>
                 </div>
                 <div className="text-sm leading-6 text-neutral-600">
-                  <p>{issueLine(row)}</p>
+                  {issueLine(row) && <p>{issueLine(row)}</p>}
                   {row.issuance_reference && <p>Issue reference: {row.issuance_reference}</p>}
                   {row.latest_reconciliation_event && (
                     <p>
@@ -301,13 +301,16 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
 }
 
 // "Planned <date>" until the check is issued, "Printed <date>" once printed
-// but not issued, "Issued <date>" only after, as the server decides.
+// but not issued, "Issued <date>" only after, as the server decides. A voided
+// check will never be issued, so it keeps only what did happen (issued or
+// printed) and never says "Planned" or "not issued yet" (null: no line).
 // eslint-disable-next-line react-refresh/only-export-components
-export function issueLine(row: CheckRegisterRow): string {
+export function issueLine(row: CheckRegisterRow): string | null {
   const state = row.issue_state ?? (row.issued_on ? 'issued' : 'planned');
   const on = row.issue_state_on ?? row.issued_on;
   const date = on ? ` ${formatDate(on)}` : '';
   if (state === 'issued') return `Issued${date}${row.issued_by ? ` by ${row.issued_by}` : ''}`;
+  if (row.status === 'voided') return state === 'printed' ? `Printed${date}` : null;
   if (state === 'printed') return `Printed${date} · not issued yet`;
   return on ? `Planned${date} · not issued yet` : 'Not issued yet';
 }

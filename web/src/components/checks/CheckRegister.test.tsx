@@ -373,6 +373,39 @@ describe('CheckRegister', () => {
   });
 });
 
+describe('CheckRegister voided row', () => {
+  beforeEach(() => {
+    apiMocks.get.mockReset();
+  });
+  afterEach(() => cleanup());
+
+  it('shows a voided, never-issued check as Voided with no planned line', async () => {
+    const voidedRow = {
+      ...register.rows[0],
+      source_type: 'non_employee_check' as const,
+      source_id: 94,
+      pay_period_id: null,
+      check_number: '1207',
+      payee: 'Harbor Supply Co.',
+      status: 'voided' as const,
+      reconciliation_status: 'not_reconcilable' as const,
+      issue_state: 'planned' as const,
+      issue_state_on: '2026-12-20',
+      issued_on: null,
+      issued_by: null,
+      issuance_method: null,
+      issuance_reference: null,
+    };
+    apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [voidedRow] } });
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+
+    expect(await screen.findByText('Harbor Supply Co.')).toBeTruthy();
+    expect(screen.getAllByText('Voided').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/· not issued yet/)).toBeNull();
+    expect(screen.queryByText(/^Planned/)).toBeNull();
+  });
+});
+
 describe('issueLine', () => {
   const base = register.rows[0];
 
@@ -382,5 +415,14 @@ describe('issueLine', () => {
     expect(issueLine({ ...base, issue_state: 'printed', issue_state_on: '2026-12-18', issued_on: null, issued_by: null }))
       .toBe(`Printed ${formatDate('2026-12-18')} · not issued yet`);
     expect(issueLine(base)).toBe(`Issued ${formatDate('2026-08-20')} by Payroll Admin`);
+  });
+
+  it('never says Planned or not issued yet for a voided check', () => {
+    const voided = { ...base, status: 'voided' as const, issued_on: null, issued_by: null };
+    expect(issueLine({ ...voided, issue_state: 'planned', issue_state_on: '2026-12-20' })).toBeNull();
+    expect(issueLine({ ...voided, issue_state: 'planned', issue_state_on: null })).toBeNull();
+    expect(issueLine({ ...voided, issue_state: 'printed', issue_state_on: '2026-12-18' })).toBe(`Printed ${formatDate('2026-12-18')}`);
+    // A check voided after it went out keeps its issue history.
+    expect(issueLine({ ...base, status: 'voided' })).toBe(`Issued ${formatDate('2026-08-20')} by Payroll Admin`);
   });
 });

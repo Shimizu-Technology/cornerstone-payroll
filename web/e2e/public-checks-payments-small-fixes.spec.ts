@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 // Checks & payments: a Payments list that fails to load, a GRT check in the
-// register, and a failed register export, against a mocked API with made-up
+// register, a failed register export, and a voided check in the register, against a mocked API with made-up
 // records. Set EVIDENCE_DIR to also save the screenshots.
 const evidenceDir = process.env.EVIDENCE_DIR;
 
@@ -32,12 +32,22 @@ const register = {
     } },
   pagination: { page: 1, per_page: 25, total_count: 2, total_pages: 1, next_page: null },
 };
+// A check voided before it went out: the register says Voided, never
+// "Planned … · not issued yet".
+const voidedRegister = {
+  ...register,
+  rows: [{ ...row(payments[1]), source_id: 73, check_number: '1037', payee: 'Coral Bay Rentals Demo', amount: '212.00',
+    register_date: '2026-12-20', status: 'voided', reconciliation_status: 'not_reconcilable', issue_state_on: '2026-12-20' }, ...register.rows],
+  summary: { ...register.summary, count: 3, amount: '614.9', voided_count: 1,
+    by_status: { ...register.summary.by_status, voided: { count: 1, amount: '212.0' } } },
+  pagination: { ...register.pagination, total_count: 3 },
+};
 const liabilities = {
   company_id: 1, as_of: '2026-12-19', obligations: [], payments: [],
   totals: { calculated_amount: 0, prepared_amount: 0, paid_amount: 0, outstanding_amount: 0, unreserved_amount: 0, overdue_count: 0 },
 };
 
-async function mockApi(page: Page, state: { failList: boolean; failExport: boolean }) {
+async function mockApi(page: Page, state: { failList: boolean; failExport: boolean; voided?: boolean }) {
   await page.route('**/api/v1/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -60,7 +70,7 @@ async function mockApi(page: Page, state: { failList: boolean; failExport: boole
       if (state.failExport) return route.fulfill({ status: 503, json: { error: 'The export service is unavailable right now.' } });
       return route.fulfill({ status: 200, contentType: 'text/csv', body: 'a,b\n' });
     }
-    if (path.endsWith('/check_register')) return route.fulfill({ json: { check_register: register } });
+    if (path.endsWith('/check_register')) return route.fulfill({ json: { check_register: state.voided ? voidedRegister : register } });
     if (path.includes('/remittance_recording')) return route.fulfill({ status: 404, json: { error: 'Not enabled' } });
     if (path.endsWith('/payroll_liability_center')) return route.fulfill({ json: { payroll_liability_center: liabilities } });
     return route.fulfill({ json: {} });
@@ -114,6 +124,20 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await expect(page.getByRole('button', { name: 'Try the export again' })).toBeVisible();
       await failed.scrollIntoViewIfNeeded();
       await shot(page, 'register-grt-and-export-failed');
+    });
+
+    test('a voided check in the register says Voided, not planned or not issued yet', async ({ page }) => {
+      await mockApi(page, { failList: false, failExport: false, voided: true });
+      await page.goto('/checks-payments?tab=register');
+      const voidedRow = page.getByText('Coral Bay Rentals Demo').locator('xpath=ancestor::div[contains(@class, "grid")][1]');
+      await expect(voidedRow.getByText('Voided', { exact: true })).toBeVisible();
+      await expect(voidedRow.getByText(/not issued yet/)).toHaveCount(0);
+      await expect(voidedRow.getByText(/^Planned/)).toHaveCount(0);
+      // A check still to go out keeps its planned line.
+      const plannedRow = page.getByText('Island Freight Demo').locator('xpath=ancestor::div[contains(@class, "grid")][1]');
+      await expect(plannedRow.getByText(/Planned .* · not issued yet/)).toBeVisible();
+      await voidedRow.scrollIntoViewIfNeeded();
+      await shot(page, 'register-voided-check');
     });
   });
 }
