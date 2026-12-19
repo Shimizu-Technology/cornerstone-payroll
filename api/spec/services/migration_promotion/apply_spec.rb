@@ -351,6 +351,89 @@ RSpec.describe MigrationPromotion::Apply do
       created_by: actor, external_roth_deferrals: 2_000.to_d)
   end
 
+  # Cutover sync copies each rehearsal worker's taxpayer IDs onto the live
+  # worker under TenantScope.as_system (CompaniesController#apply_migration_promotion).
+  # Synthetic IDs only: 000-area SSNs and 00-prefix EINs are never issued.
+  describe "contractor taxpayer ID changes during setup sync" do
+    include W9SpecHelpers
+
+    let!(:target_contractor) do
+      create(:employee, :contractor, company: target_company, department: target_employee.department,
+        first_name: "Kai", last_name: "Contractor", ssn_encrypted: "000-31-0001")
+    end
+    let!(:target_business) do
+      create(:employee, :business_contractor, company: target_company, department: target_employee.department,
+        business_name: "Synthetic Works LLC", contractor_ein: "00-0003101")
+    end
+    let!(:source_contractor) do
+      create(:employee, :contractor, company: rehearsal, department: source_employee.department,
+        test_workspace_source_employee: target_contractor, first_name: "Kai", last_name: "Contractor", ssn_encrypted: "000-31-0002")
+    end
+    let!(:source_business) do
+      create(:employee, :business_contractor, company: rehearsal, department: source_employee.department,
+        test_workspace_source_employee: target_business, business_name: "Synthetic Works LLC", contractor_ein: "00-0003102")
+    end
+
+    def history(employee)
+      EmployeeTaxIdHistory.where(company_id: employee.company_id, employee_id: employee.id).order(:id)
+    end
+
+    def sync!
+      TenantScope.as_system(reason: "Spec: cutover setup sync") do
+        mapping = MigrationPromotion::EmployeeMapper.new(rehearsal: rehearsal).call
+        MigrationPromotion::SetupSynchronizer.new(rehearsal: rehearsal, target_company: target_company,
+          actor: actor, mapping: mapping).call
+      end
+    end
+
+    it "keeps the live contractor's replaced SSN and EIN and writes nothing for unchanged workers" do
+      stub_w9_fingerprint_key!
+
+      expect { sync! }.to change(EmployeeTaxIdHistory, :count).by(2)
+
+      expect(target_contractor.reload.ssn_encrypted).to eq("000-31-0002")
+      expect(target_business.reload.contractor_ein).to eq("00-0003102")
+      expect(history(target_contractor).pluck(:tin_type, :tin_encrypted)).to eq([ %w[ssn 000-31-0001] ])
+      expect(history(target_business).pluck(:tin_type, :tin_encrypted)).to eq([ %w[ein 00-0003101] ])
+      expect(history(target_employee)).to be_empty
+
+      expect { sync! }.not_to change(EmployeeTaxIdHistory, :count)
+    end
+
+    it "fails the sync, changing nothing, when the fingerprint key is missing" do
+      allow(Rails.application.credentials).to receive(:[]).and_call_original
+      allow(Rails.application.credentials).to receive(:[]).with(:W9_TIN_FINGERPRINT_KEY_V1).and_return(nil)
+
+      expect do
+        ApplicationRecord.transaction { sync! }
+      end.to raise_error(KeyError)
+      expect(target_contractor.reload.ssn_encrypted).to eq("000-31-0001")
+      expect(EmployeeTaxIdHistory.count).to eq(0)
+    end
+
+    context "as the runtime role under enforced RLS" do
+      include EnforcedRlsHelpers
+
+      let(:connection) { ActiveRecord::Base.connection }
+
+      it "inserts through the W-9 capture gate in system scope" do
+        stub_w9_fingerprint_key!
+        connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        enforce_as_runtime_role!
+
+        sync!
+
+        TenantScope.as_system(reason: "Spec: read retained contractor TIN") do
+          expect(target_contractor.reload.ssn_encrypted).to eq("000-31-0002")
+          expect(history(target_contractor)).to be_empty # no read purpose under the runtime role
+          connection.execute("RESET ROLE")
+          expect(history(target_contractor).pluck(:tin_type, :tin_encrypted)).to eq([ %w[ssn 000-31-0001] ])
+          expect(history(target_business).pluck(:tin_type, :tin_encrypted)).to eq([ %w[ein 00-0003101] ])
+        end
+      end
+    end
+  end
+
   describe "W-4 elections" do
     let(:election_attributes) do
       { effective_on: Date.new(2026, 1, 1), filing_status: "single", w4_form_version: 2026,
