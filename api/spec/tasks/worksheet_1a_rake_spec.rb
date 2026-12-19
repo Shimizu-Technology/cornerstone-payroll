@@ -31,17 +31,23 @@ RSpec.describe "Worksheet 1A day-of tooling" do
       expect(report).to include(
         "tax_year" => 2027,
         "ready_for_live_payroll" => false,
-        "supported_withholding_year" => false,
+        "supported_withholding_year" => true,
         "annual_tax_config" => nil,
         "retirement_limits" => nil,
         "information_return_threshold_1099_nec" => nil
       )
       expect(report.dig("w4_form_edition", "registered")).to be(false)
       expect(report.fetch("blockers")).to include(
-        a_string_including("supported_withholding_year?(2027) is false"),
         a_string_including("AnnualTaxConfig row for 2027 is missing"),
         a_string_including("AnnualRetirementLimit for 2027 is missing")
       )
+      expect(report.fetch("blockers")).not_to include(a_string_including("supported_withholding_year?"))
+    end
+
+    it "reports the unsupported-year blocker for 2028" do
+      report = run_report("TAX_YEAR" => "2028", "AS_OF" => "2026-12-06")
+      expect(report).to include("tax_year" => 2028, "ready_for_live_payroll" => false, "supported_withholding_year" => false)
+      expect(report.fetch("blockers")).to include(a_string_including("supported_withholding_year?(2028) is false"))
     end
 
     it "turns ready_for_live_payroll green once 2027 is supported, imported, verified, and retirement limits exist" do
@@ -58,8 +64,6 @@ RSpec.describe "Worksheet 1A day-of tooling" do
       importer = Worksheet1aImport.new(manifest.to_json, source_pdf: source_pdf)
       config = importer.apply!(approved_manifest_sha256: importer.dry_run.fetch(:manifest_sha256), imported_by: operator.id)
 
-      allow(AnnualTaxConfig).to receive(:supported_withholding_year?).and_call_original
-      allow(AnnualTaxConfig).to receive(:supported_withholding_year?).with(2027).and_return(true)
       config.verify!(actor: admin, source_note: "Synthetic CPA sign-off", reviewed_digest: config.review_digest)
 
       AnnualRetirementLimit.create!(
