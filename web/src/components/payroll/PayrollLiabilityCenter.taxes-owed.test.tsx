@@ -88,3 +88,13 @@ it('says what each total includes', () => {
   expect(screen.getByText(/gets the Guam income tax withheld/)).toBeTruthy();
   expect(screen.getByText(/gets Social Security and Medicare/)).toBeTruthy();
 });
+
+it('words a linked payment the way the Payments tab does', () => {
+  const needsReplacement = { ...center, obligations: [obligation({ pay_period_id: 30, payments: [
+    { id: 82, payable_to: 'Treasurer of Guam', check_number: '3401', payment_method: 'check', payment_date: '2026-12-22',
+      paid_at: '2026-12-22T01:00:00Z', status: 'replacement_needed', amount: 200 },
+  ] })] } as PayrollLiabilityCenterData;
+  render(<MemoryRouter><PayrollLiabilityCenter center={needsReplacement} selectedCompanyId={7} loading={false} error={null} onPrepare={vi.fn()} onUpdated={vi.fn()} /></MemoryRouter>);
+  expect(screen.getByText(/· Replacement needed/)).toBeTruthy();
+  expect(screen.queryByText(/· Paid$/)).toBeNull();
+});

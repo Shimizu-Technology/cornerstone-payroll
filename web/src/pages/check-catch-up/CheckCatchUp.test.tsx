@@ -302,9 +302,19 @@ it('puts Catch up past payments under the Payments tab\u2019s More menu, for fir
   expect(more.getAttribute('aria-expanded')).toBe('false');
   fireEvent.click(more);
   expect(more.getAttribute('aria-expanded')).toBe('true');
-  expect(screen.getByRole('menuitem', { name: 'Catch up past payments' }).getAttribute('href')).toBe('/checks-payments/catch-up');
+  const item = screen.getByRole('menuitem', { name: 'Catch up past payments' });
+  expect(item.getAttribute('href')).toBe('/checks-payments/catch-up');
+  // Opening moves focus into the menu; Escape returns it to More.
+  expect(document.activeElement).toBe(item);
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(screen.queryByRole('menu')).toBeNull();
+  expect(document.activeElement).toBe(more);
+  // ArrowDown on More opens it too; a press outside closes it without moving focus back.
+  fireEvent.keyDown(more, { key: 'ArrowDown' });
+  expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Catch up past payments' }));
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole('menu')).toBeNull();
+  expect(document.activeElement).not.toBe(more);
   view.unmount();
 
   allowed = false;

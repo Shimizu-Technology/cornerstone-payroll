@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -121,6 +121,55 @@ describe('CheckRegister', () => {
     const [exported] = apiMocks.exportCsv.mock.calls[0];
     expect(exported).toEqual(expect.objectContaining({ q: '3145', source: 'payroll_item' }));
     expect(exported).not.toHaveProperty('page');
+  });
+
+  it('keeps the latest search when an older search answers last', async () => {
+    const user = userEvent.setup();
+    const demoRow = (payee: string, number: string) => ({ ...register.rows[0], payee, check_number: number });
+    let resolveOlder!: (value: { check_register: CheckRegisterData }) => void;
+    apiMocks.get.mockImplementation(async ({ q }: { q?: string }) => {
+      if (q === '314') return new Promise((resolve) => { resolveOlder = resolve; });
+      if (q === '3145') return { check_register: { ...register, rows: [demoRow('Reef Repairs Demo', '3145')] } };
+      return { check_register: register };
+    });
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    await screen.findByText('$1,425.75 · Register date Aug 20, 2026');
+
+    const search = screen.getByRole('searchbox', { name: 'Search the register' });
+    await user.type(search, '314');
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ q: '314' })));
+    await user.type(search, '5');
+    expect(await screen.findByText('Reef Repairs Demo')).toBeTruthy();
+
+    await act(async () => { resolveOlder({ check_register: { ...register, rows: [demoRow('Harbor Supply Demo', '3140')] } }); });
+    expect(screen.queryByText('Harbor Supply Demo')).toBeNull();
+    expect(screen.getByText('Reef Repairs Demo')).toBeTruthy();
+  });
+
+  it('goes back to the last page there is when a reconciliation empties the page shown', async () => {
+    const user = userEvent.setup();
+    let cleared = false;
+    apiMocks.get.mockImplementation(async ({ page }: { page: number }) => {
+      if (!cleared) {
+        return { check_register: { ...register, summary: { ...register.summary, count: 26 },
+          pagination: { page, per_page: 25, total_count: 26, total_pages: 2, next_page: page === 1 ? 2 : null } } };
+      }
+      return { check_register: { ...register, rows: page === 1 ? register.rows : [], summary: { ...register.summary, count: 25 },
+        pagination: { page, per_page: 25, total_count: 25, total_pages: 1, next_page: null } } };
+    });
+    apiMocks.recordEvent.mockImplementation(async () => { cleared = true; return { event: {} }; });
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    await user.click(await screen.findByRole('button', { name: /Older/ }));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 })));
+
+    await user.click(await screen.findByRole('button', { name: 'Mark Cleared' }));
+    fireEvent.change(screen.getByLabelText('Evidence reference'), { target: { value: 'December statement line 4' } });
+    const saveButton = screen.getByRole('button', { name: 'Save Evidence' });
+    await waitFor(() => expect((saveButton as HTMLButtonElement).disabled).toBe(false));
+    await user.click(saveButton);
+
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 })));
+    expect(await screen.findByText(/25 checks from/)).toBeTruthy();
   });
 
   it('shows a paid catch-up check with no number as paid and not reconcilable', async () => {

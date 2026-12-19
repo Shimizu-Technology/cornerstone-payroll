@@ -3430,7 +3430,9 @@ export interface PayrollLiabilityCenterObligation {
   /** Payments prepared or paid against it (not voided). */
   payments?: Array<{
     id: number; payable_to: string; check_number?: string | null; payment_method: OutgoingPaymentMethod;
-    payment_date?: string | null; paid_at?: string | null; status: string; amount: number;
+    payment_date?: string | null; paid_at?: string | null;
+    /** The Payments tab's status word for it. */
+    status: PaymentListStatus; amount: number;
   }>;
 }
 

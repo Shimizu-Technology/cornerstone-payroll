@@ -212,6 +212,31 @@ RSpec.describe "Checks & payments lists", :check_write_guard, type: :request do
       expect(row.fetch("printed_at")).to be_present
     end
 
+    def legacy_print_log(check, at:, name: "Example Printer")
+      AuditLog.create!(company_id: company.id, action: "non_employee_checks#mark_printed", record_type: "non_employee_checks",
+        record_id: check.id, actor_name: name, user_id: second_staff.id, created_at: at, metadata: {})
+    end
+
+    def printed_by(check)
+      list.fetch("non_employee_checks").find { |entry| entry["id"] == check.id }.fetch("printed_by_name")
+    end
+
+    it "credits an older request log only when it was written with the first print" do
+      check.mark_printed!
+      legacy_print_log(check, at: check.reload.printed_at + 2.seconds)
+      expect(printed_by(check)).to eq("Example Printer")
+    end
+
+    it "never credits a later reprint's log with an unrecorded first print" do
+      travel_to(Time.zone.parse("2026-12-01 09:00")) { check.mark_printed! }
+      # An older reprint's request log, an hour later.
+      legacy_print_log(check, at: Time.zone.parse("2026-12-01 10:00"))
+      # A reprint recorded since prints log their actor.
+      travel_to(Time.zone.parse("2026-12-01 11:00")) { check.reload.mark_printed!(actor: second_staff) }
+      expect(AuditLog.where(record_id: check.id, action: "non_employee_checks#mark_printed").count).to eq(2)
+      expect(printed_by(check)).to be_nil
+    end
+
     it "records nothing when a print is refused" do
       check.update!(voided: true, voided_at: Time.current, void_reason: "Spoiled")
       post "/api/v1/admin/non_employee_checks/#{check.id}/mark_printed", headers: printer_headers, params: reviewed(check), as: :json
@@ -330,6 +355,19 @@ RSpec.describe "Checks & payments lists", :check_write_guard, type: :request do
         get "/api/v1/admin/remittance_recording", headers: headers
         expect(response).to have_http_status(:ok), response.body
         expect(response.parsed_body.fetch("periods").pluck("id")).to include(unpaid_period.id, paid_period.id)
+
+        # A linked check that needs replacement reads the same on both tabs.
+        post "/api/v1/admin/check_register/events", headers:, params: { event: {
+          source_type: "non_employee_check", source_id: fit.id, event_type: "replacement_required", effective_on: "2026-12-01",
+          reason: "Lost in the mail", idempotency_key: SecureRandom.uuid
+        } }, as: :json
+        expect(response).to have_http_status(:created), response.body
+        get "/api/v1/admin/payroll_liability_center", headers: headers
+        linked = response.parsed_body.fetch("payroll_liability_center").fetch("obligations")
+          .find { |row| row["pay_period_id"] == paid_period.id && row["authority"] == PayrollLiabilityPostingService::GUAM_DRT }
+          .fetch("payments").sole
+        expect(linked).to include("id" => fit.id, "status" => "replacement_needed")
+        expect(list.fetch("non_employee_checks").find { |row| row["id"] == fit.id }).to include("list_status" => "replacement_needed")
       end
     end
   end

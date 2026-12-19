@@ -1,6 +1,6 @@
 import { formatDate } from '@/lib/display-date';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, RefreshCw, Search } from 'lucide-react';
 import { Link, useNavigate } from 'react-router';
 import { checkRegisterApi } from '@/services/api';
@@ -73,18 +73,31 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
   const filters = useMemo(() => ({ from, to, status: status || undefined, q: query || undefined, source: source || undefined }),
     [from, query, source, status, to]);
 
+  // Only the latest request may change the rows, totals, pages, error or
+  // loading state: an older search answering late is dropped.
+  const request = useRef(0);
   const load = useCallback(async (): Promise<void> => {
+    const current = ++request.current;
     setLoading(true);
     setError(null);
     try {
       const response = await checkRegisterApi.get({ ...filters, page, per_page: PAGE_SIZE });
+      if (current !== request.current) return;
       setRegister(response.check_register);
+      // A reconciliation can empty the last page under a status filter:
+      // go to the last page there is (the page change loads it).
+      const lastPage = Math.max(response.check_register.pagination?.total_pages ?? 1, 1);
+      if (page > lastPage) setPage(lastPage);
     } catch (err) {
+      if (current !== request.current) return;
       setError(err instanceof Error ? err.message : 'Could not load the check register.');
     } finally {
-      setLoading(false);
+      if (current === request.current) setLoading(false);
     }
   }, [filters, page, setError]);
+  // A reconciliation saved after the filters changed reloads what is selected now.
+  const loadRef = useRef(load);
+  loadRef.current = load;
 
   useEffect(() => {
     void companyId; // Re-fetch after the shared API client switches its company header.
@@ -236,7 +249,7 @@ export function CheckRegister({ companyId, refreshVersion }: CheckRegisterProps)
         )}
       </div>
 
-      {target && <ReconciliationDialog row={target} action={action} onClose={() => setTarget(null)} onSaved={async () => { setTarget(null); await load(); }} />}
+      {target && <ReconciliationDialog row={target} action={action} onClose={() => setTarget(null)} onSaved={async () => { setTarget(null); await loadRef.current(); }} />}
     </Card>
   );
 }

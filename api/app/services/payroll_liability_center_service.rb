@@ -88,6 +88,10 @@ class PayrollLiabilityCenterService
     due_dates = due_date_scope.index_by do |record|
       [ record.pay_period_id, record.authority ]
     end
+    # Linked payments use the Payments tab's status words, read in one query.
+    @payment_statuses = NonEmployeeCheckListQuery.statuses_for(
+      entries.flat_map { |entry| entry.payroll_liability_check_allocations.map(&:non_employee_check_id) }.uniq
+    )
     draft_drt_ids = if @include_due_date_provenance
       PayrollLiabilityObligationDueDate.draft_drt_ids(company:, records: due_dates.values)
     else
@@ -156,7 +160,7 @@ class PayrollLiabilityCenterService
           payment_method: payment.payment_method,
           payment_date: payment.payment_date,
           paid_at: payment.paid_at,
-          status: payment.check_status,
+          status: @payment_statuses.fetch(payment.id, "draft"),
           amount: money(payment_allocations.sum { |allocation| allocation.amount.to_d }).to_f
         }
       end.sort_by { |row| [ row[:payment_date].to_s, row[:id] ] },

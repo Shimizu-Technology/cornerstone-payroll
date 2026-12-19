@@ -16,7 +16,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { NumericInput } from '@/components/ui/numeric-input';
 import { FIELD_LABEL } from '@/components/ui/field-styles';
-import { nonEmployeeChecksApi, companiesApi, payrollLiabilityCenterApi, type CompanyDetail, type PaymentSaveOptions } from '@/services/api';
+import { ApiError, nonEmployeeChecksApi, companiesApi, payrollLiabilityCenterApi, type CompanyDetail, type PaymentSaveOptions } from '@/services/api';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
 import type { ListPagination, NonEmployeeCheck, NonEmployeeCheckType, OutgoingPaymentMethod, PaymentListSummary, PaymentPeriodType, PayrollLiabilityCenter as PayrollLiabilityCenterData, PayrollLiabilityCenterObligation } from '@/types';
@@ -221,6 +221,11 @@ export function ChecksPayments() {
   // list's filters or pages leave it out.
   const [linkedCheck, setLinkedCheck] = useState<NonEmployeeCheck | null>(null);
   const [linkedLoadedFor, setLinkedLoadedFor] = useState<number | null>(null);
+  // Why the linked payment couldn't be shown: the server said it isn't this
+  // client's (missing), or the request failed (failed, with a retry).
+  const [linkedProblem, setLinkedProblem] = useState<{ id: number; kind: 'missing' | 'failed'; message?: string } | null>(null);
+  // A change was saved but the list and totals didn't reload after it.
+  const [listWarning, setListWarning] = useState<string | null>(null);
 
   const [voidingId, setVoidingId] = useState<number | null>(null);
   const [voidReason, setVoidReason] = useState('');
@@ -315,40 +320,78 @@ export function ChecksPayments() {
     return () => window.clearTimeout(settle);
   }, [search]);
 
+  // The linked payment loads on its own, apart from the list: only the
+  // latest link's answer counts, and only a 404 means it isn't this client's.
+  const linkedRequest = useRef(0);
   const loadLinked = useCallback(async () => {
+    const request = ++linkedRequest.current;
     if (!focusedPaymentId) {
       setLinkedCheck(null);
       setLinkedLoadedFor(null);
+      setLinkedProblem(null);
       return;
     }
+    setLinkedProblem(previous => (previous?.id === focusedPaymentId ? previous : null));
     try {
       const response = await nonEmployeeChecksApi.get(focusedPaymentId);
+      if (request !== linkedRequest.current) return;
       setLinkedCheck(response.non_employee_check);
-    } catch {
+      setLinkedProblem(null);
+    } catch (err) {
+      if (request !== linkedRequest.current) return;
       setLinkedCheck(null);
+      setLinkedProblem(err instanceof ApiError && err.status === 404
+        ? { id: focusedPaymentId, kind: 'missing' }
+        : { id: focusedPaymentId, kind: 'failed', message: err instanceof Error ? err.message : undefined });
     } finally {
-      setLinkedLoadedFor(focusedPaymentId);
+      if (request === linkedRequest.current) setLinkedLoadedFor(focusedPaymentId);
     }
   }, [focusedPaymentId]);
 
+  useEffect(() => {
+    void loadLinked();
+  }, [loadLinked]);
+
+  // Only the latest list request may change the rows, totals, pages,
+  // errors or loading state: an older search answering late is dropped.
+  const listRequest = useRef(0);
   const loadChecks = useCallback(async ({ afterSave = false }: { afterSave?: boolean } = {}) => {
+    const request = ++listRequest.current;
     setLoading(true);
     setError(null);
     try {
-      const [response] = await Promise.all([
-        nonEmployeeChecksApi.list({ ...listFilters, page, per_page: PAGE_SIZE }),
-        loadLinked(),
-      ]);
+      const response = await nonEmployeeChecksApi.list({ ...listFilters, page, per_page: PAGE_SIZE });
+      if (request !== listRequest.current) return;
       setChecks(response.non_employee_checks);
       setSummary(response.summary ?? null);
       setPagination(response.pagination ?? null);
+      setListWarning(null);
+      // A delete or a status change can empty the last page: go to the
+      // last page there is (the page change loads it).
+      const lastPage = Math.max(response.pagination?.total_pages ?? 1, 1);
+      if (page > lastPage) setPage(lastPage);
     } catch (err) {
+      if (request !== listRequest.current) return;
       if (afterSave) throw err;
       setError(err instanceof Error ? err.message : 'Failed to load checks');
     } finally {
-      setLoading(false);
+      if (request === listRequest.current) setLoading(false);
     }
-  }, [listFilters, loadLinked, page, setError]);
+  }, [listFilters, page, setError]);
+  // Handlers that finish after the filters or page changed reload what is
+  // selected now, not what was selected when they started.
+  const loadChecksRef = useRef(loadChecks);
+  loadChecksRef.current = loadChecks;
+  const reloadChecks = useCallback((options?: { afterSave?: boolean }) => loadChecksRef.current(options), []);
+  // After a saved change: reload the list, totals and linked payment, and
+  // say so when the reload fails (the change itself was saved).
+  const refreshAfterChange = useCallback(async () => {
+    try {
+      await Promise.all([reloadChecks({ afterSave: true }), focusedPaymentId ? loadLinked() : undefined]);
+    } catch {
+      setListWarning('The change was saved, but the list and totals didn’t refresh, so they may be out of date.');
+    }
+  }, [focusedPaymentId, loadLinked, reloadChecks]);
 
   // A link opens its payment.
   useEffect(() => {
@@ -402,7 +445,7 @@ export function ChecksPayments() {
   const pinnedCheck = focusedPaymentId && !linkedInList && linkedCheck?.id === focusedPaymentId ? linkedCheck : null;
   // A link to one payment lands on it.
   useScrollToLinkedPayment(linkedPaymentRef, pageRef, tab === 'payments' ? focusedPaymentId : null,
-    !loading && linkedLoadedFor === focusedPaymentId);
+    !loading && (linkedInList || linkedLoadedFor === focusedPaymentId));
 
   const handleCreate = async (options: PaymentSaveOptions = {}) => {
     setError(null);
@@ -456,7 +499,7 @@ export function ChecksPayments() {
       setSavedPick(null);
       setSavedConfirm(null);
       refreshRegister();
-      await Promise.all([loadChecks(), loadLiabilities()]);
+      await Promise.all([reloadChecks(), loadLiabilities()]);
     } catch (err) {
       const asked = paymentSaveQuestionFromError(err);
       if (asked && formRef.current !== submitted) {
@@ -553,10 +596,14 @@ export function ChecksPayments() {
   // so every saved change reloads it too.
   const refreshRegister = useCallback(() => setCheckRegisterRefreshVersion(value => value + 1), []);
 
-  const handleSavedCheck = (updated: NonEmployeeCheck) => {
+  // Shows the saved payment at once, then reloads the filtered page and its
+  // totals: a Mark Paid under the Printed filter leaves the list, and an
+  // edited amount changes the total.
+  const handleSavedCheck = (updated: NonEmployeeCheck, { refresh = true }: { refresh?: boolean } = {}) => {
     setChecks(prev => prev.map(check => (check.id === updated.id ? updated : check)));
     setLinkedCheck(previous => (previous?.id === updated.id ? updated : previous));
     refreshRegister();
+    if (refresh) void refreshAfterChange();
   };
 
   // Prepare on Taxes owed makes the payment on Payments.
@@ -599,7 +646,7 @@ export function ChecksPayments() {
       const changed = changedChecksFromError(err);
       if (changed) {
         // Show the check as it is now, so the person reviews the current number before marking it.
-        await loadChecks({ afterSave: true }).catch(() => undefined);
+        await reloadChecks({ afterSave: true }).catch(() => undefined);
         setError(checkChangedMessage(changed, 'marked printed'));
       } else {
         setError(err instanceof Error ? err.message : 'Failed to mark printed');
@@ -630,7 +677,7 @@ export function ChecksPayments() {
         // Close the dialog and show the payment as saved, so the person
         // confirms the number it has now.
         setPayingCheck(null);
-        await loadChecks({ afterSave: true }).catch(() => undefined);
+        await reloadChecks({ afterSave: true }).catch(() => undefined);
         setError(checkChangedMessage(changed, 'marked paid'));
       } else {
         setError(err instanceof Error ? err.message : 'Failed to mark payment paid');
@@ -665,11 +712,11 @@ export function ChecksPayments() {
     setLinkError(null);
     try {
       const response = await nonEmployeeChecksApi.supersedeWithPayrollItem(linkingCheck.id, selectedPayrollItemId, linkReason.trim(), recipientVerified);
-      handleSavedCheck(response.non_employee_check);
+      handleSavedCheck(response.non_employee_check, { refresh: false });
       setLinkingCheck(null);
       const linked = 'Check linked to the payroll check it duplicated. It no longer counts as a separate payment.';
       // The link is saved; a list that fails to reload is a warning, not a failed link.
-      await loadChecks({ afterSave: true }).then(() => notify({ tone: 'success', message: linked }), () => notify({ tone: 'warning', message: refreshWarning(linked) }));
+      await reloadChecks({ afterSave: true }).then(() => notify({ tone: 'success', message: linked }), () => notify({ tone: 'warning', message: refreshWarning(linked) }));
     } catch (err) {
       setLinkError(err instanceof Error ? err.message : 'Could not link this check');
     } finally {
@@ -690,7 +737,7 @@ export function ChecksPayments() {
       }
       notify({ tone: 'success', message: 'Check voided.' });
       refreshRegister();
-      await Promise.all([loadChecks(), loadLiabilities()]);
+      await Promise.all([reloadChecks(), loadLiabilities()]);
       setVoidingId(null);
       setVoidReason('');
     } catch (err) {
@@ -709,12 +756,12 @@ export function ChecksPayments() {
       setChecks(prev => prev.filter(c => c.id !== check.id));
       setLinkedCheck(previous => (previous?.id === check.id ? null : previous));
       refreshRegister();
-      await Promise.all([loadChecks({ afterSave: true }).catch(() => undefined), loadLiabilities()]);
+      await Promise.all([refreshAfterChange(), loadLiabilities()]);
     } catch (err) {
       // Someone may have voided or printed it meanwhile; show it as it is
       // now (the reload clears older errors, so this one is set after it).
       setConfirmingDeleteId(null);
-      await loadChecks();
+      await reloadChecks();
       setError(err instanceof Error ? err.message : 'Failed to delete check');
     } finally {
       setBusyId(null);
@@ -746,7 +793,7 @@ export function ChecksPayments() {
       if (changed) {
         // The check was renumbered or saved since the list showed it: show
         // it as saved, so the person previews the number it has now.
-        await loadChecks({ afterSave: true }).catch(() => undefined);
+        await reloadChecks({ afterSave: true }).catch(() => undefined);
         if (request === previewRequest.current && scope === currentPreviewCompany.current) setError(checkChangedMessage(changed, voucher ? 'shown' : 'printed'));
       } else {
         setError(err instanceof Error ? err.message : 'Failed to generate PDF');
@@ -1231,16 +1278,27 @@ export function ChecksPayments() {
         {pinnedCheck && (
           <section aria-label="Payment from a link" className="overflow-hidden rounded-xl border border-primary-200 bg-white shadow-sm">
             <div className="flex flex-col gap-2 border-b border-primary-200 bg-primary-50 px-4 py-3 text-sm text-primary-950 sm:flex-row sm:items-center sm:justify-between">
-              <span>Opened from a link. {filtering ? 'The filters below leave it out of the list.' : 'It’s on another page of the list.'}</span>
+              <span>Opened from a link. It isn’t on this page of the list.</span>
               <Button size="sm" variant="outline" onClick={closeLink}>Close</Button>
             </div>
             {renderRow(pinnedCheck, { pinned: true })}
           </section>
         )}
-        {focusedPaymentId && linkedLoadedFor === focusedPaymentId && !linkedCheck && !linkedInList && (
+        {focusedPaymentId && linkedProblem?.id === focusedPaymentId && !linkedInList && (
           <div role="status" className="flex flex-col gap-2 rounded-xl border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-900 sm:flex-row sm:items-center sm:justify-between">
-            <span>The linked payment isn’t in this client’s payments.</span>
-            <Button size="sm" variant="outline" onClick={closeLink}>Close</Button>
+            <span>{linkedProblem.kind === 'missing'
+              ? 'The linked payment isn’t in this client’s payments.'
+              : `The linked payment couldn’t be loaded${linkedProblem.message ? `: ${linkedProblem.message}` : '.'}`}</span>
+            <div className="flex gap-2">
+              {linkedProblem.kind === 'failed' && <Button size="sm" variant="outline" onClick={() => void loadLinked()}>Try again</Button>}
+              <Button size="sm" variant="outline" onClick={closeLink}>Close</Button>
+            </div>
+          </div>
+        )}
+        {listWarning && (
+          <div role="status" className="flex flex-col gap-2 rounded-xl border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-900 sm:flex-row sm:items-center sm:justify-between">
+            <span>{listWarning}</span>
+            <Button size="sm" variant="outline" disabled={loading} onClick={() => void refreshAfterChange()}>Refresh the list</Button>
           </div>
         )}
 
@@ -1283,7 +1341,7 @@ export function ChecksPayments() {
             onUpdated={(updated) => {
               if (updated.company_id !== currentPreviewCompany.current) return;
               setLiabilityCenter(updated);
-              void loadChecks();
+              void reloadChecks();
               // Recording a payment can mark a check paid or void a reservation,
               // which changes what the register shows.
               refreshRegister();

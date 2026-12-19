@@ -141,7 +141,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       await page.goto('/checks-payments?tab=payments&payment=64');
       const pinned = page.getByRole('region', { name: 'Payment from a link' });
       await expect(pinned).toBeVisible();
-      await expect(pinned.getByText(/on another page of the list/)).toBeVisible();
+      await expect(pinned.getByText(/isn’t on this page of the list/)).toBeVisible();
       await expect(pinned.getByText(/staff member not recorded/)).toBeVisible();
       await expect(pinned.getByText('Payer not recorded')).toBeVisible();
       await shot(page, 'deep-link');

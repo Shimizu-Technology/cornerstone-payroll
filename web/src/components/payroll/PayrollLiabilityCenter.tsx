@@ -16,7 +16,7 @@ import type {
   PayrollLiabilityObligationStatus,
 } from '@/types';
 import { RemittanceRecordingPanel } from './RecordPaymentDialog';
-import { OBLIGATION_STATUS, paymentLinkPath } from '@/components/checks/paymentStatus';
+import { OBLIGATION_STATUS, PAYMENT_STATUS, paymentLinkPath } from '@/components/checks/paymentStatus';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 
 interface Props {
@@ -38,9 +38,6 @@ const STATUS_CLASS: Record<PayrollLiabilityObligationStatus, string> = {
   credit: 'bg-warning-100 text-warning-900',
 };
 
-const PAYMENT_STATUS_WORDS: Record<string, string> = {
-  pending: 'Draft', unprinted: 'Draft', prepared: 'Prepared', printed: 'Printed', paid: 'Paid', voided: 'Voided', superseded: 'Superseded',
-};
 
 const CATEGORY_LABELS: Record<string, string> = {
   guam_income_tax_withheld: 'Guam income tax withheld',
@@ -240,7 +237,7 @@ function LinkedPayments({ obligation, compact = false }: { obligation: PayrollLi
           <li key={payment.id}>
             <Link to={paymentLinkPath(payment.id)} className="inline-flex min-h-9 items-center gap-1 rounded-lg px-1 font-medium text-primary-800 underline underline-offset-2">
               {payment.check_number ? `Check #${payment.check_number}` : payment.payment_method === 'check' ? 'Check, no number' : payment.payment_method.toUpperCase()}
-              <span className="font-normal text-neutral-600 no-underline">· {formatCurrency(payment.amount)} · {PAYMENT_STATUS_WORDS[payment.status] ?? payment.status}</span>
+              <span className="font-normal text-neutral-600 no-underline">· {formatCurrency(payment.amount)} · {PAYMENT_STATUS[payment.status]?.label ?? payment.status}</span>
             </Link>
           </li>
         ))}
