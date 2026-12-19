@@ -2,15 +2,29 @@
 // session, the pending action and the server's clock (never the tablet's). Kept out of
 // the .tsx files so those export only components.
 
-import { useEffect, useRef, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { KioskBreakLengths, KioskBreakSummary, KioskBreakType, KioskWorker } from '../kiosk-api';
 import { durationLive, durationShort, durationWords, formatClock, formatWeekday, siteDateKey, t } from './i18n';
+import { canStopEarlier } from './stopEarlier';
 import { PAGE_TILES, type ActionResult, type PendingAction, type Session, type WorkerState } from './state';
 
 function isoMs(iso: string | null | undefined): number | null {
   if (!iso) return null;
   const ms = Date.parse(iso);
   return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Whether this screen offers "I stopped earlier". Answered once as the screen opens for this shift
+ * and job, not on every tick, so the button never appears under a finger and moves the rest (UI-07).
+ */
+export function useStopEarlierOffered(worker: KioskWorker, serverNow: number | null): boolean {
+  const key = [worker.status, worker.active_shift?.id, worker.active_break?.id, worker.stop_earlier?.earliest_stop_at, worker.stop_earlier?.earliest_break_end_at, serverNow === null].join('|');
+  const [answer, setAnswer] = useState(() => ({ key, offered: canStopEarlier(worker, serverNow) }));
+  if (answer.key === key) return answer.offered;
+  const next = { key, offered: canStopEarlier(worker, serverNow) };
+  setAnswer(next);
+  return next.offered;
 }
 
 /**

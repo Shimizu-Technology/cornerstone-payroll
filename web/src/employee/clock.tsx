@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactElement, type RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactElement, type RefObject } from 'react';
 import {
   ArrowLeft,
   ChartColumn,
@@ -319,6 +319,7 @@ function LiveClockTime({ timezone, serverNow, observedAtMs }: { timezone: string
   }
   return (
     <span className="emp-hint tabular-nums" data-testid="clock-live-time">
+      {'Now '}
       {label ? `${label} ${timezoneLabel(timezone)}` : timezoneLabel(timezone)}
     </span>
   );
@@ -397,7 +398,7 @@ function WorkedTimer({ shift, clock }: { shift: ClockShift; clock: ServerClock }
       <p className="emp-hint">
         {onBreak
           ? `${formatTimer(times.workedSeconds)} worked before this break`
-          : 'This shift so far, less any unpaid lunch'}
+          : 'This shift so far, less any unpaid meal break'}
       </p>
     </div>
   );
@@ -406,14 +407,14 @@ function WorkedTimer({ shift, clock }: { shift: ClockShift; clock: ServerClock }
 function breakTypeLabel(breakType: ClockBreakType): string {
   switch (breakType) {
     case 'paid_rest': return 'Paid rest';
-    case 'unpaid_meal': return 'Lunch break';
+    case 'unpaid_meal': return 'Meal break';
     case 'on_duty_meal': return 'On-duty meal';
   }
 }
 
 function recoverySourceLabel(source: ClockRecoverySource): string {
   switch (source) {
-    case 'outage': return 'System outage';
+    case 'outage': return 'Time clock was down';
     case 'missed_punch': return 'Missed punch';
     case 'device_offline': return 'Device offline';
     case 'location_blocked': return 'Location blocked clock-in';
@@ -434,9 +435,15 @@ function shiftDateLabel(shift: ClockShift): string {
   return shortDate(shift.clockInWorkDate);
 }
 
-function statusChip(status: PhoneClockState['status']): { label: string; tone: 'good' | 'warn' | 'neutral' } {
+/** Just the time, "8:05 AM", for places that already say whose time it is. */
+function clockTimeOnly(iso: string, timezone: string): string {
+  return formatClockTime(iso, timezone).replace(` ${timezoneLabel(timezone)}`, '');
+}
+
+function statusChip(status: PhoneClockState['status'], active: ClockShift | null): { label: string; tone: 'good' | 'warn' | 'neutral' } {
   switch (status) {
-    case 'working': return { label: 'Clocked in', tone: 'good' };
+    // The punch time sits in the badge, so the live time beside it can't be read as it.
+    case 'working': return { label: active ? `Clocked in at ${clockTimeOnly(active.clockedInAt, active.timezone)}` : 'Clocked in', tone: 'good' };
     case 'on_break': return { label: 'On break', tone: 'warn' };
     default: return { label: 'Clocked out', tone: 'neutral' };
   }
@@ -512,11 +519,11 @@ function conflictMessage(error: EmployeeApiError): string {
     case 'meal_waiver_ineligible_duration':
       return 'A mutual meal waiver is only eligible for a workday of 6 hours or less.';
     case 'work_date_required':
-      return 'Choose which Pacific/Guam workday this meal waiver applies to.';
+      return 'Choose which workday (Guam time) this meal waiver applies to.';
     case 'work_date_not_covered_by_shift':
-      return 'That Pacific/Guam workday has no worked time on this shift.';
+      return 'That workday (Guam time) has no worked time on this shift.';
     case 'invalid_work_date':
-      return 'Choose a valid Pacific/Guam workday.';
+      return 'Choose a valid workday (Guam time).';
     case 'split_shift_required':
       return 'A split-shift emergency exception requires another shift within the same 24-hour span.';
     case 'split_shift_not_completed':
@@ -621,7 +628,7 @@ function confirmationText(result: PhoneClockActionResult): string {
     const sentToManager = result.reviewExceptions.some((ref) => ref.exceptionType === 'long_break_review');
     const paidNote = sentToManager
       ? ' · paid for now. Your manager will check it'
-      : result.breakEntry.paid ? ' · counted as paid work time' : ' · qualifying unpaid meal deducted';
+      : result.breakEntry.paid ? ' · counted as paid work time' : ' · unpaid, so it is not counted as work time';
     return result.replayed
       ? `${label} end already saved${durPart}. No duplicate break was created.`
       : `${label} ended${durPart}${paidNote}.`;
@@ -642,8 +649,8 @@ function confirmationText(result: PhoneClockActionResult): string {
   }
   if (result.action === 'manual_recovery' && result.recovery) {
     return result.replayed
-      ? 'Manual recovery already saved. No duplicate shift was created.'
-      : `Manual recovery saved (${recoverySourceLabel(result.recovery.recoverySource)}).`;
+      ? 'This time is already saved. No duplicate shift was created.'
+      : `Missed time saved (${recoverySourceLabel(result.recovery.recoverySource)}).`;
   }
   return 'Clock action saved.';
 }
@@ -746,6 +753,9 @@ function usePhoneClock(refreshOnEntry = false) {
       reload();
     }
   }, [api, linkId, reload, reportError, update]);
+
+  // Reads the clock again in place; only a failed read falls back to a full reload.
+  const refresh = useCallback(() => refreshClock(() => activeLinkRef.current === linkId), [linkId, refreshClock]);
 
   // Reads the clock again in place, for the client and task list. Unlike reload()
   // it never blanks the screen: the clock, the worker's current picks and any
@@ -1110,6 +1120,7 @@ function usePhoneClock(refreshOnEntry = false) {
     isViewOnly,
     state,
     reload,
+    refresh,
     reloadChoices,
     reconcileSwitch,
     choicesNotice,
@@ -1189,32 +1200,47 @@ function BreakTotalsLine({ shift }: { shift: ClockShift }): ReactElement | null 
 /** The most recent shift's site and category, if that pair is still assigned. */
 function lastUsedWorkChoice(
   recentShifts: ClockShift[] | undefined,
-  choices: { allowedSites: Array<{ id: string }>; allowedWorkCategories: Array<{ id: string }> } | undefined,
+  choices: { allowedSites: Array<{ id: string; isPrimary?: boolean }>; allowedWorkCategories: Array<{ id: string }> } | undefined,
 ): { siteId: string; workCategoryId: string } | null {
   if (!recentShifts || !choices?.allowedSites.length || !choices.allowedWorkCategories.length) return null;
   const latest = [...recentShifts]
-    .filter((shift) => shift.workChoice)
-    .sort((a, b) => Date.parse(b.clockedInAt) - Date.parse(a.clockedInAt))[0]?.workChoice;
+    .filter(hasJob)
+    .sort((a, b) => Date.parse(b.clockedInAt) - Date.parse(a.clockedInAt))[0];
   if (!latest) return null;
-  const siteOk = choices.allowedSites.some((site) => site.id === latest.siteId);
-  const categoryOk = choices.allowedWorkCategories.some((category) => category.id === latest.workCategoryId);
-  return siteOk && categoryOk ? { siteId: latest.siteId, workCategoryId: latest.workCategoryId } : null;
+  // A shift that switched work ended on its last switch, not on its clock-in job.
+  const lastSwitch = latest.workCategorySwitches?.at(-1);
+  const siteId = latest.workChoice?.siteId ?? startingSite(choices.allowedSites)?.id;
+  const workCategoryId = lastSwitch ? lastSwitch.toWorkCategoryId : latest.workChoice?.workCategoryId;
+  const site = choices.allowedSites.find((candidate) => candidate.id === siteId);
+  const category = choices.allowedWorkCategories.find((candidate) => candidate.id === workCategoryId);
+  return site && category ? { siteId: site.id, workCategoryId: category.id } : null;
+}
+
+function hasJob(shift: ClockShift): boolean {
+  return Boolean(shift.workChoice) || (shift.workCategorySwitches?.length ?? 0) > 0;
+}
+
+/** The worker's only site, or else their primary one. */
+function startingSite<T extends { isPrimary?: boolean }>(sites: T[]): T | undefined {
+  return sites.length === 1 ? sites[0] : sites.find((candidate) => candidate.isPrimary);
 }
 
 /**
  * Where a worker with no usable last job starts: their only site, or else
  * their primary one, and their only work category when there is just one.
  * A worker whose latest shift was clocked in with no job chose that, so they
- * keep starting blank.
+ * keep starting blank. Time added afterwards says nothing about how they clock
+ * in, so it doesn't count as that choice.
  */
 function defaultWorkStart(
   recentShifts: ClockShift[] | undefined,
   choices: { allowedSites: Array<{ id: string; isPrimary?: boolean }>; allowedWorkCategories: Array<{ id: string }> },
 ): { siteId: string | null; workCategoryId: string | null } {
-  const latest = [...(recentShifts ?? [])].sort((a, b) => Date.parse(b.clockedInAt) - Date.parse(a.clockedInAt))[0];
-  if (latest && !latest.workChoice) return { siteId: null, workCategoryId: null };
-  const sites = choices.allowedSites;
-  const site = sites.length === 1 ? sites[0] : sites.find((candidate) => candidate.isPrimary);
+  const latest = [...(recentShifts ?? [])]
+    .filter((shift) => hasJob(shift) || shift.entrySource !== 'manual_recovery')
+    .sort((a, b) => Date.parse(b.clockedInAt) - Date.parse(a.clockedInAt))[0];
+  if (latest && !hasJob(latest)) return { siteId: null, workCategoryId: null };
+  const site = startingSite(choices.allowedSites);
   const categories = choices.allowedWorkCategories;
   return {
     siteId: site?.id ?? null,
@@ -1435,8 +1461,8 @@ function ClockActionControls({
   if (state.status === 'error') return <LoadProblem kind={state.kind} onRetry={reload} what="your time clock" />;
 
   const data = state.data;
-  const chip = statusChip(data.status);
   const active = data.activeShift;
+  const chip = statusChip(data.status, active);
   const activeBreak = active?.activeBreak ?? null;
   const canSubmit = data.canClock && !isViewOnly;
   const allowedSites = data.workChoices?.allowedSites ?? [];
@@ -1470,7 +1496,7 @@ function ClockActionControls({
     const times = shiftTimesAt(active, serverNowMs(data));
     setStopCheck({ endBreak: endBreakToo, workedSeconds: times.workedSeconds, elapsedSeconds: times.elapsedSeconds });
   };
-  // The lunch relief answer is read when the clock-out is sent, never from
+  // The meal relief answer is read when the clock-out is sent, never from
   // when the check opened: the checkbox stays editable above the check.
   const submitClockOut = (check: { endBreak: boolean }): void => {
     if (!active) return;
@@ -1709,7 +1735,7 @@ function ClockActionControls({
                   <EmpButton key={type} variant="secondary" disabled={submitting} onClick={() => startBreak(type, active.id)}>
                     {type === 'paid_rest' ? <Coffee aria-hidden="true" className="size-4 shrink-0" /> : <Utensils aria-hidden="true" className="size-4 shrink-0" />}
                     <span className="min-w-0 whitespace-normal text-left">
-                      {type === 'paid_rest' ? 'Rest break' : type === 'unpaid_meal' ? 'Lunch break' : 'On-duty meal'}{' '}
+                      {type === 'paid_rest' ? 'Rest break' : type === 'unpaid_meal' ? 'Meal break' : 'On-duty meal'}{' '}
                       <span className="block text-sm font-medium">
                         {type === 'paid_rest' ? `${data.restBreakMinutes ?? 15} min · Paid`
                           : type === 'unpaid_meal' ? `Unpaid if ${data.minimumUnpaidMealMinutes ?? 30}+ min off duty · Shorter counts as paid`
@@ -1746,7 +1772,7 @@ function ClockActionControls({
                     checked={mealFullyRelieved}
                     onChange={(e) => setMealFullyRelieved(e.target.checked)}
                   />
-                  <span>I was completely off duty and did no work for the entire lunch break.</span>
+                  <span>I was completely off duty and did no work for the entire meal break.</span>
                 </label>
               )}
               <EmpButton
@@ -2022,7 +2048,7 @@ function PunchEvidenceList({ punches }: { punches: ClockPunch[] }): ReactElement
           <li key={punch.id} className="flex flex-wrap items-center justify-between gap-2">
             <span className="inline-flex flex-wrap items-center gap-1.5">
               {punch.punchType === 'clock_in' ? 'Clock in' : 'Clock out'}
-              {punch.captureChannel === 'manual_recovery' ? ' (recovered)' : ''}
+              {punch.captureChannel === 'manual_recovery' ? ' (added later)' : ''}
               {location && <Chip tone={location.tone}>{location.label}</Chip>}
             </span>
             <span>{formatClockDateTime(punch.occurredAt, punch.timezone)}</span>
@@ -2033,6 +2059,16 @@ function PunchEvidenceList({ punches }: { punches: ClockPunch[] }): ReactElement
   );
 }
 
+/** Why a break was paid or not. A short meal is paid for its length, whatever the off-duty answer was. */
+function breakPayTag(brk: ClockBreak): string {
+  if (brk.status === 'active') return 'In progress';
+  const minimumSeconds = brk.minimumUnpaidMealSeconds ?? 1800;
+  if (brk.qualifyingUnpaidMeal) return `Unpaid · ${minimumSeconds / 60}+ min off duty`;
+  if (brk.breakType !== 'unpaid_meal') return 'Paid';
+  if (brk.durationSeconds !== null && brk.durationSeconds < minimumSeconds) return `Paid · under ${minimumSeconds / 60} min`;
+  return brk.fullyRelieved === false ? 'Paid · interrupted' : 'Paid · off duty not confirmed';
+}
+
 function BreakEvidenceList({ breaks }: { breaks: ClockBreak[] }): ReactElement | null {
   if (breaks.length === 0) return null;
   return (
@@ -2041,13 +2077,7 @@ function BreakEvidenceList({ breaks }: { breaks: ClockBreak[] }): ReactElement |
       <ul className="mt-1 space-y-1 text-sm text-neutral-700" aria-label="Recorded breaks">
         {breaks.map((brk) => {
           const dur = formatDuration(brk.durationSeconds);
-          const tag = brk.status === 'active'
-            ? 'In progress'
-            : brk.qualifyingUnpaidMeal
-              ? `Unpaid · qualifying ${(brk.minimumUnpaidMealSeconds ?? 1800) / 60}m+`
-              : brk.breakType === 'unpaid_meal'
-                ? (brk.fullyRelieved === false ? 'Paid · interrupted' : brk.fullyRelieved === null ? 'Paid · relief unconfirmed' : `Paid · under ${(brk.minimumUnpaidMealSeconds ?? 1800) / 60}m`)
-                : 'Paid';
+          const tag = breakPayTag(brk);
           return (
             <li key={brk.id} className="flex flex-wrap items-center justify-between gap-2">
               <span>
@@ -2128,12 +2158,26 @@ function ExceptionEvidenceList({ exceptions }: { exceptions: ClockShiftException
   );
 }
 
+/** The saved change note in the worker's words. The "(outage)" style source is already the row's title. */
+function plainChangeSummary(summary: string): string {
+  const plain: Record<string, string> = {
+    'Logged completed work': 'You added this work after finishing it.',
+    'Created recovered shift': 'This shift was added later.',
+    'Closed active shift with recovered clock-out': 'A missed clock-out was added.',
+    'Closed active break and shift with recovered clock-out': 'A missed break end and clock-out were added.',
+    'Staff clocked the worker out': 'Your manager or office clocked you out.',
+    'Staff clocked the worker out at a corrected time': 'Your manager or office clocked you out at a corrected time.',
+    'Staff recorded shift': 'Your manager or office added this shift.',
+  };
+  return plain[summary.replace(/ \([^)]*\)$/, '')] ?? summary;
+}
+
 function RecoveryEvidenceList({ recoveries }: { recoveries: ClockRecoveryEvent[] }): ReactElement | null {
   if (recoveries.length === 0) return null;
   return (
     <div className="mt-2 border-t border-neutral-100 pt-2">
       <p className="text-xs font-semibold uppercase tracking-wide text-neutral-500">
-        {recoveries.every((rec) => rec.entryKind === 'completed_work') ? 'Logged after finishing' : 'Manual recovery audit'}
+        {recoveries.every((rec) => rec.entryKind === 'completed_work') ? 'Logged after finishing' : 'Time added or changed'}
       </p>
       <ul className="mt-1 space-y-1.5 text-sm text-neutral-700" aria-label="Recovery history">
         {recoveries.map((rec) => (
@@ -2148,7 +2192,7 @@ function RecoveryEvidenceList({ recoveries }: { recoveries: ClockRecoveryEvent[]
             </div>
             <p className="mt-0.5 text-xs text-neutral-700">{rec.entryKind === 'completed_work' ? 'Note' : 'Reason'}: {rec.reason}</p>
             {rec.changesSummary.summary && (
-              <p className="text-xs text-neutral-600">Changed: {rec.changesSummary.summary}</p>
+              <p className="text-xs text-neutral-600">{plainChangeSummary(rec.changesSummary.summary)}</p>
             )}
           </li>
         ))}
@@ -2322,6 +2366,21 @@ function ShiftWorkLine({ shift }: { shift: ClockShift }): ReactElement | null {
   );
 }
 
+/** The badge on a finished shift: the manager's answer, or that added time still needs one. */
+function finishedShiftChip(shift: ClockShift): { label: string; tone: 'good' | 'warn' | 'bad' } {
+  switch (shift.reviewStatus) {
+    case 'approved': return { label: 'Approved', tone: 'good' };
+    case 'denied': return { label: 'Not approved', tone: 'bad' };
+    case 'needs_correction': return { label: 'Waiting for approval', tone: 'warn' };
+    case 'pending':
+      // An ordinary punch is saved the moment it is made; time added by hand is a request.
+      return shift.entrySource === 'manual_recovery'
+        ? { label: 'Waiting for approval', tone: 'warn' }
+        : { label: 'Saved', tone: 'good' };
+    default: return { label: 'Saved', tone: 'good' };
+  }
+}
+
 function ShiftHistoryRow({
   shift,
   canEdit,
@@ -2346,6 +2405,7 @@ function ShiftHistoryRow({
   const recordedDuration = formatDuration(shift.workedSeconds);
   const crossesMidnight = correction ? correction.clockOutWorkDate !== correction.clockInWorkDate : shift.crossesMidnight;
   const policy = shift.policySummary;
+  const review = finishedShiftChip(shift);
 
   return (
     <li className="rounded-xl border border-neutral-200 bg-white p-3.5">
@@ -2355,7 +2415,7 @@ function ShiftHistoryRow({
           {shift.entrySource === 'manual_recovery' && (
             shift.recoveries.length > 0 && shift.recoveries.every((rec) => rec.entryKind === 'completed_work')
               ? <Chip tone="warn">Logged work</Chip>
-              : <Chip tone="warn">Manual recovery</Chip>
+              : <Chip tone="warn">Added later</Chip>
           )}
           {crossesMidnight && <Chip tone="brand">Overnight</Chip>}
           {policy?.splitShiftExceeds14Hours && (
@@ -2364,7 +2424,7 @@ function ShiftHistoryRow({
             </Chip>
           )}
           {shift.status === 'completed'
-            ? <Chip tone="good">Saved</Chip>
+            ? <Chip tone={review.tone}>{review.label}</Chip>
             : shift.status === 'on_break'
               ? <Chip tone="warn">On break</Chip>
               : <Chip tone="good">Active</Chip>}
@@ -2844,7 +2904,7 @@ function ManualRecoveryCard({
     });
     if (result.ok) return;
     setSubmitting(false);
-    setError(result.error ?? (completedWork ? 'Could not save this work.' : 'Could not save manual recovery.'));
+    setError(result.error ?? (completedWork ? 'Could not save this work.' : 'Could not save missed time.'));
   };
 
   const recoveryWorkChoices = (
@@ -3083,7 +3143,7 @@ function ManualRecoveryCard({
           {!open ? (
             <div className="space-y-3">
               <p className="text-sm text-neutral-700">
-                Finished a flight, lesson or job without clocking in? Log it here. It goes to your manager for approval before it counts toward pay.
+                Finished a shift or job without clocking in? Log it here. It goes to your manager for approval before it counts toward pay.
               </p>
               <EmpButton variant="secondary" className="emp-btn-small min-h-[44px]" onClick={openForm}>
                 <ClipboardList aria-hidden="true" className="size-4" />
@@ -3142,7 +3202,7 @@ function ManualRecoveryCard({
                   rows={2}
                   maxLength={1000}
                   className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
-                  placeholder="What you did, for example a lesson or flight"
+                  placeholder="What you did, for example a site visit"
                   value={reason}
                   onChange={(e) => {
                     setError(null);
@@ -3172,23 +3232,23 @@ function ManualRecoveryCard({
   }
 
   return (
-    <Card title="Manual time recovery">
+    <Card title="Fix a missed punch">
       <div ref={cardRef}>
       {!open ? (
         <div className="space-y-3">
           <p className="text-sm text-neutral-700">
-            Missed a punch or had an outage? Record recovered worked time in Pacific/Guam (ChST) with a source and reason.
+            Forgot to clock in or out, or the time clock was down? Add the time you worked and what happened. Use Guam time (ChST).
           </p>
           <EmpButton variant="secondary" className="emp-btn-small min-h-[44px]" onClick={openForm}>
             <Wrench aria-hidden="true" className="size-4" />
-            Recover missed punch or outage
+            Add missed time
           </EmpButton>
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="block text-xs font-medium text-neutral-700">
-              Recovery type
+              What to fix
               <select
                 className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                 value={recoveryKind}
@@ -3200,13 +3260,13 @@ function ManualRecoveryCard({
                   if (nextKind === 'missed_clock_out' && target === null) bindCurrentTarget();
                 }}
               >
-                <option value="outage_shift">Outage / missed shift</option>
-                {(activeShift || missedClockOut) && <option value="missed_clock_out">Missed clock-out on active shift</option>}
+                <option value="outage_shift">A shift I missed</option>
+                {(activeShift || missedClockOut) && <option value="missed_clock_out">A clock-out I missed</option>}
               </select>
             </label>
 
             <label className="block text-xs font-medium text-neutral-700">
-              Source
+              Why it was missed
               <select
                 className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
                 value={recoverySource}
@@ -3215,9 +3275,9 @@ function ManualRecoveryCard({
                   setRecoverySource(e.target.value as ClockRecoverySource);
                 }}
               >
-                <option value="outage">System outage</option>
+                <option value="outage">Time clock was down</option>
                 <option value="missed_punch">Missed punch</option>
-                <option value="device_offline">Device offline</option>
+                <option value="device_offline">My device was offline</option>
                 {locationRulesOn && recoveryKind === 'outage_shift' && (
                   <option value="location_blocked">Location blocked my clock-in</option>
                 )}
@@ -3226,7 +3286,7 @@ function ManualRecoveryCard({
           </div>
 
           {missedClockOut && !activeShift && (
-            <FormMessage tone="bad">There is no active shift to close. Choose outage recovery to record a missed shift.</FormMessage>
+            <FormMessage tone="bad">There is no active shift to close. Choose A shift I missed to add it instead.</FormMessage>
           )}
           {missedClockOut && activeShift && targetChanged && (
             <div className="space-y-2">
@@ -3359,12 +3419,12 @@ function ManualRecoveryCard({
           {recoveryBreaks}
 
           <label className="block text-xs font-medium text-neutral-700">
-            Reason for recovery
+            What happened
             <textarea
               required
               rows={2}
               className="mt-1 min-h-[44px] w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-base sm:text-sm"
-              placeholder={recoverySource === 'location_blocked' ? 'Where you worked and why the phone placed you off site' : 'Describe the outage or missed punch'}
+              placeholder={recoverySource === 'location_blocked' ? 'Where you worked and why the phone placed you off site' : 'For example, I forgot to clock in at 8:00'}
               value={reason}
               onChange={(e) => {
                 setError(null);
@@ -3382,7 +3442,7 @@ function ManualRecoveryCard({
               disabled={submitting || clock.recordSubmitting || !!clock.pendingRecord || (missedClockOut && (!activeShift || targetChanged))}
             >
               <Wrench aria-hidden="true" className="size-4" />
-              {submitting ? 'Saving recovery…' : 'Save recovered time'}
+              {submitting ? 'Saving…' : 'Save missed time'}
             </EmpButton>
             <EmpButton variant="secondary" type="button" className="emp-btn-small min-h-[44px]" disabled={submitting} onClick={() => setOpen(false)}>
               Cancel
@@ -3399,25 +3459,31 @@ function ManualRecoveryCard({
 export function ClockScreen(): ReactElement {
   const clock = usePhoneClock(true);
   const entryChanges = useEntryChanges(clock.enabled);
-  const { reload: reloadEntryChanges } = entryChanges;
-  const reloadClock = clock.reload;
+  const { refresh: refreshEntryChanges } = entryChanges;
+  const { refresh: refreshClock, linkId } = clock;
   // A newly saved record can change what each shift allows.
   const firstSavedKey = useRef(clock.savedRecordKey);
   useEffect(() => {
     if (clock.savedRecordKey === firstSavedKey.current) return;
     firstSavedKey.current = clock.savedRecordKey;
-    reloadEntryChanges();
-  }, [clock.savedRecordKey, reloadEntryChanges]);
-  // After a withdrawal or change request saves, both lists reload and the
-  // shift rows remount, so the screen (not the closed form) moves focus to the
-  // result once fresh data is on screen: the new request's status, or the
-  // entry in Withdrawn entries.
+    void refreshEntryChanges();
+  }, [clock.savedRecordKey, refreshEntryChanges]);
+  // Where the last withdrawn entry sat, so its outcome shows in that spot
+  // instead of the row silently closing up.
+  const [withdrawnSpot, setWithdrawnSpot] = useState<{ linkId: string; shiftId: string; index: number } | null>(null);
+  // After a withdrawal or change request saves, both lists refresh in place,
+  // so the page neither blanks nor jumps. The screen (not the closed form)
+  // moves focus to the result once fresh data is on screen: the new request's
+  // status, or the note where the withdrawn entry was.
   const entryFocusRef = useRef<{ shiftId: string; kind: 'withdraw' | 'change'; staleClock: unknown; staleChanges: unknown } | null>(null);
   const onEntryChanged = useCallback((shiftId: string, kind: 'withdraw' | 'change') => {
     entryFocusRef.current = { shiftId, kind, staleClock: clock.state, staleChanges: entryChanges.state };
-    reloadEntryChanges();
-    reloadClock();
-  }, [reloadEntryChanges, reloadClock, clock.state, entryChanges.state]);
+    if (kind === 'withdraw' && clock.state.status === 'ready') {
+      setWithdrawnSpot({ linkId, shiftId, index: clock.state.data.recentShifts.findIndex((shift) => shift.id === shiftId) });
+    }
+    void refreshEntryChanges();
+    void refreshClock();
+  }, [refreshEntryChanges, refreshClock, linkId, clock.state, entryChanges.state]);
   useEffect(() => {
     const request = entryFocusRef.current;
     if (!request) return;
@@ -3428,19 +3494,35 @@ export function ClockScreen(): ReactElement {
     if (clock.state.status !== 'ready' || entryChanges.state.status !== 'ready') return;
     if (clock.state === request.staleClock || entryChanges.state === request.staleChanges) return;
     entryFocusRef.current = null;
-    // Focus only fell to the page when the form closed or its row remounted.
+    // Focus only fell to the page when the form closed or its row went away.
     // If the person has since moved on to another control, leave them there.
     const active = document.activeElement;
     if (active && active !== document.body && active.isConnected) return;
     const controls = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="entry-changes-"]'))
       .find((element) => element.dataset.testid === `entry-changes-${request.shiftId}`);
     const target = request.kind === 'withdraw'
-      ? Array.from(document.querySelectorAll<HTMLElement>('[data-withdrawn-shift]'))
-        .find((element) => element.dataset.withdrawnShift === request.shiftId)
+      ? document.querySelector<HTMLElement>('[data-testid="entry-just-withdrawn"]')
       : controls?.querySelector<HTMLElement>('[data-testid="entry-change-status"]');
     // If the result is not listed, the shift's own next action is the closest place.
-    (target ?? controls?.querySelector<HTMLElement>('button'))?.focus();
+    const place = target ?? controls?.querySelector<HTMLElement>('button');
+    place?.focus({ preventScroll: true });
+    // Only as far as it takes to see it, and not at all when it is already in view.
+    place?.scrollIntoView?.({ block: 'nearest' });
   }, [clock.state, entryChanges.state]);
+  const recentShifts = clock.state.status === 'ready' ? clock.state.data.recentShifts : [];
+  const withdrawnAt = withdrawnSpot?.linkId === linkId && clock.state.status === 'ready' && !recentShifts.some((shift) => shift.id === withdrawnSpot.shiftId)
+    ? Math.min(Math.max(withdrawnSpot.index, 0), recentShifts.length)
+    : null;
+  const withdrawnNote = (
+    <li
+      key="just-withdrawn"
+      tabIndex={-1}
+      data-testid="entry-just-withdrawn"
+      className="scroll-mb-28 scroll-mt-4 rounded-xl border border-dashed border-neutral-300 bg-neutral-50 p-3.5 text-sm text-neutral-700"
+    >
+      Entry withdrawn. It no longer counts toward your hours, and it stays listed under Withdrawn entries.
+    </li>
+  );
   const entryChangesByShift = entryChanges.state.status === 'ready' ? entryChanges.state.data.shifts : {};
   const [searchParams] = useSearchParams();
   // The location preset belongs to the saved-record count it was asked at, so
@@ -3549,23 +3631,26 @@ export function ClockScreen(): ReactElement {
           <SkeletonRows rows={3} label="Loading your recent shifts" />
         ) : clock.state.status === 'error' ? (
           <LoadProblem kind={clock.state.kind} onRetry={clock.reload} what="your recent shifts" />
-        ) : clock.state.data.recentShifts.length === 0 ? (
+        ) : recentShifts.length === 0 && withdrawnAt === null ? (
           <Placeholder icon={History} title="No shifts recorded yet">
             <p>Your saved clock-ins and clock-outs will show here.</p>
           </Placeholder>
         ) : (
           <ul className="space-y-3" aria-label="Recent shifts">
-            {clock.state.data.recentShifts.map((shift) => (
-              <ShiftHistoryRow
-                key={`${clock.linkId}:${shift.id}:${clock.savedRecordKey}`}
-                shift={shift}
-                canEdit={canEdit}
-                recordPending={!!clock.pendingRecord || clock.recordSubmitting}
-                onRecordException={clock.recordException}
-                entryChanges={entryChangesByShift[shift.id]}
-                onEntryChanged={onEntryChanged}
-              />
+            {recentShifts.map((shift, index) => (
+              <Fragment key={`${clock.linkId}:${shift.id}:${clock.savedRecordKey}`}>
+                {withdrawnAt === index && withdrawnNote}
+                <ShiftHistoryRow
+                  shift={shift}
+                  canEdit={canEdit}
+                  recordPending={!!clock.pendingRecord || clock.recordSubmitting}
+                  onRecordException={clock.recordException}
+                  entryChanges={entryChangesByShift[shift.id]}
+                  onEntryChanged={onEntryChanged}
+                />
+              </Fragment>
             ))}
+            {withdrawnAt === recentShifts.length && withdrawnNote}
           </ul>
         )}
         {entryChanges.state.status === 'ready' && <WithdrawnEntriesList entries={entryChanges.state.data.withdrawnEntries} />}

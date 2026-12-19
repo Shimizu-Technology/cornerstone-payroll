@@ -187,6 +187,15 @@ describe('switch work mid-shift (AP-2)', () => {
     expect(document.body.textContent).not.toMatch(/Nothing was (changed|saved)/);
   });
 
+  it('names the job on the button when there is only one other, and keeps Switch work for more', async () => {
+    await boot(workingSession({ allowed_work_categories: CATS.slice(0, 2) }));
+    expect(document.querySelector('[data-kiosk-action="switchWork"]')?.textContent).toContain('Switch to Front counter');
+    expect(document.querySelector('[data-kiosk-action="switchWork"]')?.textContent).toContain('Now: Kitchen');
+    cleanup();
+    await boot(workingSession());
+    expect(document.querySelector('[data-kiosk-action="switchWork"]')?.textContent).toContain('Switch work');
+  });
+
   it('waits out the first minute after clock-in or the last switch', async () => {
     await boot(workingSession({
       work_switch: { current_work_category: { id: '1', name: 'Kitchen' }, segment_started_at: '2026-12-07T08:59:40+10:00', min_segment_seconds: 60 },

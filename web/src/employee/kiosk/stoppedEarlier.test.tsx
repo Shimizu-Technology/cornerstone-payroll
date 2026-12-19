@@ -3,7 +3,7 @@
 // enters the earlier time they stopped (and when the break ended, with the lunch question when it
 // applies), confirms, and is clocked out at that time for a manager to check. After a save, Done,
 // a time-out and "This isn't me" never say nothing was changed.
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KioskScreen } from '../kiosk';
 import {
@@ -17,6 +17,7 @@ import {
 } from '../kiosk-api';
 import { initialModel, kioskReducer, screenKey, workerState, type KioskModel, type Session } from './state';
 import {
+  canStopEarlier,
   ceilIsoMinute,
   ceilMinute,
   floorMinute,
@@ -27,6 +28,7 @@ import {
 } from './stopEarlier';
 import { INPUT_LOCK_MS } from './tapGuard';
 import { stoppedEarlierNotice } from './useKioskController';
+import { useStopEarlierOffered } from './view';
 
 const FAKE_TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'] };
 const TZ = 'Pacific/Guam';
@@ -512,7 +514,7 @@ describe('I stopped earlier (AP-2b)', () => {
       allowed_work_categories: [{ id: '40', name: 'Line cook' }, { id: '41', name: 'Prep' }],
       work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T08:00:00+10:00', min_segment_seconds: 60 },
     } as Partial<KioskWorker>],
-  ])('on a phone with %s, stays reachable from band B beside Exit, clear of band A', async (_name, over) => {
+  ])('on a phone with %s, stays paired with Clock out on its row, clear of Exit', async (_name, over) => {
     window.matchMedia = ((query: string) => ({
       matches: query.includes('max-width: 599px') && !query.includes('max-height'), media: query,
       addEventListener: () => undefined, removeEventListener: () => undefined,
@@ -520,11 +522,47 @@ describe('I stopped earlier (AP-2b)', () => {
     await boot(session(over));
     const entry = q('[data-kiosk-action="stoppedEarlier"]');
     expect(entry).toBeTruthy();
-    expect(entry?.closest('[data-band="B"] .k-slot-l')).toBeTruthy();
-    expect(entry?.closest('[data-band="A"]')).toBeNull();
-    expect(entry?.closest('[data-kiosk-zone="info"]')).toBeNull();
+    expect(entry?.previousElementSibling?.getAttribute('data-kiosk-action')).toBe('clockOut');
+    expect(entry?.closest('.k-out-pair')).toBeTruthy();
+    expect(entry?.closest('[data-band="B"]')).toBeNull();
     await openFromWorker();
     expect(heading()).toBe('When did you stop working?');
+  });
+
+  it('sits with Clock out while working, and with the go-home button on a break', async () => {
+    await boot(session());
+    expect(q('[data-kiosk-action="stoppedEarlier"]')?.previousElementSibling?.getAttribute('data-kiosk-action')).toBe('clockOut');
+    cleanup();
+    await boot(onLunch());
+    expect(q('[data-kiosk-action="stoppedEarlier"]')?.previousElementSibling?.getAttribute('data-kiosk-action')).toBe('endBreakOut');
+  });
+
+  it('is offered only once there is an earlier minute to pick', () => {
+    const worker = session().worker;
+    const at = (iso: string): KioskWorker => ({ ...worker, stop_earlier: { earliest_stop_at: iso } });
+    const now = Date.parse('2026-12-07T09:00:40+10:00');
+    expect(canStopEarlier(at('2026-12-07T09:00:05+10:00'), now)).toBe(false);
+    expect(canStopEarlier(at('2026-12-07T08:59:05+10:00'), now)).toBe(false);
+    expect(canStopEarlier(at('2026-12-07T08:58:05+10:00'), now)).toBe(true);
+    expect(canStopEarlier(worker, null)).toBe(false);
+  });
+
+  it('answers again when the earliest break end changes, but not on a tick', () => {
+    const { worker } = onLunch();
+    const breakEnd = (iso: string): KioskWorker => ({ ...worker, stop_earlier: { ...worker.stop_earlier!, earliest_break_end_at: iso } });
+    const now = Date.parse(NOW);
+    const { result, rerender } = renderHook(({ w, at }) => useStopEarlierOffered(w, at), { initialProps: { w: breakEnd(NOW), at: now } });
+    expect(result.current).toBe(false);
+    rerender({ w: breakEnd(NOW), at: now + 5 * 60_000 });
+    expect(result.current).toBe(false);
+    rerender({ w: breakEnd('2026-12-07T12:00:00+10:00'), at: now });
+    expect(result.current).toBe(true);
+  });
+
+  it('is left off the actions right after a job change', async () => {
+    await boot(session({ stop_earlier: { earliest_stop_at: NOW } }));
+    expect(q('[data-kiosk-action="clockOut"]')).toBeTruthy();
+    expect(q('[data-kiosk-action="stoppedEarlier"]')).toBeNull();
   });
 
   it('is not offered to a worker who is clocked out', async () => {

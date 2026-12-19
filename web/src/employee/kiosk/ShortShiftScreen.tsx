@@ -3,7 +3,7 @@ import { t } from './i18n';
 import { Icon } from './icons';
 import { BottomRow, CheckEyebrow, ExitButton, QuestionFrame } from './parts';
 import type { WorkerState } from './state';
-import { shortShiftLength, useHeadingFocus } from './view';
+import { shortShiftLength, useHeadingFocus, useStopEarlierOffered } from './view';
 
 /**
  * A clock-out under 1 hour asks first, outside the 5-second count (4.21). Nothing here is
@@ -28,6 +28,7 @@ export function ShortShiftScreen({
   onExit: () => void;
 }): ReactElement {
   const headingRef = useHeadingFocus(focusSeq);
+  const earlyOffered = useStopEarlierOffered(state.session.data.worker, serverNow);
   return (
     <QuestionFrame
       screen="shortCheck"
@@ -52,7 +53,7 @@ export function ShortShiftScreen({
       bottom={(
         <BottomRow
           // Band B's empty left half, so the answers above never move for it (4.22).
-          left={onStoppedEarlier ? (
+          left={onStoppedEarlier && earlyOffered ? (
             <button type="button" className="k-btn k-btn-exit" data-lock="fwd" data-kiosk-answer="stopped-earlier" onClick={onStoppedEarlier}>
               <Icon name="clock" /> {t('short.stoppedEarlier')}
             </button>

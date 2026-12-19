@@ -249,7 +249,7 @@ export function ShiftEntryChangeControls({
 }: {
   info: ShiftEntryChanges | undefined;
   canEdit: boolean;
-  /** Called after a withdrawal or change request saves; the screen reloads and moves focus to the result. */
+  /** Called after a withdrawal or change request saves; the screen refreshes in place and moves focus to the result. */
   onChanged: (kind: 'withdraw' | 'change') => void;
 }): ReactElement | null {
   const [open, setOpen] = useState<'withdraw' | 'change' | null>(null);
@@ -273,6 +273,8 @@ export function ShiftEntryChangeControls({
   }, [open]);
   if (!info) return null;
 
+  // Once a change is approved, asking again is the exception, so it steps back to a text button.
+  const changeApproved = info.changeRequest?.status === 'approved';
   const showButtons = canEdit && open === null && (info.canWithdraw || info.canRequestChange);
   return (
     <div data-testid={`entry-changes-${info.shiftId}`}>
@@ -280,10 +282,21 @@ export function ShiftEntryChangeControls({
       {showButtons && (
         <div className="mt-2.5 flex flex-wrap gap-2">
           {info.canRequestChange && (
-            <EmpButton ref={changeButtonRef} variant="secondary" className="min-h-[44px]" onClick={() => setOpen('change')}>
-              <PencilLine aria-hidden="true" className="size-4" />
-              Request change
-            </EmpButton>
+            changeApproved ? (
+              <button
+                ref={changeButtonRef}
+                type="button"
+                className="inline-flex min-h-[44px] items-center text-xs font-medium text-neutral-600 underline hover:text-neutral-950"
+                onClick={() => setOpen('change')}
+              >
+                Need another change?
+              </button>
+            ) : (
+              <EmpButton ref={changeButtonRef} variant="secondary" className="min-h-[44px]" onClick={() => setOpen('change')}>
+                <PencilLine aria-hidden="true" className="size-4" />
+                Request change
+              </EmpButton>
+            )
           )}
           {info.canWithdraw && (
             <EmpButton ref={withdrawButtonRef} variant="quiet" className="min-h-[44px]" onClick={() => setOpen('withdraw')}>

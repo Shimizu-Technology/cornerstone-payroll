@@ -154,8 +154,8 @@ describe('phone clock UX pack (AP-3)', () => {
     expect(check.textContent).toContain('This shift has been open 13h 30m.');
     await user.click(within(check).getByRole('button', { name: 'I stopped earlier' }));
 
-    const recovery = (await screen.findByRole('heading', { name: 'Manual time recovery' })).closest('section')!;
-    const kind = within(recovery).getByRole('combobox', { name: 'Recovery type' }) as HTMLSelectElement;
+    const recovery = (await screen.findByRole('heading', { name: 'Fix a missed punch' })).closest('section')!;
+    const kind = within(recovery).getByRole('combobox', { name: 'What to fix' }) as HTMLSelectElement;
     expect(kind.value).toBe('missed_clock_out');
     const endTime = within(recovery).getByLabelText('Clock-out time (ChST)') as HTMLInputElement;
     await waitFor(() => expect(document.activeElement).toBe(endTime));
@@ -193,7 +193,7 @@ describe('phone clock UX pack (AP-3)', () => {
     await user.click(within(confirm).getByRole('button', { name: 'End break & clock out now' }));
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ shift_id: '801', end_active_break: true, break_id: '61', fully_relieved: true });
-    expect(await screen.findByText(/Lunch break ended and clocked out — saved at/)).toBeTruthy();
+    expect(await screen.findByText(/Meal break ended and clocked out — saved at/)).toBeTruthy();
   });
 
   it('starts on the last used job and offers work chips, falling back to a list over six', async () => {
@@ -269,7 +269,7 @@ describe('phone clock UX pack (AP-3)', () => {
     expect(card.textContent).toContain('approval');
     await user.click(within(card).getByRole('button', { name: 'Log completed work' }));
     const form = within(card).getByTestId('completed-work-form');
-    expect(within(form).queryByRole('combobox', { name: 'Source' })).toBeNull();
+    expect(within(form).queryByRole('combobox', { name: 'Why it was missed' })).toBeNull();
     const date = within(form).getByLabelText('Date (ChST)') as HTMLInputElement;
     await user.clear(date);
     await user.type(date, '2026-12-06');
@@ -363,8 +363,8 @@ describe('phone clock UX pack (AP-3)', () => {
       'GET /employee/clock': () => Response.json(clockState({ server_now: '2026-12-06T21:30:00+10:00' })),
     }));
     render(<EmployeeApp />);
-    const recovery = (await screen.findByRole('heading', { name: 'Manual time recovery' })).closest('section')!;
-    const kind = await within(recovery).findByRole('combobox', { name: 'Recovery type' }) as HTMLSelectElement;
+    const recovery = (await screen.findByRole('heading', { name: 'Fix a missed punch' })).closest('section')!;
+    const kind = await within(recovery).findByRole('combobox', { name: 'What to fix' }) as HTMLSelectElement;
     expect(kind.value).toBe('missed_clock_out');
     const endTime = within(recovery).getByLabelText('Clock-out time (ChST)') as HTMLInputElement;
     await waitFor(() => expect(document.activeElement).toBe(endTime));
@@ -394,8 +394,8 @@ describe('phone clock UX pack (AP-3)', () => {
     const list = await screen.findByRole('list', { name: 'Recent shifts' });
     const rows = within(list).getAllByRole('listitem').filter((row) => row.parentElement === list);
     expect(within(rows[0]).getByText('Logged work')).toBeTruthy();
-    expect(within(rows[0]).queryByText('Manual recovery')).toBeNull();
-    expect(within(rows[1]).getByText('Manual recovery')).toBeTruthy();
+    expect(within(rows[0]).queryByText('Added later')).toBeNull();
+    expect(within(rows[1]).getByText('Added later')).toBeTruthy();
   });
 
   describe('server time for the timer and checks', () => {

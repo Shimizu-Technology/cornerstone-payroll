@@ -365,6 +365,45 @@ RSpec.describe "AP-6: worker withdraw and change requests on pending time", type
       end
     end
 
+    # Dec 19 QA: logged work read "Saved" before anyone had approved it.
+    it "tells the worker where each finished shift stands, and that it waits again once a correction outdates the decision" do
+      travel_to(guam.parse("2026-12-06 18:00:00")) do
+        approved_id = log_work!("cw-status-a", from: "08:00", to: "10:00")
+        denied_id = log_work!("cw-status-b", from: "11:00", to: "12:00")
+        waiting_id = log_work!("cw-status-c", from: "13:00", to: "14:00")
+        statuses = lambda do
+          get "/api/v1/employee/clock", headers: worker_headers
+          expect(response).to have_http_status(:ok), response.body
+          response.parsed_body["recent_shifts"].to_h { |item| [ item["id"], item["review_status"] ] }
+        end
+        expect(statuses.call).to eq(approved_id => "pending", denied_id => "pending", waiting_id => "pending")
+
+        { approved_id => "approved", denied_id => "denied" }.each do |shift_id, status|
+          post "/api/v1/admin/timekeeping_reviews/shifts/#{shift_id}/decisions",
+            params: { action_key: "status-#{status}", review_status: status, reason: "Checked the log", **review_tokens(shift_id) }.to_json,
+            headers: staff_headers
+          expect(response).to have_http_status(:created), response.body
+        end
+        expect(statuses.call).to eq(approved_id => "approved", denied_id => "denied", waiting_id => "pending")
+
+        post "/api/v1/admin/timekeeping_reviews/shifts/#{approved_id}/corrections",
+          params: { action_key: "status-fix", corrected_clocked_in_at: "2026-12-06T08:00:00+10:00",
+                    corrected_clocked_out_at: "2026-12-06T09:30:00+10:00", reason: "Badge log", **review_tokens(approved_id) }.to_json,
+          headers: staff_headers
+        expect(response).to have_http_status(:created), response.body
+        expect(statuses.call).to eq(approved_id => "pending", denied_id => "denied", waiting_id => "pending")
+      end
+    end
+
+    it "leaves the review status off a shift that is still open" do
+      travel_to(guam.parse("2026-12-06 08:00:00")) do
+        worker_post("in", { action_key: "status-open" })
+        expect(response).to have_http_status(:created), response.body
+        get "/api/v1/employee/clock", headers: worker_headers
+        expect(response.parsed_body["recent_shifts"].first).not_to have_key("review_status")
+      end
+    end
+
     it "lets a client manager reject with a reason while the shift stays exactly as entered; client viewers are refused" do
       travel_to(guam.parse("2026-12-06 18:00:00")) do
         shift_id = log_work!("cw-rej")

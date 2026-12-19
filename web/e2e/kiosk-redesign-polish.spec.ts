@@ -1,6 +1,6 @@
 // Time clock polish (walkthrough #17, PR-G), on a phone (390 px) and a tablet (1280 px):
-// the header names a company once when its site shares the name, "Switch time clock" is a
-// quiet manager link, the meal break says "Meal break" everywhere, clock-out buttons point
+// the header names a company once when its site shares the name, the manager's device
+// control sits quietly in the header, out of the PIN column, the meal break says "Meal break" everywhere, clock-out buttons point
 // out (only Go back points left), and a success with Undo stays up 10 seconds. Every step
 // checks no sideways scroll and 44 px or larger controls.
 //
@@ -9,7 +9,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
-import { advance, collectErrors, openKiosk, screenIs, settle, signIn, step, useKioskContext } from './kiosk-redesign-fixtures';
+import { advance, collectErrors, openKiosk, screenIs, settle, signIn, step, tap, useKioskContext } from './kiosk-redesign-fixtures';
 
 const EVIDENCE_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../docs/evidence/pr-g-kiosk-polish');
 const SIZES = [
@@ -50,20 +50,27 @@ for (const size of SIZES) {
   test.describe(`Time clock polish at ${size.width}x${size.height} ${size.tag}`, () => {
     useKioskContext(size);
 
-    test('a site named like its company shows once, and Switch time clock is a quiet link', async ({ page }) => {
+    test('a site named like its company shows once, and the manager control is quiet, in the header', async ({ page }) => {
       const errors = collectErrors(page);
       await openKiosk(page, { siteName: 'Harbor Finch Kitchen' });
       await screenIs(page, 'idle');
       await expect(page.locator('.k-hdr-name')).toHaveText('Harbor Finch Kitchen · Counter Tablet');
       const link = page.locator('[data-kiosk-device-switch]');
       await expect(link).toBeVisible();
-      await expect(link).toHaveText('Switch time clock');
+      await expect(link).toHaveAccessibleName('Managers: switch time clock');
+      // In the header, out of the worker's PIN column, and quiet: no outline and no fill.
+      await expect(page.locator('header.k-hdr [data-kiosk-device-switch]')).toHaveCount(1);
+      await expect(page.locator('main')).not.toContainText(/switch/i);
       const look = await link.evaluate((el) => {
         const s = getComputedStyle(el);
-        return { bg: s.backgroundColor, border: s.borderTopColor, line: s.textDecorationLine, height: el.getBoundingClientRect().height };
+        const box = el.getBoundingClientRect();
+        return { bg: s.backgroundColor, border: s.borderTopColor, height: box.height, width: box.width };
       });
-      expect(look).toMatchObject({ bg: 'rgba(0, 0, 0, 0)', border: 'rgba(0, 0, 0, 0)', line: 'underline' });
+      expect(look).toMatchObject({ bg: 'rgba(0, 0, 0, 0)', border: 'rgba(0, 0, 0, 0)' });
       expect(look.height).toBeGreaterThanOrEqual(44);
+      expect(look.width).toBeGreaterThanOrEqual(44);
+      await tap(page, '[data-key="1"]');
+      await expect(link).toBeHidden();
       await shot(page, size.name, '01-idle-header-switch');
       expect(errors).toEqual([]);
     });

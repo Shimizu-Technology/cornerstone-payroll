@@ -235,7 +235,14 @@ function KioskBody({
     case 'idle':
     case 'checking':
       return (
-        <Frame variant="company" companyName={device?.company_name} siteName={device?.site_name} deviceName={device?.name}>
+        <Frame
+          variant="company"
+          companyName={device?.company_name}
+          siteName={device?.site_name}
+          deviceName={device?.name}
+          onManager={device ? () => onSwitchOpenChange(true) : undefined}
+          managerHidden={state.kind !== 'idle' || state.entry.code !== '' || state.entry.digits !== ''}
+        >
           <IdleScreen
             state={state}
             identification={config.identification}
@@ -244,7 +251,6 @@ function KioskBody({
             serverNow={serverNow}
             timeZone={config.timezone}
             renewBy={config.renewBy}
-            deviceName={device?.name}
             banner={idleBanner(controller.banners, config.timezone)}
             focusSeq={model.screenSeq}
             onDigit={controller.digit}
@@ -253,7 +259,6 @@ function KioskBody({
             onContinue={controller.continueEntry}
             onChangeCode={controller.changeCode}
             dialogOpen={switchOpen}
-            onSwitchDevice={state.kind === 'idle' && device ? () => onSwitchOpenChange(true) : undefined}
           />
           {switchOpen && state.kind === 'idle' && device ? (
             <SwitchDeviceDialog
