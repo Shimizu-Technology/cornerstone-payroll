@@ -21,14 +21,15 @@ RSpec.describe "W-9 link lock order", :postgres_concurrency do
     allow(W9Notifications::InviteEmail).to receive(:deliver_otp) { |code:, **| codes << code; :captured }
     @workers = []
     @ceremony_ids = W9CeremonyVersion.ids
-    @company = create(:company, demo: true, name: "Lock Sample #{SecureRandom.hex(4)}")
+    create_approved_w9_ceremony!
+    @company = create(:company, name: "Lock Sample #{SecureRandom.hex(4)}")
     @admin = create(:user, role: :org_admin, company: @company, organization: @company.organization)
     scoped do
       enable_w9_digital!(@company, @admin)
       enable_signed_form_uploads!(@company, @admin)
       @contractor = create(:employee, company: @company, employment_type: "contractor", contractor_type: "individual",
         department: create(:department, company: @company), first_name: "Jordan", last_name: "Synthetic", email: "jordan-#{SecureRandom.hex(4)}@example.test",
-        ssn_encrypted: W9SpecHelpers::DEMO_SYNTHETIC_SSN, w9_on_file: false)
+        ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN, w9_on_file: false)
       @invite = new_invite!
     end
   end
@@ -106,7 +107,7 @@ RSpec.describe "W-9 link lock order", :postgres_concurrency do
   def verified_sign_args
     verify_w9_code!(@invite, send_w9_code!(@invite))
     args = { company: @company, employee: find(@contractor), invite: find(@invite),
-      entries: synthetic_w9_entries("tin" => W9SpecHelpers::DEMO_SYNTHETIC_SSN), auth_method: "invite_email_otp",
+      entries: synthetic_w9_entries("tin" => W9SpecHelpers::SYNTHETIC_SSN), auth_method: "invite_email_otp",
       session_ref_sha256: @invite.reload.otp_session_digest, ip_address: "127.0.0.1", user_agent: "RSpec" }
     preview = W9SigningService.new(**args).preview!
     args.merge(payload_sha256: preview[:payload_sha256], preview_token: preview[:preview_token],
@@ -214,6 +215,33 @@ RSpec.describe "W-9 link lock order", :postgres_concurrency do
     expect(scoped { @invite.reload.status }).to eq("pending")
   end
 
+  it "accepts paper without waiting for an app link that is being ended" do
+    link = scoped do
+      EmployeeAccountLink.create!(company: @company, employee: @contractor, status: "active", w9_signing_preview: { "v" => 1 },
+        user: create(:user, role: :portal_employee, company: @company, organization: @company.organization))
+    end
+    paper_done = Queue.new
+    held = Queue.new
+    # The order EmployeeLinks::Revoke uses: login, link, then a row naming the company.
+    ending = worker do
+      ApplicationRecord.transaction do
+        EmployeeLinks::Close.lock_link_and_login!(find(link))
+        held << true
+        Timeout.timeout(15) { paper_done.pop }
+        EmployeeLinks::Close.revoke!(find(link), reason: "Synthetic", actor: @admin)
+      end
+    end
+    Timeout.timeout(10) { held.pop }
+    paper = worker do
+      W9PaperUploadService.new(company: @company, employee: find(@contractor), actor: @admin, file: synthetic_pdf_upload,
+        received_on: Date.current, legibility_confirmed: true).call!
+    end
+    expect(value(paper).submission).to be_persisted
+    paper_done << true
+    expect(value(ending)).not_to be_a(StandardError)
+    expect(scoped { @invite.reload.revoke_reason }).to eq("paper_received")
+  end
+
   it "never deadlocks when links, reissues, paper and edits run together" do
     results = Queue.new
     jobs = [
@@ -225,9 +253,10 @@ RSpec.describe "W-9 link lock order", :postgres_concurrency do
         W9PaperUploadService.new(company: @company, employee: find(@contractor), actor: @admin, received_on: Date.current,
           file: synthetic_pdf_upload(content: "%PDF-1.4\n% #{SecureRandom.hex}\n%%EOF\n"), legibility_confirmed: true).call!
       end,
-      -> { Employee.transaction { Company.lock.find(@company.id) && Employee.lock.find(@contractor.id).update!(address_line1: SecureRandom.hex(3)) } }
+      -> { Employee.transaction { Company.lock.find(@company.id) && Employee.lock.find(@contractor.id).update!(address_line1: SecureRandom.hex(3)) } },
+      -> { Employee.transaction { Company.lock.find(@company.id) && Employee.lock.find(@contractor.id).update!(email: "e#{SecureRandom.hex(3)}@example.test") } }
     ]
-    3.times do
+    15.times do
       start = Queue.new
       threads = jobs.map { |job| worker { start.pop && instance_exec(&job) } }
       jobs.size.times { start << true }

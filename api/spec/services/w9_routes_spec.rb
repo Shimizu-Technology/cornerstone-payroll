@@ -79,7 +79,7 @@ RSpec.describe W9Routes do
       end
     end
     expect(locks.map { |sql| sql[/FROM "([^"]+)"/, 1] }).to eq(%w[employees employee_w9_invites employee_account_links])
-    expect(locks.drop(1)).to all(match(/ORDER BY "[a-z0-9_]+"."id" ASC FOR UPDATE/))
+    expect(locks.drop(1)).to all(match(/ORDER BY "[a-z0-9_]+"."id" ASC FOR UPDATE( SKIP LOCKED)?\z/))
   end
 
   it "writes nothing when there is nothing open, and refuses an unknown reason" do

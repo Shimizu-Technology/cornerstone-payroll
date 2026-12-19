@@ -27,12 +27,13 @@ class AddLinkSessionsToEmployeeW9Invites < ActiveRecord::Migration[8.1]
     end
     add_index TABLE, :exchange_session_digest, unique: true, where: "exchange_session_digest IS NOT NULL"
     add_index TABLE, :revoked_by_id
-    add_foreign_key TABLE, :users, column: :revoked_by_id, on_delete: :restrict, validate: false
-    validate_foreign_key TABLE, column: :revoked_by_id
     CHECKS.each do |name, sql|
       add_check_constraint TABLE, sql, name: name, validate: false
       validate_check_constraint TABLE, name: name
     end
+    # Last, because adding it blocks writes to users until this commits.
+    add_foreign_key TABLE, :users, column: :revoked_by_id, on_delete: :restrict, validate: false
+    validate_foreign_key TABLE, column: :revoked_by_id
   end
 
   def down

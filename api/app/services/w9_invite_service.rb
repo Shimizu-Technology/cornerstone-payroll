@@ -110,7 +110,7 @@ class W9InviteService
   def self.exchange!(invite:, token_digest:, ip_address: nil, user_agent: nil)
     session_token = SecureRandom.urlsafe_base64(32)
     on_link!(invite) do |link, _employee, now|
-      next unavailable unless link.token_digest == token_digest && !link.otp_locked_out?
+      next unavailable unless link.token_digest == token_digest
 
       link.update!(exchange_session_digest: EmployeeW9Invite.digest_token(session_token),
         exchange_session_expires_at: now + W9Digital::EXCHANGE_LIFETIME)
@@ -122,7 +122,7 @@ class W9InviteService
   def self.send_otp!(invite:, exchange_digest:, ip_address: nil, user_agent: nil)
     code = format("%06d", SecureRandom.random_number(1_000_000))
     sent = on_link!(invite) do |link, _employee, now|
-      next unavailable unless link.usable_exchange_digest?(exchange_digest, at: now) && !link.otp_locked_out?
+      next unavailable unless link.usable_exchange_digest?(exchange_digest, at: now)
 
       if link.otp_sent_at && link.otp_sent_at > now - W9Digital::OTP_RESEND_COOLDOWN
         next LockedOut.new("Wait one minute before sending another code.", code: "otp_resend_cooldown")
@@ -149,11 +149,12 @@ class W9InviteService
 
   def self.verify_otp!(invite:, exchange_digest:, code:, ip_address: nil, user_agent: nil)
     cleaned = code.to_s.strip
-    raise Error.new("Enter the 6-digit verification code sent to your email.", field: :code) unless cleaned.match?(/\A\d{6}\z/)
-
     session_token = SecureRandom.urlsafe_base64(32)
     on_link!(invite) do |link, _employee, now|
-      next unavailable unless link.usable_exchange_digest?(exchange_digest, at: now) && !link.otp_locked_out?
+      next unavailable unless link.usable_exchange_digest?(exchange_digest, at: now)
+      unless cleaned.match?(/\A\d{6}\z/)
+        next Error.new("Enter the 6-digit verification code sent to your email.", field: :code)
+      end
       if link.otp_digest.blank? || link.otp_expired?(at: now)
         next Error.new("That verification code expired. Send a new 6-digit code and try again.", field: :code, code: "otp_expired")
       end
@@ -184,7 +185,7 @@ class W9InviteService
   # the people who can fix the address are told.
   def self.report_misdirected!(invite:, exchange_digest:, ip_address: nil, user_agent: nil)
     on_link!(invite) do |link, employee, now|
-      next unavailable unless link.usable_exchange_digest?(exchange_digest, at: now) && !link.otp_locked_out?
+      next unavailable unless link.usable_exchange_digest?(exchange_digest, at: now)
 
       link.append_access_event!(event: "recipient_reported", ip_address: ip_address, user_agent: user_agent, at: now)
       W9Routes.close_invite!(link, employee: employee, reason: "recipient_reported", at: now)
@@ -197,6 +198,7 @@ class W9InviteService
     on_link!(invite) do |link, _employee, now|
       refusal = session_refusal(link, session_digest, at: now)
       next refusal if refusal
+      next Error.new("Choose a valid form step.", field: :step) unless W9Digital::STEP_NAMES.include?(step)
 
       link.append_access_event!(event: "step_viewed", step: step, ip_address: ip_address, user_agent: user_agent, at: now)
       link
@@ -205,9 +207,10 @@ class W9InviteService
 
   # Every public action on a link runs in here: company, then employee, then
   # invite (the EmployeeLinks order), with the link rechecked under those
-  # locks. A link that no longer fits its worker closes. The block returns its
-  # result, or an error to raise once what it wrote has committed. Callers
-  # send mail after this returns, never while the locks are held.
+  # locks, before any answer about what was sent. A link that no longer fits
+  # its worker closes. The block returns its result, or an error to raise once
+  # what it wrote has committed. Callers send mail after this returns, never
+  # while the locks are held.
   def self.on_link!(invite)
     outcome = EmployeeW9Invite.transaction do
       EmployeeLinks.lock_company!(invite.company_id)
@@ -232,7 +235,7 @@ class W9InviteService
   # Whether a link, locked after its employee, can still be used. One whose
   # worker changed since it was sent closes with the matching reason.
   def self.open_link?(invite, employee, at: Time.current)
-    return false unless invite.usable?(at: at)
+    return false if !invite.usable?(at: at) || invite.otp_locked_out?
 
     stale = if !employee.contractor? then "reclassified"
     elsif employee.status == "terminated" then "terminated"

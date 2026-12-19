@@ -286,7 +286,9 @@ class W9SigningService
       "session_digest" => @session_ref_sha256,
       "payload_sha256" => built.payload_sha256,
       "ceremony_id" => ceremony.id,
-      "ceremony_digest" => ceremony.digest
+      "ceremony_digest" => ceremony.digest,
+      # A W-9 received since the review, on any route, ends this preview.
+      "after_submission_id" => EmployeeW9Submission.where(company_id: @company.id, employee_id: @employee.id).maximum(:id)
     }
   end
 

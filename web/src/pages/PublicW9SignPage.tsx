@@ -62,27 +62,18 @@ const isUnavailable = (err: unknown) => err instanceof ApiError && err.status ==
 const codeSentRecently = (err: unknown) => err instanceof ApiError
   && (err.data as { code?: string } | undefined)?.code === 'otp_resend_cooldown';
 
-/** The approved wording, with item 2 crossed out when the signer says it applies. */
+/** The approved wording, in order, with item 2 crossed out when the signer says it applies. */
 function CertificationText({ text, strikeItem2 }: { text: string; strikeItem2: boolean }) {
-  const lines = text.split('\n').map((line) => line.trim()).filter(Boolean);
-  const items = lines.flatMap((line) => {
-    const match = /^(\d+)\.\s+(.*)$/.exec(line);
-    return match ? [{ number: match[1], text: match[2] }] : [];
+  return text.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+    const item = /^(\d+\.)\s+(.*)$/.exec(line);
+    if (!item) return <p key={line} className="font-semibold">{line}</p>;
+    return (
+      <p key={line} className="flex gap-2">
+        <span>{item[1]}</span>
+        {item[1] === '2.' && strikeItem2 ? <s className="text-neutral-600">{item[2]}</s> : <span>{item[2]}</span>}
+      </p>
+    );
   });
-  return (
-    <>
-      {lines.filter((line) => !/^\d+\.\s/.test(line)).map((line) => <p key={line} className="font-semibold">{line}</p>)}
-      {items.length > 0 && (
-        <ol className="list-decimal space-y-2 pl-5">
-          {items.map((item) => (
-            <li key={item.number} value={Number(item.number)}>
-              {item.number === '2' && strikeItem2 ? <s className="text-neutral-600">{item.text}</s> : item.text}
-            </li>
-          ))}
-        </ol>
-      )}
-    </>
-  );
 }
 
 function PageShell({ request, children }: { request?: PublicW9Request; children: ReactNode }) {
@@ -153,7 +144,7 @@ function W9Link({ token }: { token: string }) {
   const [showTin, setShowTin] = useState(false);
   const [verificationExpired, setVerificationExpired] = useState(false);
   const [recoveryStep, setRecoveryStep] = useState<Step>();
-  const signingRef = useRef(false);
+  const inFlightRef = useRef(false);
 
   async function openLink() {
     setLinkState('opening');
@@ -187,6 +178,23 @@ function W9Link({ token }: { token: string }) {
     const { data } = await publicW9Api.exchange(token);
     linkSessionRef.current = data.link_session;
     return call(data.link_session);
+  }
+
+  // One request at a time, so a double click can't send a second one whose
+  // answer replaces the first's.
+  async function submit(action: () => Promise<void>, onError: (err: unknown) => void = showError) {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await action();
+    } catch (err) {
+      onError(err);
+    } finally {
+      inFlightRef.current = false;
+      setBusy(false);
+    }
   }
 
   function showError(err: unknown) {
@@ -227,41 +235,29 @@ function W9Link({ token }: { token: string }) {
     });
   }
 
-  async function handleSendOtp() {
-    setBusy(true);
-    setError('');
-    try {
+  function handleSendOtp() {
+    return submit(async () => {
       await withLinkSession((linkSession) => publicW9Api.sendOtp(linkSession));
       setOtpCode('');
       setOtpSent(true);
-    } catch (err) {
+    }, (err) => {
       if (codeSentRecently(err)) setOtpSent(true);
       showError(err);
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
-  async function handleStopLink() {
-    setBusy(true);
-    setError('');
-    try {
+  function handleStopLink() {
+    return submit(async () => {
       await withLinkSession((linkSession) => publicW9Api.notMeantForMe(linkSession));
       setForm(initialForm());
       setRequest(undefined);
       setLinkState('stopped');
-    } catch (err) {
-      showError(err);
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
-  async function handleVerifyOtp(event: FormEvent) {
+  function handleVerifyOtp(event: FormEvent) {
     event.preventDefault();
-    setBusy(true);
-    setError('');
-    try {
+    return submit(async () => {
       const { data } = await withLinkSession((linkSession) => publicW9Api.verifyOtp(linkSession, otpCode.trim()));
       linkSessionRef.current = '';
       setSessionToken(data.session_token);
@@ -270,24 +266,14 @@ function W9Link({ token }: { token: string }) {
       setStep(recoveryStep ?? 'identity');
       setRecoveryStep(undefined);
       setVerificationExpired(false);
-    } catch (err) {
-      showError(err);
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
-  async function moveToStep(next: Step) {
-    setError('');
-    if (sessionToken) {
-      try {
-        await publicW9Api.recordStep(sessionToken, next);
-      } catch (err) {
-        handleSigningError(err);
-        return;
-      }
-    }
-    setStep(next);
+  function moveToStep(next: Step) {
+    return submit(async () => {
+      await publicW9Api.recordStep(sessionToken, next);
+      setStep(next);
+    }, handleSigningError);
   }
 
   function handleSigningError(err: unknown) {
@@ -313,26 +299,17 @@ function W9Link({ token }: { token: string }) {
   async function handlePreview(event: FormEvent) {
     event.preventDefault();
     if (!form.us_person_certified) return;
-    setBusy(true);
-    setError('');
-    try {
+    await submit(async () => {
       const { data } = await publicW9Api.preview(sessionToken, form);
       setPreview(data);
       setStep('sign');
-    } catch (err) {
-      handleSigningError(err);
-    } finally {
-      setBusy(false);
-    }
+    }, handleSigningError);
   }
 
   async function handleSign(event: FormEvent) {
     event.preventDefault();
-    if (!preview || signingRef.current) return;
-    signingRef.current = true;
-    setBusy(true);
-    setError('');
-    try {
+    if (!preview) return;
+    await submit(async () => {
       const { data } = await publicW9Api.sign(sessionToken, {
         w9: form,
         payload_sha256: preview.payload_sha256,
@@ -344,12 +321,7 @@ function W9Link({ token }: { token: string }) {
       setForm((prev) => ({ ...prev, tin: '' }));
       setReceipt(data);
       setStep('receipt');
-    } catch (err) {
-      handleSigningError(err);
-    } finally {
-      signingRef.current = false;
-      setBusy(false);
-    }
+    }, handleSigningError);
   }
 
   return (
@@ -535,7 +507,7 @@ function W9Link({ token }: { token: string }) {
                   />
                 </div>
                 <div className="flex justify-end">
-                  <Button type="submit">Continue to Address &amp; TIN</Button>
+                  <Button type="submit" disabled={busy}>Continue to Address &amp; TIN</Button>
                 </div>
               </form>
             </CardContent>
@@ -632,8 +604,8 @@ function W9Link({ token }: { token: string }) {
                 </div>
 
                 <div className="flex flex-wrap justify-between gap-3">
-                  <Button type="button" variant="outline" onClick={() => void moveToStep('identity')}>Back</Button>
-                  <Button type="submit">Continue to Part II Certification</Button>
+                  <Button type="button" variant="outline" onClick={() => void moveToStep('identity')} disabled={busy}>Back</Button>
+                  <Button type="submit" disabled={busy}>Continue to Part II Certification</Button>
                 </div>
               </form>
             </CardContent>
@@ -707,7 +679,7 @@ function W9Link({ token }: { token: string }) {
                 )}
 
                 <div className="flex flex-wrap justify-between gap-3">
-                  <Button type="button" variant="outline" onClick={() => void moveToStep('tin')}>Back</Button>
+                  <Button type="button" variant="outline" onClick={() => void moveToStep('tin')} disabled={busy}>Back</Button>
                   <Button type="submit" disabled={busy || !form.us_person_certified}>
                     {busy ? 'Preparing review…' : 'Review & Sign Form W-9'}
                   </Button>
@@ -760,7 +732,7 @@ function W9Link({ token }: { token: string }) {
                 )}
 
                 <div className="space-y-3 rounded-xl border border-neutral-300 bg-white p-4 text-sm leading-6 text-neutral-900">
-                  <p className="whitespace-pre-line">{preview.ceremony.certification_text}</p>
+                  <CertificationText text={preview.ceremony.certification_text} strikeItem2={preview.canonical_payload.backup_withholding_item2_struck === true} />
                   {preview.canonical_payload.backup_withholding_item2_struck === true && (
                     <p className="font-semibold text-amber-800">Note: Item 2 above is crossed out on your signed Form W-9.</p>
                   )}

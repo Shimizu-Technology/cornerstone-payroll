@@ -41,6 +41,21 @@ RSpec.describe AddLinkSessionsToEmployeeW9Invites do
     expect(described_class::REASONS).to eq(EmployeeW9Invite::REVOKE_REASONS)
   end
 
+  it "rolls back and runs again over links that already exist" do
+    columns = %w[exchange_session_digest exchange_session_expires_at revoke_reason revoked_by_id]
+    present = -> { EmployeeW9Invite.connection.columns(:employee_w9_invites).map(&:name) & columns }
+    write(status: "revoked", revoked_at: Time.current, revoke_reason: "reissued")
+    ActiveRecord::Migration.suppress_messages do
+      described_class.new.migrate(:down)
+      expect(present.call).to be_empty
+      described_class.new.migrate(:up)
+    end
+    expect(present.call).to match_array(columns)
+    expect(EmployeeW9Invite.where(id: invite.id).pick(:status, :revoke_reason)).to eq([ "revoked", nil ])
+  ensure
+    EmployeeW9Invite.reset_column_information
+  end
+
   it "keeps the user who closed a link" do
     closer = create(:user, role: :org_admin, company: company, organization: company.organization)
     write(status: "revoked", revoked_at: Time.current, revoked_by_id: closer.id)

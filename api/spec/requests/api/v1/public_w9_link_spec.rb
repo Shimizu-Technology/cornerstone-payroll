@@ -164,7 +164,9 @@ RSpec.describe "Public W-9 link", type: :request do
       "email changed" => -> { contractor.update_columns(email: "moved@example.test") },
       "reclassified" => -> { contractor.update_columns(employment_type: "hourly") },
       "terminated" => -> { contractor.update_columns(status: "terminated") },
-      "switched off" => -> { allow(ModuleSwitch).to receive(:with_open!).and_raise(ModuleSwitch::Off, "off") },
+      "switched off" => -> { ModuleSwitch.turn_off!(company, W9Digital::KEY, actor: admin, reason: "Synthetic",
+        expected_id: CompanyModuleSwitch.where(company: company, key: W9Digital::KEY).last.id) },
+      "link session lapsed" => -> { invite.update!(exchange_session_expires_at: 1.second.ago, otp_session_digest: nil) },
       "wording not approved" => -> { allow_any_instance_of(W9CeremonyVersion).to receive(:usable_for_company?).and_return(false) }
     }
     link = open_link
@@ -175,16 +177,20 @@ RSpec.describe "Public W-9 link", type: :request do
       ActiveRecord::Base.transaction(requires_new: true) do
         in_company(&change)
         value = { "unknown" => "u" * 43, "malformed" => "no" }.fetch(name, nil)
+        link_headers = value ? { "X-W9-Link-Session" => value } : link
+        session_headers = { "X-W9-Session-Token" => value || session }
         answers = [
-          public_post(:exchange, token: value || token),
-          *%i[send_otp verify_otp not_meant_for_me].map do |action|
-            public_post(action, headers: value ? { "X-W9-Link-Session" => value } : link, code: "123456")
-          end,
+          *(name == "link session lapsed" ? [] : [ public_post(:exchange, token: value || token) ]),
+          *%i[send_otp verify_otp not_meant_for_me].map { |action| public_post(action, headers: link_headers, code: "123456") },
+          # Input that would be refused on a live link gets no answer of its own.
+          public_post(:verify_otp, headers: link_headers, code: "bad"),
           # A lock comes from wrong codes, which end the verified session first.
           *(name == "locked" ? [] : %i[step preview sign].map do |action|
-            public_post(action, headers: { "X-W9-Session-Token" => value || session }, step: "tin", w9: synthetic_w9_entries,
-              ceremony_version_id: ceremony.id, typed_name: "Jordan Synthetic", payload_sha256: "a" * 64, preview_token: "p")
-          end)
+            [ [ "tin", synthetic_w9_entries ], [ "bad", {} ] ].map do |step, entries|
+              public_post(action, headers: session_headers, step: step, w9: entries, ceremony_version_id: ceremony.id,
+                typed_name: "Jordan Synthetic", payload_sha256: "a" * 64, preview_token: "p")
+            end
+          end.flatten)
         ]
         expect(answers.map { |answer| [ answer.status, answer.body ] }.uniq).to eq(
           [ [ 404, { error: W9InviteService::LINK_UNAVAILABLE, code: "link_unavailable" }.to_json ] ]
@@ -193,7 +199,6 @@ RSpec.describe "Public W-9 link", type: :request do
       end
       invite.reload
       contractor.reload
-      RSpec::Mocks.space.proxy_for(ModuleSwitch).reset if name == "switched off"
     end
     expect(codes).to be_empty
   end

@@ -57,7 +57,8 @@ module Api
         end
 
         def verify_otp
-          result = W9InviteService.verify_otp!(invite: @invite, exchange_digest: @credential_digest, code: params[:code], **request_source)
+          result = W9InviteService.verify_otp!(invite: @invite, exchange_digest: @credential_digest, code: request.request_parameters[:code],
+            **request_source)
           render json: {
             data: {
               session_token: result.session_token,
@@ -74,12 +75,7 @@ module Api
         end
 
         def record_step
-          step = params[:step].to_s
-          unless W9Digital::STEP_NAMES.include?(step)
-            return render json: { error: "Choose a valid form step." }, status: :unprocessable_entity
-          end
-
-          W9InviteService.record_step!(invite: @invite, session_digest: @credential_digest, step: step, **request_source)
+          W9InviteService.record_step!(invite: @invite, session_digest: @credential_digest, step: params[:step].to_s, **request_source)
           render json: { data: { recorded: true } }
         end
 
@@ -193,7 +189,7 @@ module Api
         end
 
         def w9_entry_params
-          source = params[:w9].is_a?(ActionController::Parameters) ? params.require(:w9) : params
+          source = params[:w9].is_a?(ActionController::Parameters) ? params[:w9] : params
           source.permit(
             :line1_name,
             :line2_business_name,

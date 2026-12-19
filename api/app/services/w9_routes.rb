@@ -27,10 +27,12 @@ module W9Routes
     require_employee_lock!(employee)
     invites = EmployeeW9Invite.where(company_id: employee.company_id, employee_id: employee.id, status: "pending")
       .where.not(id: keep&.id).order(:id).lock.to_a
-    # Writing a preview needs the employee lock too, so a link without one now
-    # can't gain one before this commits, and needs no lock of its own.
+    # Never waits for an app link: code that ends or unlocks app access holds
+    # the link and then needs the company row this caller already has. A
+    # skipped preview still can't sign, because W9SigningService ties each
+    # preview to the newest W-9 it was made after and rechecks the worker.
     links = EmployeeAccountLink.where(company_id: employee.company_id, employee_id: employee.id)
-      .where.not(w9_signing_preview: nil).order(:id).lock.to_a
+      .where.not(w9_signing_preview: nil).order(:id).lock("FOR UPDATE SKIP LOCKED").to_a
     close!(employee, invites: invites, links: links, reason: reason, actor: actor, at: at)
   end
 

@@ -337,6 +337,44 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     expect(response.body).not_to include(W9SpecHelpers::SYNTHETIC_SSN)
   end
 
+  it "closes the emailed link when the app signs, and ends an app preview when paper arrives" do
+    enable_portal_tax_forms!
+    ceremony = create_approved_w9_ceremony!
+    portal_user = create(:user, role: :portal_employee, company: company, organization: company.organization, clerk_id: "clerk_w9_routes")
+    link = EmployeeAccountLink.create!(company: company, employee: contractor, user: portal_user, status: "active")
+    headers = bearer(portal_user.clerk_id, fva: [ 0, 0 ], two_factor_enabled: true).merge("X-Employee-Link-Id" => link.id.to_s)
+    entries = synthetic_w9_entries
+    preview = lambda do
+      post "/api/v1/employee/w9/preview", params: { w9: entries }, headers: headers, as: :json
+      response.parsed_body.fetch("data").slice("preview_token", "payload_sha256")
+        .merge(w9: entries, typed_name: "Casey Synthetic", ceremony_version_id: ceremony.id)
+    end
+    invite = TenantScope.with_company(company.id) do
+      enable_w9_digital!(company, admin)
+      enable_signed_form_uploads!(company, admin)
+      W9InviteService.create!(company: company, employee: contractor, actor: admin,
+        recipient_email: contractor.email, email_binding_confirmed: true).invite
+    end
+
+    post "/api/v1/employee/w9/sign", params: preview.call, headers: headers, as: :json
+    expect(response).to have_http_status(:created)
+    expect(TenantScope.with_company(company.id) { invite.reload }).to have_attributes(status: "revoked", revoke_reason: "signed_elsewhere")
+
+    # Even a preview the close had to skip can't sign over the newer paper.
+    reviewed = preview.call
+    TenantScope.with_company(company.id) do
+      saved = link.reload.w9_signing_preview
+      W9PaperUploadService.new(company: company, employee: contractor, actor: admin, file: synthetic_pdf_upload,
+        received_on: Date.current, legibility_confirmed: true).call!
+      expect(link.reload.w9_signing_preview).to be_nil
+      link.update_columns(w9_signing_preview: saved)
+    end
+    post "/api/v1/employee/w9/sign", params: reviewed, headers: headers, as: :json
+    expect(response).to have_http_status(:conflict)
+    post "/api/v1/employee/w9/sign", params: preview.call, headers: headers, as: :json
+    expect(response).to have_http_status(:created)
+  end
+
   it "does not keep a portal signature when the account is deactivated during its upload" do
     enable_portal_tax_forms!
     TenantScope.with_company(company.id) { enable_w9_digital!(company, admin) }

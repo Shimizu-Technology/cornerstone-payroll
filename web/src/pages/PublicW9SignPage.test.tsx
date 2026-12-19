@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { createMemoryRouter, RouterProvider } from 'react-router';
@@ -128,6 +128,16 @@ describe('PublicW9SignPage', () => {
     expect(await screen.findByText(/This link is stopped/)).toBeTruthy();
     expect(publicW9Api.notMeantForMe).toHaveBeenCalledExactlyOnceWith('link-session-1');
     expect(screen.queryByRole('button', { name: 'Send code' })).toBeNull();
+  });
+
+  it('sends one request for a double click', async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: "This wasn't meant for me" }));
+    const confirm = screen.getByRole('button', { name: 'Confirm' });
+    act(() => { confirm.click(); confirm.click(); });
+    expect(await screen.findByText(/This link is stopped/)).toBeTruthy();
+    expect(publicW9Api.notMeantForMe).toHaveBeenCalledTimes(1);
+    expect(publicW9Api.exchange).toHaveBeenCalledTimes(1);
   });
 
   it('opens the link again when its session lapsed, and stops when the link itself is gone', async () => {
@@ -265,7 +275,7 @@ describe('PublicW9SignPage', () => {
     await user.click(screen.getByLabelText(/Yes — I am a U.S. citizen/i));
     await user.click(screen.getByLabelText(/I have been notified by the IRS that I am currently subject to backup withholding/i));
     expect(screen.getByText('Synthetic item two; and').tagName).toBe('S');
-    expect(screen.getByText('Synthetic item one; and').tagName).toBe('LI');
+    expect(screen.getByText('Synthetic item one; and').tagName).toBe('SPAN');
     await user.click(screen.getByRole('button', { name: /Review & Sign Form W-9/i }));
 
     await screen.findByText('Review & Sign Form W-9');
