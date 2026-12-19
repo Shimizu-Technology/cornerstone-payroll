@@ -330,19 +330,32 @@ module EmployeeLinks
 
   RECORD_CHAIN_LIMIT = 20
 
-  # This employee record and every record it replaced (each W-2/1099 change
-  # makes a new record pointing at the one before), newest first. Only
-  # records at the same company count; capped, and stops at a repeat, so a
-  # broken chain can't loop.
+  # This employee record and the rest of its W-2/1099 chain (each change
+  # makes a new record pointing at the one before): the records it replaced
+  # and the ones that replaced it, so a record brought back after it was
+  # replaced still finds the person's later login. Only records at the same
+  # company count; capped, and stops at a repeat, so a broken chain can't
+  # loop. An unsaved record has no chain.
   def self.record_chain_ids(employee)
-    ids = [ employee.id ].compact
+    return [] unless employee.id
+
+    scope = Employee.where(company_id: employee.company_id)
+    ids = [ employee.id ]
     previous_id = employee.previous_employee_id
     while previous_id && !ids.include?(previous_id) && ids.size < RECORD_CHAIN_LIMIT
-      row = Employee.where(id: previous_id, company_id: employee.company_id).pick(:id, :previous_employee_id)
+      row = scope.where(id: previous_id).pick(:id, :previous_employee_id)
       break unless row
 
       ids << row.first
       previous_id = row.last
+    end
+    from = employee.id
+    while ids.size < RECORD_CHAIN_LIMIT
+      successor_id = scope.where(previous_employee_id: from).order(:id).pick(:id)
+      break if successor_id.nil? || ids.include?(successor_id)
+
+      ids << successor_id
+      from = successor_id
     end
     ids
   end

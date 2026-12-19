@@ -31,7 +31,7 @@ module EmployeeLinks
       end
     end
 
-    DIFFERENT_LOGIN = "This employee already had an employee app login, and this email belongs to a different login. " \
+    DIFFERENT_LOGIN = "This employee already had an employee app login, and this email can't be used for their invite. " \
       "Their invite can only go to their earlier login. Ask Cornerstone to confirm the change."
     DIFFERENT_LOGIN_STAFF = "This employee already had an employee app login, and this email belongs to a different login. " \
       "Confirm this is the same person to use it, or invite them to their earlier login."

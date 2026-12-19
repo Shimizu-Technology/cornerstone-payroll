@@ -205,6 +205,21 @@ RSpec.describe "Employee app invites for a person with an earlier login", type: 
       expect(invite.link.claim_user_id).to eq(login.id)
     end
 
+    it "finds the login on a later record when an earlier, replaced record is brought back" do
+      first = create(:employee, :contractor, company: company, first_name: "Drew", last_name: "Lopez",
+        email: "drew@example.net", date_of_birth: Date.new(1991, 3, 4))
+      employee.update_columns(previous_employee_id: first.id)
+      login = earlier_login!(role: :portal_employee)
+
+      first.update!(email: "new.address@example.net")
+      expect(EmployeeEmailChangeNotice.where(employee: first).pluck(:recipient_email)).to eq([ "drew@example.net" ])
+
+      invite = invite!(first.reload, actor: manager)
+      expect(invite).to have_attributes(path: "reactivate")
+      expect(invite.link.claim_user_id).to eq(login.id)
+      expect(EmployeeLinks.record_chain_ids(first)).to eq([ first.id, employee.id ])
+    end
+
     it "follows replaced records only within the same company" do
       outside = create(:employee, email: "drew@example.net", date_of_birth: Date.new(1991, 3, 4))
       employee.update_columns(previous_employee_id: outside.id)
