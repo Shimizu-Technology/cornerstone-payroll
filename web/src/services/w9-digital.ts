@@ -86,6 +86,17 @@ export interface W9SignReceipt {
   status: string;
 }
 
+export type W9InviteDeliveryStatus =
+  | 'unknown'
+  | 'sent'
+  | 'captured'
+  | 'skipped'
+  | 'failed'
+  | 'delivered'
+  | 'delayed'
+  | 'bounced'
+  | 'complained';
+
 export interface W9InviteSummary {
   id: number;
   status: 'pending' | 'completed' | 'revoked' | 'expired';
@@ -95,7 +106,9 @@ export interface W9InviteSummary {
   completed_at: string | null;
   access_events_count: number;
   created_at: string;
-  delivery_status?: string;
+  delivery_status?: W9InviteDeliveryStatus | string;
+  delivery_status_at?: string | null;
+  bounce_type?: string | null;
   invite_url?: string;
 }
 
@@ -120,6 +133,9 @@ export interface ContractorW9Overview {
   employee_id: number;
   w9_on_file: boolean;
   recipient_email_default: string | null;
+  delivery_blocked?: boolean;
+  delivery_blocked_status?: 'bounced' | 'complained' | null;
+  delivery_blocked_at?: string | null;
   paper_uploads_enabled: boolean;
   can_invite: boolean;
   ceremony_gate_blocked: boolean;

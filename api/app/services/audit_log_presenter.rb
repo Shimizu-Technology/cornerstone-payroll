@@ -24,6 +24,8 @@ class AuditLogPresenter
   VERBS = {
     "employee_pay_stubs#notice_bounced" => "recorded a bounced pay stub correction email for",
     "employee_pay_stubs#notice_complained" => "recorded a spam complaint about the pay stub correction email for",
+    "employee_w9#invite_bounced" => "recorded a bounced W-9 invite email for",
+    "employee_w9#invite_complained" => "recorded a spam complaint about the W-9 invite email for",
     "view_as#started" => "viewed as",
     "companies#create" => "created",
     "client_operating_profile.update" => "updated the operating profile for",
