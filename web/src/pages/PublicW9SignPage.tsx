@@ -147,6 +147,8 @@ function W9Link({ token }: { token: string }) {
   const inFlightRef = useRef(false);
 
   async function openLink() {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setLinkState('opening');
     setLinkError('');
     try {
@@ -156,6 +158,8 @@ function W9Link({ token }: { token: string }) {
     } catch (err) {
       setLinkError(errorMessage(err));
       setLinkState(isUnavailable(err) ? 'dead' : 'failed');
+    } finally {
+      inFlightRef.current = false;
     }
   }
 
@@ -344,7 +348,7 @@ function W9Link({ token }: { token: string }) {
         {ready && verificationExpired && (
           <Alert tone="warning">
             <p>Your verification expired. Verify your email again to continue with the entries on this page.</p>
-            <Button type="button" variant="outline" className="mt-2" onClick={recoverVerification}>Verify email again</Button>
+            <Button type="button" variant="outline" className="mt-2" onClick={recoverVerification} disabled={busy}>Verify email again</Button>
           </Alert>
         )}
 

@@ -30,7 +30,8 @@ module W9Routes
     # Never waits for an app link: code that ends or unlocks app access holds
     # the link and then needs the company row this caller already has. A
     # skipped preview still can't sign, because W9SigningService ties each
-    # preview to the newest W-9 it was made after and rechecks the worker.
+    # preview to the newest W-9 and link it was made after and rechecks the
+    # worker. A reason that adds neither (cancelled) needs its own check.
     links = EmployeeAccountLink.where(company_id: employee.company_id, employee_id: employee.id)
       .where.not(w9_signing_preview: nil).order(:id).lock("FOR UPDATE SKIP LOCKED").to_a
     close!(employee, invites: invites, links: links, reason: reason, actor: actor, at: at)

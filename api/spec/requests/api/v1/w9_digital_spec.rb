@@ -371,6 +371,17 @@ RSpec.describe "Digital W-9 API endpoints", type: :request do
     end
     post "/api/v1/employee/w9/sign", params: reviewed, headers: headers, as: :json
     expect(response).to have_http_status(:conflict)
+
+    # The same for a preview skipped while a new link was sent.
+    reviewed = preview.call
+    TenantScope.with_company(company.id) do
+      saved = link.reload.w9_signing_preview
+      W9InviteService.create!(company: company, employee: contractor, actor: admin,
+        recipient_email: contractor.email, email_binding_confirmed: true)
+      link.update_columns(w9_signing_preview: saved)
+    end
+    post "/api/v1/employee/w9/sign", params: reviewed, headers: headers, as: :json
+    expect(response).to have_http_status(:conflict)
     post "/api/v1/employee/w9/sign", params: preview.call, headers: headers, as: :json
     expect(response).to have_http_status(:created)
   end
