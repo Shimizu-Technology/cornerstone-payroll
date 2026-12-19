@@ -11,6 +11,7 @@ import {
   formatBreakLabel,
   formatShiftBreakSummary,
   isShiftStillClockedIn,
+  shiftSourceLabel,
 } from '@/pages/timekeeping-review/review-formatters';
 import {
   timekeepingReviewsApi,
@@ -2380,6 +2381,55 @@ describe('TimekeepingShiftReview', () => {
       openHistoryIn(dialog);
       expect(within(dialog).queryByText(/Worker.entered/i)).toBeNull();
       expect(within(dialog).getByText('clock out (Time clock)')).toBeTruthy();
+    });
+  });
+
+  describe('who entered a typed-in shift', () => {
+    type Punch = TimekeepingShiftReviewItem['punches'][number];
+    const punch = (over: Partial<Punch>): Punch => ({
+      id: '1', punch_type: 'clock_in', capture_channel: 'manual_recovery', occurred_at: '2026-12-05T08:00:00+10:00',
+      work_date: '2026-12-05', timezone: 'Pacific/Guam', notes: null, ...over,
+    });
+    const typedIn = (enteredBy: Punch['entered_by']) => buildShift({
+      entry_source: 'manual_recovery',
+      punches: [
+        punch({ entered_by: enteredBy }),
+        punch({ id: '2', punch_type: 'clock_out', occurred_at: '2026-12-05T18:30:00+10:00', entered_by: enteredBy }),
+      ],
+    });
+    const openWith = async (shift: TimekeepingShiftReviewItem) => {
+      vi.mocked(timekeepingReviewsApi.getWorkspace).mockResolvedValue(buildWorkspace([shift]));
+      vi.mocked(timekeepingReviewsApi.getShiftDetail).mockResolvedValue({ shift });
+      render(<TimekeepingShiftReview />);
+      const dialog = await openDrawerFor('Ana Cruz');
+      openHistoryIn(dialog);
+      return { card: screen.getByTestId('shift-row-101'), dialog };
+    };
+
+    it.each([
+      ['worker', 'Worker entry', 'Manager entry'],
+      ['staff', 'Manager entry', 'Worker entry'],
+    ] as const)('labels a shift entered by the %s as %s on the card and in the drawer', async (enteredBy, label, other) => {
+      const { card, dialog } = await openWith(typedIn(enteredBy));
+      expect(card.textContent).toContain(`North Operations · ${label}`);
+      expect(card.textContent).not.toContain(other);
+      expect(dialog.textContent).toContain(`North Operations · ${label}`);
+      expect(within(dialog).getByText(`clock in (${label})`)).toBeTruthy();
+      expect(within(dialog).getByText(`clock out (${label})`)).toBeTruthy();
+      expect(dialog.textContent).not.toContain(other);
+    });
+
+    it('keeps Phone clock and Time clock for live shifts, even with a clock-out the worker entered', async () => {
+      const worker = { id: '2', punch_type: 'clock_out', occurred_at: '2026-12-05T18:30:00+10:00', entered_by: 'worker', worker_entered_at: '2026-12-05T18:50:00+10:00' } as const;
+      const phone = buildShift({ punches: [punch({ capture_channel: 'phone', entered_by: null }), punch(worker)] });
+      expect(shiftSourceLabel(phone)).toBe('Phone clock');
+      const kiosk = buildShift({
+        punches: [punch({ capture_channel: 'kiosk', entered_by: null }), punch({ ...worker, capture_channel: 'kiosk', entered_by: null })],
+      });
+      const { card, dialog } = await openWith(kiosk);
+      expect(card.textContent).toContain('North Operations · Time clock');
+      expect(within(card).getByText('Worker-entered stop time (recorded at 6:50 PM)')).toBeTruthy();
+      expect(dialog.textContent).not.toMatch(/Worker entry|Manager entry/);
     });
   });
 

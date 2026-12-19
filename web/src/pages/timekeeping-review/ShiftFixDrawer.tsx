@@ -44,6 +44,7 @@ import {
   OT_STATUS_LABEL,
   needsReapproval,
   reviewStatusLabel,
+  punchSourceLabel,
   shiftSourceLabel,
   shiftStatusBadge,
   shiftStatusLabel,
@@ -1098,7 +1099,7 @@ export function ShiftFixDrawer({
                               </span>
                             ) : (
                               <span className="font-medium capitalize">
-                                {punch.punch_type.replaceAll('_', ' ')} ({punch.capture_channel === 'kiosk' ? 'Time clock' : humanizeStatus(punch.capture_channel)})
+                                {punch.punch_type.replaceAll('_', ' ')} ({punchSourceLabel(punch)})
                               </span>
                             )}
                             <time dateTime={punch.occurred_at} title={punch.occurred_at} className="ml-2 text-neutral-500">

@@ -304,6 +304,33 @@ RSpec.describe "AP-6: worker withdraw and change requests on pending time", type
       end
     end
 
+    # Dec 19 QA (WT2-A #5): a 31m 40s meal survives a time-only change to the second.
+    it "keeps a 1900-second unpaid meal exact when an approved change only moves a time" do
+      travel_to(guam.parse("2026-12-06 18:00:00")) do
+        worker_post("recoveries", { action_key: "cw-1900", recovery_kind: "completed_work", reason: "",
+          clocked_in_at: "2026-12-06T09:00:00+10:00", clocked_out_at: "2026-12-06T14:00:00+10:00",
+          breaks: [ { break_type: "unpaid_meal", started_at: "2026-12-06T11:00:00+10:00", ended_at: "2026-12-06T11:31:40+10:00", fully_relieved: true } ] })
+        expect(response).to have_http_status(:created), response.body
+        shift_id = response.parsed_body.dig("shift", "id")
+        request_change!(shift_id, key: "chg-1900", from: "08:55", to: "14:00")
+        expect(response).to have_http_status(:created), response.body
+        request_id = response.parsed_body.dig("change_request", "id")
+
+        get "/api/v1/admin/timekeeping_shift_change_requests", headers: staff_headers
+        listed = response.parsed_body["requests"].sole
+        expect(listed["requested_unpaid_break_seconds"]).to be_nil
+        expect(listed.dig("original", "unpaid_break_seconds")).to eq(1900)
+
+        post "/api/v1/admin/timekeeping_shift_change_requests/#{request_id}/approve",
+          params: { action_key: "apply-1900", **review_tokens(shift_id) }.to_json, headers: staff_headers
+        expect(response).to have_http_status(:ok), response.body
+        in_tenant do
+          expect(TimekeepingShiftCorrection.find_by!(shift_id: shift_id))
+            .to have_attributes(corrected_unpaid_break_seconds: 1900, corrected_worked_seconds: (5 * 3600) + 300 - 1900)
+        end
+      end
+    end
+
     # Dec 19 QA (WT2-A #1): the employee's Recent shifts kept the recorded
     # 2:12 PM start and 1h beside "Change approved".
     it "shows the approved change's times and hours in the worker's recent shifts, keeping the recorded punches" do

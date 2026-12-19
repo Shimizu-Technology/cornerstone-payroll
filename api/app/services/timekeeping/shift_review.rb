@@ -2093,6 +2093,8 @@ module Timekeeping
             [ "staff_assisted", "Staff #{punch.punch_type.tr('_', '-')}" ]
           elsif worker_entered_at
             [ "worker", worker_entered_stop_summary(punch, worker_entered_at) ]
+          elsif punch_entered_by(punch) == "worker"
+            [ "worker", "Worker-entered #{punch.punch_type.tr('_', '-')}" ]
           else
             [ punch.capture_channel, punch.punch_type.tr("_", "-").capitalize ]
           end
@@ -2175,6 +2177,18 @@ module Timekeeping
         end
       end
       events.sort_by { |event| event["at"] }.map { |event| event.except("at") }
+    end
+
+    # Who typed in a punch that wasn't clocked live: "worker" when it was saved
+    # through their own employee account, "staff" when it was entered for them
+    # in review. The entry channel decides, not the user: a supervisor logging
+    # their own work in the employee app is a worker here. nil for live punches
+    # and for imported history, which neither entered.
+    def punch_entered_by(punch)
+      return nil unless punch.capture_channel == "manual_recovery"
+      return "staff" if punch.metadata&.dig("staff_assisted") == true
+
+      "worker" if punch.employee_account_link_id.present?
     end
 
     # When the worker entered this clock-out time themselves ("I stopped
@@ -3932,6 +3946,7 @@ module Timekeeping
             "id" => punch.id.to_s,
             "punch_type" => punch.punch_type,
             "capture_channel" => punch.capture_channel,
+            "entered_by" => punch_entered_by(punch),
             "occurred_at" => self.class.format_precise_iso8601(punch.occurred_at, punch.timezone),
             "work_date" => punch.work_date.iso8601,
             "timezone" => punch.timezone,

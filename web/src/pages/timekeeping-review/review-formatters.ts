@@ -94,11 +94,24 @@ export function humanizeStatus(value: string | null | undefined): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** Kiosk shifts are stored with the phone default; the opening punch records the real channel. */
+export const WORKER_ENTRY_LABEL = 'Worker entry';
+
+/**
+ * How the shift was started. The opening punch records the real channel: kiosk shifts are stored
+ * with the phone default, and a typed-in shift came from the worker's own app or from a manager.
+ */
 export function shiftSourceLabel(shift: TimekeepingShiftReviewItem): string {
   const opening = shift.punches.find((punch) => punch.punch_type === 'clock_in');
+  if (shift.entry_source === 'manual_recovery' && opening?.entered_by === 'worker') return WORKER_ENTRY_LABEL;
   const source = shift.entry_source === 'phone' && opening?.capture_channel === 'kiosk' ? 'kiosk' : shift.entry_source;
   return ENTRY_SOURCE_LABEL[source] ?? humanizeStatus(source);
+}
+
+/** How one punch was recorded, for the drawer's punch list. */
+export function punchSourceLabel(punch: TimekeepingShiftReviewItem['punches'][number]): string {
+  if (punch.entered_by === 'worker') return WORKER_ENTRY_LABEL;
+  if (punch.entered_by === 'staff') return ENTRY_SOURCE_LABEL.manual_recovery;
+  return punch.capture_channel === 'kiosk' ? ENTRY_SOURCE_LABEL.kiosk : humanizeStatus(punch.capture_channel);
 }
 
 export function workerDisplayName(shift: TimekeepingShiftReviewItem): string {
