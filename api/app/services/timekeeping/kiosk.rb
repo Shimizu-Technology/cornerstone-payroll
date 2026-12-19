@@ -1497,7 +1497,8 @@ module Timekeeping
             "display_name" => worker_display_name(employee),
             "status" => active_shift ? active_shift.status : "clocked_out",
             "active_shift" => active_shift ? serialize_shift(active_shift).merge(
-              "open_check" => StaleShiftCheck.open_check(active_shift, at: now, policy: policy)
+              "open_check" => StaleShiftCheck.open_check(active_shift, at: now, policy: policy),
+              "ended_unpaid_break_seconds" => ended_unpaid_break_seconds(locked_company, active_shift)
             ) : nil,
             "active_break" => active_break ? serialize_active_break(active_break, at: now, policy: policy) : nil,
             "last_action_problem" => KioskDelivery.serialize_problem(problem, calendar[:timezone]),
@@ -4462,6 +4463,15 @@ module Timekeeping
       details
     end
 
+    # Breaks already ended on the open shift that clock-out will leave unpaid,
+    # by the same rule (PolicyEvaluator.break_totals), so the kiosk's Today and
+    # This week match "Paid time this shift". Paid rest breaks and meals that
+    # stay paid (short, or not fully relieved) are not counted here.
+    def ended_unpaid_break_seconds(locked_company, shift)
+      completed = shift.breaks.where(company_id: locked_company.id).completed.to_a
+      PolicyEvaluator.break_totals(completed).fetch("unpaid_break_seconds")
+    end
+
     def active_break_for(locked_company, shift)
       return nil unless shift&.on_break?
 
@@ -5055,7 +5065,8 @@ module Timekeeping
         "worker" => {
           "status" => active_shift ? active_shift.status : "clocked_out",
           "active_shift" => active_shift ? serialize_shift(active_shift).merge(
-            "open_check" => StaleShiftCheck.open_check(active_shift, at: now, policy: policy)
+            "open_check" => StaleShiftCheck.open_check(active_shift, at: now, policy: policy),
+            "ended_unpaid_break_seconds" => ended_unpaid_break_seconds(locked_company, active_shift)
           ) : nil,
           "active_break" => active_break ? serialize_active_break(active_break, at: now, policy: policy) : nil,
           "assignment_version" => assignment.version,

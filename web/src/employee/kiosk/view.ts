@@ -37,24 +37,32 @@ export function tilesPerPage(params: {
 
 /**
  * "since 7:02 AM · 3:12:04", or "since Monday 10:00 PM · 4:00:00" when it started on an
- * earlier day (4.5). Seconds tick live while the worker screen is open.
+ * earlier day (4.5). Seconds tick live while the worker screen is open. `excludeSeconds` takes out
+ * unpaid meals already ended on the shift, so the running time is paid time, like Today.
  */
-export function sinceLine(startIso: string | null | undefined, serverNow: number | null, timeZone: string): string {
+export function sinceLine(startIso: string | null | undefined, serverNow: number | null, timeZone: string, excludeSeconds = 0): string {
   const start = isoMs(startIso);
   if (start === null || serverNow === null) return '';
   const time = formatClock(start, timeZone);
-  const dur = durationLive((serverNow - start) / 1000);
+  const dur = durationLive(Math.max(0, (serverNow - start) / 1000 - Math.max(0, excludeSeconds)));
   if (siteDateKey(start, timeZone) !== siteDateKey(serverNow, timeZone)) {
     return t('status.sinceDay', { day: formatWeekday(start, timeZone), time, dur });
   }
   return t('status.since', { time, dur });
 }
 
+/** Unpaid meals already ended on the open shift, by clock-out's rule (0 from an older server). */
+export function endedUnpaidBreakSeconds(worker: KioskWorker): number {
+  const value = worker.status !== 'clocked_out' ? worker.active_shift?.ended_unpaid_break_seconds : 0;
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
 /**
  * Today and this-week totals from the server's completed hours_summary plus any active shift's
- * live elapsed seconds (computed from the server clock offset, never the tablet's wall clock).
- * An unpaid meal in progress doesn't count, as the server's worked_seconds leaves it out. Meals
- * already ended on this shift still count: the worker payload carries no break history for them.
+ * live paid seconds (computed from the server clock offset, never the tablet's wall clock).
+ * Unpaid meals already ended on this shift (the server's ended_unpaid_break_seconds, the same
+ * rule clock-out uses for paid time) and an unpaid meal in progress are left out; paid rest
+ * breaks and meals that stay paid count.
  */
 export function workerHoursTotals(worker: KioskWorker, serverNow: number | null): { today: string; week: string } | null {
   const summary = worker.hours_summary;
@@ -64,7 +72,9 @@ export function workerHoursTotals(worker: KioskWorker, serverNow: number | null)
   const brk = worker.status === 'on_break' && worker.active_break?.break_type === 'unpaid_meal' ? worker.active_break : null;
   const mealStart = isoMs(brk?.started_at);
   const mealSec = mealStart !== null && serverNow !== null ? Math.max(0, (serverNow - mealStart) / 1000) : 0;
-  const activeSec = shiftStart !== null && serverNow !== null ? Math.max(0, (serverNow - shiftStart) / 1000 - mealSec) : 0;
+  const activeSec = shiftStart !== null && serverNow !== null
+    ? Math.max(0, (serverNow - shiftStart) / 1000 - mealSec - endedUnpaidBreakSeconds(worker))
+    : 0;
   const activeCountsToday = !activeShift?.clock_in_work_date || activeShift.clock_in_work_date === summary.today_date;
   const activeCountsWeek = !activeShift?.workweek_started_on || activeShift.workweek_started_on === summary.week_start_date;
   return {
