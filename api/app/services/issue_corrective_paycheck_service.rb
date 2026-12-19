@@ -775,7 +775,7 @@ class IssueCorrectivePaycheckService
   end
 
   def clone_original_payroll_field_entries!(temp)
-    original_item.payroll_item_field_entries.each do |entry|
+    original_item.ordered_payroll_item_field_entries.each do |entry|
       copied = temp.payroll_item_field_entries.build(
         payroll_field_definition_id: entry.payroll_field_definition_id,
         label: entry.label,

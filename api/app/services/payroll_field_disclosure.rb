@@ -22,7 +22,7 @@ class PayrollFieldDisclosure
 
   def rows
     @rows ||= items.flat_map do |item|
-      item.payroll_item_field_entries.select do |entry|
+      item.ordered_payroll_item_field_entries.select do |entry|
         entry.active? && !QuickbooksPayrollReportData.overridden_loan_field_entry?(item, entry)
       end.map do |entry|
         {

@@ -348,7 +348,7 @@ class ReplaceCheckService
   end
 
   def clone_payroll_field_entries!(source, target)
-    source.payroll_item_field_entries.each do |entry|
+    source.ordered_payroll_item_field_entries.each do |entry|
       target.payroll_item_field_entries.build(
         payroll_field_definition_id: entry.payroll_field_definition_id,
         label: entry.label,
