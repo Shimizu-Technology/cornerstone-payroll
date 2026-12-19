@@ -307,8 +307,10 @@ class EmployeeContactValidator
 
     # check_login_identity: false skips the login checks (the email belongs
     # to a login already known to be this person's), keeping the others.
+    # exclude_employee_ids: the person's own other records (a W-2/1099
+    # chain), which never count as another employee sharing the address.
     def validate_for_invite(employee, company: employee.company, allow_same_person_login: false, actor: nil,
-      check_login_identity: true)
+      check_login_identity: true, exclude_employee_ids: [])
       result = new(
         employee: employee,
         company: company,
@@ -317,7 +319,8 @@ class EmployeeContactValidator
         confirm_same_person_email: allow_same_person_login,
         actor: actor,
         source: "staff",
-        check_login_identity: check_login_identity
+        check_login_identity: check_login_identity,
+        exclude_employee_ids: exclude_employee_ids
       ).call
 
       if result.normalized_email.blank?

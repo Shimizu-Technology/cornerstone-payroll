@@ -21,8 +21,8 @@ module EmployeeLinks
         user.deactivated_at.present? && user.clerk_id.present? && !user.clerk_id.start_with?("pending_") &&
         user.invitation_status == "accepted" && user.organization&.active? && user.practice_company_id.nil? &&
         EmployeeLinks.demo_login_allowed?(user) &&
-        EmployeeAccountLink.where(user_id: user.id, employee_id: EmployeeLinks.record_chain_ids(employee),
-          status: %w[former revoked]).exists?
+        EmployeeAccountLink.where(user_id: user.id, company_id: employee.company_id,
+          employee_id: EmployeeLinks.record_chain_ids(employee), status: %w[former revoked]).exists?
     end
 
     private

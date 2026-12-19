@@ -190,6 +190,37 @@ RSpec.describe "Employee app invites for a person with an earlier login", type: 
       expect(EmployeeLinks::Reactivate.eligible_login?(login, employee)).to be(true)
     end
 
+    it "re-invites at the same address when every record in the chain kept it" do
+      first = create(:employee, company: company, first_name: "Drew", last_name: "Lopez", email: "drew@example.net",
+        date_of_birth: Date.new(1991, 3, 4), status: "terminated")
+      middle = create(:employee, :contractor, company: company, first_name: "Drew", last_name: "Lopez",
+        email: "drew@example.net", date_of_birth: Date.new(1991, 3, 4), status: "terminated")
+      middle.update_columns(previous_employee_id: first.id)
+      employee.update_columns(previous_employee_id: middle.id)
+      login = earlier_login!(role: :client, record: first)
+
+      invite = invite!(employee, actor: manager)
+
+      expect(invite).to have_attributes(path: "claim")
+      expect(invite.link.claim_user_id).to eq(login.id)
+    end
+
+    it "follows replaced records only within the same company" do
+      outside = create(:employee, email: "drew@example.net", date_of_birth: Date.new(1991, 3, 4))
+      employee.update_columns(previous_employee_id: outside.id)
+
+      expect(EmployeeLinks.record_chain_ids(employee)).to eq([ employee.id ])
+    end
+
+    it "applies the address checks before naming whose login an address belongs to" do
+      earlier_login!(role: :portal_employee)
+      EmployeePlaceholderEmail.create!(organization: company.organization, email: "casey.manager@example.net", marked_by: staff)
+      employee.update_columns(email: "casey.manager@example.net")
+
+      expect { invite!(employee, actor: manager) }.to raise_error(EmployeeLinks::Error, /placeholder/)
+      expect(routing_audits("invite_refused_earlier_login")).to be_empty
+    end
+
     it "keeps a refusal's audit when an outer transaction rolls back and the caller records it again" do
       earlier_login!(role: :portal_employee)
       employee.update_columns(email: "casey.manager@example.net")

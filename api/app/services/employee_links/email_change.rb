@@ -39,7 +39,7 @@ module EmployeeLinks
       # W-2/1099 change), read without a lock: only open invites change
       # here. A person whose access ended still hears that their address
       # changed, before anyone can invite the new one.
-      ended = EmployeeAccountLink.where(employee_id: EmployeeLinks.record_chain_ids(employee))
+      ended = EmployeeAccountLink.where(company_id: employee.company_id, employee_id: EmployeeLinks.record_chain_ids(employee))
         .where.not(id: links.map(&:id)).to_a
       return if links.empty? && ended.empty?
 

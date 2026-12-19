@@ -128,11 +128,12 @@ module EmployeeLinks
       end
 
       if @delivery == "email"
+        # The address checks (format, demo list, placeholder, shared email)
+        # come first; the M4-3 login checks are about other people's logins,
+        # so they run only when the address isn't an earlier login's own.
+        check_email!(login_identity: false)
         owner = email_owner
         if owner && earlier.include?(owner)
-          # The earlier login's own address: only the address checks apply,
-          # not the M4-3 login checks, which are about other people's logins.
-          check_email!(login_identity: false)
           return audit_route!(owner, "invite_kept_earlier_login", earlier) if usable_login?(owner)
 
           refuse_closed!(earlier)
@@ -187,7 +188,7 @@ module EmployeeLinks
     # the link was activated for, or an accepted one bound to it. The most
     # recently linked first.
     def earlier_logins
-      links = EmployeeAccountLink.where(employee_id: EmployeeLinks.record_chain_ids(@employee),
+      links = EmployeeAccountLink.where(company_id: @employee.company_id, employee_id: record_chain_ids,
         status: %w[active former revoked]).where.not(user_id: nil)
       logins = User.where(id: links.where.not(activated_at: nil).select(:user_id))
         .or(User.where(id: links.select(:user_id), invitation_status: "accepted"))
@@ -195,7 +196,9 @@ module EmployeeLinks
       links.order(id: :desc).pluck(:user_id).uniq.filter_map { |id| logins[id] }
     end
 
-    # The signed-up login that uses the email on file, if any.
+    # The login that uses the email on file, if any: one with a Clerk
+    # account, or an unaccepted staff or client login (pending_ id). A
+    # different one is never reached without staff confirmation.
     def email_owner
       email = EmployeeLinks.normalized_email(@employee.email)
       return unless email
@@ -234,6 +237,12 @@ module EmployeeLinks
       Reactivate.eligible_login?(login, @employee) || login.payroll_access_allowed?
     end
 
+    # The person's own earlier records never count as someone else sharing
+    # the address.
+    def record_chain_ids
+      @record_chain_ids ||= EmployeeLinks.record_chain_ids(@employee)
+    end
+
     def staff_actor?
       EmployeeLinks.staff_management_allowed?(@actor, @employee.company)
     end
@@ -265,7 +274,7 @@ module EmployeeLinks
     def check_email!(login_identity: true)
       validation = EmployeeContactValidator.validate_for_invite(
         @employee, company: @employee.company, allow_same_person_login: @confirm_same_person_email, actor: @actor,
-        check_login_identity: login_identity
+        check_login_identity: login_identity, exclude_employee_ids: record_chain_ids
       )
       unless validation.valid?
         messages = validation.errors.flat_map do |field, errors|
