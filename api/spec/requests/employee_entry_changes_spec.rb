@@ -304,6 +304,40 @@ RSpec.describe "AP-6: worker withdraw and change requests on pending time", type
       end
     end
 
+    # Dec 19 QA (WT2-A #1): the employee's Recent shifts kept the recorded
+    # 2:12 PM start and 1h beside "Change approved".
+    it "shows the approved change's times and hours in the worker's recent shifts, keeping the recorded punches" do
+      travel_to(guam.parse("2026-12-06 18:00:00")) do
+        shift_id = log_work!("cw-effective", from: "14:12", to: "15:45")
+        get "/api/v1/employee/clock", headers: worker_headers
+        expect(response).to have_http_status(:ok), response.body
+        before = response.parsed_body["recent_shifts"].find { |item| item["id"] == shift_id }
+        expect(before["correction"]).to be_nil
+
+        # Time only: the break is left out, so it stays exactly as recorded.
+        request_change!(shift_id, key: "chg-effective", from: "14:05", to: "15:45")
+        expect(response).to have_http_status(:created), response.body
+        request_id = response.parsed_body.dig("change_request", "id")
+        expect(response.parsed_body.dig("change_request", "requested_unpaid_break_seconds")).to be_nil
+
+        post "/api/v1/admin/timekeeping_shift_change_requests/#{request_id}/approve",
+          params: { action_key: "apply-effective", **review_tokens(shift_id) }.to_json, headers: staff_headers
+        expect(response).to have_http_status(:ok), response.body
+
+        get "/api/v1/employee/clock", headers: worker_headers
+        expect(response).to have_http_status(:ok), response.body
+        row = response.parsed_body["recent_shifts"].find { |item| item["id"] == shift_id }
+        expect(Time.iso8601(row["clocked_in_at"])).to eq(guam.parse("2026-12-06 14:12:00"))
+        expect(row["worked_seconds"]).to eq(5580)
+        correction = row["correction"]
+        expect(correction).to include("revision_number" => 1, "worked_seconds" => 6000, "unpaid_break_seconds" => 0,
+          "clock_in_work_date" => "2026-12-06")
+        expect(Time.iso8601(correction["clocked_in_at"])).to eq(guam.parse("2026-12-06 14:05:00"))
+        expect(Time.iso8601(correction["clocked_out_at"])).to eq(guam.parse("2026-12-06 15:45:00"))
+        expect(correction["clocked_in_at"]).to end_with("+10:00")
+      end
+    end
+
     it "lets a client manager reject with a reason while the shift stays exactly as entered; client viewers are refused" do
       travel_to(guam.parse("2026-12-06 18:00:00")) do
         shift_id = log_work!("cw-rej")

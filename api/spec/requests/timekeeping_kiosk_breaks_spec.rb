@@ -859,6 +859,101 @@ RSpec.describe "Kiosk breaks and review exceptions", type: :request do
     end
   end
 
+  # Dec 19 QA (P2): Today / This week on the kiosk must leave out meals already
+  # ended on the open shift, by the same rule clock-out uses for paid time.
+  describe "active shift ended_unpaid_break_seconds" do
+    def active_shift_payload
+      @session.dig("worker", "active_shift")
+    end
+
+    it "is 0 with no breaks and while a meal is still running" do
+      clock_in_at("2026-12-08 07:00")
+      at("2026-12-08 07:30") { sign_in! }
+      expect(active_shift_payload).to include("ended_unpaid_break_seconds" => 0)
+
+      start_break_at("2026-12-08 08:00")
+      at("2026-12-08 08:15") { sign_in! }
+      expect(@session.dig("worker", "status")).to eq("on_break")
+      expect(active_shift_payload).to include("ended_unpaid_break_seconds" => 0)
+    end
+
+    it "counts an ended 31-minute unpaid meal and matches the clock-out paid time" do
+      shift_id = clock_in_at("2026-12-08 07:00")
+      break_id = start_break_at("2026-12-08 08:00")
+      expect(end_break_at("2026-12-08 08:31", shift_id: shift_id, break_id: break_id, fully_relieved: true)).to have_http_status(:ok)
+      expect(response.parsed_body.dig("break", "paid")).to be(false)
+
+      at("2026-12-08 08:40") { sign_in! }
+      expect(@session.dig("worker", "status")).to eq("working")
+      expect(active_shift_payload).to include("ended_unpaid_break_seconds" => 31 * 60)
+      elapsed = (guam.parse("2026-12-08 08:40") - guam.parse("2026-12-08 07:00")).to_i
+
+      at("2026-12-08 08:40") { expect(kiosk_post("clock/out", { action_key: "out-wt2b", shift_id: shift_id })).to have_http_status(:ok) }
+      expect(response.parsed_body.dig("shift", "worked_seconds")).to eq(elapsed - (31 * 60))
+    end
+
+    it "keeps the ended meal on a refusal's active_shift (worker_state_details)" do
+      shift_id = clock_in_at("2026-12-08 07:00")
+      meal = start_break_at("2026-12-08 08:00")
+      expect(end_break_at("2026-12-08 08:31", shift_id: shift_id, break_id: meal, fully_relieved: true)).to have_http_status(:ok)
+
+      at("2026-12-08 08:40") do
+        expect(kiosk_post("breaks/end", { action_key: "not-on-break-wt2b" })).to have_http_status(:conflict)
+        expect(response.parsed_body).to include("code" => "not_on_break", "worker_status" => "working")
+        expect(response.parsed_body["active_shift"]).to include("id" => shift_id.to_s, "ended_unpaid_break_seconds" => 31 * 60)
+
+        expect(kiosk_post("clock/in", { action_key: "again-in-wt2b" })).to have_http_status(:conflict)
+        expect(response.parsed_body["active_shift"]).to include("ended_unpaid_break_seconds" => 31 * 60)
+      end
+    end
+
+    it "counts only ended meals while a second break runs, and undo hands the total back" do
+      shift_id = clock_in_at("2026-12-08 07:00")
+      meal = start_break_at("2026-12-08 08:00")
+      expect(end_break_at("2026-12-08 08:31", shift_id: shift_id, break_id: meal, fully_relieved: true)).to have_http_status(:ok)
+
+      second = start_break_at("2026-12-08 09:00")
+      at("2026-12-08 09:20") do
+        sign_in!
+        expect(@session.dig("worker", "status")).to eq("on_break")
+        expect(@session.dig("worker", "active_break", "id")).to eq(second)
+        expect(active_shift_payload).to include("ended_unpaid_break_seconds" => 31 * 60)
+      end
+
+      at("2026-12-08 09:20:30") do
+        token = sign_in!
+        expect(kiosk_post("breaks/end", { action_key: "end-second-wt2b", shift_id: shift_id, break_id: second, fully_relieved: true },
+          token: token)).to have_http_status(:ok)
+        expect(response.parsed_body.dig("break", "paid")).to be(true)
+        travel 3.seconds
+        post "/api/v1/kiosk/actions/end-second-wt2b/undo", params: {}.to_json, headers: {
+          "CONTENT_TYPE" => "application/json",
+          "X-Kiosk-Device-Token" => @device[:token],
+          "X-Kiosk-Session-Token" => token
+        }
+        expect(response).to have_http_status(:ok), response.body
+        expect(response.parsed_body).to include("undone" => true, "undone_action" => "break_end")
+        expect(response.parsed_body.dig("worker", "status")).to eq("on_break")
+        expect(response.parsed_body.dig("worker", "active_shift")).to include("ended_unpaid_break_seconds" => 31 * 60)
+      end
+    end
+
+    it "leaves paid rest breaks, short meals and not-relieved meals in paid time" do
+      shift_id = clock_in_at("2026-12-08 07:00")
+      rest = start_break_at("2026-12-08 08:00", "paid_rest")
+      expect(end_break_at("2026-12-08 08:10", shift_id: shift_id, break_id: rest)).to have_http_status(:ok)
+      short = start_break_at("2026-12-08 09:00")
+      expect(end_break_at("2026-12-08 09:20", shift_id: shift_id, break_id: short, fully_relieved: true)).to have_http_status(:ok)
+      expect(response.parsed_body.dig("break", "paid")).to be(true)
+      interrupted = start_break_at("2026-12-08 10:00")
+      expect(end_break_at("2026-12-08 10:35", shift_id: shift_id, break_id: interrupted, fully_relieved: false)).to have_http_status(:ok)
+      expect(response.parsed_body.dig("break", "paid")).to be(true)
+
+      at("2026-12-08 10:50") { sign_in! }
+      expect(active_shift_payload).to include("ended_unpaid_break_seconds" => 0)
+    end
+  end
+
   describe "readers" do
     def kiosk_long_break!
       clock_in_at("2026-12-08 07:00")

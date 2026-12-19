@@ -8,8 +8,8 @@
 # app links by id. The employee row is what serializes the routes, so every
 # caller locks the company and then the employee before it calls this.
 #
-# EmployeeLinks::EmailChange still closes links itself (#1420, slice 1b moves
-# it here as "email_changed").
+# An email edit closes them here too, as "email_changed" (EmployeeLinks::
+# EmailChange, inside the edit's transaction, whose UPDATE holds the employee).
 module W9Routes
   class EmployeeNotLocked < StandardError; end
 
@@ -23,6 +23,7 @@ module W9Routes
 
   # keep: the invite that just finished, which its caller completes.
   # actor: the User who caused this, or an AuditActor when nobody signed in did.
+  # Returns the links it closed.
   def close_others!(employee:, reason:, keep: nil, actor: nil, at: Time.current)
     require_employee_lock!(employee)
     invites = EmployeeW9Invite.where(company_id: employee.company_id, employee_id: employee.id, status: "pending")
@@ -55,7 +56,7 @@ module W9Routes
 
   def close!(employee, invites:, links:, reason:, actor:, at:)
     raise ArgumentError, "Unknown W-9 link close reason: #{reason}" unless EmployeeW9Invite::REVOKE_REASONS.include?(reason)
-    return if invites.empty? && links.empty?
+    return invites if invites.empty? && links.empty?
 
     user = actor if actor.is_a?(User)
     # The row may no longer be valid (a worker who is no longer a contractor),
@@ -74,6 +75,7 @@ module W9Routes
         metadata: { reason: reason, invite_ids: invites.map(&:id), cleared_app_previews: links.size }
       )
     end
+    invites
   end
   private_class_method :close!
 end

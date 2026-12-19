@@ -2530,6 +2530,9 @@ describe('employee phone clock UI', () => {
       "Assignment details for that shift date aren't available here — you can still submit this shift untagged.",
     );
     expect(within(card2).queryByLabelText('Recovery work site')).toBeNull();
+    // The job and site that were filled in are not dropped quietly: the worker confirms going without.
+    expect(within(card2).getByTestId('recovery-choices-refresh-warning').textContent).toContain("aren't listed for that date");
+    await userEvent.click(within(card2).getByRole('button', { name: /Continue without site & category/i }));
     await userEvent.type(within(card2).getByLabelText(/Reason for recovery/i), 'Older untagged shift');
     await userEvent.click(within(card2).getByRole('button', { name: /Save recovered time/i }));
 

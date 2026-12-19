@@ -96,6 +96,8 @@ export interface KioskShiftSummary {
   crosses_midnight: boolean;
   worked_seconds: number | null;
   open_check?: KioskShiftOpenCheck;
+  /** Unpaid meals already ended on this open shift (clock-out's rule); missing means 0. */
+  ended_unpaid_break_seconds?: number;
 }
 
 export type KioskBreakOpenCheck =

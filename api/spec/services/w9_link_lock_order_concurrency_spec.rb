@@ -129,6 +129,47 @@ RSpec.describe "W-9 link lock order", :postgres_concurrency do
     expect(scoped { @invite.reload }).to have_attributes(status: "revoked", revoke_reason: "email_changed")
   end
 
+  # Slice 1b: the edit itself closes the link, through W9Routes, as the person who made it.
+  it "closes the link in the edit when the address changes while Send code waits" do
+    digest = scoped { open_w9_link!(@invite) }
+    release = Queue.new
+    pids = Queue.new
+    edit = holding_employee(release) do
+      Current.set(user: @admin) { Employee.find(@contractor.id).update!(email: "moved@example.test") }
+    end
+    expect(scoped { find(@invite) }).to have_attributes(status: "pending")
+    send_code = worker(pids: pids) { W9InviteService.send_otp!(invite: find(@invite), exchange_digest: digest) }
+    wait_until_blocked(pids)
+    release << true
+
+    expect(value(edit)).not_to be_a(StandardError)
+    expect(value(send_code)).to be_a(W9InviteService::Unavailable)
+    expect(codes).to be_empty
+    expect(scoped { @invite.reload }).to have_attributes(status: "revoked", revoke_reason: "email_changed", revoked_by_id: @admin.id)
+    expect(scoped { AuditLog.where(action: "employee_w9#invites_revoked_after_email_change", record_id: @contractor.id).count }).to eq(1)
+  end
+
+  it "lets a reissue that waited behind an email edit send the new link to the new address" do
+    release = Queue.new
+    pids = Queue.new
+    edit = holding_employee(release) do
+      Current.set(user: @admin) { Employee.find(@contractor.id).update!(email: "moved@example.test") }
+    end
+    reissue = worker(pids: pids) do
+      W9InviteService.create!(company: @company, employee: find(@contractor), actor: @admin,
+        recipient_email: "moved@example.test", email_binding_confirmed: true).invite
+    end
+    wait_until_blocked(pids)
+    release << true
+
+    expect(value(edit)).not_to be_a(StandardError)
+    fresh = value(reissue)
+    expect(fresh).to be_a(EmployeeW9Invite)
+    invites = scoped { EmployeeW9Invite.where(employee_id: @contractor.id).order(:id).pluck(:id, :status, :revoke_reason, :recipient_email) }
+    expect(invites).to eq([ [ @invite.id, "revoked", "email_changed", @invite.recipient_email ],
+                            [ fresh.id, "pending", nil, "moved@example.test" ] ])
+  end
+
   it "refuses a signature that waited behind a paper W-9, and keeps only the paper" do
     args = scoped { verified_sign_args }
     release = Queue.new

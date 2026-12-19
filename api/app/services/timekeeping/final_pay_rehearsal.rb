@@ -14,14 +14,19 @@ module Timekeeping
   # of Labor), the conceded wages paid unconditionally, and the open balance,
   # which only an explicit, audited resolution closes.
   #
-  # Dark-gated: a demo company with the phone clock on. A rehearsal records
-  # evidence and never pays or disburses anything.
+  # Gate: a demo company with the phone clock on, or an active real company
+  # running live payroll with both the phone clock and
+  # timekeeping.final_pay_rehearsal on (opted_in?). That switch sits under
+  # cutoff notices, so turning either parent off closes it. A rehearsal records
+  # evidence and never pays or disburses anything, and turning the switch off
+  # hides the recorded evidence without deleting it.
   #
   # Lock order: Organization (FOR KEY SHARE) -> Company (FOR UPDATE) ->
-  # module switch (FOR SHARE) -> User -> CompanyAssignment (access revalidation)
+  # module switches (FOR SHARE, by key) -> User -> CompanyAssignment (access revalidation)
   # -> PayPeriod / rehearsal (FOR UPDATE) -> Employee (FOR SHARE).
   class FinalPayRehearsal
     SWITCH_KEY = Timekeeping::ShiftReview::SWITCH_KEY
+    OPT_IN_KEY = ModuleSwitch::FINAL_PAY_REHEARSAL_KEY
     CALCULATED_RUN_STATUSES = %w[calculated approved committed].freeze
     REFERENCE_RANGE = (3..200)
     NOTE_RANGE = (10..1000)
@@ -56,15 +61,33 @@ module Timekeeping
 
     Result = Data.define(:rehearsal, :replayed)
 
-    # Mirrors the database guard (a company flagged demo that is not a practice
-    # copy) so a legacy demo shape is a plain 404 here, never a 500 there.
+    # The demo half of opted_in?. Mirrors the database guard (a company flagged
+    # demo that is not a practice copy) so a legacy demo shape is a plain 404 here, never a 500 there.
     def self.demo_gate?(company)
       company.present? && company[:demo] == true && !company.practice_copy?
     end
 
-    def self.enabled_for?(company)
-      demo_gate?(company) && ModuleSwitch.on?(company, SWITCH_KEY)
+    # A demo company (demo_gate?), or an active real company running live
+    # payroll, not a practice copy, with timekeeping.final_pay_rehearsal on.
+    # activations: the company's open activations when the caller already read
+    # or locked them.
+    def self.opted_in?(company, activations: nil)
+      return false unless company.is_a?(Company)
+      return true if demo_gate?(company)
+      return false if company.demo?
+      return false unless company.active? && company.operating? && !company.practice_copy?
+
+      switch_on?(company, OPT_IN_KEY, activations)
     end
+
+    def self.enabled_for?(company, activations: nil)
+      opted_in?(company, activations: activations) && switch_on?(company, SWITCH_KEY, activations)
+    end
+
+    def self.switch_on?(company, key, activations)
+      activations ? ModuleSwitch.on_among?(company, key, activations) : ModuleSwitch.on?(company, key)
+    end
+    private_class_method :switch_on?
 
     # revalidate: optional ->(locked_company) {} run under the Company lock that
     # re-checks the caller's write access (the controller passes its fresh
@@ -360,7 +383,7 @@ module Timekeeping
       raise Error.new("forbidden", "Authorization required.", status: :forbidden) unless @actor.is_a?(User)
 
       result = nil
-      ModuleSwitch.with_open_locks(@company, [ SWITCH_KEY ]) do |locked|
+      ModuleSwitch.with_open_locks(@company, [ SWITCH_KEY, OPT_IN_KEY ]) do |locked|
         company = locked.fetch(:company)
         revalidate_access!(company)
         raise_unless_enabled!(company, activations: locked.fetch(:activations))
@@ -394,8 +417,9 @@ module Timekeeping
     end
 
     def raise_unless_enabled!(company, activations: nil)
-      on = self.class.demo_gate?(company) && (activations ? activations.key?(SWITCH_KEY) : ModuleSwitch.on?(company, SWITCH_KEY))
-      raise Error.new("module_switched_off", "Final pay rehearsal is switched off for this company.", status: :not_found) unless on
+      return if self.class.enabled_for?(company, activations: activations)
+
+      raise Error.new("module_switched_off", "Final pay rehearsal is switched off for this company.", status: :not_found)
     end
 
     def require_not_future!(time, code, message)

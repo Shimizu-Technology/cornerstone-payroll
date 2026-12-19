@@ -158,7 +158,8 @@ module DatabaseIntegrity
     canonical_namespace = connection.select_value("SELECT quote_ident(current_schema())")
     function_attributes = FUNCTION_ATTRIBUTES.merge(
       NativeTimePayGuards::AUTHORIZATION_INSERT_FUNCTION_NAME =>
-        NativeTimePayGuards.authorization_insert_function_attributes(canonical_namespace)
+        NativeTimePayGuards.authorization_insert_function_attributes(canonical_namespace),
+      FinalPayRehearsalGuards::INSERT_FUNCTION_NAME => FinalPayRehearsalGuards.insert_function_attributes(canonical_namespace)
     )
     drifted = function_attributes.reject do |name, attributes|
       config = attributes.fetch(:config).map { |setting| connection.quote(setting) }.join(", ")
@@ -198,7 +199,7 @@ module DatabaseIntegrity
       TimekeepingLeaveRequestGuards.schema_sql +
       PayrollSourceSealGuards.schema_sql +
       NativeTimePayGuards.schema_sql(allow_real_companies: true, schema: schema) +
-      FinalPayRehearsalGuards.schema_sql +
+      FinalPayRehearsalGuards.schema_sql(allow_real_companies: true, schema: schema) +
       TimekeepingClockRuleGuards.schema_sql +
       TimekeepingReviewBatchGuards.schema_sql +
       AuditLogAppendOnlyGuards.schema_sql(schema) +

@@ -236,6 +236,8 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
     isImpersonated: Boolean(supportToken) || Boolean(isClerkImpersonating),
   });
 
+  const isDemoCompany = activeCompany?.demo === true;
+
   const [gateState, setGateState] = useState<GateState>('checking');
   const [loadError, setLoadError] = useState<string | null>(null);
   const [rehearsals, setRehearsals] = useState<FinalPayRehearsal[]>([]);
@@ -565,7 +567,7 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="warning">Rehearsal only</Badge>
-              <Badge variant="info">Demo company</Badge>
+              {isDemoCompany && <Badge variant="info">Demo company</Badge>}
             </div>
           </div>
         </CardHeader>
@@ -978,16 +980,16 @@ export function EmployeeFinalPayRehearsalPanel({ employee, companyId }: Props): 
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="warning">Rehearsal only</Badge>
-            <Badge variant="info">Demo company</Badge>
+            {isDemoCompany && <Badge variant="info">Demo company</Badge>}
           </div>
         </div>
-        <Alert tone="warning" role="note" className="border-amber-300 bg-amber-50/90 text-amber-950">
+        <Alert tone="warning" role="note" className="mt-4 border-amber-300 bg-amber-50/90 text-amber-950">
           <div className="flex items-start gap-2">
             <ShieldAlert className="h-5 w-5 flex-none text-amber-700" aria-hidden="true" />
             <div>
               <p className="font-semibold text-amber-950">Rehearsal only — does not move money</p>
               <p className="mt-2 text-sm text-amber-900">
-                Records separation checks and final-pay rehearsal evidence in this demo workspace only. Nothing here disburses wages, issues paychecks, or submits filings.
+                Records separation checks and final-pay rehearsal evidence{isDemoCompany ? ' in this demo workspace only' : ' for this client'}. It never changes payroll, disburses wages, issues paychecks, or submits filings.
               </p>
             </div>
           </div>
