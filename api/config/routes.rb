@@ -555,6 +555,8 @@ Rails.application.routes.draw do
           end
           resources :signed_form_uploads, only: %i[index create], controller: :employee_signed_form_uploads do
             get :download, on: :member
+            # A full copy's reason goes in the POST body, never a query string.
+            post :download, on: :member
           end
           resource :w9, only: :show, controller: :employee_w9 do
             post :invites, action: :create_invite

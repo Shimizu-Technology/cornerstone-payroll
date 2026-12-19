@@ -422,27 +422,75 @@ RSpec.describe "Client manager form reviews", type: :request do
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body).to include("code" => "full_copy_reason_required")
 
-      get scan_download_path(review), params: { reason: "Agency asked for #{W9SpecHelpers::SYNTHETIC_SSN}" }, headers: headers(manager)
+      post scan_download_path(review), params: { reason: "Agency asked for #{W9SpecHelpers::SYNTHETIC_SSN}" }, headers: headers(manager), as: :json
       expect(response).to have_http_status(:unprocessable_content)
       expect(response.parsed_body).to include("code" => "full_copy_reason_invalid")
       expect(response.body).not_to include(W9SpecHelpers::SYNTHETIC_SSN)
 
-      get scan_download_path(review), params: { reason: "Agency asked for a copy" },
-        headers: headers(manager, fva: [ 0, -1 ], two_factor_enabled: false)
+      post scan_download_path(review), params: { reason: "Agency asked for a copy" },
+        headers: headers(manager, fva: [ 0, -1 ], two_factor_enabled: false), as: :json
       expect(response).to have_http_status(:forbidden)
 
-      get scan_download_path(review), params: { reason: "Agency asked for a copy" },
-        headers: headers(manager, act: { "sub" => "user_staff_impersonator" })
+      post scan_download_path(review), params: { reason: "Agency asked for a copy" },
+        headers: headers(manager, act: { "sub" => "user_staff_impersonator" }), as: :json
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body).to include("code" => "client_manager_impersonated")
 
       expect {
-        get scan_download_path(review), params: { reason: "Agency asked for a copy" }, headers: headers(manager)
+        post scan_download_path(review), params: { reason: "Agency asked for a copy" }, headers: headers(manager), as: :json
       }.to change { TenantScope.with_company(company.id) { AuditLog.where(action: "signed_form_upload#download").count } }.by(1)
       expect(response).to have_http_status(:ok), response.body
       audit = TenantScope.with_company(company.id) { AuditLog.where(action: "signed_form_upload#download").last }
       expect(audit).to have_attributes(user_id: manager.id)
       expect(audit.metadata).to include("full_copy_reason" => "Agency asked for a copy", "audience" => "client")
+    end
+
+    it "takes the full-copy reason only from a POST body, never a query string" do
+      open_gates!
+      review = upload_paper_w9!
+      downloads = -> { TenantScope.with_company(company.id) { AuditLog.where(action: "signed_form_upload#download").count } }
+
+      expect {
+        get scan_download_path(review), params: { reason: "Agency asked for a copy" }, headers: headers(manager)
+      }.not_to change(&downloads)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "full_copy_reason_required")
+
+      expect {
+        post "#{scan_download_path(review)}?#{{ reason: 'Agency asked for a copy' }.to_query}", headers: headers(manager), as: :json
+      }.not_to change(&downloads)
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body).to include("code" => "full_copy_reason_required")
+
+      upload_id = TenantScope.with_company(company.id) { review.submission.signed_form_upload_id }
+      post "/api/v1/admin/employees/#{contractor.id}/signed_form_uploads/#{upload_id}/download", headers: headers(admin), as: :json
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "shows the paper W-9 scan button only when the scan download would be allowed" do
+      w9_show = ->(**opts) {
+        get "/api/v1/client/employees/#{contractor.id}/w9", headers: headers(manager, **opts)
+        expect(response).to have_http_status(:ok), response.body
+        response.parsed_body.dig("data", "can_download_paper")
+      }
+      client_portal!(manager_actions: { full_form_copy: false })
+      form_modules_on!
+      review = upload_paper_w9!
+      expect(w9_show.call).to be(true) # gate closed: unchanged
+
+      form_requests_on!
+      expect(w9_show.call).to be(false)
+      get scan_download_path(review), headers: headers(manager)
+      expect(response.parsed_body).to include("code" => "client_manager_setting_off")
+
+      TenantScope.with_company(company.id) do
+        profile = company.client_operating_profiles.order(:effective_on).last
+        options = profile.options.deep_dup
+        options["client_portal"]["manager_actions"] = { "full_form_copy" => true }
+        profile.update_columns(options: options)
+      end
+      expect(w9_show.call).to be(true)
+      expect(w9_show.call(act: { "sub" => "user_staff_impersonator" })).to be(false)
     end
 
     it "refuses the scan, and Apply of a paper W-9, when the full-copy setting is off" do
@@ -476,7 +524,7 @@ RSpec.describe "Client manager form reviews", type: :request do
         result
       end
 
-      get scan_download_path(review), params: { reason: "Agency asked for a copy" }, headers: headers(manager)
+      post scan_download_path(review), params: { reason: "Agency asked for a copy" }, headers: headers(manager), as: :json
       expect(response).to have_http_status(:forbidden)
       expect(response.parsed_body).to include("code" => "client_manager_setting_off")
     end

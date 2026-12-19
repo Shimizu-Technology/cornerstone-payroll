@@ -138,8 +138,8 @@ describe('full copies ask for the second factor and retry', () => {
     const path = '/client/employees/6/signed_form_uploads/91/download';
     expect(vi.mocked(sendDownloadRequest).mock.calls.map((call) => call.slice(2))).toEqual([
       [path, { method: 'GET' }],
-      [path, { method: 'GET', params: { reason: 'Checking the signature' } }],
-      [path, { method: 'GET', params: { reason: 'Checking the signature' } }],
+      [path, { method: 'POST', body: { reason: 'Checking the signature' } }],
+      [path, { method: 'POST', body: { reason: 'Checking the signature' } }],
     ]);
     expect(openReverification).toHaveBeenCalledOnce();
     expect(screen.queryByLabelText('Why do you need the full copy?')).toBeNull();

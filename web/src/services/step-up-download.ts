@@ -4,7 +4,7 @@ import { trackedFetch } from '@/lib/tracked-fetch';
 
 export interface DownloadRequest {
   method: 'GET' | 'POST';
-  params?: Record<string, string>;
+  /** POST only. Anything sensitive (a full-copy reason) goes here, never in the URL. */
   body?: Record<string, unknown>;
 }
 
@@ -17,13 +17,12 @@ export function sendDownloadRequest(
   token: string,
   companyId: number,
   path: string,
-  { method, params, body }: DownloadRequest,
+  { method, body }: DownloadRequest,
 ): Promise<Response> {
   // A support view is read-only. This raw request skips fetchWithFeedback, so refuse here too.
   if (supportToken) return Promise.reject(new ApiError('This support session is view only.', 403));
 
-  const query = params && Object.keys(params).length > 0 ? `?${new URLSearchParams(params).toString()}` : '';
-  return trackedFetch(`${getApiBaseUrl()}${path}${query}`, {
+  return trackedFetch(`${getApiBaseUrl()}${path}`, {
     method,
     cache: 'no-store',
     redirect: 'error',

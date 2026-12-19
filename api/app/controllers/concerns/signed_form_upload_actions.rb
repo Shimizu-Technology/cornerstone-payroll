@@ -146,9 +146,9 @@ module SignedFormUploadActions
     full_copy_reason = nil
     if client_audience? && client_scan_full_copy?(upload)
       begin
-        full_copy_reason = EmployeeTaxIdHistory.full_copy_reason!(current_user, params[:reason], ScanCopyReasonInvalid)
+        full_copy_reason = EmployeeTaxIdHistory.full_copy_reason!(current_user, scan_full_copy_reason_param, ScanCopyReasonInvalid)
       rescue ScanCopyReasonInvalid => error
-        code = params[:reason].to_s.strip.empty? ? "full_copy_reason_required" : "full_copy_reason_invalid"
+        code = scan_full_copy_reason_param.to_s.strip.empty? ? "full_copy_reason_required" : "full_copy_reason_invalid"
         return render json: { error: error.message, code: code }, status: :unprocessable_content
       end
       require_direct_second_factor_verification!(
@@ -209,6 +209,16 @@ module SignedFormUploadActions
   # audited) applies.
   def client_scan_full_copy?(upload)
     %w[w4 w9].include?(upload.form_kind) && ClientManagerPolicy.scan_copy_gate_open?(current_company)
+  end
+
+  # The manager's full-copy reason, read only from a POST body (the client
+  # route accepts POST for this), so proxy and CDN logs never see it. A reason
+  # in a query string counts as missing.
+  def scan_full_copy_reason_param
+    return unless request.post?
+
+    reason = request.request_parameters["reason"]
+    reason if reason.is_a?(String)
   end
 
   # A client's raw W-4 or W-9 scan (ClientManagerPolicy.scan_copy_denial).

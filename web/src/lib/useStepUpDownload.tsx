@@ -39,7 +39,8 @@ interface PendingScan {
  * manager, once the company's form gate is open a scan is a full copy: the
  * API asks for a reason (code full_copy_reason_required), this shows the
  * reason form in `reasonPrompt`, and the retry goes through the second-factor
- * step-up. `download` resolves to null if the manager cancels.
+ * step-up. The retry is a POST with the reason in its JSON body, so the reason
+ * never appears in a URL (proxy and CDN logs). `download` resolves to null if the manager cancels.
  */
 export function useScanDownload(audience: 'client' | 'staff', companyId: number) {
   const stepUpDownload = useStepUpDownload();
@@ -78,7 +79,7 @@ export function useScanDownload(audience: 'client' | 'staff', companyId: number)
       }}
       onSubmit={(reason) => {
         setBusy(true);
-        stepUpDownload(companyId, pending.path, { method: 'GET', params: { reason } })
+        stepUpDownload(companyId, pending.path, { method: 'POST', body: { reason } })
           .then((result) => pending.resolve(result), (error: unknown) => pending.reject(error))
           .finally(() => {
             setBusy(false);
