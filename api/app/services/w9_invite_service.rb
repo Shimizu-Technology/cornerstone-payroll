@@ -59,6 +59,14 @@ class W9InviteService
           EmployeeLinks.same_email?(email, recipient_email)
         raise Error.new("Use the contractor's email on file. Update it in their profile before sending an invite.", field: :recipient_email)
       end
+      if (blocked = EmployeeW9Invite.blocking_delivery_for(company_id: company.id, employee_id: employee.id, email: email))
+        reason = blocked.delivery_status == "complained" ? "marked a previous W-9 email as spam" : "bounced a previous W-9 email"
+        raise Error.new(
+          "This email address #{reason}. Update the contractor's email address in their profile before sending another W-9 invite.",
+          field: :recipient_email,
+          code: "recipient_delivery_blocked"
+        )
+      end
       ModuleSwitch.with_open!(company, W9Digital::KEY) do
         W9Routes.close_others!(employee: employee, reason: "reissued", actor: actor, at: now)
 
@@ -124,6 +132,14 @@ class W9InviteService
     sent = on_link!(invite) do |link, _employee, now|
       next unavailable unless link.usable_exchange_digest?(exchange_digest, at: now)
 
+      if link.delivery_blocked? || EmployeeW9Invite.blocking_delivery_for(
+        company_id: link.company_id, employee_id: link.employee_id, email: link.recipient_email
+      )
+        next Error.new(
+          "This email address could not receive the W-9 email. Ask the requester to update your email address and send a new link.",
+          code: "invite_delivery_blocked"
+        )
+      end
       if link.otp_sent_at && link.otp_sent_at > now - W9Digital::OTP_RESEND_COOLDOWN
         next LockedOut.new("Wait one minute before sending another code.", code: "otp_resend_cooldown")
       end

@@ -483,7 +483,7 @@ describe('ClockScreen schedule window', () => {
 });
 
 describe('ClockScreen with work choices', () => {
-  it('submits selected site, work category, and assignment version to normal clock-in without auto-selecting', async () => {
+  it('submits the only site and work category, started picked, with the assignment version to normal clock-in', async () => {
     const user = userEvent.setup();
     const initialClockState = makeClockState();
     const clockInResult: PhoneClockActionResult = {
@@ -583,12 +583,10 @@ describe('ClockScreen with work choices', () => {
     const siteSelect = await screen.findByLabelText('Site') as HTMLSelectElement;
     // A few categories show as quick-tap chips (AP-3).
     const categoryChip = screen.getByRole('button', { name: 'Installation' });
-    // No last-used job yet: starts blank.
-    expect(siteSelect.value).toBe('');
-    expect(categoryChip.getAttribute('aria-pressed')).toBe('false');
+    // No last-used job yet, but only one site and one category: both start picked (PR-D #14).
+    await waitFor(() => expect(siteSelect.value).toBe('30'));
+    expect(categoryChip.getAttribute('aria-pressed')).toBe('true');
 
-    await user.selectOptions(siteSelect, '30');
-    await user.click(categoryChip);
     await user.click(screen.getByRole('button', { name: 'Clock in' }));
 
     await waitFor(() => {
@@ -616,8 +614,9 @@ describe('ClockScreen with work choices', () => {
       </MemoryRouter>,
     );
 
-    await user.selectOptions(await screen.findByLabelText('Site'), '30');
-    await user.click(screen.getByRole('button', { name: 'Installation' }));
+    // The only site and category start picked (PR-D #14).
+    await waitFor(() => expect((screen.getByLabelText('Site') as HTMLSelectElement).value).toBe('30'));
+    expect(screen.getByRole('button', { name: 'Installation' }).getAttribute('aria-pressed')).toBe('true');
     await user.click(screen.getByRole('button', { name: 'Clock in' }));
 
     expect(

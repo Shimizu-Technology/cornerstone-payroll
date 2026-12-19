@@ -242,6 +242,35 @@ RSpec.describe "W-9 link lock order", :postgres_concurrency do
     expect(scoped { @invite.reload.revoke_reason }).to eq("paper_received")
   end
 
+  it "lets a bounce event and a reissue run together, with the bounce kept on the closed link" do
+    scoped { @invite.update!(provider_message_id: "re_#{SecureRandom.hex(6)}", delivery_status: "sent", delivery_status_at: 1.minute.ago) }
+    event_id = "msg_#{SecureRandom.hex(6)}"
+    held = Queue.new
+    release = Queue.new
+    pids = Queue.new
+    reissue = worker do
+      Employee.transaction do
+        Company.lock.find(@company.id)
+        held << true
+        Timeout.timeout(15) { release.pop }
+        new_invite!
+      end
+    end
+    Timeout.timeout(10) { held.pop }
+    bounce = worker(pids: pids) do
+      EmployeeDocuments::NoticeDeliveryEvent.record!(event_id: event_id, event_type: "email.bounced",
+        message_id: @invite.provider_message_id, status: "bounced", bounce_type: "Permanent")
+    end
+    wait_until_blocked(pids)
+    release << true
+
+    expect(value(reissue)).to be_a(EmployeeW9Invite)
+    expect(value(bounce)).to be_a(EmailProviderEvent)
+    expect(scoped { @invite.reload }).to have_attributes(status: "revoked", revoke_reason: "reissued", delivery_status: "bounced")
+  ensure
+    EmailProviderEvent.where(event_id: event_id).delete_all
+  end
+
   it "never deadlocks when links, reissues, paper and edits run together" do
     results = Queue.new
     jobs = [

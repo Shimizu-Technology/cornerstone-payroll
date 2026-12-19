@@ -9,7 +9,7 @@ module EmployeeW9Actions
     before_action :load_w9_contractor!
 
     rescue_from W9InviteService::Error, SignedFormUploadService::Error do |error|
-      render json: { error: error.message, details: { error.field => [ error.message ] } }, status: :unprocessable_entity
+      render json: { error: error.message, code: error.try(:code), details: { error.field => [ error.message ] } }.compact, status: :unprocessable_entity
     end
 
     rescue_from ModuleSwitch::Off do |error|
@@ -47,6 +47,11 @@ module EmployeeW9Actions
       .limit(10)
     uploads_enabled = ModuleSwitch.on?(current_company, EmployeeSignedFormUpload::SWITCH_KEY)
     read_only = Current.view_as_grant.present? || (client_audience? && current_user.client_viewer?)
+    blocked_invite = EmployeeW9Invite.blocking_delivery_for(
+      company_id: current_company_id,
+      employee_id: @contractor.id,
+      email: @contractor.email
+    )
 
     skip_default_audit_log!
     render json: {
@@ -54,8 +59,11 @@ module EmployeeW9Actions
         employee_id: @contractor.id,
         w9_on_file: @contractor.w9_on_file?,
         recipient_email_default: @contractor.email,
+        delivery_blocked: blocked_invite.present?,
+        delivery_blocked_status: blocked_invite&.delivery_status,
+        delivery_blocked_at: blocked_invite&.delivery_status_at&.utc&.iso8601,
         paper_uploads_enabled: uploads_enabled,
-        can_invite: !read_only && ceremony.usable_for_company?(current_company),
+        can_invite: !read_only && ceremony.usable_for_company?(current_company) && blocked_invite.nil?,
         ceremony_gate_blocked: !ceremony.usable_for_company?(current_company),
         can_upload_paper: !read_only && uploads_enabled,
         can_download_paper: !(client_audience? && current_user.client_viewer?),
@@ -82,7 +90,8 @@ module EmployeeW9Actions
     ) { revalidate_w9_write_access! }
 
     skip_default_audit_log!
-    payload = serialize_invite(result.invite).merge(delivery_status: result.delivery_status)
+    payload = serialize_invite(result.invite)
+    payload[:delivery_status] = result.delivery_status if result.invite.delivery_status == "unknown" && result.delivery_status.present?
     payload[:invite_url] = W9Notifications::InviteEmail.invite_url(result.raw_token) if current_company.demo?
     render json: { data: payload }, status: :created
   end
@@ -147,6 +156,10 @@ module EmployeeW9Actions
       expires_at: invite.expires_at.utc.iso8601,
       completed_at: invite.completed_at&.utc&.iso8601,
       access_events_count: Array(invite.access_events).size,
+      delivery_status: invite.delivery_status,
+      delivery_status_at: invite.delivery_status_at&.utc&.iso8601,
+      bounce_type: invite.bounce_type,
+      blocks_current_email: invite.delivery_blocked? && EmployeeLinks.same_email?(invite.recipient_email, @contractor.email),
       created_at: invite.created_at.utc.iso8601
     }
   end

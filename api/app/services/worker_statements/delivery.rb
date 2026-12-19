@@ -12,9 +12,16 @@ module WorkerStatements
     LINK_ACTIONS = {
       created: "worker_statement#link_created",
       sent: "worker_statement#link_sent",
-      failed: "worker_statement#link_failed"
+      failed: "worker_statement#link_failed",
+      revoked: "worker_statement#link_revoked"
     }.freeze
     DISMISS_ACTION = "worker_statement#request_dismissed"
+    REVOKE_REFUSALS = {
+      "expired" => "That link has already expired.",
+      "used_up" => "That link has already been used the most times it can.",
+      "failed" => "That link's email didn't go out, so it never worked.",
+      "pending" => "That link's email is still on its way. Try again in a minute."
+    }.freeze
 
     # --- Staff and supervisor ---
 
@@ -140,6 +147,56 @@ module WorkerStatements
           metadata: { request_id: request.id, employee_id: employee.id, actor_scope: scope.to_s, reason: text }
         )
         { request: serialize_request(request) }
+      end
+    end
+
+    # Turns off a live emailed link at once, with the reason audited: the
+    # link went to the wrong person, was forwarded, or is no longer wanted.
+    # Same reach as a send (a supervisor only for their groups' workers, and
+    # nobody for their own record), under the same lock order: company and
+    # switches, the actor, the worker, then the link row. Only an active link
+    # can be revoked; one already revoked, expired, used up, failed or still
+    # pending is refused with its state, and revoked_at is never rewritten.
+    # The answer is the blind link facts the worker list already shows.
+    def revoke_link!(company:, link_id:, reason:, scope:, authorize:)
+      assert_scope!(scope)
+      raise ModuleSwitch::Off, "This module is off" unless WorkerStatements.available?(company)
+
+      parsed = WorkerStatements.parse_id!(link_id, code: "invalid_link", message: "Invalid link ID.")
+      text = reason.is_a?(String) ? reason.squish : ""
+      unless text.length.between?(1, REASON_MAX)
+        raise ValidationError.new("reason_required", "Say why you're turning off this link (up to #{REASON_MAX} characters).")
+      end
+
+      WorkerStatements.with_locked_company(company) do |locked_company|
+        actor = authorize.call(locked_company)
+        # One answer for a link that doesn't exist, is in another company, or
+        # belongs to a worker outside the actor's reach (or their own record),
+        # so a link ID can't be probed for whose it is.
+        not_found = -> { NotFoundError.new("link_not_found", "Link not found.") }
+        employee_id = WorkerStatementLink.where(company_id: locked_company.id, id: parsed).pick(:employee_id)
+        raise not_found.call unless employee_id
+
+        employee = begin
+          lock_reachable_worker!(locked_company, actor, employee_id, scope, require_current: false)
+        rescue NotFoundError
+          raise not_found.call
+        end
+        WorkerStatements.lock_worker!(employee.id)
+        link = WorkerStatementLink.where(company_id: locked_company.id, id: parsed).lock("FOR UPDATE").first
+        raise not_found.call unless link
+
+        state = link.state
+        if state == "revoked"
+          raise ConflictError.new("link_already_revoked", "That link was already turned off.")
+        elsif state != "active"
+          raise ConflictError.new("link_not_active", REVOKE_REFUSALS.fetch(state, "Only an active link can be turned off."))
+        end
+
+        link.update!(revoked_at: Time.current)
+        audit_link!(:revoked, link, actor: actor, employee: employee, company: locked_company, actor_scope: scope,
+          reason: text, revoked_at: link.revoked_at.iso8601)
+        { link: WorkerStatements.serialize_link(link) }
       end
     end
 

@@ -2994,6 +2994,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_100000) do
     t.datetime "revoked_at"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "provider_message_id"
+    t.string "delivery_status", default: "unknown", null: false
+    t.datetime "delivery_status_at"
+    t.string "bounce_type"
     t.string "exchange_session_digest"
     t.datetime "exchange_session_expires_at"
     t.string "revoke_reason"
@@ -3005,9 +3009,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_19_100000) do
     t.index ["id", "company_id"], name: "idx_w9_invites_tenant_key", unique: true
     t.index ["invited_by_id"], name: "index_employee_w9_invites_on_invited_by_id"
     t.index ["otp_session_digest"], name: "index_employee_w9_invites_on_otp_session_digest", unique: true, where: "(otp_session_digest IS NOT NULL)"
+    t.index ["provider_message_id"], name: "idx_employee_w9_invites_provider_message", unique: true, where: "(provider_message_id IS NOT NULL)"
     t.index ["revoked_by_id"], name: "index_employee_w9_invites_on_revoked_by_id"
     t.index ["token_digest"], name: "index_employee_w9_invites_on_token_digest", unique: true
     t.check_constraint "(exchange_session_digest IS NULL) = (exchange_session_expires_at IS NULL)", name: "w9_invites_exchange_expiry_check"
+    t.check_constraint "delivery_status::text = ANY (ARRAY['unknown'::character varying, 'sent'::character varying, 'captured'::character varying, 'skipped'::character varying, 'failed'::character varying, 'delivered'::character varying, 'delayed'::character varying, 'bounced'::character varying, 'complained'::character varying]::text[])", name: "w9_invites_delivery_status_check"
     t.check_constraint "exchange_session_digest IS NULL OR exchange_session_digest::text ~ '^[0-9a-f]{64}$'::text", name: "w9_invites_exchange_digest_check"
     t.check_constraint "jsonb_typeof(access_events) = 'array'::text", name: "w9_invites_access_events_check"
     t.check_constraint "otp_attempts >= 0 AND otp_attempts <= 5", name: "w9_invites_otp_attempts_check"

@@ -77,11 +77,12 @@ const PAYEES = '/admin/check_payees';
 const TEMPLATES = '/admin/check_payment_templates';
 
 export const checkPayeesApi = {
-  list: (options: { includeInactive?: boolean; q?: string; signal?: AbortSignal } = {}) =>
+  /** `companyId` pins the request to one client, for a form that must not read another's list. */
+  list: (options: { includeInactive?: boolean; q?: string; signal?: AbortSignal; companyId?: number } = {}) =>
     api.get<{ check_payees: CheckPayee[]; can_manage: boolean }>(
       PAYEES,
       { include_inactive: options.includeInactive ? 'true' : undefined, q: options.q?.trim() || undefined },
-      { signal: options.signal },
+      { signal: options.signal, ...(options.companyId ? { companyId: options.companyId } : {}) },
     ),
   /** "Add new". Naming an active saved payee again returns it with `existing: true`. */
   create: (input: CheckPayeeInput) =>
@@ -93,11 +94,11 @@ export const checkPayeesApi = {
 };
 
 export const checkPaymentTemplatesApi = {
-  list: (options: { includeInactive?: boolean; signal?: AbortSignal } = {}) =>
+  list: (options: { includeInactive?: boolean; signal?: AbortSignal; companyId?: number } = {}) =>
     api.get<{ check_payment_templates: CheckPaymentTemplate[]; memo_placeholders: string[]; can_manage: boolean }>(
       TEMPLATES,
       { include_inactive: options.includeInactive ? 'true' : undefined },
-      { signal: options.signal },
+      { signal: options.signal, ...(options.companyId ? { companyId: options.companyId } : {}) },
     ),
   create: (input: CheckPaymentTemplateInput) =>
     api.post<{ check_payment_template: CheckPaymentTemplate }>(TEMPLATES, { check_payment_template: input }),
@@ -106,12 +107,12 @@ export const checkPaymentTemplatesApi = {
   deactivate: (id: number) => api.post<{ check_payment_template: CheckPaymentTemplate }>(`${TEMPLATES}/${id}/deactivate`),
   reactivate: (id: number) => api.post<{ check_payment_template: CheckPaymentTemplate }>(`${TEMPLATES}/${id}/reactivate`),
   /** Reads only: creates no payment and reserves no check number. */
-  prefill: (id: number, period: PrefillPeriod = {}, options: { signal?: AbortSignal } = {}) =>
+  prefill: (id: number, period: PrefillPeriod = {}, options: { signal?: AbortSignal; companyId?: number } = {}) =>
     api.get<{ prefill: CheckPaymentPrefill }>(`${TEMPLATES}/${id}/prefill`, {
       tax_year: period.tax_year,
       tax_month: period.tax_month,
       tax_quarter: period.tax_quarter,
-    }, { signal: options.signal }),
+    }, { signal: options.signal, ...(options.companyId ? { companyId: options.companyId } : {}) }),
 };
 
 export const ORGANIZATION_CHANGED_MESSAGE =
