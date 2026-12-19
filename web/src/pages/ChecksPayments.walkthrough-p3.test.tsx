@@ -458,3 +458,29 @@ it('reloads and reads nothing when the create answers after the page has closed'
     calls = [];
   }
 });
+
+it('closes the link, and never reads or calls missing, a linked payment that was just deleted', async () => {
+  let deleted = false;
+  const reads: string[] = [];
+  handler = (url, options) => {
+    if (url.pathname.endsWith('/non_employee_checks/94') && options?.method === 'DELETE') { deleted = true; return json({}); }
+    if (url.pathname.endsWith('/non_employee_checks/94')) {
+      reads.push(url.pathname);
+      return deleted ? json({ error: 'Not found' }, 404) : json({ non_employee_check: payment(94, 'Tide Pool Demo') });
+    }
+    if (isList(url)) return json(listBody(deleted ? [payment(1, 'Harbor Supply Demo')] : [payment(1, 'Harbor Supply Demo'), payment(94, 'Tide Pool Demo')]));
+    return undefined;
+  };
+  const user = userEvent.setup();
+  renderPage('/checks-payments?payment=94', <Location />);
+  const card = (await screen.findAllByText('Tide Pool Demo'))[0].closest('[data-payment-id]') as HTMLElement;
+  const readsBefore = reads.length;
+  await user.click(within(card).getByRole('button', { name: 'Delete payment' }));
+  const confirm = await within(card).findByRole('group', { name: 'Delete the payment to Tide Pool Demo?' });
+  await user.click(within(confirm).getByRole('button', { name: 'Delete payment' }));
+
+  await waitFor(() => expect(screen.getByTestId('location').textContent).not.toContain('payment='));
+  await waitFor(() => expect(screen.queryByText('Tide Pool Demo')).toBeNull());
+  expect(screen.queryByText(/isn’t in this client’s payments/)).toBeNull();
+  expect(reads.length).toBe(readsBefore);
+});
