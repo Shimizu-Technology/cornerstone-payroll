@@ -16,7 +16,8 @@ RSpec.describe ModuleSwitch do
       "company.website.publishing",
       "payroll.certified_payroll",
       "timekeeping.cutoff_controls",
-      "timekeeping.clock_rules"
+      "timekeeping.clock_rules",
+      "timekeeping.final_pay_rehearsal"
     )
   end
 
