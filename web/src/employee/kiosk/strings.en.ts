@@ -27,7 +27,8 @@ export const STRINGS = {
   'idle.renewSoon': "Manager: this time clock's setup ends {date}. Renew it in Payroll › Time-clock kiosks.",
   'idle.renewUrgent.t': 'Manager: this time clock stops working on {date}.',
   'idle.renewUrgent.b': 'Renew it in Payroll › Time-clock kiosks.',
-  'idle.switchDevice': 'Switch time clock',
+  'idle.switchMenu': 'Managers',
+  'idle.switchDevice': 'Managers: switch time clock',
   'idle.switchTitle': 'Switch this time clock?',
   'idle.switchBody': 'This browser stays connected to {name} until you finish pairing a new code. After switching, revoke {name} in Payroll › Time-clock kiosks.',
   'idle.switchConfirm': 'Enter pairing code',
@@ -115,6 +116,7 @@ export const STRINGS = {
   'actions.workingAs': 'Working as {cat}',
   'actions.pickWork': 'Tap your job to clock in',
   'actions.switchWork': 'Switch work',
+  'actions.switchWorkTo': 'Switch to {cat}',
   'actions.switchWorkSub': 'Change your job',
 
   // Switch work mid-shift (AP-2)

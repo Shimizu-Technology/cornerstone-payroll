@@ -87,8 +87,18 @@ html:has(.kiosk) body :has(.kiosk) {
     --k-a-top: 300px; --k-q-lift: 110px;
   }
 }
+/* Landscape tablets grow the keypad's keys into the height they have, up to 112 px. Continue keeps
+   its size, because the next screen's answers are placed clear of it (4.22). A twentieth of the
+   height stays spare because a zoomed page reports more height than it has. */
 @media (min-width: 600px) and (orientation: landscape) {
-  .kiosk { --k-q-lift: 72px; }
+  .kiosk {
+    --k-q-lift: 72px;
+    --k-key-h: clamp(88px, calc((.95 * var(--k-vh) - 260px) / 5), 112px);
+  }
+}
+/* The worker's punch buttons grow too, as far as the answers of the screen before allow (4.22). */
+@media (min-width: 600px) and (orientation: landscape) and (min-height: 761px) {
+  .k-wk-actions { --k-btn-h: 96px; }
 }
 /* Portrait tablets: keys, buttons and tiles keep the section 5 size at 1180 px tall and close up
    on shorter ones (80 px at 1024, then faster: 68 px in Safari's 768×920), so the clock above the
@@ -106,12 +116,15 @@ html:has(.kiosk) body :has(.kiosk) {
 @media (min-width: 600px) and (max-height: 760px) {
   .kiosk {
     --k-key-h: clamp(52px, calc((var(--k-vh) - 212px) / 5), 72px); --k-key-gap: 12px;
-    --k-btn-h: var(--k-key-h); --k-btn2-h: 64px; --k-fs-clock: 56px; --k-pad: 24px;
-    --k-tile-h: var(--k-key-h); --k-fs-time: 52px; --k-fs-count: 72px;
+    --k-btn-h: clamp(52px, calc((var(--k-vh) - 212px) / 5), 72px); --k-btn2-h: 64px; --k-fs-clock: 56px; --k-pad: 24px;
+    --k-tile-h: var(--k-btn-h); --k-fs-time: 52px; --k-fs-count: 72px;
   }
 }
 @media (min-width: 600px) and (orientation: landscape) and (max-height: 760px) {
-  .kiosk { --k-q-lift: 28px; }
+  .kiosk {
+    --k-q-lift: 28px;
+    --k-key-h: max(clamp(52px, calc((var(--k-vh) - 212px) / 5), 72px), min(calc((.95 * var(--k-vh) - 230px) / 5), 88px));
+  }
 }
 /* Phones turned sideways (667×375 to 932×430, and Safari with its toolbars): two columns, with
    every height taken from what's left of the visible height. The keypad column holds 4 key rows,
@@ -174,6 +187,19 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-hdr-name > b { font-weight: 600; }
 .k-hdr-name > span { color: var(--k-ink-2); font-weight: 500; }
 .k-hdr-btn { margin-left: auto; }
+/* The manager's device control on the PIN screen: plain words in the header, away from the keypad and
+   the prompt, so a worker never reads it as part of clocking in. It stays in the left of the header:
+   This isn't me is on the right of the screen before (4.22). The negative margin keeps a full tap
+   target without making the header taller. */
+.k-btn.k-hdr-mgr { order: -1; margin: -8px 0 -8px -8px; flex: none; background: transparent; color: var(--k-ink-2); font-weight: 500; gap: 8px; padding: 6px 8px; min-width: 44px; }
+.k-btn.k-hdr-mgr:active:not(:disabled) { background: var(--k-slate-tint); }
+.k-hdr-mgr-hidden { visibility: hidden; }
+.k-hdr-mgr-label { display: none; }
+@media (min-width: 900px) and (orientation: landscape) {
+  .k-btn.k-hdr-mgr { order: 0; margin-left: 0; }
+  .k-hdr-mgr-label { display: inline; }
+  .k-hdr:has(.k-hdr-mgr) .k-hdr-name { flex: 0 1 auto; max-width: 60%; }
+}
 @media (min-width: 600px) {
   .k-hdr-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
@@ -268,20 +294,6 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-chip-code { display: inline-flex; align-items: center; gap: 12px; margin-top: 14px; font-size: var(--k-fs-meta); font-weight: 600; flex-wrap: wrap; }
 .k-msg { margin-top: 16px; width: 100%; }
 .k-renew-soon { margin: 12px 0 0; color: var(--k-ink-2); font-size: var(--k-fs-meta); }
-/* A manager's tool on the worker PIN screen: a quiet link, not a button a worker could take for a punch
-   (walkthrough #17). Same row and 44 px target, so nothing around it moves. */
-.k-device-switch {
-  margin-top: 14px; align-self: center; background: transparent; border-color: transparent; color: var(--k-ink-2);
-  font-weight: 500; text-decoration: underline; text-underline-offset: 3px; gap: 6px;
-}
-.k-device-switch:active:not(:disabled) { background: var(--k-slate-tint); }
-.k-device-switch-hidden { visibility: hidden; pointer-events: none; }
-@media (min-width: 600px) and (orientation: landscape) {
-  .k-device-switch { align-self: flex-start; }
-}
-@media (max-width: 599px) {
-  .k-device-switch { margin-top: 8px; }
-}
 .k-help { margin: 4px 0 0; text-align: center; color: var(--k-ink-2); font-size: var(--k-fs-meta); min-height: 1.4em; }
 /* The Continue row keeps one fixed height whatever its label says (Checking…, Wait 10 seconds). */
 .k-continue { height: var(--k-btn-h); min-height: var(--k-btn-h); flex: none; white-space: nowrap; overflow: hidden; }
@@ -321,14 +333,12 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-idle > .k-idle-top { flex-flow: row wrap; justify-content: center; align-content: flex-end; align-items: baseline; column-gap: 12px; }
   .k-idle-top > * { flex: 0 0 100%; }
   .k-idle-top > .k-clock, .k-idle-top > .k-date { flex: 0 0 auto; }
-  .k-idle-top > .k-device-switch { flex: none; }
   /* A worker message here is compact, so with it the column still fits above the keypad (which never moves, UI-07). */
   .k-has-msg .k-msg .k-panel { font-size: var(--k-fs-meta); padding: 8px 12px; }
   .k-has-msg .k-msg { margin-top: 6px; }
   .k-date { margin-top: 2px; line-height: 1.25; }
   .k-prompt { margin-top: 8px; }
   .k-dots { margin-top: 6px; min-height: 28px; }
-  .k-device-switch { margin-top: 4px; }
 }
 
 /* Keypad (5: 88 px tablet / 64 phone / 58 short phone; 16/12/10 gaps) */
@@ -873,7 +883,6 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
   .k-dot { width: 22px; height: 22px; font-size: 17px; }
   .k-chip-code { margin-top: 6px; }
   .k-msg { margin-top: 8px; }
-  .k-device-switch { margin-top: 8px; }
   .k-help { margin-top: 0; }
   /* A message outranks the sub-prompt and the date, as on phones (4.2). */
   .k-has-msg .k-prompt-sub, .k-has-renew .k-prompt-sub, .k-has-msg .k-date { display: none; }
@@ -1022,10 +1031,15 @@ html:has(.kiosk), html:has(.kiosk) body { overflow: hidden; overscroll-behavior:
 .k-btn.k-early-step { min-height: max(48px, var(--k-min-h)); padding: 6px 10px; font-variant-numeric: tabular-nums; }
 .k-btn.k-early-step:disabled { color: #475569; border-color: #94a3b8; cursor: default; }
 .k-early-summary { margin: 12px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: var(--k-fs-body); }
-.k-early-open { margin-top: 12px; align-self: flex-start; }
-/* Beside the status chip: the row is as tall as the chip with its margin, so it adds no height. */
+/* Beside the break chip on a short phone: as tall as the chip with its margin, so it adds no height. */
 .k-status-row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; column-gap: 12px; row-gap: 8px; }
-.k-status-row > .k-early-open { margin-top: 0; flex: 0 0 auto; }
+.k-status-row > .k-early-open { flex: 0 0 auto; }
+/* On Clock out's own row, smaller and outlined, so it reads as that button's second choice. Sharing
+   the row keeps band A's height, so nothing under it moves and the landing map holds (4.22). */
+.k-out-pair { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; min-width: 0; }
+.k-out-pair > .k-btn { width: 100%; }
+.k-out-pair > .k-early-open { padding-inline: 8px; }
+@media (max-width: 599px), (max-height: 600px) { .k-out-pair > .k-early-open > svg.k-i { display: none; } }
 @media (max-width: 599px) {
   [data-kiosk-screen="stoppedEarlier"].k-wk-q > .k-info { min-height: 0; }
   [data-kiosk-screen="stoppedEarlier"] .k-answers { flex-direction: column; }

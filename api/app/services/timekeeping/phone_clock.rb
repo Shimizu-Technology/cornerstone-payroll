@@ -190,7 +190,7 @@ module Timekeeping
           recent_ids = shifts.recent_first.limit(RECENT_SHIFTS_LIMIT).select(:id)
           snapshot = shifts.where(id: recent_ids).or(shifts.active).recent_first
             .eager_load(:punches)
-            .preload(:breaks, :attendance, :corrections, :work_category_switches, shift_exceptions: %i[actor_user kiosk_device], recovery_events: :actor_user,
+            .preload(:clock_subject, :breaks, :attendance, :corrections, :review_decisions, :work_category_switches, shift_exceptions: %i[actor_user kiosk_device], recovery_events: :actor_user,
               work_choice_record: %i[site work_category schedule review_group],
               work_attribution: %i[client_choice category_choice task_choice])
             .to_a
@@ -199,6 +199,7 @@ module Timekeeping
 
         active_shift = snapshot.find(&:active?)
         recent_shifts = snapshot.first(RECENT_SHIFTS_LIMIT)
+        review_statuses = worker_review_statuses(recent_shifts, now)
         rules_open = Timekeeping::ClockRules.available?(company)
         rules = rules_open ? Timekeeping::ClockRules.for(company) : Timekeeping::ClockRules::DEFAULT
         {
@@ -218,7 +219,10 @@ module Timekeeping
           "server_now" => format_instant(now, calendar[:timezone]),
           "local_date" => calendar[:work_date].iso8601,
           "active_shift" => active_shift ? serialize_shift(active_shift, related_shifts: related_context, now: now) : nil,
-          "recent_shifts" => recent_shifts.map { |shift| serialize_shift(shift, related_shifts: related_context, now: now) },
+          "recent_shifts" => recent_shifts.map do |shift|
+            payload = serialize_shift(shift, related_shifts: related_context, now: now)
+            review_statuses.key?(shift.id) ? payload.merge("review_status" => review_statuses[shift.id]) : payload
+          end,
           "work_choices" => Timekeeping::Assignments.available_choices_payload(company: company, clock_subject: subject, now: now),
           "schedule_window" => Timekeeping::Attendance.window_payload(company: company, clock_subject: subject, now: now, rules: rules),
           "practice_choices" => Timekeeping::PracticeChoices.staff_payload(company: company),
@@ -4039,6 +4043,16 @@ module Timekeeping
         "policy_summary" => policy_summary,
         "correction" => serialize_effective_correction(shift)
       }
+    end
+
+    # Where each finished shift stands with the worker's manager, for the badge
+    # in their history. A decision counts only while it still covers the shift,
+    # by shift review's own check; otherwise the shift is waiting again.
+    def worker_review_statuses(shifts, now)
+      latest = shifts.reject(&:active?).to_h { |shift| [ shift, shift.review_decisions.max_by { |row| [ row.decision_number, row.id ] } ] }
+      decided = latest.compact.keys
+      current = decided.empty? ? {} : Timekeeping::ShiftReview.new.decision_currency_for_shifts(company: company, shifts: decided, now: now)
+      latest.to_h { |shift, decision| [ shift.id, current[shift.id] ? decision.review_status : "pending" ] }
     end
 
     # A reviewer's latest correction (a supervisor edit or an approved change

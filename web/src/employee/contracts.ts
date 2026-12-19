@@ -1277,9 +1277,13 @@ export interface ClockPracticeChoice {
 export interface ClockShiftCategorySwitch {
   id: string;
   fromWorkCategoryName: string;
+  toWorkCategoryId?: string | null;
   toWorkCategoryName: string;
   switchedAt: string;
 }
+
+/** Where a finished shift stands with the worker's manager. */
+export type ClockShiftReviewStatus = 'pending' | 'approved' | 'denied' | 'needs_correction';
 
 export interface ClockShift {
   id: string;
@@ -1311,6 +1315,8 @@ export interface ClockShift {
    * request): how the shift counts now. Null when the shift counts as recorded.
    */
   correction?: ClockShiftCorrection | null;
+  /** Only on finished shifts in the recent list; null when the server doesn't say. */
+  reviewStatus?: ClockShiftReviewStatus | null;
 }
 
 /** A shift's times and totals as a reviewer corrected them. */
@@ -1806,6 +1812,7 @@ function parseShiftCategorySwitch(value: unknown): ClockShiftCategorySwitch | nu
   return {
     id: switchId,
     fromWorkCategoryName: text(row.from_work_category_name) ?? 'No work category',
+    toWorkCategoryId: id(row.to_work_category_id),
     toWorkCategoryName,
     switchedAt,
   };
@@ -1873,6 +1880,7 @@ export function parseClockShift(value: unknown): ClockShift | null {
     recoveries,
     policySummary: parseClockPolicySummary(row.policy_summary),
     correction: parseClockShiftCorrection(row.correction),
+    reviewStatus: oneOf(row.review_status, ['pending', 'approved', 'denied', 'needs_correction'] as const),
   };
 }
 

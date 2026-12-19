@@ -147,7 +147,7 @@ for (const size of SIZES) {
       expect(errors).toEqual([]);
     });
 
-    test('with a busy band A (Switch work, three breaks) it stays reachable without moving the actions', async ({ page }) => {
+    test('with a busy band A (Switch work, three breaks) it stays paired with Clock out', async ({ page }) => {
       const errors = collectErrors(page);
       for (const [worker, name] of [['switchEarly', '13-switch-entry'], ['threeBreaksEarly', '14-three-breaks-entry']] as const) {
         await openKiosk(page, { worker });
@@ -155,9 +155,12 @@ for (const size of SIZES) {
         await screenIs(page, 'worker');
         const entry = page.locator('[data-kiosk-action="stoppedEarlier"]');
         await expect(entry).toBeVisible();
-        // On a phone it sits in band B beside Exit; on a tablet beside the status chip.
-        const where = size.tag === '@kiosk-phone' ? '[data-band="B"] [data-kiosk-action="stoppedEarlier"]' : '[data-kiosk-zone="info"] [data-kiosk-action="stoppedEarlier"]';
-        await expect(page.locator(where)).toBeVisible();
+        // The end of Clock out's row, and the smaller of the two.
+        const out = (await page.locator('[data-kiosk-action="clockOut"]').boundingBox())!;
+        const early = (await entry.boundingBox())!;
+        expect(Math.abs(early.y - out.y)).toBeLessThanOrEqual(1);
+        expect(early.x).toBeGreaterThan(out.x + out.width);
+        expect(early.width).toBeLessThan(out.width);
         await shot(page, size.name, name);
         await step(page, '[data-kiosk-action="stoppedEarlier"]', 'stoppedEarlier');
         await expect(heading(page)).toHaveText('When did you stop working?');

@@ -178,7 +178,7 @@ export const WORKERS = {
     active_shift: shift('2026-12-07T08:48:00+10:00'),
     stop_earlier: { earliest_stop_at: '2026-12-07T08:48:00.000000+10:00' },
   },
-  // A busy band A on a phone: "I stopped earlier" moves to band B beside Exit (AP-2b).
+  // A busy band A on a phone: "I stopped earlier" takes the end of Clock out's row (AP-2b).
   switchEarly: {
     status: 'working',
     active_shift: shift('2026-12-07T05:00:00+10:00'),
@@ -198,6 +198,19 @@ export const WORKERS = {
     active_shift: shift('2026-12-07T07:29:00+10:00', { ended_unpaid_break_seconds: 1_860 }),
     work_switch: { current_work_category: { id: '41', name: 'Prep' }, segment_started_at: '2026-12-07T07:29:00+10:00', min_segment_seconds: 60 },
     stop_earlier: { earliest_stop_at: '2026-12-07T08:30:00.000000+10:00' },
+  },
+  // Two jobs only, so the button names the other one; and the same worker seconds after clocking in.
+  twoJobsEarly: {
+    status: 'working',
+    active_shift: shift('2026-12-07T05:00:00+10:00'),
+    allowed_work_categories: CATEGORIES.slice(0, 2),
+    work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T05:00:00+10:00', min_segment_seconds: 60 },
+    stop_earlier: { earliest_stop_at: '2026-12-07T05:00:00.000000+10:00' },
+  },
+  justClockedIn: {
+    status: 'working',
+    active_shift: shift('2026-12-07T08:59:40+10:00'),
+    stop_earlier: { earliest_stop_at: '2026-12-07T08:59:40.000000+10:00' },
   },
   // A meal of 28:50 at sign-in: no question, so the server's 422 opens it (W3's over-30 retry).
   meal28: { status: 'on_break', active_shift: shift('2026-12-07T05:00:00+10:00'), active_break: breakAt('unpaid_meal', '2026-12-07T08:31:10+10:00') },

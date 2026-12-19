@@ -331,7 +331,7 @@ describe('keyboard focus on the inline entry-change forms (AP-6)', () => {
     expect(document.activeElement).toBe(within(row).getByRole('button', { name: 'Withdraw' }));
   });
 
-  it('Withdraw: after withdrawing, focus lands on the entry in Withdrawn entries', async () => {
+  it('Withdraw: after withdrawing, the outcome shows and takes focus where the entry was', async () => {
     let withdrawn = false;
     vi.stubGlobal('fetch', respond({
       ...baseRoutes,
@@ -357,9 +357,12 @@ describe('keyboard focus on the inline entry-change forms (AP-6)', () => {
     await user.keyboard('Logged the wrong day{Enter}');
 
     const list = await screen.findByRole('list', { name: 'Withdrawn entries' });
-    const entry = within(list).getByRole('listitem');
-    await waitFor(() => expect(document.activeElement).toBe(entry));
-    expect(entry.textContent).toContain('Logged the wrong day');
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1);
+    const note = screen.getByTestId('entry-just-withdrawn');
+    expect(note.closest('ul')?.getAttribute('aria-label')).toBe('Recent shifts');
+    expect(note.textContent).toContain('Entry withdrawn.');
+    await waitFor(() => expect(document.activeElement).toBe(note));
+    expect(list.textContent).toContain('Logged the wrong day');
   });
 
   it('does not take focus back if the person moved to another control before the reload finished', async () => {

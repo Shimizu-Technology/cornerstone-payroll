@@ -1119,13 +1119,20 @@ describe('live elapsed time, fresh PIN status, and device identity (Part A)', ()
     expect(screen.getByText('since 8:58 AM · 0:06:42')).toBeTruthy();
   });
 
-  it('shows the paired device name in the header and lets a manager switch time clocks without losing the old token until pairing succeeds', async () => {
+  it('shows the paired device name in the header, keeps Managers out of the PIN column, and lets a manager switch time clocks without losing the old token until pairing succeeds', async () => {
     await boot();
     expect(document.querySelector('.k-hdr-name')?.textContent).toContain('Counter Tablet');
-    const switchBtn = screen.getByRole('button', { name: 'Switch time clock' });
-    // A quiet manager link, not an outlined button a worker could take for a punch (walkthrough #17).
-    expect(switchBtn.classList.contains('k-device-switch')).toBe(true);
-    expect(switchBtn.classList.contains('k-btn-line')).toBe(false);
+    const switchBtn = screen.getByRole('button', { name: 'Managers: switch time clock' });
+    // In the header, named for managers, and nowhere in the worker's PIN flow.
+    expect(switchBtn.closest('header.k-hdr')).toBeTruthy();
+    expect(switchBtn.textContent?.trim()).toBe('Managers');
+    expect(document.querySelector('main')?.textContent).not.toMatch(/switch|Managers/);
+
+    // It steps aside, and can't be tapped, once a worker starts their PIN.
+    fireEvent.keyDown(document, { key: '7' });
+    expect((switchBtn as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(document, { key: 'Backspace' });
+    expect((switchBtn as HTMLButtonElement).disabled).toBe(false);
 
     fireEvent.click(switchBtn);
     expect(screen.getByRole('alertdialog')).toBeTruthy();
@@ -1142,7 +1149,7 @@ describe('live elapsed time, fresh PIN status, and device identity (Part A)', ()
     expect(document.querySelectorAll('.k-dot.k-dot-on').length).toBe(0);
 
     // Re-open the dialog: Enter pairing code is forward-locked for 1 s so a double-tap cannot trigger it.
-    fireEvent.click(screen.getByRole('button', { name: 'Switch time clock' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Managers: switch time clock' }));
     fireEvent.click(screen.getByRole('button', { name: 'Enter pairing code' }));
     await flush();
     expect(screen.getByRole('alertdialog')).toBeTruthy();

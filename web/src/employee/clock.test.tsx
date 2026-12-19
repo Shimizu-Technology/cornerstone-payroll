@@ -169,7 +169,7 @@ describe('employee phone clock UI', () => {
 
     await userEvent.click(within(clockCard).getByRole('button', { name: 'Clock in' }));
     expect(await within(clockCard).findByText(/Clocked in — saved at/)).toBeTruthy();
-    expect(within(clockCard).getByTestId('clock-status-chip').textContent).toBe('Clocked in');
+    expect(within(clockCard).getByTestId('clock-status-chip').textContent).toMatch(/^Clocked in at \d{1,2}:\d{2} [AP]M$/);
 
     await userEvent.click(within(clockCard).getByRole('button', { name: 'Clock out' }));
     // A normal-length shift asks once before it ends (the phone has no Undo).
@@ -261,7 +261,7 @@ describe('employee phone clock UI', () => {
     // UI-07: the banner mounts below the primary action, so Clock in never moves (audit SF-3).
     expect(clockInButton.compareDocumentPosition(lostBanner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // The landing shows the live Guam date and time next to the zone label (audit SF-5).
-    expect(screen.getByTestId('clock-live-time').textContent).toBe('Sat, Dec 5, 9:00 AM ChST');
+    expect(screen.getByTestId('clock-live-time').textContent).toBe('Now Sat, Dec 5, 9:00 AM ChST');
     const retryButton = screen.getByRole('button', { name: 'Retry clock in' });
     await userEvent.click(retryButton);
 
@@ -512,7 +512,7 @@ describe('employee phone clock UI', () => {
     await userEvent.click(clockInButton);
 
     expect(await screen.findByText(/You are already clocked in/)).toBeTruthy();
-    expect((await screen.findByTestId('clock-status-chip')).textContent).toBe('Clocked in');
+    expect((await screen.findByTestId('clock-status-chip')).textContent).toMatch(/^Clocked in at \d{1,2}:\d{2} [AP]M$/);
   });
 
   it('still clocks in without classification after the only assigned category is removed', async () => {
@@ -1158,7 +1158,7 @@ describe('employee phone clock UI', () => {
     expect(seenKeys).toHaveLength(2);
     expect(seenKeys[1]).toBe(seenKeys[0]);
     expect(sessionStorage.getItem('emp-clock-pending:15')).toBeNull();
-    expect((await screen.findByTestId('clock-status-chip')).textContent).toBe('Clocked in');
+    expect((await screen.findByTestId('clock-status-chip')).textContent).toMatch(/^Clocked in at \d{1,2}:\d{2} [AP]M$/);
   });
 
   it('reconciles a replayed clock-in via fresh status without overwriting a separately completed shift', async () => {
@@ -1398,7 +1398,7 @@ describe('employee phone clock UI', () => {
 
     render(<EmployeeApp />);
     const paidRestBtn = await screen.findByRole('button', { name: 'Rest break 20 min · Paid' });
-    expect(screen.getByRole('button', { name: 'Lunch break Unpaid if 45+ min off duty · Shorter counts as paid' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Meal break Unpaid if 45+ min off duty · Shorter counts as paid' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /On-duty meal/ })).toBeNull();
     await userEvent.click(paidRestBtn);
 
@@ -1409,7 +1409,7 @@ describe('employee phone clock UI', () => {
     await userEvent.click(endBreakBtn);
 
     expect(await screen.findByText(/Paid rest ended \(15m\) · counted as paid work time/)).toBeTruthy();
-    expect(screen.getByTestId('clock-status-chip').textContent).toBe('Clocked in');
+    expect(screen.getByTestId('clock-status-chip').textContent).toMatch(/^Clocked in at \d{1,2}:\d{2} [AP]M$/);
     expect(screen.getAllByText(/Paid rest 15m/).length).toBeGreaterThanOrEqual(1);
   });
 
@@ -1570,10 +1570,10 @@ describe('employee phone clock UI', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const app = render(<EmployeeApp />);
-    const openRecoveryBtn = await screen.findByRole('button', { name: /Recover missed punch or outage/i });
+    const openRecoveryBtn = await screen.findByRole('button', { name: /Add missed time/i });
     await userEvent.click(openRecoveryBtn);
 
-    const reasonInput = await screen.findByLabelText(/Reason for recovery/i);
+    const reasonInput = await screen.findByLabelText(/What happened/i);
     await userEvent.type(reasonInput, 'Network outage prevented phone punch');
     fireEvent.change(screen.getByLabelText(/Clock-in date/i), { target: { value: '2026-12-05' } });
     fireEvent.change(screen.getByLabelText(/Clock-in time/i), { target: { value: '22:00' } });
@@ -1583,7 +1583,7 @@ describe('employee phone clock UI', () => {
     fireEvent.change(screen.getByLabelText('Break 1 end date'), { target: { value: '2026-12-06' } });
     fireEvent.change(screen.getByLabelText('Break 1 start time'), { target: { value: '02:00' } });
     fireEvent.change(screen.getByLabelText('Break 1 end time'), { target: { value: '02:30' } });
-    await userEvent.click(screen.getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(screen.getByRole('button', { name: /Save missed time/i }));
 
     if (scenario === 'reload') {
       await screen.findByRole('button', { name: /Retry recovery/i });
@@ -1592,7 +1592,7 @@ describe('employee phone clock UI', () => {
       await userEvent.click(await screen.findByRole('button', { name: /Retry recovery/i }));
       expect(submitted).toHaveLength(2);
       expect(submitted[1]).toEqual(submitted[0]);
-      expect(await screen.findByText(/Manual recovery already saved/)).toBeTruthy();
+      expect(await screen.findByText(/This time is already saved/)).toBeTruthy();
     } else {
       await waitFor(() => expect(historyReadStarted).toHaveBeenCalledTimes(1));
       await userEvent.click(screen.getByRole('button', { name: 'Clock in' }));
@@ -1608,10 +1608,10 @@ describe('employee phone clock UI', () => {
     }]);
 
     const shiftsList = await screen.findByRole('list', { name: 'Recent shifts' });
-    expect(within(shiftsList).getByText('Manual recovery')).toBeTruthy();
+    expect(within(shiftsList).getByText('Added later')).toBeTruthy();
     expect(within(shiftsList).getByText(/By Ana Cruz/)).toBeTruthy();
     expect(within(shiftsList).getByText(/Reason: Network outage prevented phone punch/)).toBeTruthy();
-    expect(within(shiftsList).getByText(/Changed: Created recovered shift \(outage\)/)).toBeTruthy();
+    expect(within(shiftsList).getByText(/This shift was added later/)).toBeTruthy();
   });
 
   it('does not let an older manual recovery response clobber a newer live clock-in or regress Guam localDate', async () => {
@@ -1720,13 +1720,13 @@ describe('employee phone clock UI', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<EmployeeApp />);
-    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
-    await userEvent.type(await screen.findByLabelText(/Reason for recovery/i), 'Older outage shift');
-    await userEvent.click(screen.getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /Add missed time/i }));
+    await userEvent.type(await screen.findByLabelText(/What happened/i), 'Older outage shift');
+    await userEvent.click(screen.getByRole('button', { name: /Save missed time/i }));
 
     // While manual recovery is in flight, user clocks in on the live clock
     await userEvent.click(screen.getByRole('button', { name: 'Clock in' }));
-    expect(await screen.findByTestId('clock-status-chip')).toHaveProperty('textContent', 'Clocked in');
+    expect((await screen.findByTestId('clock-status-chip')).textContent).toBe('Clocked in at 9:05 AM');
 
     // Now the older recovery response arrives
     await act(async () => {
@@ -1742,8 +1742,8 @@ describe('employee phone clock UI', () => {
     });
 
     // Live clocked-in state survives and localDate did not regress to 2026-12-03
-    expect(await screen.findByText(/Manual recovery saved/)).toBeTruthy();
-    expect(screen.getByTestId('clock-status-chip').textContent).toBe('Clocked in');
+    expect(await screen.findByText(/Missed time saved/)).toBeTruthy();
+    expect(screen.getByTestId('clock-status-chip').textContent).toMatch(/^Clocked in at \d{1,2}:\d{2} [AP]M$/);
     expect(screen.queryByText(/Continues past midnight/)).toBeNull();
   });
 
@@ -1853,11 +1853,11 @@ describe('employee phone clock UI', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const app = render(<EmployeeApp />);
-    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
-    await userEvent.type(await screen.findByLabelText(/Reason for recovery/i), 'Yesterday outage shift');
-    await userEvent.click(screen.getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /Add missed time/i }));
+    await userEvent.type(await screen.findByLabelText(/What happened/i), 'Yesterday outage shift');
+    await userEvent.click(screen.getByRole('button', { name: /Save missed time/i }));
 
-    expect(await screen.findByText(/Manual recovery saved/)).toBeTruthy();
+    expect(await screen.findByText(/Missed time saved/)).toBeTruthy();
     expect(recordedBodies).toHaveLength(1);
     expect(recordedBodies[0].recovery_kind).toBe('outage_shift');
     expect(recordedBodies[0]).not.toHaveProperty('active_break_fully_relieved');
@@ -1865,14 +1865,14 @@ describe('employee phone clock UI', () => {
     expect(recordedBodies[0]).not.toHaveProperty('active_break_id');
 
     // Now open again and switch to missed_clock_out -> must send exact active_break_id
-    await userEvent.click(screen.getByRole('button', { name: /Recover missed punch or outage/i }));
-    await userEvent.selectOptions(screen.getByLabelText(/Recovery type/i), 'missed_clock_out');
+    await userEvent.click(screen.getByRole('button', { name: /Add missed time/i }));
+    await userEvent.selectOptions(screen.getByLabelText(/What to fix/i), 'missed_clock_out');
     const breakEndTimeInputs = screen.getAllByLabelText(/Active break end time/i);
     expect(breakEndTimeInputs).toHaveLength(1);
     await userEvent.type(breakEndTimeInputs[0], '12:30');
     await userEvent.click(screen.getByRole('checkbox', { name: /Fully relieved of all duty for the entire meal/ }));
-    await userEvent.type(screen.getByLabelText(/Reason for recovery/i), 'Missed clock out on meal');
-    await userEvent.click(screen.getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.type(screen.getByLabelText(/What happened/i), 'Missed clock out on meal');
+    await userEvent.click(screen.getByRole('button', { name: /Save missed time/i }));
 
     expect(recordedBodies).toHaveLength(2);
     expect(recordedBodies[1].recovery_kind).toBe('missed_clock_out');
@@ -1880,14 +1880,14 @@ describe('employee phone clock UI', () => {
 
     await screen.findByText(/Your active break changed/);
     expect(screen.queryByLabelText(/Active break end time/i)).toBeNull();
-    expect((screen.getByRole('button', { name: /Save recovered time/i }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: /Save missed time/i }) as HTMLButtonElement).disabled).toBe(true);
     await userEvent.click(screen.getByRole('button', { name: 'Use current shift' }));
     expect((screen.getByRole('checkbox', { name: /Fully relieved of all duty for the entire meal/ }) as HTMLInputElement).checked).toBe(false);
     const refreshedBreakEnd = screen.getByLabelText(/Active break end time/i) as HTMLInputElement;
     expect(refreshedBreakEnd.value).toBe('');
     fireEvent.change(screen.getByLabelText(/Active break end date/i), { target: { value: '2026-12-06' } });
     await userEvent.type(refreshedBreakEnd, '12:30');
-    await userEvent.click(screen.getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(screen.getByRole('button', { name: /Save missed time/i }));
     await waitFor(() => expect(recordedBodies).toHaveLength(3));
     expect(recordedBodies[2].active_break_id).toBe('992');
     expect(recordedBodies[2].active_break_fully_relieved).toBe(false);
@@ -1897,7 +1897,7 @@ describe('employee phone clock UI', () => {
     render(<EmployeeApp />);
     expect((await screen.findByTestId('clock-status-chip')).textContent).toBe('Clocked out');
     await userEvent.click(screen.getByRole('button', { name: /Retry recovery/i }));
-    expect(await screen.findByText(/Manual recovery already saved/)).toBeTruthy();
+    expect(await screen.findByText(/This time is already saved/)).toBeTruthy();
     expect(recordedBodies[3]).toEqual(recordedBodies[2]);
   });
 
@@ -1936,16 +1936,16 @@ describe('employee phone clock UI', () => {
     }));
 
     render(<EmployeeApp />);
-    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
-    await userEvent.selectOptions(screen.getByLabelText(/Recovery type/i), 'missed_clock_out');
-    fireEvent.change(screen.getByLabelText(/Reason for recovery/i), { target: { value: 'Forgot to clock out of the morning shift' } });
-    await userEvent.click(screen.getByRole('button', { name: 'Save recovered time' }));
+    await userEvent.click(await screen.findByRole('button', { name: /Add missed time/i }));
+    await userEvent.selectOptions(screen.getByLabelText(/What to fix/i), 'missed_clock_out');
+    fireEvent.change(screen.getByLabelText(/What happened/i), { target: { value: 'Forgot to clock out of the morning shift' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Save missed time' }));
     expect(submit).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({ shift_id: '1050' }) }));
     expect(await screen.findByText(/The active shift changed/)).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'Save recovered time' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Save missed time' }) as HTMLButtonElement).disabled).toBe(true);
     await userEvent.click(screen.getByRole('button', { name: 'Use current shift' }));
     expect((screen.getByLabelText(/Clock-out time/i) as HTMLInputElement).value).toBe('');
-    expect((screen.getByLabelText(/Reason for recovery/i) as HTMLTextAreaElement).value).toBe('');
+    expect((screen.getByLabelText(/What happened/i) as HTMLTextAreaElement).value).toBe('');
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
@@ -2137,9 +2137,9 @@ describe('employee phone clock UI', () => {
     render(<EmployeeApp />);
     expect(await screen.findByText('Effective (attested)')).toBeTruthy();
 
-    await userEvent.click(screen.getByRole('button', { name: /Recover missed punch or outage/i }));
-    await userEvent.type(screen.getByLabelText(/Reason for recovery/i), 'Extra 2h recovered shift');
-    await userEvent.click(screen.getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(screen.getByRole('button', { name: /Add missed time/i }));
+    await userEvent.type(screen.getByLabelText(/What happened/i), 'Extra 2h recovered shift');
+    await userEvent.click(screen.getByRole('button', { name: /Save missed time/i }));
 
     // Reconciled from authoritative GET /employee/clock: prior shift's waiver is now Ineligible (>6h)
     expect(await screen.findByText('Ineligible (>6h)')).toBeTruthy();
@@ -2279,9 +2279,9 @@ describe('employee phone clock UI', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<EmployeeApp />);
-    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /Add missed time/i }));
 
-    const recoveryCard = screen.getByRole('region', { name: 'Manual time recovery' });
+    const recoveryCard = screen.getByRole('region', { name: 'Fix a missed punch' });
     // Zero pay / dollar rate disclosure anywhere in the worker recovery form.
     expect(recoveryCard.textContent).not.toMatch(/\$\d|\bhourly rate\b|\bwage\b/i);
 
@@ -2292,8 +2292,8 @@ describe('employee phone clock UI', () => {
 
     // Partial choice (site only) blocks submit and clears when category is chosen.
     await userEvent.selectOptions(within(recoveryCard).getByLabelText('Recovery work site'), '101');
-    await userEvent.type(within(recoveryCard).getByLabelText(/Reason for recovery/i), 'Phone died on site');
-    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.type(within(recoveryCard).getByLabelText(/What happened/i), 'Phone died on site');
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save missed time/i }));
     expect(submitted).toHaveLength(0);
     expect(within(recoveryCard).getAllByText(/Choose both a work site and a work category/).length).toBeGreaterThanOrEqual(1);
 
@@ -2306,7 +2306,7 @@ describe('employee phone clock UI', () => {
     fireEvent.change(within(recoveryCard).getByLabelText('Break 1 end date'), { target: { value: '2026-12-05' } });
     fireEvent.change(within(recoveryCard).getByLabelText('Break 1 start time'), { target: { value: '07:45' } });
     fireEvent.change(within(recoveryCard).getByLabelText('Break 1 end time'), { target: { value: '08:00' } });
-    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save missed time/i }));
     expect(within(recoveryCard).getByText('Break 1 must fall within the shift window.')).toBeTruthy();
     expect(submitted).toHaveLength(0);
 
@@ -2321,7 +2321,7 @@ describe('employee phone clock UI', () => {
     fireEvent.change(within(recoveryCard).getByLabelText('Break 2 end date'), { target: { value: '2026-12-05' } });
     fireEvent.change(within(recoveryCard).getByLabelText('Break 2 start time'), { target: { value: '12:30' } });
     fireEvent.change(within(recoveryCard).getByLabelText('Break 2 end time'), { target: { value: '12:00' } });
-    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save missed time/i }));
     expect(within(recoveryCard).getByText('Break 2 must end after it starts.')).toBeTruthy();
     expect(submitted).toHaveLength(0);
 
@@ -2335,7 +2335,7 @@ describe('employee phone clock UI', () => {
     await userEvent.click(within(recoveryCard).getByRole('button', { name: 'Remove break 3' }));
     expect(within(recoveryCard).queryByLabelText('Break 3 type')).toBeNull();
 
-    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save missed time/i }));
     await waitFor(() => expect(submitted).toHaveLength(1));
     expect(submitted[0]).toMatchObject({
       recovery_kind: 'outage_shift',
@@ -2416,20 +2416,20 @@ describe('employee phone clock UI', () => {
     }));
 
     render(<EmployeeApp />);
-    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /Add missed time/i }));
 
-    const recoveryCard = screen.getByRole('region', { name: 'Manual time recovery' });
+    const recoveryCard = screen.getByRole('region', { name: 'Fix a missed punch' });
     // Single eligible site is auto-selected; multi-category starts blank.
     expect((within(recoveryCard).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('101');
     expect((within(recoveryCard).getByLabelText('Recovery work category') as HTMLSelectElement).value).toBe('');
 
     // Switching to missed_clock_out hides work choice & breaks pickers and does not send site_id/work_category_id/breaks.
-    await userEvent.selectOptions(within(recoveryCard).getByLabelText(/Recovery type/i), 'missed_clock_out');
+    await userEvent.selectOptions(within(recoveryCard).getByLabelText(/What to fix/i), 'missed_clock_out');
     expect(within(recoveryCard).queryByLabelText('Recovery work site')).toBeNull();
     expect(within(recoveryCard).getByText('Recorded at clock-in: Main Hangar · Flight Hours')).toBeTruthy();
 
-    await userEvent.type(within(recoveryCard).getByLabelText(/Reason for recovery/i), 'Forgot to clock out');
-    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.type(within(recoveryCard).getByLabelText(/What happened/i), 'Forgot to clock out');
+    await userEvent.click(within(recoveryCard).getByRole('button', { name: /Save missed time/i }));
     await waitFor(() => expect(submitted).toHaveLength(1));
     expect(submitted[0]).toMatchObject({ recovery_kind: 'missed_clock_out', shift_id: '1210' });
     expect(submitted[0]).not.toHaveProperty('site_id');
@@ -2495,8 +2495,8 @@ describe('employee phone clock UI', () => {
     }));
 
     render(<EmployeeApp />);
-    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
-    const card = screen.getByRole('region', { name: 'Manual time recovery' });
+    await userEvent.click(await screen.findByRole('button', { name: /Add missed time/i }));
+    const card = screen.getByRole('region', { name: 'Fix a missed punch' });
 
     // Today's date (2026-12-06) initially resolves v5 (North Ramp / Admin Duties).
     expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('102');
@@ -2511,8 +2511,8 @@ describe('employee phone clock UI', () => {
     expect(Array.from(catSelect.options).map((o) => o.text)).toEqual(['No work category selected', 'Flight Hours']);
     await userEvent.selectOptions(siteSelect, '101');
     await userEvent.selectOptions(catSelect, '201');
-    await userEvent.type(within(card).getByLabelText(/Reason for recovery/i), 'Yesterday outage');
-    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.type(within(card).getByLabelText(/What happened/i), 'Yesterday outage');
+    await userEvent.click(within(card).getByRole('button', { name: /Save missed time/i }));
 
     await waitFor(() => expect(submitted).toHaveLength(1));
     expect(submitted[0]).toMatchObject({
@@ -2522,8 +2522,8 @@ describe('employee phone clock UI', () => {
     });
 
     // Reopen and enter a date before v4 (2026-11-20) -> shows clear untagged notice and omits site/category/version.
-    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
-    const card2 = screen.getByRole('region', { name: 'Manual time recovery' });
+    await userEvent.click(await screen.findByRole('button', { name: /Add missed time/i }));
+    const card2 = screen.getByRole('region', { name: 'Fix a missed punch' });
     fireEvent.change(within(card2).getByLabelText(/Clock-in date/i), { target: { value: '2026-11-20' } });
     fireEvent.change(within(card2).getByLabelText(/Clock-out date/i), { target: { value: '2026-11-20' } });
     expect(within(card2).getByTestId('recovery-no-assignment-for-date').textContent).toContain(
@@ -2533,8 +2533,8 @@ describe('employee phone clock UI', () => {
     // The job and site that were filled in are not dropped quietly: the worker confirms going without.
     expect(within(card2).getByTestId('recovery-choices-refresh-warning').textContent).toContain("aren't listed for that date");
     await userEvent.click(within(card2).getByRole('button', { name: /Continue without site & category/i }));
-    await userEvent.type(within(card2).getByLabelText(/Reason for recovery/i), 'Older untagged shift');
-    await userEvent.click(within(card2).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.type(within(card2).getByLabelText(/What happened/i), 'Older untagged shift');
+    await userEvent.click(within(card2).getByRole('button', { name: /Save missed time/i }));
 
     await waitFor(() => expect(submitted).toHaveLength(2));
     expect(submitted[1]).not.toHaveProperty('site_id');
@@ -2607,12 +2607,12 @@ describe('employee phone clock UI', () => {
     }));
 
     render(<EmployeeApp />);
-    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
-    const card = screen.getByRole('region', { name: 'Manual time recovery' });
+    await userEvent.click(await screen.findByRole('button', { name: /Add missed time/i }));
+    const card = screen.getByRole('region', { name: 'Fix a missed punch' });
 
     await userEvent.selectOptions(within(card).getByLabelText('Recovery work site'), '101');
     fireEvent.change(within(card).getByLabelText(/Clock-out time/i), { target: { value: '12:00' } });
-    await userEvent.type(within(card).getByLabelText(/Reason for recovery/i), 'Confirmed untagged');
+    await userEvent.type(within(card).getByLabelText(/What happened/i), 'Confirmed untagged');
 
     // Trigger background refresh via Reload list -> Site 101 vanishes, leaving only Site 102.
     await userEvent.click(screen.getByRole('button', { name: /Reload list/i }));
@@ -2629,13 +2629,13 @@ describe('employee phone clock UI', () => {
     expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
 
     // Submitting without confirming is blocked.
-    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(within(card).getByRole('button', { name: /Save missed time/i }));
     expect(submitted).toHaveLength(0);
 
     // Explicit "Continue without site & category" clears the warning and allows untagged submission.
     await userEvent.click(within(card).getByRole('button', { name: /Continue without site & category/i }));
     expect(within(card).queryByTestId('recovery-choices-refresh-warning')).toBeNull();
-    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(within(card).getByRole('button', { name: /Save missed time/i }));
     await waitFor(() => expect(submitted).toHaveLength(1));
     expect(submitted[0]).not.toHaveProperty('site_id');
     expect(submitted[0]).not.toHaveProperty('work_category_id');
@@ -2706,13 +2706,13 @@ describe('employee phone clock UI', () => {
     }));
 
     render(<EmployeeApp />);
-    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
-    const card = screen.getByRole('region', { name: 'Manual time recovery' });
+    await userEvent.click(await screen.findByRole('button', { name: /Add missed time/i }));
+    const card = screen.getByRole('region', { name: 'Fix a missed punch' });
 
     expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('101');
     await userEvent.selectOptions(within(card).getByLabelText('Recovery work category'), '201');
     fireEvent.change(within(card).getByLabelText(/Clock-out time/i), { target: { value: '12:00' } });
-    await userEvent.type(within(card).getByLabelText(/Reason for recovery/i), 'Reconfirmed category');
+    await userEvent.type(within(card).getByLabelText(/What happened/i), 'Reconfirmed category');
 
     // Background refresh removes Category 201 (leaving only 202), while Site 101 remains valid.
     await userEvent.click(screen.getByRole('button', { name: /Reload list/i }));
@@ -2726,13 +2726,13 @@ describe('employee phone clock UI', () => {
     fireEvent.change(within(card).getByLabelText(/Clock-in time/i), { target: { value: '08:01' } });
     expect((within(card).getByLabelText('Recovery work category') as HTMLSelectElement).value).toBe('');
     expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
-    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(within(card).getByRole('button', { name: /Save missed time/i }));
     expect(submitted).toHaveLength(0);
 
     // Explicitly selecting Category 202 clears warning and submits cleanly.
     await userEvent.selectOptions(within(card).getByLabelText('Recovery work category'), '202');
     expect(within(card).queryByTestId('recovery-choices-refresh-warning')).toBeNull();
-    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(within(card).getByRole('button', { name: /Save missed time/i }));
     await waitFor(() => expect(submitted).toHaveLength(1));
     expect(submitted[0]).toMatchObject({ site_id: '101', work_category_id: '202', assignment_version: 5 });
   });
@@ -2811,15 +2811,15 @@ describe('employee phone clock UI', () => {
     }));
 
     render(<EmployeeApp />);
-    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
-    const card = screen.getByRole('region', { name: 'Manual time recovery' });
+    await userEvent.click(await screen.findByRole('button', { name: /Add missed time/i }));
+    const card = screen.getByRole('region', { name: 'Fix a missed punch' });
 
     // Move to yesterday (historical v4) and pick Site 101 + Category 201.
     fireEvent.change(within(card).getByLabelText(/Clock-in date/i), { target: { value: '2026-12-05' } });
     fireEvent.change(within(card).getByLabelText(/Clock-out date/i), { target: { value: '2026-12-05' } });
     await userEvent.selectOptions(within(card).getByLabelText('Recovery work site'), '101');
     await userEvent.selectOptions(within(card).getByLabelText('Recovery work category'), '201');
-    await userEvent.type(within(card).getByLabelText(/Reason for recovery/i), 'Historical retype check');
+    await userEvent.type(within(card).getByLabelText(/What happened/i), 'Historical retype check');
 
     // Background refresh removes Site 101 from v4 (leaving only Site 103).
     await userEvent.click(screen.getByRole('button', { name: /Reload list/i }));
@@ -2837,13 +2837,13 @@ describe('employee phone clock UI', () => {
     // Warning must stay visible, Site 103 must NOT be auto-selected, and submission stays blocked!
     expect((within(card).getByLabelText('Recovery work site') as HTMLSelectElement).value).toBe('');
     expect(within(card).getByTestId('recovery-choices-refresh-warning')).toBeTruthy();
-    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(within(card).getByRole('button', { name: /Save missed time/i }));
     expect(submitted).toHaveLength(0);
 
     // Explicitly selecting Site 103 resolves warning and submits cleanly with historical v4.
     await userEvent.selectOptions(within(card).getByLabelText('Recovery work site'), '103');
     expect(within(card).queryByTestId('recovery-choices-refresh-warning')).toBeNull();
-    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(within(card).getByRole('button', { name: /Save missed time/i }));
     await waitFor(() => expect(submitted).toHaveLength(1));
     expect(submitted[0]).toMatchObject({ site_id: '103', work_category_id: '201', assignment_version: 4 });
   });
@@ -2886,15 +2886,15 @@ describe('employee phone clock UI', () => {
     }));
 
     render(<EmployeeApp />);
-    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
-    const card = screen.getByRole('region', { name: 'Manual time recovery' });
+    await userEvent.click(await screen.findByRole('button', { name: /Add missed time/i }));
+    const card = screen.getByRole('region', { name: 'Fix a missed punch' });
 
     // Overnight shift: Dec 5 22:00 -> Dec 6 06:00.
     fireEvent.change(within(card).getByLabelText(/Clock-in date/i), { target: { value: '2026-12-05' } });
     fireEvent.change(within(card).getByLabelText(/Clock-in time/i), { target: { value: '22:00' } });
     fireEvent.change(within(card).getByLabelText(/Clock-out date/i), { target: { value: '2026-12-06' } });
     fireEvent.change(within(card).getByLabelText(/Clock-out time/i), { target: { value: '06:00' } });
-    await userEvent.type(within(card).getByLabelText(/Reason for recovery/i), 'Overnight coverage');
+    await userEvent.type(within(card).getByLabelText(/What happened/i), 'Overnight coverage');
 
     // Test 10-break boundary.
     const addBreakBtn = within(card).getByRole('button', { name: /Add break/i }) as HTMLButtonElement;
@@ -2920,14 +2920,14 @@ describe('employee phone clock UI', () => {
     fireEvent.change(within(card).getByLabelText('Break 2 end date'), { target: { value: '2026-12-06' } });
     fireEvent.change(within(card).getByLabelText('Break 2 end time'), { target: { value: '00:20' } });
 
-    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(within(card).getByRole('button', { name: /Save missed time/i }));
     expect(within(card).getByText('Breaks cannot overlap each other.')).toBeTruthy();
     expect(submitted).toHaveLength(0);
 
     // Fix Break 2 after Break 1 -> succeeds; verify on_duty_meal omits fully_relieved.
     fireEvent.change(within(card).getByLabelText('Break 2 start time'), { target: { value: '02:00' } });
     fireEvent.change(within(card).getByLabelText('Break 2 end time'), { target: { value: '02:15' } });
-    await userEvent.click(within(card).getByRole('button', { name: /Save recovered time/i }));
+    await userEvent.click(within(card).getByRole('button', { name: /Save missed time/i }));
 
     await waitFor(() => expect(submitted).toHaveLength(1));
     expect(submitted[0]?.breaks).toEqual([

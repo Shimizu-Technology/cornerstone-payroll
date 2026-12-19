@@ -168,9 +168,9 @@ describe('phone clock site location rules', () => {
     expect(sent[0].location).toEqual({ status: 'refused' });
 
     await userEvent.click(within(status).getByRole('button', { name: 'Record the time I worked' }));
-    const source = await screen.findByRole('combobox', { name: 'Source' });
+    const source = await screen.findByRole('combobox', { name: 'Why it was missed' });
     expect((source as HTMLSelectElement).value).toBe('location_blocked');
-    expect(screen.getByRole('button', { name: 'Save recovered time' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Save missed time' })).toBeTruthy();
   });
 
   it('links from the home card to the clock screen with recovery ready', async () => {
@@ -183,7 +183,7 @@ describe('phone clock site location rules', () => {
     expect(await within(card).findByText(/You're not at your work site/)).toBeTruthy();
 
     await userEvent.click(within(card).getByRole('link', { name: 'Record the time I worked' }));
-    const source = await screen.findByRole('combobox', { name: 'Source' });
+    const source = await screen.findByRole('combobox', { name: 'Why it was missed' });
     expect((source as HTMLSelectElement).value).toBe('location_blocked');
   });
 
@@ -408,8 +408,8 @@ describe('phone clock site location rules', () => {
 
     render(<EmployeeApp />);
     const status = (await screen.findByRole('heading', { name: 'Current status' })).closest('section')!;
-    await userEvent.click(await screen.findByRole('button', { name: /Recover missed punch or outage/i }));
-    await userEvent.type(await screen.findByLabelText(/Reason for recovery/i), 'Draft reason that must survive reload');
+    await userEvent.click(await screen.findByRole('button', { name: /Add missed time/i }));
+    await userEvent.type(await screen.findByLabelText(/What happened/i), 'Draft reason that must survive reload');
     fireEvent.change(screen.getByLabelText(/Clock-in time/i), { target: { value: '06:15' } });
     fireEvent.change(screen.getByLabelText(/Clock-out time/i), { target: { value: '14:45' } });
 
@@ -417,7 +417,7 @@ describe('phone clock site location rules', () => {
     await userEvent.click(within(status).getByRole('button', { name: 'Clock in' }));
     expect(await within(status).findByText(/Your employer needs your location to clock in/)).toBeTruthy();
 
-    expect((await screen.findByLabelText(/Reason for recovery/i) as HTMLTextAreaElement).value).toBe('Draft reason that must survive reload');
+    expect((await screen.findByLabelText(/What happened/i) as HTMLTextAreaElement).value).toBe('Draft reason that must survive reload');
     expect((screen.getByLabelText(/Clock-in time/i) as HTMLInputElement).value).toBe('06:15');
     expect((screen.getByLabelText(/Clock-out time/i) as HTMLInputElement).value).toBe('14:45');
   });
@@ -457,13 +457,13 @@ describe('phone clock site location rules', () => {
     const status = (await screen.findByRole('heading', { name: 'Current status' })).closest('section')!;
     await userEvent.click(await within(status).findByRole('button', { name: 'Clock in' }));
     await userEvent.click(await within(status).findByRole('button', { name: 'Record the time I worked' }));
-    await userEvent.type(await screen.findByLabelText(/Reason for recovery/i), 'Location was off at the dock');
+    await userEvent.type(await screen.findByLabelText(/What happened/i), 'Location was off at the dock');
     fireEvent.change(screen.getByLabelText(/Clock-in time/i), { target: { value: '05:00' } });
     fireEvent.change(screen.getByLabelText(/Clock-out time/i), { target: { value: '07:00' } });
-    await userEvent.click(screen.getByRole('button', { name: 'Save recovered time' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save missed time' }));
 
-    expect(await screen.findByText(/Manual recovery saved/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Save recovered time' })).toBeNull();
-    expect(screen.getByRole('button', { name: /Recover missed punch or outage/i })).toBeTruthy();
+    expect(await screen.findByText(/Missed time saved/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save missed time' })).toBeNull();
+    expect(screen.getByRole('button', { name: /Add missed time/i })).toBeTruthy();
   });
 });

@@ -17,6 +17,7 @@ import {
 } from '../kiosk-api';
 import { initialModel, kioskReducer, screenKey, workerState, type KioskModel, type Session } from './state';
 import {
+  canStopEarlier,
   ceilIsoMinute,
   ceilMinute,
   floorMinute,
@@ -512,7 +513,7 @@ describe('I stopped earlier (AP-2b)', () => {
       allowed_work_categories: [{ id: '40', name: 'Line cook' }, { id: '41', name: 'Prep' }],
       work_switch: { current_work_category: { id: '40', name: 'Line cook' }, segment_started_at: '2026-12-07T08:00:00+10:00', min_segment_seconds: 60 },
     } as Partial<KioskWorker>],
-  ])('on a phone with %s, stays reachable from band B beside Exit, clear of band A', async (_name, over) => {
+  ])('on a phone with %s, stays paired with Clock out on its row, clear of Exit', async (_name, over) => {
     window.matchMedia = ((query: string) => ({
       matches: query.includes('max-width: 599px') && !query.includes('max-height'), media: query,
       addEventListener: () => undefined, removeEventListener: () => undefined,
@@ -520,11 +521,35 @@ describe('I stopped earlier (AP-2b)', () => {
     await boot(session(over));
     const entry = q('[data-kiosk-action="stoppedEarlier"]');
     expect(entry).toBeTruthy();
-    expect(entry?.closest('[data-band="B"] .k-slot-l')).toBeTruthy();
-    expect(entry?.closest('[data-band="A"]')).toBeNull();
-    expect(entry?.closest('[data-kiosk-zone="info"]')).toBeNull();
+    expect(entry?.previousElementSibling?.getAttribute('data-kiosk-action')).toBe('clockOut');
+    expect(entry?.closest('.k-out-pair')).toBeTruthy();
+    expect(entry?.closest('[data-band="B"]')).toBeNull();
     await openFromWorker();
     expect(heading()).toBe('When did you stop working?');
+  });
+
+  it('sits with Clock out while working, and with the go-home button on a break', async () => {
+    await boot(session());
+    expect(q('[data-kiosk-action="stoppedEarlier"]')?.previousElementSibling?.getAttribute('data-kiosk-action')).toBe('clockOut');
+    cleanup();
+    await boot(onLunch());
+    expect(q('[data-kiosk-action="stoppedEarlier"]')?.previousElementSibling?.getAttribute('data-kiosk-action')).toBe('endBreakOut');
+  });
+
+  it('is offered only once there is an earlier minute to pick', () => {
+    const worker = session().worker;
+    const at = (iso: string): KioskWorker => ({ ...worker, stop_earlier: { earliest_stop_at: iso } });
+    const now = Date.parse('2026-12-07T09:00:40+10:00');
+    expect(canStopEarlier(at('2026-12-07T09:00:05+10:00'), now)).toBe(false);
+    expect(canStopEarlier(at('2026-12-07T08:59:05+10:00'), now)).toBe(false);
+    expect(canStopEarlier(at('2026-12-07T08:58:05+10:00'), now)).toBe(true);
+    expect(canStopEarlier(worker, null)).toBe(false);
+  });
+
+  it('is left off the actions right after a job change', async () => {
+    await boot(session({ stop_earlier: { earliest_stop_at: NOW } }));
+    expect(q('[data-kiosk-action="clockOut"]')).toBeTruthy();
+    expect(q('[data-kiosk-action="stoppedEarlier"]')).toBeNull();
   });
 
   it('is not offered to a worker who is clocked out', async () => {

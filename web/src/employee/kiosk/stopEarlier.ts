@@ -59,6 +59,12 @@ export function stopEarlierBounds(worker: KioskWorker, serverNow: number | null)
   };
 }
 
+/** Whether at least one minute before now could be picked: right after a clock-in or a job change none can. */
+export function canStopEarlier(worker: KioskWorker, serverNow: number | null): boolean {
+  const bounds = stopEarlierBounds(worker, serverNow);
+  return bounds !== null && (bounds.breakMin ?? bounds.stopMin) < bounds.max;
+}
+
 /** One tap: moves by the step, stopping at the bound rather than refusing. */
 export function stepTime(value: number, deltaMinutes: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value + deltaMinutes * MINUTE_MS));

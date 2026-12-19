@@ -24,6 +24,8 @@ export function Frame({
   siteName,
   deviceName,
   onNotMe,
+  onManager,
+  managerHidden = false,
   children,
 }: {
   variant: FrameVariant;
@@ -31,6 +33,10 @@ export function Frame({
   siteName?: string | null;
   deviceName?: string | null;
   onNotMe?: () => void;
+  /** The manager's device control, on the PIN screen only: out of the worker's column, in the header. */
+  onManager?: () => void;
+  /** While a worker is entering a PIN the control steps aside and keeps its space. */
+  managerHidden?: boolean;
   children: ReactNode;
 }): ReactElement {
   const brand = useBrand();
@@ -73,6 +79,18 @@ export function Frame({
             onClick={onNotMe}
           >
             <Icon name="x" /> {t('hdr.notMe')}
+          </button>
+        ) : onManager ? (
+          // On the left of the header, clear of where This isn't me was on the worker's screen (4.22).
+          <button
+            type="button"
+            className={`k-btn k-btn-small k-hdr-mgr${managerHidden ? ' k-hdr-mgr-hidden' : ''}`}
+            data-kiosk-device-switch=""
+            aria-label={t('idle.switchDevice')}
+            disabled={managerHidden}
+            onClick={onManager}
+          >
+            <Icon name="tablet" /> <span className="k-hdr-mgr-label">{t('idle.switchMenu')}</span>
           </button>
         ) : null}
       </header>
