@@ -39,7 +39,7 @@ module W9Notifications
       if message_id.present? && invite.persisted?
         EmployeeDocuments::NoticeDeliveryEvent.reconcile!(message_id)
         invite.reload
-        return invite.delivery_status.to_sym if EmployeeW9Invite::PROVIDER_DELIVERY_STATUSES.include?(invite.delivery_status)
+        return invite.delivery_status.to_sym if invite.delivery_status != "sent"
       end
       status
     end
@@ -133,7 +133,7 @@ module W9Notifications
       return unless invite.persisted?
 
       invite.with_lock do
-        next if EmployeeW9Invite::PROVIDER_DELIVERY_STATUSES.include?(invite.delivery_status)
+        next if EmailProviderEvent::DELIVERY_STATUSES.include?(invite.delivery_status)
 
         attrs = { delivery_status: status.to_s, delivery_status_at: Time.current }
         attrs[:provider_message_id] = message_id if message_id.present?

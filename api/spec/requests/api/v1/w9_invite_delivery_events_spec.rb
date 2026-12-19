@@ -183,16 +183,59 @@ RSpec.describe "W-9 invite email delivery status and bounce handling", type: :re
       expect(audit.to_json).not_to include(contractor.email)
     end
 
-    it "records email.failed and email.suppressed as bounced" do
-      %w[email.failed email.suppressed].each_with_index do |event_type, idx|
-        worker = create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
-          email: "worker-#{idx}@example.test", ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN, w9_on_file: false)
-        invite = send_w9_invite!(message_id: "re_w9_fail_#{idx}", target_contractor: worker).invite
+    it "records email.suppressed as bounced (blocking) and email.failed as failed (non-blocking)" do
+      suppressed_worker = create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+        email: "worker-suppressed@example.test", ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN, w9_on_file: false)
+      suppressed_invite = send_w9_invite!(message_id: "re_w9_suppressed", target_contractor: suppressed_worker).invite
 
-        deliver_event(event_type, email_id: "re_w9_fail_#{idx}")
-        expect(response).to have_http_status(:no_content)
-        expect(reload_invite(invite).delivery_status).to eq("bounced")
-      end
+      deliver_event("email.suppressed", email_id: "re_w9_suppressed")
+      expect(response).to have_http_status(:no_content)
+      expect(reload_invite(suppressed_invite)).to have_attributes(delivery_status: "bounced", delivery_blocked?: true)
+
+      failed_worker = create(:employee, company: company, employment_type: "contractor", contractor_type: "individual",
+        email: "worker-failed@example.test", ssn_encrypted: W9SpecHelpers::SYNTHETIC_SSN_NEW, w9_on_file: false)
+      failed_invite = send_w9_invite!(message_id: "re_w9_failed", target_contractor: failed_worker).invite
+
+      deliver_event("email.failed", email_id: "re_w9_failed")
+      expect(response).to have_http_status(:no_content)
+      expect(reload_invite(failed_invite)).to have_attributes(delivery_status: "failed", delivery_blocked?: false)
+
+      # Resending after a Resend-side email.failed event is allowed.
+      allow(PortalNotifications::Transport).to receive(:deliver).and_return({ "id" => "re_w9_after_failed" })
+      post "/api/v1/admin/employees/#{failed_worker.id}/w9/invites",
+        params: { recipient_email: failed_worker.email, email_binding_confirmed: true },
+        headers: auth_headers(admin), as: :json
+      expect(response).to have_http_status(:created)
+    end
+
+    it "shows a transient bounce without permanently blocking resends and lets a newer provider event supersede it" do
+      invite = send_w9_invite!(message_id: "re_w9_transient").invite
+      first_at = Time.current.utc.change(usec: 0)
+
+      deliver_event("email.bounced", email_id: "re_w9_transient",
+        bounce: { type: "Transient", subType: "MailboxFull" }, created_at: first_at.iso8601)
+      expect(response).to have_http_status(:no_content)
+      expect(reload_invite(invite)).to have_attributes(
+        delivery_status: "bounced",
+        bounce_type: "Transient",
+        delivery_blocked?: false
+      )
+
+      get "/api/v1/admin/employees/#{contractor.id}/w9", headers: auth_headers(admin)
+      expect(response.parsed_body.fetch("data")).to include("delivery_blocked" => false, "can_invite" => true)
+      expect(response.parsed_body.dig("data", "invites", 0, "blocks_current_email")).to be(false)
+
+      # A newer delivery event after a transient bounce updates the status cleanly.
+      deliver_event("email.delivered", email_id: "re_w9_transient", created_at: (first_at + 1.minute).iso8601)
+      expect(response).to have_http_status(:no_content)
+      expect(reload_invite(invite).delivery_status).to eq("delivered")
+
+      # Resending after a transient bounce is allowed.
+      allow(PortalNotifications::Transport).to receive(:deliver).and_return({ "id" => "re_w9_after_transient" })
+      post "/api/v1/admin/employees/#{contractor.id}/w9/invites",
+        params: { recipient_email: contractor.email, email_binding_confirmed: true },
+        headers: auth_headers(admin), as: :json
+      expect(response).to have_http_status(:created)
     end
 
     it "records complained, keeps it final, and audits without email" do
@@ -311,7 +354,8 @@ RSpec.describe "W-9 invite email delivery status and bounce handling", type: :re
         expect(data.fetch("invites").first).to include(
           "id" => invite.id,
           "delivery_status" => "bounced",
-          "bounce_type" => "Permanent"
+          "bounce_type" => "Permanent",
+          "blocks_current_email" => true
         )
         expect(data.fetch("invites").first["delivery_status_at"]).to be_present
       end
@@ -342,6 +386,16 @@ RSpec.describe "W-9 invite email delivery status and bounce handling", type: :re
       end).to eq(:skipped)
       expect(post_bounce_sends).to eq(0)
 
+      # A case-only or whitespace-only email update does NOT lift the bounce block.
+      TenantScope.with_company(company.id) do
+        contractor.update!(email: "  CONTRACTOR.ONE@EXAMPLE.TEST  ")
+      end
+      post "/api/v1/admin/employees/#{contractor.id}/w9/invites",
+        params: { recipient_email: "CONTRACTOR.ONE@EXAMPLE.TEST", email_binding_confirmed: true },
+        headers: auth_headers(admin), as: :json
+      expect(response).to have_http_status(:unprocessable_content)
+      expect(response.parsed_body["code"]).to eq("recipient_delivery_blocked")
+
       # Changing the contractor's email lifts the block for the new address.
       TenantScope.with_company(company.id) do
         contractor.update!(email: "contractor.updated@example.test")
@@ -354,6 +408,7 @@ RSpec.describe "W-9 invite email delivery status and bounce handling", type: :re
         "delivery_blocked_status" => nil,
         "can_invite" => true
       )
+      expect(response.parsed_body.dig("data", "invites", 0, "blocks_current_email")).to be(false)
 
       allow(PortalNotifications::Transport).to receive(:deliver).and_return({ "id" => "re_w9_after_change" })
       post "/api/v1/client/employees/#{contractor.id}/w9/invites",

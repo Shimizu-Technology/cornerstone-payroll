@@ -304,11 +304,15 @@ export function ContractorW9Section({
               <h4 className="text-sm font-semibold text-neutral-900">Recent W-9 invites</h4>
               <ul className="divide-y divide-neutral-200 rounded-xl border border-neutral-200">
                 {overview.invites.map((invite) => {
-                  const blocked = invite.delivery_status === 'bounced' || invite.delivery_status === 'complained';
+                  const blocksCurrentEmail = Boolean(invite.blocks_current_email);
+                  const sentLike = Boolean(
+                    invite.delivery_status
+                    && ['sent', 'delivered', 'delayed', 'bounced', 'complained'].includes(invite.delivery_status),
+                  );
                   const hasProviderUpdate = Boolean(
                     invite.delivery_status_at
                     && invite.delivery_status
-                    && ['delivered', 'delayed', 'bounced', 'complained'].includes(invite.delivery_status),
+                    && ['delivered', 'delayed', 'bounced', 'complained', 'failed'].includes(invite.delivery_status),
                   );
                   return (
                     <li key={invite.id} className="space-y-1.5 p-3 text-sm">
@@ -322,13 +326,13 @@ export function ContractorW9Section({
                         </Badge>
                       </div>
                       <p className="text-xs text-neutral-600">
-                        Sent {formatDate(invite.created_at)}
+                        {sentLike ? 'Sent' : 'Created'} {formatDate(invite.created_at)}
                         {invite.status === 'pending' ? ` · Expires ${formatDate(invite.expires_at)}` : ''}
                         {invite.status === 'completed' && invite.completed_at ? ` · Signed ${formatDate(invite.completed_at)}` : ''}
                         {invite.delivery_status === 'bounced' && invite.bounce_type ? ` · ${invite.bounce_type} bounce` : ''}
                         {hasProviderUpdate && invite.delivery_status_at ? ` · Updated ${formatDate(invite.delivery_status_at)}` : ''}
                       </p>
-                      {blocked && (
+                      {blocksCurrentEmail && (
                         <p className="text-xs font-medium text-danger-700">
                           Fix email address in contractor profile to resend.
                         </p>

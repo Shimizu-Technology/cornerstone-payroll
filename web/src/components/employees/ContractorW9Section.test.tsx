@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { contractorW9Api, type ContractorW9Overview } from '@/services/w9-digital';
@@ -61,7 +62,7 @@ describe('ContractorW9Section', () => {
   });
 
   it.each(['staff', 'client'] as const)(
-    'shows delivered, delayed, bounced, and complained invite statuses for %s users',
+    'shows delivered, delayed, bounced, complained, and failed invite statuses for %s users and scopes the fix-email hint to current blockers',
     async (audience) => {
       vi.spyOn(contractorW9Api, 'get').mockResolvedValue({
         data: buildOverview({
@@ -77,6 +78,7 @@ describe('ContractorW9Section', () => {
               delivery_status: 'delivered',
               delivery_status_at: '2026-12-18T01:00:00Z',
               bounce_type: null,
+              blocks_current_email: false,
               created_at: '2026-12-18T00:00:00Z',
             },
             {
@@ -90,11 +92,12 @@ describe('ContractorW9Section', () => {
               delivery_status: 'delayed',
               delivery_status_at: '2026-12-17T01:00:00Z',
               bounce_type: null,
+              blocks_current_email: false,
               created_at: '2026-12-17T00:00:00Z',
             },
             {
               id: 12,
-              status: 'revoked',
+              status: 'pending',
               masked_email: 'c***3@example.test',
               email_binding_confirmed_at: '2026-12-16T00:00:00Z',
               expires_at: '2026-12-30T00:00:00Z',
@@ -103,12 +106,13 @@ describe('ContractorW9Section', () => {
               delivery_status: 'bounced',
               delivery_status_at: '2026-12-16T01:00:00Z',
               bounce_type: 'Permanent',
+              blocks_current_email: true,
               created_at: '2026-12-16T00:00:00Z',
             },
             {
               id: 13,
               status: 'revoked',
-              masked_email: 'c***4@example.test',
+              masked_email: 'o***d@example.test',
               email_binding_confirmed_at: '2026-12-15T00:00:00Z',
               expires_at: '2026-12-29T00:00:00Z',
               completed_at: null,
@@ -116,7 +120,22 @@ describe('ContractorW9Section', () => {
               delivery_status: 'complained',
               delivery_status_at: '2026-12-15T01:00:00Z',
               bounce_type: null,
+              blocks_current_email: false,
               created_at: '2026-12-15T00:00:00Z',
+            },
+            {
+              id: 14,
+              status: 'revoked',
+              masked_email: 'c***5@example.test',
+              email_binding_confirmed_at: '2026-12-14T00:00:00Z',
+              expires_at: '2026-12-28T00:00:00Z',
+              completed_at: null,
+              access_events_count: 1,
+              delivery_status: 'failed',
+              delivery_status_at: '2026-12-14T01:00:00Z',
+              bounce_type: null,
+              blocks_current_email: false,
+              created_at: '2026-12-14T00:00:00Z',
             },
           ],
         }),
@@ -129,8 +148,11 @@ describe('ContractorW9Section', () => {
       expect(screen.getByText('Email · Delivery delayed')).toBeTruthy();
       expect(screen.getByText('Email · Bounced')).toBeTruthy();
       expect(screen.getByText('Email · Marked as spam')).toBeTruthy();
+      expect(screen.getByText('Email · Send failed')).toBeTruthy();
       expect(screen.getByText(/Permanent bounce/)).toBeTruthy();
-      expect(screen.getAllByText('Fix email address in contractor profile to resend.')).toHaveLength(2);
+      expect(screen.getByText(/Created Dec 14, 2026/)).toBeTruthy();
+      // Only the invite with blocks_current_email=true displays the profile fix hint.
+      expect(screen.getAllByText('Fix email address in contractor profile to resend.')).toHaveLength(1);
     },
   );
 
@@ -152,6 +174,7 @@ describe('ContractorW9Section', () => {
           delivery_status: 'bounced',
           delivery_status_at: '2026-12-18T02:00:00Z',
           bounce_type: 'Permanent',
+          blocks_current_email: true,
           created_at: '2026-12-18T01:00:00Z',
         }],
       }),
@@ -183,6 +206,7 @@ describe('ContractorW9Section', () => {
           delivery_status: 'complained',
           delivery_status_at: '2026-12-18T02:00:00Z',
           bounce_type: null,
+          blocks_current_email: true,
           created_at: '2026-12-18T01:00:00Z',
         }],
       }),
@@ -193,6 +217,40 @@ describe('ContractorW9Section', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('A previous W-9 email to this address was marked as spam.');
     expect((screen.getByRole('button', { name: 'Send digital W-9 request' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it.each([
+    ['bounced', 'The W-9 email to c***1@example.test bounced. Update the contractor\'s email address before resending.'],
+    ['complained', 'The W-9 email to c***1@example.test was marked as spam. Update the contractor\'s email address before resending.'],
+    ['failed', 'Digital W-9 request created for c***1@example.test, but the email could not be sent right now.'],
+  ] as const)('shows immediate error feedback when sendInvite returns delivery_status=%s', async (deliveryStatus, expectedMessage) => {
+    const user = userEvent.setup();
+    vi.spyOn(contractorW9Api, 'get').mockResolvedValue({ data: buildOverview() });
+    vi.spyOn(contractorW9Api, 'sendInvite').mockResolvedValue({
+      data: {
+        id: 30,
+        status: 'pending',
+        masked_email: 'c***1@example.test',
+        email_binding_confirmed_at: '2026-12-18T01:00:00Z',
+        expires_at: '2027-01-01T01:00:00Z',
+        completed_at: null,
+        access_events_count: 1,
+        delivery_status: deliveryStatus,
+        delivery_status_at: '2026-12-18T01:00:01Z',
+        bounce_type: deliveryStatus === 'bounced' ? 'Permanent' : null,
+        blocks_current_email: deliveryStatus !== 'failed',
+        created_at: '2026-12-18T01:00:00Z',
+      },
+    });
+
+    render(<MemoryRouter><ContractorW9Section companyId={1} employeeId={1} audience="staff" /></MemoryRouter>);
+
+    const checkbox = await screen.findByRole('checkbox');
+    await user.click(checkbox);
+    await user.click(screen.getByRole('button', { name: 'Send digital W-9 request' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain(expectedMessage);
   });
 
   it('still displays invite delivery status for read-only viewers without the send form', async () => {
@@ -210,6 +268,7 @@ describe('ContractorW9Section', () => {
           delivery_status: 'bounced',
           delivery_status_at: '2026-12-18T02:00:00Z',
           bounce_type: 'Permanent',
+          blocks_current_email: true,
           created_at: '2026-12-18T01:00:00Z',
         }],
       }),

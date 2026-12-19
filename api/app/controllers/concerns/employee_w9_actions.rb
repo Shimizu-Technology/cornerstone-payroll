@@ -158,6 +158,7 @@ module EmployeeW9Actions
       delivery_status: invite.delivery_status,
       delivery_status_at: invite.delivery_status_at&.utc&.iso8601,
       bounce_type: invite.bounce_type,
+      blocks_current_email: invite.delivery_blocked? && EmployeeLinks.same_email?(invite.recipient_email, @contractor.email),
       created_at: invite.created_at.utc.iso8601
     }
   end

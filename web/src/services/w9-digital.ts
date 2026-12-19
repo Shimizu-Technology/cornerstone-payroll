@@ -106,9 +106,10 @@ export interface W9InviteSummary {
   completed_at: string | null;
   access_events_count: number;
   created_at: string;
-  delivery_status?: W9InviteDeliveryStatus | string;
+  delivery_status?: W9InviteDeliveryStatus;
   delivery_status_at?: string | null;
   bounce_type?: string | null;
+  blocks_current_email?: boolean;
   invite_url?: string;
 }
 

@@ -23,6 +23,7 @@ module EmployeeDocuments
       "unknown" => 0, "sent" => 0, "captured" => 0, "skipped" => 0, "failed" => 0,
       "delayed" => 1, "delivered" => 2, "bounced" => 3, "complained" => 3
     }.freeze
+    WEBHOOK_INVITE_STATUSES = %w[delayed delivered bounced complained].freeze
     PROVIDER = "resend"
     SWEEP_LIMIT = 500
 
@@ -136,13 +137,22 @@ module EmployeeDocuments
     end
 
     def apply_w9_invite!(invite, event)
-      status = event.delivery_status
+      status = event.event_type == "email.failed" ? "failed" : event.delivery_status
       return false if invite.delivery_blocked?
-      if EmployeeW9Invite::PROVIDER_DELIVERY_STATUSES.include?(invite.delivery_status) &&
-          invite.delivery_status_at && event.occurred_at < invite.delivery_status_at
+
+      # A transient/soft bounce does not permanently block the address and may
+      # be superseded by a newer provider event (e.g. later delivery or hard bounce).
+      current_is_provider = WEBHOOK_INVITE_STATUSES.include?(invite.delivery_status) ||
+        (invite.delivery_status == "failed" && invite.provider_message_id.present?)
+      if current_is_provider && invite.delivery_status_at && event.occurred_at < invite.delivery_status_at
         return false
       end
-      return false if INVITE_RANK.fetch(status) < INVITE_RANK.fetch(invite.delivery_status)
+
+      unless invite.delivery_status == "bounced" && !invite.delivery_blocked?
+        incoming_rank = status == "failed" ? 2 : INVITE_RANK.fetch(status)
+        current_rank = (invite.delivery_status == "failed" && invite.provider_message_id.present?) ? 2 : INVITE_RANK.fetch(invite.delivery_status)
+        return false if incoming_rank < current_rank
+      end
 
       invite.update!(delivery_status: status, delivery_status_at: event.occurred_at,
         bounce_type: (event.bounce_type if status == "bounced"))

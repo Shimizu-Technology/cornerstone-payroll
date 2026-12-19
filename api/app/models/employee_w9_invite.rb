@@ -5,8 +5,9 @@ class EmployeeW9Invite < ApplicationRecord
 
   STATUSES = %w[pending completed revoked expired].freeze
   DELIVERY_STATUSES = %w[unknown sent captured skipped failed delivered delayed bounced complained].freeze
-  PROVIDER_DELIVERY_STATUSES = EmailProviderEvent::DELIVERY_STATUSES
+  PROVIDER_DELIVERY_STATUSES = %w[delivered delayed bounced complained failed].freeze
   FINAL_DELIVERY_STATUSES = %w[bounced complained].freeze
+  SOFT_BOUNCES = %w[transient soft].freeze
   ACCESS_EVENT_TYPES = %w[invite_sent link_opened otp_sent otp_verified step_viewed signed].freeze
 
   belongs_to :company
@@ -35,6 +36,7 @@ class EmployeeW9Invite < ApplicationRecord
     where(company_id: company_id, employee_id: employee_id)
       .where("LOWER(BTRIM(recipient_email)) = ?", normalized)
       .where(delivery_status: FINAL_DELIVERY_STATUSES)
+      .where("delivery_status <> 'bounced' OR bounce_type IS NULL OR LOWER(BTRIM(bounce_type)) NOT IN (?)", SOFT_BOUNCES)
       .recent_first
       .first
   end
@@ -69,7 +71,10 @@ class EmployeeW9Invite < ApplicationRecord
   end
 
   def delivery_blocked?
-    FINAL_DELIVERY_STATUSES.include?(delivery_status)
+    return true if delivery_status == "complained"
+    return false unless delivery_status == "bounced"
+
+    !SOFT_BOUNCES.include?(bounce_type.to_s.strip.downcase)
   end
 
   def otp_locked_out?
