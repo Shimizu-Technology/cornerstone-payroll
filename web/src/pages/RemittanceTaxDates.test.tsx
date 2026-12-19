@@ -60,7 +60,7 @@ it('labels draft dates, hides acceptance when a firm date exists, and scopes the
     if (url.endsWith('/due_date')) return json(centerBody(7));
     return checksResponse(url);
   });
-  render(<MemoryRouter><ChecksPayments /></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/checks-payments?tab=taxes-owed']}><ChecksPayments /></MemoryRouter>);
   // Bookkeepers look for printer alignment on this page, so it links to their own printer settings.
   expect(screen.getByRole('link', { name: 'Check printing setup' }).getAttribute('href')).toBe('/check-settings');
   const user = userEvent.setup();
@@ -82,7 +82,7 @@ it('labels draft dates, hides acceptance when a firm date exists, and scopes the
 
 it('offers the earlier firm target as the primary federal choice and still offers the statutory date', async () => {
   fetchMock.mockImplementation(async url => url.endsWith('/due_date') ? json(centerBody(7)) : checksResponse(url));
-  render(<MemoryRouter><ChecksPayments /></MemoryRouter>);
+  render(<MemoryRouter initialEntries={['/checks-payments?tab=taxes-owed']}><ChecksPayments /></MemoryRouter>);
   const user = userEvent.setup();
   await user.click(await screen.findByText('Due-date estimates'));
   expect(screen.getByRole('button', { name: 'Use statutory date' })).toBeTruthy();
@@ -97,17 +97,18 @@ it('keeps the new company’s liabilities when date acceptance finishes after sw
   let finish!: (response: Response) => void;
   const saved = new Promise<Response>(resolve => { finish = resolve; });
   fetchMock.mockImplementation(async url => url.endsWith('/due_date') ? saved : checksResponse(url));
-  const view = render(<MemoryRouter><ChecksPayments /></MemoryRouter>);
+  const view = render(<MemoryRouter initialEntries={['/checks-payments?tab=taxes-owed']}><ChecksPayments /></MemoryRouter>);
   const user = userEvent.setup();
   await user.click(await screen.findByText('Due-date estimates'));
   await user.click(screen.getByRole('button', { name: 'Use draft as firm date' }));
   expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/due_date'))).toBe(true);
 
   activeCompanyId = 19;
-  view.rerender(<MemoryRouter><ChecksPayments /></MemoryRouter>);
+  view.rerender(<MemoryRouter initialEntries={['/checks-payments?tab=taxes-owed']}><ChecksPayments /></MemoryRouter>);
   await screen.findAllByText('$19.00');
   await act(async () => finish(json(centerBody(7))));
-  expect(screen.getAllByText('$19.00')).toHaveLength(2);
+  // Still owed, from the server's totals for company 19.
+  expect(screen.getAllByText('$19.00')).toHaveLength(1);
   expect(screen.queryByText('$7.00')).toBeNull();
 });
 

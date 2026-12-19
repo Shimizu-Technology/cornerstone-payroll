@@ -1,8 +1,9 @@
 import { formatGuamDate } from '@/lib/utils';
-import { ACTION_OVERLAY_LAYERS, useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
+import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { createPortal } from 'react-dom';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { X } from 'lucide-react';
 import { controlClassName } from '@/components/ui/field-styles';
 import { Badge } from '@/components/ui/badge';
 import { NumericInput } from '@/components/ui/numeric-input';
@@ -201,16 +202,6 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
     setQuestion(null);
   }, [form]);
 
-  // ESC closes the modal — matches the rest of the panel's modal behaviour.
-  useEffect(() => {
-    if (!check) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) onClose();
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [check, saving, onClose]);
-
   // Track which fields have changed so we can show a clear summary of pending
   // edits and warn loudly when the amount is being changed.
   //
@@ -384,16 +375,17 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
     }
   };
 
-  return createPortal(
-    <div data-scroll-lock className={`fixed inset-0 ${ACTION_OVERLAY_LAYERS.legacyDialog} flex items-center justify-center bg-gray-900/70 p-4`}>
-      <div role="dialog" aria-modal="true" aria-labelledby="non-employee-check-edit-title" className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-        <div className="flex items-start justify-between border-b px-6 py-4">
+  // The app's shared dialog: Escape and the backdrop close it unless a save is running.
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !saving) onClose(); }} dismissOnEscape={!saving}>
+      <DialogContent aria-labelledby="non-employee-check-edit-title" className="flex w-full max-w-2xl flex-col overflow-hidden p-0 sm:p-0">
+        <DialogHeader className="flex-row items-start justify-between space-y-0 border-b px-4 py-4 text-left sm:px-6">
           <div>
-            <h2 id="non-employee-check-edit-title" className="text-lg font-semibold text-gray-900">Edit Check</h2>
-            <p className="mt-1 text-sm text-gray-500">
+            <DialogTitle id="non-employee-check-edit-title" className="text-lg font-semibold text-neutral-900">Edit payment</DialogTitle>
+            <DialogDescription className="mt-1 text-sm text-neutral-600">
               {check.payable_to}
               {check.check_number && ` · #${check.check_number}`}
-            </p>
+            </DialogDescription>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {isFitDeposit && (
                 <Badge className="bg-amber-100 text-amber-800">Auto-generated FIT</Badge>
@@ -406,18 +398,17 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={saving}
-            className="rounded-md p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300"
             aria-label="Close"
           >
-            <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-            </svg>
+            <X className="h-5 w-5" aria-hidden="true" />
           </button>
-        </div>
+        </DialogHeader>
 
-        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-6">
           {isPrinted && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
               This check has been printed. Edits update the record and downstream reports
@@ -677,7 +668,7 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
           </div>
         )}
 
-        <div className="flex flex-col gap-2 border-t bg-gray-50 px-6 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2 border-t bg-neutral-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p className="text-xs text-gray-500">
             All edits are logged with your name and timestamp.
           </p>
@@ -690,9 +681,8 @@ export function NonEmployeeCheckEditModal({ check: openedCheck, onClose, onSaved
             </Button>
           </div>
         </div>
-      </div>
-    </div>,
-    document.body
+      </DialogContent>
+    </Dialog>
   );
 }
 

@@ -154,7 +154,9 @@ class NonEmployeeCheck < ApplicationRecord
   # order, so bulk printing can't deadlock with a check delivery or a
   # renumber. reviewed: id => ReviewedCheckState::Entry for every check, each
   # checked again under its row lock. Returns how many.
-  def self.mark_all_printed!(checks, reviewed: {})
+  # actor: the staff member printing, recorded on each check (as Mark
+  # Printed does), so "who printed" is known for batch and print-run prints.
+  def self.mark_all_printed!(checks, reviewed: {}, actor: nil)
     checks = checks.sort_by(&:id)
     return 0 if checks.empty?
 
@@ -163,7 +165,7 @@ class NonEmployeeCheck < ApplicationRecord
         CheckWriteLock.lock!(company_id: company_id,
           pay_period_ids: checks.select { |check| check.company_id == company_id }.map(&:pay_period_id))
       end
-      checks.each { |check| check.mark_printed!(reviewed: reviewed[check.id]) }
+      checks.each { |check| check.mark_printed!(reviewed: reviewed[check.id], actor:, batch: true) }
       checks.size
     end
   end
@@ -173,7 +175,11 @@ class NonEmployeeCheck < ApplicationRecord
   # a renumber, a cleared number or an edit that lands first is refused (409)
   # instead of certifying a number they never reviewed. Internal callers that
   # print what they just loaded pass nothing.
-  def mark_printed!(reviewed: nil)
+  #
+  # actor: the staff member who printed it. Given, an audit row records who
+  # printed which check, inside the same transaction (the expanded payment
+  # shows it); without one (internal callers) nothing is recorded.
+  def mark_printed!(reviewed: nil, actor: nil, batch: false)
     self.class.transaction do
       ActiveRecord::Base.uncached do
         lock_check_write!
@@ -189,6 +195,7 @@ class NonEmployeeCheck < ApplicationRecord
             printed_at: printed_at || Time.current,
             print_count: print_count + 1
           )
+          record_printed!(actor:, batch:) if actor
         end
       end
     end
@@ -294,6 +301,19 @@ class NonEmployeeCheck < ApplicationRecord
     "pending"
   end
 
+
+  def record_printed!(actor:, batch:)
+    AuditLog.record!(
+      user: actor,
+      company_id:,
+      action: NonEmployeeCheckDetails::PRINTED_ACTION,
+      record_type: "non_employee_checks",
+      record_id: id,
+      subject_name: payable_to,
+      metadata: { check_number:, print_count:, printed_at: printed_at&.iso8601, batch: }
+    )
+  end
+  private :record_printed!
 
   def issued_reservation_with_unresolved_proof?
     paid_at.nil? && payment_method == "check" && RemittanceSettlement.current.unapplied.where(company_id:).naming_payments(id).exists?

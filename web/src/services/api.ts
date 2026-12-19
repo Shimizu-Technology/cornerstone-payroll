@@ -5078,7 +5078,7 @@ export const checksApi = {
 };
 
 export const checkRegisterApi = {
-  get: (params: { from: string; to: string; status?: string }) =>
+  get: (params: { from: string; to: string; status?: string; q?: string; source?: CheckRegisterSourceType; page?: number; per_page?: number }) =>
     api.get<{ check_register: CheckRegister }>('/admin/check_register', params),
   recordEvent: (event: {
     source_type: CheckRegisterSourceType;
@@ -5090,7 +5090,7 @@ export const checkRegisterApi = {
     reason?: string;
     idempotency_key: string;
   }) => api.post<{ event: unknown }>('/admin/check_register/events', { event }),
-  exportCsv: (params: { from: string; to: string; status?: string }) =>
+  exportCsv: (params: { from: string; to: string; status?: string; q?: string; source?: CheckRegisterSourceType }) =>
     api.getBlobWithParams('/admin/check_register/export', params),
 };
 
@@ -7174,8 +7174,21 @@ export const nonEmployeeChecksApi = {
     tax_month?: number;
     from?: string;
     to?: string;
+    q?: string;
+    status?: string;
+    issued_outside_app?: string;
+    page?: number;
+    per_page?: number;
   }) =>
-    api.get<{ non_employee_checks: NonEmployeeCheck[] }>('/admin/non_employee_checks', params),
+    api.get<{
+      non_employee_checks: NonEmployeeCheck[];
+      // Only with page: the count and total of every payment the filters match.
+      summary?: import('@/types').PaymentListSummary;
+      pagination?: import('@/types').ListPagination;
+    }>('/admin/non_employee_checks', params),
+  /** Every payment the same filters match, as CSV (never just one page). */
+  exportCsv: (params: { check_type?: string; active?: string; q?: string; status?: string; issued_outside_app?: string; from?: string; to?: string }) =>
+    api.getBlobWithParams('/admin/non_employee_checks/export', params),
   get: (id: number) =>
     api.get<{ non_employee_check: NonEmployeeCheck }>(`/admin/non_employee_checks/${id}`),
   create: (data: {

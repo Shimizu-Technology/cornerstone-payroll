@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { CheckCatchUpLink } from '@/components/checks/CheckCatchUpLink';
+import { CatchUpMenu, CheckCatchUpLink } from '@/components/checks/CheckCatchUpLink';
 import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 import CheckCatchUp from './CheckCatchUp';
 
@@ -183,7 +183,7 @@ it('uses the saved id and date, requires confirmation and a note and links each 
   change(/Confirmation note/, ' Paper log ');
   request.mockResolvedValueOnce(json({ records: [record] }, 201));
   click('Mark as paid');
-  expect((await screen.findByRole('link', { name: /#005/ })).getAttribute('href')).toBe('/checks-payments?payment=1');
+  expect((await screen.findByRole('link', { name: /#005/ })).getAttribute('href')).toBe('/checks-payments?tab=payments&payment=1');
   const result = screen.getByRole('heading', { level: 2, name: 'Recorded 1 payment as paid' });
   expect(document.activeElement).toBe(result);
   expect(screen.getByRole('status', { name: 'Catch-up result' }).textContent).toContain('Recorded 1 payment as paid');
@@ -287,11 +287,27 @@ it('keeps a reversed catch-up in the history after a reload, marked Reversed', a
   expect(items[1].querySelector('button')).toBeNull();
   expect(screen.getByText(/Reversed catch-ups stay listed/)).toBeTruthy();
   expect(screen.queryByText(/until you change steps or reload/)).toBeNull();
-  for (const link of screen.getAllByRole('link', { name: /#005/ })) expect(link.getAttribute('href')).toBe('/checks-payments?payment=1');
+  for (const link of screen.getAllByRole('link', { name: /#005/ })) expect(link.getAttribute('href')).toBe('/checks-payments?tab=payments&payment=1');
 });
 
 it('says assumed paid dates default to the creation day, not that they cannot go earlier', async () => {
   await openPreview();
   expect(screen.getByText(/Assumed paid dates default to the day each check was created/)).toBeTruthy();
   expect(screen.queryByText(/start on the day/)).toBeNull();
+});
+
+it('puts Catch up past payments under the Payments tab\u2019s More menu, for firm admins only', () => {
+  const view = render(<MemoryRouter><CatchUpMenu /></MemoryRouter>);
+  const more = screen.getByRole('button', { name: 'More' });
+  expect(more.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(more);
+  expect(more.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByRole('menuitem', { name: 'Catch up past payments' }).getAttribute('href')).toBe('/checks-payments/catch-up');
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('menu')).toBeNull();
+  view.unmount();
+
+  allowed = false;
+  render(<MemoryRouter><CatchUpMenu /></MemoryRouter>);
+  expect(screen.queryByRole('button', { name: 'More' })).toBeNull();
 });

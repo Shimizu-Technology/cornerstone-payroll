@@ -2,11 +2,11 @@ import { PaymentReleaseReasonSelect } from '@/components/checks/PaymentReleaseRe
 import { refreshWarning } from '@/components/ui/run-with-feedback';
 import type { PaymentReleaseReason } from '@/types';
 import { formatDate } from '@/lib/display-date';
-import { stagingCsv, stagingFilename } from '../lib/staging';
+import { stagingFilename } from '../lib/staging';
 import { useFeedbackState, ActionFeedback, useFeedback } from '@/components/ui/action-feedback';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { CheckCircle2, Copy, Download, FileText, Printer, Search, Trash2 } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, FileText, Printer, Search, Trash2 } from 'lucide-react';
 import { PdfPreview, type PdfArtifact } from '@/components/documents/PdfPreview';
 import { Header } from '@/components/layout/Header';
 import { Button } from '@/components/ui/button';
@@ -15,23 +15,24 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { NumericInput } from '@/components/ui/numeric-input';
-import { CONTROL_HEIGHT, controlClassName, FIELD_LABEL } from '@/components/ui/field-styles';
+import { FIELD_LABEL } from '@/components/ui/field-styles';
 import { nonEmployeeChecksApi, companiesApi, payrollLiabilityCenterApi, type CompanyDetail, type PaymentSaveOptions } from '@/services/api';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { useCompany } from '@/contexts/CompanyContext';
-import type { NonEmployeeCheck, NonEmployeeCheckType, OutgoingPaymentMethod, PaymentPeriodType, PayrollLiabilityCenter as PayrollLiabilityCenterData, PayrollLiabilityCenterObligation } from '@/types';
+import type { ListPagination, NonEmployeeCheck, NonEmployeeCheckType, OutgoingPaymentMethod, PaymentListSummary, PaymentPeriodType, PayrollLiabilityCenter as PayrollLiabilityCenterData, PayrollLiabilityCenterObligation } from '@/types';
 import { NonEmployeeCheckEditModal } from '@/components/checks/NonEmployeeCheckEditModal';
-import { NonEmployeeCheckHistory } from '@/components/checks/NonEmployeeCheckHistory';
+import { PaymentDetails } from '@/components/checks/PaymentDetails';
+import { PaymentStatusLegend } from '@/components/checks/PaymentStatusLegend';
+import { OUTSIDE_APP, PAYMENT_STATUS, PAYMENT_STATUS_FILTERS, paymentStatusWord } from '@/components/checks/paymentStatus';
 import { VoucherLineItemsEditor } from '@/components/checks/VoucherLineItemsEditor';
 import { normalizeVoucherLineItems, type VoucherLineItemForm } from '@/components/checks/voucherLineItems';
 import { DRT } from '@/lib/constants';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { PayrollLiabilityCenter } from '@/components/payroll/PayrollLiabilityCenter';
-import { CheckCatchUpLink } from '@/components/checks/CheckCatchUpLink';
+import { CatchUpMenu } from '@/components/checks/CheckCatchUpLink';
 import { CheckRegister } from '@/components/checks/CheckRegister';
 import { useScrollToLinkedPayment } from '@/components/checks/useScrollToLinkedPayment';
-import { confirmedByLabel } from '@/pages/check-catch-up/catchUps';
-import { formatDateRange, formatGuamDate } from '@/lib/utils';
+import { cn, formatDateRange } from '@/lib/utils';
 import { guamBusinessDate, guamTaxPeriod } from '@/lib/payrollBusinessDate';
 import { appScroller } from '@/lib/app-scroll';
 import { CheckNumberSuggestionField } from '@/components/checks/CheckNumberSuggestionField';
@@ -80,17 +81,6 @@ const PERIOD_LABELS: Record<PaymentPeriodType, string> = {
   month: 'Monthly',
   quarter: 'Quarterly',
   year: 'Annual',
-};
-
-const STATUS_COLORS: Record<string, string> = {
-  draft: 'bg-neutral-100 text-neutral-700',
-  pending: 'bg-neutral-100 text-neutral-700',
-  prepared: 'bg-primary-100 text-primary-800',
-  unprinted: 'bg-warning-100 text-warning-800',
-  printed: 'bg-success-100 text-success-800',
-  paid: 'bg-success-100 text-success-800',
-  voided: 'bg-danger-100 text-danger-700',
-  superseded: 'bg-blue-100 text-blue-800',
 };
 
 interface FormState {
@@ -201,9 +191,12 @@ export function ChecksPayments() {
   // The check preview harness renders this page without an auth provider; no provider, no printer link.
   const canUsePrinterProfiles = useOptionalAuth()?.hasCapability('use_printer_profiles') === true;
   const [checks, setChecks] = useState<NonEmployeeCheck[]>([]);
-  // The payment link the current list was loaded for. A new link waits for
-  // its own list before landing on the payment.
-  const [checksLoadedFor, setChecksLoadedFor] = useState<number | null | undefined>(undefined);
+  // The count and total of every payment the filters match, and which page
+  // of them is shown: both from the server, never worked out from one page.
+  const [summary, setSummary] = useState<PaymentListSummary | null>(null);
+  const [pagination, setPagination] = useState<ListPagination | null>(null);
+  const [page, setPage] = useState(1);
+  const [exporting, setExporting] = useState(false);
   const [company, setCompany] = useState<CompanyDetail | null>(null);
   const [liabilityCenter, setLiabilityCenter] = useState<PayrollLiabilityCenterData | null>(null);
   const [liabilityLoading, setLiabilityLoading] = useState(true);
@@ -217,8 +210,18 @@ export function ChecksPayments() {
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('active');
   const [search, setSearch] = useState('');
+  // The search the list was asked for: typing settles before it is sent.
+  const [query, setQuery] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
   const [editingCheck, setEditingCheck] = useState<NonEmployeeCheck | null>(null);
-  const [historyIds, setHistoryIds] = useState<Set<number>>(new Set());
+  // Rows opened to show everything about the payment.
+  const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
+  // The payment a link opened, read on its own so it shows even when the
+  // list's filters or pages leave it out.
+  const [linkedCheck, setLinkedCheck] = useState<NonEmployeeCheck | null>(null);
+  const [linkedLoadedFor, setLinkedLoadedFor] = useState<number | null>(null);
+
   const [voidingId, setVoidingId] = useState<number | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [releasedReason, setReleasedReason] = useState<PaymentReleaseReason | ''>('');
@@ -248,11 +251,20 @@ export function ChecksPayments() {
   const [question, setQuestion] = useState<{ question: PaymentSaveQuestion; options: PaymentSaveOptions } | null>(null);
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<number | null>(null);
   const { suggested: suggestedNumber, setSuggested: setSuggestedNumber, refresh: refreshSuggestion, reset: resetSuggestion, markEdited: markNumberEdited } = useCheckNumberSuggestion();
-  // A link to one payment ("Open that check") shows only that payment.
+  // The tab and a linked payment live in the URL, so a link opens the right
+  // tab with the payment open (?tab=payments&payment=<id>). An older link
+  // with only ?payment=<id> opens Payments.
   const [searchParams, setSearchParams] = useSearchParams();
-  // An older link may also carry tab=payments; the page has no tabs and
-  // ignores it.
   const focusedPaymentId = Number(searchParams.get('payment')) || null;
+  const tab = pageTab(searchParams.get('tab'));
+  const setTab = useCallback((next: PageTab) => {
+    setSearchParams(previous => {
+      const params = new URLSearchParams(previous);
+      params.set('tab', next);
+      if (next !== 'payments') params.delete('payment');
+      return params;
+    });
+  }, [setSearchParams]);
   const pageRef = useRef<HTMLDivElement>(null);
   const linkedPaymentRef = useRef<HTMLDivElement>(null);
   // A saved payee or template the form was filled in from, and the form as it
@@ -289,25 +301,59 @@ export function ChecksPayments() {
 
   // After a save, the caller reports a failed reload itself (one "saved, reload" warning),
   // so the list clears an older load error but doesn't add a second, contradictory one.
+  const listFilters = useMemo(() => listFilterParams({ typeFilter, statusFilter, query, fromDate, toDate }),
+    [fromDate, query, statusFilter, toDate, typeFilter]);
+  // A new search starts again at the first page, like every filter change.
+  useEffect(() => {
+    const settle = window.setTimeout(() => {
+      const next = search.trim();
+      setQuery(previous => {
+        if (previous !== next) setPage(1);
+        return next;
+      });
+    }, 300);
+    return () => window.clearTimeout(settle);
+  }, [search]);
+
+  const loadLinked = useCallback(async () => {
+    if (!focusedPaymentId) {
+      setLinkedCheck(null);
+      setLinkedLoadedFor(null);
+      return;
+    }
+    try {
+      const response = await nonEmployeeChecksApi.get(focusedPaymentId);
+      setLinkedCheck(response.non_employee_check);
+    } catch {
+      setLinkedCheck(null);
+    } finally {
+      setLinkedLoadedFor(focusedPaymentId);
+    }
+  }, [focusedPaymentId]);
+
   const loadChecks = useCallback(async ({ afterSave = false }: { afterSave?: boolean } = {}) => {
     setLoading(true);
     setError(null);
     try {
-      const response = await nonEmployeeChecksApi.list({
-        // A link to one payment ignores the list's filters, so the linked
-        // payment shows even when it is voided or of another type.
-        ...(statusFilter === 'active' && !focusedPaymentId ? { active: 'true' } : {}),
-        ...(typeFilter !== 'all' && !focusedPaymentId ? { check_type: typeFilter } : {}),
-      });
+      const [response] = await Promise.all([
+        nonEmployeeChecksApi.list({ ...listFilters, page, per_page: PAGE_SIZE }),
+        loadLinked(),
+      ]);
       setChecks(response.non_employee_checks);
-      setChecksLoadedFor(focusedPaymentId);
+      setSummary(response.summary ?? null);
+      setPagination(response.pagination ?? null);
     } catch (err) {
       if (afterSave) throw err;
       setError(err instanceof Error ? err.message : 'Failed to load checks');
     } finally {
       setLoading(false);
     }
-  }, [focusedPaymentId, setError, statusFilter, typeFilter]);
+  }, [listFilters, loadLinked, page, setError]);
+
+  // A link opens its payment.
+  useEffect(() => {
+    if (focusedPaymentId) setExpandedIds(previous => (previous.has(focusedPaymentId) ? previous : new Set(previous).add(focusedPaymentId)));
+  }, [focusedPaymentId]);
 
   const loadLiabilities = useCallback(async () => {
     setLiabilityLoading(true);
@@ -350,34 +396,13 @@ export function ChecksPayments() {
     }
   }, [activeCompanyId, resetSuggestion]);
 
-  const visibleChecks = useMemo(() => {
-    if (focusedPaymentId) return checks.filter(check => check.id === focusedPaymentId);
-    const q = search.trim().toLowerCase();
-    if (!q) return checks;
-    return checks.filter(check =>
-      [
-        check.payable_to,
-        check.check_number,
-        check.memo,
-        check.description,
-        check.reference_number,
-        check.confirmation_number,
-        CHECK_TYPE_LABELS[check.check_type],
-      ]
-        .filter(Boolean)
-        .some(value => String(value).toLowerCase().includes(q))
-    );
-  }, [checks, focusedPaymentId, search]);
-  // A link to one payment lands on it, below the panels above the list.
-  useScrollToLinkedPayment(linkedPaymentRef, pageRef, focusedPaymentId, !loading && checksLoadedFor === focusedPaymentId);
-
-  const totals = useMemo(() => {
-    const active = visibleChecks.filter(check => !check.voided && !check.supersession);
-    return {
-      count: active.length,
-      amount: active.reduce((sum, check) => sum + Number(check.amount), 0),
-    };
-  }, [visibleChecks]);
+  // The linked payment shows in its place in the list when this page has
+  // it, and above the list otherwise.
+  const linkedInList = focusedPaymentId !== null && checks.some(check => check.id === focusedPaymentId);
+  const pinnedCheck = focusedPaymentId && !linkedInList && linkedCheck?.id === focusedPaymentId ? linkedCheck : null;
+  // A link to one payment lands on it.
+  useScrollToLinkedPayment(linkedPaymentRef, pageRef, tab === 'payments' ? focusedPaymentId : null,
+    !loading && linkedLoadedFor === focusedPaymentId);
 
   const handleCreate = async (options: PaymentSaveOptions = {}) => {
     setError(null);
@@ -530,10 +555,13 @@ export function ChecksPayments() {
 
   const handleSavedCheck = (updated: NonEmployeeCheck) => {
     setChecks(prev => prev.map(check => (check.id === updated.id ? updated : check)));
+    setLinkedCheck(previous => (previous?.id === updated.id ? updated : previous));
     refreshRegister();
   };
 
+  // Prepare on Taxes owed makes the payment on Payments.
   const handlePrepareLiabilities = (obligations: PayrollLiabilityCenterObligation[]) => {
+    setTab('payments');
     const amount = obligations.reduce((sum, obligation) => sum + Math.max(obligation.unreserved_amount, 0), 0);
     const authority = obligations[0]?.authority || '';
     const payableTo = authority === 'Guam Department of Revenue and Taxation' ? 'Treasurer of Guam' : authority;
@@ -679,8 +707,9 @@ export function ChecksPayments() {
       notify({ tone: 'success', message: 'Check deleted.' });
       setConfirmingDeleteId(null);
       setChecks(prev => prev.filter(c => c.id !== check.id));
+      setLinkedCheck(previous => (previous?.id === check.id ? null : previous));
       refreshRegister();
-      await loadLiabilities();
+      await Promise.all([loadChecks({ afterSave: true }).catch(() => undefined), loadLiabilities()]);
     } catch (err) {
       // Someone may have voided or printed it meanwhile; show it as it is
       // now (the reload clears older errors, so this one is set after it).
@@ -735,64 +764,24 @@ export function ChecksPayments() {
     setPreviewBusyId(null);
   };
 
-  const exportRegisterCsv = () => {
-    const headers = [
-      'Payee',
-      'Amount',
-      'Type',
-      'Status',
-      'Payment Method',
-      'Check Number',
-      'Payment Date',
-      'Paid At',
-      'Paid By',
-      'Payroll Liability Allocated',
-      'Due Date',
-      'Tax Period',
-      'Tax Year',
-      'Tax Quarter',
-      'Tax Month',
-      'Confirmation Number',
-      'Reference Number',
-      'Memo',
-      'Description',
-      'Created By',
-      'Created At',
-    ];
-    const rows = visibleChecks.map(check => [
-      check.payable_to,
-      Number(check.amount).toFixed(2),
-      CHECK_TYPE_LABELS[check.check_type],
-      check.check_status,
-      check.payment_method,
-      check.check_number || '',
-      check.payment_date || '',
-      check.paid_at || '',
-      check.paid_by_name || '',
-      check.liability_allocated_amount ? Number(check.liability_allocated_amount).toFixed(2) : '',
-      check.due_date || '',
-      periodLabel(check),
-      check.tax_year || '',
-      check.tax_quarter || '',
-      check.tax_month || '',
-      check.confirmation_number || '',
-      check.reference_number || '',
-      check.memo || '',
-      check.description || '',
-      check.created_by_name || '',
-      check.created_at,
-    ]);
-    const csv = [headers, ...rows].map(row => row.map(csvCell).join(',')).join('\n');
-    const blob = new Blob([stagingCsv(csv)], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    const date = guamBusinessDate();
-    link.href = url;
-    link.download = stagingFilename(`checks_payments_register_${date}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 100);
+  // Every payment the filters match, from the server: never just this page.
+  const exportPaymentsCsv = async () => {
+    setExporting(true);
+    try {
+      const result = await nonEmployeeChecksApi.exportCsv(listFilters);
+      const url = URL.createObjectURL(result.blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = stagingFilename(result.filename || `checks_payments_${guamBusinessDate()}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 100);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not export the payments');
+    } finally {
+      setExporting(false);
+    }
   };
 
   const toggleCreateForm = () => {
@@ -802,22 +791,151 @@ export function ChecksPayments() {
     } else openForm(initialFormState());
   };
 
-  const toggleHistory = (id: number) => {
-    setHistoryIds(prev => {
+  const toggleExpanded = (id: number) => {
+    setExpandedIds(prev => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id); else next.add(id);
       return next;
     });
   };
 
+  // The actions a payment offers, the same in the list and on a linked payment.
+  const renderActions = (check: NonEmployeeCheck) => (
+      <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
+        {check.payment_method === 'check' && !check.supersession && <Button size="sm" variant="outline" onClick={() => handlePreview(check)} disabled={busyId === check.id || previewBusyId === check.id || hasNoCheckToPreview(check)} title={previewBlockedReason(check)}>
+          <FileText className="mr-1.5 h-3.5 w-3.5" /> Preview
+        </Button>}
+        <Button size="sm" variant="outline" onClick={() => handleVoucherPreview(check)} disabled={busyId === check.id || previewBusyId === check.id}>
+          <FileText className="mr-1.5 h-3.5 w-3.5" /> Voucher
+        </Button>
+        {!check.voided && !check.supersession && !check.pay_period_id && check.payment_method === 'check' && !check.printed_at && (
+          <Button size="sm" variant="outline" onClick={() => handleMarkPrinted(check)} disabled={busyId === check.id || !check.check_number} title={!check.check_number ? 'Add a check number before printing' : undefined}>
+            <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" /> Mark Printed
+          </Button>
+        )}
+        {!check.voided && !check.supersession && !check.paid_at && (
+          <Button
+            size="sm"
+            onClick={() => {
+              setPayingCheck(check);
+              setPaymentDate(check.payment_date || guamBusinessDate());
+              setPaymentConfirmation(check.confirmation_number || '');
+            }}
+            disabled={busyId === check.id || (check.payment_method === 'check' && !['prepared', 'printed'].includes(check.check_status))}
+            title={check.payment_method === 'check' && !['prepared', 'printed'].includes(check.check_status) ? check.pay_period_id ? 'Generate a current check package first' : 'Record the physical print first' : undefined}
+          >
+            <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" /> Mark Paid
+          </Button>
+        )}
+        {!check.voided && !check.supersession && !check.pay_period_id && check.printed_at && !check.paid_at && check.payment_method === 'check' && !check.liability_payment && (
+          <Button size="sm" variant="outline" onClick={() => void openPayrollLink(check)} disabled={busyId === check.id}>Link payroll duplicate</Button>
+        )}
+        {!check.supersession && <Button size="sm" variant="outline" onClick={() => handleCloneCheck(check)}>
+          <Copy className="mr-1.5 h-3.5 w-3.5" /> Clone
+        </Button>}
+        {!check.voided && !check.supersession && <Button size="sm" variant="outline" onClick={() => setEditingCheck(check)}>Edit</Button>}
+        {!check.voided && !check.supersession && voidingId !== check.id && (
+          <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => { setVoidingId(check.id); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>{check.remittance_settlement_id ? 'Void payment record' : 'Void'}</Button>
+        )}
+        {voidingId === check.id && (
+          <>
+            <Input className="col-span-2 h-10 w-full sm:w-44" placeholder="Void reason" value={voidReason} onChange={e => setVoidReason(e.target.value)} />
+            {check.remittance_settlement_id && <div className="col-span-2"><PaymentReleaseReasonSelect paper={check.payment_method === "check"} value={releasedReason} onChange={setReleasedReason} /></div>}
+            {check.confirm_destroyed_or_unsent && (
+              <label className="col-span-2 flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={confirmedUnsent} onChange={(event) => setConfirmedUnsent(event.target.checked)} />
+                This check was destroyed or never sent
+              </label>
+            )}
+            <Button size="sm" variant="destructive" onClick={() => handleVoid(check)} disabled={busyId === check.id || (!!check.remittance_settlement_id && !releasedReason) || (!!check.confirm_destroyed_or_unsent && !confirmedUnsent)}>Confirm</Button>
+            <Button size="sm" variant="outline" disabled={busyId === check.id}
+              onClick={() => { setVoidingId(null); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>Cancel</Button>
+          </>
+        )}
+        {!check.liability_payment && !check.printed_at && !check.prepared_at && !check.paid_at && !check.voided && confirmingDeleteId !== check.id && (
+          <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => setConfirmingDeleteId(check.id)} disabled={busyId === check.id}
+            aria-label="Delete payment" title={`Delete the payment to ${check.payable_to}`}>
+            <Trash2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Delete
+          </Button>
+        )}
+        {confirmingDeleteId === check.id && (
+          <div role="group" aria-label={`Delete the payment to ${check.payable_to}?`} className="col-span-2 flex w-full flex-col gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900 sm:w-auto sm:flex-row sm:items-center">
+            <span>Delete this unprinted payment? It is removed, not voided.</span>
+            <div className="grid grid-cols-2 gap-2 sm:flex">
+              <Button size="sm" variant="outline" onClick={() => setConfirmingDeleteId(null)} disabled={busyId === check.id}>Keep it</Button>
+              <Button size="sm" variant="destructive" onClick={() => void handleDelete(check)} loading={busyId === check.id} loadingLabel="Deleting…">Delete payment</Button>
+            </div>
+          </div>
+        )}
+      </div>
+  );
+
+  const renderRow = (check: NonEmployeeCheck, { pinned = false }: { pinned?: boolean } = {}) => {
+    const status = paymentStatusWord(check);
+    const expanded = expandedIds.has(check.id);
+    const linked = check.id === focusedPaymentId;
+    const detailsId = `payment-details-${pinned ? 'linked-' : ''}${check.id}`;
+    return (
+      <div key={check.id} ref={linked ? linkedPaymentRef : undefined} data-payment-id={check.id} data-linked-payment={linked || undefined}
+        className={cn(check.voided ? 'bg-red-50' : check.supersession ? 'bg-blue-50' : 'bg-white', linked && 'ring-2 ring-inset ring-primary-400')}>
+        <div className="flex flex-col gap-3 p-4 xl:flex-row xl:items-center xl:justify-between">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-neutral-900 [overflow-wrap:anywhere]">{check.payable_to}</span>
+              <Badge variant={PAYMENT_STATUS[status].tone}>{PAYMENT_STATUS[status].label}</Badge>
+              {check.issued_outside_app && <Badge variant="outline">{OUTSIDE_APP.label}</Badge>}
+              <Badge variant="outline">{CHECK_TYPE_LABELS[check.check_type]}</Badge>
+              {check.liability_payment && <Badge variant="outline">{liabilityBadgeLabel(check)}</Badge>}
+            </div>
+            <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-neutral-600">
+              <span className="font-semibold text-neutral-900">{formatCurrency(Number(check.amount))}</span>
+              <span>{check.payment_method === 'check' ? check.check_number ? `Check #${check.check_number}` : isUnnumberedDraft(check) ? 'Draft · no check number yet' : 'No check number' : check.payment_method.toUpperCase()}</span>
+              <span>{check.pay_period ? `Pay run PPE ${formatDate(check.pay_period.end_date)}` : periodLabel(check)}</span>
+              {check.payment_date && <span>{check.paid_at ? 'Paid' : 'Payment date'} {formatDate(check.payment_date)}</span>}
+              {check.due_date && !check.paid_at && <span>Due {formatDate(check.due_date)}</span>}
+            </div>
+            {(check.memo || check.description) && (
+              <p className="mt-1 max-w-3xl truncate text-sm text-neutral-600">{check.memo || check.description}</p>
+            )}
+          </div>
+          <div className="flex flex-col gap-2 xl:items-end">
+            {renderActions(check)}
+            <Button size="sm" variant="ghost" className="self-start xl:self-end" aria-expanded={expanded} aria-controls={detailsId}
+              onClick={() => toggleExpanded(check.id)}>
+              <ChevronDown className={cn('mr-1.5 h-3.5 w-3.5 transition-transform motion-reduce:transition-none', expanded && 'rotate-180')} aria-hidden="true" />
+              {expanded ? 'Hide details' : 'Details'}
+              <span className="sr-only"> for the payment to {check.payable_to}</span>
+            </Button>
+          </div>
+        </div>
+        {expanded && <div id={detailsId}><PaymentDetails check={check} periodLabel={periodLabel(check)} /></div>}
+      </div>
+    );
+  };
+
+  const filtering = statusFilter !== 'active' || typeFilter !== 'all' || Boolean(query) || Boolean(fromDate) || Boolean(toDate);
+  const closeLink = () => setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('payment'); return next; });
+  const activeTab = TABS.find(item => item.id === tab) ?? TABS[0];
+  const onTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const at = TABS.findIndex(item => item.id === tab);
+    const next = event.key === 'ArrowRight' ? TABS[(at + 1) % TABS.length]
+      : event.key === 'ArrowLeft' ? TABS[(at - 1 + TABS.length) % TABS.length]
+        : event.key === 'Home' ? TABS[0]
+          : event.key === 'End' ? TABS[TABS.length - 1]
+            : null;
+    if (!next) return;
+    event.preventDefault();
+    setTab(next.id);
+    window.requestAnimationFrame(() => document.getElementById(`checks-payments-${next.id}-tab`)?.focus());
+  };
+
   return (
     <div className="min-h-full bg-neutral-50">
       <Header
         title="Checks & payments"
-        description="Prepare checks and electronic payments, then reconcile payroll taxes and other obligations in one place."
+        description="Prepare checks and electronic payments, track the payroll taxes owed, and reconcile paper checks."
         actions={
           <>
-            <CheckCatchUpLink />
             {canUsePrinterProfiles && (
               <Link
                 to="/check-settings"
@@ -826,18 +944,46 @@ export function ChecksPayments() {
                 <Printer className="mr-1.5 h-4 w-4" aria-hidden="true" /> Check printing setup
               </Link>
             )}
-            <Button onClick={toggleCreateForm}>
+            <CatchUpMenu />
+            {tab === 'payments' && <Button onClick={toggleCreateForm}>
               {showForm ? 'Cancel' : 'New Payment'}
-            </Button>
+            </Button>}
           </>
         }
       />
 
-      <div ref={pageRef} className="space-y-4 p-4 sm:p-6 lg:p-8">
+      <div ref={pageRef} className="min-w-0 space-y-4 p-4 sm:p-6 lg:p-8">
+        <div className="space-y-2">
+          <div role="tablist" aria-label="Checks & payments" onKeyDown={onTabKeyDown}
+            className="grid grid-cols-3 gap-1 rounded-2xl bg-neutral-100 p-1 sm:inline-grid sm:w-auto">
+            {TABS.map(item => (
+              <button
+                key={item.id}
+                id={`checks-payments-${item.id}-tab`}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                aria-controls={tab === item.id ? `checks-payments-${item.id}-panel` : undefined}
+                tabIndex={tab === item.id ? 0 : -1}
+                onClick={() => setTab(item.id)}
+                className={cn(
+                  'min-h-11 rounded-xl px-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 sm:px-4',
+                  tab === item.id ? 'bg-white text-neutral-950 shadow-sm' : 'text-neutral-600 hover:text-neutral-900',
+                )}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-sm text-neutral-600">{activeTab.purpose}</p>
+        </div>
+
         {error && (
           <ActionFeedback retryKey={errorFeedbackAttempt} tone="error" message={error} />
         )}
 
+        <div role="tabpanel" id={`checks-payments-${tab}-panel`} aria-labelledby={`checks-payments-${tab}-tab`} className="min-w-0 space-y-4">
+        {tab === 'payments' && <>
         {showForm && (
           <Card className="p-4 sm:p-5">
             {form.liability_entry_ids.length > 0 && (
@@ -1039,208 +1185,114 @@ export function ChecksPayments() {
           </Card>
         )}
 
-        <PayrollLiabilityCenter
-          selectedCompanyId={activeCompanyId}
-          center={liabilityCenter}
-          loading={liabilityLoading}
-          error={liabilityError}
-          onPrepare={handlePrepareLiabilities}
-          onUpdated={(updated) => {
-            if (updated.company_id !== currentPreviewCompany.current) return;
-            setLiabilityCenter(updated);
-            void loadChecks();
-            // Recording a payment can mark a check paid or void a reservation,
-            // which changes what the register shows.
-            refreshRegister();
-          }}
-        />
+        <div className="-mx-4 flex flex-nowrap items-end gap-2 overflow-x-auto px-4 py-0.5 [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
+          <label className="relative block w-64 sm:w-72">
+            <span className="sr-only">Search payments</span>
+            <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+            <input
+              type="search"
+              aria-label="Search payments"
+              className={FILTER_CONTROL + ' w-full pl-9'}
+              placeholder="Payee, number, memo or confirmation"
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+            />
+          </label>
+          <select aria-label="Filter payments by type" className={FILTER_CONTROL} value={typeFilter} onChange={e => { setTypeFilter(e.target.value); setPage(1); }}>
+            <option value="all">All types</option>
+            {STANDALONE_TYPES.map(type => <option key={type} value={type}>{CHECK_TYPE_LABELS[type]}</option>)}
+          </select>
+          <select aria-label="Filter payments by status" className={FILTER_CONTROL} value={statusFilter} onChange={e => { setStatusFilter(e.target.value); setPage(1); }}>
+            <option value="active">Active (not voided or superseded)</option>
+            <option value="all">Every status, voided included</option>
+            {PAYMENT_STATUS_FILTERS.map(status => <option key={status} value={status}>{PAYMENT_STATUS[status].label}</option>)}
+            <option value="outside_app">{OUTSIDE_APP.label}</option>
+          </select>
+          <label className="flex items-center gap-2 text-sm text-neutral-700">
+            <span className="whitespace-nowrap">From</span>
+            <input type="date" aria-label="Payments from" className={FILTER_CONTROL} value={fromDate} onChange={e => { setFromDate(e.target.value); setPage(1); }} />
+          </label>
+          <label className="flex items-center gap-2 text-sm text-neutral-700">
+            <span className="whitespace-nowrap">Through</span>
+            <input type="date" aria-label="Payments through" className={FILTER_CONTROL} value={toDate} onChange={e => { setToDate(e.target.value); setPage(1); }} />
+          </label>
+          {company?.check_stock_type === 'first_hawaiian_4up' && (
+            <select aria-label="Starting check slot" className={FILTER_CONTROL} value={startingSlot} onChange={e => setStartingSlot(Number(e.target.value))}>
+              {[1, 2, 3, 4].map(slot => <option key={slot} value={slot}>Slot {slot}</option>)}
+            </select>
+          )}
+          <Button type="button" variant="outline" onClick={() => void exportPaymentsCsv()} disabled={exporting || !summary || summary.count === 0}>
+            <Download className="mr-1.5 h-4 w-4" aria-hidden="true" /> {exporting ? 'Exporting…' : 'Export CSV'}
+          </Button>
+        </div>
 
-        <CheckRegister companyId={activeCompanyId} refreshVersion={checkRegisterRefreshVersion} />
+        <PaymentStatusLegend />
 
-        <Card className="p-4">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className={`flex flex-1 items-center gap-2 rounded-xl border border-neutral-300 bg-white px-3.5 shadow-sm focus-within:border-primary-400 focus-within:ring-2 focus-within:ring-primary-200 ${CONTROL_HEIGHT}`}>
-              <Search className="h-4 w-4 shrink-0 text-neutral-400" aria-hidden="true" />
-              <input
-                aria-label="Search payments"
-                className="w-full bg-transparent text-base outline-none sm:text-sm"
-                placeholder="Search payee, check number, memo, or confirmation"
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-              />
+        {pinnedCheck && (
+          <section aria-label="Payment from a link" className="overflow-hidden rounded-xl border border-primary-200 bg-white shadow-sm">
+            <div className="flex flex-col gap-2 border-b border-primary-200 bg-primary-50 px-4 py-3 text-sm text-primary-950 sm:flex-row sm:items-center sm:justify-between">
+              <span>Opened from a link. {filtering ? 'The filters below leave it out of the list.' : 'It’s on another page of the list.'}</span>
+              <Button size="sm" variant="outline" onClick={closeLink}>Close</Button>
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap [&>*]:w-full sm:[&>*]:w-auto">
-              <select aria-label="Filter payments by type" className={controlClassName()} value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
-                <option value="all">All types</option>
-                {STANDALONE_TYPES.map(type => <option key={type} value={type}>{CHECK_TYPE_LABELS[type]}</option>)}
-              </select>
-              <select aria-label="Filter payments by status" className={controlClassName()} value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
-                <option value="active">Active only</option>
-                <option value="all">Include voided and linked duplicates</option>
-              </select>
-              {company?.check_stock_type === 'first_hawaiian_4up' && (
-                <select aria-label="Starting check slot" className={controlClassName()} value={startingSlot} onChange={e => setStartingSlot(Number(e.target.value))}>
-                  {[1, 2, 3, 4].map(slot => <option key={slot} value={slot}>Slot {slot}</option>)}
-                </select>
-              )}
-              <Button
-                type="button"
-                variant="outline"
-                onClick={exportRegisterCsv}
-                disabled={visibleChecks.length === 0}
-              >
-                <Download className="mr-1.5 h-4 w-4" /> Export Register
-              </Button>
-            </div>
-          </div>
-        </Card>
-
-        {focusedPaymentId && (
-          <div ref={linkedPaymentRef} role="status" className="flex flex-col gap-2 rounded-xl border border-primary-200 bg-primary-50 px-4 py-3 text-sm text-primary-950 sm:flex-row sm:items-center sm:justify-between">
-            <span>Showing one payment from a link{visibleChecks[0] ? `: ${visibleChecks[0].payable_to}${visibleChecks[0].check_number ? ` · Check #${visibleChecks[0].check_number}` : ''}` : loading ? '' : '. It isn’t in this client’s payments.'}</span>
-            <Button size="sm" variant="outline" onClick={() => setSearchParams(previous => { const next = new URLSearchParams(previous); next.delete('payment'); next.delete('tab'); return next; })}>Show all payments</Button>
+            {renderRow(pinnedCheck, { pinned: true })}
+          </section>
+        )}
+        {focusedPaymentId && linkedLoadedFor === focusedPaymentId && !linkedCheck && !linkedInList && (
+          <div role="status" className="flex flex-col gap-2 rounded-xl border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-900 sm:flex-row sm:items-center sm:justify-between">
+            <span>The linked payment isn’t in this client’s payments.</span>
+            <Button size="sm" variant="outline" onClick={closeLink}>Close</Button>
           </div>
         )}
 
         <Card className="overflow-hidden">
-          <div className="border-b bg-white px-4 py-3 text-sm text-neutral-600">
-            {totals.count} active payment{totals.count === 1 ? '' : 's'} · {formatCurrency(totals.amount)}
+          <div className="border-b bg-white px-4 py-3 text-sm text-neutral-700" aria-live="polite">
+            {summary
+              ? <>{summary.count} payment{summary.count === 1 ? '' : 's'}{filtering ? ' match' + (summary.count === 1 ? 'es' : '') + ' these filters' : ''} · <span className="font-semibold text-neutral-900">{formatCurrency(summary.active_amount)}</span> total{summary.active_count !== summary.count ? ` (${summary.count - summary.active_count} voided or superseded not counted)` : ''}</>
+              : loading ? 'Loading payments…' : '0 payments'}
           </div>
-          {loading ? (
+          {loading && checks.length === 0 ? (
             <div className="p-6 text-sm text-neutral-500">Loading checks...</div>
-          ) : visibleChecks.length === 0 ? (
-            <div className="p-6 text-sm text-neutral-500">No payments found.</div>
+          ) : checks.length === 0 ? (
+            <div className="p-6 text-sm text-neutral-500">{filtering ? 'No payments match these filters.' : 'No payments found.'}</div>
           ) : (
-            <div className="divide-y">
-              {visibleChecks.map(check => (
-                <div key={check.id} data-linked-payment={check.id === focusedPaymentId || undefined}
-                  className={`${check.voided ? 'bg-red-50' : check.supersession ? 'bg-blue-50' : 'bg-white'}${check.id === focusedPaymentId ? ' ring-2 ring-inset ring-primary-400' : ''}`}>
-                  <div className="flex flex-col gap-3 p-4 xl:flex-row xl:items-center xl:justify-between">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium text-neutral-900">{check.payable_to}</span>
-                        <Badge className={STATUS_COLORS[displayCheckStatus(check)] || 'bg-neutral-100 text-neutral-700'}>{displayCheckStatus(check)}</Badge>
-                        <Badge variant="outline">{CHECK_TYPE_LABELS[check.check_type]}</Badge>
-                        {check.liability_payment && <Badge variant="outline">{liabilityBadgeLabel(check)}</Badge>}
-                        {check.edit_count ? (
-                          <button className="text-xs font-medium text-blue-700" onClick={() => toggleHistory(check.id)}>
-                            {check.edit_count} edit{check.edit_count === 1 ? '' : 's'}
-                          </button>
-                        ) : null}
-                      </div>
-                      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-neutral-500">
-                        <span className="font-semibold text-neutral-900">{formatCurrency(Number(check.amount))}</span>
-                        <span>{check.payment_method === 'check' ? check.check_number ? `Check #${check.check_number}` : isUnnumberedDraft(check) ? 'Draft · no check number yet' : 'No check number' : check.payment_method.toUpperCase()}</span>
-                        <span>{periodLabel(check)}</span>
-                        {check.payment_date && <span>{check.paid_at ? 'Paid' : 'Payment date'} {formatDate(check.payment_date)}</span>}
-                        {check.catch_up ? <>
-                          {/* A catch-up records who confirmed the payment; paid_by is who recorded it. */}
-                          <span>Confirmed by {confirmedByLabel(check.catch_up.confirmed_by)}</span>
-                          {check.paid_by_name && <span>Recorded by {check.paid_by_name}</span>}
-                        </> : check.paid_by_name && <span>Confirmed by {check.paid_by_name}</span>}
-                        {check.due_date && <span>Due {formatDate(check.due_date)}</span>}
-                        {check.confirmation_number && <span>Confirmation {check.confirmation_number}</span>}
-                        <span>Created {check.created_by_name ? `by ${check.created_by_name} ` : ''}{formatGuamDate(check.created_at)}</span>
-                      </div>
-                      {(check.memo || check.description) && (
-                        <p className="mt-1 max-w-3xl truncate text-sm text-neutral-600">{check.memo || check.description}</p>
-                      )}
-                      {check.supersession && (
-                        <p className="mt-2 text-sm text-blue-800">Linked duplicate of payroll check #{check.supersession.payroll_check_number}. Preserved for audit; excluded from active totals. {check.supersession.reason}</p>
-                      )}
-                      {check.check_type === 'grt' && (
-                        <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="font-semibold">GRT workflow reminder</span>
-                            <div className="flex flex-wrap gap-2 font-medium">
-                              <a href={DRT.GUAMTAX_HOME} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline underline-offset-2">Open GuamTax</a>
-                              <a href={DRT.GUAMTAX_GRT_HELP} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline underline-offset-2">GRT help</a>
-                            </div>
-                          </div>
-                          <p className="mt-1">
-                            Confirm monthly receipts total, GuamTax filing/confirmation, and two printed return copies if paying in person.
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end [&>button]:w-full sm:[&>button]:w-auto">
-                      {check.payment_method === 'check' && !check.supersession && <Button size="sm" variant="outline" onClick={() => handlePreview(check)} disabled={busyId === check.id || previewBusyId === check.id || hasNoCheckToPreview(check)} title={previewBlockedReason(check)}>
-                        <FileText className="mr-1.5 h-3.5 w-3.5" /> Preview
-                      </Button>}
-                      <Button size="sm" variant="outline" onClick={() => handleVoucherPreview(check)} disabled={busyId === check.id || previewBusyId === check.id}>
-                        <FileText className="mr-1.5 h-3.5 w-3.5" /> Voucher
-                      </Button>
-                      {!check.voided && !check.supersession && !check.pay_period_id && check.payment_method === 'check' && !check.printed_at && (
-                        <Button size="sm" variant="outline" onClick={() => handleMarkPrinted(check)} disabled={busyId === check.id || !check.check_number} title={!check.check_number ? 'Add a check number before printing' : undefined}>
-                          <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" /> Mark Printed
-                        </Button>
-                      )}
-                      {!check.voided && !check.supersession && !check.paid_at && (
-                        <Button
-                          size="sm"
-                          onClick={() => {
-                            setPayingCheck(check);
-                            setPaymentDate(check.payment_date || guamBusinessDate());
-                            setPaymentConfirmation(check.confirmation_number || '');
-                          }}
-                          disabled={busyId === check.id || (check.payment_method === 'check' && !['prepared', 'printed'].includes(check.check_status))}
-                          title={check.payment_method === 'check' && !['prepared', 'printed'].includes(check.check_status) ? check.pay_period_id ? 'Generate a current check package first' : 'Record the physical print first' : undefined}
-                        >
-                          <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" /> Mark Paid
-                        </Button>
-                      )}
-                      {!check.voided && !check.supersession && !check.pay_period_id && check.printed_at && !check.paid_at && check.payment_method === 'check' && !check.liability_payment && (
-                        <Button size="sm" variant="outline" onClick={() => void openPayrollLink(check)} disabled={busyId === check.id}>Link payroll duplicate</Button>
-                      )}
-                      {!check.supersession && <Button size="sm" variant="outline" onClick={() => handleCloneCheck(check)}>
-                        <Copy className="mr-1.5 h-3.5 w-3.5" /> Clone
-                      </Button>}
-                      {!check.voided && !check.supersession && <Button size="sm" variant="outline" onClick={() => setEditingCheck(check)}>Edit</Button>}
-                      {!check.voided && !check.supersession && voidingId !== check.id && (
-                        <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => { setVoidingId(check.id); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>{check.remittance_settlement_id ? 'Void payment record' : 'Void'}</Button>
-                      )}
-                      {voidingId === check.id && (
-                        <>
-                          <Input className="col-span-2 h-10 w-full sm:w-44" placeholder="Void reason" value={voidReason} onChange={e => setVoidReason(e.target.value)} />
-                          {check.remittance_settlement_id && <div className="col-span-2"><PaymentReleaseReasonSelect paper={check.payment_method === "check"} value={releasedReason} onChange={setReleasedReason} /></div>}
-                          {check.confirm_destroyed_or_unsent && (
-                            <label className="col-span-2 flex items-center gap-2 text-sm">
-                              <input type="checkbox" checked={confirmedUnsent} onChange={(event) => setConfirmedUnsent(event.target.checked)} />
-                              This check was destroyed or never sent
-                            </label>
-                          )}
-                          <Button size="sm" variant="destructive" onClick={() => handleVoid(check)} disabled={busyId === check.id || (!!check.remittance_settlement_id && !releasedReason) || (!!check.confirm_destroyed_or_unsent && !confirmedUnsent)}>Confirm</Button>
-                          <Button size="sm" variant="outline" disabled={busyId === check.id}
-                            onClick={() => { setVoidingId(null); setVoidReason(''); setReleasedReason(''); setConfirmedUnsent(false); setError(''); }}>Cancel</Button>
-                        </>
-                      )}
-                      {!check.liability_payment && !check.printed_at && !check.prepared_at && !check.paid_at && !check.voided && confirmingDeleteId !== check.id && (
-                        <Button size="sm" variant="outline" className="border-red-300 text-red-600" onClick={() => setConfirmingDeleteId(check.id)} disabled={busyId === check.id}
-                          aria-label="Delete payment" title={`Delete the payment to ${check.payable_to}`}>
-                          <Trash2 className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> Delete
-                        </Button>
-                      )}
-                      {confirmingDeleteId === check.id && (
-                        <div role="group" aria-label={`Delete the payment to ${check.payable_to}?`} className="col-span-2 flex w-full flex-col gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-900 sm:w-auto sm:flex-row sm:items-center">
-                          <span>Delete this unprinted payment? It is removed, not voided.</span>
-                          <div className="grid grid-cols-2 gap-2 sm:flex">
-                            <Button size="sm" variant="outline" onClick={() => setConfirmingDeleteId(null)} disabled={busyId === check.id}>Keep it</Button>
-                            <Button size="sm" variant="destructive" onClick={() => void handleDelete(check)} loading={busyId === check.id} loadingLabel="Deleting…">Delete payment</Button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  {historyIds.has(check.id) && (
-                    <div className="border-t bg-neutral-50">
-                      <NonEmployeeCheckHistory key={`${check.id}-${check.updated_at}`} checkId={check.id} />
-                    </div>
-                  )}
-                </div>
-              ))}
+            <div className={cn('divide-y', loading && 'opacity-60')}>
+              {checks.map(check => renderRow(check))}
             </div>
           )}
+          {pagination && pagination.total_pages > 1 && (
+            <nav aria-label="Payments pages" className="flex items-center justify-between gap-2 border-t border-neutral-200 px-4 py-3 text-sm text-neutral-700">
+              <Button size="sm" variant="outline" onClick={() => setPage(value => Math.max(1, value - 1))} disabled={loading || pagination.page <= 1}>
+                <ChevronLeft className="mr-1 h-4 w-4" aria-hidden="true" /> Newer
+              </Button>
+              <span aria-live="polite">Page {pagination.page} of {pagination.total_pages}</span>
+              <Button size="sm" variant="outline" onClick={() => setPage(value => value + 1)} disabled={loading || !pagination.next_page}>
+                Older <ChevronRight className="ml-1 h-4 w-4" aria-hidden="true" />
+              </Button>
+            </nav>
+          )}
         </Card>
+        </>}
+
+        {tab === 'taxes-owed' && (
+          <PayrollLiabilityCenter
+            selectedCompanyId={activeCompanyId}
+            center={liabilityCenter}
+            loading={liabilityLoading}
+            error={liabilityError}
+            onPrepare={handlePrepareLiabilities}
+            onUpdated={(updated) => {
+              if (updated.company_id !== currentPreviewCompany.current) return;
+              setLiabilityCenter(updated);
+              void loadChecks();
+              // Recording a payment can mark a check paid or void a reservation,
+              // which changes what the register shows.
+              refreshRegister();
+            }}
+          />
+        )}
+
+        {tab === 'register' && <CheckRegister companyId={activeCompanyId} refreshVersion={checkRegisterRefreshVersion} />}
+        </div>
       </div>
 
       <Dialog open={savedConfirm !== null} onOpenChange={(open) => { if (!open) setSavedConfirm(null); }}>
@@ -1332,6 +1384,38 @@ function SavedPickNote({ pick }: { pick: AppliedPick }) {
   );
 }
 
+const PAGE_SIZE = 25;
+
+// Filter controls in the one-line, sideways-scrolling filter row.
+const FILTER_CONTROL = 'h-11 rounded-xl border border-neutral-300 bg-white px-3 text-base text-neutral-900 shadow-sm focus-visible:border-primary-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-200 sm:h-10 sm:text-sm';
+
+type PageTab = 'payments' | 'taxes-owed' | 'register';
+
+const TABS: Array<{ id: PageTab; label: string; purpose: string }> = [
+  { id: 'payments', label: 'Payments', purpose: 'Every check and electronic payment for this client, newest first: create, print, mark paid and open any one to see its whole story.' },
+  { id: 'taxes-owed', label: 'Taxes owed', purpose: 'Payroll taxes and withholdings owed to each agency, what is prepared and what is paid; prepare a payment or record one made elsewhere.' },
+  { id: 'register', label: 'Check register', purpose: 'Every paper check, paychecks included, to reconcile against the bank: planned, printed, issued, cleared or needing replacement.' },
+];
+
+function pageTab(value: string | null): PageTab {
+  return value === 'taxes-owed' || value === 'register' ? value : 'payments';
+}
+
+// The list's filters as the server reads them (also used for the CSV).
+function listFilterParams({ typeFilter, statusFilter, query, fromDate, toDate }: {
+  typeFilter: string; statusFilter: string; query: string; fromDate: string; toDate: string;
+}) {
+  return {
+    ...(typeFilter !== 'all' ? { check_type: typeFilter } : {}),
+    ...(statusFilter === 'active' ? { active: 'true' } : {}),
+    ...(statusFilter === 'outside_app' ? { issued_outside_app: 'true' } : {}),
+    ...(PAYMENT_STATUS_FILTERS.includes(statusFilter as never) ? { status: statusFilter } : {}),
+    ...(query ? { q: query } : {}),
+    ...(fromDate ? { from: fromDate } : {}),
+    ...(toDate ? { to: toDate } : {}),
+  };
+}
+
 function formatCurrency(value: number) {
   return value.toLocaleString(undefined, { style: 'currency', currency: 'USD' });
 }
@@ -1346,12 +1430,6 @@ function formatVoucherDate(value: string) {
 // never called a draft.
 function isUnnumberedDraft(check: NonEmployeeCheck) {
   return check.payment_method === 'check' && !check.check_number && !check.voided && !check.paid_at;
-}
-
-// The check's own state. A payment that reserves taxes owed is not thereby
-// prepared for printing: that reservation is shown by its own badge.
-function displayCheckStatus(check: NonEmployeeCheck) {
-  return isUnnumberedDraft(check) ? 'draft' : check.check_status;
 }
 
 function liabilityBadgeLabel(check: NonEmployeeCheck) {
@@ -1378,11 +1456,6 @@ function periodLabel(check: NonEmployeeCheck) {
   if (check.payment_period_type === 'quarter' && check.tax_year && check.tax_quarter) return `Q${check.tax_quarter} ${check.tax_year}`;
   if (check.payment_period_type === 'year' && check.tax_year) return String(check.tax_year);
   return PERIOD_LABELS[check.payment_period_type] || 'No tax period';
-}
-
-function csvCell(value: string | number) {
-  const text = String(value);
-  return `"${text.replace(/"/g, '""')}"`;
 }
 
 function FormField({

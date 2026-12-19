@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -54,14 +54,19 @@ it.each([
 ])('reloads the payments and the check register after Record payment %s', async (_label, updated, status) => {
   afterRecording = updated;
   const user = userEvent.setup();
-  render(<MemoryRouter><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
-  await screen.findByText('Treasurer of Guam');
-  await waitFor(() => expect(registerVersions.length).toBeGreaterThan(0));
-  const before = Math.max(...registerVersions);
+  render(<MemoryRouter initialEntries={['/checks-payments?tab=taxes-owed']}><FeedbackProvider><ChecksPayments /></FeedbackProvider></MemoryRouter>);
+  await screen.findByRole('button', { name: 'Recorded a payment' });
+  const lists = () => fetchMock.mock.calls.filter(([url]) => /\/admin\/non_employee_checks(\?|$)/.test(url)).length;
+  await waitFor(() => expect(lists()).toBe(1));
 
   recorded = true;
   await user.click(screen.getByRole('button', { name: 'Recorded a payment' }));
+  await waitFor(() => expect(lists()).toBe(2));
 
-  await waitFor(() => expect(Math.max(...registerVersions)).toBeGreaterThan(before));
-  if (status === 'paid') expect(await screen.findByText('paid')).toBeTruthy();
+  // The register opens already refreshed, and Payments shows the payment as it is now.
+  await user.click(screen.getByRole('tab', { name: 'Check register' }));
+  await waitFor(() => expect(Math.max(...registerVersions)).toBeGreaterThan(0));
+  await user.click(screen.getByRole('tab', { name: 'Payments' }));
+  const row = await waitFor(() => { const found = document.querySelector<HTMLElement>('[data-payment-id="41"]'); expect(found).toBeTruthy(); return found!; });
+  expect(within(row).getByText(status === 'paid' ? 'Paid' : 'Voided')).toBeTruthy();
 });

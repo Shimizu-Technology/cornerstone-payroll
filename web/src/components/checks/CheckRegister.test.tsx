@@ -50,6 +50,7 @@ const register: CheckRegisterData = {
       cleared: { count: 0, amount: '0.0' },
       replacement_required: { count: 0, amount: '0.0' },
       voided: { count: 0, amount: '0.0' },
+      not_reconcilable: { count: 0, amount: '0.0' },
     },
   },
 };
@@ -71,7 +72,8 @@ describe('CheckRegister', () => {
     render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
 
     expect(await screen.findByText('Mo Shimizu')).toBeTruthy();
-    expect(screen.getAllByText('Issued')).toHaveLength(2);
+    // A paycheck is Issued; the word is the page's one status vocabulary.
+    expect(screen.getAllByText('Issued')).toHaveLength(1);
     expect(screen.getByText('$1,425.75 · Register date Aug 20, 2026')).toBeTruthy();
 
     await user.click(screen.getByRole('button', { name: 'Mark Cleared' }));
@@ -88,6 +90,48 @@ describe('CheckRegister', () => {
       evidence_reference: 'August statement line 15',
       idempotency_key: 'event-key-1',
     })));
+  });
+
+  it('asks the server for one page of the filtered register, newest first, and exports every matching row', async () => {
+    const user = userEvent.setup();
+    const other = { ...register.rows[0], source_type: 'non_employee_check' as const, source_id: 41, pay_period_id: null, check_number: '3145',
+      payee: 'Treasurer of Guam', status: 'prepared' as const, issue_state: 'printed' as const, issue_state_on: '2026-12-10', issued_on: null, issued_by: null };
+    apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [other, register.rows[0]],
+      summary: { ...register.summary, count: 60 }, pagination: { page: 1, per_page: 25, total_count: 60, total_pages: 3, next_page: 2 } } });
+    apiMocks.exportCsv.mockResolvedValue({ blob: new Blob(['x']), filename: 'register.csv' });
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => undefined }));
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+
+    expect(await screen.findByText(/60 checks from/)).toBeTruthy();
+    expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, per_page: 25 }));
+    // A printed check that isn't issued yet reads Printed, and opens its payment.
+    expect(screen.getByText('Printed')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Treasurer of Guam' }).getAttribute('href')).toBe('/checks-payments?tab=payments&payment=41');
+
+    await user.click(screen.getByRole('button', { name: /Older/ }));
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2 })));
+
+    await user.type(screen.getByRole('searchbox', { name: 'Search the register' }), '3145');
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ q: '3145', page: 1 })));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Which checks' }), 'payroll_item');
+    await waitFor(() => expect(apiMocks.get).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'payroll_item', q: '3145', page: 1 })));
+
+    await user.click(screen.getByRole('button', { name: /Export CSV/ }));
+    await waitFor(() => expect(apiMocks.exportCsv).toHaveBeenCalledTimes(1));
+    const [exported] = apiMocks.exportCsv.mock.calls[0];
+    expect(exported).toEqual(expect.objectContaining({ q: '3145', source: 'payroll_item' }));
+    expect(exported).not.toHaveProperty('page');
+  });
+
+  it('shows a paid catch-up check with no number as paid and not reconcilable', async () => {
+    apiMocks.get.mockResolvedValue({ check_register: { ...register, rows: [{ ...register.rows[0], source_type: 'non_employee_check', source_id: 50,
+      check_number: null as unknown as string, payee: 'Treasurer of Guam', status: 'not_reconcilable', reconciliation_status: 'not_reconcilable',
+      issuance_method: 'catch_up' }] } });
+    render(<MemoryRouter><CheckRegister companyId={7} /></MemoryRouter>);
+    expect(await screen.findByText('No number')).toBeTruthy();
+    expect(screen.getByText('Paid')).toBeTruthy();
+    expect(screen.getAllByText('No check number — not reconcilable').some((element) => element.tagName === 'SPAN')).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Mark Cleared' })).toBeNull();
   });
 
   it('uses the Guam business date at the UTC day boundary', () => {

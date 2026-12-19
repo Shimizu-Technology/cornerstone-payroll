@@ -2,7 +2,8 @@ import { RemittanceEstimatePanel } from './RemittanceEstimatePanel';
 import { formatDate, formatDateRange } from '@/lib/display-date';
 import { useFeedbackState, ActionFeedback } from '@/components/ui/action-feedback';
 import { useMemo, useState } from 'react';
-import { AlertTriangle, CalendarClock, CheckCircle2, Landmark, ReceiptText } from 'lucide-react';
+import { Link } from 'react-router';
+import { AlertTriangle, CalendarClock, CheckCircle2, ReceiptText } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -15,6 +16,8 @@ import type {
   PayrollLiabilityObligationStatus,
 } from '@/types';
 import { RemittanceRecordingPanel } from './RecordPaymentDialog';
+import { OBLIGATION_STATUS, paymentLinkPath } from '@/components/checks/paymentStatus';
+import { guamBusinessDate } from '@/lib/payrollBusinessDate';
 
 interface Props {
   center: PayrollLiabilityCenterData | null;
@@ -25,14 +28,18 @@ interface Props {
   onUpdated: (center: PayrollLiabilityCenterData) => void;
 }
 
-const STATUS: Record<PayrollLiabilityObligationStatus, { label: string; className: string }> = {
-  unpaid: { label: 'Not prepared', className: 'bg-neutral-100 text-neutral-700' },
-  partially_prepared: { label: 'Partly prepared', className: 'bg-primary-100 text-primary-800' },
-  prepared: { label: 'Prepared · not paid', className: 'bg-primary-100 text-primary-800' },
-  partially_paid: { label: 'Partly paid', className: 'bg-warning-100 text-warning-900' },
-  paid: { label: 'Paid', className: 'bg-success-100 text-success-800' },
-  overdue: { label: 'Overdue', className: 'bg-danger-100 text-danger-800' },
-  credit: { label: 'Credit · review', className: 'bg-warning-100 text-warning-900' },
+const STATUS_CLASS: Record<PayrollLiabilityObligationStatus, string> = {
+  unpaid: 'bg-neutral-100 text-neutral-700',
+  partially_prepared: 'bg-primary-100 text-primary-800',
+  prepared: 'bg-primary-100 text-primary-800',
+  partially_paid: 'bg-warning-100 text-warning-900',
+  paid: 'bg-success-100 text-success-800',
+  overdue: 'bg-danger-100 text-danger-800',
+  credit: 'bg-warning-100 text-warning-900',
+};
+
+const PAYMENT_STATUS_WORDS: Record<string, string> = {
+  pending: 'Draft', unprinted: 'Draft', prepared: 'Prepared', printed: 'Printed', paid: 'Paid', voided: 'Voided', superseded: 'Superseded',
 };
 
 const CATEGORY_LABELS: Record<string, string> = {
@@ -54,17 +61,25 @@ const CATEGORY_LABELS: Record<string, string> = {
   other_payroll_liability: 'Other payroll liability',
 };
 
+// Every unpaid amount always shows, whatever its date, so last December's
+// taxes don't drop off on January 1. The date range narrows only the paid
+// history listed below them. Record payment always reads the whole center.
 export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, error, onPrepare, onUpdated }: Props) {
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [actionError, setActionError, actionErrorFeedbackAttempt] = useFeedbackState<string | null>(null);
+  const [paidFrom, setPaidFrom] = useState(() => `${guamBusinessDate().slice(0, 4)}-01-01`);
+  const [paidTo, setPaidTo] = useState(() => guamBusinessDate());
 
-  const groups = useMemo(() => {
-    const grouped = new Map<string, PayrollLiabilityCenterObligation[]>();
-    center?.obligations.forEach((obligation) => {
-      grouped.set(obligation.authority, [...(grouped.get(obligation.authority) || []), obligation]);
-    });
-    return Array.from(grouped.entries()).map(([authority, obligations]) => ({ authority, obligations }));
-  }, [center]);
+  const unpaidGroups = useMemo(() => groupByAuthority((center?.obligations ?? []).filter((obligation) => obligation.status !== 'paid')), [center]);
+  const paidHistory = useMemo(() => (center?.obligations ?? [])
+    .filter((obligation) => obligation.status === 'paid'
+      && (!paidFrom || obligation.pay_date >= paidFrom) && (!paidTo || obligation.pay_date <= paidTo))
+    .sort((a, b) => b.pay_date.localeCompare(a.pay_date) || a.authority.localeCompare(b.authority)), [center, paidFrom, paidTo]);
+  // The server's totals cover every payroll: what is still owed, and what is
+  // prepared but not paid yet. Only the paid figure follows the date range.
+  const unpaidOwed = center?.totals.outstanding_amount ?? 0;
+  const unpaidPrepared = Math.max((center?.totals.prepared_amount ?? 0) - (center?.totals.paid_amount ?? 0), 0);
+  const paidInRange = paidHistory.reduce((sum, item) => sum + item.paid_amount, 0);
 
   const saveDueDate = async (
     obligation: PayrollLiabilityCenterObligation, dueDate: string, reason?: string, estimateShown?: string,
@@ -100,20 +115,16 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
   if (!center) return null;
 
   return (
-    <Card className="@container overflow-hidden border-primary-100">
-      <div className="bg-gradient-to-br from-primary-950 via-primary-900 to-primary-800 p-4 text-white sm:p-6">
-        <div className="flex flex-col gap-4 @min-[64rem]:flex-row @min-[64rem]:items-start @min-[64rem]:justify-between">
-          <div className="max-w-3xl">
-            <div className="flex items-center gap-2 text-primary-200"><Landmark className="h-4 w-4" /><span className="text-xs font-bold">Payroll liability center</span></div>
-            <h2 className="mt-2 font-display text-2xl font-bold">Know exactly what is owed, prepared, and paid.</h2>
-            <p className="mt-2 text-sm leading-6 text-primary-100">Amounts come from committed payroll. Preparing a payment reserves the exact journal entries; nothing counts as paid until a staff member explicitly confirms it.</p>
-          </div>
-          <div className="grid grid-cols-2 gap-2 @min-[36rem]:grid-cols-4 @min-[64rem]:min-w-[560px]">
-            <Summary label="Calculated" value={center.totals.calculated_amount} />
-            <Summary label="Prepared" value={center.totals.prepared_amount} />
-            <Summary label="Paid" value={center.totals.paid_amount} tone="success" />
-            <Summary label="Still owed" value={center.totals.outstanding_amount} tone={center.totals.overdue_count > 0 ? 'danger' : 'warning'} />
-          </div>
+    <Card className="@container overflow-hidden">
+      <div className="space-y-4 border-b border-neutral-200 p-4 sm:p-6">
+        <div className="grid grid-cols-1 gap-2 @min-[36rem]:grid-cols-3">
+          <Summary label="Still owed" detail="Every unpaid payroll, any date" value={unpaidOwed} tone={center.totals.overdue_count > 0 ? 'danger' : 'warning'} />
+          <Summary label="Prepared, not paid yet" detail="Payments waiting to be issued" value={unpaidPrepared} />
+          <Summary label="Paid in this date range" detail="Fully paid payrolls listed below" value={paidInRange} tone="success" />
+        </div>
+        <div className="grid gap-3 text-sm leading-6 text-neutral-700 @min-[48rem]:grid-cols-2">
+          <p><span className="font-semibold text-neutral-900">Guam Department of Revenue and Taxation (DRT)</span> gets the Guam income tax withheld from paychecks, paid by check to the Treasurer of Guam.</p>
+          <p><span className="font-semibold text-neutral-900">United States Treasury</span> gets Social Security and Medicare (employee and employer shares), usually paid through EFTPS.</p>
         </div>
       </div>
 
@@ -123,27 +134,27 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
 
       {actionError && <ActionFeedback retryKey={actionErrorFeedbackAttempt} tone="error" message={actionError} />}
 
-      {groups.length === 0 ? (
-        <div className="p-6 text-center"><CheckCircle2 className="mx-auto h-8 w-8 text-success-600" /><p className="mt-2 font-semibold text-neutral-900">No committed payroll liabilities yet</p><p className="mt-2 text-sm text-neutral-500">Committed payrolls will appear here automatically.</p></div>
+      <h2 className="px-4 pt-4 text-base font-semibold text-neutral-950 sm:px-6 sm:pt-6">Unpaid <span className="font-normal text-neutral-600">· every payroll, any date</span></h2>
+      {unpaidGroups.length === 0 ? (
+        <div className="p-6 text-center"><CheckCircle2 className="mx-auto h-8 w-8 text-success-600" /><p className="mt-2 font-semibold text-neutral-900">Nothing unpaid</p><p className="mt-2 text-sm text-neutral-500">{center.obligations.length === 0 ? 'Committed payrolls will appear here automatically.' : 'Every committed payroll’s taxes are paid.'}</p></div>
       ) : (
         <div className="divide-y divide-neutral-200">
-          {groups.map(({ authority, obligations }) => {
+          {unpaidGroups.map(({ authority, obligations }) => {
             const unreserved = obligations.reduce((sum, item) => sum + Math.max(item.unreserved_amount, 0), 0);
             const outstanding = obligations.reduce((sum, item) => sum + item.outstanding_amount, 0);
             const preparable = obligations.filter((item) => item.unreserved_amount > 0);
             return (
               <section key={authority} className="p-4 sm:p-6">
                 <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-                  <div><h3 className="font-display text-lg font-bold text-neutral-950">{authority}</h3><p className="mt-2 text-sm text-neutral-500">{formatCurrency(outstanding)} still owed across {obligations.length} payroll {obligations.length === 1 ? 'obligation' : 'obligations'}.</p></div>
+                  <div><h3 className="font-display text-lg font-bold text-neutral-950">{authority} · unpaid</h3><p className="mt-2 text-sm text-neutral-500">{formatCurrency(outstanding)} still owed across {obligations.length} payroll {obligations.length === 1 ? 'obligation' : 'obligations'}.</p></div>
                   {preparable.length > 1 && <Button type="button" className="h-auto min-h-10 whitespace-normal" onClick={() => onPrepare(preparable)}>Prepare combined {formatCurrency(unreserved)} payment</Button>}
                 </div>
 
                 <div className="@container mt-4 overflow-hidden rounded-xl border border-neutral-200">
                   {obligations.map((obligation) => {
-                    const status = STATUS[obligation.status];
                     return (
                       <div key={obligation.key} className="grid grid-cols-3 gap-4 border-t border-neutral-100 bg-white p-4 first:border-t-0 @min-[64rem]:grid-cols-[minmax(12rem,1.2fr)_minmax(13rem,1.3fr)_repeat(3,minmax(5rem,.55fr))_minmax(14rem,.9fr)] @min-[64rem]:items-center">
-                        <div className="col-span-full @min-[64rem]:col-span-1"><p className="font-semibold text-neutral-950">{formatDateRange(obligation.period_start, obligation.period_end)}</p><p className="mt-2 text-xs text-neutral-600">Payday {formatDate(obligation.pay_date)}</p><Badge className={`mt-2 ${status.className}`}>{status.label}</Badge></div>
+                        <div className="col-span-full @min-[64rem]:col-span-1"><p className="font-semibold text-neutral-950">{formatDateRange(obligation.period_start, obligation.period_end)}</p><p className="mt-2 text-xs text-neutral-600">Payday {formatDate(obligation.pay_date)}</p><Badge className={`mt-2 ${STATUS_CLASS[obligation.status]}`}>{OBLIGATION_STATUS[obligation.status].label}</Badge></div>
                         <div className="col-span-full @min-[64rem]:col-span-1"><p className="text-xs font-semibold text-neutral-600">What this includes</p><div className="mt-2 flex flex-wrap gap-2">{obligation.categories.map((category) => <span key={category.category} className="rounded-lg bg-neutral-100 px-2 py-1 text-xs text-neutral-700">{CATEGORY_LABELS[category.category] || category.category.replaceAll('_', ' ')} · {formatCurrency(category.amount)}</span>)}</div></div>
                         <Amount label="Calculated" value={obligation.calculated_amount} />
                         <Amount label="Paid" value={obligation.paid_amount} tone="success" />
@@ -153,8 +164,9 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
                             obligation={obligation} saving={savingKey === obligation.key} disabled={savingKey !== null}
                             onSave={(date, reason, estimateShown) => saveDueDate(obligation, date, reason, estimateShown)} />
                           {obligation.unreserved_amount > 0 && <Button type="button" size="sm" variant="outline" className="mt-2 h-auto min-h-8 w-full whitespace-normal" onClick={() => onPrepare([obligation])}><ReceiptText className="mr-2 h-4 w-4 shrink-0" />Prepare {formatCurrency(obligation.unreserved_amount)}</Button>}
-                          {obligation.prepared_amount > obligation.paid_amount && obligation.unreserved_amount <= 0 && obligation.outstanding_amount > 0 && <p className="mt-2 text-xs leading-5 text-primary-700">Payment prepared below; confirm it only after it is actually issued.</p>}
+                          {obligation.prepared_amount > obligation.paid_amount && obligation.unreserved_amount <= 0 && obligation.outstanding_amount > 0 && <p className="mt-2 text-xs leading-5 text-primary-700">Payment prepared on Payments; mark it paid only after it is actually issued.</p>}
                         </div>
+                        <LinkedPayments obligation={obligation} />
                       </div>
                     );
                   })}
@@ -165,15 +177,76 @@ export function PayrollLiabilityCenter({ center, selectedCompanyId, loading, err
         </div>
       )}
 
+
+      <section aria-label="Paid history" className="border-t border-neutral-200 p-4 sm:p-6">
+        <div className="flex flex-col gap-3 @min-[48rem]:flex-row @min-[48rem]:items-end @min-[48rem]:justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-neutral-950">Paid history</h2>
+            <p className="mt-1 text-sm text-neutral-600">Fully paid payrolls by payday. The dates narrow only this list; unpaid amounts above and Record payment always include every payroll.</p>
+          </div>
+          <div className="-mx-4 flex flex-nowrap items-center gap-2 overflow-x-auto px-4 [scrollbar-width:none] @min-[48rem]:mx-0 @min-[48rem]:px-0 [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
+            <label className="flex items-center gap-2 text-sm text-neutral-700"><span>Paid from</span>
+              <input type="date" aria-label="Paid history from" value={paidFrom} onChange={(event) => setPaidFrom(event.target.value)} className="h-11 rounded-xl border border-neutral-300 bg-white px-3 text-base shadow-sm sm:h-10 sm:text-sm" />
+            </label>
+            <label className="flex items-center gap-2 text-sm text-neutral-700"><span>through</span>
+              <input type="date" aria-label="Paid history through" value={paidTo} onChange={(event) => setPaidTo(event.target.value)} className="h-11 rounded-xl border border-neutral-300 bg-white px-3 text-base shadow-sm sm:h-10 sm:text-sm" />
+            </label>
+          </div>
+        </div>
+        {paidHistory.length === 0 ? (
+          <p className="mt-4 rounded-xl border border-dashed border-neutral-300 p-4 text-center text-sm text-neutral-500">No fully paid payrolls in these dates.</p>
+        ) : (
+          <ul className="mt-4 divide-y divide-neutral-100 overflow-hidden rounded-xl border border-neutral-200">
+            {paidHistory.map((obligation) => (
+              <li key={obligation.key} className="grid gap-2 bg-white p-4 @min-[48rem]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1.4fr)] @min-[48rem]:items-start">
+                <div>
+                  <p className="font-semibold text-neutral-950">{obligation.authority}</p>
+                  <p className="text-sm text-neutral-600">{formatDateRange(obligation.period_start, obligation.period_end)} · Payday {formatDate(obligation.pay_date)}</p>
+                </div>
+                <p className="text-sm"><Badge className={STATUS_CLASS.paid}>{OBLIGATION_STATUS.paid.label}</Badge> <span className="font-semibold text-success-700">{formatCurrency(obligation.paid_amount)}</span></p>
+                <LinkedPayments obligation={obligation} compact />
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
       <RemittanceRecordingPanel key={`remittance-recording-${center.company_id}`} center={center} onUpdated={onUpdated} />
       <div className="flex gap-2 border-t border-neutral-200 bg-neutral-50 p-4 text-xs leading-5 text-neutral-600 sm:px-6"><CalendarClock className="mt-2 h-4 w-4 shrink-0" /><p>Due dates are reviewed by Cornerstone staff. The system does not guess legal deposit deadlines. Voiding a payment releases its reserved liabilities while preserving the payment and audit history.</p></div>
     </Card>
   );
 }
 
-function Summary({ label, value, tone = 'default' }: { label: string; value: number; tone?: 'default' | 'success' | 'warning' | 'danger' }) {
-  const valueClass = { default: 'text-white', success: 'text-success-200', warning: 'text-warning-200', danger: 'text-danger-200' }[tone];
-  return <div className="rounded-xl border border-white/10 bg-white/10 p-4"><p className="text-xs font-bold text-primary-200">{label}</p><p className={`mt-2 font-display text-lg font-bold ${valueClass}`}>{formatCurrency(value)}</p></div>;
+function Summary({ label, detail, value, tone = 'default' }: { label: string; detail: string; value: number; tone?: 'default' | 'success' | 'warning' | 'danger' }) {
+  const valueClass = { default: 'text-neutral-950', success: 'text-success-700', warning: 'text-warning-800', danger: 'text-danger-700' }[tone];
+  return <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4"><p className="text-xs font-semibold text-neutral-700">{label}</p><p className={`mt-1 font-display text-lg font-bold ${valueClass}`}>{formatCurrency(value)}</p><p className="mt-1 text-xs text-neutral-500">{detail}</p></div>;
+}
+
+function groupByAuthority(obligations: PayrollLiabilityCenterObligation[]) {
+  const grouped = new Map<string, PayrollLiabilityCenterObligation[]>();
+  obligations.forEach((obligation) => grouped.set(obligation.authority, [...(grouped.get(obligation.authority) || []), obligation]));
+  return Array.from(grouped.entries()).map(([authority, items]) => ({ authority, obligations: items }));
+}
+
+/** The payments prepared or paid against an obligation, each opening on Payments. */
+function LinkedPayments({ obligation, compact = false }: { obligation: PayrollLiabilityCenterObligation; compact?: boolean }) {
+  const payments = obligation.payments ?? [];
+  if (payments.length === 0) return compact ? <p className="text-sm text-neutral-600">No payment recorded in the app</p> : null;
+  return (
+    <div className={compact ? '' : 'col-span-full'}>
+      {!compact && <p className="text-xs font-semibold text-neutral-600">Payments</p>}
+      <ul className={compact ? 'space-y-1 text-sm' : 'mt-1 flex flex-wrap gap-2 text-sm'}>
+        {payments.map((payment) => (
+          <li key={payment.id}>
+            <Link to={paymentLinkPath(payment.id)} className="inline-flex min-h-9 items-center gap-1 rounded-lg px-1 font-medium text-primary-800 underline underline-offset-2">
+              {payment.check_number ? `Check #${payment.check_number}` : payment.payment_method === 'check' ? 'Check, no number' : payment.payment_method.toUpperCase()}
+              <span className="font-normal text-neutral-600 no-underline">· {formatCurrency(payment.amount)} · {PAYMENT_STATUS_WORDS[payment.status] ?? payment.status}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 function Amount({ label, value, tone = 'default' }: { label: string; value: number; tone?: 'default' | 'success' | 'danger' }) {
