@@ -104,7 +104,7 @@ function Worksheet({ form, kind, nra, disabled, onUse }: {
           onUse((result / 100).toFixed(2));
           setApplied(true);
         }}>Use amount in Step 4({jobs ? 'c' : 'b'})</EmpButton>}
-        {applied && result !== undefined && <p role="status">Set Step 4({jobs ? 'c' : 'b'}) to {formatMoney(String(result / 100))}.</p>}
+        {applied && result !== undefined && <p role="status">Step 4({jobs ? 'c' : 'b'}) is now {formatMoney(String(result / 100))}.</p>}
       </fieldset>
     </section>
   );
