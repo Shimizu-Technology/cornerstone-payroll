@@ -1,4 +1,4 @@
-import type { HTMLAttributes } from 'react';
+import type { ComponentPropsWithRef } from 'react';
 import { cn } from '@/lib/utils';
 
 const tones = {
@@ -9,6 +9,6 @@ const tones = {
 };
 
 /** Inline record feedback. Keep the complete message and its recovery action together. */
-export function Alert({ tone = 'warning', className, role, ...props }: HTMLAttributes<HTMLDivElement> & { tone?: keyof typeof tones }) {
+export function Alert({ tone = 'warning', className, role, ...props }: ComponentPropsWithRef<'div'> & { tone?: keyof typeof tones }) {
   return <div role={role ?? (tone === 'error' ? 'alert' : 'status')} className={cn('rounded-xl border p-4 text-sm leading-6', tones[tone], className)} {...props} />;
 }

@@ -62,6 +62,26 @@ function ChangeRequestRow({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const keyRef = useRef('');
+  const textRef = useRef<HTMLInputElement>(null);
+  const approveButtonRef = useRef<HTMLButtonElement>(null);
+  const rejectButtonRef = useRef<HTMLButtonElement>(null);
+  // Cancel hands focus back to the button that opened the form.
+  const returnFocusTo = useRef<'approve' | 'reject' | null>(null);
+
+  useEffect(() => {
+    if (mode !== null) {
+      textRef.current?.focus();
+      return;
+    }
+    if (returnFocusTo.current === null) return;
+    (returnFocusTo.current === 'approve' ? approveButtonRef : rejectButtonRef).current?.focus();
+    returnFocusTo.current = null;
+  }, [mode]);
+
+  const cancel = (): void => {
+    returnFocusTo.current = mode;
+    setMode(null);
+  };
 
   const open = (next: 'approve' | 'reject'): void => {
     keyRef.current = generateReviewActionKey(`change-${next}-${request.id}`);
@@ -130,10 +150,10 @@ function ChangeRequestRow({
 
       {canDecide && mode === null && (
         <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" className="min-h-11 sm:min-h-9" disabled={!request.source_revision} onClick={() => open('approve')}>
+          <Button ref={approveButtonRef} type="button" size="sm" className="min-h-11 sm:min-h-9" disabled={!request.source_revision} onClick={() => open('approve')}>
             Approve change
           </Button>
-          <Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => open('reject')}>Reject</Button>
+          <Button ref={rejectButtonRef} type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => open('reject')}>Reject</Button>
         </div>
       )}
 
@@ -142,6 +162,7 @@ function ChangeRequestRow({
           <label className="block text-sm font-medium">
             {mode === 'approve' ? 'Note for the record (optional)' : 'Why is the change not approved?'}
             <Input
+              ref={textRef}
               className="mt-1 min-h-11"
               value={text}
               maxLength={1000}
@@ -159,7 +180,7 @@ function ChangeRequestRow({
             <Button type="submit" size="sm" className="min-h-11 sm:min-h-9" disabled={saving}>
               {saving ? 'Saving…' : mode === 'approve' ? 'Apply change' : 'Reject change'}
             </Button>
-            <Button type="button" size="sm" variant="ghost" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => setMode(null)}>
+            <Button type="button" size="sm" variant="ghost" className="min-h-11 sm:min-h-9" disabled={saving} onClick={cancel}>
               Cancel
             </Button>
           </div>
@@ -173,6 +194,10 @@ export function ShiftChangeRequestsPanel({ reviewsApi, refreshToken, onDecided }
   const [requests, setRequests] = useState<ShiftChangeRequestItem[] | null>(null);
   const [canDecide, setCanDecide] = useState(false);
   const [notice, setNotice] = useState('');
+  // Bumped on every decision, so focus moves to the outcome even when the
+  // notice text repeats. The decided row leaves the list once it reloads.
+  const [decisionCount, setDecisionCount] = useState(0);
+  const noticeRef = useRef<HTMLDivElement>(null);
   const seqRef = useRef(0);
 
   const load = useCallback(async (): Promise<void> => {
@@ -197,10 +222,22 @@ export function ShiftChangeRequestsPanel({ reviewsApi, refreshToken, onDecided }
     return () => { seqRef.current += 1; };
   }, [load, refreshToken]);
 
-  if (requests === null || (requests.length === 0 && !notice)) return null;
+  useEffect(() => {
+    if (decisionCount === 0) return;
+    // Focus only fell to the page when the decided row's form closed. If the
+    // reviewer moved on (another row, the search box) while it saved, leave them there.
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    noticeRef.current?.focus();
+  }, [decisionCount]);
+
+  // A decision's outcome notice stays up (and keeps focus) even if the list
+  // reload after it fails; only the list itself hides on a refusal or outage.
+  if (!notice && (requests === null || requests.length === 0)) return null;
 
   const done = (approved: boolean): void => {
     setNotice(approved ? 'Change applied as a correction.' : 'Change not approved. The shift stays as recorded.');
+    setDecisionCount((count) => count + 1);
     void load();
     if (approved) onDecided();
   };
@@ -214,8 +251,8 @@ export function ShiftChangeRequestsPanel({ reviewsApi, refreshToken, onDecided }
         </p>
       </CardHeader>
       <CardContent>
-        {notice && <Alert tone="success" className="mb-2">{notice}</Alert>}
-        {requests.length === 0 ? (
+        {notice && <Alert ref={noticeRef} tabIndex={-1} tone="success" className="mb-2">{notice}</Alert>}
+        {requests === null ? null : requests.length === 0 ? (
           <p className="text-sm text-muted-foreground">No change requests are waiting.</p>
         ) : (
           <ul className="divide-y text-sm" aria-label="Change requests from workers">

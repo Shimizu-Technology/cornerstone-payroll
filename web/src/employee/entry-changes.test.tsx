@@ -270,3 +270,132 @@ describe('withdraw and request change on the clock page (AP-6)', () => {
     expect(within(row).queryByRole('button', { name: 'Request change' })).toBeNull();
   });
 });
+
+describe('keyboard focus on the inline entry-change forms (AP-6)', () => {
+  it('Request change: focus goes to the first field, Cancel returns it to the button', async () => {
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState([loggedShift()])),
+      'GET /employee/clock/entry_changes': () => Response.json({ shifts: [entryShift()], withdrawn_entries: [] }),
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const row = await screen.findByTestId('entry-changes-801');
+    await user.click(within(row).getByRole('button', { name: 'Request change' }));
+    const form = within(row).getByRole('form', { name: 'Request a change' });
+    expect(document.activeElement).toBe(within(form).getByLabelText('Start date'));
+    await user.click(within(form).getByRole('button', { name: 'Cancel' }));
+    expect(document.activeElement).toBe(within(row).getByRole('button', { name: 'Request change' }));
+  });
+
+  it('Request change: after sending, focus lands on the new request status', async () => {
+    let requested = false;
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState([loggedShift()])),
+      'GET /employee/clock/entry_changes': () => Response.json({
+        shifts: [requested ? entryShift({ can_request_change: false, change_request: changeRequest() }) : entryShift()],
+        withdrawn_entries: [],
+      }),
+      'POST /employee/clock/entry_changes/change_requests': () => {
+        requested = true;
+        return Response.json({ change_request: changeRequest() }, { status: 201 });
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const row = await screen.findByTestId('entry-changes-801');
+    await user.click(within(row).getByRole('button', { name: 'Request change' }));
+    const form = within(row).getByRole('form', { name: 'Request a change' });
+    await user.type(within(form).getByLabelText('Reason'), 'Left at 11:30');
+    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+
+    const status = await screen.findByTestId('entry-change-status');
+    await waitFor(() => expect(document.activeElement).toBe(status));
+    expect(status.textContent).toContain('Change requested');
+  });
+
+  it('Withdraw: focus goes to the reason, Cancel returns it to Withdraw', async () => {
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState([loggedShift()])),
+      'GET /employee/clock/entry_changes': () => Response.json({ shifts: [entryShift()], withdrawn_entries: [] }),
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const row = await screen.findByTestId('entry-changes-801');
+    await user.click(within(row).getByRole('button', { name: 'Withdraw' }));
+    expect(document.activeElement).toBe(within(row).getByLabelText('Reason'));
+    await user.click(within(row).getByRole('button', { name: 'Keep it' }));
+    expect(document.activeElement).toBe(within(row).getByRole('button', { name: 'Withdraw' }));
+  });
+
+  it('Withdraw: after withdrawing, focus lands on the entry in Withdrawn entries', async () => {
+    let withdrawn = false;
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState(withdrawn ? [] : [loggedShift()])),
+      'GET /employee/clock/entry_changes': () => Response.json(withdrawn
+        ? {
+          shifts: [],
+          withdrawn_entries: [{
+            shift_id: '801', clocked_in_at: effective.clocked_in_at, clocked_out_at: effective.clocked_out_at, clock_in_work_date: '2026-12-05',
+            worked_seconds: 14_400, timezone: 'Pacific/Guam', withdrawn_at: '2026-12-06T00:05:00.000000Z', reason: 'Logged the wrong day',
+          }],
+        }
+        : { shifts: [entryShift()], withdrawn_entries: [] }),
+      'POST /employee/clock/entry_changes/withdrawals': () => {
+        withdrawn = true;
+        return Response.json({ withdrawal: changeRequest({ id: '56', kind: 'withdrawal', status: 'withdrawn', reason: 'Logged the wrong day' }) }, { status: 201 });
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const row = await screen.findByTestId('entry-changes-801');
+    await user.click(within(row).getByRole('button', { name: 'Withdraw' }));
+    await user.keyboard('Logged the wrong day{Enter}');
+
+    const list = await screen.findByRole('list', { name: 'Withdrawn entries' });
+    const entry = within(list).getByRole('listitem');
+    await waitFor(() => expect(document.activeElement).toBe(entry));
+    expect(entry.textContent).toContain('Logged the wrong day');
+  });
+
+  it('does not take focus back if the person moved to another control before the reload finished', async () => {
+    let requested = false;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    vi.stubGlobal('fetch', respond({
+      ...baseRoutes,
+      'GET /employee/clock': () => Response.json(clockState([loggedShift()])),
+      'GET /employee/clock/entry_changes': async () => {
+        if (requested) await held;
+        return Response.json({
+          shifts: [requested ? entryShift({ can_request_change: false, change_request: changeRequest() }) : entryShift()],
+          withdrawn_entries: [],
+        });
+      },
+      'POST /employee/clock/entry_changes/change_requests': () => {
+        requested = true;
+        return Response.json({ change_request: changeRequest() }, { status: 201 });
+      },
+    }));
+    render(<EmployeeApp />);
+    const user = userEvent.setup();
+    const row = await screen.findByTestId('entry-changes-801');
+    await user.click(within(row).getByRole('button', { name: 'Request change' }));
+    const form = within(row).getByRole('form', { name: 'Request a change' });
+    await user.type(within(form).getByLabelText('Reason'), 'Left at 11:30');
+    await user.click(within(form).getByRole('button', { name: 'Send request' }));
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'Request a change' })).toBeNull());
+
+    // While the shifts reload, the person starts something else.
+    const elsewhere = screen.getByRole('link', { name: 'Back to Home' });
+    elsewhere.focus();
+    release();
+
+    const status = await screen.findByTestId('entry-change-status');
+    expect(status.textContent).toContain('Change requested');
+    expect(document.activeElement).toBe(elsewhere);
+  });
+});
