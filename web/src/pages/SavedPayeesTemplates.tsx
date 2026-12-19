@@ -300,9 +300,18 @@ function SavedPayeesPage() {
     Object.entries(current).filter(([rowKey]) => !rowKey.startsWith('payee-')),
   ));
 
+  // One highlight timer at a time, cleared on unmount so it never updates state after the page is gone.
+  const flashTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+  }, []);
   const flash = (rowKey: string) => {
     setHighlight(rowKey);
-    window.setTimeout(() => setHighlight((current) => (current === rowKey ? null : current)), 4000);
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => {
+      flashTimerRef.current = null;
+      setHighlight((current) => (current === rowKey ? null : current));
+    }, 4000);
   };
 
   const updatePayeeInList = useCallback((payee: CheckPayee) => {
