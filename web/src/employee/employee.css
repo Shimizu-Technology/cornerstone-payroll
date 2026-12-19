@@ -2174,3 +2174,12 @@ select.emp-input {
 @media (hover: hover) {
   .emp-work-chip:not([aria-pressed="true"]):not(:disabled):hover { background: #f1f5f9; }
 }
+
+/* The "Clock out now?" sheet: above the bottom menu, its answers always on
+   screen, scrolling inside itself on a very short screen. */
+.emp-stop-check {
+  gap: 8px;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}

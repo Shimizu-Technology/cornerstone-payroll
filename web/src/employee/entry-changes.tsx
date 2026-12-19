@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactEle
 import { PencilLine, Undo2 } from 'lucide-react';
 import { EmployeeApiError } from './api';
 import { useReadySession } from './contexts';
-import { changeRequestChip, guamIso, guamParts, type EntryChangeRequest, type ShiftEntryChanges, type WithdrawnEntry } from './entry-changes-contracts';
+import { changeRequestChip, guamIso, guamParts, unpaidBreakWholeMinutes, type EntryChangeRequest, type ShiftEntryChanges, type WithdrawnEntry } from './entry-changes-contracts';
 import { shortDate } from './format';
 import { Chip, EmpButton, FormMessage } from './ui';
 
@@ -50,7 +50,7 @@ function ChangeRequestSummary({ request }: { request: EntryChangeRequest }): Rea
         {request.requestedClockedInAt && request.requestedClockedOutAt && (
           <span>
             Asked for {guamTime(request.requestedClockedInAt)} – {guamTime(request.requestedClockedOutAt)}
-            {request.requestedUnpaidBreakSeconds ? `, ${Math.round(request.requestedUnpaidBreakSeconds / 60)} min unpaid break` : ''}
+            {request.requestedUnpaidBreakSeconds != null ? `, ${unpaidBreakWholeMinutes(request.requestedUnpaidBreakSeconds)} min unpaid break` : ''}
           </span>
         )}
       </div>
@@ -129,7 +129,10 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
   const [startTime, setStartTime] = useState(start.time);
   const [endDate, setEndDate] = useState(end.date);
   const [endTime, setEndTime] = useState(end.time);
-  const [breakMinutes, setBreakMinutes] = useState(String(Math.round(info.effective.unpaidBreakSeconds / 60)));
+  // The break starts as the history shows it. Left as it is, the request
+  // sends no break, so the shift keeps its exact break seconds.
+  const initialBreakMinutes = String(unpaidBreakWholeMinutes(info.effective.unpaidBreakSeconds));
+  const [breakMinutes, setBreakMinutes] = useState(initialBreakMinutes);
   const [reason, setReason] = useState('');
   const [actionKey, setActionKey] = useState(() => newActionKey('change'));
   const [submitting, setSubmitting] = useState(false);
@@ -147,6 +150,7 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
     if (submitting) return;
     const clockedInAt = guamIso(startDate, startTime);
     const clockedOutAt = guamIso(endDate, endTime);
+    const breakUnchanged = breakMinutes.trim() === initialBreakMinutes;
     const minutes = breakMinutes.trim() === '' ? 0 : Number(breakMinutes);
     if (!clockedInAt || !clockedOutAt) {
       setError('Enter a start and end date and time.');
@@ -164,7 +168,7 @@ function ChangeRequestForm({ info, onDone, onCancel }: { info: ShiftEntryChanges
     setError(null);
     try {
       await api.requestShiftChange(session.link.id, actionKey, {
-        shiftId: info.shiftId, clockedInAt, clockedOutAt, unpaidBreakMinutes: minutes, reason: reason.trim(),
+        shiftId: info.shiftId, clockedInAt, clockedOutAt, unpaidBreakMinutes: breakUnchanged ? null : minutes, reason: reason.trim(),
       });
       setActionKey(newActionKey('change'));
       onDone();
